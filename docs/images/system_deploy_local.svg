@@ -70,14 +70,14 @@
 
     <rect x="636" y="250" width="212" height="30" rx="6" fill="#ECFDF5" stroke="#059669"/>
     <text x="742" y="270" font-weight="600">Redis(온라인 피처 스토어)</text>
-    <rect x="636" y="284" width="212" height="30" rx="6" fill="#ECFDF5" stroke="#059669"/>
+    <rect x="636" y="284" width="212" height="30" rx="6" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3"/>
     <text x="742" y="304" font-weight="600">PostgreSQL 대기 서버</text>
 
-    <rect x="888" y="256" width="212" height="48" rx="6" fill="#ECFDF5" stroke="#059669"/>
+    <rect x="888" y="256" width="212" height="48" rx="6" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3"/>
     <text x="994" y="276" font-weight="600">PostgreSQL 주 서버</text>
-    <text x="994" y="294" font-size="11" fill="#4B5563">상품 정보·관계표·예측 기록·사용자 계정</text>
+    <text x="994" y="294" font-size="11" fill="#4B5563">상품 정보·상품 관계 테이블·예측·계정</text>
 
-    <rect x="1140" y="256" width="212" height="48" rx="6" fill="#ECFDF5" stroke="#059669"/>
+    <rect x="1140" y="256" width="212" height="48" rx="6" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3"/>
     <text x="1246" y="276" font-weight="600">PostgreSQL 대기 서버</text>
     <text x="1246" y="294" font-size="11" fill="#4B5563">동기 복제 · 장애 시 넘겨받음</text>
   </g>
@@ -122,14 +122,14 @@
   <!-- 객체 저장소 백업 -->
   <path d="M132,296 H100 V627 H118" fill="none" stroke="#059669" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mgr)"/>
   <rect x="120" y="608" width="540" height="38" rx="6" fill="#FFFFFF" stroke="#059669" stroke-dasharray="6 4"/>
-  <text x="136" y="632" font-size="12" fill="#374151"><tspan font-weight="600">다른 PC 디스크로 하루 1회 백업</tspan> · 피드백 로그 표, 데모 화면 행동, MLflow 모델 파일</text>
+  <text x="136" y="632" font-size="12" fill="#374151"><tspan font-weight="600">다른 PC 디스크로 하루 1회 백업</tspan> · 추천 피드백 로그 테이블, 데모 화면 행동, MLflow 모델 파일</text>
 
   <!-- 배치 규칙 -->
   <rect x="20" y="660" width="1350" height="162" rx="8" fill="#F9FAFB" stroke="#D1D5DB"/>
   <text x="40" y="686" font-weight="700">배치 규칙</text>
   <g font-size="12.5" fill="#374151">
     <text x="40" y="710">· 저장소는 PC마다 나눠 둔다. PC 3에는 Redis와 PostgreSQL 대기 서버를 함께 두지만, PC 3이 꺼져도 PostgreSQL은 주·대기 서버가 남아 계속 동작한다.</text>
-    <text x="40" y="732">· PostgreSQL 주 1대와 대기 2대는 서로 다른 PC에 두고, Kubernetes 관리 노드가 있는 PC에는 두지 않는다. 그 PC의 DB가 주 서버일 때 PC가 꺼지면 자동 전환을 지시할 곳도 함께 사라지기 때문이다.</text>
+    <text x="40" y="732">· PostgreSQL 주 1대와 대기 2대(점선 상자)는 Kubernetes 밖에서 PC의 가상 머신에 직접 설치하고 Patroni로 자동 전환한다. PC 한 대가 꺼져도 DB 자동 전환은 된다.</text>
     <text x="40" y="754">· 진입 컨트롤러, 화면 서버, 추천·구매 전환 예측 API는 2개씩 서로 다른 PC에 둔다. 사용자는 두 진입 컨트롤러가 함께 갖는 가상 주소로 접속한다.</text>
     <text x="40" y="776">· AWS를 켠 기간에는 Kafka, Redis, 화면 서버, API, 판정·Redis 반영 작업은 AWS 것을 쓰고, 노트북의 같은 프로그램은 개발·시험에만 쓴다.</text>
     <text x="40" y="798">· VPN 연결 지점은 AWS와 노트북 양쪽에 2개씩, 서로 다른 서버·PC에 두어 하나가 꺼져도 연결이 이어진다.</text>
