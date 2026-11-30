@@ -8,7 +8,8 @@
 
   <rect x="0" y="0" width="1400" height="1054" fill="#FFFFFF"/>
   <text x="20" y="38" font-size="20" font-weight="700">클라우드(AWS) 배치</text>
-  <text x="20" y="62" font-size="13" fill="#4B5563">요청 경로와 실시간 갱신만 AWS의 Kubernetes 클러스터에 두고 시험·발표 기간에만 켠다. PostgreSQL, 데이터 처리, 학습은 강의장 노트북 클러스터에 두고 VPN으로 잇는다.</text>
+  <text x="20" y="60" font-size="13" fill="#4B5563">요청 경로(진입 컨트롤러, 화면 서버, 추천·구매 전환 예측 API)만 AWS의 Kubernetes 클러스터에 두고 시험·발표 기간에만 켠다.</text>
+  <text x="20" y="78" font-size="13" fill="#4B5563">저장소(PostgreSQL·Kafka·Redis·객체 저장소)와 데이터 처리·학습은 강의장 노트북 클러스터에 두고(저장소는 Kubernetes 밖), VPN으로 잇는다.</text>
 
   <!-- 리전 -->
   <rect x="160" y="86" width="970" height="808" rx="12" fill="#FAFAFA" stroke="#9CA3AF" stroke-width="1.5"/>
@@ -35,59 +36,39 @@
   <!-- 비공개 구간 -->
   <rect x="220" y="344" width="660" height="520" rx="8" fill="#F9FAFB" stroke="#9CA3AF" stroke-dasharray="6 4"/>
   <text x="240" y="366" font-weight="700" fill="#374151">비공개 구간</text>
-  <text x="450" y="366" font-size="11.5" fill="#6B7280">Kafka·Redis 포트는 VPC 밖으로는 VPN에만 연다</text>
+  <text x="450" y="366" font-size="11.5" fill="#6B7280">AWS에는 저장소를 두지 않는다 · 저장소 접속은 VPN으로만</text>
 
   <!-- 작업 서버 -->
   <rect x="250" y="378" width="440" height="392" rx="8" fill="#F3F4F6" stroke="#374151" stroke-width="1.5"/>
-  <text x="270" y="401" font-weight="700">작업 서버 3대 이상</text>
-  <text x="420" y="401" font-size="11.5" fill="#6B7280">서버마다 Kafka 브로커 1대와 실시간 작업 파드</text>
+  <text x="270" y="401" font-weight="700">작업 서버</text>
+  <text x="340" y="401" font-size="11.5" fill="#6B7280">대수는 구조안에서 정함</text>
 
   <g font-size="12">
-    <rect x="262" y="414" width="132" height="180" rx="7" fill="#FFFFFF" stroke="#374151" stroke-width="1.3"/>
-    <text x="328" y="433" text-anchor="middle" font-weight="700">작업 서버 1</text>
-    <rect x="272" y="442" width="112" height="24" rx="5" fill="#ECFDF5" stroke="#059669"/><text x="328" y="459" text-anchor="middle">Kafka 브로커</text>
-    <rect x="272" y="472" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="328" y="489" text-anchor="middle">판정 작업 파드</text>
-    <rect x="272" y="502" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="328" y="519" text-anchor="middle">Redis 반영 파드</text>
-    <rect x="272" y="532" width="112" height="24" rx="5" fill="#ECFDF5" stroke="#059669"/><text x="328" y="549" text-anchor="middle">Redis 주</text>
-    <rect x="272" y="562" width="112" height="24" rx="5" fill="#F0FDF4" stroke="#059669" stroke-dasharray="4 3"/><text x="328" y="579" text-anchor="middle">Redis Sentinel</text>
-    <rect x="404" y="414" width="132" height="180" rx="7" fill="#FFFFFF" stroke="#374151" stroke-width="1.3"/>
-    <text x="470" y="433" text-anchor="middle" font-weight="700">작업 서버 2</text>
-    <rect x="414" y="442" width="112" height="24" rx="5" fill="#ECFDF5" stroke="#059669"/><text x="470" y="459" text-anchor="middle">Kafka 브로커</text>
-    <rect x="414" y="472" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="470" y="489" text-anchor="middle">판정 작업 파드</text>
-    <rect x="414" y="502" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="470" y="519" text-anchor="middle">Redis 반영 파드</text>
-    <rect x="414" y="532" width="112" height="24" rx="5" fill="#ECFDF5" stroke="#059669"/><text x="470" y="549" text-anchor="middle">Redis 복제본</text>
-    <rect x="414" y="562" width="112" height="24" rx="5" fill="#F0FDF4" stroke="#059669" stroke-dasharray="4 3"/><text x="470" y="579" text-anchor="middle">Redis Sentinel</text>
-    <rect x="546" y="414" width="132" height="180" rx="7" fill="#FFFFFF" stroke="#374151" stroke-width="1.3"/>
-    <text x="612" y="433" text-anchor="middle" font-weight="700">작업 서버 3</text>
-    <rect x="556" y="442" width="112" height="24" rx="5" fill="#ECFDF5" stroke="#059669"/><text x="612" y="459" text-anchor="middle">Kafka 브로커</text>
-    <rect x="556" y="472" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="612" y="489" text-anchor="middle">판정 작업 파드</text>
-    <rect x="556" y="502" width="112" height="24" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="612" y="519" text-anchor="middle">Redis 반영 파드</text>
-    <rect x="556" y="562" width="112" height="24" rx="5" fill="#F0FDF4" stroke="#059669" stroke-dasharray="4 3"/><text x="612" y="579" text-anchor="middle">Redis Sentinel</text>
-    <text x="262" y="612" font-size="11" fill="#6B7280">판정 작업과 Redis 반영 작업은 각각 드라이버 1·실행기 2를 서버마다 하나씩 둔다.</text>
-    <text x="262" y="627" font-size="11" fill="#6B7280">Kafka 브로커는 관리 역할을 겸하고, 토픽은 3벌로 복제한다.</text>
+    <rect x="262" y="414" width="200" height="150" rx="7" fill="#FFFFFF" stroke="#374151" stroke-width="1.3"/>
+    <text x="362" y="434" text-anchor="middle" font-weight="700">작업 서버 1</text>
+    <rect x="276" y="446" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="362" y="465" text-anchor="middle">진입 컨트롤러</text>
+    <rect x="276" y="482" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="362" y="501" text-anchor="middle">화면 서버</text>
+    <rect x="276" y="518" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="362" y="537" text-anchor="middle">추천·구매 전환 예측 API</text>
+    <rect x="478" y="414" width="200" height="150" rx="7" fill="#FFFFFF" stroke="#374151" stroke-width="1.3"/>
+    <text x="578" y="434" text-anchor="middle" font-weight="700">작업 서버 2</text>
+    <rect x="492" y="446" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="578" y="465" text-anchor="middle">진입 컨트롤러</text>
+    <rect x="492" y="482" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="578" y="501" text-anchor="middle">화면 서버</text>
+    <rect x="492" y="518" width="172" height="28" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="578" y="537" text-anchor="middle">추천·구매 전환 예측 API</text>
+    <text x="262" y="584" font-size="11" fill="#6B7280">같은 프로그램을 서로 다른 서버에 두어, 한 대가 꺼져도 응답이 이어진다.</text>
+    <text x="262" y="599" font-size="11" fill="#6B7280">꺼진 서버의 프로그램은 다른 서버에 다시 뜨고, API는 S3에서 모델을 읽는다.</text>
 
-    <text x="262" y="652" font-size="11.5" font-weight="600" fill="#374151">서버에 나눠 두는 것</text>
-    <rect x="262" y="660" width="124" height="26" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="324" y="678" text-anchor="middle">진입 컨트롤러 ×2</text>
-    <rect x="394" y="660" width="104" height="26" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="446" y="678" text-anchor="middle">화면 서버 ×2</text>
-    <rect x="506" y="660" width="172" height="26" rx="5" fill="#EFF6FF" stroke="#2563EB"/><text x="592" y="678" text-anchor="middle">추천·구매 전환 예측 API ×2</text>
-    <rect x="262" y="694" width="90" height="26" rx="5" fill="#F3F4F6" stroke="#6B7280"/><text x="307" y="712" text-anchor="middle">모니터링</text>
-    <rect x="360" y="694" width="110" height="26" rx="5" fill="#F3F4F6" stroke="#6B7280"/><text x="415" y="712" text-anchor="middle">내부 DNS ×2</text>
-    <rect x="478" y="694" width="200" height="26" rx="5" fill="#FFFBEB" stroke="#D97706"/><text x="578" y="712" text-anchor="middle">Spark Operator · 드라이버 재시작</text>
-    <text x="262" y="742" font-size="11" fill="#6B7280">×2인 것은 서로 다른 서버에 둔다.</text>
-    <text x="262" y="757" font-size="11" fill="#6B7280">Sentinel은 Redis 주 서버가 멈추면 복제본을 주 서버로 올린다.</text>
+    <text x="262" y="628" font-size="11.5" font-weight="600" fill="#374151">서버에 나눠 두는 것</text>
+    <rect x="262" y="636" width="110" height="26" rx="5" fill="#F3F4F6" stroke="#6B7280"/><text x="317" y="654" text-anchor="middle">내부 DNS ×2</text>
+    <rect x="380" y="636" width="298" height="26" rx="5" fill="#F3F4F6" stroke="#6B7280" stroke-dasharray="4 3"/><text x="529" y="654" text-anchor="middle">모니터링(둘 곳은 구조안에서 정함)</text>
+    <text x="262" y="686" font-size="11" fill="#6B7280">화면 서버는 Kafka에 행동을 쓰고, API는 Redis에서 온라인 피처를 읽는다.</text>
+    <text x="262" y="701" font-size="11" fill="#6B7280">둘 다 PostgreSQL을 읽고 쓴다. 모두 VPN을 지나 노트북의 저장소에 닿는다.</text>
+    <text x="262" y="716" font-size="11" fill="#6B7280">실시간 갱신 작업과 예측 요청 처리 작업의 위치는 구조안에서 정한다.</text>
   </g>
 
-  <!-- 디스크 -->
-  <rect x="250" y="798" width="215" height="54" rx="7" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
-  <text x="358" y="816" text-anchor="middle" font-weight="700" font-size="12.5">블록 디스크(EBS)</text>
-  <text x="358" y="833" text-anchor="middle" font-size="10.5" fill="#4B5563">Kafka 데이터 · Redis 주·복제본 파일</text>
-  <text x="358" y="847" text-anchor="middle" font-size="10.5" fill="#4B5563">Prometheus 데이터</text>
-  <rect x="475" y="798" width="215" height="54" rx="7" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
-  <text x="583" y="819" text-anchor="middle" font-weight="700" font-size="12.5">공유 파일 저장소(EFS)</text>
-  <text x="583" y="839" text-anchor="middle" font-size="11" fill="#4B5563">Spark 체크포인트 · 여러 서버가 함께 씀</text>
-  <text x="716" y="819" font-size="11" fill="#6B7280">서버가 꺼지면 EBS는</text>
-  <text x="716" y="835" font-size="11" fill="#6B7280">같은 가용 영역의 다른</text>
-  <text x="716" y="851" font-size="11" fill="#6B7280">서버에 다시 붙인다</text>
+  <!-- 저장소 없음 -->
+  <rect x="250" y="798" width="440" height="54" rx="7" fill="#FFFFFF" stroke="#9CA3AF" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="470" y="820" text-anchor="middle" font-weight="700" font-size="12.5">AWS 서버에는 디스크를 붙이지 않는다</text>
+  <text x="470" y="840" text-anchor="middle" font-size="11" fill="#4B5563">EBS 재부착·공유 파일 저장소(EFS)가 필요 없음</text>
 
   <!-- 관리 노드 -->
   <rect x="716" y="378" width="150" height="66" rx="8" fill="#FFFFFF" stroke="#4B5563" stroke-width="1.5"/>
@@ -126,15 +107,19 @@
   <text x="70" y="303" text-anchor="middle" font-weight="700">팀원(관리)</text>
 
   <!-- 노트북 클러스터 -->
-  <rect x="1160" y="560" width="225" height="166" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+  <rect x="1160" y="560" width="225" height="234" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
   <text x="1272" y="584" text-anchor="middle" font-weight="700">강의장 노트북 클러스터</text>
   <text x="1272" y="602" text-anchor="middle" font-size="11" fill="#6B7280">상시 가동</text>
   <g font-size="11.5" fill="#374151" text-anchor="middle">
-    <text x="1272" y="626">PostgreSQL 주 1 · 대기 2</text>
-    <text x="1272" y="646">Spark 적재 · 일 배치</text>
-    <text x="1272" y="666">Airflow · MLflow · 모델 학습</text>
-    <text x="1272" y="686">로그 재생기</text>
-    <text x="1272" y="706">객체 저장소(Delta Lake)</text>
+    <text x="1272" y="624" font-weight="600">Kubernetes 밖 저장소</text>
+    <text x="1272" y="643">PostgreSQL 주 1 · 대기 2</text>
+    <text x="1272" y="661">Kafka 브로커 3대</text>
+    <text x="1272" y="679">Redis 주·복제본 · Sentinel 3</text>
+    <text x="1272" y="697">객체 저장소(Delta Lake)</text>
+    <text x="1272" y="722" font-weight="600">Kubernetes 위</text>
+    <text x="1272" y="741">Spark 적재 · 일 배치</text>
+    <text x="1272" y="759">Airflow · MLflow · 모델 학습</text>
+    <text x="1272" y="777">로그 재생기</text>
   </g>
 
   <!-- ===== 화살표 ===== -->
@@ -157,9 +142,12 @@
 
   <!-- 작업 서버 ↔ VPN ↔ 노트북 -->
   <line x1="692" y1="612" x2="844" y2="612" stroke="#D97706" stroke-width="2" marker-start="url(#mo)" marker-end="url(#mo)"/>
-  <text x="767" y="604" text-anchor="middle" font-size="11" fill="#B45309">VPN으로만</text>
+  <text x="767" y="604" text-anchor="middle" font-size="11" fill="#B45309">저장소 접속</text>
   <line x1="956" y1="612" x2="1158" y2="612" stroke="#D97706" stroke-width="2" stroke-dasharray="6 4" marker-start="url(#mo)" marker-end="url(#mo)"/>
-  <text x="1057" y="604" text-anchor="middle" font-size="11" fill="#B45309">강의장 인터넷</text>
+  <text x="1045" y="604" text-anchor="middle" font-size="11" fill="#B45309">강의장 인터넷</text>
+  <text x="1045" y="632" text-anchor="middle" font-size="11" fill="#B45309">VPN으로 노트북의</text>
+  <text x="1045" y="647" text-anchor="middle" font-size="11" fill="#B45309">Kafka·Redis·PostgreSQL</text>
+  <text x="1045" y="662" text-anchor="middle" font-size="11" fill="#B45309">에 접속</text>
 
   <!-- 노트북 → S3 -->
   <path d="M1272,558 V475 H1117" fill="none" stroke="#D97706" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mo)"/>
@@ -170,8 +158,8 @@
   <rect x="160" y="910" width="1225" height="76" rx="8" fill="#F9FAFB" stroke="#D1D5DB"/>
   <text x="180" y="934" font-weight="700">VPN으로 오가는 것</text>
   <g font-size="12" fill="#374151">
-    <text x="180" y="956">· 노트북에서 AWS로: 재생기가 보내는 행동(→ Kafka), 일 배치의 집계 피처(→ Redis), 화면 서버·API가 조회하는 PostgreSQL 데이터</text>
-    <text x="180" y="976">· AWS에서 노트북으로: 적재 작업이 읽어 가는 Kafka의 행동·정제·피드백 토픽(→ Delta Lake). AWS 밖으로 나가는 전송 요금은 주로 이 양에 붙는다.</text>
+    <text x="180" y="956">· AWS에서 노트북으로: 화면 서버가 보내는 화면 행동·노출·클릭 기록(→ Kafka), 예측 저장과 장바구니·계정 쓰기(→ PostgreSQL)</text>
+    <text x="180" y="976">· 노트북에서 AWS로: API가 읽는 온라인 피처(Redis), 화면 서버·API가 조회하는 PostgreSQL 데이터. 요청마다 VPN을 지나므로 응답 시간은 VPN을 거친 상태로 잰다.</text>
   </g>
 
   <!-- 범례 -->
