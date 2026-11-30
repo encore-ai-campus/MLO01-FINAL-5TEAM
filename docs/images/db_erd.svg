@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1340 1130" width="1340" height="1130" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" font-size="13" fill="#1F2937">
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
 <rect width="1340" height="1130" fill="#FFFFFF"/>
-<text x="40" y="40" font-size="17" font-weight="700" fill="#0F172A">service DB (스키마 4개)</text>
+<text x="40" y="40" font-size="17" font-weight="700" fill="#0F172A">rec DB (스키마 4개)</text>
 <rect x="40" y="60" width="340" height="300" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="54" y="84" font-size="14" font-weight="700" fill="#334155">catalog 스키마 · 데이터 담당</text>
 <rect x="60" y="100" width="300" height="240" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
@@ -11,7 +11,7 @@
 <text x="116" y="148">product_id</text>
 <text x="348" y="148" text-anchor="end" font-size="12" fill="#64748B">bigint</text>
 <text x="70" y="170" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
-<text x="116" y="170">observed_time_utc</text>
+<text x="116" y="170">observed_at</text>
 <text x="348" y="170" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <text x="70" y="192" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="116" y="192">source_file</text>
@@ -34,7 +34,7 @@
 <text x="434" y="84" font-size="14" font-weight="700" fill="#334155">rec 스키마 · ML 담당</text>
 <rect x="440" y="100" width="320" height="152" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M440,132 L440,106 Q440,100 446,100 L754,100 Q760,100 760,106 L760,132 Z" fill="#1E3A8A"/>
-<text x="452" y="121" font-weight="700" fill="#FFFFFF">recommendation_relation_versions</text>
+<text x="452" y="121" font-weight="700" fill="#FFFFFF">recommendation_relation_version</text>
 <text x="450" y="148" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="496" y="148">retriever_version</text>
 <text x="748" y="148" text-anchor="end" font-size="12" fill="#64748B">text</text>
@@ -44,11 +44,11 @@
 <text x="748" y="192" text-anchor="end" font-size="12" fill="#64748B">text</text>
 <text x="496" y="214">expected_rows</text>
 <text x="748" y="214" text-anchor="end" font-size="12" fill="#64748B">bigint</text>
-<text x="496" y="236">train_cutoff_time_utc</text>
+<text x="496" y="236">train_cutoff_at</text>
 <text x="748" y="236" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <rect x="440" y="320" width="320" height="152" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M440,352 L440,326 Q440,320 446,320 L754,320 Q760,320 760,326 L760,352 Z" fill="#1E3A8A"/>
-<text x="452" y="341" font-weight="700" fill="#FFFFFF">item_neighbors</text>
+<text x="452" y="341" font-weight="700" fill="#FFFFFF">item_neighbor</text>
 <text x="450" y="368" font-size="10.5" font-weight="700" fill="#B45309">PK FK</text>
 <text x="496" y="368">retriever_version</text>
 <text x="748" y="368" text-anchor="end" font-size="12" fill="#64748B">text</text>
@@ -66,7 +66,7 @@
 <text x="834" y="84" font-size="14" font-weight="700" fill="#334155">conversion 스키마 · 서빙 담당</text>
 <rect x="840" y="100" width="340" height="284" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M840,132 L840,106 Q840,100 846,100 L1174,100 Q1180,100 1180,106 L1180,132 Z" fill="#1E3A8A"/>
-<text x="852" y="121" font-weight="700" fill="#FFFFFF">predictions</text>
+<text x="852" y="121" font-weight="700" fill="#FFFFFF">prediction</text>
 <text x="850" y="148" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="896" y="148">prediction_id</text>
 <text x="1168" y="148" text-anchor="end" font-size="12" fill="#64748B">text</text>
@@ -83,7 +83,7 @@
 <text x="1168" y="236" text-anchor="end" font-size="12" fill="#64748B">text</text>
 <text x="896" y="258">session_id</text>
 <text x="1168" y="258" text-anchor="end" font-size="12" fill="#64748B">text</text>
-<text x="896" y="280">event_time_utc</text>
+<text x="896" y="280">occurred_at</text>
 <text x="1168" y="280" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <text x="896" y="302">status</text>
 <text x="1168" y="302" text-anchor="end" font-size="12" fill="#64748B">text</text>
@@ -113,11 +113,11 @@
 <text x="1168" y="708" text-anchor="end" font-size="12" fill="#64748B">integer</text>
 <text x="896" y="730">is_analytics_consented</text>
 <text x="1168" y="730" text-anchor="end" font-size="12" fill="#64748B">boolean</text>
-<text x="896" y="752">consented_at_utc</text>
+<text x="896" y="752">consented_at</text>
 <text x="1168" y="752" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <text x="896" y="774">is_test_account</text>
 <text x="1168" y="774" text-anchor="end" font-size="12" fill="#64748B">boolean</text>
-<text x="896" y="796">deletion_requested_at_utc</text>
+<text x="896" y="796">deletion_requested_at</text>
 <text x="1168" y="796" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <rect x="40" y="420" width="340" height="190" rx="10" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="54" y="444" font-size="14" font-weight="700" fill="#334155">도구별 DB · 도구가 테이블 관리</text>
@@ -152,7 +152,7 @@
 <text x="434" y="554" font-size="14" font-weight="700" fill="#334155">web 스키마 · 장바구니</text>
 <rect x="440" y="570" width="320" height="132" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M440,602 L440,576 Q440,570 446,570 L754,570 Q760,570 760,576 L760,602 Z" fill="#1E3A8A"/>
-<text x="452" y="591" font-weight="700" fill="#FFFFFF">carts</text>
+<text x="452" y="591" font-weight="700" fill="#FFFFFF">cart</text>
 <text x="450" y="618" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="496" y="618">cart_id</text>
 <text x="748" y="618" text-anchor="end" font-size="12" fill="#64748B">uuid</text>
@@ -160,11 +160,11 @@
 <text x="748" y="640" text-anchor="end" font-size="12" fill="#64748B">integer</text>
 <text x="496" y="662">revision</text>
 <text x="748" y="662" text-anchor="end" font-size="12" fill="#64748B">bigint</text>
-<text x="496" y="684">updated_at_utc</text>
+<text x="496" y="684">updated_at</text>
 <text x="748" y="684" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 <rect x="440" y="732" width="320" height="132" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M440,764 L440,738 Q440,732 446,732 L754,732 Q760,732 760,738 L760,764 Z" fill="#1E3A8A"/>
-<text x="452" y="753" font-weight="700" fill="#FFFFFF">cart_lines</text>
+<text x="452" y="753" font-weight="700" fill="#FFFFFF">cart_line</text>
 <text x="450" y="780" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="496" y="780">id</text>
 <text x="748" y="780" text-anchor="end" font-size="12" fill="#64748B">bigint</text>
@@ -178,7 +178,7 @@
 <text x="748" y="846" text-anchor="end" font-size="12" fill="#64748B">integer</text>
 <rect x="440" y="894" width="320" height="176" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M440,926 L440,900 Q440,894 446,894 L754,894 Q760,894 760,900 L760,926 Z" fill="#1E3A8A"/>
-<text x="452" y="915" font-weight="700" fill="#FFFFFF">cart_actions</text>
+<text x="452" y="915" font-weight="700" fill="#FFFFFF">cart_action</text>
 <text x="450" y="942" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="496" y="942">id</text>
 <text x="748" y="942" text-anchor="end" font-size="12" fill="#64748B">bigint</text>
@@ -198,10 +198,10 @@
 <path d="M760,910 L772,910 L772,586 L762,586" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
 <rect x="840" y="842" width="340" height="88" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
 <path d="M840,874 L840,848 Q840,842 846,842 L1174,842 Q1180,842 1180,848 L1180,874 Z" fill="#1E3A8A"/>
-<text x="852" y="863" font-weight="700" fill="#FFFFFF">deleted_users (지운 계정 번호)</text>
+<text x="852" y="863" font-weight="700" fill="#FFFFFF">deleted_user (지운 계정 번호)</text>
 <text x="850" y="890" font-size="10.5" font-weight="700" fill="#B45309">PK</text>
 <text x="896" y="890">account_id</text>
 <text x="1168" y="890" text-anchor="end" font-size="12" fill="#64748B">integer</text>
-<text x="896" y="912">deleted_at_utc</text>
+<text x="896" y="912">deleted_at</text>
 <text x="1168" y="912" text-anchor="end" font-size="12" fill="#64748B">timestamptz</text>
 </svg>

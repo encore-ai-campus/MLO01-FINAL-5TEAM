@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" font-size="13.5" fill="#1F2937">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
+<rect width="1120" height="430" fill="#FFFFFF"/>
+<rect x="40" y="160" width="220" height="84" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.4"/>
+<text x="150" y="188" text-anchor="middle" font-weight="700" font-size="15">홈</text>
+<text x="150" y="210" text-anchor="middle" font-size="12.5">추천: 이번 세션 행동 기준</text>
+<text x="150" y="228" text-anchor="middle" font-size="12.5">쿠폰 띠</text>
+<rect x="380" y="40" width="220" height="84" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.4"/>
+<text x="490" y="68" text-anchor="middle" font-weight="700" font-size="15">상품 목록</text>
+<text x="490" y="90" text-anchor="middle" font-size="12.5">추천: 이번 세션 행동 기준</text>
+<text x="490" y="108" text-anchor="middle" font-size="12.5">쿠폰 띠</text>
+<rect x="380" y="270" width="220" height="84" rx="8" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+<text x="490" y="298" text-anchor="middle" font-weight="700" font-size="15">상품 상세</text>
+<text x="490" y="320" text-anchor="middle" font-size="12.5">추천: 함께 본 상품</text>
+<text x="490" y="338" text-anchor="middle" font-size="12.5">담기 알림 · 바로 구매</text>
+<rect x="740" y="40" width="220" height="84" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.4"/>
+<text x="850" y="68" text-anchor="middle" font-weight="700" font-size="15">장바구니</text>
+<text x="850" y="90" text-anchor="middle" font-size="12.5">추천 줄 없음</text>
+<text x="850" y="108" text-anchor="middle" font-size="12.5">쿠폰 띠 · 구매하기</text>
+<rect x="740" y="270" width="220" height="84" rx="8" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+<text x="850" y="298" text-anchor="middle" font-weight="700" font-size="15">구매 완료</text>
+<text x="850" y="320" text-anchor="middle" font-size="12.5">추천 줄 없음</text>
+<text x="850" y="338" text-anchor="middle" font-size="12.5">"구매함" 표시 뒤 쿠폰 멈춤</text>
+<line x1="260" y1="180" x2="378" y2="100" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="300" y="128" text-anchor="middle" font-size="12.5" fill="#334155">카테고리</text>
+<line x1="260" y1="226" x2="378" y2="300" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="300" y="280" text-anchor="middle" font-size="12.5" fill="#334155">추천 카드</text>
+<line x1="490" y1="124" x2="490" y2="268" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="478" y="200" text-anchor="end" font-size="12.5" fill="#334155">상품·추천 카드</text>
+<line x1="600" y1="290" x2="738" y2="110" stroke="#475569" stroke-width="1.6" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text x="675" y="228" text-anchor="start" font-size="12.5" fill="#334155">장바구니 가기 · 담은 상품</text>
+<line x1="600" y1="312" x2="738" y2="312" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="669" y="304" text-anchor="middle" font-size="12.5" fill="#334155">바로 구매</text>
+<line x1="850" y1="124" x2="850" y2="268" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="890" y="200" text-anchor="middle" font-size="12.5" fill="#334155">구매하기</text>
+<path d="M450,354 C450,392 530,392 530,356" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="490" y="404" text-anchor="middle" font-size="12.5" fill="#334155">함께 본 상품 카드</text>
+<path d="M960,312 H1010 V418 H150 V246" fill="none" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="1010" y="300" text-anchor="middle" font-size="12.5" fill="#334155">홈으로</text>
+<rect x="40" y="40" width="18" height="14" rx="3" fill="#DBEAFE" stroke="#2563EB"/>
+<text x="66" y="52" font-size="12.5">열 때 반영 확인(장바구니는 쿠폰만)</text>
+<rect x="40" y="66" width="18" height="14" rx="3" fill="#FFFFFF" stroke="#64748B"/>
+<text x="66" y="78" font-size="12.5">반영을 기다리지 않음</text>
+<text x="40" y="104" font-size="12" fill="#64748B">모든 화면 위쪽 메뉴에서</text>
+<text x="40" y="120" font-size="12" fill="#64748B">홈·장바구니로 갈 수 있다</text>
+</svg>

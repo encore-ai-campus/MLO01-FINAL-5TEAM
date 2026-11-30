@@ -92,7 +92,7 @@
   <text x="850" y="526" text-anchor="middle" font-size="12.5">마지막 조회까지</text>
   <text x="850" y="544" text-anchor="middle" font-size="12.5">처리됐나?</text>
   <rect x="1050" y="503" width="200" height="54" rx="6" fill="#FFFFFF" stroke="#A16207" stroke-width="1.2"/>
-  <text x="1150" y="526" text-anchor="middle">세션 피처와 관계표로</text>
+  <text x="1150" y="526" text-anchor="middle">세션 피처와 상품 관계 테이블로</text>
   <text x="1150" y="544" text-anchor="middle">추천 계산</text>
 
   <!-- 범례 -->
