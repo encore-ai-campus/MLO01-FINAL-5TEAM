@@ -115,8 +115,7 @@ class ConversionRequests:
         if source == 'replay' and not replay_sample(session_id, self.permille):
             return
         current = actions[-1]
-        inputs = self.calculate(actions, event_time=current['event_time_utc'],
-                                sequence=current['sequence'], event_id=current['event_id'])
+        inputs = self.calculate(actions)
         if not isinstance(inputs, dict) or len(inputs) != 6:
             raise ValueError('Prediction input calculator must return six named inputs')
         user = getattr(event, fields.USER_ID)

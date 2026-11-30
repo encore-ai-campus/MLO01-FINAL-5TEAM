@@ -22,7 +22,7 @@ COMPOSE = ['docker', 'compose', '-p', 'mlo-recent-actions-19-2',
            '-f', str(CODE / 'compose.yaml'), '-f', str(OUTPUT / 'network.json')]
 IMAGE_DOCKER = COMPOSE + ['run', '--no-deps', '--rm']
 DOCKER = IMAGE_DOCKER + ['-v', f'{CODE.as_posix()}:/code:ro']
-CALCULATOR = 'libs.features.purchase_sequence:sequence_inputs'
+CALCULATOR = 'libs.features.redis_purchase_inputs:calculate'
 
 
 def read_topic(topic):
