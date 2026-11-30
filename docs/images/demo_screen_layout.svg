@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 640" width="1120" height="640" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" font-size="12" fill="#1F2937">
+<rect width="1120" height="640" fill="#FFFFFF"/>
+<text x="20" y="40" text-anchor="start" font-size="14" font-weight="700" fill="#1F2937">홈</text>
+<rect x="20" y="50" width="340" height="260" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<rect x="20" y="50" width="340" height="26" rx="6" fill="#F1F5F9" stroke="#475569" stroke-width="1.1"/>
+<text x="30" y="67" text-anchor="start" font-size="12" font-weight="700" fill="#1F2937">쇼핑몰</text>
+<text x="190.0" y="67" text-anchor="middle" font-size="12" font-weight="400" fill="#1F2937">카테고리 메뉴</text>
+<text x="350" y="67" text-anchor="end" font-size="12" font-weight="400" fill="#1F2937">장바구니(2)</text>
+<rect x="30" y="84" width="320" height="22" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1.1" stroke-dasharray="4 3"/>
+<text x="38" y="99" text-anchor="start" font-size="11" font-weight="400" fill="#92400E">쿠폰 띠(대상일 때만)</text>
+<text x="342" y="99" text-anchor="end" font-size="11" font-weight="400" fill="#92400E">닫기 ✕</text>
+<rect x="30" y="114" width="320" height="78" rx="4" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.1"/>
+<text x="38" y="129" text-anchor="start" font-size="11.5" font-weight="700" fill="#1E3A8A">추천 줄 제목(응답 종류마다 다름) · 최대 10개 →</text>
+<rect x="36.0" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="64.4" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="64.4" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="64.4" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="98.8" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="127.19999999999999" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="127.19999999999999" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="127.19999999999999" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="161.6" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="190.0" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="190.0" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="190.0" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="224.39999999999998" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="252.79999999999998" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="252.79999999999998" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="252.79999999999998" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="287.2" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="315.59999999999997" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="315.59999999999997" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="315.59999999999997" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="30" y="202" width="320" height="96" rx="4" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="38" y="220" text-anchor="start" font-size="11.5" font-weight="700" fill="#1F2937">카테고리 바로가기</text>
+<rect x="38" y="232" width="70" height="26" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="73" y="249" text-anchor="middle" font-size="10.5" font-weight="400" fill="#1F2937">스마트폰</text>
+<rect x="116" y="232" width="70" height="26" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="151" y="249" text-anchor="middle" font-size="10.5" font-weight="400" fill="#1F2937">노트북</text>
+<rect x="194" y="232" width="70" height="26" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="229" y="249" text-anchor="middle" font-size="10.5" font-weight="400" fill="#1F2937">가전</text>
+<rect x="272" y="232" width="70" height="26" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="307" y="249" text-anchor="middle" font-size="10.5" font-weight="400" fill="#1F2937">의류</text>
+<text x="390" y="40" text-anchor="start" font-size="14" font-weight="700" fill="#1F2937">상품 목록</text>
+<rect x="390" y="50" width="340" height="260" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<rect x="390" y="50" width="340" height="26" rx="6" fill="#F1F5F9" stroke="#475569" stroke-width="1.1"/>
+<text x="400" y="67" text-anchor="start" font-size="12" font-weight="700" fill="#1F2937">쇼핑몰</text>
+<text x="560.0" y="67" text-anchor="middle" font-size="12" font-weight="400" fill="#1F2937">카테고리 메뉴</text>
+<text x="720" y="67" text-anchor="end" font-size="12" font-weight="400" fill="#1F2937">장바구니(2)</text>
+<rect x="400" y="84" width="320" height="22" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1.1" stroke-dasharray="4 3"/>
+<text x="408" y="99" text-anchor="start" font-size="11" font-weight="400" fill="#92400E">쿠폰 띠(대상일 때만)</text>
+<text x="712" y="99" text-anchor="end" font-size="11" font-weight="400" fill="#92400E">닫기 ✕</text>
+<rect x="400" y="114" width="320" height="78" rx="4" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.1"/>
+<text x="408" y="129" text-anchor="start" font-size="11.5" font-weight="700" fill="#1E3A8A">추천 줄(홈과 같은 규칙)</text>
+<rect x="406.0" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="434.4" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="434.4" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="434.4" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="468.8" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="497.2" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="497.2" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="497.2" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="531.6" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="560.0" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="560.0" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="560.0" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="594.4" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="622.8" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="622.8" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="622.8" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="657.2" y="136" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="685.6" y="154" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="685.6" y="167" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="685.6" y="179" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<text x="408" y="212" text-anchor="start" font-size="11.5" font-weight="700" fill="#1F2937">스마트폰 (카테고리 이름)</text>
+<rect x="408" y="220" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="443" y="233" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="443" y="245" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="486" y="220" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="521" y="233" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="521" y="245" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="564" y="220" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="599" y="233" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="599" y="245" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="642" y="220" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="677" y="233" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="677" y="245" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="408" y="256" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="443" y="269" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="443" y="281" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="486" y="256" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="521" y="269" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="521" y="281" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="564" y="256" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="599" y="269" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="599" y="281" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="642" y="256" width="70" height="30" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="677" y="269" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="677" y="281" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="560.0" y="302" text-anchor="middle" font-size="10.5" font-weight="400" fill="#475569">‹ 이전   1 2 3   다음 ›</text>
+<text x="760" y="40" text-anchor="start" font-size="14" font-weight="700" fill="#1F2937">상품 상세</text>
+<rect x="760" y="50" width="340" height="260" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<rect x="760" y="50" width="340" height="26" rx="6" fill="#F1F5F9" stroke="#475569" stroke-width="1.1"/>
+<text x="770" y="67" text-anchor="start" font-size="12" font-weight="700" fill="#1F2937">쇼핑몰</text>
+<text x="930.0" y="67" text-anchor="middle" font-size="12" font-weight="400" fill="#1F2937">카테고리 메뉴</text>
+<text x="1090" y="67" text-anchor="end" font-size="12" font-weight="400" fill="#1F2937">장바구니(2)</text>
+<text x="772" y="112" text-anchor="start" font-size="13" font-weight="700" fill="#1F2937">브랜드 (상품명·사진 없음)</text>
+<text x="772" y="134" text-anchor="start" font-size="11" font-weight="400" fill="#1F2937">카테고리 경로</text>
+<text x="772" y="158" text-anchor="start" font-size="13" font-weight="700" fill="#1F2937">가격</text>
+<rect x="902" y="162" width="88" height="28" rx="4" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="946" y="180" text-anchor="middle" font-size="10.5" font-weight="400" fill="#1F2937">장바구니 담기</text>
+<rect x="998" y="162" width="88" height="28" rx="4" fill="#1F2937" stroke="#1F2937" stroke-width="1.1"/>
+<text x="1042" y="180" text-anchor="middle" font-size="10.5" font-weight="400" fill="#FFFFFF">바로 구매</text>
+<rect x="960" y="84" width="130" height="30" rx="4" fill="#ECFDF5" stroke="#16A34A" stroke-width="1.1" stroke-dasharray="4 3"/>
+<text x="1025" y="96" text-anchor="middle" font-size="10" font-weight="400" fill="#166534">담기 완료 알림</text>
+<text x="1025" y="109" text-anchor="middle" font-size="10" font-weight="400" fill="#166534">[장바구니 가기]</text>
+<rect x="770" y="210" width="320" height="78" rx="4" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.1"/>
+<text x="778" y="225" text-anchor="start" font-size="11.5" font-weight="700" fill="#1E3A8A">함께 본 상품(지금 상품 기준)</text>
+<rect x="776.0" y="232" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="804.4" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="804.4" y="263" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="804.4" y="275" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="838.8" y="232" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="867.1999999999999" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="867.1999999999999" y="263" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="867.1999999999999" y="275" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="901.6" y="232" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="930.0" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="930.0" y="263" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="930.0" y="275" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="964.4" y="232" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="992.8" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="992.8" y="263" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="992.8" y="275" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<rect x="1027.2" y="232" width="56.8" height="48" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+<text x="1055.6000000000001" y="250" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">브랜드</text>
+<text x="1055.6000000000001" y="263" text-anchor="middle" font-size="9.5" font-weight="400" fill="#1F2937">가격</text>
+<text x="1055.6000000000001" y="275" text-anchor="middle" font-size="9" font-weight="400" fill="#64748B">이유 한 줄</text>
+<text x="20" y="340" text-anchor="start" font-size="14" font-weight="700" fill="#1F2937">장바구니</text>
+<rect x="20" y="350" width="340" height="260" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<rect x="20" y="350" width="340" height="26" rx="6" fill="#F1F5F9" stroke="#475569" stroke-width="1.1"/>
+<text x="30" y="367" text-anchor="start" font-size="12" font-weight="700" fill="#1F2937">쇼핑몰</text>
+<text x="190.0" y="367" text-anchor="middle" font-size="12" font-weight="400" fill="#1F2937">카테고리 메뉴</text>
+<text x="350" y="367" text-anchor="end" font-size="12" font-weight="400" fill="#1F2937">장바구니(2)</text>
+<rect x="30" y="384" width="320" height="22" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1.1" stroke-dasharray="4 3"/>
+<text x="38" y="399" text-anchor="start" font-size="11" font-weight="400" fill="#92400E">쿠폰 띠(대상일 때만)</text>
+<text x="342" y="399" text-anchor="end" font-size="11" font-weight="400" fill="#92400E">닫기 ✕</text>
+<rect x="30" y="414" width="320" height="28" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="38" y="432" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">브랜드 · 카테고리</text>
+<text x="230" y="432" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">수량 1</text>
+<text x="342" y="432" text-anchor="end" font-size="10.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="30" y="448" width="320" height="28" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="38" y="466" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">브랜드 · 카테고리</text>
+<text x="230" y="466" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">수량 1</text>
+<text x="342" y="466" text-anchor="end" font-size="10.5" font-weight="400" fill="#1F2937">가격</text>
+<rect x="30" y="482" width="320" height="28" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="38" y="500" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">브랜드 · 카테고리</text>
+<text x="230" y="500" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">수량 1</text>
+<text x="342" y="500" text-anchor="end" font-size="10.5" font-weight="400" fill="#1F2937">가격 정보 없음</text>
+<rect x="30" y="520" width="320" height="32" rx="4" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="38" y="540" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">합계: 상품 3개 · 가격 합 (가격 없는 상품 1개 제외)</text>
+<rect x="240" y="564" width="110" height="32" rx="4" fill="#1F2937" stroke="#1F2937" stroke-width="1.1"/>
+<text x="295" y="584" text-anchor="middle" font-size="11.5" font-weight="400" fill="#FFFFFF">구매하기</text>
+<text x="38" y="584" text-anchor="start" font-size="10.5" font-weight="400" fill="#64748B">추천 줄 없음</text>
+<text x="390" y="340" text-anchor="start" font-size="14" font-weight="700" fill="#1F2937">구매 완료</text>
+<rect x="390" y="350" width="340" height="260" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<rect x="390" y="350" width="340" height="26" rx="6" fill="#F1F5F9" stroke="#475569" stroke-width="1.1"/>
+<text x="400" y="367" text-anchor="start" font-size="12" font-weight="700" fill="#1F2937">쇼핑몰</text>
+<text x="560.0" y="367" text-anchor="middle" font-size="12" font-weight="400" fill="#1F2937">카테고리 메뉴</text>
+<text x="720" y="367" text-anchor="end" font-size="12" font-weight="400" fill="#1F2937">장바구니(2)</text>
+<text x="560.0" y="414" text-anchor="middle" font-size="13" font-weight="700" fill="#1F2937">구매가 완료되었습니다(결제 없음)</text>
+<rect x="400" y="432" width="320" height="28" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="408" y="450" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">브랜드 · 카테고리</text>
+<text x="712" y="450" text-anchor="end" font-size="10.5" font-weight="400" fill="#1F2937">수량 · 가격</text>
+<rect x="400" y="466" width="320" height="28" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.1"/>
+<text x="408" y="484" text-anchor="start" font-size="10.5" font-weight="400" fill="#1F2937">브랜드 · 카테고리</text>
+<text x="712" y="484" text-anchor="end" font-size="10.5" font-weight="400" fill="#1F2937">수량 · 가격</text>
+<rect x="450" y="540" width="100" height="32" rx="4" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="500" y="560" text-anchor="middle" font-size="11.5" font-weight="400" fill="#1F2937">홈으로</text>
+<rect x="570" y="540" width="100" height="32" rx="4" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="620" y="560" text-anchor="middle" font-size="11.5" font-weight="400" fill="#1F2937">계속 둘러보기</text>
+<text x="760" y="370" text-anchor="start" font-size="13" font-weight="700" fill="#1F2937">읽는 법</text>
+<rect x="760" y="384" width="22" height="14" rx="4" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.1"/>
+<text x="790" y="396" text-anchor="start" font-size="11" font-weight="400" fill="#1F2937">추천 줄(카드가 보이면 노출, 누르면 클릭 기록)</text>
+<rect x="760" y="410" width="22" height="14" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1.1" stroke-dasharray="4 3"/>
+<text x="790" y="422" text-anchor="start" font-size="11" font-weight="400" fill="#1F2937">조건이 맞을 때만 나타나는 띠·알림</text>
+<rect x="760" y="436" width="22" height="14" rx="4" fill="#1F2937" stroke="#1F2937" stroke-width="1.1"/>
+<text x="790" y="448" text-anchor="start" font-size="11" font-weight="400" fill="#1F2937">구매 버튼(결제 없음)</text>
+<text x="760" y="478" text-anchor="start" font-size="11" font-weight="400" fill="#475569">상자는 대략적인 위치만 나타낸다.</text>
+<text x="760" y="496" text-anchor="start" font-size="11" font-weight="400" fill="#475569">크기와 꾸밈은 화면 구현 때 정한다.</text>
+</svg>
