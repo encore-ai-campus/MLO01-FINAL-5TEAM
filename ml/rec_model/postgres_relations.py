@@ -20,8 +20,8 @@ class PostgresRelationReader:
         placeholders = ', '.join(['%s'] * len(neighbors)) or 'NULL'
         query = f"""
             SELECT n.source_item_id, n.neighbor_item_id, n.similarity
-            FROM rec.item_neighbors AS n
-            JOIN rec.recommendation_relation_versions AS v
+            FROM rec.item_neighbor AS n
+            JOIN rec.recommendation_relation_version AS v
               ON n.retriever_version = v.retriever_version
 
             WHERE v.retriever_version = %s AND v.state = 'ready' AND n.source_item_id IN ({placeholders})

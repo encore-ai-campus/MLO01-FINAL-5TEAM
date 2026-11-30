@@ -27,29 +27,29 @@ def load_relations(connection, bundle):
     bundle = Path(bundle)
     manifest = json.loads((bundle / 'manifest.json').read_text(encoding='utf-8'))
     version = manifest['retriever_version']
-    expected = manifest['relation_rows']
+    generation = read_generation_report(bundle)
+    boundary, last_action = relation_times(manifest, generation)
+    expected = generation['support']['relations']
     csv_sha = manifest['checksums']['item_neighbors.csv']
     checksums = manifest['checksums']
     if (not isinstance(version, str) or not version.strip() or type(expected) is not int or expected <= 0
             or any(not isinstance(checksums.get(k), str) or not re.fullmatch(r'[0-9a-f]{64}', checksums[k])
                    for k in ('item_neighbors.csv', 'neighbors.json'))):
         raise ValueError('Invalid relation export manifest')
-    generation = read_generation_report(bundle)
-    boundary, last_action = relation_times(manifest, generation)
     identity = (csv_sha, expected, last_action)
     started = perf_counter()
     with connection.transaction(), connection.cursor() as cursor:
         cursor.execute("""
-            INSERT INTO rec.recommendation_relation_versions
-                (retriever_version, state, source_sha256, expected_rows, train_cutoff_time_utc)
+            INSERT INTO rec.recommendation_relation_version
+                (retriever_version, state, source_sha256, expected_rows, train_cutoff_at)
             VALUES (%s, 'loading', %s, %s, %s) ON CONFLICT DO NOTHING
         """, (version, *identity))
 
     failure = None
     with connection.transaction(), connection.cursor() as cursor:
         cursor.execute("""
-            SELECT state, source_sha256, expected_rows, train_cutoff_time_utc
-            FROM rec.recommendation_relation_versions WHERE retriever_version = %s FOR UPDATE
+            SELECT state, source_sha256, expected_rows, train_cutoff_at
+            FROM rec.recommendation_relation_version WHERE retriever_version = %s FOR UPDATE
         """, (version,))
         state, *stored = cursor.fetchone()
         if state != 'failed' and tuple(stored) != identity:
@@ -63,8 +63,8 @@ def load_relations(connection, bundle):
             if reused:
                 raise
             cursor.execute("""
-                UPDATE rec.recommendation_relation_versions
-                SET state = 'failed', source_sha256 = %s, expected_rows = %s, train_cutoff_time_utc = %s
+                UPDATE rec.recommendation_relation_version
+                SET state = 'failed', source_sha256 = %s, expected_rows = %s, train_cutoff_at = %s
                 WHERE retriever_version = %s
             """, (*identity, version))
             failure = exc
@@ -72,20 +72,20 @@ def load_relations(connection, bundle):
         raise failure
 
     return {
-        'retriever_version': version, 'data_cutoff_utc': boundary.isoformat(),
-        'train_cutoff_time_utc': last_action.isoformat(),
+        'retriever_version': version, 'data_cutoff_at': boundary.isoformat(),
+        'train_cutoff_at': last_action.isoformat(),
         'relation_rows': expected, 'relation_csv_sha256': csv_sha,
         'source_json_sha256': checksums['neighbors.json'], 'json_batch_matches': True,
         'sample_source_ids': sample, 'sample_neighbor_rows': sum(map(len, wanted.values())),
         'batch_lookup_ms': round(lookup_ms, 3), 'elapsed_seconds': round(perf_counter() - started, 3),
         'state': 'ready', 'reused_ready_version': reused,
-        'verified_at_utc': datetime.now(timezone.utc).isoformat(),
+        'verified_at': datetime.now(timezone.utc).isoformat(),
     }
 
 
 def _verify_rows(connection, cursor, bundle, version, identity, json_sha, reused):
     csv_sha, expected, last_action = identity
-    cursor.execute('CREATE TEMP TABLE relation_import (LIKE rec.item_neighbors) ON COMMIT DROP')
+    cursor.execute('CREATE TEMP TABLE relation_import (LIKE rec.item_neighbor) ON COMMIT DROP')
     with (bundle / 'item_neighbors.csv').open('rb') as stream:
         header = stream.readline(4096)
         if header.rstrip(b'\r\n') != COLUMNS.encode('ascii'):
@@ -103,14 +103,14 @@ def _verify_rows(connection, cursor, bundle, version, identity, json_sha, reused
         raise ValueError('Relation CSV row count or version does not match manifest')
 
     if not reused:
-        cursor.execute(f'INSERT INTO rec.item_neighbors ({COLUMNS}) SELECT {COLUMNS} FROM {STAGING}')
+        cursor.execute(f'INSERT INTO rec.item_neighbor ({COLUMNS}) SELECT {COLUMNS} FROM {STAGING}')
         cursor.execute("""
-            UPDATE rec.recommendation_relation_versions
-            SET state = 'ready', source_sha256 = %s, expected_rows = %s, train_cutoff_time_utc = %s
+            UPDATE rec.recommendation_relation_version
+            SET state = 'ready', source_sha256 = %s, expected_rows = %s, train_cutoff_at = %s
             WHERE retriever_version = %s
         """, (csv_sha, expected, last_action, version))
 
-    cursor.execute('SELECT count(*) FROM rec.item_neighbors WHERE retriever_version = %s', (version,))
+    cursor.execute('SELECT count(*) FROM rec.item_neighbor WHERE retriever_version = %s', (version,))
     if cursor.fetchone()[0] != expected:
         raise ValueError('Stored relation row count does not match manifest')
     cursor.execute(f"""

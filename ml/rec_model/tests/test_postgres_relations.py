@@ -12,12 +12,12 @@ class PostgresRelationsTest(unittest.TestCase):
         self.addCleanup(db.close)
         db.executescript("""
             ATTACH DATABASE ':memory:' AS rec;
-            CREATE TABLE rec.recommendation_relation_versions (retriever_version TEXT, state TEXT);
-            CREATE TABLE rec.item_neighbors (retriever_version TEXT, source_item_id INT,
+            CREATE TABLE rec.recommendation_relation_version (retriever_version TEXT, state TEXT);
+            CREATE TABLE rec.item_neighbor (retriever_version TEXT, source_item_id INT,
                 neighbor_item_id INT, similarity REAL, neighbor_rank INT);
-            INSERT INTO rec.recommendation_relation_versions VALUES
+            INSERT INTO rec.recommendation_relation_version VALUES
                 ('v1','ready'), ('v2','ready'), ('v3','loading'), ('v4','failed');
-            INSERT INTO rec.item_neighbors VALUES
+            INSERT INTO rec.item_neighbor VALUES
                 ('v1', 10, 12, 0.3, 2), ('v1', 10, 11, 0.8, 1),
                 ('v2', 10, 13, 0.9, 1), ('v3', 10, 14, 0.7, 1);
         """)

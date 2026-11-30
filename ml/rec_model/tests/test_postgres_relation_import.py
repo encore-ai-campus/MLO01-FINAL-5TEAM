@@ -59,11 +59,11 @@ class PostgresRelationImportTest(unittest.TestCase):
     def test_verified_sorted_batch_and_idempotent_reload(self):
         bundle = self.bundle('normal', 'v1', [(10, 12, 0.3, 2), (10, 11, 0.8, 1), (20, 22, 0.4, 1)])
         report = load_relations(self.connection, bundle)
-        self.assertEqual(report['train_cutoff_time_utc'], '2019-10-31T23:59:56+00:00')
-        self.assertEqual(report['data_cutoff_utc'], '2019-11-01T00:00:00+00:00')
+        self.assertEqual(report['train_cutoff_at'], '2019-10-31T23:59:56+00:00')
+        self.assertEqual(report['data_cutoff_at'], '2019-11-01T00:00:00+00:00')
         self.assertTrue(report['json_batch_matches'])
         self.assertEqual(self.connection.execute(
-            'SELECT train_cutoff_time_utc FROM rec.recommendation_relation_versions WHERE retriever_version=%s',
+            'SELECT train_cutoff_at FROM rec.recommendation_relation_version WHERE retriever_version=%s',
             ('v1',)).fetchone()[0].timestamp(), 1572566396)
         self.assertEqual(report['relation_rows'], 3)
         self.assertEqual(report['sample_neighbor_rows'], 3)
@@ -122,8 +122,8 @@ class PostgresRelationImportTest(unittest.TestCase):
     def assert_unavailable(self, version):
         self.assertEqual(PostgresRelationReader(self.connection, version).get_many([10]), {10: []})
         self.assertEqual(self.connection.execute(
-            'SELECT state FROM rec.recommendation_relation_versions WHERE retriever_version=%s',
+            'SELECT state FROM rec.recommendation_relation_version WHERE retriever_version=%s',
             (version,)).fetchone(), ('failed',))
         self.assertEqual(self.connection.execute(
-            'SELECT count(*) FROM rec.item_neighbors WHERE retriever_version = %s', (version,),
+            'SELECT count(*) FROM rec.item_neighbor WHERE retriever_version = %s', (version,),
         ).fetchone(), (0,))
