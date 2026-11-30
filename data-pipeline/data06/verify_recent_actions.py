@@ -20,14 +20,9 @@ OUTPUT = ROOT / 'data/recent-actions-19-2'
 BOOTSTRAP = '127.0.0.1:39440'
 COMPOSE = ['docker', 'compose', '-p', 'mlo-recent-actions-19-2',
            '-f', str(CODE / 'compose.yaml'), '-f', str(OUTPUT / 'network.json')]
-DOCKER = COMPOSE + ['run', '--no-deps', '--rm', '-v', f'{CODE.as_posix()}:/code:ro']
-
-
-def sample_inputs(actions):
-    """Test double for the separate ML 6-feature package, never used in serving."""
-    return {'action_count': len(actions), 'last_seq': actions[-1]['seq'],
-            'last_sequence': actions[-1]['sequence'], 'last_product': actions[-1]['product_id'],
-            'last_event': actions[-1]['event_id'], 'last_kind': actions[-1]['event_type']}
+IMAGE_DOCKER = COMPOSE + ['run', '--no-deps', '--rm']
+DOCKER = IMAGE_DOCKER + ['-v', f'{CODE.as_posix()}:/code:ro']
+CALCULATOR = 'libs.features.purchase_sequence:sequence_inputs'
 
 
 def read_topic(topic):
@@ -35,13 +30,16 @@ def read_topic(topic):
 
 
 @contextmanager
-def worker(output, name, options):
+def worker(output, name, options, *, image_only=False):
+    docker = IMAGE_DOCKER if image_only else DOCKER
+    code = '/opt/data06' if image_only else '/code'
+    module_path = '$PYTHONPATH' if image_only else '/code:/opt/data06-python'
     script = ('for p in /opt/spark/python/lib/py4j-*-src.zip; do '
-              'export PYTHONPATH="/code:/opt/data06-python:/opt/spark/python/lib/pyspark.zip:$p"; done; '
-              'exec python3 -u /code/stream.py "$@"')
+              f'export PYTHONPATH="{module_path}:/opt/spark/python/lib/pyspark.zip:$p"; done; '
+              f'exec python3 -u {code}/stream.py "$@"')
     log_path = output / f'{name}.log'
     with log_path.open('wb') as log:
-        process = subprocess.Popen(DOCKER + ['--name', name, '--entrypoint', '/bin/sh', 'spark',
+        process = subprocess.Popen(docker + ['--name', name, '--entrypoint', '/bin/sh', 'spark',
                                     '-ec', script, 'recent-actions', *options],
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -86,14 +84,8 @@ def verify():
                         partition=0, timeout=10)
 
     common = ['--run-id', run_id, '--topic', action_topic, '--refined-topic', refined]
-    spark_options = ['--master', 'local[2]', '--driver-memory', '1g',
-                     '--conf', 'spark.jars.ivySettings=/code/ivy.xml',
-                     '--conf', 'spark.jars.ivy=/state/ivy',
-                     '--packages', 'io.delta:delta-spark_2.13:4.4.1,org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0']
     with (output / 'decision.log').open('wb') as log:
-        subprocess.run(DOCKER + ['-e', 'PYTHONPATH=/code:/opt/data06-python',
-                       '--entrypoint', '/opt/spark/bin/spark-submit', 'spark', *spark_options, '/code/stream.py',
-                       '--stage', 'decision', '--decision-publisher', 'driver', *common],
+        subprocess.run(IMAGE_DOCKER + ['spark', '--stage', 'decision', '--decision-publisher', 'driver', *common],
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=160)
     decisions = read_topic(refined)
     assert len(decisions) == len(inputs)
@@ -104,20 +96,20 @@ def verify():
     assert fresh['session_id'] == edge[-1]['event_id']
 
     options = ['--stage', 'redis', '--continuous', '--redis-direct', '--redis-direct-offsets', 'kafka',
-               '--prediction-topic', prediction, '--prediction-input-calculator', 'verify_recent_actions:sample_inputs',
-               '--prediction-input-version', 'local-fixture', '--session-safety-ttl-seconds', '300',
+               '--prediction-topic', prediction, '--prediction-input-calculator', CALCULATOR,
+               '--prediction-input-version', 'local-integration', '--session-safety-ttl-seconds', '300',
                '--replay-prediction-permille', '1000', *common]
     with redis.Redis(host='127.0.0.1', port=36606, decode_responses=True, socket_timeout=5) as client:
         ns = lambda user: f'data06:{run_id}:user:{user}'
         session = lambda row: f"feat:session:{row['event_id']}"
-        with worker(output, f'{run_id}-missing-topic', options) as (process, log):
+        with worker(output, f'{run_id}-missing-topic', options, image_only=True) as (process, log):
             assert process.wait(timeout=75) != 0
             error = log.read_text(encoding='utf-8', errors='replace')
             assert 'Kafka did not acknowledge' in error or 'UNKNOWN_TOPIC' in error or 'MSG_TIMED_OUT' in error, error
             assert not client.exists(ns(71), session(main[0]), session(main[0]) + ':actions')
 
         create_topics(BOOTSTRAP, [topic(prediction)])
-        with worker(output, f'{run_id}-retry', options) as (process, log):
+        with worker(output, f'{run_id}-retry', options, image_only=True) as (process, log):
             def finished():
                 last = client.get(ns(72))
                 return last and json.loads(last)['features']['last_event_id'] == edge[-1]['event_id']
@@ -134,7 +126,18 @@ def verify():
             sent = read_topic(prediction)
             expected = [row['event_id'] for row in [*main[:7], edge[0], edge[1], edge[-1]]]
             assert [row['input_event_id'] for row in sent] == expected
-            assert [row['inputs']['action_count'] for row in sent] == [1, 2, 3, 4, 5, 5, 5, 1, 2, 1]
+            assert [row['inputs']['sequence_actions'] for row in sent] == [1, 2, 3, 4, 5, 5, 5, 1, 2, 1]
+            assert sent[0]['inputs'] == {'sequence_actions': 1, 'same_product_view_run': 1,
+                                         'product_switch_rate': 0, 'returned_to_product': 0,
+                                         'last_pair': 'start', 'product_pattern': 'A'}
+            assert sent[2]['inputs']['last_pair'] == 'view_cart_same'
+            assert sent[2]['inputs']['same_product_view_run'] == 0
+            for request, event in zip(sent, [*main[:7], edge[0], edge[1], edge[-1]], strict=True):
+                assert request['event_id'] == request['input_event_id'] == event['event_id']
+                assert request['sequence'] == event['event_seq']
+                timestamp = datetime.fromisoformat(event['event_time']).isoformat(timespec='milliseconds')
+                timestamp = timestamp.replace('+00:00', 'Z')
+                assert request['event_time_utc'] == request['input_time_utc'] == timestamp
             assert sent[-1]['feature_revision'] == client.hget(session(edge[-1]), 'feature_revision')
 
     report = {'input_records': len(inputs), 'predictions': len(sent), 'prediction_event_ids': expected,
@@ -143,11 +146,17 @@ def verify():
               'exactly_30_minutes_same_session': True, 'over_30_minutes_reset_seq': 1,
               'late_and_duplicate_not_added': True, 'purchase_not_added_and_stops_prediction': True,
               'session_and_list_expire_together': same_expiry, 'session_id': fresh['session_id'],
-              'input_calculator': 'test double'}
+              'input_calculator': CALCULATOR, 'first_prediction_request': sent[0]}
     (output / 'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps(report), flush=True)
 
 
 if __name__ == '__main__':
     os.environ.update(DATA06_KAFKA_PORT='39440', DATA06_REDIS_PORT='36606')
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    (OUTPUT / 'network.json').write_text(json.dumps({
+        'networks': {'default': {'ipam': {'config': [{'subnet': '10.246.19.0/24'}]}}}
+    }), encoding='utf-8')
+    subprocess.run(COMPOSE + ['build', 'spark'], check=True, timeout=600)
+    subprocess.run(COMPOSE + ['up', '-d', '--wait', 'kafka', 'redis'], check=True, timeout=120)
     verify()

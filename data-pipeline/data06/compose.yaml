@@ -38,7 +38,9 @@ services:
       test: ["CMD", "redis-cli", "ping"]
   spark:
     image: ${DATA06_SPARK_IMAGE:-mlo-data06-split-spark:4.2.0}
-    build: .
+    build:
+      context: ../..
+      dockerfile: data-pipeline/data06/Dockerfile
     profiles: ["worker"]
     volumes:
       - state:/state
