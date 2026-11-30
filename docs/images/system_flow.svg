@@ -8,7 +8,7 @@
 
   <rect x="0" y="0" width="1560" height="820" fill="#FFFFFF"/>
   <text x="20" y="38" font-size="20" font-weight="700">요청 경로와 데이터 흐름</text>
-  <text x="20" y="62" font-size="13" fill="#4B5563">실서비스에서는 PostgreSQL, 로그 재생기, 적재·배치·학습(8~10), 객체 저장소가 노트북 클러스터에서, 나머지는 AWS에서 돈다. 번호는 본문 표의 순서다.</text>
+  <text x="20" y="62" font-size="13" fill="#4B5563">실서비스에서는 요청 경로(화면 서버, 추천·구매 전환 예측 API)만 AWS에서, 저장소와 나머지 처리는 노트북 클러스터에서 돈다(실시간 갱신 작업 위치는 구조안에서 정함). 번호는 본문 표의 순서다.</text>
 
   <!-- ===== 열 1: 로그 재생기 ===== -->
   <rect x="20" y="150" width="150" height="82" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
