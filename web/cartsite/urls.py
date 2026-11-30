@@ -4,6 +4,7 @@ from django.views.generic import RedirectView
 from django.views.static import serve
 
 from store import storefront, views
+from store.recommendations import recommendations
 
 
 urlpatterns = [
@@ -12,6 +13,7 @@ urlpatterns = [
     path("store/cart/", storefront.cart, name="store-cart"),
     path("", RedirectView.as_view(pattern_name="store-catalog", permanent=False)),
     path("api/cart/", views.cart_detail, name="cart-detail"),
+    path("api/recommendations/", recommendations, name="recommendations"),
     path("api/cart/add/", views.cart_add, name="cart-add"),
     path("api/cart/update/", views.cart_update, name="cart-update"),
     path("api/cart/remove/", views.cart_remove, name="cart-remove"),

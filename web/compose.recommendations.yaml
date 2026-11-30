@@ -1,0 +1,18 @@
+services:
+  recommendation-api:
+    build: ./recommendation_api
+    networks: [recommendation]
+    secrets: [recommendation_token]
+  web:
+    environment:
+      RECOMMENDATION_API_HOST: recommendation-api:8000
+    networks: [default, recommendation]
+    secrets: [recommendation_token]
+
+networks:
+  recommendation:
+    internal: true
+
+secrets:
+  recommendation_token:
+    file: ./.env.recommendation-token

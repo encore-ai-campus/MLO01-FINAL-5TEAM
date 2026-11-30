@@ -41,6 +41,15 @@ SESSION_COOKIE_NAME = "deskroom_session"
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 CSRF_COOKIE_NAME = "local_cart_csrf"
 CSRF_FAILURE_VIEW = "store.views.csrf_failure"
+RECOMMENDATION_API_HOST = os.environ.get("RECOMMENDATION_API_HOST", "recommendation-api:8000")
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {
+        "store.recommendations": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}
 STATIC_URL = "/static/"
 LANGUAGE_CODE = "ko-kr"
 TIME_ZONE = "Asia/Seoul"
