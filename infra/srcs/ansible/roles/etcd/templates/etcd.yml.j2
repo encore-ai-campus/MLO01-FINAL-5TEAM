@@ -1,0 +1,14 @@
+# Ansible로 관리한다. 수신 포트와 외부 광고 포트는 서로 다를 수 있다.
+name: {{ etcd_name | to_json }}
+data-dir: {{ etcd_data_dir | to_json }}
+listen-client-urls: {{ ('http://' ~ etcd_bind_host ~ ':' ~ etcd_client_port) | to_json }}
+advertise-client-urls: {{ etcd_own_client_url | to_json }}
+listen-peer-urls: {{ ('http://' ~ etcd_bind_host ~ ':' ~ etcd_peer_port) | to_json }}
+initial-advertise-peer-urls: {{ ('http://' ~ etcd_advertised_host ~ ':' ~ etcd_advertised_peer_port) | to_json }}
+initial-cluster: {{ (etcd_initial_cluster_entries | join(',')) | to_json }}
+initial-cluster-token: {{ etcd_cluster_token | to_json }}
+# 최초 세 멤버의 고정된 bootstrap 목록이다. 기존 저장소가 있으면 etcd가 저장된 membership을 사용한다.
+initial-cluster-state: new
+enable-grpc-gateway: true
+logger: zap
+log-outputs: [stderr]

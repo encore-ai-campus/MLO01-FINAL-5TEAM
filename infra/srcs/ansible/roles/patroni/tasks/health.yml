@@ -1,0 +1,27 @@
+---
+- name: Patroni 클러스터 상태 조회
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/cluster"
+    return_content: true
+  register: patroni_cluster_status
+  until: >-
+    patroni_cluster_status.status | default(0) == 200 and
+    patroni_cluster_status.json.members | default([]) | length == 3 and
+    patroni_cluster_status.json.members | default([]) | selectattr('role', 'equalto', 'leader') | list | length == 1 and
+    patroni_cluster_status.json.members | default([]) | selectattr('state', 'in', ['running', 'streaming']) | list | length == 3
+  retries: "{{ patroni_health_retries }}"
+  delay: "{{ patroni_health_delay }}"
+  changed_when: false
+
+- name: 현재 Primary 주소 준비
+  ansible.builtin.set_fact:
+    # 자기 노드가 리더이면 로컬 API를 쓰고 다른 리더의 광고 주소는 유지한다.
+    patroni_leader_api: "{{ patroni_local_api if patroni_observed_leader.name == patroni_name else (patroni_observed_leader.api_url | regex_replace('/patroni/?$', '') | regex_replace('/+$', '')) }}"
+    patroni_observed_names: "{{ patroni_cluster_status.json.members | map(attribute='name') | sort | list }}"
+  vars:
+    patroni_observed_leader: "{{ patroni_cluster_status.json.members | selectattr('role', 'equalto', 'leader') | first }}"
+
+- name: 클러스터 노드 목록 대조
+  ansible.builtin.assert:
+    that: patroni_observed_names == patroni_expected_names | sort
+    fail_msg: 인벤토리와 실제 Patroni 멤버가 다르다.

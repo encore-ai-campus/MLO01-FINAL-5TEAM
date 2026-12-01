@@ -1,0 +1,19 @@
+[Unit]
+Description=PostgreSQL managed by Patroni
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ postgresql_user }}
+Group={{ postgresql_group }}
+RuntimeDirectory=postgresql
+ExecStart={{ patroni_env_dir }}/bin/patroni {{ patroni_config_file }}
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

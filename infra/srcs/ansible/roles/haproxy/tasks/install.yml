@@ -1,0 +1,90 @@
+---
+# inspect를 통과한 대상만 설치한다. OS 기본 HAProxy 패키지와 설정은 변경하지 않는다.
+- name: HAProxy 전용 그룹 준비
+  ansible.builtin.group:
+    name: "{{ haproxy_group }}"
+    system: true
+
+- name: HAProxy 전용 사용자 준비
+  ansible.builtin.user:
+    name: "{{ haproxy_user }}"
+    group: "{{ haproxy_group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: HAProxy 설치와 설정 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ haproxy_install_dir }}/sbin"
+    - "{{ haproxy_build_dir }}"
+    - "{{ haproxy_config_dir }}"
+
+- name: 고정 버전 HAProxy 바이너리 확인
+  ansible.builtin.stat:
+    path: "{{ haproxy_binary }}"
+  register: haproxy_binary_stat
+
+- name: 필요한 경우 HAProxy 소스 빌드
+  when: not haproxy_binary_stat.stat.exists
+  block:
+    - name: 빌드 도구 설치
+      ansible.builtin.apt:
+        name: [build-essential, ca-certificates]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        policy_rc_d: 101
+
+    - name: 공식 HAProxy 소스 다운로드와 해시 확인
+      ansible.builtin.get_url:
+        url: "{{ haproxy_source_url }}"
+        dest: "{{ haproxy_build_dir }}/source.tar.gz"
+        checksum: "sha256:{{ haproxy_source_sha256 }}"
+        mode: '0644'
+
+    - name: HAProxy 소스 압축 해제
+      ansible.builtin.unarchive:
+        src: "{{ haproxy_build_dir }}/source.tar.gz"
+        dest: "{{ haproxy_build_dir }}"
+        remote_src: true
+        creates: "{{ haproxy_build_dir }}/haproxy-{{ haproxy_version }}/Makefile"
+
+    - name: TLS·PCRE·Lua 없는 HAProxy 빌드
+      ansible.builtin.command:
+        argv:
+          - make
+          - "-j{{ haproxy_build_jobs }}"
+          - TARGET=linux-glibc
+          - USE_OPENSSL=
+          - USE_PCRE=
+          - USE_PCRE2=
+          - USE_LUA=
+        chdir: "{{ haproxy_build_dir }}/haproxy-{{ haproxy_version }}"
+        creates: "{{ haproxy_build_dir }}/haproxy-{{ haproxy_version }}/haproxy"
+
+    - name: 빌드한 HAProxy 바이너리 배치
+      ansible.builtin.copy:
+        src: "{{ haproxy_build_dir }}/haproxy-{{ haproxy_version }}/haproxy"
+        dest: "{{ haproxy_binary }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0755'
+
+- name: 설치한 HAProxy 버전 확인
+  ansible.builtin.command:
+    argv: ["{{ haproxy_binary }}", -v]
+  register: haproxy_installed_version
+  changed_when: false
+  check_mode: false
+
+- name: 요청 버전과 HAProxy 바이너리 대조
+  ansible.builtin.assert:
+    that: haproxy_installed_version.stdout is search('HAProxy version ' ~ (haproxy_version | regex_escape) ~ '(?:[ -]|$)')
+    fail_msg: 설치된 HAProxy 버전이 요청한 고정 버전과 다르다. 자동 업그레이드·다운그레이드는 수행하지 않는다.

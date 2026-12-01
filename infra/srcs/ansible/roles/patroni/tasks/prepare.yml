@@ -1,0 +1,134 @@
+---
+- name: 상태 기록과 HA 구성의 비교 기준 준비
+  ansible.builtin.set_fact:
+    postgresql_bin_dir: "{{ postgresql_bin_dir }}"
+    postgresql_data_dir: "{{ postgresql_data_dir }}"
+    postgresql_version: "{{ postgresql_version }}"
+    postgresql_user: "{{ postgresql_user }}"
+    postgresql_group: "{{ postgresql_group }}"
+    postgresql_superuser: "{{ postgresql_superuser }}"
+    postgresql_port: "{{ postgresql_port }}"
+    postgresql_advertised_host: "{{ postgresql_advertised_host }}"
+    postgresql_advertised_port: "{{ postgresql_advertised_port }}"
+    patroni_advertised_host: "{{ patroni_advertised_host }}"
+    patroni_advertised_port: "{{ patroni_advertised_port }}"
+    patroni_port: "{{ patroni_port }}"
+    patroni_local_host: "{{ '127.0.0.1' if patroni_bind_host == '0.0.0.0' else patroni_bind_host }}"
+    patroni_local_api: "http://{{ '127.0.0.1' if patroni_bind_host == '0.0.0.0' else patroni_bind_host }}:{{ patroni_port }}"
+    postgresql_superuser_password: "{{ postgresql_superuser_password }}"
+    postgresql_local_host: "{{ '127.0.0.1' if postgresql_bind_host == '0.0.0.0' else postgresql_bind_host }}"
+    patroni_expected_manifest:
+      schema: 1
+      cluster: "{{ patroni_cluster_name }}"
+      namespace: "{{ patroni_namespace }}"
+      node: "{{ patroni_name }}"
+      data_dir: "{{ postgresql_data_dir }}"
+      postgresql_endpoint: "{{ postgresql_advertised_host }}:{{ postgresql_advertised_port }}"
+      rest_endpoint: "{{ patroni_advertised_host }}:{{ patroni_advertised_port }}"
+      postgresql_listen: "{{ postgresql_bind_host }}:{{ postgresql_port }}"
+      rest_listen: "{{ patroni_bind_host }}:{{ patroni_port }}"
+      postgres_version: "{{ postgresql_version }}"
+      patroni_version: "{{ patroni_version }}"
+    patroni_etcd_endpoints: []
+    patroni_etcd_query_endpoints: []
+    patroni_expected_names: []
+    patroni_hba:
+      - local all all peer
+      - "host all {{ postgresql_superuser }} {{ '127.0.0.1' if postgresql_bind_host == '0.0.0.0' else postgresql_bind_host }}/32 scram-sha-256"
+  no_log: true
+
+- name: PostgreSQL 그룹의 명시 이름 목록 준비
+  ansible.builtin.set_fact:
+    patroni_expected_names: "{{ patroni_expected_names + [hostvars[item].patroni_name | default(item)] }}"
+  loop: "{{ groups[postgresql_inventory_group] | sort }}"
+
+- name: 환경별 HBA 선행 규칙 반영
+  ansible.builtin.set_fact:
+    patroni_hba: "{{ patroni_extra_pg_hba + patroni_hba }}"
+
+- name: 중복 Patroni 이름 거부
+  ansible.builtin.assert:
+    that: patroni_expected_names | unique | list | length == 3
+
+# 광고 목록은 클러스터 공통 기준이고, 접속 목록은 실행 노드에 따라 달라진다.
+- name: 독립 etcd 그룹의 광고 주소와 실제 접속 주소 준비
+  ansible.builtin.set_fact:
+    patroni_etcd_endpoints: "{{ patroni_etcd_endpoints + [patroni_etcd_advertised_endpoint] }}"
+    patroni_etcd_query_endpoints: "{{ patroni_etcd_query_endpoints + [patroni_etcd_query_endpoint] }}"
+  vars:
+    patroni_etcd_advertised_endpoint: "{{ (hostvars[item].etcd_advertised_host | default(hostvars[item].ansible_host)) ~ ':' ~ (hostvars[item].etcd_advertised_client_port | default(2379) | string) }}"
+    patroni_etcd_query_endpoint: "{{ (hostvars[item].etcd_local_host ~ ':' ~ (hostvars[item].etcd_client_port | string)) if item == inventory_hostname else patroni_etcd_advertised_endpoint }}"
+  loop: "{{ groups[patroni_etcd_inventory_group] | sort }}"
+
+- name: 기존 DCS 식별 검사에 사용할 접속 주소 준비
+  ansible.builtin.set_fact:
+    patroni_dcs_query_endpoint: "{{ (etcd_local_host ~ ':' ~ (etcd_client_port | string)) if inventory_hostname in groups[patroni_etcd_inventory_group] else patroni_etcd_query_endpoints[0] }}"
+
+- name: 복제와 rewind에 필요한 출발지 설정
+  ansible.builtin.set_fact:
+    patroni_hba: "{{ patroni_hba + ['host replication ' ~ postgresql_replication_user ~ ' ' ~ item ~ ' scram-sha-256', 'host postgres ' ~ postgresql_superuser ~ ' ' ~ item ~ ' scram-sha-256'] }}"
+  loop: "{{ postgresql_replication_cidrs }}"
+
+- name: 승인된 앱 접속 출발지 설정
+  ansible.builtin.set_fact:
+    patroni_hba: "{{ patroni_hba + ['host all all ' ~ item ~ ' scram-sha-256'] }}"
+  loop: "{{ postgresql_client_cidrs }}"
+
+- name: Patroni 설정 값 구성
+  ansible.builtin.set_fact:
+    patroni_configuration:
+      scope: "{{ patroni_cluster_name }}"
+      namespace: "{{ patroni_namespace }}"
+      name: "{{ patroni_name }}"
+      restapi:
+        listen: "{{ patroni_bind_host }}:{{ patroni_port }}"
+        connect_address: "{{ patroni_advertised_host }}:{{ patroni_advertised_port }}"
+      etcd3:
+        hosts: "{{ patroni_etcd_query_endpoints | join(',') }}"
+        protocol: http
+        # 멤버 자동 검색이 로컬 접속 주소를 Windows 광고 주소로 되돌리지 않게 한다.
+        use_proxies: true
+      bootstrap:
+        dcs: "{{ patroni_dynamic_config }}"
+        initdb:
+          - encoding: UTF8
+          - data-checksums
+        pg_hba: "{{ patroni_hba }}"
+      postgresql:
+        listen: "{{ postgresql_bind_host }}:{{ postgresql_port }}"
+        connect_address: "{{ postgresql_advertised_host }}:{{ postgresql_advertised_port }}"
+        data_dir: "{{ postgresql_data_dir }}"
+        bin_dir: "{{ postgresql_bin_dir }}"
+        pgpass: "{{ patroni_config_dir }}/pgpass"
+        pg_hba: "{{ patroni_hba }}"
+        authentication:
+          superuser:
+            username: "{{ postgresql_superuser }}"
+            password: "{{ postgresql_superuser_password }}"
+          replication:
+            username: "{{ postgresql_replication_user }}"
+            password: "{{ postgresql_replication_password }}"
+        parameters:
+          unix_socket_directories: /var/run/postgresql
+      watchdog:
+        mode: "off"
+  no_log: true
+
+- name: 슬롯 동기화 역할 변경 및 종료 훅 연결
+  ansible.builtin.set_fact:
+    patroni_configuration: "{{ patroni_configuration | combine({'postgresql': {'callbacks': {'on_role_change': '/usr/local/bin/pg-slotsync'}, 'before_stop': '/usr/local/bin/pg-slotsync --drain-logical'}}, recursive=true) }}"
+  when: patroni_slotsync_enabled
+  no_log: true
+
+- name: 세 노드의 공통 클러스터 정책 대조
+  ansible.builtin.assert:
+    that:
+      - patroni_configuration.scope == hostvars[groups[postgresql_inventory_group][0]].patroni_configuration.scope
+      - patroni_configuration.namespace == hostvars[groups[postgresql_inventory_group][0]].patroni_configuration.namespace
+      - patroni_etcd_endpoints == hostvars[groups[postgresql_inventory_group][0]].patroni_etcd_endpoints
+      - (patroni_configuration.etcd3 | dict2items | rejectattr('key', 'equalto', 'hosts') | list) == (hostvars[groups[postgresql_inventory_group][0]].patroni_configuration.etcd3 | dict2items | rejectattr('key', 'equalto', 'hosts') | list)
+      - patroni_configuration.bootstrap.dcs == hostvars[groups[postgresql_inventory_group][0]].patroni_configuration.bootstrap.dcs
+      - patroni_configuration.postgresql.authentication == hostvars[groups[postgresql_inventory_group][0]].patroni_configuration.postgresql.authentication
+      - postgresql_version == hostvars[groups[postgresql_inventory_group][0]].postgresql_version
+    fail_msg: 클러스터 이름·namespace·복제 정책·인증·버전은 PostgreSQL 세 노드에 일치해야 한다.
+  no_log: true

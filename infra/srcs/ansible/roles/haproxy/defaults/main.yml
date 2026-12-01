@@ -1,0 +1,32 @@
+---
+# 공식 3.2 LTS 배포 파일을 고정한다. 버전을 바꾸면 해시도 함께 확인한다.
+haproxy_version: "3.2.26"
+haproxy_source_url: "https://www.haproxy.org/download/3.2/src/haproxy-{{ haproxy_version }}.tar.gz"
+haproxy_source_sha256: 760ef35fafc1e05844e73ad07e138e9e96fddbf5de02f606249c027f754827da
+haproxy_install_dir: "/opt/haproxy-{{ haproxy_version }}"
+haproxy_binary: "{{ haproxy_install_dir }}/sbin/haproxy"
+haproxy_build_dir: "/var/cache/haproxy-build-{{ haproxy_version }}"
+haproxy_config_dir: /etc/haproxy-postgresql
+haproxy_config_file: "{{ haproxy_config_dir }}/haproxy.cfg"
+haproxy_managed_record: "{{ haproxy_config_dir }}/managed.json"
+haproxy_service_name: haproxy-postgresql
+haproxy_user: haproxy
+haproxy_group: haproxy
+haproxy_inventory_group: haproxy
+postgresql_inventory_group: postgresql
+
+haproxy_bind_host: 0.0.0.0
+haproxy_cdc_profile: false
+haproxy_rw_port: 5000
+haproxy_ro_port: 5001
+# 내장 기본값이 아니라 HAProxy 공식 기본 구성 예제의 시작값이다.
+# https://www.haproxy.com/blog/the-four-essential-sections-of-an-haproxy-configuration
+haproxy_timeout_connect: 10s
+haproxy_timeout_client: 1m
+haproxy_timeout_server: 1m
+# 공식 서버 상태 검사의 기본값을 변수로 노출한다.
+haproxy_check_interval: 2s
+haproxy_check_fall: 3
+haproxy_check_rise: 2
+haproxy_start_timeout: 60
+haproxy_build_jobs: 2

@@ -1,0 +1,38 @@
+---
+- name: HAProxy 순차 적용 조건 확인
+  ansible.builtin.assert:
+    that: ansible_play_batch | length == 1
+    fail_msg: HAProxy 서비스 적용은 serial 1인 play에서 수행한다.
+
+- name: 남아 있는 HAProxy 적용 대기 기록 확인
+  ansible.builtin.stat:
+    path: "{{ haproxy_config_dir }}/{{ item }}"
+  loop: [restart-required, reload-required]
+  register: haproxy_pending
+
+- name: 적용 전 HAProxy 구성 검증
+  ansible.builtin.command:
+    argv: ["{{ haproxy_binary }}", -c, -f, "{{ haproxy_config_file }}"]
+  changed_when: false
+  check_mode: false
+
+# 한 번의 서비스 관리 작업으로 시작·reload·restart 중 필요한 동작만 수행한다.
+- name: HAProxy 서비스 시작 또는 변경 적용
+  ansible.builtin.systemd_service:
+    name: "{{ haproxy_service_name }}"
+    enabled: true
+    daemon_reload: "{{ haproxy_pending.results[0].stat.exists }}"
+    state: "{{ 'restarted' if haproxy_pending.results[0].stat.exists else ('reloaded' if haproxy_pending.results[1].stat.exists else 'started') }}"
+
+- name: HAProxy 수신 포트 응답 대기
+  ansible.builtin.wait_for:
+    host: "{{ '127.0.0.1' if haproxy_bind_host == '0.0.0.0' else haproxy_bind_host }}"
+    port: "{{ item }}"
+    timeout: "{{ haproxy_start_timeout }}"
+  loop: ["{{ haproxy_rw_port }}", "{{ haproxy_ro_port }}"]
+
+- name: 정상 적용 후 HAProxy 대기 기록 정리
+  ansible.builtin.file:
+    path: "{{ haproxy_config_dir }}/{{ item }}"
+    state: absent
+  loop: [restart-required, reload-required]

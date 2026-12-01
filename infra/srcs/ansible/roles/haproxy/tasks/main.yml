@@ -1,0 +1,23 @@
+---
+- name: HAProxy 단독 실행의 순차 처리 확인
+  ansible.builtin.assert:
+    that: ansible_play_batch | length == 1
+    fail_msg: HAProxy main은 serial 1인 play에서 실행한다. 상위 구축은 준비 후 service만 순차 호출한다.
+
+- name: HAProxy 입력 검사
+  ansible.builtin.import_tasks: validate.yml
+
+- name: 기존 HAProxy 구성 확인
+  ansible.builtin.import_tasks: inspect.yml
+
+- name: HAProxy 바이너리 준비
+  ansible.builtin.import_tasks: install.yml
+
+- name: HAProxy 설정과 서비스 준비
+  ansible.builtin.import_tasks: configure.yml
+
+- name: HAProxy 순차 적용
+  ansible.builtin.import_tasks: service.yml
+
+- name: HAProxy 상태 확인
+  ansible.builtin.import_tasks: verify.yml
