@@ -9,8 +9,9 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from kafka import KafkaProducer
-from kafka.admin import KafkaAdminClient, NewTopic
+from confluent_kafka.admin import NewTopic
+
+from tool_kafka import acknowledged_producer, create_topics, send_record
 
 from benchmark_refined import BOOTSTRAP, COMPOSE, ENVIRONMENT, ROOT, event_topic_configs
 from reco.prediction_labels import build_labels, read_visits, visit_events, write_labels
@@ -74,11 +75,10 @@ def run(database, tables, destination):
     assert data_receipt(database, 'local')['manifest_sha256'] == receipt['manifest_sha256']
     inputs, expected = fixture(database, visits, run_id)
     command('01-kafka', ['up', '-d', '--wait', 'kafka'])
-    with closing(KafkaAdminClient(bootstrap_servers=BOOTSTRAP)) as admin:
-        admin.create_topics([NewTopic(run_id, 2, 1, topic_configs=event_topic_configs(1))])
-    with closing(KafkaProducer(bootstrap_servers=BOOTSTRAP, acks='all', enable_idempotence=True)) as producer:
+    create_topics(BOOTSTRAP, [NewTopic(run_id, 2, 1, config=event_topic_configs(1))])
+    with acknowledged_producer(BOOTSTRAP) as producer:
         for record in inputs + inputs[:1]:
-            producer.send(run_id, key=record['log_id'].encode(), value=json.dumps(record).encode()).get(timeout=15)
+            send_record(producer, run_id, key=record['log_id'].encode(), value=json.dumps(record).encode(), timeout=15)
     for stage in ('ingest', 'inspect'):
         output = command(f'02-{stage}', ['run', '--no-deps', '--rm', 'spark', '--feedback-stage', stage,
                                          '--run-id', run_id, '--topic', run_id])

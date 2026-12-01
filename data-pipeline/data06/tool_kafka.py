@@ -6,7 +6,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, Topi
 from confluent_kafka.admin import AdminClient
 
 
-def open_consumer(bootstrap):
+def open_consumer(bootstrap, *, committed=False):
     return Consumer({
         'bootstrap.servers': bootstrap,
         'group.id': 'data06-tool-read-only',
@@ -15,6 +15,7 @@ def open_consumer(bootstrap):
         'allow.auto.create.topics': False,
         'auto.offset.reset': 'error',
         'enable.partition.eof': True,
+        'isolation.level': 'read_committed' if committed else 'read_uncommitted',
     })
 
 

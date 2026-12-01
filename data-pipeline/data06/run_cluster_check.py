@@ -6,12 +6,13 @@ import subprocess
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from pathlib import Path
 from urllib.request import urlopen
 from uuid import uuid4
 
-from kafka.admin import KafkaAdminClient
+from confluent_kafka.admin import AdminClient
+
+from tool_kafka import topic_metadata
 
 from benchmark_refined import ROOT, WORKERS, Workload, read_topic, read_window, wall_ms
 from run_load_failure_check import compare_sinks
@@ -31,9 +32,9 @@ def compose(*args, capture=False):
 
 
 def partitions(topic):
-    with closing(KafkaAdminClient(bootstrap_servers=BOOTSTRAP, request_timeout_ms=8000)) as admin:
-        return {p['partition']: {key: p[key] for key in ('leader', 'replicas', 'isr')}
-                for p in admin.describe_topics([topic])[0]['partitions']}
+    admin = AdminClient({'bootstrap.servers': BOOTSTRAP})
+    return {partition.id: {'leader': partition.leader, 'replicas': partition.replicas, 'isr': partition.isrs}
+            for partition in topic_metadata(admin, topic, timeout=8).partitions.values()}
 
 
 def spark_workers():

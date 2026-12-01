@@ -1,8 +1,10 @@
 """Join local prediction logs to mature visits and timestamped purchases."""
 import json
 import sqlite3
+from bisect import bisect_right
+from collections import defaultdict
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pyarrow as pa
@@ -45,7 +47,43 @@ def replay_timestamp(value):
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
-def classify(log, predicted, visit, events):
+def marked_late_visits(visits, records):
+    """Resolve late records with no session ID from the replay user's session interval."""
+    flagged = set()
+    if not records:
+        return flagged
+    by_user = defaultdict(list)
+    for visit_id, visit in visits.items():
+        by_user[str(visit['user_id'])].append((visit['started_at'], visit_id))
+    for intervals in by_user.values():
+        intervals.sort()
+    for record in records:
+        source = record.get('source', 'replay')
+        is_replay = source == 'replay' or (isinstance(source, str) and source.endswith('.csv.gz'))
+        if record.get('status', record.get('judge_result')) != 'late' or not is_replay:
+            continue
+        run_id = record.get('replay_run_id') or record.get('run_id')
+        if not run_id:
+            raise ValueError('Late replay events require a replay run ID')
+        user_id = str(record['user_id'])
+        visit_id = record.get('session_id')
+        if visit_id in visits and str(visits[visit_id]['user_id']) == user_id:
+            flagged.add((run_id, visit_id))
+            continue
+        intervals = by_user.get(user_id, ())
+        raw_time = record.get('event_time_utc') or record.get('event_time')
+        at = replay_timestamp(raw_time) if isinstance(raw_time, str) else raw_time
+        if at is None:
+            raise ValueError('Late replay events without a session ID require an event time')
+        index = bisect_right(intervals, at, key=lambda pair: pair[0]) - 1
+        if index >= 0:
+            _, candidate = intervals[index]
+            if at <= visits[candidate]['last_event_at'] + timedelta(minutes=30):
+                flagged.add((run_id, candidate))
+    return flagged
+
+
+def classify(log, predicted, visit, events, *, has_late_events=False):
     if log['source'] != 'replay':
         return None, 'excluded', log['source'], None
     if visit is None:
@@ -54,6 +92,8 @@ def classify(log, predicted, visit, events):
         return None, 'excluded', 'user_mismatch', None
     if not visit['started_at'] <= predicted <= visit['watermark']:
         return None, 'excluded', 'outside_observed_visit', None
+    if has_late_events or visit.get('has_late_events', False):
+        return None, 'excluded', 'late_event_in_visit', None
     if not visit['is_closed']:
         return None, 'pending', 'visit_open', None
     if predicted >= visit['closed_at']:
@@ -62,13 +102,17 @@ def classify(log, predicted, visit, events):
     if predicted in purchased:
         return None, 'excluded', 'purchase_at_prediction_time', None
     future = next((at for at in purchased if at > predicted), None)
+    complete_before = visit.get('complete_before_utc', visit['watermark'])
+    if future is None and (complete_before is None or complete_before <= visit['closed_at']):
+        return None, 'pending', 'completion_boundary_not_past_close', None
     return int(future is not None), 'final', None, future
 
 
-def build_labels(logs, visits, database):
+def build_labels(logs, visits, database, *, late_records=()):
     result = []
     keys = set()
     histories = {}
+    late_visits = marked_late_visits(visits, late_records)
     with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
         for log in logs:
             if log['log_type'] != 'prediction':
@@ -83,9 +127,12 @@ def build_labels(logs, visits, database):
             eligible = (log['source'] == 'replay' and visit and visit['is_closed']
                         and log['user_id'] == str(visit['user_id'])
                         and visit['started_at'] <= predicted < visit['closed_at'])
-            if eligible and visit_id not in histories:
+            has_late_events = ((key[0], visit_id) in late_visits
+                               or (visit is not None and visit.get('has_late_events', False)))
+            if eligible and not has_late_events and visit_id not in histories:
                 histories[visit_id] = visit_events(connection, visit)
-            label, state, reason, purchase = classify(log, predicted, visit, histories.get(visit_id, ()))
+            label, state, reason, purchase = classify(log, predicted, visit, histories.get(visit_id, ()),
+                                                      has_late_events=has_late_events)
             result.append({
                 'replay_run_id': key[0], 'prediction_id': key[1], 'request_id': log['request_id'],
                 'visit_id': visit_id, 'user_id': log['user_id'], 'source': log['source'],

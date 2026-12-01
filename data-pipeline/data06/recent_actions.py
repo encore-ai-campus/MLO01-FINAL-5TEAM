@@ -51,6 +51,16 @@ def replay_sample(session_id, permille):
     return int.from_bytes(digest[:8], 'big') % 1000 < permille
 
 
+def actions_from_history(history, session_id):
+    actions = []
+    for row in history:
+        if row['session_start_event_id'] == session_id:
+            actions = advance_actions(actions, event_id=row['event_id'], product_id=row['product_id'],
+                                      event_type=row['event_type'], sequence=row['event_seq'],
+                                      event_time=row['event_time'])
+    return actions
+
+
 def restore_session_lists(client, run_id, users, ttl):
     snapshots = []
     for state in users.values():
@@ -58,15 +68,9 @@ def restore_session_lists(client, run_id, users, ttl):
         key, list_key = session_keys(session_id)
         if client.hget(key, 'run_id') not in (None, run_id):
             raise ValueError('Use a separate Redis database for each replay')
-        actions = []
-        purchased = False
-        for row in state['history']:
-            if row['session_start_event_id'] == session_id:
-                actions = advance_actions(actions, event_id=row['event_id'], product_id=row['product_id'],
-                                          event_type=row['event_type'], sequence=row['event_seq'],
-                                          event_time=row['event_time'])
-                purchased |= row['event_type'] == 'purchase'
-        state['session_purchased'] = purchased
+        actions = actions_from_history(state['history'], session_id)
+        state['session_purchased'] = any(row['session_start_event_id'] == session_id and
+                                         row['event_type'] == 'purchase' for row in state['history'])
         state['recent_action_seq'] = actions[-1]['seq'] if actions else 0
         partition, offset = state['origin_partition'], state['origin_offset']
         revision = f'{run_id}:{partition}:{offset}' if offset is not None else ''
@@ -113,7 +117,7 @@ class ConversionRequests:
         if source not in ('web', 'loadtest'):
             source = getattr(event, 'origin_type', None) or 'replay'
         if source == 'replay' and not replay_sample(session_id, self.permille):
-            return
+            return False
         current = actions[-1]
         inputs = self.calculate(actions)
         if not isinstance(inputs, dict) or len(inputs) != 6:
@@ -135,3 +139,4 @@ class ConversionRequests:
         key = str(user) if source == 'replay' else raw_session
         self.send(self.producer, self.topic, key=key.encode(), value=json.dumps(message, allow_nan=False).encode(),
                   timeout=30)
+        return True
