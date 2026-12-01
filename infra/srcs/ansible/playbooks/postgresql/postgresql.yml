@@ -1,0 +1,151 @@
+---
+- name: 전체 구축의 check-mode 제한
+  hosts: postgresql:etcd:haproxy
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: 불완전한 초기화 대신 전용 검증 안내
+      ansible.builtin.assert:
+        that: not ansible_check_mode
+        fail_msg: 구축 --check는 지원하지 않는다. 문법은 --syntax-check, 상태는 verify-postgresql.yml로 검사한다.
+
+- ansible.builtin.import_playbook: postgresql-preflight.yml
+
+- name: etcd 설치와 최초 기동
+  hosts: etcd
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  tasks:
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: install
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: configure
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: start
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: record
+
+- name: 기존 etcd 설정 순차 적용
+  hosts: etcd
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: apply
+
+- name: PostgreSQL와 Patroni 설치 및 클러스터 기동
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: dcs-check
+    - ansible.builtin.import_role:
+        name: postgresql
+        tasks_from: install
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: install
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: configure
+    - name: Bootstrap the first inventory member only on a fresh cluster
+      ansible.builtin.include_role:
+        name: patroni
+        tasks_from: service
+      when:
+        - inventory_hostname == groups.postgresql[0]
+        - not (groups.postgresql | map('extract', hostvars, 'patroni_had_database') | select | list)
+    - name: Start replicas or reconcile the existing cluster
+      ansible.builtin.include_role:
+        name: patroni
+        tasks_from: service
+      when: inventory_hostname != groups.postgresql[0] or (groups.postgresql | map('extract', hostvars, 'patroni_had_database') | select | list | length > 0)
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: record
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: health
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: dynamic
+    - name: 모든 노드가 DCS 변경을 읽을 시간 확보
+      ansible.builtin.pause:
+        seconds: "{{ patroni_loop_wait + 1 }}"
+      when: patroni_current_dynamic.json | combine(patroni_dynamic_config, recursive=true) != patroni_current_dynamic.json
+      run_once: true
+
+- name: 설정 증감에 맞는 첫 번째 역할 순차 재시작
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    patroni_restart_role: "{{ 'primary' if patroni_primary_first else 'replica' }}"
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: apply
+
+- name: 설정 증감에 맞는 두 번째 역할 순차 재시작
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    patroni_restart_role: "{{ 'replica' if patroni_primary_first else 'primary' }}"
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: apply
+
+- name: PostgreSQL 구축 확인
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: verify
+
+- name: HAProxy 설치와 설정 검사
+  hosts: haproxy
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: install
+    - ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: configure
+
+- name: HAProxy 서비스 순차 적용
+  hosts: haproxy
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: service
+
+- ansible.builtin.import_playbook: verify-postgresql.yml

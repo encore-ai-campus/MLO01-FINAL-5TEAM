@@ -1,0 +1,142 @@
+---
+- name: Patroni 설정 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ patroni_config_dir }}"
+    state: directory
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0700'
+
+- name: 홈서버 슬롯 동기화 도구 준비
+  when: patroni_slotsync_enabled
+  block:
+    - name: 슬롯 동기화 HTTP 조회 도구 설치
+      ansible.builtin.apt:
+        name: curl
+        state: present
+
+    - name: 슬롯 동기화 파일 변경 확인
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      check_mode: true
+      register: patroni_slotsync_preview
+      loop: &slotsync_templates
+        - {src: pg-slotsync.j2, dest: /usr/local/bin/pg-slotsync, owner: root, group: root, mode: '0755'}
+        - {src: slotsync.env.j2, dest: "{{ patroni_config_dir }}/slotsync.env", owner: "{{ postgresql_user }}", group: "{{ postgresql_group }}", mode: '0600'}
+        - {src: pg-slotsync.service.j2, dest: /etc/systemd/system/pg-slotsync.service, owner: root, group: root, mode: '0644'}
+
+    - name: 슬롯 동기화 실행 코드 변경 확인
+      ansible.builtin.copy:
+        src: standby-slots-sync
+        dest: /usr/local/bin/standby-slots-sync
+        owner: root
+        group: root
+        mode: '0755'
+      check_mode: true
+      register: patroni_slotsync_script_preview
+
+    - name: 슬롯 동기화 재시작 필요 상태 보존
+      ansible.builtin.copy:
+        content: "slotsync changed\n"
+        dest: "{{ patroni_config_dir }}/slotsync-restart-required"
+        owner: root
+        group: root
+        mode: '0600'
+      when: patroni_slotsync_preview.changed or patroni_slotsync_script_preview.changed
+
+    - name: 관측한 슬롯 동기화 실행 코드 배치
+      ansible.builtin.copy:
+        src: standby-slots-sync
+        dest: /usr/local/bin/standby-slots-sync
+        owner: root
+        group: root
+        mode: '0755'
+        validate: /bin/bash -n %s
+
+    - name: 슬롯 동기화 환경과 서비스 배치
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop: *slotsync_templates
+
+- name: 최초 기동 이전에 클러스터 식별 기록 보존
+  ansible.builtin.copy:
+    content: "{{ patroni_expected_manifest | to_nice_json }}\n"
+    dest: "{{ patroni_config_dir }}/cluster-manifest.json"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0600'
+
+- name: Patroni 서비스 변경 미리 확인
+  ansible.builtin.template:
+    src: patroni.service.j2
+    dest: "/etc/systemd/system/{{ patroni_service_name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  check_mode: true
+  register: patroni_unit_preview
+
+- name: 운영 중 Patroni 서비스 실행 방식의 자동 변경 거부
+  ansible.builtin.assert:
+    that: not patroni_had_database or not patroni_unit_preview.changed
+    fail_msg: 기존 Patroni unit 변경은 별도 유지보수 절차가 필요하다. DB를 동시에 재시작하지 않는다.
+
+- name: Patroni 로컬 설정 변경 미리 확인
+  ansible.builtin.template:
+    src: patroni.yml.j2
+    dest: "{{ patroni_config_file }}"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0600'
+    validate: "{{ patroni_env_dir }}/bin/patroni --validate-config --ignore-listen-port %s"
+  check_mode: true
+  diff: false
+  register: patroni_config_preview
+  no_log: true
+
+- name: 이전 Patroni 설정 반영 대기 기록 확인
+  ansible.builtin.stat:
+    path: "{{ patroni_config_dir }}/reload-required"
+    follow: false
+  register: patroni_reload_marker
+
+- name: Patroni 반영 대기 기록의 파일 형식 확인
+  ansible.builtin.assert:
+    that: not patroni_reload_marker.stat.exists or (patroni_reload_marker.stat.isreg and not patroni_reload_marker.stat.islnk)
+
+# 설정 저장 직후 실행이 끊겨도 다음 실행이 HUP을 건너뛰지 않도록 먼저 기록한다.
+- name: Patroni 로컬 설정 반영 대기 기록 보존
+  ansible.builtin.copy:
+    content: "Patroni 로컬 설정 반영 대기\n"
+    dest: "{{ patroni_config_dir }}/reload-required"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0600'
+  when: patroni_config_preview.changed
+
+- name: 검증한 Patroni 설정 적용
+  ansible.builtin.template:
+    src: patroni.yml.j2
+    dest: "{{ patroni_config_file }}"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0600'
+    validate: "{{ patroni_env_dir }}/bin/patroni --validate-config --ignore-listen-port %s"
+  register: patroni_config_change
+  no_log: true
+
+- name: Patroni 서비스 등록
+  ansible.builtin.template:
+    src: patroni.service.j2
+    dest: "/etc/systemd/system/{{ patroni_service_name }}.service"
+    owner: root
+    group: root
+    mode: '0644'

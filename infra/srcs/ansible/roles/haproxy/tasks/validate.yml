@@ -1,0 +1,72 @@
+---
+# 주소·포트·경로는 환경에서 덮어쓸 수 있지만 설정 파일에 새 명령을 주입할 수는 없다.
+- name: HAProxy 그룹과 기본 입력 확인
+  ansible.builtin.assert:
+    that:
+      - groups[haproxy_inventory_group] | default([]) | length > 0
+      - groups[postgresql_inventory_group] | default([]) | length > 0
+      - haproxy_version is match('^3\.2\.[0-9]+$')
+      - haproxy_source_sha256 is match('^[a-f0-9]{64}$')
+      - haproxy_source_url is match('^https://[^\s]+$')
+      - haproxy_bind_host is match('^[A-Za-z0-9._-]+$')
+      - haproxy_cdc_profile is boolean
+      - not haproxy_cdc_profile or haproxy_bind_host == '127.0.0.1'
+      - not haproxy_cdc_profile or inventory_hostname in groups[postgresql_inventory_group]
+      - haproxy_service_name is match('^[a-zA-Z0-9_-]+$')
+      - haproxy_user is match('^[a-z_][a-z0-9_-]*$')
+      - haproxy_group is match('^[a-z_][a-z0-9_-]*$')
+      - haproxy_rw_port | int != haproxy_ro_port | int
+      - haproxy_timeout_client == haproxy_timeout_server
+    fail_msg: HAProxy 대상·PostgreSQL 대상·주소·포트·3.2 배포 해시를 확인한다. TCP client/server timeout은 같은 값으로 지정한다.
+
+- name: HAProxy 포트와 상태 검사 횟수 확인
+  ansible.builtin.assert:
+    that:
+      - item | string is match('^[0-9]+$')
+      - item | int > 0
+      - item | int <= 65535
+  loop:
+    - "{{ haproxy_rw_port }}"
+    - "{{ haproxy_ro_port }}"
+    - "{{ haproxy_check_fall }}"
+    - "{{ haproxy_check_rise }}"
+    - "{{ haproxy_start_timeout }}"
+    - "{{ haproxy_build_jobs }}"
+
+- name: HAProxy 시간값 확인
+  ansible.builtin.assert:
+    that: item is match('^[1-9][0-9]*(ms|s|m|h|d)$')
+  loop:
+    - "{{ haproxy_timeout_connect }}"
+    - "{{ haproxy_timeout_client }}"
+    - "{{ haproxy_timeout_server }}"
+    - "{{ haproxy_check_interval }}"
+
+- name: HAProxy 전용 Linux 경로 확인
+  ansible.builtin.assert:
+    that:
+      - item is match('^/[A-Za-z0-9_./-]+$')
+      - "'..' not in item.split('/')"
+      - not item.startswith('/mnt/')
+      - item not in ['/', '/etc', '/opt', '/var', '/var/cache', '/usr', '/usr/local']
+  loop:
+    - "{{ haproxy_install_dir }}"
+    - "{{ haproxy_binary }}"
+    - "{{ haproxy_build_dir }}"
+    - "{{ haproxy_config_dir }}"
+    - "{{ haproxy_config_file }}"
+    - "{{ haproxy_managed_record }}"
+
+- name: PostgreSQL와 Patroni의 외부 접속 주소 확인
+  ansible.builtin.assert:
+    that:
+      - item is match('^[A-Za-z0-9_-]+$')
+      - (hostvars[item].postgresql_advertised_host | default(hostvars[item].ansible_host | default(''))) is match('^[A-Za-z0-9._-]+$')
+      - (hostvars[item].patroni_advertised_host | default(hostvars[item].postgresql_advertised_host | default(hostvars[item].ansible_host | default('')))) is match('^[A-Za-z0-9._-]+$')
+      - (hostvars[item].postgresql_advertised_port | default(5432)) | string is match('^[0-9]+$')
+      - (hostvars[item].postgresql_advertised_port | default(5432)) | int > 0
+      - (hostvars[item].postgresql_advertised_port | default(5432)) | int <= 65535
+      - (hostvars[item].patroni_advertised_port | default(8008)) | string is match('^[0-9]+$')
+      - (hostvars[item].patroni_advertised_port | default(8008)) | int > 0
+      - (hostvars[item].patroni_advertised_port | default(8008)) | int <= 65535
+  loop: "{{ groups[postgresql_inventory_group] | sort }}"

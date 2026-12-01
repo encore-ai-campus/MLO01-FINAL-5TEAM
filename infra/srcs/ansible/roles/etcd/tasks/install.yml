@@ -1,0 +1,49 @@
+---
+# validate·prepare·inspect가 완료된 호출 경로에서만 실행한다.
+- name: etcd 서비스 계정 준비
+  ansible.builtin.user:
+    name: "{{ etcd_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ etcd_data_dir }}"
+    create_home: false
+
+- name: etcd 설치와 저장 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ etcd_install_dir }}", owner: root, mode: '0755'}
+    - {path: "{{ etcd_cache_dir }}", owner: root, mode: '0755'}
+    - {path: "{{ etcd_config_dir }}", owner: root, mode: '0755'}
+    - {path: "{{ etcd_data_dir }}", owner: "{{ etcd_user }}", mode: '0700'}
+
+- name: etcd 배포 파일 내려받기와 SHA256 검사
+  ansible.builtin.get_url:
+    url: "{{ etcd_download_url }}"
+    dest: "{{ etcd_cache_dir }}/etcd-v{{ etcd_version }}-linux-amd64.tar.gz"
+    checksum: "{{ etcd_download_checksum }}"
+    mode: '0644'
+
+- name: etcd 바이너리 압축 해제
+  ansible.builtin.unarchive:
+    src: "{{ etcd_cache_dir }}/etcd-v{{ etcd_version }}-linux-amd64.tar.gz"
+    dest: "{{ etcd_install_dir }}"
+    remote_src: true
+    extra_opts: [--strip-components=1]
+    creates: "{{ etcd_install_dir }}/etcd"
+    owner: root
+    group: root
+
+- name: etcd 바이너리 버전 확인
+  ansible.builtin.command:
+    argv: ["{{ etcd_install_dir }}/etcd", --version]
+  changed_when: false
+  register: etcd_binary_version
+
+- name: 요청한 etcd 버전인지 확인
+  ansible.builtin.assert:
+    that: "('etcd Version: ' ~ etcd_version) in etcd_binary_version.stdout_lines"

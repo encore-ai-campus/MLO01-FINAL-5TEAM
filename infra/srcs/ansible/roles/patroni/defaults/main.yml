@@ -1,0 +1,80 @@
+---
+# 자료의 버전과 공식 기본값이다. 환경 inventory에서 덮어쓸 수 있다.
+patroni_version: "4.1.5"
+patroni_python_version: "3.13.18"
+patroni_miniforge_version: "26.9.4-0"
+patroni_miniforge_checksum: sha256:621428f40496a90702753b09237794518a081d9979d9f845a525de761b6056f7
+patroni_miniforge_dir: /opt/patroni-miniforge
+patroni_env_dir: /opt/patroni-runtime
+patroni_config_dir: /etc/patroni
+patroni_config_file: "{{ patroni_config_dir }}/patroni.yml"
+patroni_service_name: patroni
+postgresql_inventory_group: postgresql
+patroni_etcd_inventory_group: etcd
+patroni_cluster_name: postgresql-cluster
+patroni_namespace: /service
+patroni_name: "{{ inventory_hostname }}"
+patroni_bind_host: 0.0.0.0
+patroni_port: 8008
+patroni_advertised_host: "{{ ansible_host }}"
+patroni_advertised_port: "{{ patroni_port }}"
+postgresql_bind_host: 0.0.0.0
+postgresql_port: 5432
+postgresql_advertised_host: "{{ ansible_host }}"
+postgresql_advertised_port: "{{ postgresql_port }}"
+postgresql_superuser: postgres
+postgresql_replication_user: replicator
+# 비밀번호 및 실제 portproxy 경유 출발지에는 공통 기본값을 넣지 않는다.
+postgresql_superuser_password: null
+postgresql_replication_password: null
+postgresql_replication_cidrs: []
+postgresql_client_cidrs: []
+postgresql_shared_buffers: 128MB
+postgresql_work_mem: 4MB
+postgresql_maintenance_work_mem: 64MB
+postgresql_max_connections: 100
+patroni_synchronous_mode: quorum
+patroni_synchronous_node_count: 1
+patroni_synchronous_mode_strict: false
+patroni_ttl: 30
+patroni_loop_wait: 10
+patroni_retry_timeout: 10
+patroni_health_retries: 60
+patroni_health_delay: 5
+# 홈서버에서 관측한 확장은 환경 인벤토리로만 활성화한다.
+patroni_slotsync_enabled: false
+patroni_slotsync_interval: 2
+patroni_slotsync_allow: []
+patroni_extra_pg_hba: []
+patroni_dynamic_config_overrides: {}
+patroni_dynamic_config: "{{ patroni_dynamic_config_base | combine(patroni_dynamic_config_overrides, recursive=true) }}"
+patroni_dynamic_config_base:
+  ttl: "{{ patroni_ttl }}"
+  loop_wait: "{{ patroni_loop_wait }}"
+  retry_timeout: "{{ patroni_retry_timeout }}"
+  maximum_lag_on_failover: 1048576
+  synchronous_mode: "{{ patroni_synchronous_mode }}"
+  synchronous_node_count: "{{ patroni_synchronous_node_count }}"
+  synchronous_mode_strict: "{{ patroni_synchronous_mode_strict }}"
+  failsafe_mode: false
+  postgresql:
+    use_pg_rewind: true
+    use_slots: true
+    parameters:
+      wal_level: logical
+      hot_standby: "on"
+      hot_standby_feedback: "on"
+      max_wal_senders: 10
+      max_replication_slots: 10
+      wal_keep_size: 1GB
+      max_slot_wal_keep_size: 10GB
+      wal_log_hints: "on"
+      password_encryption: scram-sha-256
+      synchronous_commit: "on"
+      ssl: "off"
+      timezone: Asia/Seoul
+      log_timezone: Asia/Seoul
+      shared_buffers: "{{ postgresql_shared_buffers }}"
+      work_mem: "{{ postgresql_work_mem }}"
+      maintenance_work_mem: "{{ postgresql_maintenance_work_mem }}"
+      max_connections: "{{ postgresql_max_connections }}"

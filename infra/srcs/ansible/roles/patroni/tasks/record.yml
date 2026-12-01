@@ -1,0 +1,21 @@
+---
+- name: 초기화 직후 실제 DB 시스템 식별자 조회
+  ansible.builtin.command:
+    argv: ["{{ postgresql_bin_dir }}/pg_controldata", -D, "{{ postgresql_data_dir }}"]
+  environment:
+    LC_ALL: C
+  register: patroni_initialized_control
+  changed_when: false
+
+- name: 초기화한 DB 시스템 식별자 보존
+  ansible.builtin.set_fact:
+    patroni_initialized_system_id: "{{ patroni_initialized_control.stdout | regex_findall('Database system identifier:\\s+([0-9]+)') | first }}"
+
+# 조회 전용 verify에서는 기록을 쓰지 않는다. 최초 기동 직후 실제 식별자를 보존한다.
+- name: PostgreSQL 초기화 완료 기록 보존
+  ansible.builtin.copy:
+    content: "{{ {'schema': 1, 'system_id': patroni_initialized_system_id, 'cluster': patroni_cluster_name, 'node': patroni_name, 'data_dir': postgresql_data_dir} | to_nice_json }}\n"
+    dest: "{{ patroni_config_dir }}/initialized.json"
+    owner: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    mode: '0600'

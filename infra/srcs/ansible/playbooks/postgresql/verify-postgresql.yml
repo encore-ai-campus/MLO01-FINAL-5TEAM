@@ -1,0 +1,82 @@
+---
+# 독립 실행에서도 준비를 포함하되 설치·재시작·데이터 기록은 하지 않는다.
+- ansible.builtin.import_playbook: postgresql-preflight.yml
+
+- name: etcd 조회 전용 검사
+  hosts: etcd
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: etcd
+        tasks_from: verify
+
+- name: PostgreSQL 조회 전용 검사
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: verify
+    - name: 세 DB의 system identifier와 Primary 개수 확인
+      ansible.builtin.assert:
+        that:
+          - groups['postgresql'] | map('extract', hostvars, 'patroni_database_state') | map(attribute='system_id') | unique | list | length == 1
+          - groups['postgresql'] | map('extract', hostvars, 'patroni_database_state') | selectattr('recovery', 'equalto', false) | list | length == 1
+      run_once: true
+
+- name: HAProxy 조회 전용 검사
+  hosts: haproxy
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: verify
+
+- name: PostgreSQL 노드에서 HAProxy 경유 SQL 역할 확인
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: 각 프록시의 읽기·쓰기 연결 검사
+      # loopback 전용 프록시는 같은 노드에서, 외부 프록시는 다른 DB 노드에서 확인한다.
+      vars:
+        postgresql_proxy_is_local: "{{ hostvars[item.0].haproxy_bind_host | default('0.0.0.0') == '127.0.0.1' }}"
+        postgresql_proxy_probe_host: "{{ item.0 if postgresql_proxy_is_local else (groups['postgresql'] | difference([item.0]) | sort | first) }}"
+      ansible.builtin.command:
+        argv:
+          - "{{ hostvars[postgresql_proxy_probe_host].postgresql_bin_dir }}/psql"
+          - -X
+          - -A
+          - -t
+          - -v
+          - ON_ERROR_STOP=1
+          - -h
+          - "{{ '127.0.0.1' if postgresql_proxy_is_local else hostvars[item.0].haproxy_advertised_host | default(hostvars[item.0].ansible_host) }}"
+          - -p
+          - "{{ hostvars[item.0][('haproxy_' if postgresql_proxy_is_local else 'haproxy_advertised_') ~ item.1 ~ '_port'] | string }}"
+          - -U
+          - "{{ hostvars[postgresql_proxy_probe_host].postgresql_superuser }}"
+          - -d
+          - postgres
+          - -c
+          - SELECT pg_is_in_recovery();
+      environment:
+        PGPASSWORD: "{{ hostvars[postgresql_proxy_probe_host].postgresql_superuser_password }}"
+        PGSSLMODE: disable
+        PGCONNECT_TIMEOUT: "5"
+      loop: "{{ groups['haproxy'] | product(['rw', 'ro']) | list }}"
+      delegate_to: "{{ postgresql_proxy_probe_host }}"
+      register: postgresql_proxy_probe
+      until: postgresql_proxy_probe.rc == 0 and postgresql_proxy_probe.stdout | trim == ('f' if item.1 == 'rw' else 't')
+      retries: 12
+      delay: 5
+      changed_when: false
+      no_log: true
+      run_once: true

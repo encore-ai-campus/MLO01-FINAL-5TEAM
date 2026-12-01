@@ -1,0 +1,9 @@
+---
+# validate·prepare·inspect 이후의 조회 전용 단계다. 초기화 기록을 새로 쓰지 않는다.
+- name: etcd 구축 완료 기록 존재 확인
+  ansible.builtin.assert:
+    that: etcd_local_initialized | default({}) | length > 0
+    fail_msg: etcd 초기화 완료 기록이 없다. 검증 명령은 구축 기록을 자동 생성하지 않는다.
+
+- name: etcd 실제 상태와 보존 식별자 검사
+  ansible.builtin.import_tasks: health.yml

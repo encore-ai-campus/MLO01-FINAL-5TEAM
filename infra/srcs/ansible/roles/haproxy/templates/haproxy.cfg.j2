@@ -1,0 +1,65 @@
+# Ansible PostgreSQL HAProxy 역할이 관리한다.
+global
+{% if haproxy_cdc_profile %}
+    maxconn 1000
+    log stdout format raw local0 info
+{% else %}
+    log stdout format raw local0
+{% endif %}
+
+defaults
+    mode tcp
+    log global
+    option tcplog
+{% if haproxy_cdc_profile %}
+    retries 2
+    timeout check 2s
+{% endif %}
+    timeout connect {{ haproxy_timeout_connect }}
+    timeout client {{ haproxy_timeout_client }}
+    timeout server {{ haproxy_timeout_server }}
+
+{% if haproxy_cdc_profile %}
+listen stats
+    mode http
+    bind 127.0.0.1:7000
+    stats enable
+    stats uri /
+    stats refresh 5s
+
+{% endif %}
+{% for mode, port, endpoint in [('write', haproxy_rw_port, 'primary'), ('read', haproxy_ro_port, 'replica')] %}
+listen postgresql_{{ mode }}
+    bind {{ haproxy_bind_host }}:{{ port }}
+{% if mode == 'read' %}
+    balance roundrobin
+{% endif %}
+{% if haproxy_cdc_profile %}
+    timeout client 7d
+    timeout server 7d
+    option clitcpka
+    option srvtcpka
+    clitcpka-idle 300s
+    clitcpka-intvl 30s
+    clitcpka-cnt 3
+    srvtcpka-idle 300s
+    srvtcpka-intvl 30s
+    srvtcpka-cnt 3
+    option httpchk
+    http-check send meth GET uri /{{ endpoint }}
+    http-check expect status 200
+    default-server inter {{ haproxy_check_interval }} fastinter 500ms fall {{ haproxy_check_fall }} rise {{ haproxy_check_rise }} init-state down on-marked-down shutdown-sessions
+{% else %}
+    option httpchk GET /{{ endpoint }}
+    http-check expect status 200
+    default-server inter {{ haproxy_check_interval }} fall {{ haproxy_check_fall }} rise {{ haproxy_check_rise }} init-state fully-down
+{% endif %}
+{% for node in groups[postgresql_inventory_group] | sort %}
+{% set backend_pg_host = hostvars[node].postgresql_local_host if node == inventory_hostname else hostvars[node].postgresql_advertised_host | default(hostvars[node].ansible_host) %}
+{% set backend_pg_port = hostvars[node].postgresql_port if node == inventory_hostname else hostvars[node].postgresql_advertised_port | default(5432) %}
+{% set backend_patroni_host = hostvars[node].patroni_local_host if node == inventory_hostname else hostvars[node].patroni_advertised_host | default(hostvars[node].postgresql_advertised_host | default(hostvars[node].ansible_host)) %}
+{% set backend_patroni_port = hostvars[node].patroni_port if node == inventory_hostname else hostvars[node].patroni_advertised_port | default(8008) %}
+    server {{ node }} {{ backend_pg_host }}:{{ backend_pg_port }} check addr {{ backend_patroni_host }} port {{ backend_patroni_port }}
+{% endfor %}
+
+{% endfor %}

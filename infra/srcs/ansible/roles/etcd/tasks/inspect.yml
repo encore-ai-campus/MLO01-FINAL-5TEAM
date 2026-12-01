@@ -1,0 +1,129 @@
+---
+# 서비스 설치 전에 데이터·구성 기록부터 확인한다. 읽기 오류는 빈 상태로 취급하지 않는다.
+- name: etcd 조사 상태 초기화
+  ansible.builtin.set_fact:
+    etcd_local_manifest: {}
+    etcd_local_initialized: {}
+
+- name: etcd 데이터 디렉터리 확인
+  ansible.builtin.stat:
+    path: "{{ etcd_data_dir }}"
+    follow: false
+  register: etcd_data_stat
+
+- name: etcd 데이터 경로 형식 확인
+  ansible.builtin.assert:
+    that: not etcd_data_stat.stat.exists or (etcd_data_stat.stat.isdir and not etcd_data_stat.stat.islnk)
+
+- name: etcd 데이터 경로 항목 조회
+  ansible.builtin.find:
+    paths: "{{ etcd_data_dir }}"
+    recurse: false
+    hidden: true
+    file_type: any
+  when: etcd_data_stat.stat.exists
+  register: etcd_data_entries
+
+- name: etcd 데이터 읽기 오류 거부
+  ansible.builtin.assert:
+    that: etcd_data_entries.skipped_paths | default({}) | length == 0
+
+- name: etcd 내부 저장 디렉터리 확인
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ etcd_data_dir }}/member"
+    - "{{ etcd_data_dir }}/member/snap"
+    - "{{ etcd_data_dir }}/member/wal"
+  register: etcd_storage_directories
+
+- name: etcd 내부 저장 경로의 심볼릭 링크 거부
+  ansible.builtin.assert:
+    that: not item.stat.exists or (item.stat.isdir and not item.stat.islnk)
+  loop: "{{ etcd_storage_directories.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: etcd WAL 파일 확인
+  ansible.builtin.find:
+    paths: "{{ etcd_data_dir }}/member/wal"
+    patterns: '*.wal'
+    recurse: false
+    file_type: file
+  when: etcd_storage_directories.results[2].stat.exists
+  register: etcd_wal_files
+
+- name: etcd 저장소와 관리 기록 확인
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ etcd_data_dir }}/member/snap/db"
+    - "{{ etcd_manifest_file }}"
+    - "{{ etcd_initialized_file }}"
+  register: etcd_state_stats
+
+- name: etcd 상태 파일 형식과 완료된 데이터 보존 확인
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg and not item.stat.islnk)
+      - not etcd_state_stats.results[2].stat.exists or etcd_state_stats.results[0].stat.exists
+      - not etcd_state_stats.results[2].stat.exists or etcd_wal_files.matched | default(0) | int > 0
+      - etcd_wal_files.skipped_paths | default({}) | length == 0
+      - etcd_state_stats.results[1].stat.exists or etcd_data_entries.matched | default(0) | int == 0
+    fail_msg: 관리 기록 없는 기존 데이터 또는 초기화 완료 후 데이터 유실을 발견했다. 자동 초기화·재가입하지 않는다.
+  loop: "{{ etcd_state_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: etcd 초기 구성 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ etcd_manifest_file }}"
+  when: etcd_state_stats.results[1].stat.exists
+  register: etcd_manifest_read
+
+- name: etcd 초기 구성 기록 해석
+  ansible.builtin.set_fact:
+    etcd_local_manifest: "{{ etcd_manifest_read.content | b64decode | from_json }}"
+  when: etcd_state_stats.results[1].stat.exists
+
+- name: etcd 초기 구성 기록과 현재 입력 비교
+  ansible.builtin.assert:
+    that: etcd_local_manifest == etcd_expected_manifest
+    fail_msg: 기존 etcd 토큰·버전·멤버·주소·경로가 입력과 다르다. 운영 클러스터 이전·교체를 일반 구축으로 처리하지 않는다.
+  when: etcd_state_stats.results[1].stat.exists
+
+- name: etcd 초기화 완료 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ etcd_initialized_file }}"
+  when: etcd_state_stats.results[2].stat.exists
+  register: etcd_initialized_read
+
+- name: etcd 초기화 완료 기록 해석
+  ansible.builtin.set_fact:
+    etcd_local_initialized: "{{ etcd_initialized_read.content | b64decode | from_json }}"
+  when: etcd_state_stats.results[2].stat.exists
+
+- name: etcd 초기화 완료 기록 형식 확인
+  ansible.builtin.assert:
+    that:
+      - etcd_local_initialized is mapping
+      - etcd_local_initialized.schema | default(0) == 1
+      - etcd_local_initialized.name | default('') == etcd_name
+      - etcd_local_initialized.cluster_id | default('') | string is match('^[1-9][0-9]*$')
+      - etcd_local_initialized.member_id | default('') | string is match('^[1-9][0-9]*$')
+    fail_msg: etcd 초기화 완료 기록이 비어 있거나 손상됐다. 자동 재생성하지 않는다.
+  when: etcd_state_stats.results[2].stat.exists
+
+- name: etcd 서비스 상태 조회
+  ansible.builtin.service_facts:
+  register: etcd_services
+
+- name: etcd 기존 실행 상태 저장
+  ansible.builtin.set_fact:
+    etcd_service_was_running: "{{ etcd_services.ansible_facts.services.get(etcd_service_name ~ '.service', {}).get('state', '') == 'running' }}"
+
+- name: 관리 기록 없이 실행 중인 etcd 거부
+  ansible.builtin.assert:
+    that: not etcd_service_was_running or etcd_local_manifest | length > 0

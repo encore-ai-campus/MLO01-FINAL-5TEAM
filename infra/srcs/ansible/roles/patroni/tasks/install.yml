@@ -1,0 +1,271 @@
+---
+# 시스템 Python은 바꾸지 않는다. 관리 기록을 먼저 확인한 뒤 전용 prefix만 생성한다.
+- name: 런타임 검사에 필요한 사전 상태 확인
+  ansible.builtin.assert:
+    that:
+      - patroni_had_database is defined
+      - patroni_miniforge_dir is match('^/[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9_/-]*$')
+      - patroni_env_dir is match('^/[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9_/-]*$')
+      - not patroni_miniforge_dir.startswith('/mnt/') and not patroni_env_dir.startswith('/mnt/')
+      - patroni_miniforge_dir != patroni_env_dir
+      - not patroni_env_dir.startswith(patroni_miniforge_dir + '/')
+      - not patroni_miniforge_dir.startswith(patroni_env_dir + '/')
+      - not patroni_env_dir.endswith('/') and not patroni_miniforge_dir.endswith('/')
+    fail_msg: inspect 이후 실행해야 하며 /mnt 밖의 서로 겹치지 않는 전용 절대경로가 필요하다.
+
+- name: 런타임 상위 경로의 링크와 비정규 경로 확인
+  ansible.builtin.command:
+    argv: [realpath, --canonicalize-missing, "{{ item }}"]
+  loop: ["{{ patroni_miniforge_dir }}", "{{ patroni_env_dir }}"]
+  register: patroni_runtime_canonical_paths
+  changed_when: false
+
+- name: 런타임 설치 경로가 다른 위치를 가리키지 않는지 확인
+  ansible.builtin.assert:
+    that: item.stdout == item.item
+    fail_msg: 런타임 경로 또는 상위 디렉터리에 링크가 있거나 정규 절대경로가 아니다.
+  loop: "{{ patroni_runtime_canonical_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 고정 의존성과 런타임 식별값 준비
+  ansible.builtin.set_fact:
+    patroni_runtime_requirements: "{{ lookup('ansible.builtin.file', role_path ~ '/files/requirements.txt', rstrip=False) }}"
+    patroni_runtime_stats: {}
+    patroni_runtime_record: {}
+
+- name: 런타임 관리 기록 비교 기준 준비
+  ansible.builtin.set_fact:
+    patroni_runtime_identity:
+      schema: 1
+      miniforge_dir: "{{ patroni_miniforge_dir }}"
+      miniforge_version: "{{ patroni_miniforge_version }}"
+      miniforge_checksum: "{{ patroni_miniforge_checksum }}"
+      env_dir: "{{ patroni_env_dir }}"
+      python_version: "{{ patroni_python_version }}"
+      patroni_version: "{{ patroni_version }}"
+      requirements_sha256: "{{ patroni_runtime_requirements | hash('sha256') }}"
+
+- name: 런타임 경로와 완료 표식 확인
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    follow: false
+    checksum_algorithm: sha256
+  loop:
+    - {key: record, path: "{{ patroni_env_dir }}.ansible.json"}
+    - {key: miniforge, path: "{{ patroni_miniforge_dir }}"}
+    - {key: env, path: "{{ patroni_env_dir }}"}
+    - {key: requirements, path: "{{ patroni_env_dir }}/requirements.txt"}
+    - {key: mamba, path: "{{ patroni_miniforge_dir }}/bin/mamba"}
+    - {key: python, path: "{{ patroni_env_dir }}/bin/python"}
+  loop_control:
+    label: "{{ item.key }}"
+  register: patroni_runtime_paths
+
+- name: 경로 검사 결과 묶기
+  ansible.builtin.set_fact:
+    patroni_runtime_stats: "{{ patroni_runtime_stats | combine({item.item.key: item.stat}) }}"
+  loop: "{{ patroni_runtime_paths.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+
+- name: 관리하지 않은 런타임과 경로 링크 거부
+  ansible.builtin.assert:
+    that:
+      - not patroni_runtime_stats.record.exists or (patroni_runtime_stats.record.isreg and not patroni_runtime_stats.record.islnk)
+      - not patroni_runtime_stats.miniforge.exists or (patroni_runtime_stats.miniforge.isdir and not patroni_runtime_stats.miniforge.islnk)
+      - not patroni_runtime_stats.env.exists or (patroni_runtime_stats.env.isdir and not patroni_runtime_stats.env.islnk)
+      - not patroni_runtime_stats.requirements.exists or (patroni_runtime_stats.requirements.isreg and not patroni_runtime_stats.requirements.islnk)
+      - patroni_runtime_stats.record.exists or not (patroni_runtime_stats.miniforge.exists or patroni_runtime_stats.env.exists)
+    fail_msg: 관리 기록 없는 기존 런타임 또는 링크 경로를 덮어쓰지 않는다. 별도 점검이 필요하다.
+
+- name: 기존 런타임 관리 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ patroni_env_dir }}.ansible.json"
+  register: patroni_runtime_previous
+  when: patroni_runtime_stats.record.exists
+
+- name: 기존 런타임 관리 기록 해석
+  ansible.builtin.set_fact:
+    patroni_runtime_record: "{{ patroni_runtime_previous.content | b64decode | from_json }}"
+  when: patroni_runtime_stats.record.exists
+
+- name: 기록된 런타임의 암묵적 교체 방지
+  ansible.builtin.assert:
+    that:
+      - patroni_runtime_record.identity == patroni_runtime_identity
+      - patroni_runtime_record.state in ['installing', 'ready']
+    fail_msg: Python·Miniforge·Patroni·의존성 또는 경로 변경은 별도 런타임 유지보수 절차가 필요하다.
+  when: patroni_runtime_stats.record.exists
+
+- name: 기존 전용 Python 버전 확인
+  ansible.builtin.command:
+    argv: ["{{ patroni_env_dir }}/bin/python", --version]
+  environment:
+    PYTHONNOUSERSITE: "1"
+  register: patroni_runtime_python
+  changed_when: false
+  failed_when: false
+  when: patroni_runtime_stats.python.exists
+
+- name: 기존 고정 의존성과 Patroni 드라이버 확인
+  ansible.builtin.command:
+    argv:
+      - "{{ patroni_env_dir }}/bin/python"
+      - -c
+      - |
+        import importlib.metadata as metadata
+        import re, sys
+        # 요구 파일의 extras는 배포 패키지명에서 빼고 실제 설치 버전을 대조한다.
+        for name, expected in re.findall(r'^([\w.-]+)(?:\[[^\]]+\])?==([^\s#]+)\s*$', sys.argv[1], re.M):
+            actual = metadata.version(name)
+            if actual != expected:
+                raise SystemExit(f'{name}: expected {expected}, found {actual}')
+        import patroni.dcs.etcd3, psycopg2
+        print(metadata.version('patroni'))
+      - "{{ patroni_runtime_requirements }}"
+  environment:
+    PYTHONNOUSERSITE: "1"
+  register: patroni_runtime_pins
+  changed_when: false
+  failed_when: false
+  when: patroni_runtime_stats.python.exists
+
+- name: 기존 의존성 호환성 확인
+  ansible.builtin.command:
+    argv: ["{{ patroni_env_dir }}/bin/python", -m, pip, check]
+  environment:
+    PYTHONNOUSERSITE: "1"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  register: patroni_runtime_pip_check
+  changed_when: false
+  failed_when: false
+  when: patroni_runtime_stats.python.exists
+
+- name: 기존 런타임 완료 상태 계산
+  ansible.builtin.set_fact:
+    patroni_runtime_ready: >-
+      {{ patroni_runtime_record.state | default('') == 'ready'
+         and patroni_runtime_stats.mamba.exists
+         and patroni_runtime_python.rc | default(1) == 0
+         and patroni_runtime_python.stdout | default('') == 'Python ' ~ patroni_python_version
+         and patroni_runtime_pins.rc | default(1) == 0
+         and patroni_runtime_pins.stdout | default('') == patroni_version
+         and patroni_runtime_pip_check.rc | default(1) == 0
+         and patroni_runtime_stats.requirements.checksum | default('') == patroni_runtime_identity.requirements_sha256 }}
+
+- name: 운영 DB 런타임과 완료된 런타임의 자동 수리 방지
+  ansible.builtin.assert:
+    that:
+      - not patroni_had_database or patroni_runtime_ready
+      - patroni_runtime_record.state | default('') != 'ready' or patroni_runtime_ready
+    fail_msg: 기존 DB 또는 설치 완료 런타임의 실제 버전·의존성·완료 기록이 다르다. 자동 갱신 없이 중단한다.
+
+# 설치 도중 중단된 경우 installing 기록이 있는 전용 환경만 이어서 준비한다.
+- name: 새 노드의 Patroni 전용 런타임 설치
+  when:
+    - not patroni_runtime_ready
+    - not (patroni_runtime_inspect_only | default(false))
+  block:
+    - name: 런타임 관리 기록 상위 경로 준비
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ [patroni_env_dir | dirname, patroni_miniforge_dir | dirname] | unique }}"
+
+    - name: 설치 시작 기록 저장
+      ansible.builtin.copy:
+        dest: "{{ patroni_env_dir }}.ansible.json"
+        content: "{{ {'identity': patroni_runtime_identity, 'state': 'installing'} | to_nice_json }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: 공식 Miniforge 설치 파일과 해시 확인
+      ansible.builtin.get_url:
+        url: "https://github.com/conda-forge/miniforge/releases/download/{{ patroni_miniforge_version }}/Miniforge3-{{ patroni_miniforge_version }}-Linux-x86_64.sh"
+        dest: "{{ patroni_env_dir }}.miniforge.sh"
+        checksum: "{{ patroni_miniforge_checksum }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: not patroni_runtime_stats.mamba.exists
+
+    - name: 전용 Miniforge 설치 또는 중단된 설치 재개
+      ansible.builtin.command:
+        argv: "{{ ['bash', patroni_env_dir ~ '.miniforge.sh', '-b', '-p', patroni_miniforge_dir] + (['-u'] if patroni_runtime_stats.miniforge.exists else []) }}"
+      when: not patroni_runtime_stats.mamba.exists
+
+    - name: 지정 Python 전용 환경 생성 또는 중단된 생성 재개
+      ansible.builtin.command:
+        argv:
+          - "{{ patroni_miniforge_dir }}/bin/mamba"
+          - --no-rc
+          - create
+          - --yes
+          - --prefix
+          - "{{ patroni_env_dir }}"
+          - --override-channels
+          - --channel
+          - conda-forge
+          - "python={{ patroni_python_version }}"
+          - pip
+      environment:
+        MAMBA_ROOT_PREFIX: "{{ patroni_miniforge_dir }}"
+      when: patroni_runtime_python.rc | default(1) != 0 or patroni_runtime_python.stdout | default('') != 'Python ' ~ patroni_python_version
+
+    - name: 전달 자료의 고정 의존성 복사
+      ansible.builtin.copy:
+        # 제어 PC의 CRLF 유무와 관계없이 해시에 사용한 같은 텍스트를 기록한다.
+        content: "{{ patroni_runtime_requirements }}"
+        dest: "{{ patroni_env_dir }}/requirements.txt"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: 전용 환경에 Patroni 고정 의존성 설치
+      ansible.builtin.command:
+        argv: ["{{ patroni_env_dir }}/bin/python", -m, pip, install, --disable-pip-version-check, --requirement, "{{ patroni_env_dir }}/requirements.txt"]
+      environment:
+        PYTHONNOUSERSITE: "1"
+        PIP_CONFIG_FILE: /dev/null
+
+    - name: 설치된 Python과 전체 고정 의존성 검증
+      ansible.builtin.command:
+        argv:
+          - "{{ patroni_env_dir }}/bin/python"
+          - -c
+          - |
+            import importlib.metadata as metadata
+            import pathlib, platform, re, sys
+            assert platform.python_version() == sys.argv[1], platform.python_version()
+            requirements = pathlib.Path(sys.argv[3]).read_text()
+            for name, expected in re.findall(r'^([\w.-]+)(?:\[[^\]]+\])?==([^\s#]+)\s*$', requirements, re.M):
+                assert metadata.version(name) == expected, name
+            assert metadata.version('patroni') == sys.argv[2]
+            import patroni.dcs.etcd3, psycopg2
+          - "{{ patroni_python_version }}"
+          - "{{ patroni_version }}"
+          - "{{ patroni_env_dir }}/requirements.txt"
+      environment:
+        PYTHONNOUSERSITE: "1"
+      changed_when: false
+
+    - name: 설치된 의존성 호환성 검증
+      ansible.builtin.command:
+        argv: ["{{ patroni_env_dir }}/bin/python", -m, pip, check]
+      environment:
+        PYTHONNOUSERSITE: "1"
+        PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      changed_when: false
+
+    - name: 검증 완료된 의존성 해시와 런타임 기록 저장
+      ansible.builtin.copy:
+        dest: "{{ patroni_env_dir }}.ansible.json"
+        content: "{{ {'identity': patroni_runtime_identity, 'state': 'ready'} | to_nice_json }}\n"
+        owner: root
+        group: root
+        mode: "0644"

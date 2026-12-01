@@ -1,0 +1,104 @@
+---
+# 자기 노드는 내부 주소, 나머지 노드는 광고 주소로 조회하고 등록된 광고 URL은 별도로 대조한다.
+- name: etcd 전체 endpoint 상태 조회
+  ansible.builtin.command:
+    argv:
+      - "{{ etcd_install_dir }}/etcdctl"
+      - "--endpoints={{ etcd_query_endpoints | join(',') }}"
+      - "--command-timeout={{ etcd_cli_timeout }}s"
+      - endpoint
+      - status
+      - --write-out=json
+  register: etcd_endpoint_status
+  changed_when: false
+  check_mode: false
+  until: etcd_endpoint_status.rc == 0
+  retries: "{{ etcd_health_retries }}"
+  delay: "{{ etcd_health_delay }}"
+
+- name: etcd endpoint 건강 상태 조회
+  ansible.builtin.command:
+    argv:
+      - "{{ etcd_install_dir }}/etcdctl"
+      - "--endpoints={{ etcd_query_endpoints | join(',') }}"
+      - "--command-timeout={{ etcd_cli_timeout }}s"
+      - endpoint
+      - health
+      - --write-out=json
+  register: etcd_endpoint_health
+  changed_when: false
+  check_mode: false
+  until: etcd_endpoint_health.rc == 0
+  retries: "{{ etcd_health_retries }}"
+  delay: "{{ etcd_health_delay }}"
+
+- name: etcd 실제 membership 조회
+  ansible.builtin.command:
+    argv:
+      - "{{ etcd_install_dir }}/etcdctl"
+      - "--endpoints={{ etcd_query_endpoints | join(',') }}"
+      - "--command-timeout={{ etcd_cli_timeout }}s"
+      - member
+      - list
+      - --write-out=json
+  register: etcd_member_list
+  changed_when: false
+  check_mode: false
+
+- name: etcd 상태 JSON 해석
+  ansible.builtin.set_fact:
+    etcd_status_rows: "{{ etcd_endpoint_status.stdout | from_json }}"
+    etcd_health_rows: "{{ etcd_endpoint_health.stdout | from_json }}"
+    etcd_live_members: "{{ (etcd_member_list.stdout | from_json).members }}"
+
+- name: etcd 3멤버·동일 클러스터·단일 리더 확인
+  ansible.builtin.assert:
+    that:
+      - etcd_status_rows | length == 3
+      - etcd_health_rows | length == 3
+      - etcd_live_members | length == 3
+      - etcd_status_rows | map(attribute='Endpoint') | sort == etcd_query_endpoints | sort
+      - etcd_health_rows | map(attribute='endpoint') | sort == etcd_query_endpoints | sort
+      - etcd_health_rows | selectattr('health', 'equalto', true) | list | length == 3
+      - etcd_status_rows | map(attribute='Status.header.cluster_id') | unique | list | length == 1
+      - etcd_status_rows | map(attribute='Status.header.member_id') | unique | list | length == 3
+      - etcd_status_rows | map(attribute='Status.leader') | unique | list | length == 1
+      - etcd_status_rows[0].Status.leader | int > 0
+      - etcd_status_rows[0].Status.leader in (etcd_live_members | map(attribute='ID') | list)
+      - etcd_status_rows | map(attribute='Status.version') | unique | list == [etcd_version]
+      - etcd_status_rows | map(attribute='Status.header.member_id') | sort == etcd_live_members | map(attribute='ID') | sort
+      - etcd_live_members | map(attribute='name') | sort == etcd_peer_members | map(attribute='name') | sort
+    fail_msg: etcd의 실제 3멤버·클러스터 ID·리더·조회 endpoint가 요청한 구성과 일치하지 않는다.
+
+- name: etcd 노드별 endpoint 오류와 learner 여부 확인
+  ansible.builtin.assert:
+    that:
+      - item.Status.errors | default([]) | length == 0
+      - not (item.Status.isLearner | default(false))
+  loop: "{{ etcd_status_rows }}"
+  loop_control:
+    label: "{{ item.Endpoint }}"
+
+- name: etcd 등록된 peer와 client 주소 대조
+  ansible.builtin.assert:
+    that:
+      - etcd_matching_member.peerURLs | sort == [item.peer_url]
+      - etcd_matching_member.clientURLs | sort == [item.client_url]
+      - not (etcd_matching_member.isLearner | default(false))
+  vars:
+    etcd_matching_member: "{{ etcd_live_members | selectattr('name', 'equalto', item.name) | first }}"
+  loop: "{{ etcd_peer_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: 현재 etcd 노드 식별자 선택
+  ansible.builtin.set_fact:
+    etcd_own_status: "{{ etcd_status_rows | selectattr('Endpoint', 'equalto', etcd_local_client_url) | first }}"
+
+- name: 보존된 etcd 클러스터·멤버 ID 확인
+  ansible.builtin.assert:
+    that:
+      - etcd_local_initialized.cluster_id | string == etcd_own_status.Status.header.cluster_id | string
+      - etcd_local_initialized.member_id | string == etcd_own_status.Status.header.member_id | string
+    fail_msg: etcd가 보존된 클러스터·멤버와 다른 식별자로 실행 중이다. 기록을 덮어쓰지 않는다.
+  when: etcd_local_initialized | default({}) | length > 0

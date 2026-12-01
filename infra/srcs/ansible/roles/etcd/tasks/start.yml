@@ -1,0 +1,14 @@
+---
+# 새 클러스터의 멤버들은 같은 play에서 함께 시작한다. 기존 서비스는 재시작하지 않는다.
+- name: etcd 서비스 시작 보장
+  ansible.builtin.systemd_service:
+    name: "{{ etcd_service_name }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: etcd 내부 클라이언트 포트 응답 대기
+  ansible.builtin.wait_for:
+    host: "{{ etcd_local_host }}"
+    port: "{{ etcd_client_port }}"
+    timeout: "{{ etcd_start_timeout }}"

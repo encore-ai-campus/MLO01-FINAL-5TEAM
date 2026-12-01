@@ -1,0 +1,60 @@
+---
+# Patroni 데이터·클러스터 기록 검사는 상위 preflight에서 별도로 완료한다.
+- name: 배포판 클러스터 조회 도구 확인
+  ansible.builtin.stat:
+    path: /usr/bin/pg_lsclusters
+  register: postgresql_cluster_tool
+
+- name: 배포판에 등록된 기존 PostgreSQL 클러스터 조회
+  ansible.builtin.command:
+    argv: [/usr/bin/pg_lsclusters, --no-header]
+  register: postgresql_distribution_clusters
+  changed_when: false
+  check_mode: false
+  when: postgresql_cluster_tool.stat.exists
+
+- name: 기존 배포판 클러스터의 자동 전환 거부
+  ansible.builtin.assert:
+    that: postgresql_distribution_clusters.stdout | default('') | trim | length == 0
+    fail_msg: 배포판 관리 PostgreSQL 클러스터가 있다. 덤프·별도 정리·복원 절차 없이 Patroni로 자동 전환하지 않는다.
+
+- name: 설치된 PostgreSQL 서버와 클라이언트 패키지 조회
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --show
+      - "--showformat=${db:Status-Status} ${Version}"
+      - "{{ item }}"
+  loop:
+    - "postgresql-{{ postgresql_major_version }}"
+    - "postgresql-client-{{ postgresql_major_version }}"
+  register: postgresql_package_queries
+  changed_when: false
+  failed_when: postgresql_package_queries.rc not in [0, 1]
+  check_mode: false
+
+- name: 기존 패키지의 암묵적 업그레이드와 다운그레이드 거부
+  ansible.builtin.assert:
+    that:
+      - >-
+        item.rc == 1 or
+        (item.stdout is match('^installed ' ~ (postgresql_version | regex_escape) ~ '-'))
+    fail_msg: 설치된 PostgreSQL 패키지가 요청한 판과 다르거나 설치 미완료 상태다. 기존 서버의 버전 변경은 별도 절차로 수행한다.
+  loop: "{{ postgresql_package_queries.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 새로 설치할 PostgreSQL 패키지 목록 준비
+  ansible.builtin.set_fact:
+    postgresql_missing_packages: "{{ postgresql_package_queries.results | selectattr('rc', 'equalto', 1) | map(attribute='item') | list }}"
+
+- name: PostgreSQL 실행 파일 위치 확인
+  ansible.builtin.stat:
+    path: "{{ postgresql_bin_dir }}/postgres"
+  register: postgresql_existing_binary
+
+- name: 패키지 관리 밖의 PostgreSQL 실행 파일 보호
+  ansible.builtin.assert:
+    that:
+      - not postgresql_existing_binary.stat.exists or ('postgresql-' ~ postgresql_major_version) not in postgresql_missing_packages
+    fail_msg: PostgreSQL 실행 파일은 있지만 대응 패키지가 없다. 수동 설치를 자동으로 덮어쓰지 않는다.

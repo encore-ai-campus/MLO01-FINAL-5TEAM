@@ -1,0 +1,16 @@
+# Ansible로 관리한다. 시작 완료 판단은 별도의 endpoint 검증에서 수행한다.
+[Unit]
+Description=etcd for PostgreSQL cluster
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ etcd_user }}
+Group={{ etcd_user }}
+ExecStart={{ etcd_install_dir }}/etcd --config-file={{ etcd_config_dir }}/etcd.yml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
