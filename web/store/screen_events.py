@@ -1,0 +1,279 @@
+"""화면 행동을 브라우저 세션 값으로 발행하고 Kafka가 확인한 위치를 반환한다."""
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from functools import lru_cache
+from threading import BoundedSemaphore, Lock
+from time import monotonic
+from uuid import UUID, uuid4
+
+from django.db import InterfaceError, OperationalError, close_old_connections, connection, transaction
+from django.http import JsonResponse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+from kafka import KafkaProducer
+from kafka.errors import KafkaError
+from redis.exceptions import RedisError
+
+from .catalog_history import cards_for_product_ids
+from .models import CartAction
+from .projection import redis_client
+from .replay_clock import ReplayClockUnavailable, read_clock
+from .views import api_error, guest_id
+
+
+SESSION_COOKIE = "web_session_id"
+# 브라우저 대기열의 최대 수명 동안 여러 Django 프로세스가 같은 원본을 사용한다.
+RETRY_SECONDS = 600
+PUBLISH_LEASE_MS = 10_000
+RESPONSE_SECONDS = 2
+DELIVERY_SECONDS = 3
+PUBLISH_WORKERS = 4
+_slots = BoundedSemaphore(PUBLISH_WORKERS)
+_workers = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="screen-behavior")
+_producer_lock = Lock()
+
+REDIS_LIMITS = f"local retention = {RETRY_SECONDS}\nlocal lease = {PUBLISH_LEASE_MS}\n"
+REDIS_NOW_MS = REDIS_LIMITS + """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+"""
+PIN_MESSAGE = REDIS_NOW_MS + """
+local wire = redis.call('HGET', KEYS[1], 'wire')
+if not wire then
+    wire = ARGV[1]
+    redis.call('HSET', KEYS[1], 'wire', wire)
+    redis.call('EXPIRE', KEYS[1], retention)
+end
+local ack = redis.call('HGET', KEYS[1], 'ack')
+if ack or wire ~= ARGV[1] then return {wire, ack} end
+local expires = tonumber(redis.call('HGET', KEYS[1], 'lease_until') or '0')
+if expires > now then return {wire, 'busy'} end
+redis.call('HSET', KEYS[1], 'owner', ARGV[2], 'lease_until', now + lease)
+if redis.call('PTTL', KEYS[1]) < lease then redis.call('PEXPIRE', KEYS[1], lease) end
+return {wire, false}
+"""
+SAVE_ACK = REDIS_NOW_MS + """
+if redis.call('HGET', KEYS[1], 'owner') ~= ARGV[1] then return false end
+if tonumber(redis.call('HGET', KEYS[1], 'lease_until') or '0') <= now then return false end
+redis.call('HSET', KEYS[1], 'ack', ARGV[2])
+redis.call('HDEL', KEYS[1], 'owner', 'lease_until')
+redis.call('EXPIRE', KEYS[1], retention)
+return ARGV[2]
+"""
+
+
+class ScreenUnavailable(Exception):
+    pass
+
+
+def valid_uuid4(value):
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        identifier = UUID(value)
+    except ValueError:
+        return False
+    return identifier.version == 4 and str(identifier) == value
+
+
+def page_session_id(request):
+    value = request.COOKIES.get(SESSION_COOKIE)
+    return value if valid_uuid4(value) else str(uuid4())
+
+
+def wire_time(at):
+    return at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@lru_cache(maxsize=1)
+def _create_producer():
+    servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+    if not servers:
+        raise ScreenUnavailable
+    return KafkaProducer(
+        bootstrap_servers=servers, client_id="django-screen",
+        acks="all", enable_idempotence=True, allow_auto_create_topics=False,
+        api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=1500,
+        delivery_timeout_ms=DELIVERY_SECONDS * 1000,
+    )
+
+
+def behavior_producer():
+    # lru_cache alone can construct multiple clients on simultaneous first calls.
+    with _producer_lock:
+        return _create_producer()
+
+
+def valid_view(payload):
+    if not isinstance(payload, dict) or payload.keys() != {"event_id", "sequence", "product_id", "raw_session_id"}:
+        return False
+    event_id = payload["event_id"]
+    product_id = payload["product_id"]
+    return (
+        isinstance(event_id, str) and event_id.startswith("web:") and valid_uuid4(event_id[4:])
+        and type(payload["sequence"]) is int and 1 <= payload["sequence"] <= 2**53 - 1
+        and isinstance(product_id, str) and 1 <= len(product_id) <= 19 and product_id.isascii()
+        and product_id.isdecimal() and not product_id.startswith("0") and int(product_id) < 2**63
+    )
+
+
+def behavior_message(user_id, payload, clock, card, kind):
+    occurred_at = wire_time(clock.at)
+    return {
+        "schema_version": "2", "event_id": payload["event_id"], "source": "web",
+        "replay_run_id": clock.run_id, "event_type": kind, "sequence": payload["sequence"],
+        "occurred_at": occurred_at, "replay_clock_at": occurred_at,
+        "produced_at": wire_time(datetime.now(timezone.utc)), "source_file": None, "source_row": None,
+        "user_id": user_id,
+        "raw_session_id": payload["raw_session_id"], "product_id": card["id"],
+        "category_id": card["category_id"], "category_code": card["category_code"] or None,
+        "brand": card["brand"] or None, "price": card["source_price"],
+    }
+
+
+def remaining_seconds(deadline):
+    seconds = deadline - monotonic()
+    if seconds <= 0:
+        raise ScreenUnavailable
+    return seconds
+
+
+@contextmanager
+def bounded_reads(deadline):
+    def bounded_read(execute, sql, params, many, context):
+        remaining_ms = max(1, int(remaining_seconds(deadline) * 1000))
+        if connection.vendor == "postgresql":
+            with transaction.atomic(savepoint=False):
+                execute("SELECT set_config('statement_timeout', %s, true)", [f"{remaining_ms}ms"], False, context)
+                return execute(sql, params, many, context)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(bounded_read):
+        yield
+
+
+def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
+    # Keep the original namespace so a queued view and a new action cannot reuse an ID.
+    key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
+    wire, ack = store.hmget(key, "wire", "ack")
+    if wire is None:
+        wire = proposed_wire
+        if wire is None:
+            pid = payload["product_id"]
+            with bounded_reads(deadline):
+                card = cards_for_product_ids(clock.at, [pid]).get(pid)
+            if card is None:
+                return api_error("해당 시점의 상품이 없습니다.", 404)
+            if not card["category_id"] or card["source_price"] is None:
+                return api_error("행동 기록에 필요한 상품 정보가 없습니다.", 422)
+            wire = json.dumps(behavior_message(user_id, payload, clock, card, kind),
+                              ensure_ascii=False, allow_nan=False)
+    owner = uuid4().hex
+    while True:
+        message = json.loads(wire)
+        if (message["event_type"] != kind or message["sequence"] != payload["sequence"]
+                or message["product_id"] != payload["product_id"]
+                or (proposed_wire is not None and wire != proposed_wire)):
+            return api_error("다른 행동에 사용한 이벤트 ID입니다.", 409)
+        if ack:
+            return JsonResponse(json.loads(ack))
+        if clock.run_id != message["replay_run_id"]:
+            return api_error("행동을 기록할 재생 실행이 변경되었습니다.", 409)
+        remaining_seconds(deadline)
+        pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
+        if result == "busy":
+            raise ScreenUnavailable
+        if pinned == wire and result is None:
+            break
+        # 경합 중 먼저 고정된 본문과 수신 확인을 같은 검증 순서로 다시 읽는다.
+        wire, ack = pinned, result
+    producer = behavior_producer()
+    remaining_seconds(deadline)
+    delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
+    # HTTP가 먼저 종료돼도 이미 전송한 레코드의 실제 ACK는 저장할 수 있다.
+    record = delivery.get(timeout=DELIVERY_SECONDS)
+    receipt = {
+        "event_id": message["event_id"], "sequence": message["sequence"], "replay_run_id": clock.run_id,
+        "topic": record.topic, "partition": record.partition, "offset": record.offset,
+    }
+    acknowledged = store.eval(SAVE_ACK, 1, key, owner, json.dumps(receipt))
+    if not acknowledged:
+        raise ScreenUnavailable
+    return JsonResponse(json.loads(acknowledged))
+
+
+def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadline):
+    try:
+        if kind == "purchase":
+            from .purchase import publish_purchase
+            return publish_purchase(payload, user_id, guest, clock, topic, store, deadline)
+        if kind == "cart":
+            with bounded_reads(deadline):
+                committed = CartAction.objects.filter(
+                    cart_id=guest, event_id=payload["event_id"][4:],
+                    action_type="add", product_id=int(payload["product_id"]),
+                ).exists()
+            if not committed:
+                return api_error("이 이벤트 ID로 저장한 장바구니 담기를 확인할 수 없습니다.", 409)
+        response = publish_one(payload, user_id, clock, topic, store, deadline, kind)
+        if response.status_code == 200:
+            from .purchase import PURCHASE_SECONDS, purchase_marker
+            store.expire(purchase_marker(payload["raw_session_id"]), PURCHASE_SECONDS)
+        return response
+    finally:
+        # Django의 요청 종료 훅은 이 전용 스레드에서 연 DB 연결을 정리하지 않는다.
+        close_old_connections()
+
+
+def admit_behavior(request, payload, kind, guest):
+    if not _slots.acquire(blocking=False):
+        raise ScreenUnavailable
+    job = None
+    try:
+        deadline = monotonic() + RESPONSE_SECONDS
+        store = redis_client()
+        clock = read_clock(request, client=store)
+        topic = clock.behavior_topic
+        user = getattr(request, "user", None)
+        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        remaining_seconds(deadline)
+        job = _workers.submit(publish_in_worker, kind, payload, user_id, guest, clock, topic, store, deadline)
+        # 응답이 끝나도 실제 작업이 끝날 때까지 자리를 점유한다. 대기 작업이 쌓이지 않는다.
+        job.add_done_callback(lambda _: _slots.release())
+        return job.result(timeout=remaining_seconds(deadline))
+    finally:
+        if job is None:
+            _slots.release()
+
+
+@require_POST
+@never_cache
+def record_behavior(request, kind="view"):
+    if request.content_type != "application/json":
+        return api_error("JSON 형식으로 보내 주세요.", 415)
+    try:
+        payload = json.loads(request.body)
+    except (ValueError, RecursionError):
+        return api_error("행동 요청을 읽을 수 없습니다.", 400)
+    if kind == "purchase":
+        from .purchase import valid_purchase
+        valid = valid_purchase(payload)
+    else:
+        valid = valid_view(payload)
+    if not valid:
+        return api_error("이벤트 ID, 순번, 상품과 수량을 확인해 주세요.", 400)
+    cookie = request.COOKIES.get(SESSION_COOKIE)
+    if not valid_uuid4(cookie) or payload["raw_session_id"] != f"web-{cookie}":
+        return api_error("화면 세션을 확인해 주세요.", 403)
+    guest = guest_id(request) if kind != "view" else None
+    if kind != "view" and guest is None:
+        return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
+    try:
+        return admit_behavior(request, payload, kind, guest)
+    except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, InterfaceError, OperationalError):
+        response = api_error("행동 전송을 확인하지 못했습니다. 같은 이벤트 ID로 다시 시도해 주세요.", 503)
+        response["Retry-After"] = "1"
+        return response

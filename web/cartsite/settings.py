@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -42,6 +43,13 @@ SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 CSRF_COOKIE_NAME = "local_cart_csrf"
 CSRF_FAILURE_VIEW = "store.views.csrf_failure"
 RECOMMENDATION_API_HOST = os.environ.get("RECOMMENDATION_API_HOST", "recommendation-api:8000")
+REC_REQUEST_TIMEOUT_S = float(os.environ.get("REC_REQUEST_TIMEOUT_S", "4.5"))
+if not math.isfinite(REC_REQUEST_TIMEOUT_S) or REC_REQUEST_TIMEOUT_S <= 0:
+    raise ValueError("REC_REQUEST_TIMEOUT_S must be a positive finite number")
+REFLECTION_POLL_INTERVAL_MS = int(os.environ.get("REFLECTION_POLL_INTERVAL_MS", "300"))
+REFLECTION_TIMEOUT_MS = int(os.environ.get("REFLECTION_TIMEOUT_MS", "10000"))
+if not 0 < REFLECTION_POLL_INTERVAL_MS <= REFLECTION_TIMEOUT_MS:
+    raise ValueError("The reflection poll interval must fit in the screen wait limit")
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

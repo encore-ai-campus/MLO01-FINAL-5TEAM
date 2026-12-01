@@ -1,182 +1,195 @@
 import json
+from functools import wraps
+from urllib.parse import urlencode
 
+from django.conf import settings
 from django.db import DatabaseError
-from django.http import Http404
-from django.shortcuts import render
+from django.http import Http404, HttpResponseBadRequest, HttpResponse
+from django.shortcuts import render, redirect
 from django.utils.safestring import mark_safe
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
+from redis.exceptions import RedisError
 
-from .models import Product
-from .views import cart_db_unavailable, cart_snapshot, empty_cart_on_outage, establish_guest
+from .catalog_history import (
+    CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time,
+)
+from .recommendations import recommendation_screen_token
+from .views import cart_db_unavailable, cart_snapshot, establish_guest, guest_id, summarize_lines
+from .screen_events import SESSION_COOKIE, page_session_id
 
 
 FREE_SHIPPING_THRESHOLD = 100_000
 BASE_SHIPPING_FEE = 3_000
 
-# 첫 DB 조회가 실패해도 초기 상품 4개를 표시한다.
-SAMPLE_PRODUCTS = (
-    ("air-earbuds", "오디오", 89_000, "샘플 오디오"),
-    ("portable-speaker", "오디오", 59_000, "샘플 오디오"),
-    ("mechanical-keyboard", "키보드", 119_000, "샘플 데스크"),
-    ("wireless-mouse", "마우스", 39_000, "샘플 데스크"),
-)
-SAMPLE_BRANDS = {product_id: brand for product_id, _, _, brand in SAMPLE_PRODUCTS}
 
-
-def product_card(product_id, category, price, brand):
-    category = category or "카테고리 미제공"
-    brand = brand or SAMPLE_BRANDS.get(product_id, "브랜드 미제공")
+def shipping_summary(total):
+    remaining = max(0, FREE_SHIPPING_THRESHOLD - total)
+    fee = 0 if total == 0 or remaining == 0 else BASE_SHIPPING_FEE
     return {
-        "id": product_id,
-        "label": f"{brand} · {category}",
-        "category": category,
-        "brand": brand,
-        "price": price,
+        "remaining": remaining, "progress_pct": min(100, round(total * 100 / FREE_SHIPPING_THRESHOLD)),
+        "is_free": remaining == 0, "shipping_fee": fee, "final_total": total + fee,
     }
 
 
-# 개인 장바구니와 분리해, 조회가 끝난 공개 상품 목록만 통째로 교체한다.
-_last_catalog = tuple(product_card(*product) for product in SAMPLE_PRODUCTS)
+def product_schema(card):
+    data = {"@context": "https://schema.org", "@type": "Product", "sku": card["id"],
+            "name": card["label"], "category": card["category_display"]}
+    if card["brand"]:
+        data["brand"] = {"@type": "Brand", "name": card["brand"]}
+    if card["price"] is not None and not card["historical"]:
+        data["offers"] = {"@type": "Offer", "priceCurrency": "KRW", "price": card["price"],
+                          "url": f"/store/products/{card['id']}/"}
+    return data
 
 
-def serialize_json_ld(data):
-    """JSON-LD의 HTML 스크립트 경계를 이스케이프한 뒤 템플릿에 넘긴다."""
+def safe_json_ld(data):
     encoded = json.dumps(data, ensure_ascii=False).translate({
         ord("<"): "\\u003c", ord(">"): "\\u003e", ord("&"): "\\u0026",
     })
     return mark_safe(encoded)
 
 
-def shipping_summary(total):
-    remaining = max(0, FREE_SHIPPING_THRESHOLD - total)
-    progress_pct = min(100, round((total / FREE_SHIPPING_THRESHOLD) * 100)) if FREE_SHIPPING_THRESHOLD else 100
-    is_free = total >= FREE_SHIPPING_THRESHOLD
-    shipping_fee = 0 if (total == 0 or is_free) else BASE_SHIPPING_FEE
+def base_context(request, screen, product=None):
+    guest = establish_guest(request)
+    explicit_at = request.GET.get("at", "")
     return {
-        "threshold": FREE_SHIPPING_THRESHOLD,
-        "base_fee": BASE_SHIPPING_FEE,
-        "remaining": remaining,
-        "progress_pct": progress_pct,
-        "is_free": is_free,
-        "shipping_fee": shipping_fee,
-        "final_total": total + shipping_fee,
+        "screen": screen, "raw_session_id": f"web-{request.web_session_id}", "guest": guest,
+        "catalog_at": explicit_at, "time_query": "?" + urlencode({"at": explicit_at}) if explicit_at else "",
+        "initial_cart": summarize_lines([]), "cart_quantity": 0, "cart_total": 0,
+        "all_products": [], "cart_lines": [], "shipping": shipping_summary(0),
+        "recommendation_context": recommendation_screen_token(request, guest, screen, product),
+        "reflection_poll_interval_ms": settings.REFLECTION_POLL_INTERVAL_MS,
+        "reflection_timeout_ms": settings.REFLECTION_TIMEOUT_MS,
     }
 
 
-def build_product_schema(card):
-    return {
-        "@context": "https://schema.org",
-        "@type": "Product",
-        "sku": card["id"],
-        "name": card["label"],
-        "category": card["category"],
-        "brand": {"@type": "Brand", "name": card["brand"]},
-        "offers": {
-            "@type": "Offer",
-            "priceCurrency": "KRW",
-            "price": card["price"],
-            "availability": "https://schema.org/InStock",
-            "url": f"/store/products/{card['id']}/",
-        },
-    }
-
-
-def build_catalog_json_ld(products):
-    schema = {
-        "@context": "https://schema.org",
-        "@type": "ItemList",
-        "name": "데스크룸 전체 상품",
-        "numberOfItems": len(products),
-        "itemListElement": [
-            {
-                "@type": "ListItem",
-                "position": idx,
-                "item": build_product_schema(card),
-            }
-            for idx, card in enumerate(products, start=1)
-        ],
-    }
-    return serialize_json_ld(schema)
-
-
-def store_context(request):
-    global _last_catalog
-    current_guest = establish_guest(request)
-    all_products = _last_catalog
-    catalog_unavailable = True
+def store_context(request, screen, at, visible_products=()):
+    product = visible_products[0] if screen == "detail" and visible_products else None
+    context = base_context(request, screen, product)
+    card_map = {card["id"]: card for card in visible_products}
     try:
-        all_products = tuple(
-            product_card(p.pk, p.category, p.price, getattr(p, "brand", None))
-            for p in Product.objects.order_by("art")
-        )
-        _last_catalog = all_products
-        catalog_unavailable = False
-        snapshot = cart_snapshot(current_guest)
+        snapshot = cart_snapshot(context["guest"], at=at, resolved_cards=card_map)
     except DatabaseError as error:
         if not cart_db_unavailable(error):
             raise
-        snapshot = empty_cart_on_outage()
-
-    product_map = {item["id"]: item for item in all_products}
-    cart_lines = []
+        context.update(cart_unavailable=True, all_products=list(card_map.values()))
+        return context
+    lines = []
     for row in snapshot["items"]:
-        card = product_map.get(row["product_id"])
-        price = card["price"] if card else None
-        cart_lines.append({
-            "product_id": row["product_id"],
-            "product": card,
-            "quantity": row["quantity"],
-            "subtotal": price * row["quantity"] if price is not None else None,
-        })
-    shipping = shipping_summary(snapshot["total"])
-    return {
-        "all_products": all_products,
-        "product_map": product_map,
-        "catalog_unavailable": catalog_unavailable,
-        "cart_lines": cart_lines,
-        "cart_quantity": snapshot["quantity"],
-        "cart_total": snapshot["total"],
-        "shipping": shipping,
-        "initial_cart": snapshot,
-    }
+        pid = row["product_id"]
+        card = card_map.get(pid)
+        if card is None:
+            card = {"id": pid, "label": f"상품 #{pid}", "brand_display": "브랜드 미제공",
+                    "category_display": "카테고리 미제공", "price": None, "price_unit": ""}
+            card_map[pid] = card
+        subtotal = card["price"] * row["quantity"] if card["price"] is not None else None
+        lines.append({"product": card, "quantity": row["quantity"], "subtotal": subtotal})
+    total = round(sum(line["subtotal"] or 0 for line in lines), 6)
+    snapshot["total"] = total
+    context.update(
+        initial_cart=snapshot, cart_quantity=snapshot["quantity"], cart_total=total,
+        all_products=list(card_map.values()), cart_lines=lines, shipping=shipping_summary(total),
+        missing_prices=any(line["subtotal"] is None for line in lines),
+    )
+    return context
 
 
-@require_GET
-@never_cache
-@ensure_csrf_cookie
-def catalog(request):
-    context = store_context(request)
-    context["products"] = context["all_products"]
-    context["json_ld"] = build_catalog_json_ld(context["all_products"])
+def screen_view(screen):
+    def decorate(view):
+        @require_GET
+        @never_cache
+        @ensure_csrf_cookie
+        @wraps(view)
+        def serve(request, *args, **kwargs):
+            request.web_session_id = page_session_id(request)
+            try:
+                response = view(request, catalog_time(request), *args, **kwargs)
+            except ValueError as exc:
+                return HttpResponseBadRequest(str(exc), content_type="text/plain; charset=utf-8")
+            except (DatabaseError, CatalogClockUnavailable) as error:
+                if isinstance(error, DatabaseError) and not cart_db_unavailable(error):
+                    raise
+                message = "상품 정보를 잠시 불러올 수 없습니다. 잠시 후 다시 시도해 주세요."
+                if request.headers.get("X-Catalog-Fragment") == "1":
+                    return HttpResponse(message, status=503)
+                product_id = kwargs.get("product_id")
+                context = base_context(request, screen, {"id": product_id} if product_id else None)
+                context.update(catalog_unavailable=True, cart_unavailable=True, unavailable_message=message,
+                               product_id=kwargs.get("product_id", ""), products=[])
+                response = render(request, f"store_{screen}.html", context)
+            response.set_cookie(SESSION_COOKIE, request.web_session_id, max_age=30 * 24 * 60 * 60,
+                                path="/", samesite="Lax", secure=request.is_secure())
+            return response
+        return serve
+    return decorate
+
+
+@screen_view("home")
+def home(request, at):
+    categories = catalog_categories(at)
+    context = store_context(request, "home", at)
+    context["category_options"] = categories
+    return render(request, "store_home.html", context)
+
+
+@screen_view("catalog")
+def catalog(request, at):
+    result = catalog_page(at, request.GET)
+    for key, page in (("previous_url", result["page"] - 1), ("next_url", result["page"] + 1)):
+        query = request.GET.copy()
+        query["page"] = page
+        result[key] = "?" + query.urlencode()
+    result["catalog_at"] = request.GET.get("at", "")
+    result["time_query"] = "?" + urlencode({"at": result["catalog_at"]}) if result["catalog_at"] else ""
+    if request.headers.get("X-Catalog-Fragment") == "1":
+        return render(request, "_store_catalog_results.html", result)
+    context = store_context(request, "catalog", at, result["products"])
+    context.update(result)
+    context["json_ld"] = safe_json_ld({
+        "@context": "https://schema.org", "@type": "ItemList",
+        "itemListElement": [{"@type": "ListItem", "position": i, "item": product_schema(card)}
+                            for i, card in enumerate(result["products"], start=1)],
+    })
     return render(request, "store_catalog.html", context)
 
 
-@require_GET
-@never_cache
-@ensure_csrf_cookie
-def detail(request, product_id):
-    context = store_context(request)
-    card = context["product_map"].get(product_id)
+@screen_view("detail")
+def detail(request, at, product_id):
+    card = cards_for_product_ids(at, [product_id]).get(product_id)
     if card is None:
-        if context["catalog_unavailable"]:
-            return render(request, "store_detail.html", context, status=503)
-        raise Http404("상품을 찾을 수 없습니다.")
-    context["product"] = card
-    context["current_qty"] = next(
-        (line["quantity"] for line in context["cart_lines"] if line["product_id"] == product_id),
-        0,
-    )
-    context["json_ld"] = serialize_json_ld(build_product_schema(card))
+        raise Http404("해당 시점의 상품이 없습니다.")
+    context = store_context(request, "detail", at, [card])
+    context.update(product=card, product_id=product_id,
+                   current_qty=next((line["quantity"] for line in context["cart_lines"]
+                                     if line["product"]["id"] == product_id), 0),
+                   json_ld=safe_json_ld(product_schema(card)))
     return render(request, "store_detail.html", context)
 
 
+@screen_view("cart")
+def cart(request, at):
+    return render(request, "store_cart.html", store_context(request, "cart", at))
+
+
 @require_GET
 @never_cache
 @ensure_csrf_cookie
-def cart(request):
-    context = store_context(request)
-    context["lines"] = context["cart_lines"]
-    context["total"] = context["cart_total"]
-    return render(request, "store_cart.html", context)
+def complete(request, checkout_id):
+    from .purchase import load_receipt
+
+    guest = guest_id(request)
+    if guest is None or SESSION_COOKIE not in request.COOKIES:
+        return redirect("store-home")
+    request.web_session_id = page_session_id(request)
+    try:
+        receipt = load_receipt(guest, f"web-{request.web_session_id}", str(checkout_id))
+    except RedisError:
+        return HttpResponse("구매 결과를 잠시 확인할 수 없습니다.", status=503,
+                            content_type="text/plain; charset=utf-8")
+    if not receipt:
+        return redirect("store-home")
+    context = base_context(request, "complete")
+    context["receipt"] = receipt
+    return render(request, "store_complete.html", context)

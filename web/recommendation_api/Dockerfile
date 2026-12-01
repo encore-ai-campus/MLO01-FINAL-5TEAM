@@ -1,8 +1,24 @@
+FROM scratch AS team_model
+ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#8485e321b85fdaef378a76868003599de5e2d4ca /
+
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 WEB_CONCURRENCY=2 REC_DB_POOL_MIN=2 REC_DB_POOL_MAX=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
-COPY main.py .
+COPY main.py bundle_storage.py request_bundle.py relation_lookup.py postgres_relations.py serving_runtime.py serving_tasks.py ./
+COPY conversion_model.py conversion_predictions.py screen_state.py ./
+COPY --from=team_model /ml/conversion_model/models/logistic/model.py /ml/conversion_model/models/logistic/features.py /opt/team/ml/conversion_model/models/logistic/
+COPY --from=team_model /libs/features/purchase_sequence.py /opt/team/libs/features/
+COPY --from=team_model /data-pipeline/audit_2pct.py /opt/team/data-pipeline/
+COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
+COPY --from=team_model /ml/rec_model/inference.py /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
+COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates
+COPY --from=team_model /ml/rec_model/data_prep/team_sessions.py /opt/team/ml/rec_model/data_prep/
+COPY online_features/ ./online_features/
+COPY feature_store.py online_session.py online_candidates.py online_ranking.py ./
+COPY fallback_popularity.py fallback_base.json fallback_base.json.sha256 ./
 USER nobody
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
