@@ -24,6 +24,15 @@
 
 변경 요청은 같은 브라우저 세션의 CSRF 토큰을 `X-CSRFToken` 헤더에 전달. 요청 본문은 JSON, 필드명은 `product_id`, `quantity`, `event_id`(UUID).
 
+- 같은 상품은 최대 99개. 99개에서 새로 담기를 요청하면 409. 마지막으로 성공한 행동 ID를 같은 내용으로 재전송하면 200이고 수량·순번은 그대로 유지.
+- 장바구니 DB 조회 장애 시 목록·상세는 마지막으로 읽은 공개 상품 정보 사용. 조회 이력이 없으면 초기 샘플 4개 표시. 장바구니 화면과 API는 빈 수량과 장애 표시(`unavailable: true`)로 응답. 변경 요청은 503. 복구 후 기존 장바구니 다시 조회 가능.
+
+## 장바구니 DB 이관
+
+`store.0004_team_cart_schema`는 `web.cart`, `web.cart_line`, `web.cart_action`을 생성한다. 줄과 행동의 `product_id`는 상품 테이블에 종속되지 않는 `bigint`다. 기존 샘플 URL은 유지하고 문자 상품에는 로컬 전용 음수 번호를 부여한다. 공용 상품에는 실제 숫자 상품 ID를 사용한다. [팀 DB 설계 4.4](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/ec2c2a89e217cdac7527582dc6013f38db93903b/docs/DB_%EC%84%A4%EA%B3%84.md#L333)
+
+기존 설치는 DB 백업 후 장바구니를 쓰는 웹과 반영 워커를 중지한 상태에서 이관한다. 마이그레이션 계정에는 스키마 생성과 기존 테이블 변경 권한이 필요하다. 기존 카트 데이터가 있으면 원래 세 테이블을 `web_cart_legacy_0003`에 보관한다. 숫자 상품과 유효한 수량·행동만 있는 카트는 순번·행동 ID와 함께 새 테이블로 복사한다. 문자 상품이 섞였거나 수량이 99를 넘는 카트는 원본 전체를 보관한다. 같은 이름의 대상 테이블이 이미 있으면 이관 전체가 롤백된다. 이관 후 되돌릴 때는 백업 복원이 필요하다.
+
 ## 추천 서버 연결 시험
 
 - 개발 PC에서 첫 실행 시 `web/`에서 `python -c "from pathlib import Path; import secrets; Path('.env.recommendation-token').open('x').write(secrets.token_urlsafe(48))"` 실행. 그 뒤 `docker compose -f compose.yaml -f compose.recommendations.yaml up -d --build`로 기동.

@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{% static 'storefront.css' %}?v=36d7f00999">
   {% block structured_data %}{% endblock %}
   <script src="{% static 'cart_common.js' %}" defer></script>
-  <script src="{% static 'storefront.js' %}?v=f542528885" defer></script>
+  <script src="{% static 'storefront.js' %}?v=db79700c9c" defer></script>
 </head>
 <body class="store-page">
   <header class="site-header">
@@ -19,16 +19,24 @@
       </a>
       <nav class="store-nav" aria-label="상점 메뉴">
         <a href="{% url 'store-catalog' %}">전체상품</a>
-        <a href="{% url 'store-cart' %}" class="cart-shortcut" aria-label="장바구니, 상품 {{ cart_quantity }}개">
+        <a href="{% url 'store-cart' %}" class="cart-shortcut" aria-label="장바구니{% if not initial_cart.unavailable %}, 상품 {{ cart_quantity }}개{% endif %}">
           <span class="bag-icon" aria-hidden="true"></span>
           <span>장바구니</span>
-          <span id="store-nav-qty" class="nav-quantity">{{ cart_quantity|intcomma }}</span>
+          <span id="store-nav-qty" class="nav-quantity">{% if initial_cart.unavailable %}—{% else %}{{ cart_quantity|intcomma }}{% endif %}</span>
         </a>
       </nav>
     </div>
   </header>
 
-  <main class="store-shell store-main">{% block content %}{% endblock %}</main>
+  <main class="store-shell store-main">
+    {% if catalog_unavailable %}
+      <p role="status">최신 상품 정보를 불러올 수 없어 저장된 상품 목록을 표시합니다.</p>
+    {% endif %}
+    <p id="store-cart-unavailable" role="status"{% if not initial_cart.unavailable %} hidden{% endif %}>
+      장바구니를 잠시 불러올 수 없습니다. 저장된 수량과 금액을 보려면 잠시 후 <a href="">다시 불러오기</a>를 눌러 주세요.
+    </p>
+    {% block content %}{% endblock %}
+  </main>
 
   <footer class="store-shell store-footer">
     <p>데스크룸 공식 온라인 스토어 · 100,000원 이상 구매 시 무료배송</p>
@@ -37,7 +45,7 @@
   {% block sticky_thumb_zone %}
   <aside id="store-sticky-bar" class="thumb-sticky-bar" aria-label="하단 장바구니 요약 바">
     <div class="store-shell thumb-sticky-inner">
-      <div class="thumb-sticky-info">
+      <div class="thumb-sticky-info" data-cart-totals{% if initial_cart.unavailable %} hidden{% endif %}>
         <span class="thumb-pill">장바구니 <b id="store-sticky-qty">{{ cart_quantity|intcomma }}</b>개</span>
         <strong id="store-sticky-total" class="thumb-total">{{ cart_total|intcomma }}원</strong>
         <span id="store-sticky-shipping" class="thumb-shipping">

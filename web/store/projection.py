@@ -4,16 +4,18 @@ from datetime import datetime, timezone as dt_timezone
 from functools import lru_cache
 
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-from .models import CartAction
+from .models import Cart, CartAction, CartLine
 
 
 # 같은 행동 ID를 다시 받으면 처음 기록한 시각을 반환한다.
 APPLY_EVENT = """
+if redis.call('GET', KEYS[3]) ~= '0004' then return false end
 local seen = redis.call('HGET', KEYS[1], ARGV[1])
 if seen then return seen end
 local clock = redis.call('TIME')
@@ -53,26 +55,82 @@ def stamp_datetime(value):
     return datetime.fromtimestamp(int(seconds), dt_timezone.utc).replace(microsecond=int(microseconds))
 
 
+def restore_projection(client, action, seen_key, counts_key, version_key):
+    # The signed guest UUID and Redis keys can outlive an archived sample cart.
+    # Lock the active cart while reading its quantities and outbox together.
+    Cart.objects.select_for_update().get(pk=action.cart_id)
+    actions = CartAction.objects.filter(cart_id=action.cart_id)
+    waiting = actions.filter(delivery_status="pending").exclude(pk=action.pk)
+    applied = actions.filter(delivery_status="applied").order_by("confirmed_at", "pk")
+    if waiting.filter(action_type="clear").exists():
+        # A queued clear records one total delta for the whole cart. Replay the
+        # confirmed changes to recover its per-product contents before the clear.
+        quantities = {}
+        for kind, product_id, delta in applied.values_list("action_type", "product_id", "quantity_delta"):
+            if kind == "clear":
+                quantities.clear()
+            else:
+                quantities[product_id] = quantities.get(product_id, 0) + delta
+        if action.action_type == "clear":
+            quantities.clear()
+        else:
+            quantities[action.product_id] = quantities.get(action.product_id, 0) + action.quantity_delta
+    else:
+        quantities = dict(CartLine.objects.filter(cart_id=action.cart_id).values_list("product_id", "quantity"))
+        for product_id, delta in waiting.values_list("product_id", "quantity_delta"):
+            quantities[product_id] = quantities.get(product_id, 0) - delta
+
+    quantities = {str(product_id): quantity for product_id, quantity in quantities.items() if quantity}
+    receipts = {
+        str(event_id): f"{int(when.timestamp())}.{when.microsecond:06d}"
+        for event_id, when in applied.values_list("event_id", "applied_at") if when is not None
+    }
+    # A legacy worker may already have written the numeric action to Redis,
+    # then lost the DB acknowledgement. Retain that receipt if its counts agree.
+    event_key = str(action.event_id)
+    stamp = client.hget(seen_key, event_key)
+    if stamp is None or client.hgetall(counts_key) != {key: str(n) for key, n in quantities.items()}:
+        seconds, micros = client.time()
+        stamp = f"{seconds}.{micros:06d}"
+    receipts[event_key] = stamp
+    with client.pipeline(transaction=True) as pipe:
+        pipe.delete(seen_key, counts_key)
+        if quantities:
+            pipe.hset(counts_key, mapping=quantities)
+        pipe.hset(seen_key, mapping=receipts)
+        pipe.set(version_key, "0004")
+        pipe.execute()
+    return stamp
+
+
 def apply_to_redis(action):
     seen, counts = redis_keys(action.cart_id)
-    value = redis_client().eval(
+    version_key = f"cart:{{{action.cart_id}}}:projection-version"
+    client = redis_client()
+    value = client.eval(
         APPLY_EVENT,
-        2,
+        3,
         seen,
         counts,
+        version_key,
         str(action.event_id),
         action.action_type,
-        action.product_id or "",
-        str(action.delta),
+        action.product_id if action.product_id is not None else "",
+        str(action.quantity_delta),
     )
+    if value is None:
+        value = restore_projection(client, action, seen, counts, version_key)
     return stamp_datetime(value)
 
 
 @transaction.atomic
 def process_one():
+    earlier_pending = CartAction.objects.filter(
+        cart_id=OuterRef("cart_id"), pk__lt=OuterRef("pk"), delivery_status="pending",
+    )
     action = (
-        CartAction.objects.select_for_update()
-        .filter(status="pending", eligible_at__lte=timezone.now())
+        CartAction.objects.select_for_update(skip_locked=True)
+        .filter(~Exists(earlier_pending), delivery_status="pending", eligible_at__lte=timezone.now())
         .order_by("pk").first()
     )
     if action is None:
@@ -80,6 +138,6 @@ def process_one():
     applied_at = apply_to_redis(action)
     action.applied_at = applied_at
     action.confirmed_at = timezone.now()
-    action.status = "applied"
-    action.save(update_fields=["applied_at", "confirmed_at", "status"])
+    action.delivery_status = "applied"
+    action.save(update_fields=["applied_at", "confirmed_at", "delivery_status"])
     return True

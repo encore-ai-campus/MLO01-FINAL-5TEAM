@@ -25,6 +25,7 @@
 
   let currentCart = initialCartNode ? JSON.parse(initialCartNode.textContent) : null;
   let cartGeneration = 0;
+  let latestRead = 0;
   let cartMutating = false;
   let noticeTimer;
 
@@ -52,7 +53,8 @@
     try {
       const saved = JSON.parse(sessionStorage.getItem(requestKey)) || {};
       for (const [id, productId] of Object.entries(saved.pending || {})) {
-        if (products.has(productId) && uuidPattern.test(id)) pending.set(id, productId);
+        if (typeof productId !== "string" || !uuidPattern.test(id)) continue;
+        if (products.has(productId) || currentCart?.unavailable === true) pending.set(id, productId);
       }
     } catch {
       // A fresh tab starts with no pending requests.
@@ -153,17 +155,16 @@
 
   function cartLine(item) {
     const product = products.get(item.product_id);
-    const name = product ? product.label : item.product_id;
+    const name = product ? product.label : "상품 " + item.product_id;
     const row = element("li", "cart-item");
     const info = element("div", "cart-item-info");
     const top = element("div", "cart-item-top");
     const titleWrap = document.createElement("div");
-    const link = element("a", "cart-item-name", name);
-    link.href = "/store/products/" + encodeURIComponent(item.product_id) + "/";
-    titleWrap.append(link);
-    if (product) {
-      titleWrap.append(element("span", "cart-unit-price", "개당 " + won.format(product.price) + "원"));
-    }
+    const nameNode = element(product ? "a" : "span", "cart-item-name", name);
+    if (product) nameNode.href = "/store/products/" + encodeURIComponent(item.product_id) + "/";
+    const hasPrice = product?.price != null;
+    const unitPrice = hasPrice ? "개당 " + won.format(product.price) + "원" : "가격 정보 없음";
+    titleWrap.append(nameNode, element("span", "cart-unit-price", unitPrice));
 
     const remove = element("button", "remove-line-btn", "담기 취소");
     remove.type = "button";
@@ -191,7 +192,7 @@
     inc.setAttribute("aria-label", name + " 수량 1 늘리기");
     stepper.append(dec, input, inc);
 
-    const linePrice = product ? won.format(item.quantity * product.price) + "원" : "";
+    const linePrice = hasPrice ? won.format(item.quantity * product.price) + "원" : "—";
     controls.append(stepper, element("span", "cart-line-price", linePrice));
 
     info.append(top, controls);
@@ -206,26 +207,38 @@
     }
     if (!options.force && currentCart && cart.revision < currentCart.revision) return;
     currentCart = cart;
-    const quantityText = won.format(cart.quantity);
+    const unavailable = cart.unavailable === true;
+    const quantityText = unavailable ? "—" : won.format(cart.quantity);
+    byId("store-cart-unavailable").hidden = !unavailable;
+    for (const summary of document.querySelectorAll("[data-cart-totals]")) {
+      summary.hidden = unavailable;
+    }
 
     const navQty = byId("store-nav-qty");
     if (navQty) navQty.textContent = quantityText;
     const shortcut = document.querySelector(".cart-shortcut");
-    if (shortcut) shortcut.setAttribute("aria-label", "장바구니, 상품 " + quantityText + "개");
+    if (shortcut) shortcut.setAttribute("aria-label", unavailable ? "장바구니" : "장바구니, 상품 " + quantityText + "개");
 
     if (cartItems) {
-      byId("store-cart-quantity").textContent = quantityText + "개";
+      byId("store-cart-quantity").textContent = unavailable ? "—" : quantityText + "개";
       byId("store-clear-cart").hidden = cart.items.length === 0;
       byId("store-cart-total").textContent = won.format(cart.total);
       cartItems.replaceChildren(...cart.items.map(cartLine));
       cartItems.hidden = cart.items.length === 0;
-      byId("store-cart-placeholder").hidden = !cartItems.hidden;
+      byId("store-cart-placeholder").hidden = !cartItems.hidden || unavailable;
+      byId("store-unpriced-items").hidden = !(cart.unpriced_items > 0);
       byId("store-placeholder-title").textContent = "장바구니가 비어 있습니다.";
       byId("store-placeholder-help").textContent = "원하시는 상품을 장바구니에 담아 보세요.";
       byId("store-reload-cart").hidden = true;
     }
 
-    updateShippingAndSticky(cart.total, cart.quantity);
+    if (unavailable) {
+      const stickyQty = byId("store-sticky-qty");
+      if (stickyQty) stickyQty.textContent = "—";
+    } else {
+      updateShippingAndSticky(cart.total, cart.quantity);
+    }
+    renderControls();
 
     if (checkoutStatus && cart.items.length === 0) {
       checkoutStatus.hidden = true;
@@ -262,7 +275,7 @@
       const defaultLabel = button.dataset.defaultLabel || "담기";
       const label = retryProducts.has(product.id) ? "다시 시도" : defaultLabel;
       const busy = busyProducts.has(product.id);
-      button.disabled = busy;
+      button.disabled = busy || currentCart?.unavailable === true;
       button.setAttribute("aria-busy", String(busy));
       const labelNode = button.querySelector("[data-add-label]");
       if (labelNode) labelNode.textContent = label;
@@ -271,18 +284,20 @@
 
     const pendingBar = byId("store-pending-bar");
     if (pendingBar) {
-      pendingBar.hidden = !retryable.length;
+      pendingBar.hidden = !retryable.length || currentCart?.unavailable === true;
       byId("store-pending-message").textContent = "응답을 확인하지 못한 요청이 " + retryable.length + "건 있습니다.";
     }
   }
 
   async function refreshCart(announceFailure = false, force = false) {
     const generation = cartGeneration;
+    const read = ++latestRead;
     try {
       const data = await requestJson("/api/cart/");
-      if (generation !== cartGeneration || cartMutating || inFlight.size > 0) return;
+      if (read !== latestRead || generation !== cartGeneration || cartMutating || inFlight.size > 0) return;
       acceptCart(data, { force: force || data.revision === 0 });
     } catch {
+      if (read !== latestRead || generation !== cartGeneration) return;
       if (cartItems && !currentCart) {
         byId("store-placeholder-title").textContent = "장바구니를 불러오지 못했습니다.";
         byId("store-placeholder-help").textContent = "연결을 확인하고 다시 시도해 주세요.";
@@ -588,6 +603,6 @@
   restoreRequests();
   setUpCatalog();
   if (currentCart) acceptCart(currentCart, { force: true });
-  renderControls();
+  else renderControls();
   void refreshCart();
 })();
