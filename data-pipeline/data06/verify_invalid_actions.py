@@ -3,14 +3,13 @@ import argparse
 import json
 import subprocess
 from collections import Counter, defaultdict
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import redis
-from kafka import KafkaProducer
 
+from tool_kafka import acknowledged_producer, send_record
 from benchmark_refined import COMPOSE, ROOT, Workload, read_topic
 from verify_refined import compare_redis, markers, on_wire
 
@@ -63,11 +62,11 @@ def verify(output):
     test = Workload(folder, 'check', '2 seconds', 0, len(incoming), decision_publisher='driver',
                     redis_direct=True, compose=COMPOSE + ['-f', str(override)])
     raw, expected = {}, {}
-    with closing(KafkaProducer(bootstrap_servers=test.bootstrap, acks='all', enable_idempotence=True)) as producer:
+    with acknowledged_producer(test.bootstrap) as producer:
         for key, payload, status, reason in incoming:
             value = payload if isinstance(payload, str) else json.dumps(payload)
-            sent = producer.send(test.actions, partition=0, key=key.encode(), value=value.encode()).get(timeout=20)
-            origin = (sent.partition, sent.offset)
+            sent = send_record(producer, test.actions, partition=0, key=key.encode(), value=value.encode(), timeout=20)
+            origin = (sent.partition(), sent.offset())
             raw[origin] = value
             expected[origin] = (status, reason)
 

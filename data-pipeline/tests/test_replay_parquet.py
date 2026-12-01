@@ -4,6 +4,16 @@ from reco.replay_parquet import ReplayClock
 
 
 class ReplayClockTests(unittest.TestCase):
+    def test_team_retention_rejects_exact_queue_lifetime_at_start_and_on_speed_change(self):
+        clock = ReplayClock(0, 10, decision_id_retention_seconds=10_800)
+        with self.assertRaisesRegex(ValueError, 'greater than the 600s'):
+            ReplayClock(0, 18, decision_id_retention_seconds=10_800)
+        with self.assertRaisesRegex(ValueError, 'greater than the 600s'):
+            clock.set_speed(18)
+        self.assertEqual(clock.status()['speed'], 10)
+        clock.set_speed(17.5)
+        self.assertEqual(clock.status()['speed'], 17.5)
+
     def test_pause_resume_and_speed_preserve_event_clock(self):
         wall = [10.0]
         clock = ReplayClock(0, 2, now=lambda: wall[0])

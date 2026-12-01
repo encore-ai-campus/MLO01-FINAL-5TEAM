@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import redis
 from confluent_kafka import Consumer, KafkaException, OFFSET_INVALID, TopicPartition
 
-from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, now_ms, record_session_positions
+from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, in_recovery_snapshot, now_ms, record_session_positions
 from recent_actions import ConversionRequests
 
 
@@ -72,7 +72,8 @@ def consume_group(args, recovery, config, client):
 def consume(args, root, recovery):
     config = {'bootstrap.servers': args.kafka, 'group.id': f'{args.run_id}-redis-direct',
               'enable.auto.commit': False, 'enable.auto.offset.store': False,
-              'auto.offset.reset': 'error', 'allow.auto.create.topics': False}
+              'auto.offset.reset': 'error', 'allow.auto.create.topics': False,
+              'isolation.level': 'read_committed'}
     with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
         if args.redis_direct_offsets == 'kafka':
             consume_group(args, recovery, config, client)
@@ -139,7 +140,8 @@ def poll_records(args, recovery, source, client, commit, progress=None):
                 raise ValueError('Refined record belongs to a different run or partition')
             if payload['status'] not in ('accepted', 'duplicate', 'late', INVALID):
                 raise ValueError('Invalid refined decision')
-            if not recovery or offset >= recovery['boundary'][str(partition)]:
+            if not in_recovery_snapshot(recovery, partition, offset,
+                                        payload['origin_partition'], payload['origin_offset']):
                 event = SimpleNamespace(**payload, refined_offset=offset, refined_broker_ms=record.timestamp()[1])
                 if event.status in ('accepted', 'late', 'duplicate'):
                     session_rows.append(event)

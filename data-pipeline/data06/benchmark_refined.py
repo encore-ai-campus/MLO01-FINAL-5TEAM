@@ -9,14 +9,16 @@ import time
 import uuid
 from bisect import bisect_right
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from kafka import KafkaConsumer, TopicPartition
-from kafka.admin import KafkaAdminClient, NewTopic
+from confluent_kafka.admin import NewTopic
+
+from tool_kafka import create_topics as create_kafka_topics
+from tool_kafka import read_snapshot
 
 from verify import ROOT
 from verify_refined import markers, percentiles
@@ -53,24 +55,8 @@ def read_window(source, folder):
 
 
 def read_topic(topic, bootstrap=BOOTSTRAP, *, timeout=25):
-    partitions = [TopicPartition(topic, index) for index in range(2)]
-    with closing(KafkaConsumer(bootstrap_servers=bootstrap, enable_auto_commit=False)) as client:
-        client.assign(partitions)
-        ends = client.end_offsets(partitions)
-        remaining = sum(ends.values())
-        for partition in partitions:
-            client.seek(partition, 0)
-        rows = []
-        deadline = time.monotonic() + timeout
-        while remaining:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f'Kafka records missing from {topic}')
-            for partition, records in client.poll(timeout_ms=500).items():
-                for record in records:
-                    if record.offset < ends[partition]:
-                        rows.append((record.partition, record.offset, record.timestamp, json.loads(record.value)))
-                        remaining -= 1
-        return rows
+    return [(record.partition(), record.offset(), record.timestamp()[1], json.loads(record.value()))
+            for record in read_snapshot(bootstrap, topic, timeout=timeout)]
 
 
 def offsets(batch):
@@ -111,8 +97,8 @@ class Workload:
     def __init__(self, folder, name, trigger, warm, size, bundled=False, *,
                  decision_trigger='1 second', redis_trigger='1 second', compose=COMPOSE,
                  bootstrap=BOOTSTRAP, environment=ENVIRONMENT, replication=1, kafka='kafka:9092',
-                 decision_publisher='spark', redis_batch_writes=False, redis_compose=None, redis_direct=False,
-                 create_topics=True):
+                 decision_publisher='spark', redis_batch_writes=False, redis_compose=None, redis_direct=False, decision_compose=None,
+                 create_topics=True, redis_db=0):
         self.run_id = f'{folder.name}-{name}'
         self.actions = self.run_id + '-actions'
         self.refined = self.run_id + '-refined'
@@ -125,12 +111,14 @@ class Workload:
         self.decision_publisher = decision_publisher
         self.redis_batch_writes = redis_batch_writes
         self.redis_compose = redis_compose
+        self.decision_compose = decision_compose
         self.redis_direct = redis_direct
+        self.redis_db = redis_db
         self.compose, self.bootstrap, self.environment, self.kafka = compose, bootstrap, environment, kafka
         if create_topics:
-            with closing(KafkaAdminClient(bootstrap_servers=bootstrap)) as admin:
-                admin.create_topics([NewTopic(name, 2, replication, topic_configs=event_topic_configs(replication))
-                                     for name in (self.actions, self.refined)])
+            topics = [NewTopic(name, 2, replication, config=event_topic_configs(replication))
+                      for name in (self.actions, self.refined)]
+            create_kafka_topics(bootstrap, topics)
 
     def publish(self, file, speed, *, timeout=300, supervise=None):
         path = self.folder / (file + '.parquet')
@@ -166,13 +154,13 @@ class Workload:
         return [batch for batch in batches if batch.get('stage', name) == worker]
 
     @contextmanager
-    def workers(self, phase, *, stages=WORKERS, stage_options=None):
+    def workers(self, phase, *, stages=WORKERS, stage_options=None, stage_environment=None, append_logs=False):
         processes, logs, names = {}, [], []
         start_ms = wall_ms()
         try:
             for worker in ('bundled',) if self.bundled else stages:
                 name = f'{self.run_id}-{phase}-{worker}'
-                compose = (self.redis_compose or self.compose) if worker == 'redis' else self.compose
+                compose = {'redis': self.redis_compose, 'decision': self.decision_compose}.get(worker) or self.compose
                 command = compose + ['run', '--no-deps', '--rm', '--name', name,
                                      '-e', f'SPARK_LOCAL_HOSTNAME={name}', 'spark', '--kafka', self.kafka,
                                      '--stage', worker, '--run-id', self.run_id, '--topic', self.actions,
@@ -182,12 +170,15 @@ class Workload:
                     command.extend(['--decision-publisher', self.decision_publisher])
                 if worker in ('redis', 'bundled') and self.redis_batch_writes:
                     command.append('--redis-batch-writes')
+                if worker in ('redis', 'bundled') and self.redis_db:
+                    command.extend(['--redis-url', f'redis://redis:6379/{self.redis_db}'])
                 if worker == 'redis' and self.redis_direct:
                     command.append('--redis-direct')
                 command.extend((stage_options or {}).get(worker, ()))
-                log = (self.folder / f'{name}.log').open('wb')
+                log = (self.folder / f'{name}.log').open('ab' if append_logs else 'wb')
                 logs.append(log)
-                processes[worker] = subprocess.Popen(command, cwd=ROOT, env=self.environment, stdout=log,
+                environment = {**self.environment, **(stage_environment or {}).get(worker, {})}
+                processes[worker] = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log,
                                                      stderr=subprocess.STDOUT)
                 names.append(name)
             yield processes, start_ms

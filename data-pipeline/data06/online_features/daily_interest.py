@@ -1,0 +1,143 @@
+"""Publish daily interest from a pinned Delta snapshot."""
+import argparse
+import json
+from datetime import timedelta, timezone
+from uuid import uuid4
+
+from online_features import _stamp, _time
+from online_features.interest import merge_interest
+
+
+def daily_interest(events, cutoff):
+    from pyspark.sql import Window, functions as F
+
+    order = (F.col('at').desc(), F.col('partition').desc(), F.col('offset').desc())
+    product = Window.partitionBy('user_id', 'product_id')
+    user = Window.partitionBy('user_id').orderBy(*order, F.col('product_id').asc())
+    session = Window.partitionBy('user_id', 'session_id')
+    events = (events.where((F.col('at') >= cutoff - timedelta(days=7)) & (F.col('at') < cutoff)
+                           & F.col('user_id').isNotNull())
+              .withColumn('last_session_at', F.max('at').over(session)))
+    open_id = F.when(F.col('last_session_at') >= cutoff - timedelta(minutes=30), F.col('session_id'))
+    portions = (events.where(F.col('product_id').isNotNull() & F.col('event_type').isin('view', 'cart'))
+                .withColumn('owner', F.coalesce(open_id, F.lit('')))
+                .groupBy('user_id', 'product_id', 'owner')
+                .agg(F.count_if(F.col('event_type') == 'view').alias('views'),
+                     F.count_if(F.col('event_type') == 'cart').alias('carts'),
+                     F.max(F.struct('at', 'partition', 'offset', 'event_type')).alias('last')))
+    products = (portions.groupBy('user_id', 'product_id')
+                .agg(F.sum('views').alias('views'), F.max('carts').alias('carts'),
+                     F.max('last').alias('last'), F.collect_list(F.struct('owner', 'views', 'carts', 'last')).alias('parts'))
+                .select('*', 'last.at', 'last.partition', 'last.offset')
+                .withColumn('rank', F.row_number().over(user)))
+    extra = user.rowsBetween(Window.unboundedPreceding, Window.currentRow)
+    return (products.withColumn('eligible', (F.col('rank') > 20) & ((F.col('views') >= 2) | (F.col('carts') > 0)))
+            .withColumn('extra_rank', F.count_if('eligible').over(extra))
+            .where((F.col('rank') <= 20) | (F.col('eligible') & (F.col('extra_rank') <= 10)))
+            .groupBy('user_id').agg(F.sort_array(F.collect_list(F.struct(
+                'rank', 'product_id', 'parts'))).alias('items')))
+
+
+def read_events(spark, delta_path, delta_version, run_id):
+    from pyspark.sql import functions as F
+
+    data = spark.read.format('delta').option('versionAsOf', delta_version).load(delta_path)
+    if 'judge_result' in data.columns:
+        run, status, passed = 'replay_run_id', 'judge_result', 'passed'
+        time, partition, offset = 'event_time_utc', 'behavior_partition', 'behavior_offset'
+    else:
+        run, status, passed = 'run_id', 'status', 'accepted'
+        time, partition, offset = 'event_time', 'origin_partition', 'origin_offset'
+    session_id = F.col('session_id') if 'session_id' in data.columns else F.lit(None).cast('string')
+    return (data.where((F.col(run) == run_id) & (F.col(status) == passed)
+                       & ~F.col('source').isin('loadtest', 'load_test'))
+            .select('user_id', 'product_id', 'event_type', F.to_timestamp(time).alias('at'),
+                    F.col(partition).alias('partition'), F.col(offset).alias('offset'), session_id.alias('session_id')))
+
+
+PUBLISH = """
+local previous = redis.call('HGET', KEYS[1], '_as_of')
+if previous and previous >= ARGV[1] then return 0 end
+local at = redis.call('HGET', KEYS[3], 'replay_time_utc')
+if not at then return redis.error_reply('Replay clock is missing') end
+redis.call('HSET', KEYS[2], '_as_of', ARGV[1], '_available_at', at)
+if previous then redis.call('RENAME', KEYS[1], KEYS[4]) end
+redis.call('RENAME', KEYS[2], KEYS[1])
+redis.call('PERSIST', KEYS[1])
+return 1
+"""
+
+
+def publish(redis, rows, *, cutoff, definition_version, run_id):
+    if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
+        raise ValueError('Interest cutoff must be a UTC day boundary')
+    key = f'feat:interest:v{definition_version}'
+    as_of = _stamp(cutoff)
+    previous, generation = redis.hmget(key, '_as_of', '_generation')
+    preceding = redis.hget(key + ':previous', '_generation')
+    if previous and previous >= as_of:
+        return False
+    new_generation = uuid4().hex
+    staging = f'{key}:staging:{new_generation}'
+    try:
+        with redis.pipeline(transaction=True) as pipe:
+            pipe.hset(staging, '_generation', new_generation).expire(staging, 3600).execute()
+        with redis.pipeline(transaction=False) as pipe:
+            for index, row in enumerate(rows, 1):
+                items = []
+                for item in row.items:
+                    portions, total = {}, None
+                    for part in item.parts:
+                        at = part.last.at
+                        at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).isoformat(timespec='microseconds')
+                        contribution = {'views': part.views, 'carted': part.carts > 0,
+                                        'event_type': part.last.event_type, 'event_time_utc': at,
+                                        'order': [at, part.last.partition, str(part.last.offset)]}
+                        portions[part.owner] = contribution
+                        total = merge_interest(total, contribution)
+                    items.append({'product_id': str(item.product_id),
+                                  **{k: v for k, v in total.items() if k != 'order'}, 'portions': portions})
+                # The per-user key keeps the published slots readable while the next
+                # snapshot is staged. The shared pointer only advances after all writes.
+                user_key = f'feat:user:{row.user_id}:interest7d'
+                versions = json.loads(redis.get(user_key) or '{}')
+                slots = versions.get(str(definition_version), {})
+                versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation, preceding)
+                                                     if stamp in slots}
+                versions[str(definition_version)][new_generation] = items
+                pipe.set(user_key, json.dumps(versions), ex=8 * 86400)
+                if index % 1000 == 0:
+                    pipe.execute()
+            pipe.execute()
+        return bool(redis.eval(PUBLISH, 4, key, staging, f'clock:{run_id}', key + ':previous', as_of))
+    finally:
+        redis.delete(staging)
+
+
+def main():
+    import redis
+
+    from stream import spark_session
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--redis-url', required=True)
+    parser.add_argument('--refined-delta', required=True)
+    parser.add_argument('--delta-version', required=True, type=int)
+    parser.add_argument('--run-id', required=True)
+    parser.add_argument('--definition-version', required=True)
+    parser.add_argument('--cutoff', required=True, type=_time)
+    args = parser.parse_args()
+    spark = spark_session('daily-interest')
+    try:
+        events = read_events(spark, args.refined_delta, args.delta_version, args.run_id)
+        rows = daily_interest(events, args.cutoff).toLocalIterator()
+        with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+            print(json.dumps({'published': publish(client, rows, cutoff=args.cutoff,
+                                                    definition_version=args.definition_version,
+                                                    run_id=args.run_id)}))
+    finally:
+        spark.stop()
+
+
+if __name__ == '__main__':
+    main()

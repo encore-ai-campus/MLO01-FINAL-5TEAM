@@ -18,8 +18,12 @@ from pyspark.sql import Window, functions as F
 from pyspark.sql.types import LongType, StringType, StructField, StructType
 
 from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
+from delta_contract import RESULT, batch_replay_time, behavior_rows
+from feature_history import write_history
+from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
 from redis_contract import parse_time, user_key, utc_string
-from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, session_keys
+from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys
+from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
 
 
 def now_ms():
@@ -29,7 +33,8 @@ def now_ms():
 def kafka_stream(spark, args, topics, starting_offsets='earliest'):
     return (spark.readStream.format('kafka')
             .option('kafka.bootstrap.servers', args.kafka).option('subscribe', topics)
-            .option('startingOffsets', starting_offsets).option('maxOffsetsPerTrigger', args.batch_size).load()
+            .option('startingOffsets', starting_offsets).option('maxOffsetsPerTrigger', args.batch_size)
+            .option('kafka.isolation.level', 'read_committed').load()
             .select('topic', 'partition', 'offset', F.unix_millis('timestamp').alias('broker_ms'),
                     F.col('key').cast('string').alias('key'), F.col('value').cast('string').alias('value')))
 
@@ -216,6 +221,9 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
         return 'invalid_event_id'
     if event_ms is None:
         return 'invalid_event_time'
+    replay_time = event.get('replay_clock_at', event.get('replay_time_utc'))
+    if replay_time is not None and not action_time_valid(replay_time):
+        return 'invalid_event_time'
     if not re.fullmatch(r'[0-9]+', str(event[fields.USER_ID])) or event[fields.PRODUCT_ID] is None:
         return 'missing_user_or_product_id'
     if event[fields.EVENT_TYPE] not in ('view', 'cart', 'purchase'):
@@ -249,10 +257,13 @@ def decision_input(spark, args, include_web=False):
     return parsed.withColumn('event_ms', F.unix_millis(F.try_to_timestamp(event_time)))
 
 
-def decision_message(args, batch_id, row, event, status, reason, session_id=None):
+def decision_message(args, batch_id, row, event, status, reason, session_id=None, judged_at=None):
     message = {'run_id': args.run_id, 'decision_batch': batch_id, 'status': status,
                'rejection_reason': reason, 'origin_partition': row.partition, 'origin_offset': row.offset,
-               'origin_broker_ms': row.broker_ms, 'decision_ms': now_ms(), **event, 'session_id': session_id}
+               'origin_broker_ms': row.broker_ms, 'decision_ms': now_ms(), **event, 'session_id': session_id,
+               'behavior_partition': row.partition, 'behavior_offset': row.offset, 'judge_result': RESULT[status],
+               'judge_run_id': getattr(args, 'judge_run_id', None) or f'{args.run_id}-judge',
+               'judge_batch_number': batch_id, 'judged_replay_time_utc': judged_at}
     key = row.key if status != INVALID else f'rejected:{row.partition}:{row.offset}'
     return key, json.dumps(message), row.partition, row.offset
 
@@ -273,21 +284,40 @@ def publish_decisions(spark, args, producer, outgoing):
             if error is not None:
                 errors.append(error)
 
-        for key, value, partition, _ in outgoing:
-            producer.produce(args.refined_topic, partition=partition, key=key.encode(), value=value.encode(),
-                             on_delivery=on_delivery)
-        if producer.flush(30):
-            raise TimeoutError('Kafka did not acknowledge all decisions')
-        if errors:
-            raise KafkaException(errors[0])
+        atomic = args.decision_publisher == 'atomic'
+        partial = args.fail == 'decision-partial-publish'
+        if atomic:
+            producer.begin_transaction()
+        try:
+            for key, value, partition, _ in (outgoing[-1:] if partial else outgoing):
+                producer.produce(args.refined_topic, partition=partition, key=key.encode(), value=value.encode(),
+                                 on_delivery=on_delivery)
+            if producer.flush(30):
+                raise TimeoutError('Kafka did not acknowledge all decisions')
+            if errors:
+                raise KafkaException(errors[0])
+            if partial:
+                raise RuntimeError('INJECTED_DECISION_PARTIAL_PUBLISH')
+            if atomic:
+                producer.commit_transaction(30)
+        except Exception:
+            if atomic:
+                producer.abort_transaction(30)
+            raise
 
 
 def decision_producer(args):
-    if args.decision_publisher == 'driver':
+    if args.decision_publisher in ('atomic', 'driver'):
         from confluent_kafka import Producer
 
-        return Producer({'bootstrap.servers': args.kafka, 'acks': 'all', 'enable.idempotence': True,
-                         'linger.ms': 5, 'delivery.timeout.ms': 30000})
+        config = {'bootstrap.servers': args.kafka, 'acks': 'all', 'enable.idempotence': True,
+                  'linger.ms': 5, 'delivery.timeout.ms': 30000}
+        if args.decision_publisher == 'atomic':
+            config['transactional.id'] = f"data06-decision-{args.refined_topic}"
+        producer = Producer(config)
+        if args.decision_publisher == 'atomic':
+            producer.init_transactions(30)
+        return producer
     return None
 
 
@@ -298,7 +328,11 @@ def spark_decision_worker(spark, args, root):
     contract_file = root / 'decision-spark-contract.json'
     if (root / 'decision.sqlite').exists() or (root / 'decision-checkpoint').exists():
         raise ValueError('Switching decision backends requires a new run ID and fresh topics/checkpoints')
-    contract = [args.topic, args.refined_topic, args.allowed_lateness_seconds, 'keyed-prior-batch-clock-v6-interactive', args.live_action_clock]
+    contract = [args.topic, args.refined_topic, args.allowed_lateness_seconds,
+                'keyed-prior-batch-clock-v8-event-owner', args.judge_run_id, args.live_action_clock,
+                args.decision_id_retention_seconds, args.decision_publisher]
+    if args.decision_trim_shuffle_payload:
+        contract.append('trim-shuffle-payload')
     try:
         with contract_file.open('x', encoding='utf-8') as stream:
             json.dump(contract, stream)
@@ -315,18 +349,29 @@ def spark_decision_worker(spark, args, root):
     # This query reads the watermark as a clock and does not register Spark timers.
     spark.conf.set('spark.sql.streaming.noDataMicroBatches.enabled', 'false')
     classified = decisions(decision_input(spark, args, include_web=True), args.allowed_lateness_seconds * 1000, args.run_id,
-                           getattr(args, 'live_action_clock', False))
+                           getattr(args, 'live_action_clock', False),
+                           seen_retention_ms=args.decision_id_retention_seconds * 1000,
+                           trim_shuffle_payload=args.decision_trim_shuffle_payload,
+                           cache_last_order=args.decision_cache_last_order)
     producer = decision_producer(args)
 
     def process(batch, batch_id):
         collect_started = now_ms()
-        rows = sorted(batch.collect(), key=lambda row: (row.partition, row.offset))
+        if args.decision_collection == 'arrow':
+            from pyspark.sql import Row
+
+            rows = [Row(**record) for record in batch.toArrow().to_pylist()]
+        else:
+            rows = batch.collect()
         collected = now_ms()
         if not rows:
             return
-        outgoing = [decision_message(args, batch_id, row, json.loads(row.event_json), row.status, row.rejection_reason,
-                                     row.session_id)
-                    for row in rows]
+        rows.sort(key=lambda row: (row.partition, row.offset))
+        payloads = [(row, json.loads(row.event_json)) for row in rows]
+        judged_at = batch_replay_time((event, row.status) for row, event in payloads)
+        outgoing = [decision_message(args, batch_id, row, event, row.status, row.rejection_reason,
+                                     row.session_id, judged_at)
+                    for row, event in payloads]
         publish_started = now_ms()
         publish_decisions(spark, args, producer, outgoing)
         if args.benchmark_progress:
@@ -451,19 +496,58 @@ if #KEYS > 1 then
     end
     local ttl = tonumber(ARGV[6])
     local actions = cjson.decode(ARGV[7])
-    local previous_owner = #KEYS > 3 and redis.call('HGET', KEYS[4], 'run_id') or false
+    local previous_owner = KEYS[8] ~= '' and redis.call('HGET', KEYS[8], 'run_id') or false
     if not ttl or ttl < 1 or #actions > 5 or (previous_owner and previous_owner ~= ARGV[5]) then
         return redis.error_reply('Invalid session write')
+    end
+    local available_at = redis.call('HGET', KEYS[5], 'replay_time_utc')
+    local recent = cjson.decode(ARGV[12])
+    for _, index in ipairs({4, 6}) do
+        local target = redis.call('TYPE', KEYS[index]).ok
+        if target ~= 'none' and target ~= (index == 4 and 'hash' or 'list') then
+            return redis.error_reply('Online feature key has the wrong type')
+        end
+    end
+    local purchase_items, purchase_positions
+    if ARGV[14] ~= '' then
+        purchase_items = cjson.decode(redis.call('HGET', KEYS[7], 'items') or '{}')
+        purchase_positions = cjson.decode(redis.call('HGET', KEYS[7], 'last_positions') or '{}')
+        if not purchase_items[ARGV[14]] or purchase_items[ARGV[14]] < ARGV[15] then
+            purchase_items[ARGV[14]] = ARGV[15]
+        end
+        local previous = purchase_positions[ARGV[1]]
+        local offset = previous and string.match(previous, ':(%d+)$')
+        if not offset or #offset < #ARGV[2] or (#offset == #ARGV[2] and offset < ARGV[2]) then
+            purchase_positions[ARGV[1]] = ARGV[9]
+        end
+    end
+""" + PREPARE_INTEREST + WRITE_INTEREST + """
+    -- Daily interest has its own replay guard. Complete user writes before any session position.
+    if purchase_items then
+        redis.call('HSET', KEYS[7], 'items', cjson.encode(purchase_items),
+                   'last_positions', cjson.encode(purchase_positions))
     end
     local clock = redis.call('TIME')
     local expires = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000) + ttl * 1000
     redis.call('HSET', KEYS[2], 'run_id', ARGV[5], 'features', ARGV[8], 'feature_revision', ARGV[9],
-               'origin_partition', ARGV[1], 'origin_offset', ARGV[2], 'purchased', ARGV[10])
+               'origin_partition', ARGV[1], 'origin_offset', ARGV[2], 'purchased', ARGV[10], 'as_of', ARGV[11])
+    if available_at then
+        redis.call('HSET', KEYS[2], 'available_at', available_at)
+    else
+        redis.call('HDEL', KEYS[2], 'available_at')
+    end
     redis.call('DEL', KEYS[3])
     for _, action in ipairs(actions) do redis.call('RPUSH', KEYS[3], action) end
     redis.call('PEXPIREAT', KEYS[2], expires)
     if #actions > 0 then redis.call('PEXPIREAT', KEYS[3], expires) end
-    if #KEYS > 3 and previous_owner then redis.call('DEL', KEYS[4], KEYS[5]) end
+    redis.call('DEL', KEYS[6])
+    for _, item in ipairs(recent) do redis.call('RPUSH', KEYS[6], item) end
+    if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
+    if previous_owner then redis.call('DEL', KEYS[8], KEYS[9], KEYS[8] .. ':recent') end
+    redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
+               'feature_revision', ARGV[9], 'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
+    redis.call('PEXPIREAT', KEYS[4], expires)
+    if day_notice then redis.log(redis.LOG_WARNING, 'interest_day: ' .. day_notice) end
 end
 redis.call('SET', KEYS[1], ARGV[4])
 return 1
@@ -566,6 +650,15 @@ return 1
 """
 
 
+def record_filtered_positions(client, run_id, events, ttl):
+    update = client.register_script(CURRENT_SESSION_POSITION)
+    with client.pipeline(transaction=False) as pipe:
+        for event in events:
+            update(keys=[f'feat:current_session:{redis_message_key(event)}'],
+                   args=[f'{run_id}:{event.origin_partition}:', event.origin_offset, ttl, '', '', 0], client=pipe)
+        pipe.execute()
+
+
 def record_session_positions(client, run_id, events, ttl):
     if not events:
         return
@@ -585,7 +678,9 @@ def record_session_positions(client, run_id, events, ttl):
 def apply_recent_actions(client, apply, run_id, events, publish_latency, requests):
     applied = skipped = 0
     for event in events:
-        key = user_key(run_id, redis_message_key(event))
+        user_id = getattr(event, fields.USER_ID)
+        message_key = redis_message_key(event)
+        key = user_key(run_id, message_key)
         raw = client.get(key)
         previous = redis_input_state(raw, event)
         if previous is None:
@@ -600,8 +695,15 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         if client.hget(session_key, 'run_id') not in (None, run_id):
             raise ValueError('Use a separate Redis database for each replay')
         actions = [json.loads(item) for item in client.lrange(list_key, 0, -1)] if current_session else []
+        revision = f'{run_id}:{event.origin_partition}:{event.origin_offset}'
         if current_session and (actions[-1]['seq'] if actions else 0) != previous.get('recent_action_seq'):
-            raise ValueError('Recent actions need to be restored before resuming this session')
+            if client.hget(session_key, 'feature_revision') != revision:
+                raise ValueError('Recent actions need to be restored before resuming this session')
+            # A partial Redis script may have advanced the list before the session position.
+            # Compute the retry from the preceding fully applied message's history.
+            actions = actions_from_history(previous['history'], session_id)
+            if (actions[-1]['seq'] if actions else 0) != previous.get('recent_action_seq'):
+                raise ValueError('Committed recent action sequence does not match its history')
         lookup = now_ms()
         state = next_user_state(previous, event)
         actions = apply_list_event(actions, event)
@@ -609,16 +711,28 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         purchased = current_session and previous.get('session_purchased', False)
         state['session_purchased'] = purchased or event_type == 'purchase'
         state['recent_action_seq'] = actions[-1]['seq'] if actions else 0
-        revision = f'{run_id}:{event.origin_partition}:{event.origin_offset}'
-        keys = [key, session_key, list_key]
-        if old_session and not current_session:
-            keys.extend(session_keys(old_session))
+        recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
+                                    if row['event_type'] == 'view'
+                                    and row['session_start_event_id'] == session_id))[:20]
+        keys = [key, session_key, list_key, f'feat:current_session:{message_key}', f'clock:{run_id}',
+                session_key + ':recent', f'feat:user:{user_id}:purchased']
+        keys.extend(session_keys(old_session) if old_session and not current_session else ('', ''))
         computed = now_ms()
         if event_type in ACTION_TYPES and not purchased:
             requests.publish(run_id, event, session_id, actions)
+        purchased_item = str(getattr(event, fields.PRODUCT_ID)) if event_type == 'purchase' and user_id is not None else ''
+        purchase_time = parse_time(state['event_time']).isoformat(timespec='microseconds')
+        at = parse_time(purchase_time)
+        keys.append(f'feat:user:{user_id}:interest_day:{at.date().isoformat()}')
+        day_product = str(getattr(event, fields.PRODUCT_ID)) if user_id is not None else ''
+        day_ttl = int(os.getenv('DATA06_INTEREST_DAY_TTL_SECONDS', '25920'))
+        if day_ttl < 1:
+            raise ValueError('Interest day TTL must be positive')
         if apply(keys=keys, args=[event.origin_partition, event.origin_offset, raw or '', json.dumps(state),
                                  run_id, requests.ttl, json.dumps([json.dumps(item) for item in actions]),
-                                 json.dumps(state['features']), revision, int(state['session_purchased'])]):
+                                 json.dumps(state['features']), revision, int(state['session_purchased']),
+                                 state['event_time'], json.dumps(recent), session_id, purchased_item, purchase_time,
+                                 day_product, event_type, int(at.timestamp() * 1000), day_ttl]):
             applied += 1
             publish_latency(event, lookup, computed, now_ms())
         else:
@@ -669,6 +783,13 @@ def redis_recovery_plan(args):
     return recovery
 
 
+def in_recovery_snapshot(recovery, refined_partition, refined_offset, origin_partition, origin_offset):
+    if not recovery or refined_offset >= recovery['boundary'][str(refined_partition)]:
+        return False
+    behavior = recovery.get('behavior_boundary')
+    return behavior is None or origin_offset < behavior[str(origin_partition)]
+
+
 def redis_worker(spark, args, root):
     recovery = redis_recovery_plan(args)
     starting = json.dumps({args.refined_topic: recovery['restart_offsets']}) if recovery else 'earliest'
@@ -690,7 +811,8 @@ def redis_worker(spark, args, root):
             profile = []
             eligible = []
             for event in accepted:
-                if recovery and event.refined_offset < recovery['boundary'][str(event.refined_partition)]:
+                if in_recovery_snapshot(recovery, event.refined_partition, event.refined_offset,
+                                        event.origin_partition, event.origin_offset):
                     boundary_skipped += 1
                 else:
                     eligible.append(event)
@@ -731,7 +853,8 @@ def redis_worker(spark, args, root):
                         raise RuntimeError('INJECTED_REDIS_AFTER_FIRST')
             record_session_positions(client, args.run_id, [
                 event for event in rows
-                if not recovery or event.refined_offset >= recovery['boundary'][str(event.refined_partition)]
+                if not in_recovery_snapshot(recovery, event.refined_partition, event.refined_offset,
+                                            event.origin_partition, event.origin_offset)
             ], args.session_safety_ttl_seconds or 300)
             stats = {'batch': batch_id, 'applied': applied, 'skipped': skipped}
             if recovery:
@@ -746,20 +869,75 @@ def redis_worker(spark, args, root):
         run_query(frame, checkpoint, process, args)
 
 
+def action_table(root, name):
+    location = os.getenv('DATA06_ACTION_DELTA_URI')
+    return f'{location.rstrip("/")}/{root.name}/{name}' if location else root / name
+
+
+def delta_exists(spark, path):
+    if isinstance(path, Path):
+        return (path / '_delta_log').is_dir()
+    context = spark.sparkContext
+    log = context._jvm.org.apache.hadoop.fs.Path(f'{path}/_delta_log')
+    return log.getFileSystem(context._jsc.hadoopConfiguration()).exists(log)
+
+
 def delta_merge(frame, path, keys):
-    if frame.isEmpty():
+    # Restrict the target scan to the input offsets. Insert-only merges otherwise
+    # revisit the entire accumulated table on every streaming trigger.
+    offset_key = next((key for key in keys if key in
+                       {'offset', 'origin_offset', 'behavior_offset'}), None)
+    if offset_key is not None:
+        minimum, maximum = frame.agg(F.min(offset_key), F.max(offset_key)).first()
+        if minimum is None:
+            return
+    elif frame.isEmpty():
         return
     table = f'delta.`{path}`'
-    if not (path / '_delta_log').is_dir():
+    if not delta_exists(frame.sparkSession, path):
         frame.limit(0).write.format('delta').mode('errorifexists').save(str(path))
     frame.createOrReplaceTempView('incoming_refined')
-    condition = ' AND '.join(f't.{key} = s.{key}' for key in keys)
+    condition = ' AND '.join(f't.{key} <=> s.{key}' for key in keys)
+    if offset_key is not None:
+        condition += f' AND t.{offset_key} BETWEEN {int(minimum)} AND {int(maximum)}'
+    started = now_ms()
     frame.sparkSession.sql(
         f'MERGE INTO {table} t USING incoming_refined s ON {condition} WHEN NOT MATCHED THEN INSERT *'
     )
+    if isinstance(path, str):
+        print('DATA06_S3_MERGE ' + json.dumps(
+            {'path': path, 'started_ms': started, 'finished_ms': now_ms()}), flush=True)
+
+
+def write_action_contract(raw, clean_input, root, args):
+    live = getattr(args, 'live_action_clock', False)
+    raw_name = 'bronze_behavior_live' if live else 'behavior_raw'
+    clean_name = 'silver_behavior_live' if live else 'behavior_clean'
+    delta_merge(behavior_rows(raw, args.run_id), action_table(root, raw_name),
+                ('behavior_partition', 'behavior_offset'))
+    clean = behavior_rows(clean_input, args.run_id, clean=True)
+    window = Window.partitionBy('behavior_partition', 'behavior_offset').orderBy('clean_offset')
+    clean = clean.withColumn('_first', F.row_number().over(window)).where('_first = 1').drop('_first').persist()
+    try:
+        delta_merge(clean, action_table(root, clean_name), ('behavior_partition', 'behavior_offset'))
+        write_history(clean, action_table(root, 'feature_history'), run_id=args.run_id,
+                      version=args.feature_version, price_bands=args.feature_price_bands,
+                      dwell_cap_ms=args.feature_dwell_cap_ms, exists=delta_exists, merge=delta_merge)
+    finally:
+        clean.unpersist()
 
 
 def delta_worker(spark, args, root):
+    config = [args.feature_version, args.feature_price_bands, args.feature_dwell_cap_ms]
+    if args.live_action_clock:
+        config.append('actual-time-actions')
+    contract = root / 'feature-history-contract.json'
+    try:
+        with contract.open('x', encoding='utf-8') as stream:
+            json.dump(config, stream)
+    except FileExistsError:
+        if json.loads(contract.read_text(encoding='utf-8')) != config:
+            raise ValueError('Changing the feature definition requires a new run and checkpoint')
     frame = kafka_stream(spark, args, f'{args.topic},{args.refined_topic}')
 
     def process(batch, _batch_id):
@@ -767,15 +945,19 @@ def delta_worker(spark, args, root):
         try:
             if args.fail == 'delta-before-write' and not batch.isEmpty():
                 raise RuntimeError('INJECTED_DELTA_BEFORE_WRITE')
-            delta_merge(batch.where(F.col('topic') == args.topic), root / 'raw', ('partition', 'offset'))
-            refined = refined_rows(batch.where(F.col('topic') == args.refined_topic))
+            raw = batch.where(F.col('topic') == args.topic)
+            clean_input = batch.where(F.col('topic') == args.refined_topic)
+            write_action_contract(raw, clean_input, root, args)
+            # Older verification and recovery tools still read these compatibility tables.
+            delta_merge(raw, action_table(root, 'raw'), ('partition', 'offset'))
+            refined = refined_rows(clean_input)
             by_origin = Window.partitionBy('origin_partition', 'origin_offset').orderBy('refined_offset')
             first_copies = refined.withColumn('n', F.row_number().over(by_origin)).where('n = 1').drop('n')
             origin = ('origin_partition', 'origin_offset')
-            delta_merge(first_copies, root / 'refined', origin)
+            delta_merge(first_copies, action_table(root, 'refined'), origin)
             rejected = first_copies.where(F.col('status') == INVALID).select(
                 'run_id', *origin, 'origin_broker_ms', fields.EVENT_ID, 'rejection_reason')
-            delta_merge(rejected, root / 'rejected', origin)
+            delta_merge(rejected, action_table(root, 'rejected'), origin)
             if args.fail == 'delta-after-write' and not batch.isEmpty():
                 raise RuntimeError('INJECTED_DELTA_AFTER_WRITE')
         finally:
@@ -786,8 +968,8 @@ def delta_worker(spark, args, root):
 
 def inspect_worker(spark, args, root):
     for name in ('raw', 'refined', 'rejected'):
-        path = root / name
-        if not (path / '_delta_log').is_dir():
+        path = action_table(root, name)
+        if not delta_exists(spark, path):
             continue
         if name == 'raw':
             columns = ('partition', 'offset', 'value')
@@ -800,7 +982,7 @@ def inspect_worker(spark, args, root):
             print('DATA06_INSPECT ' + json.dumps([name, row.asDict()]), flush=True)
     if args.trace_revisions:
         states = {}
-        events = (spark.read.format('delta').load(str(root / 'refined'))
+        events = (spark.read.format('delta').load(str(action_table(root, 'refined')))
                   .where("status = 'accepted'").orderBy('refined_partition', 'refined_offset'))
         for row in events.toLocalIterator():
             user = row[fields.USER_ID]
@@ -835,6 +1017,10 @@ def main():
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--live-action-clock', action='store_true',
                         help='Accept only web/loadtest without a replay ID. Use separate topics and state.')
+    parser.add_argument('--judge-run-id')
+    parser.add_argument('--feature-version', default='1')
+    parser.add_argument('--feature-price-bands', type=Path, help='October price quintile boundaries by category (JSON)')
+    parser.add_argument('--feature-dwell-cap-ms', type=int, default=1_800_000)
     parser.add_argument('--topic', required=True)
     parser.add_argument('--refined-topic', required=True)
     parser.add_argument('--kafka', default='kafka:9092')
@@ -851,7 +1037,14 @@ def main():
                         default=os.environ.get('DATA06_DECISION_STATE_STORE', 'spark'))
     parser.add_argument('--continuous', action='store_true')
     parser.add_argument('--trigger', default=None)
-    parser.add_argument('--decision-publisher', choices=('spark', 'driver'), default='spark')
+    parser.add_argument('--decision-publisher', choices=('atomic', 'spark', 'driver'),
+                        default=os.getenv('DATA06_DECISION_PUBLISHER', 'atomic'),
+                        help='Atomic driver publication is the serving default; spark and driver are legacy benchmarks')
+    parser.add_argument('--decision-id-retention-seconds', type=int,
+                        default=os.getenv('DATA06_DECISION_ID_RETENTION_SECONDS', str(DEFAULT_RETENTION_SECONDS)),
+                        help='Event ID retention in replay-clock seconds for Spark decision state')
+    parser.add_argument('--replay-speed', type=float, default=os.getenv('DATA06_REPLAY_SPEED'),
+                        help='Configured team replay speed to validate before starting the decision worker')
     parser.add_argument('--redis-batch-writes', action='store_true')
     parser.add_argument('--redis-direct', action='store_true', help='Use the local Kafka polling Redis sink')
     parser.add_argument('--redis-direct-offsets', choices=('sqlite', 'kafka'), default='sqlite',
@@ -863,11 +1056,17 @@ def main():
     parser.add_argument('--decision-state-partitions', type=int,
                         help='Set shuffle partitions for a fresh Spark decision checkpoint')
     parser.add_argument('--profile-decision-state', action='store_true')
+    parser.add_argument('--decision-trim-shuffle-payload', action='store_true',
+                        help='Drop unused Kafka columns before the stateful shuffles')
+    parser.add_argument('--decision-cache-last-order', action='store_true',
+                        help='Write the final session order once per key and batch')
     parser.add_argument('--decision-changelog', action='store_true')
+    parser.add_argument('--decision-collection', choices=('rows', 'arrow'), default='rows',
+                        help='How the Spark decision batch is transferred to the driver')
     parser.add_argument('--fail-decision-after-batch', type=int, default=0)
     parser.add_argument('--benchmark-progress', action='store_true', help='Log committed Kafka positions')
     parser.add_argument('--trace-revisions', action='store_true', help='Trace test states in Redis and from Delta')
-    parser.add_argument('--fail', choices=('decision-after-publish', 'redis-after-first',
+    parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first',
                                            'delta-before-write', 'delta-after-write'))
     args = parser.parse_args()
     if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
@@ -887,6 +1086,23 @@ def main():
         parser.error('Use a lowercase run ID and distinct action and refined topics')
     if args.batch_size < 1 or args.allowed_lateness_seconds < 0:
         parser.error('Batch size must be positive and lateness cannot be negative')
+    if args.decision_id_retention_seconds < 1:
+        parser.error('Decision ID retention must be positive')
+    if (args.stage in ('decision', 'bundled') and args.decision_state_store == 'spark'
+            and not args.live_action_clock and args.replay_speed is not None):
+        try:
+            validate_replay_speed(args.replay_speed, args.decision_id_retention_seconds)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.fail == 'decision-partial-publish' and (
+            args.decision_publisher != 'atomic' or args.decision_state_store != 'spark'):
+        parser.error('Partial publication injection requires atomic Spark decision publication')
+    if not args.feature_version or args.feature_dwell_cap_ms < 1:
+        parser.error('Set a feature version and a positive dwell-time cap')
+    args.feature_price_bands = (json.loads(args.feature_price_bands.read_text(encoding='utf-8'))
+                                if args.feature_price_bands else {})
+    if any(len(edges) != 4 or edges != sorted(edges) for edges in args.feature_price_bands.values()):
+        parser.error('Each category must have four sorted price boundaries')
     if args.decision_state_partitions is not None and (
             args.decision_state_partitions < 1 or args.stage != 'decision' or args.decision_state_store != 'spark'):
         parser.error('Decision state partitions require the Spark decision stage and a positive count')
@@ -895,7 +1111,8 @@ def main():
         parser.error('Decision profiling and changelog require the Spark decision stage')
     if args.profile_decision_state and not args.benchmark_progress:
         parser.error('Decision profiling requires benchmark progress')
-    failure_stages = {'decision-after-publish': 'decision', 'redis-after-first': 'redis',
+    failure_stages = {'decision-after-publish': 'decision', 'decision-partial-publish': 'decision',
+                      'redis-after-first': 'redis',
                       'delta-before-write': 'delta', 'delta-after-write': 'delta'}
     if args.fail and failure_stages[args.fail] != args.stage:
         parser.error('Injected failure must match the selected stage')

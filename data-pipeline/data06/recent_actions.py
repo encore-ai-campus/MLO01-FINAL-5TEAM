@@ -51,6 +51,16 @@ def replay_sample(session_id, permille):
     return int.from_bytes(digest[:8], 'big') % 1000 < permille
 
 
+def actions_from_history(history, session_id):
+    actions = []
+    for row in history:
+        if row['session_start_event_id'] == session_id:
+            actions = advance_actions(actions, event_id=row['event_id'], product_id=row['product_id'],
+                                      event_type=row['event_type'], sequence=row['event_seq'],
+                                      event_time=row['event_time'])
+    return actions
+
+
 def restore_session_lists(client, run_id, users, ttl):
     snapshots = []
     for state in users.values():
@@ -58,15 +68,9 @@ def restore_session_lists(client, run_id, users, ttl):
         key, list_key = session_keys(session_id)
         if client.hget(key, 'run_id') not in (None, run_id):
             raise ValueError('Use a separate Redis database for each replay')
-        actions = []
-        purchased = False
-        for row in state['history']:
-            if row['session_start_event_id'] == session_id:
-                actions = advance_actions(actions, event_id=row['event_id'], product_id=row['product_id'],
-                                          event_type=row['event_type'], sequence=row['event_seq'],
-                                          event_time=row['event_time'])
-                purchased |= row['event_type'] == 'purchase'
-        state['session_purchased'] = purchased
+        actions = actions_from_history(state['history'], session_id)
+        state['session_purchased'] = any(row['session_start_event_id'] == session_id and
+                                         row['event_type'] == 'purchase' for row in state['history'])
         state['recent_action_seq'] = actions[-1]['seq'] if actions else 0
         partition, offset = state['origin_partition'], state['origin_offset']
         revision = f'{run_id}:{partition}:{offset}' if offset is not None else ''
@@ -79,17 +83,27 @@ def restore_session_lists(client, run_id, users, ttl):
     expires_ms = seconds * 1000 + microseconds // 1000 + ttl * 1000
     with client.pipeline(transaction=True) as pipe:
         for key in previous:
-            pipe.delete(key, key + ':actions')
+            pipe.delete(key, key + ':actions', key + ':recent')
         for key, list_key, state, actions, revision in snapshots:
             pipe.hset(key, mapping={'run_id': run_id, 'features': json.dumps(state['features']),
                                     'feature_revision': revision, 'origin_partition': str(state['origin_partition']),
                                     'origin_offset': str(state['origin_offset']),
-                                    'purchased': int(state['session_purchased'])})
+                                    'purchased': int(state['session_purchased']), 'as_of': state['event_time']})
+            available = client.hget(f'clock:{run_id}', 'replay_time_utc')
+            if available:
+                pipe.hset(key, 'available_at', available)
             pipe.pexpireat(key, expires_ms)
             pipe.delete(list_key)
             if actions:
                 pipe.rpush(list_key, *(json.dumps(action) for action in actions))
                 pipe.pexpireat(list_key, expires_ms)
+            recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
+                                        if row['event_type'] == 'view'
+                                        and row['session_start_event_id'] == state['features']['session_start_event_id']))[:20]
+            pipe.delete(key + ':recent')
+            if recent:
+                pipe.rpush(key + ':recent', *recent)
+                pipe.pexpireat(key + ':recent', expires_ms)
         pipe.execute()
 
 
@@ -113,7 +127,7 @@ class ConversionRequests:
         if source not in ('web', 'loadtest'):
             source = getattr(event, 'origin_type', None) or 'replay'
         if source == 'replay' and not replay_sample(session_id, self.permille):
-            return
+            return False
         current = actions[-1]
         inputs = self.calculate(actions)
         if not isinstance(inputs, dict) or len(inputs) != 6:
@@ -135,3 +149,4 @@ class ConversionRequests:
         key = str(user) if source == 'replay' else raw_session
         self.send(self.producer, self.topic, key=key.encode(), value=json.dumps(message, allow_nan=False).encode(),
                   timeout=30)
+        return True

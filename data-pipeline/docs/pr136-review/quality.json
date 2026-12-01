@@ -1,0 +1,184 @@
+{
+  "run_id": "pr136-renamed-quality",
+  "attempt": 1,
+  "utc_day": "2019-11-17",
+  "input": "/results/quality-input",
+  "delta_version": 0,
+  "elapsed_seconds": 50.691,
+  "peak_process_tree_rss_bytes": 1763221504,
+  "metrics": {
+    "category_id_null_rate": 0.0,
+    "category_code_null_rate": 0.0,
+    "brand_null_rate": 0.0,
+    "price_null_rate": 0.0,
+    "event_count": 4,
+    "zero_price_rate": 0.0,
+    "session_count": 1,
+    "session_p99_seconds": 3
+  },
+  "check_rows": [
+    {
+      "check_id": "nonempty_day",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4
+      },
+      "failure_threshold": "{\"must_be_greater_than\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_identity_matches_source",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "failed_rows_count": 0,
+        "failed_rows_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_id_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_id_unique",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "duplicate_count": 0,
+        "duplicate_percent": 0.0,
+        "missing_count": 0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_time_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_type_allowed",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "invalid_count": 0,
+        "invalid_percent": 0.0,
+        "missing_count": 0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "source_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "event_seq_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "user_id_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "product_id_present",
+      "measurement": {
+        "check_rows_tested": 4,
+        "dataset_rows_tested": 4,
+        "missing_count": 0,
+        "missing_percent": 0.0
+      },
+      "failure_threshold": "{\"must_be\": 0}",
+      "result": "pass",
+      "severity": "block"
+    },
+    {
+      "check_id": "category_id_null_rate",
+      "measurement": 0.0,
+      "failure_threshold": "> 0.01; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    },
+    {
+      "check_id": "category_code_null_rate",
+      "measurement": 0.0,
+      "failure_threshold": "> 0.4; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    },
+    {
+      "check_id": "brand_null_rate",
+      "measurement": 0.0,
+      "failure_threshold": "> 0.3; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    },
+    {
+      "check_id": "price_null_rate",
+      "measurement": 0.0,
+      "failure_threshold": "> 0.01; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    },
+    {
+      "check_id": "zero_price_rate",
+      "measurement": 0.0,
+      "failure_threshold": "> 0.01; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    },
+    {
+      "check_id": "session_p99_seconds",
+      "measurement": 3,
+      "failure_threshold": "> 3600; null also fails",
+      "result": "pass",
+      "severity": "warning"
+    }
+  ],
+  "downstream_allowed": true
+}
