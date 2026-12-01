@@ -22,6 +22,97 @@ def fixture_event(event_id, ts, item, action, session, *, user=1, price=10.):
 
 
 class TeamTrainingParityTest(unittest.TestCase):
+
+    def test_home_after_purchase_excludes_bought_item_in_reconstruction_and_serving(self):
+        class Relations(dict):
+            version = 'test-relations'
+
+        config = load_policy()
+        bought, other = 101, 102
+        relations = Relations({other: [(bought, .9)]})
+        for user in (None, 1):
+            rows = [
+                fixture_event('web:view', MIDNIGHT, other, 0, 'S', user=user),
+                fixture_event('web:cart', MIDNIGHT + 1, bought, 1, 'S', user=user),
+                fixture_event('web:purchase', MIDNIGHT + 2, bought, 2, 'S', user=user),
+            ]
+            state = PriceState(config)
+            events = list(iter_team_events(rows))
+            for event in events[:-1]:
+                state.observe(event)
+            cart, purchase = events[-2:]
+            before = rank_team_request(state, cart, relations, rec_model_version='test-bundle',
+                prior_interest=TeamPriorInterest(cart.event_id, user, 'S', cart.ts, {}),
+                current_events=events[:-1], user_purchases=(), browser_purchases=())
+            self.assertEqual(before['items'][0]['item_id'], bought)
+            state.observe(purchase)
+            for read_at in (purchase.ts, purchase.ts + 60):
+                with self.subTest(user=user, read_at=read_at):
+                    _, offline = prepare_team_training_request(rows, purchase.event_id, config, relations,
+                        interest_batches=(), browser_purchases=(), feature_read_at=read_at)
+                    # Both purchase lists may still be empty at the first home read.
+                    inputs = dict(prior_interest=TeamPriorInterest(purchase.event_id, user, 'S', read_at, {}),
+                                  current_events=events, user_purchases=(), browser_purchases=(),
+                                  feature_read_at=read_at)
+                    online = request_team_candidates(state, purchase, relations, tuple(config['request_weights']),
+                                                     **inputs)
+                    for query in (offline, online):
+                        self.assertIn(bought, query['excluded'])
+                        self.assertEqual(query['items'], [other])
+                    self.assertEqual(online['sources'], offline['sources'])
+                    self.assertEqual(online['features'].shape, (1, 18))
+                    np.testing.assert_array_equal(online['features'], offline['features'])
+                    home = rank_team_request(state, purchase, relations, rec_model_version='test-bundle', **inputs)
+                    self.assertEqual([item['item_id'] for item in home['items']], [other])
+
+    def test_home_after_two_purchases_before_purchase_history_refresh(self):
+        class Relations(dict):
+            version = 'test-relations'
+
+        config = load_policy()
+        first, last, other = 101, 103, 102
+        relations = Relations({other: [(first, .9), (last, .8)]})
+        actions = [(other, 0), (first, 1), (last, 1), (first, 2), (last, 2)]
+        for user in (1, None):
+            with self.subTest(user=user):
+                rows = [fixture_event(f'web:{i}', MIDNIGHT + i, item, action, 'S', user=user)
+                        for i, (item, action) in enumerate(actions)]
+                events = list(iter_team_events(rows))
+                purchase = events[-1]
+                state = PriceState(config)
+                for event in events:
+                    state.observe(event)
+
+                _, offline = prepare_team_training_request(
+                    rows, purchase.event_id, config, relations, interest_batches=(),
+                    browser_purchases=(), feature_read_at=purchase.ts)
+                inputs = dict(prior_interest=TeamPriorInterest(purchase.event_id, user, 'S', purchase.ts, {}),
+                              current_events=events, user_purchases=(), browser_purchases=(),
+                              feature_read_at=purchase.ts)
+                online = request_team_candidates(state, purchase, relations, tuple(config['request_weights']),
+                                                 **inputs)
+                self.assertEqual((offline['items'], online['items']), ([other], [other]))
+                for query in (offline, online):
+                    self.assertTrue({first, last}.issubset(query['excluded']))
+                self.assertEqual(offline['sources'], online['sources'])
+                self.assertEqual(online['features'].shape, (1, 18))
+                np.testing.assert_array_equal(offline['features'], online['features'])
+                home = rank_team_request(state, purchase, relations, rec_model_version='test-bundle', **inputs)
+                self.assertEqual([item['item_id'] for item in home['items']], [other])
+
+    def test_purchase_without_home_read_does_not_trigger_recommendations(self):
+        rows = [fixture_event('web:purchase', MIDNIGHT, 101, 2, 'S')]
+        config = load_policy()
+        event, = iter_team_events(rows)
+        state = PriceState(config)
+        state.observe(event)
+        with self.assertRaisesRegex(ValueError, 'home'):
+            prepare_team_training_request(rows, event.event_id, config, {}, interest_batches=(), browser_purchases=())
+        with self.assertRaisesRegex(ValueError, 'home'):
+            request_team_candidates(state, event, {}, tuple(config['request_weights']),
+                                    prior_interest=TeamPriorInterest(event.event_id, 1, 'S', event.ts, {}),
+                                    current_events=[event], user_purchases=(), browser_purchases=())
+
     def test_replay_session_owner_collision_is_rejected_in_training_and_serving(self):
         first, target = '2019-Nov.csv.gz:0', '2019-Nov.csv.gz:1'
         rows = [fixture_event(first, MIDNIGHT, 101, 0, 'S', user=1),

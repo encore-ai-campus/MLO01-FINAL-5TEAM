@@ -82,8 +82,6 @@ def prepare_team_training_request(rows, event_id, config, neighbors, *, browser_
         history.append(event)
         if event.event_id == event_id:
             request = event
-            if event.action not in (0, 1):
-                raise ValueError('Recommendation training requests must be view or cart events')
             if feature_read_at is None:
                 break
     if request is None:
@@ -95,6 +93,6 @@ def prepare_team_training_request(rows, event_id, config, neighbors, *, browser_
     purchased = {event.item for event in history if request.user is not None and event.user == request.user
                  and event.action == 2 and event.ts > cutoff}
     query = request_team_candidates(state, request, neighbors, tuple(config['request_weights']),
-                                    prior_interest=prior, current_events=current, feature_read_at=prior.as_of,
+                                    prior_interest=prior, current_events=current, feature_read_at=feature_read_at,
                                     user_purchases=purchased, browser_purchases=browser_purchases)
     return prior, query

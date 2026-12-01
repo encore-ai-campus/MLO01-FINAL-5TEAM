@@ -49,8 +49,8 @@ def request_team_candidates(state, event, neighbors, weights, *, prior_interest:
     """Use the supplied prior-session counts as the only source for supplementation."""
     if not isinstance(prior_interest, TeamPriorInterest):
         raise ValueError('Team recommendation requires a prior session aggregate')
-    if event.action not in (0, 1):
-        raise ValueError('Team recommendation requests must be view or cart events')
+    if event.action not in (0, 1) and not (event.action == 2 and feature_read_at is not None):
+        raise ValueError('Expected a view, cart, or home read after a purchase')
     read_at = event.ts if feature_read_at is None else feature_read_at
     validate_aggregate(event, prior_interest, read_at)
     state = TeamCandidateState(state, event, prior_interest, current_events, user_purchases, browser_purchases)
