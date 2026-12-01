@@ -1,0 +1,117 @@
+"""Scheduler integration with persisted Soda audits, synthetic ML inputs and the real publisher."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+from tempfile import TemporaryDirectory
+
+from ml.retraining.tests.test_steps import purchase_report, recommendation_report, request, selection
+
+
+class CheckWorker:
+    def training_input(self, context):
+        return {**selection(context), "snapshot_id": "snapshot-good"}
+
+    def build_relations(self, context, selected):
+        return "test-rel"
+
+    def train(self, context, selected, retriever):
+        return ("rec" if context["model"] == "rec_model" else "conversion") + "-2026.12.01-4"
+
+    def compare(self, context, candidate):
+        if context["model"] == "rec_model":
+            report = recommendation_report()
+        else:
+            report = purchase_report()
+            report["decision"]["model_versions"] = {"current": context["current_version"], "candidate": candidate}
+        return {**report, "run_id": context["run_id"], "current_version": context["current_version"],
+                "candidate_version": candidate}
+
+    def register_candidate(self, context, candidate):
+        from mlops.checks.verify_model_versions import register
+        from mlops.model_versions import configured_publisher
+        from ml.trial_registry import digest
+        p = configured_publisher(context["model"])
+        experiment = p.registry.get_experiment_by_name("two-model-transition")
+        relation = dict(retriever_version="test-rel", relation_rows=1, relation_csv_sha256=digest(b"1,2,0.5,1\n"),
+                        data_cutoff_at="2019-11-01T00:00:00Z", train_cutoff_at="2019-10-31T23:59:00Z")
+        with TemporaryDirectory() as folder:
+            _, written = register(p, experiment.experiment_id, Path(folder), 4, "online-v2", relation, context["run_id"])
+        assert written == candidate
+
+    def serving_validation_passed(self, context, candidate):
+        from mlops.model_versions import configured_publisher
+        p = configured_publisher(context["model"])
+        pointer = p.verified_candidate(context["run_id"])
+        p.check_bundle(pointer)
+        return pointer[p.version_field] == candidate
+
+    def live_feature_version(self, context):
+        return "online-v2"
+
+
+def start():
+    import yaml
+    docs = yaml.safe_load_all(Path("mlops/deploy/airflow/template.yaml").read_text())
+    dags = Path(os.environ["AIRFLOW__CORE__DAGS_FOLDER"])
+    dags.mkdir(exist_ok=True)
+    (dags / "common_model_template.py").write_text(next(docs)["data"]["common_model_template.py"])
+    db = Path(os.environ["AIRFLOW_HOME"]) / "airflow.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    os.execlp("airflow", "airflow", "standalone")
+
+
+def verify():
+    dag = "common_model_retraining"
+    db = sqlite3.connect(Path(os.environ["AIRFLOW_HOME"]) / "airflow.db")
+    for case in ("duplicate", "good"):
+        spec = request("rec_model")
+        spec.pop("model")
+        spec.pop("current_version")
+        spec.update(run_id="qa-" + case, snapshot_id="snapshot-" + case, audit_attempt=1,
+                    models={"conversion_model": {"current_version": "conversion-2026.12.01-3",
+                                                  "evaluation_period_utc": purchase_report()["period_utc"]},
+                            "rec_model": {"current_version": "rec-2026.12.01-3"}})
+        run_id = spec["run_id"]
+        exists = db.execute("SELECT 1 FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
+        if not exists:
+            subprocess.run(["airflow", "dags", "trigger", dag, "--run-id", run_id, "--conf", json.dumps(spec)], check=True)
+        for _ in range(150):
+            state = db.execute("SELECT state FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
+            if state and state[0] in ("failed", "success"):
+                break
+            time.sleep(2)
+        tasks = dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=? AND run_id=?", (dag, run_id)))
+        print("AIRFLOW", run_id, state, tasks, flush=True)
+        assert tasks["quality"] == "success"
+        for model in spec["models"]:
+            assert tasks[model + ".gate"] == ("failed" if case == "duplicate" else "success")
+            assert tasks[model + ".train"] == ("upstream_failed" if case == "duplicate" else "success")
+            if case == "duplicate":
+                assert all(v == "upstream_failed" for k, v in tasks.items() if k.startswith(model + ".") and not k.endswith(".gate"))
+        assert state[0] == ("failed" if case == "duplicate" else "success")
+    from mlops.checks.verify_model_versions import observe
+    from mlops.model_versions import configured_publisher
+    from mlops.retraining_dag import PublishingWorker
+    publisher = configured_publisher("conversion_model")
+    worker = PublishingWorker(CheckWorker())
+    old = "conversion-2026.12.01-3"
+    new = "conversion-2026.12.01-4"
+    context = {"model": "conversion_model", "run_id": "qa-good", "current_version": old}
+    if publisher.current()[publisher.version_field] == new:
+        observe(publisher, "Airflow apply", new)
+        assert worker.serving_version_is_healthy(context, new)
+    worker.rollback(context, new, old)
+    observe(publisher, "Airflow worker rollback", old)
+    assert worker.switch(context, new) == old
+    assert not worker.serving_version_is_healthy(context, new)
+    worker.rollback(context, new, old)
+    observe(publisher, "retry after worker rollback", old)
+
+
+if __name__ == "__main__":
+    (start if sys.argv[1:] == ["start"] else verify)()

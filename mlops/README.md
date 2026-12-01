@@ -19,6 +19,8 @@ PostgreSQL 연결은 앞선 시험에서 `tracking_probe=1.0`과 실행 상태 `
 
 ## 파일 구성
 
+추천·구매 전환 모델의 공통 DAG는 [Airflow 파드 실행 안내](deploy/airflow/README.md)에서 확인할 수 있다.
+
 ```text
 mlops/
 ├── README.md
