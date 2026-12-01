@@ -210,7 +210,7 @@ class RecommendationStageTests(unittest.TestCase):
         from unittest.mock import Mock
         from ml.retraining.airflow_tasks import add_model_tasks
         from ml.retraining.tests.test_steps import quality
-        sdk = SimpleNamespace(task=lambda f: f, task_group=lambda **kw: lambda f: f,
+        sdk = SimpleNamespace(task=lambda fn=None, **kw: fn if fn is not None else (lambda decorated: decorated), task_group=lambda **kw: lambda f: f,
                               get_current_context=lambda: {"dag": SimpleNamespace(max_active_runs=1)})
         worker = Mock()
         worker.training_input.return_value = self.selected

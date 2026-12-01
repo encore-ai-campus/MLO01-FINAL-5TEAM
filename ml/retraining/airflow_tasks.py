@@ -6,7 +6,7 @@ from ml.retraining.steps import (
 )
 
 
-def add_model_tasks(model, request, audit, targets, worker):
+def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None):
     """Build one model path. request/audit can be upstream XComs. worker's methods run in the task worker."""
     from airflow.sdk import get_current_context, task, task_group
 
@@ -63,13 +63,17 @@ def add_model_tasks(model, request, audit, targets, worker):
                 worker.register_candidate(context, result["candidate"])
             return result
 
-        @task
+        @task(retries=2, retry_delay=10)
         def apply(context, result):
             if result["decision"] != "candidate":
+                if release_candidate:
+                    release_candidate(context, result["candidate"])
                 return result["decision"]
             candidate = result["candidate"]
             # A successful offline decision makes a candidate eligible for validation.
             if worker.serving_validation_passed(context, candidate) is not True:
+                if release_candidate:
+                    release_candidate(context, candidate)
                 return "defer"
             # The publisher verifies the expected old version and is retry-safe for this run ID.
             previous = worker.switch(context, candidate)

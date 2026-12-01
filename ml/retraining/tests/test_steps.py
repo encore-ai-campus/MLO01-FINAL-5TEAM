@@ -263,7 +263,7 @@ class RetrainingTests(unittest.TestCase):
     def test_purchase_task_path_checks_evidence_before_registration(self):
         from ml.retraining.airflow_tasks import add_model_tasks
 
-        sdk = SimpleNamespace(task=lambda fn: fn, task_group=lambda **kwargs: lambda fn: fn,
+        sdk = SimpleNamespace(task=lambda fn=None, **kw: fn if fn is not None else (lambda decorated: decorated), task_group=lambda **kwargs: lambda fn: fn,
                               get_current_context=lambda: {"dag": SimpleNamespace(max_active_runs=1)})
         for fault in ("period", "current", "candidate", None):
             worker = Mock()

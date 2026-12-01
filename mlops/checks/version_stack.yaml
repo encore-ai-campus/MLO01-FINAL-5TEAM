@@ -1,0 +1,76 @@
+name: mlo-version-check
+services:
+  registry:
+    image: rec-mlflow:3.18.0
+    command: ["--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:////tmp/registry.db", "--allowed-hosts", "registry:5000,localhost:*"]
+  objects:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: local-version-test
+      RUSTFS_SECRET_KEY: local-version-test-secret
+    command: ["/data"]
+  relations:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: local-version-test
+    volumes:
+      - ../../ml/rec_model/sql/postgres.sql:/docker-entrypoint-initdb.d/relations.sql:ro
+  api:
+    build:
+      context: .
+      dockerfile: version_check.Dockerfile
+    environment: &model-environment
+      AWS_ACCESS_KEY_ID: local-version-test
+      AWS_SECRET_ACCESS_KEY: local-version-test-secret
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL_S3: http://objects:9000
+      MLFLOW_TRACKING_URI: http://registry:5000
+      MODEL_BUCKET: versions
+      MODEL_PREFIX: serving
+      REC_POSTGRES_DSN: postgresql://postgres:local-version-test@relations/postgres
+      PYTHONPATH: /work:/work/data-pipeline
+      PYTHONDONTWRITEBYTECODE: "1"
+    working_dir: /work
+    volumes:
+      - ../..:/work:ro
+    entrypoint: ["python", "-m", "uvicorn", "mlops.version_api:app", "--host", "0.0.0.0"]
+  quality-check:
+    profiles: ["checks"]
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM final-project/spark:4.2.0-ubuntu24.04
+        USER root
+        RUN pip install --no-cache-dir boto3==1.44.13
+        USER ubuntu
+    working_dir: /tmp
+    environment:
+      AWS_ACCESS_KEY_ID: local-version-test
+      AWS_SECRET_ACCESS_KEY: local-version-test-secret
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL_S3: http://objects:9000
+      MODEL_BUCKET: versions
+      PYTHONPATH: /work:/work/data-pipeline:/work/data-pipeline/data09
+      SPARK_LOCAL_IP: 127.0.0.1
+    volumes:
+      - ../..:/work:ro
+    command: ["python", "-m", "mlops.checks.verify_quality_publication"]
+  airflow-check:
+    profiles: ["checks"]
+    image: mlo-188-airflow:3.4.0
+    build:
+      context: ../..
+      dockerfile: mlops/deploy/airflow/Dockerfile
+    environment:
+      <<: *model-environment
+      MLO_TRAINING_WORKER: mlops.checks.check_airflow:CheckWorker
+      MODEL_VERSION_API: http://api:8000
+      AIRFLOW__CORE__DAGS_FOLDER: /tmp/team-dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__PARALLELISM: "1"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////home/ubuntu/airflow/airflow.db?timeout=60
+    working_dir: /work
+    volumes:
+      - ../..:/work:ro
+    command: ["python", "-m", "mlops.checks.check_airflow", "start"]
