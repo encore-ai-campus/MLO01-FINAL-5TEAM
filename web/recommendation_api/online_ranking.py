@@ -1,0 +1,200 @@
+"""Score a DE session snapshot with the model and relation version pinned for its request."""
+
+import json
+import math
+from datetime import datetime
+from hashlib import sha256
+from threading import local
+from types import MappingProxyType
+
+from serving_tasks import PersonalizationSkipped
+
+
+class RankingAssets:
+    """Keep one native LightGBM predictor per ranking thread and per model bundle."""
+
+    def __init__(self, model_text, policy):
+        self._model_text = model_text
+        self._predictors = local()
+        self.policy = MappingProxyType(policy)
+
+    def predictor(self):
+        from lightgbm import Booster
+
+        model = getattr(self._predictors, "model", None)
+        if model is None:
+            model = Booster(model_str=self._model_text)
+            self._predictors.model = model
+        return model
+
+
+def prepare_ranking_assets(components, *, version=None):
+    """Validate the same ordered feature and price contract used by ML's registry."""
+    from ml.rec_model.inference import validate_serving_limits
+    from ml.rec_model.price_policy import PRICE_POLICY, prior_visit_limit
+    from reco.core import FEATURES
+
+    model_data = components["ranker.txt"]
+    policy_data = components["policy.json"]
+    schema = json.loads(components["feature_schema.json"])
+    if (len(FEATURES) != 18 or schema["features"] != FEATURES
+            or schema["dtype"] != "float32" or schema["price_policy"] != PRICE_POLICY):
+        raise ValueError("Unsupported recommendation feature schema")
+    if version is not None and (
+        version.feature_schema_version != schema["input_code_version"]
+        or version.ranker_version != sha256(model_data).hexdigest()
+        or version.policy_version != sha256(policy_data).hexdigest()
+    ):
+        raise ValueError("Recommendation components do not match the pinned versions")
+
+    policy = json.loads(policy_data)
+    validate_serving_limits(policy)
+    prior_visit_limit(policy)
+    if policy.get("demo_ranking_mode") != "protected_interest_then_lightgbm":
+        raise ValueError("The recommendation policy does not select the deployed LightGBM mode")
+    weights = policy["request_weights"]
+    if (not isinstance(weights, list) or len(weights) != 3
+            or any(type(w) not in (int, float) or not math.isfinite(w) for w in weights)):
+        raise ValueError("Invalid recommendation action weights")
+    for field in ("history_items", "direct_items", "neighbors_per_item"):
+        if type(policy[field]) is not int or policy[field] < 0:
+            raise ValueError(f"Invalid recommendation policy field {field}")
+    half_life = policy["half_life_hours"]
+    if type(half_life) not in (int, float) or not math.isfinite(half_life) or half_life <= 0:
+        raise ValueError("Invalid recommendation interest half-life")
+    assets = RankingAssets(model_data.decode("utf-8"), policy)
+    if assets.predictor().feature_name() != FEATURES:
+        raise ValueError("LightGBM feature order differs from the published schema")
+    return assets
+
+
+def _seconds(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("An online feature timestamp must include its timezone")
+    return int(value.timestamp())
+
+
+def _product_id(value):
+    if type(value) is str and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 1:
+        raise ValueError("Invalid online product ID")
+    return value
+
+
+def _state(policy, snapshot, read_at):
+    from ml.rec_model.price_policy import PriceState
+
+    state = PriceState(policy)
+    for product, row in snapshot["catalog"].items():
+        if _seconds(row["as_of"]) > read_at:
+            raise ValueError("Catalog observation follows the feature read")
+        price = None if row["price"] is None else float(row["price"])
+        if price is not None and not math.isfinite(price):
+            raise ValueError("Invalid catalog price")
+        # The published price policy treats zero as unobserved.
+        state.metadata[_product_id(product)] = {
+            "category": row["category"] or "", "brand": row["brand"] or "",
+            "price": price if price != 0 else None,
+        }
+    for product, count in snapshot["purchase_popularity"].items():
+        product = _product_id(product)
+        if type(count) is not int or count < 0:
+            raise ValueError("Invalid seven-day distinct buyer count")
+        if count and product in state.metadata:
+            state.popularity[product] = count
+    return state
+
+
+def _events(snapshot, state, read_at):
+    from reco.core import Event
+
+    events = []
+    rows = snapshot["current_events"]
+    for order, row in enumerate(rows):
+        session_id = row["session_start_event_id"]
+        if session_id != snapshot["session_id"]:
+            raise ValueError("Session history contains a different session")
+        product = _product_id(row["product_id"])
+        metadata = state.metadata[product]
+        timestamp = row["ts"] if "ts" in row else _seconds(row["event_time"])
+        if timestamp > read_at:
+            raise ValueError("Session event follows the feature read")
+        action = row["action"] if "action" in row else {"view": 0, "cart": 1, "purchase": 2}[row["event_type"]]
+        events.append(Event(
+            event_id=row["event_id"], ts=timestamp, row_no=row["event_seq"], source=row["source"],
+            user=row.get("user_id"), item=product, action=action,
+            category=metadata["category"], brand=metadata["brand"], price=metadata["price"],
+            raw_session=snapshot["raw_session_id"], session=session_id, order=order,
+        ))
+    if not events:
+        raise ValueError("The current session has no accepted action")
+    return events
+
+
+class _RelationRows:
+    def __init__(self, version, rows):
+        self.version = version
+        self.rows = rows
+
+    def get_many(self, products):
+        # The SQL phase supplies all seeds, including an empty list for a seed with no neighbors.
+        return {product: self.rows[product] for product in products}
+
+
+class _MeasuredPredictor:
+    """Read the model's actual candidate and feature counts from this call."""
+    def __init__(self, predictor):
+        self.predictor = predictor
+        self.candidates = self.features = 0
+
+    def predict(self, matrix, **options):
+        self.candidates, self.features = matrix.shape
+        return self.predictor.predict(matrix, **options)
+
+
+def rank_recommendations(bundle, snapshot, rows):
+    from lightgbm.basic import LightGBMError
+    from ml.rec_model.candidates.team_prior_interest import PriorSessionItem, TeamPriorInterest
+    from ml.rec_model.inference import rank_team_request
+
+    try:
+        read_at = _seconds(snapshot["feature_read_at"])
+        state = _state(bundle.assets.policy, snapshot, read_at)
+        events = _events(snapshot, state, read_at)
+        event = events[-1]
+        if snapshot["page"] == "detail" and (
+            event.action != 0 or _product_id(snapshot["current_product_id"]) != event.item
+        ):
+            raise PersonalizationSkipped("detail_context_mismatch")
+        aggregate = snapshot.get("team_prior_interest")
+        if aggregate is None or not isinstance(aggregate, TeamPriorInterest):
+            prior = {
+                _product_id(row["product_id"]): PriorSessionItem(
+                    row["views"], row["carted"], _seconds(row["event_time_utc"])
+                )
+                for row in snapshot["prior_interest"]
+            }
+            aggregate = TeamPriorInterest(event.event_id, event.user, event.session, read_at, prior)
+        predictor = _MeasuredPredictor(bundle.assets.predictor())
+        output = rank_team_request(
+            state, event, _RelationRows(bundle.version.retriever_version, rows),
+            mode="hybrid", rec_model_version=bundle.version.rec_model_version,
+            ranker_version=bundle.version.ranker_version, booster=predictor,
+            current_events=events, prior_interest=aggregate, feature_read_at=read_at,
+            user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
+        )
+        items = [{**item, "item_id": str(item["item_id"])} for item in output["items"]]
+        return {
+            **output, "items": items, "recommendations": [item["item_id"] for item in items],
+            "candidate_count": predictor.candidates, "feature_count": predictor.features,
+            "feature_revision": snapshot["feature_revision"], "feature_as_of_at": snapshot["feature_as_of_at"],
+            "feature_read_at": snapshot["feature_read_at"], "occurred_at": snapshot["current_events"][-1]["event_time"],
+            "session": {"as_of": snapshot["as_of"], "available_at": snapshot["available_at"]},
+        }
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise PersonalizationSkipped("ranking_inputs_unavailable") from exc
+    except LightGBMError as exc:
+        raise PersonalizationSkipped("ranking_unavailable") from exc

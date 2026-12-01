@@ -1,0 +1,296 @@
+"""Read one recommendation's online inputs from the DE feature store."""
+
+import json
+import logging
+import math
+from datetime import datetime, timedelta, timezone
+
+from redis.exceptions import RedisError, WatchError
+
+from online_features import (
+    OnlineFeatureReadError,
+    OnlineFeatureValueError,
+    build_team_prior_interest,
+    compute_feature_read_at,
+    is_action_applied,
+    parse_session_events,
+    read_current_session,
+    read_session_features,
+)
+from serving_tasks import PersonalizationSkipped
+
+
+logger = logging.getLogger('uvicorn.error')
+
+
+def _utc(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError('Expected a timezone-aware timestamp')
+    return value.astimezone(timezone.utc)
+
+
+def _number(value, minimum, maximum):
+    if type(value) is not int and not (isinstance(value, str) and value.isascii() and value.isdecimal()):
+        raise ValueError('Expected an unsigned decimal integer')
+    number = int(value)
+    if not minimum <= number <= maximum:
+        raise ValueError('Integer out of range')
+    return number
+
+
+def _product_id(value):
+    return _number(value, 1, 2**63 - 1)
+
+
+def _parse_position(value):
+    run, partition, offset = value.rsplit(':', 2)
+    if not run:
+        raise ValueError('Missing writer run')
+    return {'run_id': run, 'partition': _number(partition, 0, 2**31 - 1),
+            'offset': _number(offset, 0, 2**63 - 1)}
+
+
+def _store_clock(payload):
+    status = payload.get('replay_status')
+    run = payload.get('replay_run_id')
+    if status == 'no_replay' and run in (None, ''):
+        # Django may also pass the actual UTC time fixed at web request entry.
+        at = payload.get('replay_at')
+        return 1, None, _utc(at) if at is not None else datetime.now(timezone.utc)
+    if status in ('replaying', 'operator_paused') and isinstance(run, str) and run.strip():
+        return 0, run, _utc(payload['replay_at'])
+    raise PersonalizationSkipped('clock_unavailable')
+
+
+def _message_key(payload, run):
+    key = payload.get('raw_session_id')
+    if not isinstance(key, str) or not key.strip():
+        raise PersonalizationSkipped('no_session')
+    if payload.get('pending') is not False:
+        raise PersonalizationSkipped('action_pending')
+    ack = payload.get('last_action_position')
+    if not isinstance(ack, dict) or 'run_id' not in ack or ack['run_id'] != run:
+        raise PersonalizationSkipped('action_not_applied')
+    if (type(ack.get('partition')) is not int or not 0 <= ack['partition'] < 2**31
+            or type(ack.get('offset')) is not int or not 0 <= ack['offset'] < 2**63):
+        raise PersonalizationSkipped('action_not_applied')
+    return key
+
+
+def _position(current, payload, run):
+    position = current['processed_position']
+    if not isinstance(position, dict):
+        raise PersonalizationSkipped('action_not_applied')
+    # The live Kafka ACK has no replay run. DE serializes its required --run-id
+    # even in the isolated live DB. Use that DB's observed writer ID for comparison.
+    writer = position['run_id']
+    if (not isinstance(writer, str) or not writer or (run is not None and run != writer)
+            or not 0 <= position['offset'] < 2**63):
+        raise PersonalizationSkipped('action_not_applied')
+    ack = {**payload['last_action_position'], 'run_id': writer}
+    if not is_action_applied(position, ack):
+        raise PersonalizationSkipped('action_not_applied')
+    return position
+
+
+async def _read_consistent(store, payload, key, user, run, at, definition):
+    current = await read_current_session(store, key)
+    if not current or not current['session_id']:
+        raise PersonalizationSkipped('no_session')
+    sid = current['session_id']
+    pos = _position(current, payload, run)
+    current_key = f'feat:current_session:{key}'
+    session_key = f'feat:session:{sid}'
+    events_key = f'rec:feat:session:{sid}:events'
+    history_key = f"data06:{pos['run_id']}:user:{key}"
+    async with store.pipeline(transaction=True) as guard:
+        # The DE reader executes its own transaction. Fence the extra keys and
+        # the current-session pointer while reading from both representations.
+        await guard.watch(current_key, session_key, events_key, history_key)
+        features = await read_session_features(store, sid, user, definition, at.isoformat())
+        anchor = features.get('anchor_event')
+        effective_user = anchor['user_id'] if anchor is not None else user
+        day_keys = {}
+        if effective_user is not None:
+            days = (at.date() - timedelta(days=1), at.date())
+            day_keys = {day.isoformat(): f'feat:user:{effective_user}:interest_day:{day.isoformat()}' for day in days}
+            if day_keys:
+                await guard.watch(*day_keys.values())
+        guard.multi()
+        guard.hmget(current_key, 'session_id', 'processed_position', 'last_accepted_at')
+        guard.get(history_key)
+        # PR #136 updates user-day interest before the purchase and session keys.
+        # A Lua error can leave the next session in this user's prior interests.
+        selected_days = (features['today_interest'] or {}).get('revisions', {})
+        for day in selected_days:
+            guard.hget(day_keys[day], f"pos:{pos['run_id']}:{pos['partition']}")
+        last, raw_history, *day_offsets = await guard.execute()
+    stamp = f"{pos['run_id']}:{pos['partition']}:{pos['offset']}"
+    if last != [sid, stamp, current['last_accepted_at']]:
+        raise PersonalizationSkipped('session_changed')
+    ack_offset = payload['last_action_position']['offset']
+    if any(_number(offset, 0, 2**63 - 1) > ack_offset for offset in day_offsets if offset is not None):
+        raise PersonalizationSkipped('session_changed')
+    parsed_history = json.loads(raw_history) if raw_history else None
+    if not features.get('events') and (not parsed_history or not parsed_history.get('history')):
+        logger.warning('online_session_empty_events session_id=%s raw_session_id=%s', sid, key)
+        raise PersonalizationSkipped('empty_session_events')
+    return current, features, parsed_history
+
+
+def _current_events(state, session, current, at, ack, raw_events=None):
+    if not session:
+        raise PersonalizationSkipped('session_features_unavailable')
+    sid, position = current['session_id'], current['processed_position']
+    revision = _parse_position(session['feature_revision'])
+    if (revision['run_id'] != position['run_id'] or revision['partition'] != position['partition']
+            or revision['offset'] > ack['offset']):
+        raise PersonalizationSkipped('session_changed')
+    if state is not None and (
+        _number(state['origin_partition'], 0, 2**31 - 1) != revision['partition']
+        or _number(state['origin_offset'], 0, 2**63 - 1) != revision['offset']
+    ):
+        # Dropped or duplicate records may advance the checkpoint alone. A newer
+        # accepted action would anchor ranking to a different browser request.
+        raise PersonalizationSkipped('session_changed')
+
+    values = session['features']
+    if raw_events:
+        events = list(raw_events)
+    elif state and state.get('history'):
+        raw_slice = []
+        started = False
+        for item in state['history']:
+            if item['session_start_event_id'] != sid:
+                if started:
+                    raise OnlineFeatureValueError('Invalid session history boundary')
+                continue
+            started = True
+            raw_slice.append(item)
+        events = parse_session_events(raw_slice)
+    else:
+        raise PersonalizationSkipped('empty_session_events')
+
+    if values['session_start_event_id'] != sid or values['last_event_id'] != events[-1]['event_id']:
+        raise PersonalizationSkipped('session_changed')
+    # Spark's session ID is the first accepted event ID. A truncated sequence
+    # would change counts, the session start time and repeated-product features.
+    if events[0]['event_id'] != sid:
+        raise PersonalizationSkipped('incomplete_session_history')
+    # DE's event_count is cumulative across sessions on this message key.
+    count = values.get('event_count')
+    if count is not None and _number(count, 0, 2**63 - 1) < len(events):
+        raise PersonalizationSkipped('incomplete_session_history')
+    return events
+
+
+def _browser_purchases(state, at):
+    # PR #136 writes browser purchases to the Kafka message key's raw state.
+    # Its per-user purchase hash is only updated for authenticated users.
+    cutoff = (at - timedelta(days=30)).timestamp()
+    end = at.timestamp()
+    purchases = set()
+    for item, seconds in state['purchases'].items():
+        if type(seconds) not in (int, float) or not math.isfinite(seconds):
+            raise ValueError('Invalid browser purchase timestamp')
+        if cutoff < seconds <= end:
+            purchases.add(_product_id(item))
+    return sorted(purchases)
+
+
+def _user_purchases(history, position, ack):
+    if history is None:
+        return []
+    if history['items'] and not history['last_positions']:
+        raise ValueError('Missing user purchase checkpoint')
+    for partition, checkpoint in history['last_positions'].items():
+        if (checkpoint['run_id'] != position['run_id'] or checkpoint['partition'] != partition
+                or not 0 <= partition < 2**31 or not 0 <= checkpoint['offset'] < 2**63):
+            raise PersonalizationSkipped('session_changed')
+        # A failed DE write can update purchases before advancing the session.
+        # Other partitions have no comparable offset on this browser request.
+        if partition == position['partition'] and checkpoint['offset'] > ack['offset']:
+            raise PersonalizationSkipped('session_changed')
+    return sorted(_product_id(item) for item in history['items'])
+
+
+def _build_snapshot(payload, current, result, history, user, run, at):
+    session = result['session']
+    ack = payload['last_action_position']
+    events = _current_events(history, session, current, at, ack, raw_events=result.get('events'))
+    anchor = events[-1]
+    effective_user = anchor.get('user_id') or None
+    product = payload.get('current_product_id')
+    if product is not None:
+        product = _product_id(product)
+    if payload.get('page') == 'detail' and (product is None or product != anchor['product_id']):
+        raise PersonalizationSkipped('action_not_applied')
+    prior = [
+        {**item['previous_sessions'], 'product_id': _product_id(item['product_id'])}
+        for item in result['interest_products'] if effective_user is not None and item['previous_sessions']
+    ]
+    read_at = compute_feature_read_at(at, anchor, prior)
+    if any(_utc(session[field]) > read_at for field in ('as_of', 'available_at') if session.get(field)):
+        raise PersonalizationSkipped('session_features_unavailable')
+    tail_at = _utc(anchor['event_time'])
+    as_of_values = (current['last_accepted_at'], history.get('event_time') if history else None, session['as_of'])
+    if any(_utc(source_at) != tail_at for source_at in as_of_values if source_at is not None):
+        raise PersonalizationSkipped('session_changed')
+    user_history = result['purchase_history'] if effective_user is not None else None
+    user_purchases = _user_purchases(user_history, current['processed_position'], ack)
+    browser_purchases = _browser_purchases(history, read_at) if history is not None else []
+    excluded = set(user_purchases) | set(browser_purchases)
+    if payload.get('page', 'home') == 'home' and anchor['event_type'] == 'purchase':
+        excluded.update(event['product_id'] for event in events if event['event_type'] == 'purchase')
+    team_prior = build_team_prior_interest(anchor, prior, read_at)
+    return {
+        'session_id': current['session_id'], 'raw_session_id': payload['raw_session_id'], 'user_id': effective_user,
+        'current_events': events, 'anchor_event': anchor, 'prior_interest': prior,
+        'team_prior_interest': team_prior, 'feature_read_at': read_at,
+        'session_features': session['features'],
+        'recent_viewed_products': session['recent_viewed_products'], 'interest_products': result['interest_products'],
+        'processed_position': current['processed_position'], 'feature_revision': session['feature_revision'],
+        'as_of': session['as_of'], 'available_at': session['available_at'],
+        'user_batch': result['user_batch'] if effective_user is not None else None,
+        'recent_interest': result['recent_interest'] if effective_user is not None else None,
+        'today_interest': result['today_interest'] if effective_user is not None else None,
+        'user_purchases': user_purchases,
+        'browser_purchases': browser_purchases, 'excluded_ids': sorted(excluded),
+        'user_purchase_positions': user_history['last_positions'] if user_history else {},
+        'page': payload.get('page') or 'home', 'current_product_id': product, 'category_key': payload.get('category_key'),
+        'replay_status': payload['replay_status'], 'replay_run_id': run, 'replay_at': at,
+    }
+
+
+async def read_session_inputs(request, payload, bundle):
+    """Return a verified snapshot for #180, or let the API serve its fallback."""
+    try:
+        db, run, at = _store_clock(payload)
+        key = _message_key(payload, run)
+        user = payload.get('user_id') or None
+        store = request.app.state.online_stores[db]
+        definition = request.app.state.feature_definition_version
+        for attempt in range(2):
+            try:
+                rows = await _read_consistent(store, payload, key, user, run, at, definition)
+                return _build_snapshot(payload, *rows, user, run, at)
+            except WatchError:
+                if attempt:
+                    raise PersonalizationSkipped('session_changed') from None
+    except OnlineFeatureValueError as exc:
+        logger.warning('online_feature_value_error error=%s', exc)
+        raise PersonalizationSkipped('invalid_session_features') from exc
+    except (OnlineFeatureReadError, RedisError, OSError) as exc:
+        raise PersonalizationSkipped('feature_store_unavailable') from exc
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
+        logger.warning('invalid_session_features error=%s', type(exc).__name__)
+        raise PersonalizationSkipped('invalid_session_features') from exc
+
+
+def interest_item_ids(snapshot):
+    """Fetch relation rows once for every current and previous-session input."""
+    current = (event['product_id'] for event in snapshot['current_events'])
+    previous = (item['product_id'] for item in snapshot['prior_interest'])
+    return list(dict.fromkeys([*current, *previous]))
