@@ -10,6 +10,7 @@ from pyspark.sql import functions as F
 from redis_contract import batch_values, parse_time, replace_values, run_prefix, user_key, utc_string
 from refined import next_user_state
 from stream import spark_session
+from event_schema import legacy_event_columns
 
 
 def seed_users(spark, root):
@@ -32,7 +33,7 @@ def bootstrap(spark, args, root):
     if any((root / name / 'commits').exists() for name in (
             'redis-checkpoint', 'decision-checkpoint', 'decision-spark-checkpoint')):
         raise ValueError('Bootstrap must run before the replay workers')
-    source = spark.read.parquet(*args.bootstrap_input)
+    source = legacy_event_columns(spark.read.parquet(*args.bootstrap_input))
     replay_time = utc_string(args.start)
     seed = (source.where(F.col('event_time') < F.to_timestamp(F.lit(replay_time)))
             .select('event_id', 'event_time', 'source', 'event_seq', 'user_id', 'product_id', 'event_type'))

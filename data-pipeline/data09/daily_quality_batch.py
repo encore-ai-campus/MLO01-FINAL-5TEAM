@@ -16,6 +16,7 @@ import yaml
 
 from quality_gate import peak_process_tree
 from verify_tools import spark_session
+from event_schema import legacy_event_columns
 
 
 HERE = Path(__file__).parent
@@ -149,9 +150,10 @@ def main():
     try:
         data = (spark.read.parquet(args.input) if args.delta_version is None else spark.read
                 .format('delta').option('versionAsOf', args.delta_version).load(args.input))
+        data = legacy_event_columns(data)
         data = data.where((F.col('event_time') >= F.lit(str(args.day)).cast('timestamp'))
                           & (F.col('event_time') < F.lit(str(args.day + timedelta(days=1))).cast('timestamp')))
-        data = data.withColumnRenamed('source_file', 'source').withColumnRenamed('source_row', 'event_seq').persist()
+        data = data.persist()
         rows = soda_rows(spark, data, args.contract)
         metrics = {}
         try:

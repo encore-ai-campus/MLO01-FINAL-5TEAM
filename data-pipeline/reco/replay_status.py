@@ -38,7 +38,7 @@ class RedisReplayStatus:
         previous = self.client.hget(CURRENT_KEY, 'last_run_id')
         last_run = previous or self.client.hget(CURRENT_KEY, 'replay_run_id')
         if last_run and last_run != self.run_id:
-            for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*',
+            for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*', 'feat:interest:v*',
                             f'data06:{last_run}:user:*', f'data06:{last_run}:batch:*'):
                 for key in self.client.scan_iter(match=pattern, count=500):
                     self.client.unlink(key)

@@ -221,6 +221,9 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
         return 'invalid_event_id'
     if event_ms is None:
         return 'invalid_event_time'
+    replay_time = event.get('replay_clock_at', event.get('replay_time_utc'))
+    if replay_time is not None and not action_time_valid(replay_time):
+        return 'invalid_event_time'
     if not re.fullmatch(r'[0-9]+', str(event[fields.USER_ID])) or event[fields.PRODUCT_ID] is None:
         return 'missing_user_or_product_id'
     if event[fields.EVENT_TYPE] not in ('view', 'cart', 'purchase'):
@@ -542,7 +545,7 @@ if #KEYS > 1 then
     if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
     if previous_owner then redis.call('DEL', KEYS[8], KEYS[9], KEYS[8] .. ':recent') end
     redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
-               'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
+               'feature_revision', ARGV[9], 'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
     redis.call('PEXPIREAT', KEYS[4], expires)
     if day_notice then redis.log(redis.LOG_WARNING, 'interest_day: ' .. day_notice) end
 end

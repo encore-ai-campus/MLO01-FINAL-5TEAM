@@ -83,17 +83,27 @@ def restore_session_lists(client, run_id, users, ttl):
     expires_ms = seconds * 1000 + microseconds // 1000 + ttl * 1000
     with client.pipeline(transaction=True) as pipe:
         for key in previous:
-            pipe.delete(key, key + ':actions')
+            pipe.delete(key, key + ':actions', key + ':recent')
         for key, list_key, state, actions, revision in snapshots:
             pipe.hset(key, mapping={'run_id': run_id, 'features': json.dumps(state['features']),
                                     'feature_revision': revision, 'origin_partition': str(state['origin_partition']),
                                     'origin_offset': str(state['origin_offset']),
-                                    'purchased': int(state['session_purchased'])})
+                                    'purchased': int(state['session_purchased']), 'as_of': state['event_time']})
+            available = client.hget(f'clock:{run_id}', 'replay_time_utc')
+            if available:
+                pipe.hset(key, 'available_at', available)
             pipe.pexpireat(key, expires_ms)
             pipe.delete(list_key)
             if actions:
                 pipe.rpush(list_key, *(json.dumps(action) for action in actions))
                 pipe.pexpireat(list_key, expires_ms)
+            recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
+                                        if row['event_type'] == 'view'
+                                        and row['session_start_event_id'] == state['features']['session_start_event_id']))[:20]
+            pipe.delete(key + ':recent')
+            if recent:
+                pipe.rpush(key + ':recent', *recent)
+                pipe.pexpireat(key + ':recent', expires_ms)
         pipe.execute()
 
 
