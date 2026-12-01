@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+import os
 
 from ml.rec_model.relation_provenance import read_generation_report, relation_times, utc_time
 from ml.conversion_model.models.logistic.bundle_registry import (
@@ -243,20 +243,16 @@ def alias_versions(registered):
 
 
 @contextmanager
-def candidate_lock(s3, bucket, registry_name, trial_id):
-    # The same team bucket is shared by all writers of this registry's candidate alias.
-    key = f'trials/.locks/{registry_name}.json'
-    body = encode({'trial_id': trial_id, 'attempt_id': uuid4().hex})
-    try:
-        result = s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch='*')
-    except s3.exceptions.ClientError as exc:
-        if exc.response['ResponseMetadata']['HTTPStatusCode'] in (409, 412):
-            raise RuntimeError(f'Candidate publication is locked: {key}') from exc
-        raise
-    try:
+def candidate_lock(bucket, registry_name, trial_id):
+    """Session-scoped lock shared by registration, publication and candidate cleanup."""
+    import psycopg
+    with psycopg.connect(os.environ['REC_POSTGRES_DSN'], autocommit=True,
+                         application_name=f'publish:{trial_id}'[:63],
+                         keepalives_idle=20, keepalives_interval=5, keepalives_count=3) as db:
+        db.execute("SET lock_timeout = '30s'")
+        db.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))",
+                   (f'model-publication/{bucket}/{registry_name}',))
         yield
-    finally:
-        s3.delete_object(Bucket=bucket, Key=key, IfMatch=result['ETag'])
 
 
 def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, receipt, *, relation=None,
@@ -338,7 +334,7 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
     score = check_registered_artifacts(client, uri, name, expected_files)
     if not math.isfinite(score) or score != probe_score(name, stored):
         raise ValueError('Registered model prediction differs from the trial bundle')
-    guard = candidate_lock(s3, bucket, registry_name, trial_id) if shared else nullcontext()
+    guard = candidate_lock(bucket, registry_name, trial_id) if shared else nullcontext()
     with guard:
         aliases = alias_versions(client.get_registered_model(registry_name))
         if (aliases.get('candidate') not in (candidate, manifest['mlflow_version'])

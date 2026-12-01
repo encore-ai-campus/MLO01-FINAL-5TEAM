@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-template-dags
+data:
+  common_model_template.py: |
+    from datetime import datetime, timezone
+
+    from airflow.sdk import DAG, Param, get_current_context, task
+
+
+    with DAG(
+        dag_id="common_model_template",
+        start_date=datetime(2019, 11, 1, tzinfo=timezone.utc),
+        schedule=None,
+        catchup=False,
+        max_active_runs=1,
+        params={
+            "model": Param(type="string", enum=["recommendation", "purchase_conversion"]),
+            "cutoff_utc": Param(type="string", format="date-time"),
+        },
+    ) as dag:
+        @task
+        def record_training_window():
+            params = get_current_context()["params"]
+            cutoff = datetime.fromisoformat(params["cutoff_utc"]).astimezone(timezone.utc)
+            return {"model": params["model"], "cutoff_utc": cutoff.isoformat()}
+
+        record_training_window()
+
+    # Team worker images include the MLO checkout and the configured data/ML adapter.
+    import os
+    if factory := os.getenv("MLO_TRAINING_WORKER"):
+        from mlops.retraining_dag import configured_dag
+        common_model_retraining = configured_dag(factory)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-template
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: airflow-template
+  template:
+    metadata:
+      labels:
+        app: airflow-template
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: airflow
+          image: final-project/airflow:3.4.0-ubuntu24.04
+          imagePullPolicy: IfNotPresent
+          args:
+            - sh
+            - -ec
+            - |
+              python -c 'import sqlite3; sqlite3.connect("/home/ubuntu/airflow/airflow.db").execute("PRAGMA journal_mode=WAL").fetchone()'
+              exec airflow standalone
+          env:
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              value: "sqlite:////home/ubuntu/airflow/airflow.db?timeout=60"
+            - name: AIRFLOW__CORE__PARALLELISM
+              value: "1"
+            - name: AIRFLOW__CORE__LOAD_EXAMPLES
+              value: "false"
+            - name: AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION
+              value: "false"
+          ports:
+            - name: web
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /api/v2/version
+              port: web
+            periodSeconds: 5
+          volumeMounts:
+            - name: dags
+              mountPath: /home/ubuntu/airflow/dags/common_model_template.py
+              subPath: common_model_template.py
+              readOnly: true
+      volumes:
+        - name: dags
+          configMap:
+            name: airflow-template-dags
