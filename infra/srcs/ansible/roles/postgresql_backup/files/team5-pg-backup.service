@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up the primary PostgreSQL cluster to RustFS
+Wants=network-online.target
+After=network-online.target patroni.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/bin/team5-pg-backup

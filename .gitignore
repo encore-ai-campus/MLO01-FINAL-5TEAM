@@ -2,3 +2,20 @@
 
 /infra/srcs/support/nextcloud/.env
 /infra/srcs/support/nextcloud/secrets/
+
+# RustFS deployment credentials and local TLS material
+/infra/srcs/support/rustfs/.env*
+!/infra/srcs/support/rustfs/.env.example
+/infra/srcs/support/rustfs/secrets/
+/infra/srcs/support/rustfs/tls/
+/infra/srcs/support/rustfs/**/*.key
+/infra/srcs/support/rustfs/**/*.pem
+/infra/srcs/support/rustfs/**/*.p12
+/infra/srcs/support/rustfs/**/*.pfx
+
+# Local Ansible credentials and rendered pgBackRest configuration
+/infra/srcs/ansible/**/.secrets/
+/infra/srcs/ansible/**/.vault_pass*
+/infra/srcs/ansible/**/vault-password*
+/infra/srcs/ansible/**/team5.conf
+/infra/srcs/ansible/inventories/**/backup-vars.local.y*ml

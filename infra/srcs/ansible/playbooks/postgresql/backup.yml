@@ -1,0 +1,5 @@
+---
+# Reuse the cluster rollout, including the Patroni rolling restart for archive_mode.
+- ansible.builtin.import_playbook: postgresql.yml
+  vars:
+    postgresql_backup_enabled: true

@@ -47,7 +47,14 @@ patroni_slotsync_interval: 2
 patroni_slotsync_allow: []
 patroni_extra_pg_hba: []
 patroni_dynamic_config_overrides: {}
-patroni_dynamic_config: "{{ patroni_dynamic_config_base | combine(patroni_dynamic_config_overrides, recursive=true) }}"
+patroni_backup_config:
+  postgresql:
+    parameters:
+      archive_mode: "on"
+      archive_command: "pgbackrest --config=/etc/pgbackrest/team5.conf --stanza=team5 archive-push \"%p\""
+patroni_dynamic_config: >-
+  {{ patroni_dynamic_config_base | combine(patroni_dynamic_config_overrides, recursive=true)
+     | combine(patroni_backup_config if postgresql_backup_enabled | default(false) | bool else {}, recursive=true) }}
 patroni_dynamic_config_base:
   ttl: "{{ patroni_ttl }}"
   loop_wait: "{{ patroni_loop_wait }}"
