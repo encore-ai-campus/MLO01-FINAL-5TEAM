@@ -34,7 +34,8 @@ def compare_sinks(test, *, inputs=('warm', 'workload'), timeout=180, raw=None, r
     assert counts == {'accepted': test.warm + test.size}
     events = [event for name in inputs for event in events_in_order(test.folder / f'{name}.parquet')]
     redis_port = test.environment['DATA06_REDIS_PORT']
-    with redis.Redis(host='127.0.0.1', port=int(redis_port), decode_responses=True, socket_timeout=5) as client:
+    with redis.Redis(host='127.0.0.1', port=int(redis_port), db=test.redis_db,
+                     decode_responses=True, socket_timeout=5) as client:
         users = compare_redis(client, test.run_id, events, copies)
     return {'delta_raw_rows': len(raw), 'delta_refined_rows': len(copies), 'verified_redis_users': users,
             'missing_or_extra_origin_positions': 0, 'duplicate_delta_origin_positions': 0,
