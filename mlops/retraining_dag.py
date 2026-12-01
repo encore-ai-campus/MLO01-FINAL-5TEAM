@@ -15,6 +15,24 @@ class PublishingWorker:
     def __getattr__(self, method):
         return getattr(self.training, method)
 
+    def release_candidate(self, context, candidate):
+        from ml.trial_registry import candidate_lock
+        from mlops.model_versions import configured_publisher
+        p = configured_publisher(context["model"])
+        with candidate_lock(p.bucket, p.registered, context["run_id"]):
+            p.release_owned_candidate(context["run_id"], candidate)
+
+    def serving_validation_passed(self, context, candidate):
+        from mlops.model_versions import configured_publisher
+        p = configured_publisher(context["model"])
+        intent = p.current().get("publication", {}).get("intent", {})
+        if intent.get("run_id") == context["run_id"] and (
+            (intent.get("action") == "promote" and intent.get("target_version") == candidate)
+            or (intent.get("action") == "rollback" and intent.get("expected") == candidate)
+        ):
+            return True  # Resume publication and health checking after a committed pointer.
+        return self.training.serving_validation_passed(context, candidate)
+
     def switch(self, context, candidate):
         from mlops.model_versions import configured_publisher
         publisher = configured_publisher(context["model"])
@@ -81,7 +99,7 @@ def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=Non
         worker = PublishingWorker(training_worker)
         policy = load_targets() if targets is None else targets
         for model in ("conversion_model", "rec_model"):
-            add_model_tasks(model, model_request(spec, model), audit, policy, worker)
+            add_model_tasks(model, model_request(spec, model), audit, policy, worker, release_candidate=worker.release_candidate)
     return dag
 
 

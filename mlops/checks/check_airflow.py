@@ -13,13 +13,14 @@ from ml.retraining.tests.test_steps import purchase_report, recommendation_repor
 
 class CheckWorker:
     def training_input(self, context):
-        return {**selection(context), "snapshot_id": "snapshot-good"}
+        return {**selection(context), "snapshot_id": context["snapshot_id"],
+                "last_label_confirmed_at_utc": "2019-11-14T17:59:00Z"}
 
     def build_relations(self, context, selected):
         return "test-rel"
 
     def train(self, context, selected, retriever):
-        return ("rec" if context["model"] == "rec_model" else "conversion") + "-2026.12.01-4"
+        return ("rec" if context["model"] == "rec_model" else "conversion") + ("-2026.12.01-5" if context["run_id"] == "qa-good-again" else "-2026.12.01-4")
 
     def compare(self, context, candidate):
         if context["model"] == "rec_model":
@@ -39,7 +40,7 @@ class CheckWorker:
         relation = dict(retriever_version="test-rel", relation_rows=1, relation_csv_sha256=digest(b"1,2,0.5,1\n"),
                         data_cutoff_at="2019-11-01T00:00:00Z", train_cutoff_at="2019-10-31T23:59:00Z")
         with TemporaryDirectory() as folder:
-            _, written = register(p, experiment.experiment_id, Path(folder), 4, "online-v2", relation, context["run_id"])
+            _, written = register(p, experiment.experiment_id, Path(folder), int(candidate.rsplit("-", 1)[1]), "online-v2", relation, context["run_id"])
         assert written == candidate
 
     def serving_validation_passed(self, context, candidate):
@@ -47,6 +48,19 @@ class CheckWorker:
         p = configured_publisher(context["model"])
         pointer = p.verified_candidate(context["run_id"])
         p.check_bundle(pointer)
+        if context["run_id"] in {"qa-good", "qa-good-again"} and context["model"] == "conversion_model":
+            # Only this isolated task process: discard the response of its actual S3 PUT.
+            from botocore.client import BaseClient
+            original = BaseClient._make_api_call
+
+            def drop_committed_response(client, operation, params):
+                result = original(client, operation, params)
+                if operation == "PutObject" and params.get("Key") == p.key:
+                    BaseClient._make_api_call = original
+                    raise ConnectionError("Injected response loss after committed pointer PUT")
+                return result
+
+            BaseClient._make_api_call = drop_committed_response
         return pointer[p.version_field] == candidate
 
     def live_feature_version(self, context):
@@ -68,7 +82,7 @@ def start():
 def verify():
     dag = "common_model_retraining"
     db = sqlite3.connect(Path(os.environ["AIRFLOW_HOME"]) / "airflow.db")
-    for case in ("duplicate", "good"):
+    for case in ("duplicate", "good", "good-again"):
         spec = request("rec_model")
         spec.pop("model")
         spec.pop("current_version")
@@ -76,6 +90,10 @@ def verify():
                     models={"conversion_model": {"current_version": "conversion-2026.12.01-3",
                                                   "evaluation_period_utc": purchase_report()["period_utc"]},
                             "rec_model": {"current_version": "rec-2026.12.01-3"}})
+        if case == "good":
+            spec.update(cutoff_utc="2019-11-14T18:00:00Z", previous_cutoff_utc="2019-11-14T12:00:00Z")
+        if case == "good-again":
+            spec["models"]["conversion_model"]["current_version"] = "conversion-2026.12.01-4"
         run_id = spec["run_id"]
         exists = db.execute("SELECT 1 FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
         if not exists:
@@ -85,7 +103,7 @@ def verify():
             if state and state[0] in ("failed", "success"):
                 break
             time.sleep(2)
-        tasks = dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=? AND run_id=?", (dag, run_id)))
+        tasks = dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=? AND run_id=? ORDER BY try_number", (dag, run_id)))
         print("AIRFLOW", run_id, state, tasks, flush=True)
         assert tasks["quality"] == "success"
         for model in spec["models"]:
@@ -94,14 +112,28 @@ def verify():
             if case == "duplicate":
                 assert all(v == "upstream_failed" for k, v in tasks.items() if k.startswith(model + ".") and not k.endswith(".gate"))
         assert state[0] == ("failed" if case == "duplicate" else "success")
+        if case != "duplicate":
+            from mlops.checks.verify_model_versions import observe
+            from mlops.model_versions import configured_publisher
+            p = configured_publisher("conversion_model")
+            expected = "conversion-2026.12.01-" + ("4" if case == "good" else "5")
+            # On a repeated check, the later run or its rollback may already be active.
+            receipt = f"{p.root}/operations/{run_id}/promote/completed.json"
+            p.s3.head_object(Bucket=p.bucket, Key=receipt)
+            if not exists or p.current()[p.version_field] == expected:
+                observe(p, run_id, expected)
+            assert not p.registry.get_registered_model(p.registered).aliases.get("candidate")
+            attempts, = db.execute("SELECT max(try_number) FROM task_instance WHERE dag_id=? AND run_id=? AND task_id='conversion_model.apply'", (dag, run_id)).fetchone()
+            print("apply attempts", run_id, attempts, flush=True)
+            assert attempts == 2
     from mlops.checks.verify_model_versions import observe
     from mlops.model_versions import configured_publisher
     from mlops.retraining_dag import PublishingWorker
     publisher = configured_publisher("conversion_model")
     worker = PublishingWorker(CheckWorker())
-    old = "conversion-2026.12.01-3"
-    new = "conversion-2026.12.01-4"
-    context = {"model": "conversion_model", "run_id": "qa-good", "current_version": old}
+    old = "conversion-2026.12.01-4"
+    new = "conversion-2026.12.01-5"
+    context = {"model": "conversion_model", "run_id": "qa-good-again", "current_version": old}
     if publisher.current()[publisher.version_field] == new:
         observe(publisher, "Airflow apply", new)
         assert worker.serving_version_is_healthy(context, new)

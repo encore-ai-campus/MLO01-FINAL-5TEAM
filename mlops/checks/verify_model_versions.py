@@ -1,6 +1,8 @@
 """Run from the disposable version_stack.yaml environment; all assertions use live services."""
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -44,8 +46,6 @@ def register(publisher, experiment, folder, number, schema, relation, trial=None
             features=features, price_policy=prices, checksums={"ranker.txt": digest(raw), "policy.json": digest(b"{}")},
             training_input={"team_sample": {"version": "synthetic"}}, input_code_version=schema)))
     receipt["model_sha256"] = digest(raw)
-    if number > 1:
-        publisher.registry.delete_registered_model_alias(publisher.registered, "candidate")
     register_trial(publisher.s3, publisher.bucket, trial, publisher.registry, experiment, name, folder,
                    receipt, relation=relation, relation_status=relation_ready, shared=True)
     return trial, deploy
@@ -96,6 +96,16 @@ def check(p, exp, folder, relation):
     p.registry.set_registered_model_alias(p.registered, "production", "1")
     p.change("promote", "switch", old, trial_id=trial2, live_feature=v1)
     observe(p, "retry repairs alias", new)
+    # Kill a real lock owner without unwinding its context, then roll back.
+    script = ("import sys,time; from ml.trial_registry import candidate_lock\n"
+              "with candidate_lock(*sys.argv[1:]):\n print('locked', flush=True); time.sleep(60)")
+    with subprocess.Popen([sys.executable, "-c", script, p.bucket, p.registered, "interrupted"],
+                          stdout=subprocess.PIPE, text=True) as owner:
+        try:
+            assert owner.stdout.readline().strip() == "locked"
+        finally:
+            owner.kill()
+            owner.wait(timeout=10)
     p.change("rollback", "recover", new, live_feature=v1)
     observe(p, "rollback", old)
     trial3, changed = register(p, exp, folder, 3, v2, relation)

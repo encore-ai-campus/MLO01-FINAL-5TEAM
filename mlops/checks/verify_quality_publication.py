@@ -26,7 +26,7 @@ def main():
             source = SparkDataFrameDataSource.from_existing_session(session=spark, name="local_spark")
             row = ("replay:1", datetime(2019, 11, 1), "view", "replay", 1, 1, 10)
             schema = "event_id string,event_time timestamp,event_type string,source string,event_seq long,user_id long,product_id long"
-            for case, rows, status in (("good", [row], "pass"), ("duplicate", [row, row], "violation")):
+            for case, rows, status in (("good", [row], "pass"), ("duplicate", [row, row], "violation"), ("good-again", [row], "pass")):
                 spark.createDataFrame(rows, schema).write.mode("overwrite").saveAsTable("events_good")
                 result = evaluate(source, contract, required)
                 assert result[0] == status, result

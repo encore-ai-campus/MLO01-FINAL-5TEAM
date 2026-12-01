@@ -19,7 +19,7 @@ kubectl port-forward deployment/airflow-template 8080:8080
 1. **이미지와 작업자.** MLO 루트에서 `docker build -t mlo-188-airflow:3.4.0 -f mlops/deploy/airflow/Dockerfile .`로 빌드하고 클러스터 노드에 이미지를 배포한다. 매니페스트의 Airflow 이미지를 이 이미지 또는 팀 ML 워커를 포함한 파생 이미지로 지정한다. 파드 환경의 `MLO_TRAINING_WORKER`에는 인자 없이 작업자 객체를 반환하는 팀 팩토리를 `패키지.모듈:함수`로 지정한다. 팩토리는 DAG 파싱 시 호출되므로 DB 접속이나 학습은 태스크에서 수행한다.
 2. **데이터 감사.** 데이터 워커는 검사한 스냅샷의 `run_id`, `snapshot_id`, 시도 번호와 실제 `quality_gate.evaluate()` 결과를 `publish_audit(...)`에 전달한다. 이 함수가 실행별 Delta 감사 행을 저장하고 다시 읽어 RustFS에 게시한다. 기존 감사 행에 식별자가 없다면 원본 스냅샷과의 연결 근거가 필요하다. 학습 요청은 같은 `audit_attempt`를 지정한다. 데이터 워커의 Python 경로에는 MLO 루트와 `data-pipeline/data09`를 포함한다. [감사 행 저장·조회](../../quality_publication.py)
 3. **ML 작업자.** PR #139의 학습·평가·후보 등록·서빙 사전검증 메서드와 `live_feature_version(context)`를 제공한다. 이 메서드는 현재 실시간 데이터 생산자가 사용하는 피처 정의 버전을 반환한다. `register_candidate`는 기존 등록 절차로 `trials/<run_id>/<모델>/current.json`과 `candidate-verified.json`을 만든다. 공통 게시기가 교체, 실제 HTTP 상태 확인, 복구를 담당한다.
-4. **서비스 연결.** 게시기에는 `MODEL_BUCKET`, `MODEL_PREFIX`, `MLFLOW_TRACKING_URI`, S3 접속 환경과 추천용 `REC_POSTGRES_DSN`을 지정한다. 등록 모델마다 권위 있는 현재 파일은 한 경로로 고정한다. `MODEL_VERSION_API`는 모델 로딩 HTTP 서비스의 기본 주소다. 제공된 `mlops.version_api:app`의 내부 경로는 `/internal/model-version/{rec_model|conversion_model}`이다. S3 파일을 읽고 체크섬 및 추천 관계표 준비 상태를 확인한 뒤 모델을 로딩하고 고정 입력을 예측한다. 팀 쇼핑 엔드포인트와 비교하려면 그 서비스가 실제 사용한 배포 버전과 묶음 SHA-256을 받아 대조한다.
+4. **서비스 연결.** 게시기에는 `MODEL_BUCKET`, `MODEL_PREFIX`, `MLFLOW_TRACKING_URI`, S3 접속 환경과 공유 잠금 및 추천 관계 확인용 `REC_POSTGRES_DSN`을 지정한다. 등록 모델마다 권위 있는 현재 파일은 한 경로로 고정한다. `MODEL_VERSION_API`는 모델 로딩 HTTP 서비스의 기본 주소다. 제공된 `mlops.version_api:app`의 내부 경로는 `/internal/model-version/{rec_model|conversion_model}`이다. S3 파일을 읽고 체크섬 및 추천 관계표 준비 상태를 확인한 뒤 모델을 로딩하고 고정 입력을 예측한다. 팀 쇼핑 엔드포인트와 비교하려면 그 서비스가 실제 사용한 배포 버전과 묶음 SHA-256을 받아 대조한다.
 
 요청 공통 필드는 `run_id, snapshot_id, audit_attempt, mode, sample_version, delta_versions, cutoff_utc`다. 직전 마감은 `previous_cutoff_utc`에 넣는다. `models.rec_model`에 현재 배포 버전과 학습 코드의 전체 커밋, `models.conversion_model`에 현재 배포 버전과 평가 구간을 넣는다. 승인된 요청 JSON을 사용해 `airflow dags trigger common_model_retraining --run-id "$RUN_ID" --conf "$(cat request.json)"`으로 실행한다.
 
@@ -33,7 +33,7 @@ python -m mlops.model_versions rollback --model rec_model --run-id "$RUN_ID" --e
 python -m mlops.model_versions reconcile --model rec_model --run-id "$REPAIR_ID" --expected-current "$ACTIVE_VERSION"
 ```
 
-게시기는 직전 파일을 보존하고 원본 ETag 조건으로 현재 파일을 쓴다. 쓰기에 성공한 파일을 다시 읽은 후 MLflow `production` 별칭을 맞춘다. 별칭 호출 실패나 응답 유실 때에는 같은 인자로 재시도하거나 `reconcile`로 현재 파일에 맞춘다. 두 저장소를 갱신하는 사이에는 일시적으로 다른 버전을 볼 수 있다. 소유 프로세스가 강제 종료돼 등록 잠금이 남으면 해당 실행 종료와 S3·MLflow 상태를 확인한 뒤 소유한 잠금을 해제해야 한다.
+게시기는 직전 파일을 보존하고 원본 ETag 조건으로 현재 파일을 쓴다. 쓰기에 성공한 파일을 다시 읽은 후 MLflow `production` 별칭을 맞춘다. 별칭 호출 실패나 응답 유실 때에는 같은 인자로 재시도하거나 `reconcile`로 현재 파일에 맞춘다. 두 저장소를 갱신하는 사이에는 일시적으로 다른 버전을 볼 수 있다. apply는 10초 간격으로 최대 두 번 재시도한다. 후보 등록·교체·복구 작업자는 모두 같은 PostgreSQL DB의 세션 잠금을 사용한다. 작업자 연결이 끊기면 PostgreSQL이 잠금을 해제한다. 전환 시 기존 S3 잠금을 쓰는 작업자를 모두 종료한 뒤 새 버전을 함께 배포한다. 실행 종료 시 해당 실행의 후보만 해제한다.
 
 ### 2026-12-01 로컬 통합 검증
 
@@ -46,7 +46,7 @@ python -m mlops.model_versions reconcile --model rec_model --run-id "$REPAIR_ID"
 | 직전 준비 완료 묶음으로 복구 | conversion-2026.12.01-1 | rec-2026.12.01-1 | 각각 1 |
 | online-v2에서 online-v1으로 복구 차단 | conversion-2026.12.01-3 | rec-2026.12.01-3 | 각각 3 |
 
-실제 Airflow 3.4 스케줄러에서 `qa-duplicate / snapshot-duplicate`는 Soda 검사 10개 중 1개 실패로 두 모델 모두 gate가 실패하고 train이 `upstream_failed`였다. `qa-good / snapshot-good`는 10개 모두 통과했다. 합성 학습·평가 입력으로 구매는 `switched`(3 → 4), 추천은 현재 팀 판정 기준으로 `defer`였다. 같은 실행의 구매 게시기 콜백으로 4 → 3 복구 및 재시도 후 3 유지까지 확인했다. 실제 팀 스냅샷과 쇼핑 API에 대한 통합 확인은 별도다.
+실제 Airflow 3.4 스케줄러에서 `qa-duplicate / snapshot-duplicate`는 Soda 검사 10개 중 1개 실패로 두 모델 모두 gate가 실패하고 train이 `upstream_failed`였다. `qa-good / snapshot-good`는 10개 모두 통과했다. 합성 학습·평가 입력으로 구매는 `switched`(3 → 4), 추천은 현재 팀 판정 기준으로 `defer`였다. 이어서 다음 마감의 qa-good-again에서 후보 별칭 수동 삭제 없이 구매 4 → 5 교체에 성공했다. current.json 쓰기 직후 응답을 유실시킨 apply는 두 번째 시도에서 production과 상태 확인을 마쳤다. 구매 게시기 콜백으로 5 → 4 복구와 같은 실행 재시도 후 4 유지도 확인했다. 실제 팀 스냅샷과 쇼핑 API에 대한 통합 확인은 별도다.
 
 ### 격리 환경에서 재현
 

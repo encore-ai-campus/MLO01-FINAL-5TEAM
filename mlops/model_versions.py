@@ -88,11 +88,30 @@ class ModelPublisher:
         if str(actual.version) != number or actual.tags.get("deploy_version") != pointer[self.version_field]:
             raise RuntimeError("Production alias still differs from current.json. Retry reconciliation.")
 
+    def release_owned_candidate(self, trial_id, deploy):
+        # Caller owns the model lock. A later candidate may already await review.
+        registered = self.registry.get_registered_model(self.registered)
+        alias = registered.aliases.get("candidate")
+        if alias is not None:
+            version = self.registry.get_model_version(self.registered, alias)
+            owner = version.tags.get("trial_id") or registered.tags.get("isolated_trial")
+            if owner == trial_id and version.tags.get("deploy_version") == deploy:
+                self.registry.delete_registered_model_alias(self.registered, "candidate")
+
+    def finish(self, intent, pointer, op):
+        self.sync_alias(pointer)
+        if intent["action"] == "promote":
+            self.release_owned_candidate(intent["trial_id"], pointer[self.version_field])
+        elif intent["action"] == "rollback":
+            self.release_owned_candidate(intent["run_id"], intent["expected"])
+        put_once(self.s3, self.bucket, f"{op}/completed.json", encode(intent))
+        return pointer
+
     def change(self, action, run_id, expected, *, trial_id=None, live_feature=None, target_version=None):
         identifier(run_id)
         if action not in {"promote", "rollback", "reconcile"} or (action == "promote") != bool(trial_id):
             raise ValueError("Promotion requires a verified trial. Rollback uses the saved previous pointer.")
-        with candidate_lock(self.s3, self.bucket, self.registered, run_id):
+        with candidate_lock(self.bucket, self.registered, run_id):
             raw, etag = optional_object(self.s3, self.bucket, self.key)
             current = json.loads(raw) if raw is not None else {}
             version = current.get(self.version_field)
@@ -109,9 +128,7 @@ class ModelPublisher:
             if current.get("publication", {}).get("intent") == intent:
                 # Covers a lost PUT response or a failure between pointer commit and alias update.
                 self.check_bundle(current)
-                self.sync_alias(current)
-                put_once(self.s3, self.bucket, f"{op}/completed.json", encode(intent))
-                return current
+                return self.finish(intent, current, op)
             if receipt is not None or version != expected:
                 raise ValueError("Stale operation or unexpected current version")
             if action == "promote":
@@ -150,9 +167,7 @@ class ModelPublisher:
             committed = json.loads(object_bytes(self.s3, self.bucket, self.key)[0])
             if committed != target:
                 raise RuntimeError("Pointer changed during publication")
-            self.sync_alias(committed)
-            put_once(self.s3, self.bucket, f"{op}/completed.json", encode(intent))
-            return committed
+            return self.finish(intent, committed, op)
 
 
 def configured_publisher(name):
