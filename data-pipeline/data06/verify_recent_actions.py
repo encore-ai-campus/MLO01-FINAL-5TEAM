@@ -117,7 +117,8 @@ def verify():
             actions = [json.loads(row) for row in client.lrange(session(main[0]) + ':actions', 0, -1)]
             assert [row['seq'] for row in actions] == [4, 5, 6, 7, 8]
             assert [row['sequence'] for row in actions] == [4, 5, 6, 7, 9]
-            assert all(row['product_id'] == '55' and row['event_time_utc'].endswith('.123Z') for row in actions)
+            assert all(row['product_id'] == '55' and
+                       row.get('occurred_at', row.get('event_time_utc', '')).endswith('.123Z') for row in actions)
             same_expiry = client.pexpiretime(session(main[0])) == client.pexpiretime(session(main[0]) + ':actions') > 0
             assert same_expiry
             new_actions = [json.loads(row) for row in client.lrange(session(edge[-1]) + ':actions', 0, -1)]
@@ -137,7 +138,7 @@ def verify():
                 assert request['sequence'] == event['event_seq']
                 timestamp = datetime.fromisoformat(event['event_time']).isoformat(timespec='milliseconds')
                 timestamp = timestamp.replace('+00:00', 'Z')
-                assert request['event_time_utc'] == request['input_time_utc'] == timestamp
+                assert request['occurred_at'] == request['input_occurred_at'] == timestamp
             assert sent[-1]['feature_revision'] == client.hget(session(edge[-1]), 'feature_revision')
 
     report = {'input_records': len(inputs), 'predictions': len(sent), 'prediction_event_ids': expected,

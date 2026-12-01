@@ -1,0 +1,59 @@
+{
+  "input_records": 14,
+  "predictions": 10,
+  "prediction_event_ids": [
+    "actions19-d2ee2adf.csv.gz:1",
+    "actions19-d2ee2adf.csv.gz:2",
+    "actions19-d2ee2adf.csv.gz:3",
+    "actions19-d2ee2adf.csv.gz:4",
+    "actions19-d2ee2adf.csv.gz:5",
+    "actions19-d2ee2adf.csv.gz:6",
+    "actions19-d2ee2adf.csv.gz:7",
+    "actions19-d2ee2adf.csv.gz:11",
+    "actions19-d2ee2adf.csv.gz:12",
+    "actions19-d2ee2adf.csv.gz:14"
+  ],
+  "missing_ack_left_redis_unchanged": true,
+  "retry_published_and_applied": true,
+  "kept_action_sequence": [
+    4,
+    5,
+    6,
+    7,
+    9
+  ],
+  "same_product_repeats": 5,
+  "exactly_30_minutes_same_session": true,
+  "over_30_minutes_reset_seq": 1,
+  "late_and_duplicate_not_added": true,
+  "purchase_not_added_and_stops_prediction": true,
+  "session_and_list_expire_together": true,
+  "session_id": "actions19-d2ee2adf.csv.gz:14",
+  "input_calculator": "libs.features.redis_purchase_inputs:calculate",
+  "first_prediction_request": {
+    "schema_version": "2",
+    "source": "replay",
+    "replay_run_id": "actions19-d2ee2adf",
+    "event_id": "actions19-d2ee2adf.csv.gz:1",
+    "event_type": "view",
+    "sequence": 1,
+    "occurred_at": "2019-11-17T00:00:01.123Z",
+    "replay_clock_at": "2019-11-17T00:00:01.123Z",
+    "user_id": "71",
+    "raw_session_id": null,
+    "session_id": "actions19-d2ee2adf.csv.gz:1",
+    "input_event_id": "actions19-d2ee2adf.csv.gz:1",
+    "input_occurred_at": "2019-11-17T00:00:01.123Z",
+    "input_version": "local-integration",
+    "inputs": {
+      "sequence_actions": 1,
+      "same_product_view_run": 1,
+      "product_switch_rate": 0,
+      "returned_to_product": 0,
+      "last_pair": "start",
+      "product_pattern": "A"
+    },
+    "feature_revision": "actions19-d2ee2adf:0:0",
+    "produced_at": "2026-12-01T11:26:28.806Z"
+  }
+}

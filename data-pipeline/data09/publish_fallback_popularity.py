@@ -106,9 +106,20 @@ def publish(s3, bucket, body, checksum):
     if manifest['replay_run_id'] != run:
         raise ValueError('Manifest run ID mismatch')
     entries = manifest['versions']
+    for entry in entries:
+        if 'data_cutoff_at' not in entry:
+            entry['data_cutoff_at'] = entry.pop('data_cutoff_utc')
     previous_revisions = [revision(entry['list_version']) for entry in entries if entry['data_cutoff_at'] == cutoff]
     number = revision(version)
     if number in previous_revisions or (number == 1 and previous_revisions):
+        selected = max(previous_revisions) if number == 1 else number
+        for entry in entries:
+            if entry['data_cutoff_at'] != cutoff or revision(entry['list_version']) != selected:
+                continue
+            existing, _ = read_object(s3, bucket, entry['key'])
+            if existing is None or json.loads(existing).get('format_version') != 2:
+                raise ValueError('Legacy fallback list requires a format 2 rebuild with --revision '
+                                 + str(max(previous_revisions) + 1) + '; published objects remain immutable')
         return 'already_published'
     if number != max(previous_revisions, default=0) + 1:
         raise ValueError('Use the next revision for an explicit correction')

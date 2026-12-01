@@ -260,11 +260,13 @@ def parsed_actions(raw, include_web=False):
         'mode': 'PERMISSIVE', 'columnNameOfCorruptRecord': '_corrupt_record'}))
     event_time = F.col(f'event.{fields.EVENT_TIME}')
     if include_web:
-        event_time = F.coalesce(F.col('event.occurred_at'), F.col('event.event_time_utc'), event_time)
+        v2 = F.col('event.schema_version') == '2'
+        event_time = F.when(v2, F.col('event.occurred_at')).otherwise(
+            F.coalesce(F.col('event.event_time_utc'), event_time))
         event = F.col('event').withField(fields.EVENT_TIME, event_time)
         for old, new in (('event_time_utc', 'occurred_at'), ('replay_time_utc', 'replay_clock_at'),
                          ('produced_at_utc', 'produced_at')):
-            event = event.withField(old, F.coalesce(F.col(f'event.{new}'), F.col(f'event.{old}')))
+            event = event.withField(old, F.when(v2, F.col(f'event.{new}')).otherwise(F.col(f'event.{old}')))
         for name in (fields.PRODUCT_ID, fields.CATEGORY_ID):
             event = event.withField(name, F.col(f'event.{name}').try_cast('bigint'))
         parsed = parsed.withColumn('event', event)

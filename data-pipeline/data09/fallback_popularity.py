@@ -80,10 +80,10 @@ def build(spark, *, cutoff, processed_through, october, replay_run_id=None, revi
     if revision < 1:
         raise ValueError('Revision must be positive')
     start = cutoff - timedelta(days=7)
-    observed = spark.read.parquet(str(october))
+    observed = fields.legacy_event_columns(spark.read.parquet(str(october)))
     frame = None
     if start < REPLAY_START:
-        frame = purchases(spark.read.parquet(str(october)), start, min(cutoff, REPLAY_START))
+        frame = purchases(observed, start, min(cutoff, REPLAY_START))
     if cutoff > REPLAY_START:
         if refined is None or delta_version is None or delta_version < 0:
             raise ValueError('A pinned Delta table version is required after replay starts')
@@ -100,6 +100,7 @@ def build(spark, *, cutoff, processed_through, october, replay_run_id=None, revi
             rows = rows.where(F.col(fields.SOURCE_FILE) == legacy_replay_source)
         else:
             raise ValueError('Refined table lacks origin_type. Pass an explicit replay source for a legacy table')
+        rows = fields.legacy_event_columns(rows)
         observed = observed.unionByName(rows, allowMissingColumns=True)
         november = purchases(rows, max(start, REPLAY_START), cutoff)
         frame = november if frame is None else frame.unionByName(november)

@@ -256,9 +256,9 @@ def replay_to_kafka(args):
 
     clock_url, run_id = getattr(args, 'redis_clock_url', None), getattr(args, 'replay_run_id', None)
     if clock_url or run_id:
-        if not (clock_url and run_id and args.interactive):
+        if not (run_id and args.interactive and (clock_url or os.getenv('DATA06_REDIS_SENTINELS'))):
             raise ValueError('Redis replay clock requires a run ID, Redis URL and interactive control')
-        import redis
+        from data06.redis_connection import connect_redis
         from data06.tool_kafka import open_consumer, topic_bounds
         from reco.replay_status import RedisReplayStatus
 
@@ -272,7 +272,7 @@ def replay_to_kafka(args):
             finally:
                 consumer.close()
 
-        client = redis.Redis.from_url(clock_url, decode_responses=True, socket_timeout=5)
+        client = connect_redis(clock_url, decode_responses=True, socket_timeout=5)
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             client.close()
             raise ValueError('Replay clock requires Redis logical DB 0')
