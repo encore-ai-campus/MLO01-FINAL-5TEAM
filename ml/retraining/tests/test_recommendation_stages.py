@@ -216,7 +216,7 @@ class RecommendationStageTests(unittest.TestCase):
         worker.training_input.return_value = self.selected
         worker.train.return_value = candidate
         worker.compare.return_value = report
-        with patch.dict(sys.modules, {"airflow.sdk": sdk}):
+        with patch.dict(sys.modules, {"airflow.sdk": sdk}), patch("ml.retraining.airflow_tasks.claim_training_cutoff"):
             self.assertEqual(add_model_tasks("rec_model", self.context, quality(), load_targets(), worker), "defer")
         worker.register_candidate.assert_not_called()
         worker.switch.assert_not_called()

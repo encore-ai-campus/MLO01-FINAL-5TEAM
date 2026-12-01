@@ -13,6 +13,10 @@ from ml.retraining.steps import load_targets
 from ml.retraining.tests.test_steps import purchase_report, quality, recommendation_report, request, selection
 
 
+def synthetic_cutoff_claim(context, selected):
+    """Only task states are tested here; conditional S3 claims have their own test."""
+
+
 class SyntheticWorker:
     def __init__(self, case):
         self.case = case
@@ -105,7 +109,7 @@ for case, (model, expected) in CASES.items():
         spec = request(model)
         if model == "conversion_model":
             spec["evaluation_period_utc"] = ["2019-11-19T00:00:00Z", "2019-11-22T00:00:00Z"]
-        add_model_tasks(model, spec, audit, targets, worker)
+        add_model_tasks(model, spec, audit, targets, worker, claim_cutoff=synthetic_cutoff_claim)
         globals()[graph.dag_id] = graph
 
 
