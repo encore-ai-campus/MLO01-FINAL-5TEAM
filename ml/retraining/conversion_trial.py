@@ -19,14 +19,14 @@ from ml.conversion_model.models.logistic.model import MODEL_FORMAT, LogisticMode
 from ml.conversion_model.models.logistic.training.fit import fit_logistic
 from ml.conversion_model.storage import digest, read_json, rows_hash, staging_directory, write_json
 from ml.conversion_model.workflows.train_october import DEFAULT_CONFIG, SNAPSHOT_FILES, verify_scores
-from ml.retraining.steps import conversion_run_decision, delta_versions, load_targets, run_inputs, utc, validate_training_input
+from ml.retraining.steps import conversion_run_decision, delta_versions, development_window, load_targets, run_inputs, utc, validate_training_input
 
 
 def snapshot_hashes(folder):
     return {name: digest(folder / name) for name in SNAPSHOT_FILES}
 
 
-def compare(rows, source, fixed, candidate_path, window, policy):
+def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visits_per_label=100):
     parsed = []
     for row in rows:
         prediction = row["event_id"]
@@ -70,7 +70,8 @@ def compare(rows, source, fixed, candidate_path, window, policy):
                         for k, v in scores["models"].items()}}
     decision = decision_record(group, interval, current_key="current", candidate_key="candidate",
                                model_versions={"current": current.artifact_sha256, "candidate": digest(candidate_path)},
-                               evaluation_period_utc=window, thresholds=policy)
+                               evaluation_period_utc=window, thresholds=policy,
+                               minimum_visits_per_label=minimum_visits_per_label)
     decision["evaluation_days_with_data"] = len({(utc(r["event_time_utc"]) - utc(window[0])).days for r in parsed})
     return {"weighting": "equal_per_visit", "period_utc": window, "decision": decision,
             "counts": {"common_rows": len(parsed)}, "common_rows_sha256": rows_hash(rows),
@@ -91,16 +92,14 @@ def execute(spec, snapshot, samples, output, targets):
     training = spec["training"]
     if training["training_bps"] != {"logistic": 200} or training["validation_bps"] != 200:
         raise ValueError("Train the 2% logistic candidate with the same validation sample")
-    start, end = map(utc, training["training_period_utc"])
-    valid_start, valid_end = map(utc, training["validation_period_utc"])
-    eval_start, eval_end = map(utc, spec["evaluation_period_utc"])
+    start, end = development_window(*map(utc, training["training_period_utc"]))
+    valid_start, valid_end = development_window(*map(utc, training["validation_period_utc"]))
+    eval_start, eval_end = development_window(*map(utc, spec["evaluation_period_utc"]))
     if ("evaluation_period_utc" in context
             and tuple(map(utc, context["evaluation_period_utc"])) != (eval_start, eval_end)):
         raise ValueError("Purchase spec differs from the pinned evaluation period")
     if not start < end <= valid_start < valid_end <= utc(context["cutoff_utc"]) <= eval_start < eval_end:
         raise ValueError("Training or model selection reads beyond the frozen cutoff")
-    if start < utc("2020-01-01T00:00:00Z") and utc("2019-12-01T00:00:00Z") < eval_end:
-        raise ValueError("The reserved December 2019 final evaluation cannot be used for candidate selection")
     snapshot_data = TeamSnapshot.load(snapshot)
     sample = load_samples(samples)[200]
     metadata = read_json(snapshot / "snapshot.json")
@@ -154,7 +153,8 @@ def execute(spec, snapshot, samples, output, targets):
                                           "train_rows": len(eligible), "validation_rows": len(validation),
                                           "validation_predictions": reloaded}}}
         write_json(models / "report.json", report)
-        compared = compare(evaluated, snapshot_data, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"])
+        compared = compare(evaluated, snapshot_data, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"],
+                           minimum_visits_per_label=targets["T-RET-02"]["conversion_sessions_per_label"])
         (result / "evaluation").mkdir()
         write_json(result / "evaluation" / "report.json", compared)
         if (snapshot_hashes(snapshot) != fingerprints or load_samples(samples)[200].identity() != sample.identity()

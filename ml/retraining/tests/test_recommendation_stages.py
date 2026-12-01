@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ml.retraining.recommendation_stages import RecommendationStages
+from ml.retraining.recommendation_stages import RecommendationStages, reconstructed_query
 from ml.retraining.steps import load_targets, recommendation_decision, utc
 from ml.retraining.tests.test_steps import request, selection
 
@@ -52,19 +52,26 @@ class FixtureQueries:
 
     def query(self, user, ts, relation, price=0.):
         state = self.state(self.cfg)
+        rows = []
         for seq, item in enumerate((10, 20, 30, 40)):
             event = self.event(str(seq), ts - 8 + seq, seq, "fixture", 99, item, 0, None, None,
                                float(item), "seed", "seed")
             state.observe(event)
+            rows.append((event, "seed"))
         event = self.event("cart-" + str(user), ts, 4, "fixture", user, 10, 1, None, None, price,
                            str(user), str(user))
         state.observe(event)
         neighbors = {10: [(20, .9), (30, .6)]} if relation == "rel-new" else {10: [(30, .9), (20, .6)]}
-        query = self.candidates(state, event, neighbors, tuple(self.cfg["request_weights"]))
+        rows.append((event, str(user)))
+        from ml.rec_model.price_inputs.team_training import prepare_team_training_request
+        _, query = prepare_team_training_request(rows, event.event_id, self.cfg, neighbors,
+            browser_purchases=(), interest_batches=())
         self.attach(state, event, query)
         purchase = self.event("buy-" + str(user), ts + 1, 5, "fixture", user, 20, 2, None, None, 20.,
                               str(user), str(user))
-        query.update(request_id=event.event_id, user=user, as_of=ts, truth_final_at=ts + 2, truth={20},
+        query.update(team_input={"rows": rows, "config": self.cfg, "neighbors": neighbors,
+                                 "browser_purchases": (), "interest_batches": ()}, session_id=str(user),
+                     request_id=event.event_id, user=user, as_of=ts, truth_final_at=ts + 2, truth={20},
                      last_raw_session_event_utc=datetime.fromtimestamp(purchase.ts, timezone.utc).isoformat(),
                      retriever_version=relation, retriever_ready_at=ts - 100, feature_names=self.names,
                      price_policy=self.policy)
@@ -165,6 +172,82 @@ class RecommendationStageTests(unittest.TestCase):
                            "heldout_requests": 4, "price_zero_matches_null": True, "decision": decision,
                            "comparisons": report}, fh, ensure_ascii=False, indent=2)
 
+    def test_provider_arrays_must_match_team_candidate_path(self):
+        for fault in ("missing", "feature", "order", "source", "extra", "session", "time"):
+            train, valid, split = self.data.fit_queries(self.context, self.selected)
+            q = train[0]
+            if fault == "missing":
+                del q["team_input"]
+            elif fault == "feature":
+                q["features"][0, 0] += 1
+            elif fault == "order":
+                q["items"] = list(reversed(q["items"]))
+            elif fault == "source":
+                q["sources"][q["items"][0]] = ["purchase_popular"]
+            elif fault == "extra":
+                q["extra_features"][0, 0] += 1
+            elif fault == "session":
+                q["session_id"] = "other"
+            else:
+                q["as_of"] += 1
+            with self.subTest(fault=fault), patch.object(self.data, "fit_queries", return_value=(train, valid, split)):
+                with self.assertRaisesRegex(ValueError, "team reconstruction|Reconstructed"):
+                    self.worker.train(self.context, self.selected, "rel-new")
+            self.assertFalse((self.out / "candidate").exists())
+
+    def test_empty_evaluation_defers_and_reuses_zero_count_report(self):
+        candidate = self.worker.train(self.context, self.selected, "rel-new")
+        with patch.object(self.data, "evaluation_queries", return_value=[]):
+            report = self.worker.compare(self.context, candidate)
+            self.assertEqual(self.worker.compare(self.context, candidate), report)
+        self.assertEqual(recommendation_decision(report, load_targets()), "defer")
+        for arm in ("relation", "ranking", "bundle"):
+            self.assertEqual(report[arm]["ndcg"]["requests"], 0)
+            self.assertEqual(report[arm]["ndcg"]["comparison"],
+                             {"unit": "user", "users": 0, "mean_delta": None, "ci95": [None, None]})
+        # The task graph must neither register nor switch a candidate on the empty report.
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from ml.retraining.airflow_tasks import add_model_tasks
+        from ml.retraining.tests.test_steps import quality
+        sdk = SimpleNamespace(task=lambda f: f, task_group=lambda **kw: lambda f: f,
+                              get_current_context=lambda: {"dag": SimpleNamespace(max_active_runs=1)})
+        worker = Mock()
+        worker.training_input.return_value = self.selected
+        worker.train.return_value = candidate
+        worker.compare.return_value = report
+        with patch.dict(sys.modules, {"airflow.sdk": sdk}):
+            self.assertEqual(add_model_tasks("rec_model", self.context, quality(), load_targets(), worker), "defer")
+        worker.register_candidate.assert_not_called()
+        worker.switch.assert_not_called()
+
+    def test_training_and_validation_cannot_consume_december(self):
+        train, valid, split = self.data.fit_queries(self.context, self.selected)
+        for changed in ("2019-12-01T00:00:01Z", "2019-12-02T00:00:00Z"):
+            with self.assertRaisesRegex(ValueError, "reserved December"):
+                self.worker.train({**self.context, "cutoff_utc": changed}, self.selected, "rel-new")
+        with patch.object(self.data, "fit_queries", return_value=(train, valid, "2019-12-01T00:00:00Z")):
+            with self.assertRaisesRegex(ValueError, "distinct training"):
+                self.worker.train(self.context, self.selected, "rel-new")
+        self.assertFalse((self.out / "candidate").exists())
+
+    def test_evaluation_arrays_must_match_serving_and_retry_pins_raw_evidence(self):
+        candidate = self.worker.train(self.context, self.selected, "rel-new")
+        pairs = list(self.data.evaluation_queries(self.context, "rel-old", "rel-new"))
+        pairs[0][1]["features"][0, 0] += 1
+        with patch.object(self.data, "evaluation_queries", return_value=pairs):
+            with self.assertRaisesRegex(ValueError, "team reconstruction"):
+                self.worker.compare(self.context, candidate)
+        self.assertFalse((self.out / "evaluation").exists())
+        train, valid, split = self.data.fit_queries(self.context, self.selected)
+        # Change a seed event ID without changing the current query's feature values.
+        from dataclasses import replace
+        event, session = train[0]["team_input"]["rows"][0]
+        train[0]["team_input"]["rows"][0] = (replace(event, event_id="changed-seed"), session)
+        with patch.object(self.data, "fit_queries", return_value=(train, valid, split)):
+            with self.assertRaisesRegex(ValueError, "different inputs"):
+                self.worker.train(self.context, self.selected, "rel-new")
+
     def test_training_time_requires_matching_raw_evidence(self):
         with self.assertRaisesRegex(ValueError, "differs from actual"):
             self.worker.train(self.context, {**self.selected, "last_training_event_utc": "2019-11-14T23:00:00Z"}, "rel-new")
@@ -212,7 +295,7 @@ class RecommendationStageTests(unittest.TestCase):
                 b["truth"] = {30}
                 yield a, b
         self.data.evaluation_queries = mismatched
-        with self.assertRaisesRegex(ValueError, "same nonempty"):
+        with self.assertRaisesRegex(ValueError, "same evaluation"):
             self.worker.compare(self.context, version)
         self.assertFalse((self.out / "evaluation").exists())
 

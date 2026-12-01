@@ -21,6 +21,13 @@ def utc(value):
     return parsed.astimezone(timezone.utc)
 
 
+def development_window(start, end):
+    """Reserve December 2019 and later for final evaluation, never model selection."""
+    if not start < end or end > utc("2019-12-01T00:00:00Z"):
+        raise ValueError("The reserved December final evaluation cannot be used for training or selection")
+    return start, end
+
+
 def training_commit(context):
     requested = context.get("code_version")
     image = os.environ.get("ML_TRAINING_GIT_COMMIT")
@@ -48,6 +55,7 @@ def run_inputs(request, audit, targets):
             or request["model"] not in {"rec_model", "conversion_model"}):
         raise ValueError("Missing run, snapshot or model")
     cutoff = utc(request["cutoff_utc"])
+    development_window(utc("2019-01-01T00:00:00Z"), cutoff)
     if audit.get("snapshot_id") != request["snapshot_id"] or audit.get("run_id") != request["run_id"]:
         raise ValueError("Quality audit belongs to a different run or snapshot")
     if (audit.get("status") != "pass" or audit.get("downstream_allowed") is not True
@@ -86,6 +94,7 @@ def validate_training_input(context, evidence):
             or type(evidence.get("sample_bps")) is not int or evidence["sample_bps"] != 200):
         raise ValueError("Training input differs from the frozen 2% snapshot")
     cutoff = utc(context["cutoff_utc"])
+    development_window(utc("2019-01-01T00:00:00Z"), cutoff)
     if utc(evidence["last_training_event_utc"]) >= cutoff:
         raise ValueError("Training event at or after cutoff")
     if context["model"] == "conversion_model" and utc(evidence["last_label_confirmed_at_utc"]) >= cutoff:
@@ -95,7 +104,7 @@ def validate_training_input(context, evidence):
 
 def recommendation_window(context, period):
     """Validate the held-out window; the provider supplies its decision boundary."""
-    start, end = map(utc, period)
+    start, end = development_window(*map(utc, period))
     if not utc(context["cutoff_utc"]) <= start < end:
         raise ValueError("Evaluation window overlaps fitted data or is empty")
     if context["mode"] == "demo":
@@ -136,6 +145,7 @@ def recommendation_decision(report, targets):
     if type(minimum) is not int or minimum < 1:
         raise ValueError("Invalid minimum evaluation size")
     values = {}
+    arm_files = {}
     denominators = set()
     user_counts = set()
     cohorts = {report[arm]["population_sha256"] for arm in comparisons}
@@ -168,6 +178,10 @@ def recommendation_decision(report, targets):
             values[arm, metric] = number(paired["mean_delta"], -1, 1), low
         if len(files) != 1:
             raise ValueError("Metrics in one comparison must use the same ranked files")
+        arm_files[arm] = next(iter(files))
+    if (arm_files["relation"][1] != arm_files["ranking"][0]
+            or arm_files["ranking"][1] != arm_files["bundle"][1]):
+        raise ValueError("Recommendation comparisons refer to different candidate files")
     if len(denominators) != 1 or len(user_counts) != 1:
         raise ValueError("Comparison populations differ")
     if next(iter(denominators))[1] < minimum or next(iter(user_counts)) < 2:
@@ -194,7 +208,7 @@ def recommendation_decision(report, targets):
 def conversion_window(cutoff_utc, period):
     if not isinstance(period, (list, tuple)) or len(period) != 2:
         raise ValueError("Expected a pinned purchase evaluation period")
-    start, end = map(utc, period)
+    start, end = development_window(*map(utc, period))
     if not utc(cutoff_utc) <= start < end:
         raise ValueError("Purchase evaluation overlaps training or is empty")
     return start, end
@@ -227,7 +241,7 @@ def conversion_decision(report, targets):
     checked = decision_record(
         group, record["candidate_minus_current_intervals"], current_key="current", candidate_key="candidate",
         model_versions=record["model_versions"], evaluation_period_utc=report["period_utc"],
-        thresholds=targets["T-RET-04"],
+        thresholds=targets["T-RET-04"], minimum_visits_per_label=minimum,
     )
     if record.get("thresholds") != targets["T-RET-04"] or checked["status"] != record["status"]:
         raise ValueError("Evaluation does not match the frozen purchase policy")

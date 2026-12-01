@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from ml.retraining.steps import (
     conversion_run_decision, load_targets, population_digest, recommendation_decision, recommendation_window,
-    run_inputs, validate_training_input,
+    run_inputs, utc, validate_training_input,
 )
 
 
@@ -40,7 +40,8 @@ def recommendation_report():
         for metric in metrics:
             report[arm][metric] = {
                 "metric": metric, "input_format": "ranked", "bootstrap": {"unit": "user"},
-                "baseline_sha256": "a" * 64, "candidate_sha256": "b" * 64,
+                "baseline_sha256": ("b" if arm == "ranking" else "a") * 64,
+                "candidate_sha256": ("b" if arm == "relation" else "d") * 64,
                 "requests": 120, "requests_with_truth": 110,
                 "comparison": {"unit": "user", "users": 103, "mean_delta": .02, "ci95": [.005, .035]},
             }
@@ -165,6 +166,64 @@ class RetrainingTests(unittest.TestCase):
             self.assertEqual(population_digest(path), before)
             path.write_text(json.dumps({**row, "user": "other"}), encoding="utf-8")
             self.assertNotEqual(population_digest(path), before)
+
+    def test_mixed_candidate_files_fail_before_registration_even_with_few_requests(self):
+        for arm, field in (("relation", "candidate_sha256"), ("ranking", "baseline_sha256"),
+                           ("ranking", "candidate_sha256"), ("bundle", "candidate_sha256")):
+            for low_count in (False, True):
+                report = recommendation_report()
+                for value in report[arm].values():
+                    if isinstance(value, dict):
+                        value[field] = "e" * 64
+                if low_count:
+                    for group in (report[a] for a in ("relation", "ranking", "bundle")):
+                        for value in group.values():
+                            if isinstance(value, dict):
+                                value.update(requests=0, requests_with_truth=0)
+                                value["comparison"] = {"unit": "user", "users": 0,
+                                                       "mean_delta": None, "ci95": [None, None]}
+                with self.subTest(arm=arm, field=field, low_count=low_count), self.assertRaisesRegex(
+                        ValueError, "different candidate files"):
+                    recommendation_decision(report, self.policy)
+
+    def test_reserved_december_in_any_development_window_is_rejected(self):
+        from ml.retraining.steps import conversion_window, development_window
+        before, boundary, after = "2019-11-30T18:00:00Z", "2019-12-01T00:00:00Z", "2019-12-01T06:00:00Z"
+        development_window(*map(utc, (before, boundary)))
+        for model in ("rec_model", "conversion_model"):
+            with self.subTest(model=model), self.assertRaisesRegex(ValueError, "reserved December"):
+                run_inputs({**request(model), "cutoff_utc": after}, quality(), self.policy)
+            with self.assertRaisesRegex(ValueError, "reserved December"):
+                validate_training_input({**request(model), "cutoff_utc": after}, selection(request(model)))
+        for period in ((before, after), (boundary, after)):
+            with self.assertRaisesRegex(ValueError, "reserved December"):
+                recommendation_window(request("rec_model"), period)
+            with self.assertRaisesRegex(ValueError, "reserved December"):
+                conversion_window(self.request["cutoff_utc"], period)
+        recommendation_window(request("rec_model"), (before, boundary))
+        conversion_window(self.request["cutoff_utc"], (before, boundary))
+
+    def test_configured_purchase_minimum_and_endpoint_roundoff(self):
+        from ml.conversion_model.evaluation.candidate_decision import decision_record
+        report = purchase_report()
+        group = report["evaluation"]["all"]
+        group.update(rows=100, purchase_visits=50, nonpurchase_visits=50)
+        self.policy["T-RET-02"]["conversion_sessions_per_label"] = 50
+        args = dict(current_key="current", candidate_key="candidate", model_versions={"current": "old", "candidate": "new"},
+                    evaluation_period_utc=report["period_utc"], thresholds=self.policy["T-RET-04"],
+                    minimum_visits_per_label=50)
+        report["decision"] = {**decision_record(group, report["decision"]["candidate_minus_current_intervals"], **args),
+                              "evaluation_days_with_data": 3}
+        self.assertEqual(self.purchase_decision(report), "candidate")
+        group["models"]["candidate"]["average_precision"] = 1.000000000000002
+        record = decision_record(group, report["decision"]["candidate_minus_current_intervals"], **args)
+        self.assertEqual(record["status"], "eligible_for_team_validation")
+        self.assertEqual(record["scores"]["average_precision"]["candidate"], 1.)
+        self.assertEqual(group["models"]["candidate"]["average_precision"], 1.000000000000002)
+        for invalid in (1.001, float("nan"), float("inf"), -0.001):
+            group["models"]["candidate"]["average_precision"] = invalid
+            self.assertEqual(decision_record(group, report["decision"]["candidate_minus_current_intervals"],
+                                            **args)["status"], "insufficient_data")
 
     def purchase_decision(self, report):
         return conversion_run_decision(

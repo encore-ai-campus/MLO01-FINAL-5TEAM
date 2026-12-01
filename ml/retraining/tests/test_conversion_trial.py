@@ -1,3 +1,4 @@
+from unittest.mock import patch
 import unittest
 import json
 import subprocess
@@ -15,6 +16,27 @@ from ml.retraining.tests.test_steps import quality, request
 
 
 class ConversionTrialTest(unittest.TestCase):
+    def test_reserved_december_in_all_windows_stops_before_fit(self):
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp) / "source"
+            samples = fixture(data)
+            config = read_json(DEFAULT_CONFIG)
+            spec = {"request": {**request("conversion_model"), "cutoff_utc": "2019-12-01T00:00:00Z",
+                                "previous_cutoff_utc": None}, "quality_audit": quality(),
+                    "export_sha256": snapshot_hashes(data),
+                    "training": {**config, "training_bps": {"logistic": 200}, "validation_bps": 200},
+                    "evaluation_period_utc": ["2019-11-20T00:00:00Z", "2019-11-23T00:00:00Z"]}
+            from copy import deepcopy
+            for window in ("training_period_utc", "validation_period_utc", "evaluation_period_utc"):
+                changed = deepcopy(spec)
+                target = changed if window == "evaluation_period_utc" else changed["training"]
+                target[window] = ["2019-11-30T00:00:00Z", "2019-12-01T00:00:01Z"]
+                with self.subTest(window=window), patch("ml.retraining.conversion_trial.fit_logistic") as fit:
+                    with self.assertRaisesRegex(ValueError, "reserved December"):
+                        execute(changed, data, samples, Path(tmp) / "bad", load_targets())
+                    fit.assert_not_called()
+            self.assertFalse((Path(tmp) / "bad").exists())
+
     def test_replay_run_without_team_labels_stops_before_training(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "source"

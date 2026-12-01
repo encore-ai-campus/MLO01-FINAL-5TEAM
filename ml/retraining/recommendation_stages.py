@@ -2,12 +2,13 @@
 
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from dataclasses import asdict
 import json
 from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ml.retraining.steps import population_digest, recommendation_window, training_commit, utc, validate_training_input
+from ml.retraining.steps import development_window, population_digest, recommendation_window, training_commit, utc, validate_training_input
 
 
 def runtime(layout):
@@ -46,6 +47,52 @@ def checked_query(q, names, policy, allowed_users):
         raise ValueError("Expected up to 100 distinct candidates with ordered float32 inputs")
 
 
+def reconstructed_query(q, layout):
+    """Verify provider arrays against the serving candidate path before fitting or scoring."""
+    import numpy as np
+    from ml.rec_model.price_inputs.team_training import prepare_team_training_request
+    from ml.rec_model.data_prep.team_sessions import iter_team_events
+    if layout == "dev":
+        from ml.rec_model.price_policy import PriceState
+        from ml.rec_model.hybrid_replay import attach_context
+    else:
+        from ml.rec_model.price_inputs import PriceState
+        from ml.rec_model.models.lightgbm.hybrid_replay import attach_context
+    evidence = q.get("team_input")
+    if not isinstance(evidence, dict):
+        raise ValueError("Missing team reconstruction input; offline arrays cannot train a serving candidate")
+    rows = evidence["rows"]
+    if not isinstance(rows, (list, tuple)) or not rows:
+        raise ValueError("Expected a frozen event prefix for team reconstruction")
+    read_at = evidence.get("feature_read_at")
+    prior, rebuilt = prepare_team_training_request(
+        rows, q["request_id"], evidence["config"], evidence["neighbors"],
+        browser_purchases=evidence["browser_purchases"], interest_batches=evidence["interest_batches"],
+        feature_read_at=read_at)
+    if (str(prior.user) != str(q["user"]) or prior.session_id != q.get("session_id")
+            or prior.as_of != q["as_of"]):
+        raise ValueError("Reconstructed request identity or read time differs")
+    state = PriceState(evidence["config"])
+    request = None
+    for event in iter_team_events(rows):
+        if read_at is not None and event.ts > read_at:
+            break
+        state.observe(event)
+        if event.event_id == q["request_id"]:
+            request = event
+            if read_at is None:
+                break
+    attach_context(state, request, rebuilt)
+    if (q["items"] != rebuilt["items"] or q.get("sources") != rebuilt["sources"]
+            or not np.array_equal(q["features"], rebuilt["features"])
+            or ("extra_features" in q and not np.array_equal(q["extra_features"], rebuilt["extra_features"]))):
+        raise ValueError("Candidate IDs, order, sources or inputs differ from team reconstruction")
+    # Bind even input changes which happen to produce the same feature matrix on this request.
+    raw = {**evidence, "rows": [[asdict(event), session] for event, session in rows],
+           "interest_batches": [asdict(batch) for batch in evidence["interest_batches"]]}
+    return {**q, **rebuilt, "team_input_sha256": digest_json(raw)}
+
+
 def sample_ids(provider, context, expected_sha):
     users = provider.sample_users(context)
     if not users or any(not isinstance(user, str) or not user or user.strip() != user for user in users):
@@ -76,6 +123,7 @@ def update_query_digest(digest, q, *, extra=False):
                              "retriever_ready_at", "items")]
     digest.update(json.dumps([header, sorted(q["truth"])], allow_nan=False).encode() + b"\n")
     digest.update(q["features"].tobytes(order="C"))
+    digest.update(q["team_input_sha256"].encode() + b"\n")
     if extra:
         import numpy as np
         x = q["extra_features"]
@@ -123,8 +171,11 @@ class RecommendationStages:
         training, validation, split_utc = self.provider.fit_queries(context, selected)
         split = utc(split_utc).timestamp()
         cutoff = utc(context["cutoff_utc"]).timestamp()
+        development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
         if not training or not validation or not split < cutoff:
             raise ValueError("Need distinct training and early-stopping windows")
+        training = [reconstructed_query(q, self.layout) for q in training]
+        validation = [reconstructed_query(q, self.layout) for q in validation]
         seen = set()
         input_hash = sha256()
         timing = {}
@@ -166,6 +217,7 @@ class RecommendationStages:
         binding = {key: context[key] for key in ("run_id", "current_version", "sample_version", "snapshot_id",
                                                   "delta_versions", "cutoff_utc")}
         binding.update(retriever_version=retriever, features=names, price_policy=policy,
+                       input_route="team", reconstruction="prepare_team_training_request",
                        sample_user_list_sha256=selected["sample_user_list_sha256"], validation_start_utc=split_utc,
                        training_input_sha256=input_hash.hexdigest(), selection_sha256=digest_json(selected),
                        seed=self.seed, threads=self.threads, layout=self.layout,
@@ -199,7 +251,8 @@ class RecommendationStages:
         binding = {key: context[key] for key in ("run_id", "current_version", "sample_version", "snapshot_id",
                                                   "delta_versions", "cutoff_utc")}
         expected, receipt, new = verified_candidate(root, names, {**binding, "features": names, "price_policy": policy,
-                                                                  "layout": self.layout,
+                                                                  "layout": self.layout, "input_route": "team",
+                                                                  "reconstruction": "prepare_team_training_request",
                                                                   "code_version": training_commit(context)})
         if candidate != expected:
             raise ValueError("Comparison requested a different candidate")
@@ -227,6 +280,7 @@ class RecommendationStages:
                 count = 0
                 for base, trial in self.provider.evaluation_queries(context, current["retriever_version"],
                                                                      receipt["retriever_version"]):
+                    base, trial = (reconstructed_query(q, self.layout) for q in (base, trial))
                     for q, version in ((base, current["retriever_version"]), (trial, receipt["retriever_version"])):
                         checked_query(q, names, policy, users)
                         update_query_digest(input_hash, q, extra=True)
@@ -257,8 +311,8 @@ class RecommendationStages:
                         or verification["sha256"] != {name: file_sha(destination / name) for name in output_names}):
                     raise ValueError("Existing evaluation files or frozen inputs differ")
                 return json.loads((destination / "report.json").read_bytes())
-            if not count or len({population_digest(path) for path in files.values()}) != 1:
-                raise ValueError("Expected the same nonempty evaluation request/user/truth population")
+            if len({population_digest(path) for path in files.values()}) != 1:
+                raise ValueError("Expected the same evaluation request/user/truth population")
             scored = {label: read_results(path, "ndcg", "ranked") for label, path in files.items()}
             report = {"run_id": context["run_id"], "candidate_version": candidate,
                       "current_version": current["version"], "evaluation_period_utc": period}
