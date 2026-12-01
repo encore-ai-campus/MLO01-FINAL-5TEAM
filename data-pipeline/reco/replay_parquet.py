@@ -115,6 +115,12 @@ def events_in_order(source):
     previous = None
     for batch in pq.ParquetFile(source).iter_batches(batch_size=8192):
         for event in batch.to_pylist():
+            if 'source_file' in event:
+                event[fields.SOURCE_FILE] = event['source_file']
+            if 'source_row' in event:
+                event[fields.SOURCE_ROW] = event['source_row']
+            if fields.EVENT_TIME not in event:
+                event[fields.EVENT_TIME] = event.get('occurred_at', event.get('event_time_utc'))
             event_time = event[fields.EVENT_TIME]
             sequence = event[fields.SOURCE_ROW]
             if event_time is None or sequence is None or not event[fields.SOURCE_FILE]:

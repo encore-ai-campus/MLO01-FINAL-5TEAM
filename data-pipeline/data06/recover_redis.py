@@ -3,16 +3,44 @@ import argparse
 import json
 import re
 from pathlib import Path
+from datetime import datetime, timezone
 from uuid import uuid4
 
-from pyspark.sql import functions as F
+from pyspark.sql import Window, functions as F
 
 from bootstrap_redis import seed_users
 from redis_connection import connect_redis
-from redis_contract import batch_values, replace_values, user_key
-from refined import next_user_state, redis_message_key
+from redis_contract import batch_values, replace_values, user_key, utc_string
+from refined import next_user_state, redis_message_key, action_table, apply_redis_pipeline, REDIS_APPLY
 from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists
 from stream import spark_session
+
+
+def restore_serving_keys(client, run_id, seeds, events, ttl):
+    """Replay the bounded prefix through the live writer, without publishing requests."""
+    from types import SimpleNamespace
+
+    # Writers and replay are stopped. Discard incomplete serving state before rebuilding.
+    for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*:purchased',
+                    'feat:user:*:interest_day:*'):
+        for key in client.scan_iter(match=pattern, count=500):
+            client.delete(key)
+    replace_values(client, run_id, {user_key(run_id, user): state for user, state in seeds.items()})
+    restore_session_lists(client, run_id, seeds, ttl)
+    for user, state in seeds.items():
+        if state.get('purchases'):
+            client.hset(f'feat:user:{user}:purchased', mapping={
+                'items': json.dumps({product: utc_string(datetime.fromtimestamp(at, timezone.utc))
+                                     for product, at in state['purchases'].items()}),
+                'last_positions': '{}'})
+    # This object supplies the live writer's TTL without sending recovery actions to Kafka.
+    requests = SimpleNamespace(ttl=ttl, publish=lambda *args: False)
+    apply = client.register_script(REDIS_APPLY)
+    count = 0
+    for event in events:
+        applied, _ = apply_redis_pipeline(client, apply, run_id, [event], lambda *args: None, requests=requests)
+        count += applied
+    return count
 
 
 def delta_committed_offsets(root, topic):
@@ -86,7 +114,7 @@ def restore(spark, args, root):
             raise ValueError('DELTA_BEHIND_BEHAVIOR_RECOVERY_BOUNDARY')
     cutoffs = spark.createDataFrame([(int(partition), end) for partition, end in boundary.items()],
                                     'refined_partition int, boundary long')
-    events = spark.read.format('delta').load(str(root / 'refined'))
+    events = spark.read.format('delta').load(str(action_table(root, 'refined')))
     bounded = (events.join(F.broadcast(cutoffs), 'refined_partition')
                .where(F.col('refined_offset') < F.col('boundary')))
     outside_behavior = {}
@@ -98,6 +126,8 @@ def restore(spark, args, root):
             with_limits.where(F.col('origin_offset') >= F.col('behavior_end')).groupBy('refined_partition')
             .agg(F.min('refined_offset').alias('offset')).collect())}
         bounded = with_limits.where(F.col('origin_offset') < F.col('behavior_end')).drop('behavior_end')
+    by_origin = Window.partitionBy('origin_partition', 'origin_offset').orderBy('refined_offset')
+    bounded = bounded.withColumn('_copy', F.row_number().over(by_origin)).where('_copy = 1').drop('_copy')
     last_batches = bounded.groupBy('refined_partition').agg(F.max('decision_batch').alias('decision_batch'))
     tail = bounded.join(last_batches, ['refined_partition', 'decision_batch'])
     restart_offsets = {**boundary, **{str(row.refined_partition): row.restart
@@ -105,7 +135,8 @@ def restore(spark, args, root):
     for partition, offset in outside_behavior.items():
         restart_offsets[partition] = min(restart_offsets[partition], offset)
     accepted = bounded.where("status = 'accepted'")
-    users = {str(key): value for key, value in seed_users(spark, root).items()}
+    seeds = {str(key): value for key, value in seed_users(spark, root).items()}
+    users = {key: dict(value) for key, value in seeds.items()}
     positions = {}
     ordered = bounded.where("status IN ('accepted', 'late', 'duplicate')").orderBy('origin_partition', 'origin_offset')
     for row in ordered.toLocalIterator():
@@ -133,9 +164,11 @@ def restore(spark, args, root):
 
     # Publishers and Redis workers must be paused for this local replacement.
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10) as client:
-        if args.session_safety_ttl_seconds:
-            restore_session_lists(client, args.run_id, users, args.session_safety_ttl_seconds)
-            restore_current_sessions(client, args.run_id, users, positions, args.session_safety_ttl_seconds)
+        ttl = args.session_safety_ttl_seconds or 300
+        restore_serving_keys(client, args.run_id, seeds,
+                             accepted.orderBy('origin_partition', 'origin_offset').toLocalIterator(), ttl)
+        restore_session_lists(client, args.run_id, users, ttl)
+        restore_current_sessions(client, args.run_id, users, positions, ttl)
         values = {user_key(args.run_id, user): state for user, state in users.items()}
         if args.batch_history:
             values.update(batch_values(spark, args.run_id, args.batch_history, args.replay_time))
@@ -145,7 +178,7 @@ def restore(spark, args, root):
                'boundary': boundary, 'restart_offsets': restart_offsets, 'delta_committed_offsets': observed,
                'restored_user_keys': len(users), 'restored_batch_keys': len(values) - len(users),
                'prediction_requests_republished': prediction_requests,
-               'restored_current_session_keys': len(positions) if args.session_safety_ttl_seconds else 0}
+               'restored_current_session_keys': len(positions)}
     if args.behavior_boundary:
         receipt['behavior_boundary'] = behavior
     with args.recover_redis.open('x', encoding='utf-8') as output:

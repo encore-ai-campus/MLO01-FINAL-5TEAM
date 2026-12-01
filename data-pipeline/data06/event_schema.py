@@ -31,3 +31,16 @@ CSV_ACTION_FIELDS = (
 SOURCE_FIELDS = tuple(header for header, _, _ in CSV_ACTION_FIELDS)
 ACTION_FIELDS = ((EVENT_ID, 'string'), (SOURCE_FILE, 'string'), (SOURCE_ROW, 'int64')) + tuple(
     (column, kind) for _, column, kind in CSV_ACTION_FIELDS)
+
+
+def legacy_event_columns(frame):
+    """Expose the shared historical names when reading renamed Parquet or Delta."""
+    from pyspark.sql import functions as F
+
+    for old, candidates in ((SOURCE_FILE, ('source_file',)), (SOURCE_ROW, ('source_row',)),
+                             (EVENT_TIME, ('occurred_at', 'event_time_utc'))):
+        for name in candidates:
+            if name in frame.columns:
+                frame = frame.withColumn(old, F.col(name))
+                break
+    return frame
