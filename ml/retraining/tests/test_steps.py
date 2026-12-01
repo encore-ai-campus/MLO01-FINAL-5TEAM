@@ -1,6 +1,7 @@
 import json
 import sys
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -23,7 +24,8 @@ def request(model):
 
 def quality():
     return {"run_id": "local-176", "snapshot_id": "fixture", "status": "pass", "downstream_allowed": True,
-            "evaluated_checks": 7, "passed_checks": 7, "failed_checks": 0}
+            "evaluated_checks": 7, "passed_checks": 7, "failed_checks": 0,
+            "delta_versions": {"feature_history": 12, "behavior_clean": 15}}
 
 
 def selection(context):
@@ -95,6 +97,74 @@ class RetrainingTests(unittest.TestCase):
                 run_inputs({**self.request, **change}, quality(), self.policy)
         self.assertEqual(self.valid["cutoff_utc"], self.request["cutoff_utc"])
 
+    def test_invalid_run_id_stops_both_models_before_input_preparation(self):
+        from ml.retraining.airflow_tasks import add_model_tasks
+
+        sdk = SimpleNamespace(task=lambda fn=None, **kw: fn if fn else (lambda f: f),
+                              task_group=lambda **kw: lambda f: f,
+                              get_current_context=lambda: {"dag": SimpleNamespace(max_active_runs=1)})
+        for model in ("rec_model", "conversion_model"):
+            for invalid in (None, 12, "", " ", "run/1", "run\\1", "run.1", "run:1", "실행1", "a\n"):
+                spec = {**self.request, "model": model, "run_id": invalid}
+                worker = Mock()
+                with self.subTest(model=model, run_id=invalid), patch.dict(sys.modules, {"airflow.sdk": sdk}):
+                    with self.assertRaisesRegex(ValueError, "run_id"):
+                        add_model_tasks(model, spec, {**quality(), "run_id": invalid}, self.policy, worker)
+                    self.assertEqual(worker.mock_calls, [])
+
+    def test_agreed_run_ids_are_preserved_for_both_models(self):
+        for model in ("rec_model", "conversion_model"):
+            for value in ("A", "0", "replay_20191115-001"):
+                spec = {**self.request, "model": model, "run_id": value}
+                with self.subTest(model=model, run_id=value):
+                    result = run_inputs(spec, {**quality(), "run_id": value}, self.policy)
+                    self.assertEqual(result["run_id"], value)
+
+    def test_matching_audit_versions_allow_zero_and_ignore_table_order_for_both_models(self):
+        for model in ("rec_model", "conversion_model"):
+            spec = {**request(model), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
+            audit = {**quality(), "delta_versions": {"behavior_clean": 1, "feature_history": 0}}
+            original_spec, original_audit = deepcopy(spec), deepcopy(audit)
+            with self.subTest(model=model):
+                context = run_inputs(spec, audit, self.policy)
+                self.assertEqual(context["delta_versions"], {"feature_history": 0, "behavior_clean": 1})
+                self.assertEqual(spec, original_spec)
+                self.assertEqual(audit, original_audit)
+                self.assertIsNot(spec["delta_versions"], audit["delta_versions"])
+
+    def test_missing_malformed_or_different_audit_versions_stop_both_models_before_preparation(self):
+        from ml.retraining.airflow_tasks import add_model_tasks
+
+        sdk = SimpleNamespace(task=lambda fn=None, **kw: fn if fn else (lambda f: f),
+                              task_group=lambda **kw: lambda f: f,
+                              get_current_context=lambda: {"dag": SimpleNamespace(max_active_runs=1)})
+        missing = quality()
+        del missing["delta_versions"]
+        invalid = [missing] + [{**quality(), "delta_versions": value} for value in (
+            None, {}, [], "behavior_clean@15", 15,
+            {"feature_history": False, "behavior_clean": 1},
+            {"feature_history": 0, "behavior_clean": True},
+            {"feature_history": 0, "behavior_clean": 1.0},
+            {"feature_history": 0, "behavior_clean": "1"},
+            {"feature_history": 0, "behavior_clean": -1},
+            {"": 0}, {" ": 0}, {1: 0},
+            {"behavior_clean": 1},
+            {"feature_history": 0, "behavior_clean": 1, "feedback_raw": 0},
+            {"feature_history": 0, "behavior_raw": 1},
+            {"feature_history": 0, "behavior_clean": 2},
+        )]
+        for model in ("rec_model", "conversion_model"):
+            spec = {**self.request, "model": model, "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
+            for audit in invalid:
+                worker = Mock()
+                original_spec, original_audit = deepcopy(spec), deepcopy(audit)
+                with self.subTest(model=model, audit=audit), patch.dict(sys.modules, {"airflow.sdk": sdk}):
+                    with self.assertRaisesRegex(ValueError, "Delta"):
+                        add_model_tasks(model, spec, audit, self.policy, worker)
+                    self.assertEqual(worker.mock_calls, [])
+                    self.assertEqual(spec, original_spec)
+                    self.assertEqual(audit, original_audit)
+
     def test_sample_and_strict_training_cutoffs(self):
         selected = selection(self.valid)
         self.assertEqual(validate_training_input(self.valid, selected), selected)
@@ -107,14 +177,15 @@ class RetrainingTests(unittest.TestCase):
     def test_only_integer_versions_identify_the_selected_delta_snapshot(self):
         for model in ("rec_model", "conversion_model"):
             spec = {**request(model), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
-            context = run_inputs(spec, quality(), self.policy)
+            audit = {**quality(), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
+            context = run_inputs(spec, audit, self.policy)
             selected = selection(context)
             self.assertEqual(validate_training_input(context, selected), selected)
             for invalid in ({"feature_history": False, "behavior_clean": 1},
                             {"feature_history": 0, "behavior_clean": 1.0}, {1: 0}):
                 with self.subTest(model=model, invalid=invalid):
                     with self.assertRaises(ValueError):
-                        run_inputs({**spec, "delta_versions": invalid}, quality(), self.policy)
+                        run_inputs({**spec, "delta_versions": invalid}, audit, self.policy)
                     with self.assertRaises(ValueError):
                         validate_training_input(context, {**selected, "delta_versions": invalid})
 
@@ -280,7 +351,8 @@ class RetrainingTests(unittest.TestCase):
             elif fault:
                 report["decision"]["model_versions"][fault] = "unrelated"
             worker.compare.return_value = report
-            with self.subTest(fault=fault), patch.dict(sys.modules, {"airflow.sdk": sdk}):
+            with self.subTest(fault=fault), patch.dict(sys.modules, {"airflow.sdk": sdk}), \
+                    patch("ml.retraining.airflow_tasks.claim_training_cutoff"):
                 args = ("conversion_model", self.request, quality(), self.policy, worker)
                 if fault:
                     with self.assertRaisesRegex(ValueError, "evaluation period|model versions"):

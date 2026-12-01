@@ -56,7 +56,8 @@ class ConversionTrialTest(unittest.TestCase):
             config = read_json(DEFAULT_CONFIG)
             spec = {"request": {**request("conversion_model"), "cutoff_utc": config["validation_period_utc"][1],
                                 "previous_cutoff_utc": None, "delta_versions": {"behavior_clean": 0}},
-                    "quality_audit": quality(), "evaluation_period_utc": config["development_evaluation_period_utc"],
+                    "quality_audit": {**quality(), "delta_versions": {"behavior_clean": 0}},
+                    "evaluation_period_utc": config["development_evaluation_period_utc"],
                     "training": {**config, "training_bps": {"logistic": 200}, "validation_bps": 200}}
             output = Path(tmp) / "trial"
             for change in ({"snapshot_id": "other"}, {"delta_versions": {"behavior_clean": False}}):
