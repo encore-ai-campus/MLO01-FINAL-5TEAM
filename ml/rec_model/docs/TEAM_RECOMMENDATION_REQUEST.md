@@ -8,7 +8,7 @@
 | --- | --- |
 | 현재 세션 행동 `current_events` | 팀 세션 ID가 같은 행동을 원본 순서대로 주고, 요청 행동으로 끝낸다. 도중 로그인이나 UTC 자정은 세션을 나누지 않는다. 학습 재구성과 호출 모두 요청 시점까지의 재생 세션에 서로 다른 사용자 ID가 있으면 후보 생성 전에 중단한다. 웹·부하 시험의 브라우저 세션에서는 로그인 사용자가 바뀔 수 있다. |
 | 이전 세션 집계 `prior_interest` | `TeamPriorInterest`에 사용자 ID·세션 ID·기준 이벤트 ID·피처 읽기 시각과 상품별 조회 수·장바구니 여부·마지막 행동 시각을 넣는다. 읽기 시점의 이전 세션 몫만 전달하고, 비로그인은 빈 집계를 사용한다. |
-| 구매 이력 | 로그인한 경우 `user_purchases`와 `browser_purchases`의 합집합, 비로그인은 브라우저 구매 상품만 제외한다. 홈의 마지막 행동이 구매이면 그 상품도 구매 이력 갱신을 기다리지 않고 후보에서 제외한다. 구매 상품 ID는 정수와 숫자 문자열을 받는다. |
+| 구매 이력 | 로그인 시 `user_purchases`와 `browser_purchases`의 합집합을, 비로그인 시 브라우저 구매 목록을 제외한다. 홈의 마지막 행동이 구매이면 두 경우 모두 `current_events`에 포함된 구매 상품 전체를 추가로 제외한다. 구매 상품 ID는 정수와 숫자 문자열을 받는다. |
 | 관계표와 모델 | `relations.version` 및 `get_many(item_ids)`를 제공하는 고정된 조회기를 받는다. 한 요청에서 이웃을 한 번 조회하고, 이전 세션 상품을 보충할 때도 같은 결과를 쓴다. 기본 모드는 `rules`다. `hybrid`는 호출 시작 때 고정한 `booster`와 `ranker_version`이 필요하다. `rec_model_version`에는 실제 사용한 묶음 버전을 넣는다. |
 
 각 추천 항목은 `item_id`, `rank`, `reason`을 담는다. 함께 반환하는 `ranking_mode`, `retriever_version`, `rec_model_version`, `ranker_version`으로 사용한 경로를 확인한다. 규칙순의 `ranker_version`은 `None`이다. `rules`는 `cart_recent_purchase_popularity`, `hybrid`는 `protected_interest_then_lightgbm`을 반환한다. 선택한 방식과 정책 파일의 표기가 다르면 관계표를 조회하기 전에 오류를 낸다. 이전 세션으로 보충 자격을 얻어도 현재 세션·관계표 후보와 결합한 뒤 실제 순서를 정한다.

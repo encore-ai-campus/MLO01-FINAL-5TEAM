@@ -65,6 +65,41 @@ class TeamTrainingParityTest(unittest.TestCase):
                     home = rank_team_request(state, purchase, relations, rec_model_version='test-bundle', **inputs)
                     self.assertEqual([item['item_id'] for item in home['items']], [other])
 
+    def test_home_after_two_purchases_before_purchase_history_refresh(self):
+        class Relations(dict):
+            version = 'test-relations'
+
+        config = load_policy()
+        first, last, other = 101, 103, 102
+        relations = Relations({other: [(first, .9), (last, .8)]})
+        actions = [(other, 0), (first, 1), (last, 1), (first, 2), (last, 2)]
+        for user in (1, None):
+            with self.subTest(user=user):
+                rows = [fixture_event(f'web:{i}', MIDNIGHT + i, item, action, 'S', user=user)
+                        for i, (item, action) in enumerate(actions)]
+                events = list(iter_team_events(rows))
+                purchase = events[-1]
+                state = PriceState(config)
+                for event in events:
+                    state.observe(event)
+
+                _, offline = prepare_team_training_request(
+                    rows, purchase.event_id, config, relations, interest_batches=(),
+                    browser_purchases=(), feature_read_at=purchase.ts)
+                inputs = dict(prior_interest=TeamPriorInterest(purchase.event_id, user, 'S', purchase.ts, {}),
+                              current_events=events, user_purchases=(), browser_purchases=(),
+                              feature_read_at=purchase.ts)
+                online = request_team_candidates(state, purchase, relations, tuple(config['request_weights']),
+                                                 **inputs)
+                self.assertEqual((offline['items'], online['items']), ([other], [other]))
+                for query in (offline, online):
+                    self.assertTrue({first, last}.issubset(query['excluded']))
+                self.assertEqual(offline['sources'], online['sources'])
+                self.assertEqual(online['features'].shape, (1, 18))
+                np.testing.assert_array_equal(offline['features'], online['features'])
+                home = rank_team_request(state, purchase, relations, rec_model_version='test-bundle', **inputs)
+                self.assertEqual([item['item_id'] for item in home['items']], [other])
+
     def test_purchase_without_home_read_does_not_trigger_recommendations(self):
         rows = [fixture_event('web:purchase', MIDNIGHT, 101, 2, 'S')]
         config = load_policy()
