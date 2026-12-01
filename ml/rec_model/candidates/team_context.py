@@ -48,7 +48,8 @@ class TeamCandidateState:
         # Keep the observed event (and its original timestamp) in current history.
         self.scoring_event = replace(request, ts=prior_interest.as_of)
         self.excluded = user_purchases | purchase_ids(browser_purchases)
-        if request.action == 0:
+        # A home read can precede the purchase-history refresh.
+        if request.action in (0, 2):
             self.excluded.add(request.item)
         # generate() uses the strongest interest and the most recent time for
         # each seed. A prior cart remains the strongest signal after a later view.
