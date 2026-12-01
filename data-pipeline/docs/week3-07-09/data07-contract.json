@@ -1,0 +1,52 @@
+{
+  "run_id": "wire-v2-8bea9682",
+  "remaining": [
+    "team web/API integration",
+    "full replay latency measurement"
+  ],
+  "actions": {
+    "v2_accepted": true,
+    "v1_accepted": true,
+    "missing_v2_time_fields_rejected": 3,
+    "delta_common_times_preserved": true
+  },
+  "prediction": {
+    "kafka_records": 2,
+    "distinct_request_identity": 1,
+    "schema_version": "2"
+  },
+  "feedback": {
+    "delta_rows": 3,
+    "retries_extra_rows": 0,
+    "null_common_timestamps": 0,
+    "large_product_id_preserved": true
+  },
+  "fallback": {
+    "lists": 4,
+    "rank_mismatches": 0,
+    "cutoff_future_price_excluded": true,
+    "zero_price_preserved": true,
+    "large_category_id_preserved": true
+  },
+  "publication": {
+    "old_version": "pop-20191102T000000Z-r1",
+    "attempted_version": "pop-20191103T000000Z-r1",
+    "published_version": "pop-20191103T000000Z-r1",
+    "old_list_preserved_on_failure": true,
+    "retried_identical_bytes": true,
+    "same_version": true,
+    "idempotent_retry": true,
+    "publish_request_id": "daily",
+    "cross_request_reuse_rejected": true,
+    "explicit_revision_preserves_previous": true,
+    "base_manifest_isolated": true,
+    "injected_s3_status": 503,
+    "failed_steps": [
+      "checksum",
+      "manifest"
+    ],
+    "object_sha256": "e3397fdbf1101c304dc648536956004d5085ee78ae1835f0b3487c45d870d2e0",
+    "bucket": "wire-v2-8bea9682",
+    "manifest_key": "fallback/wire-v2-8bea9682/manifest.json"
+  }
+}

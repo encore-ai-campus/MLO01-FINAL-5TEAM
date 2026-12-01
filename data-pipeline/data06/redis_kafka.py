@@ -6,9 +6,9 @@ import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
 
-import redis
 from confluent_kafka import Consumer, KafkaException, OFFSET_INVALID, TopicPartition
 
+from redis_connection import connect_redis
 from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, in_recovery_snapshot, now_ms, record_session_positions
 from recent_actions import ConversionRequests
 
@@ -74,7 +74,7 @@ def consume(args, root, recovery):
               'enable.auto.commit': False, 'enable.auto.offset.store': False,
               'auto.offset.reset': 'error', 'allow.auto.create.topics': False,
               'isolation.level': 'read_committed'}
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5) as client:
         if args.redis_direct_offsets == 'kafka':
             consume_group(args, recovery, config, client)
             return

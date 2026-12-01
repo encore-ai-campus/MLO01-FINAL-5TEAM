@@ -83,6 +83,14 @@ services:
       DATA06_REPLAY_SPEED: ${DATA06_REPLAY_SPEED:-10}
       DATA06_DECISION_PUBLISHER: ${DATA06_DECISION_PUBLISHER:-atomic}
       DATA06_INTEREST_DAY_TTL_SECONDS: ${DATA06_INTEREST_DAY_TTL_SECONDS:-25920}
+      DATA06_REDIS_SENTINELS:
+      DATA06_REDIS_SENTINEL_MASTER:
+      DATA06_REDIS_DB:
+      DATA06_REDIS_URL:
+      DATA06_REDIS_USERNAME:
+      DATA06_REDIS_PASSWORD:
+      DATA06_REDIS_SENTINEL_USERNAME:
+      DATA06_REDIS_SENTINEL_PASSWORD:
     entrypoint: [/opt/spark/bin/spark-submit, --master, 'spark://spark-master:7077', --driver-memory, 1g,
                  --executor-memory, 768m, --executor-cores, '1', --total-executor-cores, '2',
                  --conf, spark.driver.bindAddress=0.0.0.0,

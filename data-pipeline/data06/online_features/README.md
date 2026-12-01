@@ -15,7 +15,7 @@ Redis 연결 오류와 시간 초과는 `OnlineFeatureReadError`로 전달한다
 
 ## 최근 7일 관심 목록 일 배치
 
-품질 검사 통과 후 고정한 정제 Delta 버전으로 `online_features/daily_interest.py`를 Spark에서 실행한다. `--refined-delta`, `--delta-version`, `--run-id`, `--definition-version`, `--cutoff`(UTC 자정), `--redis-url`을 넘긴다. 입력 스냅샷에는 요청 구간에 필요한 7일의 정제 재생 기록이 있어야 한다. 첫 재생 전 10월 원본까지 합쳐야 하는 경우에는 공용 정제 입력이 준비된 뒤 일정에 연결한다.
+품질 검사 통과 후 고정한 정제 Delta 버전으로 `online_features/daily_interest.py`를 Spark에서 실행한다. `--refined-delta`, `--delta-version`, `--run-id`, `--definition-version`, `--cutoff`(UTC 자정)를 넘긴다. 팀에서는 `DATA06_REDIS_SENTINELS`와 `DATA06_REDIS_SENTINEL_MASTER`를 설정하고, 단일 Redis를 쓰는 로컬 시험에서는 `--redis-url`을 사용할 수 있다. 입력 스냅샷에는 요청 구간에 필요한 7일의 정제 재생 기록이 있어야 한다. 첫 재생 전 10월 원본까지 합쳐야 하는 경우에는 공용 정제 입력이 준비된 뒤 일정에 연결한다.
 
 집계 범위는 `[cutoff - 7일, cutoff)`다. 통과한 조회·장바구니 행동으로 상품별 조회 수, 장바구니 담음 여부, 마지막 행동 종류·시각을 계산한다. 최신 20개에, 밖에서 장바구니에 한 번 이상 담았거나 두 번 이상 조회한 상품을 최신순 최대 10개 더한다. 기준 시각에 열려 있던 세션의 몫도 별도로 담는다. 사용자별 값은 `feat:user:{user_id}:interest7d`에 8일 TTL로 저장하고, 게시를 완료한 판본만 읽는다.
 

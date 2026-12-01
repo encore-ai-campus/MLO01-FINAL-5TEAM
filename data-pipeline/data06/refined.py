@@ -12,7 +12,6 @@ from pathlib import Path
 from threading import Event
 from time import perf_counter, time
 
-import redis
 import event_schema as fields
 from pyspark.sql import Window, functions as F
 from pyspark.sql.types import LongType, StringType, StructField, StructType
@@ -21,6 +20,7 @@ from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
 from delta_contract import RESULT, batch_replay_time, behavior_rows
 from feature_history import write_history
 from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
+from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
 from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
@@ -88,6 +88,7 @@ ACTION_MESSAGE_FIELDS = {
     'event_time_utc': StringType(), 'replay_time_utc': StringType(),
     'source_file': StringType(), 'source_row': LongType(),
     'schema_version': StringType(), 'produced_at_utc': StringType(),
+    'occurred_at': StringType(), 'replay_clock_at': StringType(), 'produced_at': StringType(),
 }
 INTERACTIVE_SOURCES = ('web', 'loadtest')
 UUID_PATTERN = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.IGNORECASE)
@@ -179,7 +180,12 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
     if source in INTERACTIVE_SOURCES:
         if run_id is None or (replay_id is not None if live else replay_id != run_id):
             return 'invalid_replay_run'
-        if wire_fields is None or INTERACTIVE_REQUIRED - wire_fields or event.get('schema_version') != '1':
+        required = INTERACTIVE_REQUIRED
+        if event.get('schema_version') == '2':
+            renamed = {'event_time_utc': 'occurred_at', 'replay_time_utc': 'replay_clock_at',
+                       'produced_at_utc': 'produced_at'}
+            required = frozenset(renamed.get(name, name) for name in required)
+        if wire_fields is None or required - wire_fields or event.get('schema_version') not in ('1', '2'):
             return 'invalid_message_fields'
         raw_session = event.get('raw_session_id') or ''
         event_id = event.get(fields.EVENT_ID) or ''
@@ -204,8 +210,9 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
                 return 'invalid_kafka_key'
             if not user_id or not re.fullmatch(r'load-[A-Za-z0-9_.-]+', user_id):
                 return 'invalid_user_id'
-        if event_ms is None or not all(action_time_valid(event.get(name))
-                                       for name in ('event_time_utc', 'replay_time_utc', 'produced_at_utc')):
+        time_names = ('occurred_at', 'replay_clock_at', 'produced_at') if event.get('schema_version') == '2' else (
+            'event_time_utc', 'replay_time_utc', 'produced_at_utc')
+        if event_ms is None or not all(action_time_valid(event.get(name)) for name in time_names):
             return 'invalid_event_time'
         if event[fields.PRODUCT_ID] is None:
             return 'missing_product_id'
@@ -232,6 +239,10 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
 
 def decision_input(spark, args, include_web=False):
     raw = kafka_stream(spark, args, args.topic)
+    return parsed_actions(raw, include_web=include_web)
+
+
+def parsed_actions(raw, include_web=False):
     schema = EVENT_SCHEMA
     if include_web:
         # The team wire format sends IDs as decimal strings. Parse both the old numeric
@@ -246,8 +257,11 @@ def decision_input(spark, args, include_web=False):
         'mode': 'PERMISSIVE', 'columnNameOfCorruptRecord': '_corrupt_record'}))
     event_time = F.col(f'event.{fields.EVENT_TIME}')
     if include_web:
-        event_time = F.coalesce(F.col('event.event_time_utc'), event_time)
+        event_time = F.coalesce(F.col('event.occurred_at'), F.col('event.event_time_utc'), event_time)
         event = F.col('event').withField(fields.EVENT_TIME, event_time)
+        for old, new in (('event_time_utc', 'occurred_at'), ('replay_time_utc', 'replay_clock_at'),
+                         ('produced_at_utc', 'produced_at')):
+            event = event.withField(old, F.coalesce(F.col(f'event.{new}'), F.col(f'event.{old}')))
         for name in (fields.PRODUCT_ID, fields.CATEGORY_ID):
             event = event.withField(name, F.col(f'event.{name}').try_cast('bigint'))
         parsed = parsed.withColumn('event', event)
@@ -793,7 +807,7 @@ def redis_worker(spark, args, root):
     checkpoint = root / (f"redis-recovery-{recovery['generation']}" if recovery else 'redis-checkpoint')
     frame = refined_rows(kafka_stream(spark, args, args.refined_topic, starting))
     requests = ConversionRequests(args) if args.prediction_topic else None
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5) as client:
         apply = client.register_script(REDIS_APPLY)
 
         def process(batch, batch_id):
@@ -1021,7 +1035,7 @@ def main():
     parser.add_argument('--topic', required=True)
     parser.add_argument('--refined-topic', required=True)
     parser.add_argument('--kafka', default='kafka:9092')
-    parser.add_argument('--redis-url', default='redis://redis:6379/0')
+    parser.add_argument('--redis-url')
     parser.add_argument('--redis-recovery', type=Path)
     parser.add_argument('--prediction-topic', help='Enable the 19-2 Redis List and conversion request publishing')
     parser.add_argument('--prediction-input-calculator', help='Shared ML function as module:function')

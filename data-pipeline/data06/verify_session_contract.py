@@ -29,10 +29,10 @@ def verify():
 
     def web(seconds, sequence, user='web-17', session=browser, replay=run_id):
         at = start + timedelta(seconds=seconds) if replay else datetime.now(timezone.utc)
-        return {'schema_version': '1', 'source': 'web', 'replay_run_id': replay, 'raw_session_id': session,
+        return {'schema_version': '2', 'source': 'web', 'replay_run_id': replay, 'raw_session_id': session,
                 'sequence': sequence, 'event_id': f'web:{uuid4()}',
-                'event_time_utc': at.isoformat(), 'replay_time_utc': at.isoformat(),
-                'produced_at_utc': datetime.now(timezone.utc).isoformat(), 'product_id': '55',
+                'occurred_at': at.isoformat(), 'replay_clock_at': at.isoformat(),
+                'produced_at': datetime.now(timezone.utc).isoformat(), 'product_id': '55',
                 'category_id': '9', 'price': 42.0, 'event_type': 'view', 'user_id': user,
                 'source_file': None, 'source_row': None}
 
@@ -67,7 +67,7 @@ def verify():
         (0, browser, {**web(1802, 8), 'event_id': 'web:00000000-0000-0000-0000-000000000000'},
          'invalid', None, 'invalid_event_id'),
         (0, browser, web(1802, 9, '71'), 'invalid', None, 'invalid_user_id'),
-        (0, browser, {**web(1802, 10), 'produced_at_utc': 'not-a-timestamp'},
+        (0, browser, {**web(1802, 10), 'produced_at': 'not-a-timestamp'},
          'invalid', None, 'invalid_event_time'),
         (0, browser, web(3601, 11, replay='another-run'), 'invalid', None, 'invalid_replay_run'),
     ]

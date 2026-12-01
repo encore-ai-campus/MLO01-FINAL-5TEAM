@@ -125,16 +125,17 @@ class ConversionRequests:
         user = getattr(event, fields.USER_ID)
         raw_session = getattr(event, 'raw_session_id', None) or getattr(event, fields.USER_SESSION, None)
         message = {
-            'schema_version': '1', 'source': source,
+            'schema_version': '2', 'source': source,
             'replay_run_id': getattr(event, 'replay_run_id', None) if source in ('web', 'loadtest') else run_id,
             'event_id': current['event_id'], 'event_type': current['event_type'], 'sequence': current['sequence'],
-            'event_time_utc': current['event_time_utc'],
-            'replay_time_utc': format_time(getattr(event, 'replay_time_utc', None) or current['event_time_utc']),
+            'occurred_at': current['event_time_utc'],
+            'replay_clock_at': format_time(getattr(event, 'replay_clock_at', None)
+                                          or getattr(event, 'replay_time_utc', None) or current['event_time_utc']),
             'user_id': str(user) if user is not None else None, 'raw_session_id': raw_session,
             'session_id': session_id, 'input_event_id': current['event_id'],
-            'input_time_utc': current['event_time_utc'], 'input_version': self.version, 'inputs': inputs,
+            'input_occurred_at': current['event_time_utc'], 'input_version': self.version, 'inputs': inputs,
             'feature_revision': f'{run_id}:{event.origin_partition}:{event.origin_offset}',
-            'produced_at_utc': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+            'produced_at': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
         }
         key = str(user) if source == 'replay' else raw_session
         self.send(self.producer, self.topic, key=key.encode(), value=json.dumps(message, allow_nan=False).encode(),

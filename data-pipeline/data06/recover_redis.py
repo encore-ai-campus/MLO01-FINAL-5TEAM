@@ -5,10 +5,10 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
-import redis
 from pyspark.sql import functions as F
 
 from bootstrap_redis import seed_users
+from redis_connection import connect_redis
 from redis_contract import batch_values, replace_values, user_key
 from refined import next_user_state, redis_message_key
 from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists
@@ -132,7 +132,7 @@ def restore(spark, args, root):
             history.toLocalIterator(), args.run_id, completed, ConversionRequests(args))
 
     # Publishers and Redis workers must be paused for this local replacement.
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=10) as client:
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10) as client:
         if args.session_safety_ttl_seconds:
             restore_session_lists(client, args.run_id, users, args.session_safety_ttl_seconds)
             restore_current_sessions(client, args.run_id, users, positions, args.session_safety_ttl_seconds)
@@ -161,7 +161,7 @@ def main():
     cli.add_argument('--boundary', required=True)
     cli.add_argument('--behavior-boundary', help='Exclusive end offsets for the original behavior topic')
     cli.add_argument('--behavior-topic')
-    cli.add_argument('--redis-url', required=True)
+    cli.add_argument('--redis-url')
     cli.add_argument('--batch-history', type=Path)
     cli.add_argument('--replay-time')
     cli.add_argument('--session-safety-ttl-seconds', type=int, help='Rebuild 19-2 lists when restoring Redis')

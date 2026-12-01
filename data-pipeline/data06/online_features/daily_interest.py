@@ -4,6 +4,7 @@ import json
 from datetime import timedelta, timezone
 from uuid import uuid4
 
+from redis_connection import connect_redis
 from online_features import _stamp, _time
 from online_features.interest import merge_interest
 
@@ -115,12 +116,10 @@ def publish(redis, rows, *, cutoff, definition_version, run_id):
 
 
 def main():
-    import redis
-
     from stream import spark_session
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--redis-url', required=True)
+    parser.add_argument('--redis-url')
     parser.add_argument('--refined-delta', required=True)
     parser.add_argument('--delta-version', required=True, type=int)
     parser.add_argument('--run-id', required=True)
@@ -131,7 +130,7 @@ def main():
     try:
         events = read_events(spark, args.refined_delta, args.delta_version, args.run_id)
         rows = daily_interest(events, args.cutoff).toLocalIterator()
-        with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+        with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5) as client:
             print(json.dumps({'published': publish(client, rows, cutoff=args.cutoff,
                                                     definition_version=args.definition_version,
                                                     run_id=args.run_id)}))

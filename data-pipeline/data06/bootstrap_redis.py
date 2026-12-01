@@ -4,9 +4,9 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-import redis
 from pyspark.sql import functions as F
 
+from redis_connection import connect_redis
 from redis_contract import batch_values, parse_time, replace_values, run_prefix, user_key, utc_string
 from refined import next_user_state
 from stream import spark_session
@@ -37,7 +37,7 @@ def bootstrap(spark, args, root):
     seed = (source.where(F.col('event_time') < F.to_timestamp(F.lit(replay_time)))
             .select('event_id', 'event_time', 'source', 'event_seq', 'user_id', 'product_id', 'event_type'))
     # Keep the immutable seed alongside the run so Redis recovery can apply the same prefix.
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=10) as client:
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10) as client:
         if next(client.scan_iter(match=run_prefix(args.run_id) + '*'), None) is not None:
             raise ValueError('Bootstrap requires an empty Redis namespace')
         seed.write.format('delta').mode('errorifexists').save(str(path))
@@ -54,7 +54,7 @@ def main():
     parser.add_argument('--bootstrap-input', nargs='+', required=True)
     parser.add_argument('--start', type=parse_time, required=True)
     parser.add_argument('--run-id', required=True)
-    parser.add_argument('--redis-url', default='redis://redis:6379/0')
+    parser.add_argument('--redis-url')
     parser.add_argument('--batch-history', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.start.utcoffset() is None:
