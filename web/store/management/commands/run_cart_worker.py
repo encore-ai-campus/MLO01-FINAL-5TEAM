@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand
 from django.db import OperationalError, close_old_connections
 from redis.exceptions import RedisError
 
-from store.projection import process_one
+from store.projection import process_one, restore_redis_from_db
 
 
 class Command(BaseCommand):
@@ -12,8 +12,12 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="준비된 행동 한 건만 처리")
+        parser.add_argument("--restore", action="store_true", help="시작 전 DB 기준 applied 행동으로 Redis 복원")
 
     def handle(self, *args, **options):
+        if options["restore"]:
+            restored = restore_redis_from_db()
+            self.stdout.write(f"Redis 장바구니 복원 완료: {restored}건")
         if options["once"]:
             process_one()
             return

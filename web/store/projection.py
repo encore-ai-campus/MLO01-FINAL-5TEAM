@@ -46,8 +46,12 @@ def redis_client():
 
 
 def redis_keys(cart_id):
-    prefix = f"cart:{{{cart_id}}}"
+    prefix = f"rec:cart:{{{cart_id}}}"
     return f"{prefix}:events", f"{prefix}:counts"
+
+
+def version_key_for(cart_id):
+    return f"rec:cart:{{{cart_id}}}:projection-version"
 
 
 def stamp_datetime(value):
@@ -103,11 +107,11 @@ def restore_projection(client, action, seen_key, counts_key, version_key):
     return stamp
 
 
-def apply_to_redis(action):
+def apply_to_redis(action, *, client=None):
     seen, counts = redis_keys(action.cart_id)
-    version_key = f"cart:{{{action.cart_id}}}:projection-version"
-    client = redis_client()
-    value = client.eval(
+    version_key = version_key_for(action.cart_id)
+    store = client if client is not None else redis_client()
+    value = store.eval(
         APPLY_EVENT,
         3,
         seen,
@@ -115,12 +119,29 @@ def apply_to_redis(action):
         version_key,
         str(action.event_id),
         action.action_type,
-        action.product_id if action.product_id is not None else "",
+        str(action.product_id) if action.product_id is not None else "",
         str(action.quantity_delta),
     )
     if value is None:
-        value = restore_projection(client, action, seen, counts, version_key)
+        value = restore_projection(store, action, seen, counts, version_key)
     return stamp_datetime(value)
+
+
+@transaction.atomic
+def restore_redis_from_db(*, client=None):
+    """같은 시점의 PostgreSQL applied 행동만으로 장바구니 Redis를 복원한다."""
+    store = client if client is not None else redis_client()
+    applied = list(CartAction.objects.filter(delivery_status="applied").order_by("pk"))
+    stale_keys = list(store.scan_iter(match="rec:cart:*"))
+    if stale_keys:
+        store.delete(*stale_keys)
+    seeded_carts = set()
+    for action in applied:
+        if action.cart_id not in seeded_carts:
+            store.set(version_key_for(action.cart_id), "0004")
+            seeded_carts.add(action.cart_id)
+        apply_to_redis(action, client=store)
+    return len(applied)
 
 
 @transaction.atomic

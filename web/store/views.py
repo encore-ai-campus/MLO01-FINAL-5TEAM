@@ -5,12 +5,15 @@ from uuid import UUID, uuid4
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_slug
 from django.db import DatabaseError, InterfaceError, OperationalError, transaction
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
+from .catalog_history import (
+    CatalogClockUnavailable, cards_for_product_ids, catalog_time, history_order_columns, sample_card,
+)
 from .models import CART_QUANTITY_LIMIT, Cart, CartAction, CartLine, Product
 
 
@@ -38,7 +41,7 @@ def establish_guest(request):
 
 
 @transaction.atomic
-def cart_snapshot(cart_id):
+def cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
     if cart_id is None:
         return summarize_lines([], revision=0)
     revision = Cart.objects.select_for_update().filter(pk=cart_id).values_list("revision", flat=True).first()
@@ -47,33 +50,41 @@ def cart_snapshot(cart_id):
     quantities = dict(CartLine.objects.filter(cart_id=cart_id).order_by("pk").values_list(
         "product_id", "quantity",
     ))
-    products = Product.objects.filter(catalog_id__in=quantities).order_by("art").values_list(
-        "catalog_id", "pk", "price",
-    )
-    rows = []
-    for catalog_id, slug, price in products:
-        rows.append((slug, quantities.pop(catalog_id), price))
-    # A catalog entry can disappear without deleting the customer's cart line.
-    rows.extend((str(catalog_id), count, None) for catalog_id, count in quantities.items())
-    return summarize_lines(rows, revision=revision)
+    if not quantities:
+        return summarize_lines([], revision=revision)
+    sample_by_id = {
+        product.catalog_id: (product.pk, sample_card(product))
+        for product in Product.objects.filter(catalog_id__in=quantities).order_by("art")
+    }
+    historical_ids = [str(pid) for pid in quantities if pid not in sample_by_id and pid > 0]
+    cards = {}
+    if historical_ids:
+        if at is None:
+            at = catalog_time(request if request is not None else HttpRequest())
+        cards = {key: card for key, card in cards_for_product_ids(at, historical_ids).items()
+                 if card["historical"]}
+    priced_rows = []
+    for catalog_id, count in quantities.items():
+        if catalog_id in sample_by_id:
+            product_key, card = sample_by_id[catalog_id]
+        else:
+            product_key = str(catalog_id)
+            card = cards.get(product_key)
+        if resolved_cards is not None and card is not None:
+            resolved_cards[product_key] = card
+        priced_rows.append((product_key, count, card["price"] if card else None))
+    return summarize_lines(priced_rows, revision=revision)
 
 
 def summarize_lines(rows, revision=0):
     items = []
     quantity = 0
     total = 0
-    unpriced = 0
     for product_id, count, price in rows:
         items.append({"product_id": product_id, "quantity": count})
         quantity += count
-        if price is None:
-            unpriced += 1
-        else:
-            total += count * price
-    result = {"items": items, "quantity": quantity, "total": total, "revision": revision}
-    if unpriced:
-        result["unpriced_items"] = unpriced
-    return result
+        total += count * (price or 0)
+    return {"items": items, "quantity": quantity, "total": round(float(total), 6), "revision": revision}
 
 
 def cart_db_unavailable(error):
@@ -96,21 +107,31 @@ def csrf_failure(request, reason=""):
     return api_error("요청을 확인할 수 없습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.", 403)
 
 
+def cart_response(view):
+    @wraps(view)
+    def respond(request):
+        try:
+            return view(request)
+        except CatalogClockUnavailable:
+            return api_error("장바구니를 잠시 불러올 수 없습니다.", 503)
+        except DatabaseError as error:
+            if not cart_db_unavailable(error):
+                raise
+            return api_error("장바구니를 잠시 불러올 수 없습니다.", 503)
+        except ValueError as exc:
+            return api_error(str(exc), 400)
+    return respond
+
+
 @require_GET
 @never_cache
 @ensure_csrf_cookie
+@cart_response
 def cart_detail(request):
-    cart_id = establish_guest(request)
-    try:
-        state = cart_snapshot(cart_id)
-    except DatabaseError as error:
-        if not cart_db_unavailable(error):
-            raise
-        state = empty_cart_on_outage()
-    return JsonResponse(state)
+    return JsonResponse(cart_snapshot(establish_guest(request), request=request))
 
 
-def parse_json_request(request, required, missing_msg="필수 요청 값을 확인해 주세요."):
+def parse_json_request(request, required, optional=(), missing_msg="필수 요청 값을 확인해 주세요."):
     current_guest = guest_id(request)
     if current_guest is None:
         return None, api_error("상점 화면을 다시 열어 장바구니를 시작해 주세요.", 403)
@@ -120,7 +141,8 @@ def parse_json_request(request, required, missing_msg="필수 요청 값을 확�
         payload = json.loads(request.body)
     except (ValueError, RecursionError):
         return None, api_error("요청 본문의 JSON 형식을 확인해 주세요.", 400)
-    if not isinstance(payload, dict) or payload.keys() != required:
+    allowed = required | set(optional)
+    if not isinstance(payload, dict) or not required.issubset(payload.keys()) or not payload.keys() <= allowed:
         return None, api_error(missing_msg, 400)
     event_value = payload["event_id"]
     if not isinstance(event_value, str):
@@ -132,152 +154,120 @@ def parse_json_request(request, required, missing_msg="필수 요청 값을 확�
     return (current_guest, payload, event_id), None
 
 
-def resolve_product(value):
-    """Keep sample URL slugs at the HTTP boundary; store the bigint catalog ID."""
-    if isinstance(value, str):
-        if len(value) > 50:
-            raise ValidationError("invalid product id")
-        validate_slug(value)
-        known_id = Product.objects.filter(pk=value).values_list("catalog_id", flat=True).first()
-        if known_id is not None:
-            return known_id, True
-        try:
-            number = int(value)
-        except ValueError:
-            raise Product.DoesNotExist from None
-        if str(number) != value:
-            raise Product.DoesNotExist
-    elif type(value) is int:
-        number = value
-    else:
-        raise ValidationError("invalid product id")
-
-    if not -(2**63) <= number < 2**63:
-        raise ValidationError("invalid product id")
-    return number, Product.objects.filter(catalog_id=number).exists()
+def resolve_catalog_id(key):
+    """Keep sample URL slugs at the HTTP boundary; store bigint catalog IDs."""
+    if not isinstance(key, str) or len(key) > 50:
+        raise ValueError("상품 ID 형식을 확인해 주세요.")
+    try:
+        validate_slug(key)
+    except ValidationError as exc:
+        raise ValueError("상품 ID 형식을 확인해 주세요.") from exc
+    if key.isascii() and key.isdecimal() and not key.startswith("0") and int(key) < 2**63:
+        return int(key)
+    return Product.objects.filter(pk=key).values_list("catalog_id", flat=True).first()
 
 
-def cart_write(view):
-    @require_POST
-    @wraps(view)
-    def guarded(request):
-        try:
-            return view(request)
-        except Product.DoesNotExist:
-            return api_error("상품을 찾을 수 없습니다.", 404)
-        except ValidationError:
-            return api_error("상품 ID 형식을 확인해 주세요.", 400)
-        except DatabaseError as error:
-            if not cart_db_unavailable(error):
-                raise
-            return api_error("장바구니를 잠시 변경할 수 없습니다. 잠시 후 다시 시도해 주세요.", 503)
-    return guarded
-
-
-def previous_action(cart, event_id, kind, product_id, target):
-    action = CartAction.objects.filter(cart=cart, event_id=event_id).first()
-    if action is None:
-        return None
-    if (action.action_type, action.product_id, action.target_quantity) != (kind, product_id, target):
-        return api_error("이미 다른 요청에 사용한 이벤트 ID입니다.", 409)
-    return JsonResponse({"cart": cart_snapshot(cart.pk), "replayed": True, "event_id": str(event_id)})
-
-
-def record_action(cart, event_id, kind, product_id, delta, target):
-    CartAction.objects.create(
-        cart=cart, event_id=event_id, action_type=kind, product_id=product_id,
-        quantity_delta=delta, target_quantity=target, delivery_status="pending", eligible_at=timezone.now(),
-    )
-    cart.revision += 1
-    cart.save(update_fields=["revision", "updated_at"])
-    return JsonResponse({"cart": cart_snapshot(cart.pk), "replayed": False, "event_id": str(event_id)})
-
-
-@transaction.atomic
-def change_line(cart_id, event_id, kind, reference, target):
-    product_id, listed = resolve_product(reference)
-    carts = Cart.objects.select_for_update()
-    if listed:
-        cart, _ = carts.get_or_create(pk=cart_id)
-    else:
-        # A numeric ID without product metadata may still have a line or a saved action.
-        cart = carts.filter(pk=cart_id).first()
-        if cart is None:
-            raise Product.DoesNotExist
-
-    replay = previous_action(cart, event_id, kind, product_id, target)
-    if replay is not None:
-        return replay
-
-    line = CartLine.objects.filter(cart=cart, product_id=product_id).first()
-    old_quantity = line.quantity if line else 0
-    new_quantity = old_quantity + 1 if kind == "add" else target
-    if not listed and (line is None or new_quantity > old_quantity):
-        raise Product.DoesNotExist
-    if new_quantity > CART_QUANTITY_LIMIT:
-        return api_error(f"같은 상품은 최대 {CART_QUANTITY_LIMIT}개까지 담을 수 있습니다.", 409)
-    if new_quantity == 0:
-        if line is not None:
-            line.delete()
-    elif line is None:
-        CartLine.objects.create(cart=cart, product_id=product_id, quantity=new_quantity)
-    else:
-        line.quantity = new_quantity
-        line.save(update_fields=["quantity"])
-    return record_action(cart, event_id, kind, product_id, new_quantity - old_quantity, target)
-
-
-@cart_write
-def cart_add(request):
-    parsed, err = parse_json_request(
-        request, {"product_id", "event_id"}, missing_msg="product_id와 event_id를 함께 보내 주세요.",
-    )
-    if err is not None:
-        return err
-    cart_id, payload, event_id = parsed
-    return change_line(cart_id, event_id, "add", payload["product_id"], None)
-
-
-@cart_write
-def cart_update(request):
-    parsed, err = parse_json_request(
-        request, {"product_id", "quantity", "event_id"},
-        missing_msg="product_id, quantity, event_id를 함께 보내 주세요.",
-    )
-    if err is not None:
-        return err
-    cart_id, payload, event_id = parsed
-    target = payload["quantity"]
-    if type(target) is not int or not 0 <= target <= CART_QUANTITY_LIMIT:
+def mutate_cart(request, kind):
+    required = {"event_id"}
+    if kind != "clear":
+        required.add("product_id")
+    if kind == "update":
+        required.add("quantity")
+    optional = ("expected_revision",) if kind in {"update", "remove", "clear"} else ()
+    parsed, error = parse_json_request(request, required, optional=optional)
+    if error is not None:
+        return error
+    guest, payload, event_id = parsed
+    expected_revision = payload.get("expected_revision")
+    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+        return api_error("장바구니 버전 형식을 확인해 주세요.", 400)
+    target = payload.get("quantity") if kind == "update" else (0 if kind in {"remove", "clear"} else None)
+    if kind == "update" and (type(target) is not int or not 0 <= target <= CART_QUANTITY_LIMIT):
         return api_error(f"수량은 0 이상 {CART_QUANTITY_LIMIT} 이하의 정수로 입력해 주세요.", 400)
-    return change_line(cart_id, event_id, "update", payload["product_id"], target)
-
-
-@cart_write
-def cart_remove(request):
-    parsed, err = parse_json_request(
-        request, {"product_id", "event_id"}, missing_msg="product_id와 event_id를 함께 보내 주세요.",
-    )
-    if err is not None:
-        return err
-    cart_id, payload, event_id = parsed
-    return change_line(cart_id, event_id, "remove", payload["product_id"], 0)
-
-
-@cart_write
-def cart_clear(request):
-    parsed, err = parse_json_request(
-        request, {"event_id"}, missing_msg="event_id를 보내 주세요.",
-    )
-    if err is not None:
-        return err
-    cart_id, _, event_id = parsed
+    key = payload.get("product_id")
+    catalog_id = None if kind == "clear" else resolve_catalog_id(key)
+    if kind != "clear" and catalog_id is None:
+        return api_error("상품을 찾을 수 없습니다.", 404)
+    at = None
     with transaction.atomic():
-        cart, _ = Cart.objects.select_for_update().get_or_create(pk=cart_id)
-        replay = previous_action(cart, event_id, "clear", None, 0)
-        if replay is not None:
-            return replay
-        lines = CartLine.objects.filter(cart=cart)
-        old_total = sum(lines.values_list("quantity", flat=True))
-        lines.delete()
-        return record_action(cart, event_id, "clear", None, -old_total, 0)
+        # One cart lock serializes first writes and retries from different tabs.
+        cart, _ = Cart.objects.select_for_update().get_or_create(pk=guest)
+        existing = CartAction.objects.filter(cart=cart, event_id=event_id).first()
+        if existing is not None:
+            if (existing.action_type, existing.product_id, existing.target_quantity) != (kind, catalog_id, target):
+                return api_error("이미 다른 요청에 사용한 이벤트 ID입니다.", 409)
+        elif expected_revision is not None and cart.revision != expected_revision:
+            return JsonResponse(
+                {
+                    "error": "다른 탭에서 장바구니가 변경되었습니다. 최신 수량을 확인해 주세요.",
+                    "cart": cart_snapshot(cart.pk, request=request),
+                },
+                status=409,
+            )
+        elif kind == "clear":
+            lines = CartLine.objects.filter(cart=cart)
+            delta = -sum(lines.values_list("quantity", flat=True))
+            lines.delete()
+        else:
+            line = CartLine.objects.filter(cart=cart, product_id=catalog_id).first()
+            if line is None or kind == "add" or (kind == "update" and target):
+                if catalog_id < 0:
+                    found = True
+                else:
+                    sample_exists = line is None and Product.objects.filter(catalog_id=catalog_id).exists()
+                    if sample_exists and not history_order_columns():
+                        found = True
+                    else:
+                        at = catalog_time(request)
+                        card = cards_for_product_ids(at, [key]).get(key)
+                        found = bool(card and card["historical"]) or sample_exists
+                if not found:
+                    transaction.set_rollback(True)
+                    return api_error("상품을 찾을 수 없습니다.", 404)
+            before = line.quantity if line else 0
+            after = before + 1 if kind == "add" else target
+            if after > CART_QUANTITY_LIMIT:
+                transaction.set_rollback(True)
+                return api_error(f"상품당 최대 {CART_QUANTITY_LIMIT}개까지만 담을 수 있습니다.", 400)
+            delta = after - before
+            if line is None and after:
+                CartLine.objects.create(cart=cart, product_id=catalog_id, quantity=after)
+            elif line is not None and not after:
+                line.delete()
+            elif line is not None:
+                line.quantity = after
+                line.save(update_fields=["quantity"])
+        if existing is None:
+            CartAction.objects.create(
+                cart=cart, event_id=event_id, action_type=kind, product_id=catalog_id,
+                quantity_delta=delta, target_quantity=target,
+                delivery_status="pending", eligible_at=timezone.now(),
+            )
+            cart.revision += 1
+            cart.save(update_fields=["revision", "updated_at"])
+        state = cart_snapshot(cart.pk, at=at, request=request)
+    return JsonResponse({"cart": state, "replayed": existing is not None, "event_id": str(event_id)})
+
+
+@require_POST
+@cart_response
+def cart_add(request):
+    return mutate_cart(request, "add")
+
+
+@require_POST
+@cart_response
+def cart_update(request):
+    return mutate_cart(request, "update")
+
+
+@require_POST
+@cart_response
+def cart_remove(request):
+    return mutate_cart(request, "remove")
+
+
+@require_POST
+@cart_response
+def cart_clear(request):
+    return mutate_cart(request, "clear")
