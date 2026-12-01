@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+primary=$({{ postgresql_bin_dir | quote }}/psql -XAtw -h /var/run/postgresql -p {{ postgresql_port | int }} -d postgres -c 'SELECT NOT pg_is_in_recovery()')
+case "$primary" in
+    f) exit 0 ;;
+    t) ;;
+    *) echo "Unexpected PostgreSQL recovery state: $primary" >&2; exit 1 ;;
+esac
+type=incr
+if [[ $(TZ=Asia/Seoul date +%u) == 7 ]]; then
+    type=full
+fi
+exec pgbackrest --config=/etc/pgbackrest/team5.conf --stanza=team5 --type="$type" backup
