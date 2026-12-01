@@ -8,12 +8,13 @@ from reco.core import DAY, FEATURES, Event, timestamp
 from ml.rec_model.data_prep.team_sessions import iter_team_events, prepare_team_sessions
 from ml.rec_model.inference import rank_team_request, request_team_candidates
 from ml.rec_model.price_policy import PriceState
-from ml.rec_model.price_inputs.team_training import prepare_team_training_request
+from ml.rec_model.price_inputs.team_training import InterestBatch, prepare_team_training_request
 from reco.team_replay import load_policy
 
 
 MIDNIGHT = timestamp('2019-11-02T00:00:00Z')
 REQUEST_TIME = MIDNIGHT + 300
+VISIBLE_BATCHES = (InterestBatch(MIDNIGHT, MIDNIGHT),)
 
 
 def fixture_event(event_id, ts, item, action, session, *, user=1, price=10.):
@@ -27,9 +28,9 @@ class TeamTrainingParityTest(unittest.TestCase):
                 fixture_event(target, MIDNIGHT + 1, 102, 1, 'S', user=2)]
         config = load_policy()
         # A later collision must not invalidate an earlier point-in-time request.
-        prepare_team_training_request(rows, first, config, {}, browser_purchases=())
+        prepare_team_training_request(rows, first, config, {}, interest_batches=VISIBLE_BATCHES, browser_purchases=())
         with self.assertRaisesRegex(ValueError, 'more than one user'):
-            prepare_team_training_request(rows, target, config, {}, browser_purchases=())
+            prepare_team_training_request(rows, target, config, {}, interest_batches=VISIBLE_BATCHES, browser_purchases=())
 
         events = list(iter_team_events(rows))
         state = PriceState(config)
@@ -47,7 +48,7 @@ class TeamTrainingParityTest(unittest.TestCase):
                 rows = [fixture_event(prefix + 'a', MIDNIGHT, 101, 0, 'S', user=1),
                         fixture_event(prefix + 'b', MIDNIGHT + 1, 102, 1, 'S', user=2)]
                 prior, query = prepare_team_training_request(rows, prefix + 'b', load_policy(), {},
-                                                             browser_purchases=())
+                                                             interest_batches=VISIBLE_BATCHES, browser_purchases=())
                 self.assertFalse(prior.items)
                 self.assertIn('session_interest', query['sources'][101])
 
@@ -75,8 +76,8 @@ class TeamTrainingParityTest(unittest.TestCase):
 
     def test_reason_priority_for_each_candidate_source(self):
         from ml.rec_model.inference import item_reason
-        rules = [('session_interest', '이번 방문에 관심을 보인 상품'),
-                 ('prior_visit_interest', '이전 방문에 관심을 보인 상품'),
+        rules = [('session_interest', '이번 세션에서 관심을 보인 상품'),
+                 ('prior_visit_interest', '이전 세션에서 관심을 보인 상품'),
                  ('cf', '최근 관심 상품과 함께 관심받은 상품'),
                  ('purchase_popular', '최근 구매 인기 상품'),
                  ('catalog_fallback', '추천 정보가 부족해 상품 목록에서 보충')]
@@ -125,7 +126,7 @@ class TeamTrainingParityTest(unittest.TestCase):
         ]
         config = load_policy()
         prior, query = prepare_team_training_request(history, 'web:c', config, {104: [(103, .9)]},
-                                                     browser_purchases={103})
+                                                     interest_batches=VISIBLE_BATCHES, browser_purchases={103})
         self.assertEqual(dict(prior.items), {})
         self.assertEqual(query['excluded'], {103})
         self.assertFalse(query['features'][:, FEATURES.index('source_cf')].any())
@@ -143,7 +144,8 @@ class TeamTrainingParityTest(unittest.TestCase):
         events, sessions = prepare_team_sessions(history)
         config = load_policy()
         relations = type('Relations', (dict,), {'version': 'fixture-rel'})({104: [(105, .8), (107, .6)]})
-        prior, offline = prepare_team_training_request(history, 'web:request', config, relations, browser_purchases={106})
+        prior, offline = prepare_team_training_request(history, 'web:request', config, relations,
+            interest_batches=VISIBLE_BATCHES, browser_purchases={106})
         self.assertEqual(len(sessions['A']), 2)
         self.assertFalse(prior.items)
         self.assertEqual(offline['excluded'], {105, 106})
@@ -160,7 +162,7 @@ class TeamTrainingParityTest(unittest.TestCase):
         self.assertEqual((result['rec_model_version'], result['retriever_version'], result['ranker_version']),
                          ('fixture-deploy', 'fixture-rel', None))
         self.assertEqual(result['items'][0]['item_id'], 103)
-        self.assertEqual(result['items'][0]['reason'], '이번 방문에 관심을 보인 상품')
+        self.assertEqual(result['items'][0]['reason'], '이번 세션에서 관심을 보인 상품')
         self.assertFalse({105, 106}.intersection(item['item_id'] for item in result['items']))
         with self.assertRaisesRegex(ValueError, 'loaded, versioned ranker'):
             rank_team_request(state, request, relations, mode='hybrid', rec_model_version='fixture', **supplied)
@@ -180,7 +182,7 @@ class TeamTrainingParityTest(unittest.TestCase):
         request_row = fixture_event('request', REQUEST_TIME, 9200, 1, 'A')
         prefix = [*catalog, *history, request_row]
         offline_interest, offline_query = prepare_team_training_request(
-            [*prefix, *after_request], 'request', config, fixture_relations, browser_purchases=()
+            [*prefix, *after_request], 'request', config, fixture_relations, interest_batches=VISIBLE_BATCHES, browser_purchases=()
         )
 
         online_state = PriceState(config)
@@ -225,6 +227,124 @@ class TeamTrainingParityTest(unittest.TestCase):
                                      expected_current_count=2)
         self.assertEqual(query['sources'][9101], ['session_interest'])
         self.assertIn('prior_visit_interest', query['sources'][9102])
+
+
+    def test_midnight_before_at_and_after_publication(self):
+        # The newer batch ends at midnight but becomes visible only after 00:05.
+        old = InterestBatch(MIDNIGHT - DAY, MIDNIGHT - DAY + 60)
+        new = InterestBatch(MIDNIGHT, REQUEST_TIME + .125)
+        views = [fixture_event(f'view-{i}', MIDNIGHT - 100 + i, 100 + i, 0, 'B') for i in range(25)]
+        for ts, expected in ((REQUEST_TIME, 25), (REQUEST_TIME + .125, 25), (REQUEST_TIME + .126, 20)):
+            with self.subTest(ts=ts):
+                rows = [*views, fixture_event('home', ts, 900, 1, 'A')]
+                prior, _ = prepare_team_training_request(rows, 'home', load_policy(), {},
+                    interest_batches=(new, old), browser_purchases=())
+                self.assertEqual(set(prior.items), set(range(125 - expected, 125)))
+                self.assertTrue(all(item.view_count == 1 for item in prior.items.values()))
+
+    def test_no_visible_batch_reads_only_yesterday_and_today(self):
+        rows = [fixture_event('older', MIDNIGHT - DAY - 1, 7, 1, 'B'),
+                fixture_event('yesterday', MIDNIGHT - DAY, 8, 0, 'B'),
+                fixture_event('today', MIDNIGHT, 8, 1, 'B'),
+                fixture_event('request', REQUEST_TIME, 10, 0, 'A')]
+        for batches in ((), (InterestBatch(MIDNIGHT, REQUEST_TIME + 10),)):
+            prior, _ = prepare_team_training_request(rows, 'request', load_policy(), {},
+                interest_batches=batches, browser_purchases=())
+            self.assertEqual(prior.items, {8: PriorSessionItem(1, True, MIDNIGHT)})
+        for invalid in (InterestBatch(MIDNIGHT + 1, REQUEST_TIME), InterestBatch(MIDNIGHT, MIDNIGHT - 1)):
+            with self.assertRaises(ValueError):
+                prepare_team_training_request(rows, 'request', load_policy(), {},
+                    interest_batches=(invalid,), browser_purchases=())
+
+    def test_batch_cut_uses_source_order_for_simultaneous_products(self):
+        rows = [fixture_event(f'view-{i}', MIDNIGHT - 1, i, 0, 'B') for i in range(1, 22)]
+        rows.append(fixture_event('request', REQUEST_TIME, 100, 1, 'A'))
+        prior, _ = prepare_team_training_request(rows, 'request', load_policy(), {},
+            interest_batches=VISIBLE_BATCHES, browser_purchases=())
+        self.assertEqual(set(prior.items), set(range(2, 22)))
+
+    def test_delayed_home_reconstruction_matches_online_features_and_excludes_future(self):
+        clock = REQUEST_TIME + 600
+        config = load_policy()
+        rows = [fixture_event('A:first', REQUEST_TIME - 20, 10, 0, 'A'),
+                fixture_event('A:last', REQUEST_TIME, 11, 1, 'A'),
+                fixture_event('B:cart', clock - 2, 13, 1, 'B'),
+                fixture_event('B:future', clock + 1, 14, 1, 'B')]
+        prior, offline = prepare_team_training_request(rows, 'A:last', config, {},
+            interest_batches=VISIBLE_BATCHES, browser_purchases=(), feature_read_at=clock)
+        expected = TeamPriorInterest('A:last', 1, 'A', clock, {13: PriorSessionItem(0, True, clock - 2)})
+        self.assertEqual(prior, expected)
+        state = PriceState(config)
+        first, anchor, other = iter_team_events(rows[:-1])
+        for event in (first, anchor, other):
+            state.observe(event)
+        online = request_team_candidates(state, anchor, {}, tuple(config['request_weights']),
+            prior_interest=expected, current_events=(first, anchor), feature_read_at=clock,
+            user_purchases=(), browser_purchases=())
+        self.assertEqual(offline['items'], online['items'])
+        self.assertEqual(offline['sources'], online['sources'])
+        np.testing.assert_array_equal(offline['features'], online['features'])
+        self.assertNotIn(14, online['items'])
+        intervening = fixture_event('A:newer', clock, 20, 0, 'A')
+        with self.assertRaisesRegex(ValueError, 'end at this request'):
+            prepare_team_training_request([*rows[:-1], intervening], 'A:last', config, {},
+                interest_batches=VISIBLE_BATCHES, browser_purchases=(), feature_read_at=clock)
+
+    def test_same_clock_home_uses_only_rows_visible_at_the_read(self):
+        at = REQUEST_TIME
+        config = load_policy()
+        catalog = [fixture_event(f'catalog:{item}', at - 1, item, 0, 'catalog', user=2)
+                   for item in [*range(1, 106), 9101, 9102]]
+        anchor_row = fixture_event('web:A:last', at, 9200, 1, 'A')
+        rows = [*catalog, fixture_event('web:B:first', at, 9102, 1, 'B'), anchor_row,
+                fixture_event('web:B:cart', at, 9101, 1, 'B'),
+                fixture_event('web:B:buy', at, 9102, 2, 'B')]
+        through_anchor = len(rows) - 2
+        # Each home prefix represents the rows applied at that read's revision.
+        # The action-triggered request may receive the whole source stream.
+        cases = [
+            ('action', None, len(rows), through_anchor, False, False),
+            ('home_before_cart', at, through_anchor, through_anchor, False, False),
+            ('home_after_cart', at, through_anchor + 1, through_anchor + 1, True, False),
+            ('home_after_purchase', at, len(rows), len(rows), True, True),
+        ]
+        for name, clock, supplied, applied, cart_visible, bought in cases:
+            with self.subTest(name=name):
+                expected_items = {9102: PriorSessionItem(0, True, at)}
+                if cart_visible:
+                    expected_items[9101] = PriorSessionItem(0, True, at)
+                expected = TeamPriorInterest('web:A:last', 1, 'A', at, expected_items)
+                prior, offline = prepare_team_training_request(
+                    rows[:supplied], 'web:A:last', config, {}, browser_purchases=(),
+                    interest_batches=(), feature_read_at=clock)
+                self.assertEqual(prior, expected)
+
+                state = PriceState(config)
+                events = list(iter_team_events(rows[:applied]))
+                for event in events:
+                    state.observe(event)
+                anchor = events[through_anchor - 1]
+                online = request_team_candidates(
+                    state, anchor, {}, tuple(config['request_weights']), prior_interest=expected,
+                    current_events=[anchor], user_purchases={9102} if bought else set(),
+                    browser_purchases=(), feature_read_at=clock)
+                self.assertEqual(offline['items'], online['items'])
+                self.assertEqual(offline['sources'], online['sources'])
+                self.assertEqual(offline['excluded'], online['excluded'])
+                self.assertEqual(offline['features'].shape, (100, 18))
+                np.testing.assert_array_equal(offline['features'], online['features'])
+                self.assertEqual(9101 in offline['items'], cart_visible)
+                if cart_visible:
+                    self.assertIn('prior_visit_interest', offline['sources'][9101])
+                self.assertEqual(9102 in offline['items'], not bought)
+
+    def test_same_clock_home_rejects_an_anchor_superseded_in_the_visible_session(self):
+        rows = [fixture_event('web:A:first', REQUEST_TIME, 10, 0, 'A'),
+                fixture_event('web:A:latest', REQUEST_TIME, 11, 1, 'A')]
+        with self.assertRaisesRegex(ValueError, 'end at this request'):
+            prepare_team_training_request(rows, 'web:A:first', load_policy(), {},
+                                          interest_batches=(), browser_purchases=(),
+                                          feature_read_at=REQUEST_TIME)
 
     def capped_history(self):
         history = [

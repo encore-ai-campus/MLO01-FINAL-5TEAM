@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from math import isfinite
 
 from reco.core import generate
 from reco.prior_interest import MIN_VIEWS
@@ -11,7 +12,7 @@ from reco.prior_interest import MIN_VIEWS
 class PriorSessionItem:
     view_count: int
     carted: bool
-    last_seen: int
+    last_seen: int | float
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,13 +22,19 @@ class TeamPriorInterest:
     event_id: str
     user: int | str | None
     session_id: str
-    as_of: int
+    as_of: int | float
     items: Mapping[int, PriorSessionItem]
 
 
-def validate_aggregate(event, aggregate):
-    if not event.session or (aggregate.event_id, aggregate.user, aggregate.session_id, aggregate.as_of) != (
-            event.event_id, event.user, event.session, event.ts):
+def is_utc_seconds(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def validate_aggregate(event, aggregate, feature_read_at):
+    if (not is_utc_seconds(feature_read_at) or feature_read_at < event.ts
+            or not is_utc_seconds(aggregate.as_of) or aggregate.as_of != feature_read_at
+            or not event.session or (aggregate.event_id, aggregate.user, aggregate.session_id) != (
+                event.event_id, event.user, event.session)):
         raise ValueError('Prior session aggregate must match the recommendation request')
 
     if event.user is None and aggregate.items:
@@ -36,7 +43,7 @@ def validate_aggregate(event, aggregate):
         if (type(item) is not int or not isinstance(interest, PriorSessionItem)
                 or type(interest.view_count) is not int or interest.view_count < 0
                 or type(interest.carted) is not bool
-                or type(interest.last_seen) is not int or interest.last_seen > event.ts):
+                or not is_utc_seconds(interest.last_seen) or interest.last_seen > feature_read_at):
             raise ValueError(f'Invalid point-in-time prior interest for item {item}')
 
 

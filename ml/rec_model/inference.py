@@ -21,8 +21,8 @@ def validate_serving_limits(policy):
 def item_reason(sources):
     # Prefer the most direct observed source when an item entered by several paths.
     for source, reason in (
-        ('session_interest', '이번 방문에 관심을 보인 상품'),
-        ('prior_visit_interest', '이전 방문에 관심을 보인 상품'),
+        ('session_interest', '이번 세션에서 관심을 보인 상품'),
+        ('prior_visit_interest', '이전 세션에서 관심을 보인 상품'),
         ('cf', '최근 관심 상품과 함께 관심받은 상품'),
         ('purchase_popular', '최근 구매 인기 상품'),
         ('catalog_fallback', '추천 정보가 부족해 상품 목록에서 보충'),
@@ -32,18 +32,38 @@ def item_reason(sources):
     raise ValueError('Recommended item has no recognized serving candidate source')
 
 
+class _RequestRelationRows:
+    """Capture the baseline lookup for the optional supplementation pass of this request."""
+
+    def __init__(self, reader):
+        self.reader = reader
+        self.rows = {}
+
+    def get_many(self, seeds):
+        self.rows = self.reader.get_many(seeds)
+        return self.rows
+
+
 def request_team_candidates(state, event, neighbors, weights, *, prior_interest: TeamPriorInterest,
-                            current_events, user_purchases, browser_purchases):
+                            current_events, user_purchases, browser_purchases, feature_read_at=None):
     """Use the supplied prior-session counts as the only source for supplementation."""
     if not isinstance(prior_interest, TeamPriorInterest):
         raise ValueError('Team recommendation requires a prior session aggregate')
     if event.action not in (0, 1):
         raise ValueError('Team recommendation requests must be view or cart events')
-    validate_aggregate(event, prior_interest)
+    read_at = event.ts if feature_read_at is None else feature_read_at
+    validate_aggregate(event, prior_interest, read_at)
     state = TeamCandidateState(state, event, prior_interest, current_events, user_purchases, browser_purchases)
     limit = prior_visit_limit(state.c)
-    baseline = generate(state, event, neighbors, weights)
-    return supplement_team_prior_interest(state, event, neighbors, weights, baseline, limit, prior_interest)
+    clock = state.scoring_event
+    if hasattr(neighbors, 'get_many'):
+        captured = _RequestRelationRows(neighbors)
+        baseline = generate(state, clock, captured, weights)
+        rows = captured.rows
+    else:
+        rows = neighbors
+        baseline = generate(state, clock, rows, weights)
+    return supplement_team_prior_interest(state, clock, rows, weights, baseline, limit, prior_interest)
 
 
 def rank_team_request(state, event, relations, *, mode='rules', rec_model_version, ranker_version=None,

@@ -1,6 +1,6 @@
 """Bind one serving request to its supplied session, prior interests and purchases."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ml.rec_model.data_prep.team_sessions import validate_session_users
 
@@ -44,7 +44,9 @@ class TeamCandidateState:
         self.popularity = state.popularity
         self.popular = state.popular
         self.current = current
-        self.request = request
+        # The generator uses its event clock for elapsed time, gaps and CF decay.
+        # Keep the observed event (and its original timestamp) in current history.
+        self.scoring_event = replace(request, ts=prior_interest.as_of)
         self.excluded = user_purchases | purchase_ids(browser_purchases)
         if request.action == 0:
             self.excluded.add(request.item)
@@ -55,6 +57,6 @@ class TeamCandidateState:
         self.history = sorted([*history, *current], key=lambda action: action.ts)
 
     def context(self, event):
-        if event != self.request:
+        if event != self.scoring_event:
             raise ValueError('Candidate state is bound to a different request')
         return self.history, self.current, self.excluded
