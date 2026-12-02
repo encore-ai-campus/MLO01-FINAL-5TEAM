@@ -17,6 +17,7 @@ import yaml
 from quality_gate import peak_process_tree
 from verify_tools import spark_session
 from event_schema import legacy_event_columns
+from quality_summary import check_row, summarize_checks
 
 
 HERE = Path(__file__).parent
@@ -25,10 +26,6 @@ AUDIT_SCHEMA = (
     'failure_threshold string, result string, severity string'
 )
 NULL_FIELDS = ('category_id', 'category_code', 'brand', 'price')
-
-
-def check_row(check_id, metrics, threshold, result, severity='block'):
-    return (check_id, json.dumps(metrics, sort_keys=True, default=str), str(threshold), result, severity)
 
 
 def soda_rows(spark, data, contract):
@@ -125,16 +122,6 @@ def write_audit(spark, path, records):
 
 def downstream_allowed(rows):
     return bool(rows) and all(row[3] in {'pass', 'warning'} for row in rows)
-
-
-def summarize_checks(rows, elapsed, memory):
-    """Keep a failed attempt's identity stable when scan result order changes."""
-    blocking = sorted((r for r in rows if r[3] not in {'pass', 'warning'}), key=lambda r: (r[0], r[3]))
-    status = ('execution_error' if any(r[3] == 'execution_error' for r in blocking)
-              else 'missing_check' if any(r[3] == 'missing_check' for r in blocking)
-              else 'violation' if blocking else 'pass' if rows else 'missing_check')
-    return (status, len(rows), len(rows)-len(blocking), len(blocking), round(elapsed, 3), memory,
-            '; '.join(r[0] + ':' + r[3] for r in blocking))
 
 
 def main():

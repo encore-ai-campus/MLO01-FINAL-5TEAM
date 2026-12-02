@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'data09'))
-from daily_quality_batch import summarize_checks,check_row
+from quality_summary import summarize_checks,check_row
 class QualitySummaryTests(unittest.TestCase):
  def test_multiple_missing_summary_is_independent_of_order(self):
   rows=[check_row('z_missing',None,'required','missing_check'),check_row('a_missing',None,'required','missing_check'),check_row('ok',1,'positive','pass')]

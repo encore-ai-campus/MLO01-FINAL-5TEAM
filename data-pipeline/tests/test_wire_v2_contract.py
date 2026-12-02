@@ -31,7 +31,7 @@ class WireContractTests(unittest.TestCase):
     def test_bootstrap_and_clock_use_shared_connection(self):
         for path in ('data09/bootstrap_state.py', 'reco/replay_parquet.py',
                      'data06/dashboard.py', 'data06/verify.py'):
-            tree = ast.parse((ROOT / path).read_text())
+            tree = ast.parse((ROOT / path).read_text(encoding='utf-8'))
             calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
             self.assertIn('connect_redis', calls, path)
             self.assertFalse(any(name.endswith('Redis.from_url') for name in calls), path)

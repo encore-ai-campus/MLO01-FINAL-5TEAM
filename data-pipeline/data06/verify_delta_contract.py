@@ -1,5 +1,7 @@
 """Verify glossary 9.6 writes, typed columns, incremental history and retries."""
 import json
+import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,7 +53,8 @@ def main():
         return value
 
     try:
-        with TemporaryDirectory() as temp:
+        with (nullcontext(os.environ['VERIFY_DELTA_OUTPUT']) if os.getenv('VERIFY_DELTA_OUTPUT')
+              else TemporaryDirectory()) as temp:
             root = Path(temp) / args.run_id
             root.mkdir()
             first = events(0, [(0, action(0, 'view', 1), 'accepted')])
@@ -72,7 +75,10 @@ def main():
                 return spark.read.format('delta').load(str(root / table))
 
             raw, clean, history, feedback_table = [read(name) for name in (
-                'behavior_raw', 'behavior_clean', 'feature_history', 'feedback_raw')]
+                'behavior_raw', 'silver_behavior', 'feature_history', 'feedback_raw')]
+            assert (root / 'silver_behavior').is_dir() and not (root / 'behavior_clean').exists()
+            from delta.tables import DeltaTable
+            audit_versions = {'silver_behavior': int(DeltaTable.forPath(spark, str(root / 'silver_behavior')).history(1).first().version)}
             assert set(raw.columns) == set(ACTION) | {'behavior_partition', 'behavior_offset', 'ingested_at_utc'}
             assert set(clean.columns) == set(ACTION) | set(JUDGE) | {
                 'clean_partition', 'clean_offset', 'ingested_at_utc'}
@@ -117,12 +123,14 @@ def main():
                 live_rows = spark.read.format('delta').load(str(live_root / table)).collect()
                 assert len(live_rows) == 1
                 assert live_rows[0].source == 'web' and live_rows[0].replay_run_id is None
-            assert not (live_root / 'behavior_raw').exists() and not (live_root / 'behavior_clean').exists()
+            assert not (live_root / 'behavior_raw').exists() and not (live_root / 'silver_behavior').exists()
         print('DELTA_96_VERIFIED ' + json.dumps({
-            'behavior_raw': 6, 'behavior_clean': 6, 'feature_history': 3, 'feedback_raw': 3,
+            'behavior_raw': 6, 'silver_behavior': 6, 'feature_history': 3, 'feedback_raw': 3,
             'action_batch_retry_extra_rows': 0, 'feedback_duplicate_extra_rows': 0,
             'deterministic_judge_fields': True, 'incremental_feature_state': True,
             'live_bronze_rows': 1, 'live_silver_rows': 1, 'live_retry_extra_rows': 0,
+            'delta_versions': audit_versions,
+            'folder_matches_audit_table': True,
         }), flush=True)
     finally:
         spark.stop()

@@ -968,7 +968,7 @@ def delta_merge(frame, path, keys):
 def write_action_contract(raw, clean_input, root, args):
     live = getattr(args, 'live_action_clock', False)
     raw_name = 'bronze_behavior_live' if live else 'behavior_raw'
-    clean_name = 'silver_behavior_live' if live else 'behavior_clean'
+    clean_name = 'silver_behavior_live' if live else 'silver_behavior'
     delta_merge(behavior_rows(raw, args.run_id), action_table(root, raw_name),
                 ('behavior_partition', 'behavior_offset'))
     clean = behavior_rows(clean_input, args.run_id, clean=True)
