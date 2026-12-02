@@ -307,4 +307,3 @@ def load_receipt(guest, raw_session_id, checkout_id):
         return None
     value = redis_client().hget(checkout_key(guest, raw_session_id, checkout_id), "completed")
     return json.loads(value) if value else None
-
