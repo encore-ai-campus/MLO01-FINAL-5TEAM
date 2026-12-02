@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 import json
+import os
 from threading import BoundedSemaphore
 from time import monotonic
 
@@ -27,8 +28,9 @@ from .screen_events import (
 from .views import api_error
 
 
-_slots = BoundedSemaphore(PUBLISH_WORKERS)
-_workers = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="screen-feedback")
+FEEDBACK_WORKERS = max(1, int(os.environ.get("FEEDBACK_PUBLISH_WORKERS", str(PUBLISH_WORKERS))))
+_slots = BoundedSemaphore(FEEDBACK_WORKERS)
+_workers = ThreadPoolExecutor(max_workers=FEEDBACK_WORKERS, thread_name_prefix="screen-feedback")
 
 _COMMON_REQUIRED = {"log_id", "impression_id", "request_id", "raw_session_id", "product_id", "position"}
 _IMPRESSION_ALLOWED = _COMMON_REQUIRED | {

@@ -1,6 +1,9 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from threading import Lock
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock
@@ -177,6 +180,59 @@ class PredictionFeedbackTests(unittest.IsolatedAsyncioTestCase):
         holder["inst"].fail_err = "BROKER_NOT_AVAILABLE"
         with self.assertRaises(OSError):
             await publish("rec_feedback", "web-key-1", {"log_id": "p2", "log_type": "prediction"})
+
+    async def test_create_kafka_feedback_publisher_poll_completes_concurrently_without_flush(self):
+        produced = []
+        created_configs = []
+
+        class AsyncPollFakeProducer:
+            def __init__(self, cfg):
+                created_configs.append(cfg)
+                self._lock = Lock()
+                self._pending = []
+                self.flush_calls = 0
+                self.fail_ids = set()
+
+            def produce(self, topic, *, key, value, on_delivery):
+                payload = json.loads(value.decode("utf-8"))
+                with self._lock:
+                    produced.append((topic, key.decode("utf-8"), payload))
+                    self._pending.append((payload.get("log_id"), on_delivery))
+
+            def poll(self, timeout):
+                time.sleep(min(timeout, 0.01))
+                with self._lock:
+                    ready = list(self._pending)
+                    self._pending.clear()
+                for log_id, cb in ready:
+                    err = "BROKER_NOT_AVAILABLE" if log_id in self.fail_ids else None
+                    cb(err, None)
+                return len(ready)
+
+            def flush(self, timeout):
+                self.flush_calls += 1
+                return 0
+
+        holder = {}
+
+        def factory(cfg):
+            inst = AsyncPollFakeProducer(cfg)
+            holder["inst"] = inst
+            return inst
+
+        publish = cp.create_kafka_feedback_publisher("kafka:9092", producer_cls=factory)
+        self.assertEqual(created_configs[0]["linger.ms"], 5)
+
+        await asyncio.gather(*(
+            publish("rec_feedback", f"web-key-{i}", {"log_id": f"p-{i}", "log_type": "prediction"})
+            for i in range(10)
+        ))
+        self.assertEqual(len(produced), 10)
+        self.assertEqual(holder["inst"].flush_calls, 0)
+
+        holder["inst"].fail_ids.add("p-err")
+        with self.assertRaises(OSError):
+            await publish("rec_feedback", "web-key-err", {"log_id": "p-err", "log_type": "prediction"})
 
     def test_recommendation_input_accepts_replay_clock_at_alias(self):
         parsed = RecommendationInput.model_validate({

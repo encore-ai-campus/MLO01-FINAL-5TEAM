@@ -1,7 +1,11 @@
 """시각이 정해진 상품 목록과 추천 카드에 같은 카탈로그 값을 제공한다."""
 
+from collections import OrderedDict
 from decimal import Decimal, InvalidOperation
 from math import isfinite
+import os
+from threading import Lock
+import time
 
 from django.db import OperationalError, connection
 from django.utils import timezone
@@ -9,6 +13,13 @@ from django.utils.dateparse import parse_datetime
 
 from .models import Product
 from .replay_clock import ReplayClockUnavailable, read_clock
+
+
+CATALOG_CACHE_TTL_S = max(0.0, float(os.environ.get("CATALOG_CACHE_TTL_S", "5.0")))
+_CATALOG_CACHE_MAX = 1024
+_CATALOG_CACHE_LOCK = Lock()
+_COLUMNS_CACHE = {}
+_CARDS_CACHE = OrderedDict()
 
 
 PAGE_SIZE = 48
@@ -56,6 +67,13 @@ def catalog_time(request):
 def history_order_columns():
     if connection.vendor != "postgresql":
         return None
+    cache_key = (connection.alias, connection.vendor)
+    if CATALOG_CACHE_TTL_S > 0:
+        now = time.monotonic()
+        with _CATALOG_CACHE_LOCK:
+            cached = _COLUMNS_CACHE.get(cache_key)
+            if cached is not None and now < cached[0]:
+                return cached[1]
     with connection.cursor() as cursor:
         cursor.execute("""
             SELECT attname FROM pg_catalog.pg_attribute
@@ -64,11 +82,18 @@ def history_order_columns():
         """)
         columns = {row[0] for row in cursor.fetchall()}
     if not columns:
-        return None
-    for layout in (("observed_at", "source", "event_seq"), ("observed_time_utc", "source_file", "source_row")):
-        if columns.issuperset(layout):
-            return layout
-    raise OperationalError("상품 이력의 시각·원본·순번 열을 확인할 수 없습니다.")
+        result = None
+    else:
+        for layout in (("observed_at", "source", "event_seq"), ("observed_time_utc", "source_file", "source_row")):
+            if columns.issuperset(layout):
+                result = layout
+                break
+        else:
+            raise OperationalError("상품 이력의 시각·원본·순번 열을 확인할 수 없습니다.")
+    if CATALOG_CACHE_TTL_S > 0:
+        with _CATALOG_CACHE_LOCK:
+            _COLUMNS_CACHE[cache_key] = (time.monotonic() + CATALOG_CACHE_TTL_S, result)
+    return result
 
 
 def category_label(value):
@@ -121,10 +146,32 @@ def sample_card(product):
                      product.price or None, product.price, historical=False)
 
 
+def _cache_time_key(at):
+    if at is None:
+        return None
+    if abs(time.time() - at.timestamp()) <= 10.0:
+        return ("live", int(at.timestamp() // 5))
+    return ("at", at.isoformat())
+
+
 def cards_for_product_ids(at, product_ids):
     wanted = {str(pid) for pid in product_ids}
     if not wanted:
         return {}
+    use_cache = CATALOG_CACHE_TTL_S > 0 and len(wanted) <= 20
+    cache_key = None
+    if use_cache:
+        cache_key = (connection.alias, connection.vendor, _cache_time_key(at), tuple(sorted(wanted)))
+        now = time.monotonic()
+        with _CATALOG_CACHE_LOCK:
+            entry = _CARDS_CACHE.get(cache_key)
+            if entry is not None:
+                expires_at, cached_cards = entry
+                if now < expires_at:
+                    _CARDS_CACHE.move_to_end(cache_key)
+                    return {pid: dict(card) for pid, card in cached_cards.items()}
+                _CARDS_CACHE.pop(cache_key, None)
+
     numeric = {
         pid for pid in wanted if pid.isascii() and pid.isdecimal()
         and len(pid) <= 19 and int(pid) <= 2**63 - 1
@@ -142,6 +189,14 @@ def cards_for_product_ids(at, product_ids):
     if wanted:
         for product in Product.objects.filter(pk__in=wanted):
             cards[product.pk] = sample_card(product)
+    if use_cache:
+        snapshot = {pid: dict(card) for pid, card in cards.items()}
+        expires_at = time.monotonic() + CATALOG_CACHE_TTL_S
+        with _CATALOG_CACHE_LOCK:
+            _CARDS_CACHE[cache_key] = (expires_at, snapshot)
+            _CARDS_CACHE.move_to_end(cache_key)
+            while len(_CARDS_CACHE) > _CATALOG_CACHE_MAX:
+                _CARDS_CACHE.popitem(last=False)
     return cards
 
 

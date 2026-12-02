@@ -6,7 +6,8 @@ import json
 import logging
 import math
 import re
-from threading import Lock
+from threading import Event as ThreadEvent, Lock, Thread
+from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -283,10 +284,44 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
         'acks': 'all',
         'enable.idempotence': True,
         'client.id': 'rec-api-feedback',
+        'linger.ms': 5,
     })
     lock = Lock()
+    has_poll = callable(getattr(producer, 'poll', None))
 
-    def _send(topic, key, wire):
+    if has_poll:
+        def _poll_loop():
+            while True:
+                producer.poll(0.01)
+
+        Thread(target=_poll_loop, name='rec-feedback-poll', daemon=True).start()
+
+    def _send_with_poll(topic, encoded_key, wire):
+        done = ThreadEvent()
+        delivery_error = []
+
+        def on_delivery(err, _msg):
+            if err is not None:
+                delivery_error.append(err)
+            done.set()
+
+        deadline = monotonic() + 3.0
+        while True:
+            try:
+                with lock:
+                    producer.produce(topic, key=encoded_key, value=wire, on_delivery=on_delivery)
+                break
+            except BufferError:
+                if monotonic() >= deadline:
+                    raise OSError('Kafka feedback producer buffer full') from None
+                producer.poll(0.01)
+        remaining = max(0.0, deadline - monotonic())
+        if not done.wait(remaining):
+            raise OSError('Kafka feedback delivery timed out')
+        if delivery_error:
+            raise OSError(f'Kafka feedback delivery failed: {delivery_error[0]}')
+
+    def _send_with_flush(topic, encoded_key, wire):
         delivery_error = []
         delivered = [False]
 
@@ -295,7 +330,6 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
             if err is not None:
                 delivery_error.append(err)
 
-        encoded_key = key.encode('utf-8') if isinstance(key, str) else key
         with lock:
             producer.produce(topic, key=encoded_key, value=wire, on_delivery=on_delivery)
             remaining = producer.flush(3.0)
@@ -303,6 +337,13 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
             raise OSError(f'Kafka feedback delivery failed: {delivery_error[0]}')
         if remaining or not delivered[0]:
             raise OSError('Kafka feedback delivery timed out')
+
+    def _send(topic, key, wire):
+        encoded_key = key.encode('utf-8') if isinstance(key, str) else key
+        if has_poll:
+            _send_with_poll(topic, encoded_key, wire)
+        else:
+            _send_with_flush(topic, encoded_key, wire)
 
     async def publish(topic, key, message):
         wire = json.dumps(message, ensure_ascii=False, allow_nan=False).encode('utf-8')

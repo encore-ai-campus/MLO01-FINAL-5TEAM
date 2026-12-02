@@ -76,8 +76,10 @@ async def conversion_resources(app):
     if dsn:
         await state.conversion_models.get()
         try:
+            max_pool = int(os.getenv('CONVERSION_DB_POOL_MAX', '16'))
+            min_pool = min(int(os.getenv('CONVERSION_DB_POOL_MIN', '2')), max_pool)
             state.conversion_pool = AsyncConnectionPool(
-                dsn, min_size=0, max_size=int(os.getenv('CONVERSION_DB_POOL_MAX', '4')),
+                dsn, min_size=min_pool, max_size=max_pool,
                 timeout=2, kwargs={'autocommit': True, 'connect_timeout': 2},
                 open=False,
             )

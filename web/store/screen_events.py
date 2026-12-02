@@ -30,7 +30,7 @@ RETRY_SECONDS = 600
 PUBLISH_LEASE_MS = 10_000
 RESPONSE_SECONDS = 2
 DELIVERY_SECONDS = 3
-PUBLISH_WORKERS = 4
+PUBLISH_WORKERS = max(1, int(os.environ.get("BEHAVIOR_PUBLISH_WORKERS", "32")))
 _slots = BoundedSemaphore(PUBLISH_WORKERS)
 _workers = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="screen-behavior")
 _producer_lock = Lock()
@@ -96,6 +96,8 @@ def _create_producer():
     return KafkaProducer(
         bootstrap_servers=servers, client_id="django-screen",
         acks="all", enable_idempotence=True, allow_auto_create_topics=False,
+        linger_ms=max(0, int(os.environ.get("KAFKA_PRODUCER_LINGER_MS", "5"))),
+        batch_size=max(1024, int(os.environ.get("KAFKA_PRODUCER_BATCH_SIZE", "65536"))),
         api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=1500,
         delivery_timeout_ms=DELIVERY_SECONDS * 1000,
     )

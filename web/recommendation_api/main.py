@@ -275,7 +275,7 @@ def create_app(lifespan=serving_lifespan):
         from fallback_popularity import FallbackPopularity
 
         timeout = float(os.getenv('REC_REQUEST_TIMEOUT_S', '4.5'))
-        slots = int(os.getenv('REC_RANK_CONCURRENCY', '1'))
+        slots = int(os.getenv('REC_RANK_CONCURRENCY', '4'))
         if not math.isfinite(timeout) or timeout <= 0 or slots < 1:
             raise ValueError('Invalid recommendation deadline or ranking concurrency')
         state = app.state

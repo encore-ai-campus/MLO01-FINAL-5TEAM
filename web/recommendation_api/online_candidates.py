@@ -1,6 +1,12 @@
 """Read the catalog and candidate batch features at the pinned feature read time."""
 
+import asyncio
+from collections import OrderedDict
 from datetime import datetime
+import os
+import random
+from time import monotonic
+from types import MappingProxyType
 
 from online_features import OnlineFeatureReadError, read_candidate_features
 from serving_tasks import PersonalizationSkipped
@@ -46,6 +52,55 @@ def _batch_metadata(batch):
 class CandidateInputs:
     def __init__(self):
         self.order_columns = None
+        self._catalog_cache = OrderedDict()
+        self._catalog_cache_max = 256
+        self._cand_feat_cache = OrderedDict()
+        self._cand_feat_cache_max = 256
+        self._pub_cache = OrderedDict()
+        self._inflight_catalog = {}
+        self._inflight_cand_feat = {}
+        ttl = float(os.getenv("REC_CATALOG_CACHE_TTL_S", "5.0"))
+        self._catalog_cache_ttl = ttl if ttl > 0 else 0.0
+
+    def _lru_get(self, cache, key):
+        if self._catalog_cache_ttl <= 0:
+            return None
+        entry = cache.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if monotonic() >= expires_at:
+            cache.pop(key, None)
+            return None
+        cache.move_to_end(key)
+        return value
+
+    def _lru_put(self, cache, max_size, key, value):
+        if self._catalog_cache_ttl <= 0:
+            return
+        # Stagger per-worker expiry slightly to avoid cross-worker cache stampedes.
+        ttl = self._catalog_cache_ttl * (0.9 + 0.2 * random.random())
+        cache[key] = (monotonic() + ttl, value)
+        cache.move_to_end(key)
+        while len(cache) > max_size:
+            cache.popitem(last=False)
+
+    def _publication_summary(self, publication, read_at):
+        cutoff_ok = _time(publication.cutoff) <= read_at
+        if not cutoff_ok:
+            return None, MappingProxyType({}), frozenset()
+        cache_key = (id(publication), publication.run, publication.version, publication.cutoff)
+        cached = self._pub_cache.get(cache_key)
+        if cached is not None:
+            self._pub_cache.move_to_end(cache_key)
+            return cached
+        published = MappingProxyType({int(row["product_id"]): row["buyer_count"] for row in publication.overall})
+        entry = (publication.cutoff, published, frozenset(published.keys()))
+        self._pub_cache[cache_key] = entry
+        self._pub_cache.move_to_end(cache_key)
+        while len(self._pub_cache) > 32:
+            self._pub_cache.popitem(last=False)
+        return entry
 
     async def _columns(self, cursor):
         if self.order_columns is None:
@@ -59,6 +114,24 @@ class CandidateInputs:
                 raise PersonalizationSkipped("catalog_unavailable")
         return self.order_columns
 
+    async def _coalesced(self, inflight, key, factory):
+        pending = inflight.get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        inflight[key] = future
+        try:
+            result = await factory()
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            if not future.done():
+                future.set_exception(exc)
+            raise
+        finally:
+            inflight.pop(key, None)
+
     async def __call__(self, request, bundle, snapshot, rows):
         state = request.app.state
         read_at = snapshot["feature_read_at"]
@@ -66,55 +139,92 @@ class CandidateInputs:
         candidate_limit = bundle.assets.policy["candidate_limit"]
         last_product = int(snapshot["current_events"][-1]["product_id"])
         source_ids = {int(row["product_id"]) for row in (*snapshot["current_events"], *snapshot["prior_interest"])}
-        async with state.relation_pool.connection() as conn, conn.transaction(), conn.cursor() as cursor:
-            # Match the anchor and candidate metadata even if a past observation is inserted mid-request.
-            await cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            # Column identifiers come exclusively from the two supported catalog layouts.
-            observed, source, sequence = await self._columns(cursor)
-            order = f"{observed} DESC, {source} DESC, {sequence} DESC"
-            await cursor.execute(f"""
-                SELECT COALESCE(NULLIF(category_code, ''), category_id::text)
-                FROM catalog.product_history WHERE product_id = %s AND {observed} <= %s
-                ORDER BY {order} LIMIT 1
-            """, (last_product, read_at))
-            anchor = await cursor.fetchone()
-            if anchor is None:
-                raise PersonalizationSkipped("anchor_product_unavailable")
+        live = snapshot["replay_status"] == "no_replay"
+        publication = state.fallback.snapshot_for(snapshot["replay_run_id"], None if live else read_at)
+        # The overall publication counts distinct buyers per product. Category counts
+        # have a different grouping, and DE's generic Redis "popularity" has no unit.
+        popularity_cutoff, published, published_ids = self._publication_summary(publication, read_at)
+        wanted = source_ids | published_ids | {item for neighbors in rows.values() for item, _ in neighbors}
+        read_at_key = read_at.isoformat() if isinstance(read_at, datetime) else str(read_at)
+        cache_key = (
+            read_at_key,
+            last_product,
+            tuple(sorted(wanted)),
+            tuple(sorted(int(item) for item in excluded)),
+            candidate_limit,
+        )
+        cached = self._lru_get(self._catalog_cache, cache_key)
+        if cached is not None:
+            anchor_category, catalog, catalog_keys = cached
             if not snapshot.get("category_key"):
-                snapshot["category_key"] = anchor[0]
-            live = snapshot["replay_status"] == "no_replay"
-            publication = state.fallback.snapshot_for(snapshot["replay_run_id"], None if live else read_at)
-            popularity_cutoff = publication.cutoff if _time(publication.cutoff) <= read_at else None
-            # The overall publication counts distinct buyers per product. Category counts
-            # have a different grouping, and DE's generic Redis "popularity" has no unit.
-            published = {int(row["product_id"]): row["buyer_count"] for row in publication.overall} if popularity_cutoff else {}
-            wanted = source_ids | set(published) | {item for neighbors in rows.values() for item, _ in neighbors}
-            await cursor.execute(f"""
-                WITH wanted(product_id) AS (
-                    SELECT unnest(%s::bigint[])
-                    UNION
-                    (SELECT DISTINCT product_id FROM catalog.product_history
-                     WHERE {observed} <= %s AND NOT (product_id = ANY(%s::bigint[]))
-                     ORDER BY product_id LIMIT %s)
-                )
-                SELECT w.product_id, h.category, h.brand, h.price, h.observed
-                FROM wanted w CROSS JOIN LATERAL (
-                    SELECT COALESCE(NULLIF(category_code, ''), category_id::text, 'unknown') AS category,
-                           COALESCE(NULLIF(brand, ''), 'unknown') AS brand, NULLIF(price, 0) AS price,
-                           {observed} AS observed
-                    FROM catalog.product_history
-                    WHERE product_id = w.product_id AND {observed} <= %s ORDER BY {order} LIMIT 1
-                ) h
-            """, (list(wanted), read_at, [int(item) for item in excluded], candidate_limit, read_at))
-            catalog = {pid: {"category": cat, "brand": brand, "price": price, "as_of": at}
-                       for pid, cat, brand, price, at in await cursor.fetchall()}
+                snapshot["category_key"] = anchor_category
+        else:
+            async def fetch_catalog():
+                async with state.relation_pool.connection() as conn, conn.transaction(), conn.cursor() as cursor:
+                    # Match the anchor and candidate metadata even if a past observation is inserted mid-request.
+                    await cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    # Column identifiers come exclusively from the two supported catalog layouts.
+                    observed, source, sequence = await self._columns(cursor)
+                    order = f"{observed} DESC, {source} DESC, {sequence} DESC"
+                    await cursor.execute(f"""
+                        SELECT COALESCE(NULLIF(category_code, ''), category_id::text)
+                        FROM catalog.product_history WHERE product_id = %s AND {observed} <= %s
+                        ORDER BY {order} LIMIT 1
+                    """, (last_product, read_at))
+                    anchor = await cursor.fetchone()
+                    if anchor is None:
+                        raise PersonalizationSkipped("anchor_product_unavailable")
+                    await cursor.execute(f"""
+                        WITH wanted(product_id) AS (
+                            SELECT unnest(%s::bigint[])
+                            UNION
+                            (SELECT DISTINCT product_id FROM catalog.product_history
+                             WHERE {observed} <= %s AND NOT (product_id = ANY(%s::bigint[]))
+                             ORDER BY product_id LIMIT %s)
+                        )
+                        SELECT w.product_id, h.category, h.brand, h.price, h.observed
+                        FROM wanted w CROSS JOIN LATERAL (
+                            SELECT COALESCE(NULLIF(category_code, ''), category_id::text, 'unknown') AS category,
+                                   COALESCE(NULLIF(brand, ''), 'unknown') AS brand, NULLIF(price, 0) AS price,
+                                   {observed} AS observed
+                            FROM catalog.product_history
+                            WHERE product_id = w.product_id AND {observed} <= %s ORDER BY {order} LIMIT 1
+                        ) h
+                    """, (list(wanted), read_at, [int(item) for item in excluded], candidate_limit, read_at))
+                    frozen_catalog = MappingProxyType({
+                        pid: MappingProxyType({"category": cat, "brand": brand, "price": price, "as_of": at})
+                        for pid, cat, brand, price, at in await cursor.fetchall()
+                    })
+                    entry = (anchor[0], frozen_catalog, tuple(sorted(frozen_catalog.keys())))
+                self._lru_put(self._catalog_cache, self._catalog_cache_max, cache_key, entry)
+                return entry
 
-        try:
-            client = state.online_stores[1 if live else 0]
-            batches = await read_candidate_features(client, catalog, state.feature_definition_version)
-            candidate_batches = _candidate_publications(batches, read_at)
-        except (OnlineFeatureReadError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-            raise PersonalizationSkipped("candidate_features_unavailable") from exc
+            anchor_category, catalog, catalog_keys = await self._coalesced(self._inflight_catalog, cache_key, fetch_catalog)
+            if not snapshot.get("category_key"):
+                snapshot["category_key"] = anchor_category
+
+        feat_key = (
+            1 if live else 0,
+            state.feature_definition_version,
+            read_at_key,
+            catalog_keys,
+        )
+        cached_batches = self._lru_get(self._cand_feat_cache, feat_key)
+        if cached_batches is not None:
+            candidate_batches = [dict(item) for item in cached_batches]
+        else:
+            async def fetch_cand_features():
+                try:
+                    client = state.online_stores[1 if live else 0]
+                    batches = await read_candidate_features(client, catalog, state.feature_definition_version)
+                    parsed = _candidate_publications(batches, read_at)
+                except (OnlineFeatureReadError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+                    raise PersonalizationSkipped("candidate_features_unavailable") from exc
+                frozen_batches = tuple(dict(item) for item in parsed)
+                self._lru_put(self._cand_feat_cache, self._cand_feat_cache_max, feat_key, frozen_batches)
+                return frozen_batches
+
+            candidate_batches = [dict(item) for item in await self._coalesced(self._inflight_cand_feat, feat_key, fetch_cand_features)]
         if candidate_batches and (popularity_cutoff is None or
                                   _time(candidate_batches[0]["as_of"]) != _time(popularity_cutoff)):
             # A warming worker may still have the image's base list for a different week.
