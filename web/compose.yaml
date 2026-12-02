@@ -28,6 +28,7 @@ services:
   web:
     image: team5-web:dev
     build: .
+    command: ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn cartsite.wsgi:application --bind 0.0.0.0:8000 --workers ${GUNICORN_WORKERS:-2} --threads ${GUNICORN_THREADS:-2} --timeout ${GUNICORN_TIMEOUT:-30} --keep-alive 5"]
     depends_on:
       db:
         condition: service_healthy

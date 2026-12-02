@@ -4,7 +4,7 @@ ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#8485e321b85fdaef37
 FROM python:3.12-slim
 ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 WEB_CONCURRENCY=2 REC_DB_POOL_MIN=4 REC_DB_POOL_MAX=16 REC_RANK_CONCURRENCY=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 WEB_CONCURRENCY=2 REC_DB_POOL_MIN=2 REC_DB_POOL_MAX=4 REC_RANK_CONCURRENCY=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
