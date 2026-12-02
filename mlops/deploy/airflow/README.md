@@ -61,3 +61,19 @@ docker compose -f mlops/checks/version_stack.yaml exec -T airflow-check airflow 
 # common_model_retraining 등록을 확인한 뒤 실행한다.
 docker compose -f mlops/checks/version_stack.yaml exec -T airflow-check python -m mlops.checks.check_airflow
 ```
+
+### 2026-12-02 추천 워커의 감사·게시 정책 검증 (#154)
+
+로컬 `common_model_retraining`에서 #149 병합본(`3b7ac80`)의 `ml.retraining.recommendation_worker:create_worker`와 `ml.retraining.recommendation_inputs:create_inputs`를 실행했다. 합성 행동·요청 파일을 내보낸 Delta 버전을 Soda로 검사하고, #141의 게시기(`f80d880`)로 같은 실행의 감사 행을 S3에 저장했다.
+
+| 확인 항목 | 실행 결과 |
+|---|---|
+| 실행 ID / 스냅샷 / 감사 시도 | `local-rec149-lh8e78t2` / `snapshot-local-rec149-lh8e78t2` / `1` |
+| 감사와 학습 입력 | 품질 검사 10건 모두 통과. DAG가 읽은 감사 행, 학습 요청, 입력 명세의 `delta_versions`는 모두 `{"silver_behavior": 0}` |
+| 입력 명세 SHA-256 | `d774c4f683224228cf97c785aefa48c82a956c88c8ddc258a634418c2cc2a1c6` (워커에 지정한 해시와 일치) |
+| 추천 정책 | 입력 명세의 `publication.policy`와 워커가 저장한 `publication.json`의 정책 전체가 일치. `recommendation_limit`은 JSON 정수 `10` |
+| 추천 태스크 | `gate`, `prepare`, `relations`, `train`, `compare`, `register`, `apply` 모두 `success`. 최종 반환값은 `defer` |
+
+추천 워커는 관계표를 적재하고 LightGBM 학습·비교를 마쳤다. 구매 정답이 있는 평가 요청은 4건으로 최소 기준 100건에 미달해 게시를 보류했다. 이 실행에서 새로 등록된 추천 모델은 0개이며 배포용 `policy.json`도 생성되지 않았다.
+
+공통 DAG 전체 상태는 `failed`였다. 로컬 환경에 203번 구매 워커를 설정하지 않아 `conversion_model.prepare`가 실패했다. 팀 공식 모델의 게시와 쇼핑 API 로딩은 177번·202번 준비 후 검수할 항목이다.
