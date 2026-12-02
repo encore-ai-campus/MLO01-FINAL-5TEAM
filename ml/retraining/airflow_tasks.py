@@ -1,12 +1,42 @@
 """Attach model-owned tasks to the infra-owned Airflow 3 DAG."""
 
+import os
+
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
-    validate_training_input,
+    utc, validate_training_input,
 )
 
 
-def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None):
+def claim_training_cutoff(context, selected):
+    """Bind a model/cutoff to one ML run using the existing immutable object writer.
+
+    This is training evidence, not a new scheduler or publication lock. The shared
+    DAG still serializes tasks; retries of this run reuse its verified candidate.
+    """
+    import boto3
+    from ml.conversion_model.models.logistic.bundle_registry import encode
+    from ml.trial_registry import put_once
+
+    model = context["model"]
+    if model not in {"conversion_model", "rec_model"}:
+        raise ValueError("Unknown model")
+    cutoff = utc(context["cutoff_utc"]).isoformat()
+    prefix = os.environ["MODEL_PREFIX"].strip("/")
+    bucket = os.environ["MODEL_BUCKET"]
+    if not prefix or not bucket.strip():
+        raise ValueError("Expected the existing shared model bucket and prefix")
+    frozen = {**context, "cutoff_utc": cutoff}
+    if frozen.get("previous_cutoff_utc") is not None:
+        frozen["previous_cutoff_utc"] = utc(frozen["previous_cutoff_utc"]).isoformat()
+    # Deliberately exclude run/snapshot/sample IDs from the key: changing them
+    # must not allow a second run at the same cutoff.
+    key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
+    put_once(boto3.client("s3"), bucket, key,
+             encode({"request": frozen, "selection": selected}))
+
+
+def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):
     """Build one model path. request/audit can be upstream XComs. worker's methods run in the task worker."""
     from airflow.sdk import get_current_context, task, task_group
 
@@ -27,7 +57,11 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
 
         @task
         def prepare(context):
-            return validate_training_input(context, worker.training_input(context))
+            selected = validate_training_input(context, worker.training_input(context))
+            # The isolated scheduler fixture supplies a no-I/O claim; the shared
+            # team DAG uses the immutable S3 evidence writer by default.
+            (claim_training_cutoff if claim_cutoff is None else claim_cutoff)(context, selected)
+            return selected
 
         @task
         def relations(context, selected):

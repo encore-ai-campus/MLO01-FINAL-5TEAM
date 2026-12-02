@@ -1,7 +1,44 @@
 """Time provenance shared by the PostgreSQL importer and trial model registration."""
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 from pathlib import Path, PureWindowsPath
+import re
+
+
+FROZEN_RELATION_FORMAT = 'ml-frozen-relations-v1'
+
+
+def identity_sha256(value):
+    """Canonical hash of actual ML export provenance, never an event-database hash."""
+    return sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                             ensure_ascii=False, allow_nan=False).encode('utf-8')).hexdigest()
+
+
+def frozen_relation_version(identity):
+    return 'cf-ml-' + identity_sha256(identity)
+
+
+def _check_frozen_relation(manifest, report, boundary):
+    if (manifest.get('relation_export_format') != FROZEN_RELATION_FORMAT
+            or report.get('relation_export_format') != FROZEN_RELATION_FORMAT):
+        raise ValueError('Unsupported or mismatched frozen ML relation format')
+    identity = manifest['relation_identity']
+    expected = {'input_manifest_sha256': manifest['data_version'], 'sample': manifest['sample'],
+                'cutoff_ts': boundary, 'policy_sha256': identity_sha256(report['policy']),
+                'neighbors_json_sha256': manifest['checksums']['neighbors.json'], 'support': report['support']}
+    version = frozen_relation_version(expected)
+    bundle_id = f"{boundary}-{version}-{manifest['sample']}"
+    if (identity != expected or report['relation_identity'] != expected
+            or manifest['retriever_version'] != version or report['retriever_version'] != version
+            or manifest['bundle_version'] != 'replay-' + bundle_id
+            or report['bundle_version'] != manifest['bundle_version']
+            or report['bundle'] != bundle_id or report['sample'] != manifest['sample']
+            or report['relation_csv_sha256'] != manifest['checksums']['item_neighbors.csv']
+            or 'event_db_sha256' in manifest or 'event_db_sha256' in report
+            or any(not isinstance(expected[key], str) or not re.fullmatch(r'[0-9a-f]{64}', expected[key])
+                   for key in ('input_manifest_sha256', 'policy_sha256', 'neighbors_json_sha256'))):
+        raise ValueError('Frozen ML relation report does not match the export')
 
 
 def read_generation_report(bundle):
@@ -36,7 +73,9 @@ def relation_times(manifest, report):
             or report['manifest_sha256'] != manifest['data_version']):
         raise ValueError('Relation generation report does not match the export')
     boundary = snapshots[0]['cutoff_ts']
-    if 'event_db_sha256' in manifest or 'relation_rows' in manifest:
+    if 'relation_export_format' in manifest or 'relation_export_format' in report:
+        _check_frozen_relation(manifest, report, boundary)
+    elif 'event_db_sha256' in manifest or 'relation_rows' in manifest:
         if (report['retriever_version'] != version or report['bundle_version'] != manifest['bundle_version']
                 or report['event_db_sha256'] != manifest['event_db_sha256']
                 or report['relation_csv_sha256'] != manifest['checksums']['item_neighbors.csv']

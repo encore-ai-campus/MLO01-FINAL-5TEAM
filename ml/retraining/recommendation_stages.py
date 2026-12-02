@@ -11,6 +11,9 @@ from tempfile import TemporaryDirectory
 from ml.retraining.steps import development_window, population_digest, recommendation_window, training_commit, utc, validate_training_input
 
 
+COMPARISON_RECOMMENDATION_LIMIT = 10
+
+
 def runtime(layout):
     """Use the existing ranker, rules and serving order of the selected source tree."""
     if layout == "dev":
@@ -47,11 +50,12 @@ def checked_query(q, names, policy, allowed_users):
         raise ValueError("Expected up to 100 distinct candidates with ordered float32 inputs")
 
 
-def reconstructed_query(q, layout):
+def reconstructed_query(q, layout, *, replay=None):
     """Verify provider arrays against the serving candidate path before fitting or scoring."""
     import numpy as np
     from ml.rec_model.price_inputs.team_training import prepare_team_training_request
     from ml.rec_model.data_prep.team_sessions import iter_team_events
+    from ml.retraining.request_replay import EventPrefix, RequestReplay
     if layout == "dev":
         from ml.rec_model.price_policy import PriceState
         from ml.rec_model.hybrid_replay import attach_context
@@ -62,35 +66,50 @@ def reconstructed_query(q, layout):
     if not isinstance(evidence, dict):
         raise ValueError("Missing team reconstruction input; offline arrays cannot train a serving candidate")
     rows = evidence["rows"]
-    if not isinstance(rows, (list, tuple)) or not rows:
+    if not isinstance(rows, (list, tuple, EventPrefix)) or not rows:
         raise ValueError("Expected a frozen event prefix for team reconstruction")
     read_at = evidence.get("feature_read_at")
-    prior, rebuilt = prepare_team_training_request(
-        rows, q["request_id"], evidence["config"], evidence["neighbors"],
-        browser_purchases=evidence["browser_purchases"], interest_batches=evidence["interest_batches"],
-        feature_read_at=read_at)
+    event_id = q.get("event_id", q["request_id"])
+    compact = isinstance(rows, EventPrefix)
+    if compact:
+        if layout != "dev":
+            raise ValueError("Shared ML event prefixes require the dev source layout")
+        replay = replay or RequestReplay(rows.history, evidence["config"])
+        prior, rebuilt = replay.prepare(rows, event_id, evidence["neighbors"],
+            browser_purchases=evidence["browser_purchases"], interest_batches=evidence["interest_batches"],
+            feature_read_at=read_at)
+    else:
+        prior, rebuilt = prepare_team_training_request(
+            rows, event_id, evidence["config"], evidence["neighbors"],
+            browser_purchases=evidence["browser_purchases"], interest_batches=evidence["interest_batches"],
+            feature_read_at=read_at)
     if (str(prior.user) != str(q["user"]) or prior.session_id != q.get("session_id")
             or prior.as_of != q["as_of"]):
         raise ValueError("Reconstructed request identity or read time differs")
-    state = PriceState(evidence["config"])
-    request = None
-    for event in iter_team_events(rows):
-        if read_at is not None and event.ts > read_at:
-            break
-        state.observe(event)
-        if event.event_id == q["request_id"]:
-            request = event
-            if read_at is None:
+    if not compact:
+        state = PriceState(evidence["config"])
+        request = None
+        for event in iter_team_events(rows):
+            if read_at is not None and event.ts > read_at:
                 break
-    attach_context(state, request, rebuilt)
+            state.observe(event)
+            if event.event_id == event_id:
+                request = event
+                if read_at is None:
+                    break
+        attach_context(state, request, rebuilt)
     if (q["items"] != rebuilt["items"] or q.get("sources") != rebuilt["sources"]
             or not np.array_equal(q["features"], rebuilt["features"])
             or ("extra_features" in q and not np.array_equal(q["extra_features"], rebuilt["extra_features"]))):
         raise ValueError("Candidate IDs, order, sources or inputs differ from team reconstruction")
     # Bind even input changes which happen to produce the same feature matrix on this request.
-    raw = {**evidence, "rows": [[asdict(event), session] for event, session in rows],
-           "interest_batches": [asdict(batch) for batch in evidence["interest_batches"]]}
-    return {**q, **rebuilt, "team_input_sha256": digest_json(raw)}
+    if compact:
+        digest, schema = replay.evidence_digest(evidence, event_id), "ml-event-prefix-v2"
+    else:
+        raw = {**evidence, "rows": [[asdict(event), session] for event, session in rows],
+               "interest_batches": [asdict(batch) for batch in evidence["interest_batches"]]}
+        digest, schema = digest_json(raw), "inline-json-v1"
+    return {**q, **rebuilt, "team_input_sha256": digest, "team_input_digest_version": schema}
 
 
 def sample_ids(provider, context, expected_sha):
@@ -121,6 +140,7 @@ def write_json(path, value):
 def update_query_digest(digest, q, *, extra=False):
     header = [q[k] for k in ("request_id", "user", "as_of", "truth_final_at", "retriever_version",
                              "retriever_ready_at", "items")]
+    header.extend([q.get("event_id", q["request_id"]), q["session_id"]])
     digest.update(json.dumps([header, sorted(q["truth"])], allow_nan=False).encode() + b"\n")
     digest.update(q["features"].tobytes(order="C"))
     digest.update(q["team_input_sha256"].encode() + b"\n")
@@ -162,6 +182,7 @@ class RecommendationStages:
 
     def train(self, context, selected, retriever):
         import numpy as np
+        from ml.retraining.request_replay import reconstruct_many
         commit = training_commit(context)
         validate_training_input(context, selected)
         if context["model"] != "rec_model" or not isinstance(retriever, str) or not retriever:
@@ -174,8 +195,9 @@ class RecommendationStages:
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
         if not training or not validation or not split < cutoff:
             raise ValueError("Need distinct training and early-stopping windows")
-        training = [reconstructed_query(q, self.layout) for q in training]
-        validation = [reconstructed_query(q, self.layout) for q in validation]
+        training_count = len(training)
+        reconstructed = reconstruct_many([*training, *validation], self.layout)
+        training, validation = reconstructed[:training_count], reconstructed[training_count:]
         seen = set()
         input_hash = sha256()
         timing = {}
@@ -212,12 +234,15 @@ class RecommendationStages:
         training_end = timing["training"]["last_raw_session_event_for_rankable_groups_utc"]
         if utc(training_end) != utc(selected["last_training_event_utc"]):
             raise ValueError("Reported training event differs from actual rankable training groups")
+        if hasattr(self.provider, "verify_inputs"):
+            self.provider.verify_inputs(context)
         self.directory.mkdir(parents=True, exist_ok=True)
         candidate = self.directory / "candidate"
         binding = {key: context[key] for key in ("run_id", "current_version", "sample_version", "snapshot_id",
                                                   "delta_versions", "cutoff_utc")}
         binding.update(retriever_version=retriever, features=names, price_policy=policy,
                        input_route="team", reconstruction="prepare_team_training_request",
+                       team_input_digest_versions=sorted({q["team_input_digest_version"] for q in reconstructed}),
                        sample_user_list_sha256=selected["sample_user_list_sha256"], validation_start_utc=split_utc,
                        training_input_sha256=input_hash.hexdigest(), selection_sha256=digest_json(selected),
                        seed=self.seed, threads=self.threads, layout=self.layout,
@@ -237,6 +262,8 @@ class RecommendationStages:
             after = restored.predict(probe, num_threads=1)
             if not np.isfinite(before).all() or not np.array_equal(before, after):
                 raise ValueError("Saved ranker scores changed on reload")
+            if hasattr(self.provider, "verify_inputs"):
+                self.provider.verify_inputs(context)
             receipt = {**binding, "ranker_sha256": digest, "fit": fit_stats,
                        "probe_distinct_scores": int(np.unique(before).size)}
             version = digest_json(receipt)
@@ -246,6 +273,7 @@ class RecommendationStages:
 
     def compare(self, context, candidate):
         from ml.rec_model.evaluation.comparison import paired_interval, read_results
+        from ml.retraining.request_replay import reconstruct_many
         names, policy, _, rules, hybrid, order = runtime(self.layout)
         root = self.directory / "candidate"
         binding = {key: context[key] for key in ("run_id", "current_version", "sample_version", "snapshot_id",
@@ -278,9 +306,10 @@ class RecommendationStages:
             with ExitStack() as stack:
                 sinks = {k: stack.enter_context(p.open("x", encoding="utf-8", newline="\n")) for k, p in files.items()}
                 count = 0
-                for base, trial in self.provider.evaluation_queries(context, current["retriever_version"],
-                                                                     receipt["retriever_version"]):
-                    base, trial = (reconstructed_query(q, self.layout) for q in (base, trial))
+                pairs = list(self.provider.evaluation_queries(context, current["retriever_version"],
+                                                               receipt["retriever_version"]))
+                rebuilt = reconstruct_many([q for pair in pairs for q in pair], self.layout)
+                for base, trial in zip(rebuilt[::2], rebuilt[1::2]):
                     for q, version in ((base, current["retriever_version"]), (trial, receipt["retriever_version"])):
                         checked_query(q, names, policy, users)
                         update_query_digest(input_hash, q, extra=True)
@@ -299,9 +328,11 @@ class RecommendationStages:
                                            ("old_bundle", base, old), ("new_bundle", trial, new)):
                         scores = rules(q) if ranker is None else hybrid(ranker, q)
                         line = {"request_id": q["request_id"], "user": q["user"], "candidate_ids": q["items"],
-                                "ranked_ids": order(q, "ranker", scores, k=10),
+                                "ranked_ids": order(q, "ranker", scores, k=COMPARISON_RECOMMENDATION_LIMIT),
                                 "eligible_purchase_ids": sorted(q["truth"])}
                         sinks[key].write(json.dumps(line, allow_nan=False) + "\n")
+            if hasattr(self.provider, "verify_inputs"):
+                self.provider.verify_inputs(context)
             binding = {"candidate": candidate, "current": {k: v for k, v in current.items() if k != "ranker_path"},
                        "period": period, "inputs": input_hash.hexdigest(), "repeats": self.repeats, "seed": self.seed}
             output_names = [path.name for path in files.values()] + ["report.json"]

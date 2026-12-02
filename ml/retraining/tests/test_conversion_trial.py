@@ -55,11 +55,12 @@ class ConversionTrialTest(unittest.TestCase):
             metadata = read_json(data / "snapshot.json")
             config = read_json(DEFAULT_CONFIG)
             spec = {"request": {**request("conversion_model"), "cutoff_utc": config["validation_period_utc"][1],
-                                "previous_cutoff_utc": None, "delta_versions": {"behavior_clean": 0}},
-                    "quality_audit": quality(), "evaluation_period_utc": config["development_evaluation_period_utc"],
+                                "previous_cutoff_utc": None, "delta_versions": {"silver_behavior": 0}},
+                    "quality_audit": {**quality(), "delta_versions": {"silver_behavior": 0}},
+                    "evaluation_period_utc": config["development_evaluation_period_utc"],
                     "training": {**config, "training_bps": {"logistic": 200}, "validation_bps": 200}}
             output = Path(tmp) / "trial"
-            for change in ({"snapshot_id": "other"}, {"delta_versions": {"behavior_clean": False}}):
+            for change in ({"snapshot_id": "other"}, {"delta_versions": {"silver_behavior": False}}):
                 with self.subTest(change=change):
                     write_json(data / "snapshot.json", {**metadata, **change})
                     with self.assertRaisesRegex(ValueError, "snapshot|Delta"):

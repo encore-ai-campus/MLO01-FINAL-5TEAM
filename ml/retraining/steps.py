@@ -39,19 +39,21 @@ def training_commit(context):
     return value
 
 
-def delta_versions(record):
+def delta_versions(record, *, source="Training input"):
     tables = record.get("delta_versions")
     if not isinstance(tables, dict) or not tables or any(
         not isinstance(name, str) or not name.strip() or type(version) is not int or version < 0
         for name, version in tables.items()
     ):
-        raise ValueError("Expected a pinned Delta version for each training input")
+        raise ValueError(f"{source} must provide delta_versions mapping Delta table names to nonnegative integers")
     return tables
 
 
 def run_inputs(request, audit, targets):
     """Pin the replay cutoff and the evaluated Delta snapshot for all downstream tasks."""
-    if (not request.get("run_id") or not request.get("snapshot_id") or not request.get("current_version")
+    if not isinstance(request.get("run_id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]+", request["run_id"]):
+        raise ValueError("run_id must contain only ASCII letters, digits, underscores or hyphens")
+    if (not request.get("snapshot_id") or not request.get("current_version")
             or request["model"] not in {"rec_model", "conversion_model"}):
         raise ValueError("Missing run, snapshot or model")
     cutoff = utc(request["cutoff_utc"])
@@ -63,7 +65,8 @@ def run_inputs(request, audit, targets):
             or type(audit.get("passed_checks")) is not int or audit["passed_checks"] != audit["evaluated_checks"]
             or type(audit.get("failed_checks")) is not int or audit["failed_checks"] != 0):
         raise ValueError("Quality audit missing, failed or incomplete")
-    delta_versions(request)
+    if delta_versions(audit, source="Quality audit") != delta_versions(request, source="Training request"):
+        raise ValueError("Quality audit Delta tables or versions differ from the training request")
     if targets["T-RET-06"]["max_active_runs"] != 1:
         raise ValueError("Only one shared run may be active")
     mode = request["mode"]
