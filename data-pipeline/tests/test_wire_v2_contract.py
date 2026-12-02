@@ -29,7 +29,8 @@ class WireContractTests(unittest.TestCase):
                 connect_redis()
 
     def test_bootstrap_and_clock_use_shared_connection(self):
-        for path in ('data09/bootstrap_state.py', 'reco/replay_parquet.py'):
+        for path in ('data09/bootstrap_state.py', 'reco/replay_parquet.py',
+                     'data06/dashboard.py', 'data06/verify.py'):
             tree = ast.parse((ROOT / path).read_text())
             calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
             self.assertIn('connect_redis', calls, path)
@@ -58,7 +59,9 @@ class SparkWireVersionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from pyspark.sql import SparkSession
-        cls.spark = SparkSession.builder.master('local[1]').config('spark.ui.enabled', 'false').getOrCreate()
+        cls.spark = (SparkSession.builder.master('local[1]')
+                     .config('spark.ui.enabled', 'false')
+                     .config('spark.sql.session.timeZone', 'UTC').getOrCreate())
 
     @classmethod
     def tearDownClass(cls):
@@ -81,9 +84,11 @@ class SparkWireVersionTests(unittest.TestCase):
         raw = self.spark.createDataFrame([(0, 0, json.dumps(event))], 'partition int, offset long, value string')
         result = parsed_actions(raw, include_web=True).first()
         self.assertEqual(result.event.event_time, expected)
-        stored = behavior_rows(raw, 'test').first()
+        # collect() converts TimestampType through the Python host timezone.
+        # Compare the stored instant as epoch seconds, independent of KST/UTC.
+        stored = behavior_rows(raw, 'test').selectExpr('cast(event_time_utc as long) as epoch').first()
         self.assertEqual(result.event_ms, int(parse_time(expected).timestamp() * 1000))
-        self.assertEqual(stored.event_time_utc, parse_time(expected).replace(tzinfo=None))
+        self.assertEqual(stored.epoch, int(parse_time(expected).timestamp()))
 
 
 if __name__ == '__main__':
