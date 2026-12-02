@@ -1,0 +1,171 @@
+"""Dedicated Kafka-to-Delta feedback worker for the local interface draft."""
+import argparse
+import json
+import re
+from functools import reduce
+from operator import and_
+from pathlib import Path
+
+from pyspark.sql import Window, functions as F
+
+from delta_contract import FEEDBACK, feedback_rows
+from refined import delta_merge, kafka_stream, run_query
+from stream import spark_session
+
+
+FIELDS = {
+    'log_id': 'string', 'request_id': 'string', 'replay_run_id': 'string', 'source': 'string',
+    'log_type': 'string', 'event_time': 'string', 'replay_time': 'string',
+    'user_id': 'string', 'session_id': 'string', 'model_version': 'string',
+    'feature_as_of': 'string', 'feature_revision': 'string',
+    'product_id': 'long', 'position': 'int', 'impression_id': 'string',
+    'prediction_id': 'string', 'prediction_probability': 'double',
+}
+SCHEMA = ', '.join(f'{name} {dtype}' for name, dtype in FIELDS.items())
+TIME_FIELDS = ('event_time', 'replay_time', 'feature_as_of')
+SOURCES = ('replay', 'human_demo', 'load_test')
+FAIL_AFTER_DELTA = 'INJECTED_FEEDBACK_FAILURE_AFTER_DELTA'
+
+
+def parse(frame):
+    parsed = (frame.withColumn('record', F.from_json('value', SCHEMA, {'mode': 'FAILFAST'}))
+              .select('partition', 'offset', 'broker_ms', 'key', 'record.*'))
+    for field in TIME_FIELDS:
+        parsed = parsed.withColumn(field, F.to_timestamp(field))
+    return normalize_replay_run(parsed)
+
+
+def normalize_replay_run(rows):
+    run = F.col('replay_run_id')
+    return rows.withColumn('replay_run_id', F.when(F.length(F.trim(run)) > 0, run))
+
+
+def matching_fields(left, right, fields):
+    return reduce(and_, (
+        F.col(f'{left}.{name}').eqNullSafe(F.col(f'{right}.{name}'))
+        if name == 'replay_run_id' else F.col(f'{left}.{name}') == F.col(f'{right}.{name}')
+        for name in fields
+    ))
+
+
+def validate(rows):
+    required = ('log_id', 'request_id', 'session_id', 'model_version', 'feature_revision')
+    common = (F.col('key') == F.col('log_id')) & F.col('source').isin(*SOURCES)
+    for name in required:
+        common = common & (F.length(F.trim(name)) > 0)
+    for name in TIME_FIELDS:
+        common = common & F.col(name).isNotNull()
+    product = (F.col('product_id') > 0) & (F.col('position') > 0)
+    no_prediction = F.col('prediction_id').isNull() & F.col('prediction_probability').isNull()
+    impression = ((F.col('log_type') == 'impression') & product & no_prediction
+                  & F.col('impression_id').isNull())
+    click = ((F.col('log_type') == 'click') & product & no_prediction & (F.length(F.trim('impression_id')) > 0))
+    prediction = ((F.col('log_type') == 'prediction') & (F.length(F.trim('prediction_id')) > 0)
+                  & F.col('prediction_probability').between(0.0, 1.0)
+                  & F.col('product_id').isNull() & F.col('position').isNull() & F.col('impression_id').isNull())
+    if rows.where(~F.coalesce(common & (impression | click | prediction), F.lit(False))).take(1):
+        raise ValueError('Invalid feedback record or Kafka key')
+
+
+def write_feedback(batch, path):
+    canonical = normalize_replay_run(feedback_rows(batch))
+    modern = canonical.where('schema_version IS NOT NULL')
+    valid = (F.col('schema_version').isin('1', '2') & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
+             & F.col('replay_time_utc').isNotNull()
+             & F.col('produced_at_utc').isNotNull() & F.col('raw_session_id').isNotNull()
+             & F.col('log_type').isin('impression', 'click', 'prediction'))
+    if modern.where(~F.coalesce(valid, F.lit(False))).take(1):
+        raise ValueError('Invalid feedback record for the 9.6 table')
+    keys = ('replay_run_id', 'log_id')
+    rank = Window.partitionBy(*keys).orderBy('feedback_partition', 'feedback_offset')
+    rows = canonical.withColumn('_n', F.row_number().over(rank)).where('_n = 1').drop('_n')
+    delta_merge(rows, path, keys)
+
+
+def ingest(spark, args, root):
+    checkpoint = root / 'checkpoint'
+    table = root / 'logs'
+    source = kafka_stream(spark, args, args.topic)
+
+    def process(batch, batch_id):
+        rows = parse(batch.where(F.get_json_object('value', '$.schema_version').isNull())).persist()
+        try:
+            if rows.isEmpty():
+                write_feedback(batch, root / 'feedback_raw')
+                if args.fail_after_delta and not batch.isEmpty():
+                    raise RuntimeError(FAIL_AFTER_DELTA)
+                return
+            validate(rows)
+            hashed = rows.withColumn('payload_hash', F.sha2(
+                F.to_json(F.struct(*FIELDS), {'ignoreNullFields': 'false'}), 256))
+            key_fields = ('replay_run_id', 'log_id')
+            conflict = (hashed.groupBy(*key_fields).agg(F.countDistinct('payload_hash').alias('hashes'))
+                        .where('hashes > 1').take(1))
+            if conflict:
+                raise ValueError('Conflicting payload for the same feedback log ID')
+            window = Window.partitionBy(*key_fields).orderBy('partition', 'offset')
+            canonical = (hashed.withColumn('first_copy', F.row_number().over(window))
+                         .where('first_copy = 1').drop('first_copy', 'key'))
+            if (table / '_delta_log').is_dir():
+                existing = spark.read.format('delta').load(str(table)).select(
+                    *key_fields, F.col('payload_hash').alias('stored_hash'))
+                matches = canonical.alias('new').join(existing.alias('old'),
+                    matching_fields('new', 'old', key_fields))
+                if matches.where(F.col('new.payload_hash') != F.col('old.stored_hash')).take(1):
+                    raise ValueError('Conflicting payload for the same feedback log ID')
+            delta_merge(canonical, table, key_fields)
+            write_feedback(batch, root / 'feedback_raw')
+            if args.fail_after_delta:
+                raise RuntimeError(FAIL_AFTER_DELTA)
+            print(f'FEEDBACK_COMMITTED batch={batch_id}', flush=True)
+        finally:
+            rows.unpersist()
+
+    run_query(source, checkpoint, process, args)
+
+
+def inspect(spark, root):
+    rows = spark.read.format('delta').load(str(root / 'logs'))
+    context = ('replay_run_id', 'request_id', 'source', 'session_id')
+    click = rows.where("log_type = 'click'").alias('c')
+    impression = rows.where("log_type = 'impression'").alias('i')
+    prediction = rows.where("log_type = 'prediction'").alias('p')
+    click_key = matching_fields('c', 'i', (*context, 'product_id', 'position'))
+    linked = (click.join(impression, (F.col('c.impression_id') == F.col('i.log_id'))
+                         & click_key, 'left')
+              .select('c.*', F.col('i.log_id').alias('matched_impression')))
+    predictions = prediction.select(*context, F.col('prediction_id').alias('matched_prediction_id'))
+    linked = (linked.alias('c').join(predictions.alias('p'), matching_fields('c', 'p', context), 'left')
+              .select('c.*', 'p.matched_prediction_id'))
+    for row in rows.select(*FIELDS, 'partition', 'offset').orderBy('replay_run_id', 'log_id').toLocalIterator():
+        print('FEEDBACK_ROW ' + json.dumps(row.asDict(recursive=True), default=str), flush=True)
+    for row in linked.select('replay_run_id', 'source', 'log_id', 'matched_impression',
+                             F.col('matched_prediction_id').alias('prediction_id')).orderBy(
+            'replay_run_id', 'log_id').toLocalIterator():
+        print('FEEDBACK_JOIN ' + json.dumps(row.asDict()), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--feedback-stage', choices=('ingest', 'inspect'), required=True)
+    parser.add_argument('--run-id', required=True)
+    parser.add_argument('--topic', required=True)
+    parser.add_argument('--kafka', default='kafka:9092')
+    parser.add_argument('--batch-size', type=int, default=1000)
+    parser.add_argument('--continuous', action='store_true')
+    parser.add_argument('--trigger', default='30 seconds')
+    parser.add_argument('--fail-after-delta', action='store_true')
+    args = parser.parse_args()
+    if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.batch_size <= 0:
+        parser.error('Use a lowercase run ID and a positive batch size')
+    args.benchmark_progress = False
+    root = Path('/state') / 'feedback' / args.run_id
+    root.mkdir(parents=True, exist_ok=True)
+    spark = spark_session(f'data-feedback-{args.feedback_stage}')
+    try:
+        if args.feedback_stage == 'ingest':
+            ingest(spark, args, root)
+        else:
+            inspect(spark, root)
+    finally:
+        spark.stop()

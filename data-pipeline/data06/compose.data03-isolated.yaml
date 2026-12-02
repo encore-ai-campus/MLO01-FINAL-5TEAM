@@ -1,0 +1,45 @@
+x-broker: &broker
+  environment: &broker-env
+    KAFKA_LOG_DIRS: /var/lib/kafka/data
+    KAFKA_HEAP_OPTS: -Xms512m -Xmx768m
+    KAFKA_CONTROLLER_QUORUM_FETCH_TIMEOUT_MS: 8000
+    KAFKA_BROKER_SESSION_TIMEOUT_MS: 20000
+    KAFKA_REPLICA_LAG_TIME_MAX_MS: 45000
+  logging:
+    driver: json-file
+    options: {max-size: '20m', max-file: '3'}
+
+services:
+  kafka-1:
+    <<: *broker
+    ports: !override ['127.0.0.1:39451:39092']
+    environment:
+      <<: *broker-env
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092,HOST://127.0.0.1:39451
+    volumes: [kafka1:/var/lib/kafka/data]
+  kafka-2:
+    <<: *broker
+    ports: !override ['127.0.0.1:39452:39092']
+    environment:
+      <<: *broker-env
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,HOST://127.0.0.1:39452
+    volumes: [kafka2:/var/lib/kafka/data]
+  kafka-3:
+    <<: *broker
+    ports: !override ['127.0.0.1:39453:39092']
+    environment:
+      <<: *broker-env
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,HOST://127.0.0.1:39453
+    volumes: [kafka3:/var/lib/kafka/data]
+
+volumes:
+  kafka1:
+  kafka2:
+  kafka3:
+  state: !override {}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.246.30.0/24

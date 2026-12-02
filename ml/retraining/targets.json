@@ -1,0 +1,10 @@
+{
+  "source": "docs/WBS.xlsx · 목표·예산",
+  "T-RET-02": {"rec_purchase_requests": 100, "conversion_sessions_per_label": 100},
+  "T-RET-03": {"maximum_drop": 0},
+  "T-RET-04": {"min_ap_gain": 0.01, "max_brier_increase": 0},
+  "T-RET-05": {"maximum_recall_drop": 0.01, "ndcg_ci_floor_exclusive": 0},
+  "T-RET-06": {"max_active_runs": 1},
+  "T-RET-07": {"normal_replay_hours": 168, "demo_replay_hours": 6},
+  "T-RET-08": {"ndcg_ci_floor_exclusive": 0, "minimum_ndcg_gain": null, "maximum_auxiliary_drop": null}
+}

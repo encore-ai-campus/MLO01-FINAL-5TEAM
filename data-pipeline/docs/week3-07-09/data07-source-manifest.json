@@ -1,0 +1,30 @@
+{
+  "verified_sources": [
+    {
+      "path": "data06/refined.py",
+      "sha256": "a799b64957861d56d2931a1b1b66fac1dad084399bfeb1155e2b42db18024543"
+    },
+    {
+      "path": "data06/recent_actions.py",
+      "sha256": "8df4d7cf449f82216ea31ec10ec66fdc6397db095690178972c8b7b174cc0631"
+    },
+    {
+      "path": "data06/delta_contract.py",
+      "sha256": "c226f87f9bc396d6c9b4d9c39ca99153fb89a5f115823a0200de49395b2ba853"
+    },
+    {
+      "path": "data06/feedback.py",
+      "sha256": "2c6af95eff042a62f94733a8070e01c1762fb545e2201d379c132069e5790d78"
+    },
+    {
+      "path": "data09/fallback_popularity.py",
+      "sha256": "9575de8a71bc45c8f421944239193be5587d3adabe4ea8ab3e9375e533d3e5b8"
+    },
+    {
+      "path": "data09/publish_fallback_popularity.py",
+      "sha256": "00f1cb1f09945bea99862918c8827674d38e741ad2f8d104eba4887283041b04"
+    }
+  ],
+  "verification": "verification.json",
+  "syntax_checked_python_files": 60
+}

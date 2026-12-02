@@ -1,0 +1,129 @@
+"""Attach model-owned tasks to the infra-owned Airflow 3 DAG."""
+
+import os
+
+from ml.retraining.steps import (
+    conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
+    utc, validate_training_input,
+)
+
+
+def claim_training_cutoff(context, selected):
+    """Bind a model/cutoff to one ML run using the existing immutable object writer.
+
+    This is training evidence, not a new scheduler or publication lock. The shared
+    DAG still serializes tasks; retries of this run reuse its verified candidate.
+    """
+    import boto3
+    from ml.conversion_model.models.logistic.bundle_registry import encode
+    from ml.trial_registry import put_once
+
+    model = context["model"]
+    if model not in {"conversion_model", "rec_model"}:
+        raise ValueError("Unknown model")
+    cutoff = utc(context["cutoff_utc"]).isoformat()
+    prefix = os.environ["MODEL_PREFIX"].strip("/")
+    bucket = os.environ["MODEL_BUCKET"]
+    if not prefix or not bucket.strip():
+        raise ValueError("Expected the existing shared model bucket and prefix")
+    frozen = {**context, "cutoff_utc": cutoff}
+    if frozen.get("previous_cutoff_utc") is not None:
+        frozen["previous_cutoff_utc"] = utc(frozen["previous_cutoff_utc"]).isoformat()
+    # Deliberately exclude run/snapshot/sample IDs from the key: changing them
+    # must not allow a second run at the same cutoff.
+    key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
+    put_once(boto3.client("s3"), bucket, key,
+             encode({"request": frozen, "selection": selected}))
+
+
+def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):
+    """Build one model path. request/audit can be upstream XComs. worker's methods run in the task worker."""
+    from airflow.sdk import get_current_context, task, task_group
+
+    if model not in {"rec_model", "conversion_model"}:
+        raise ValueError("Unknown model")
+
+    @task_group(group_id=model)
+    def path():
+        @task
+        def gate(spec, quality, policy):
+            if spec["model"] != model:
+                raise ValueError("Request belongs to a different model")
+            if get_current_context()["dag"].max_active_runs != 1:
+                raise ValueError("The shared DAG must have max_active_runs=1")
+            if model == "conversion_model":
+                conversion_window(spec["cutoff_utc"], spec.get("evaluation_period_utc"))
+            return run_inputs(spec, quality, policy)
+
+        @task
+        def prepare(context):
+            selected = validate_training_input(context, worker.training_input(context))
+            # The isolated scheduler fixture supplies a no-I/O claim; the shared
+            # team DAG uses the immutable S3 evidence writer by default.
+            (claim_training_cutoff if claim_cutoff is None else claim_cutoff)(context, selected)
+            return selected
+
+        @task
+        def relations(context, selected):
+            return worker.build_relations(context, selected)
+
+        @task
+        def train(context, selected, retriever):
+            candidate = worker.train(context, selected, retriever)
+            if not isinstance(candidate, str) or not candidate or candidate == context["current_version"]:
+                raise ValueError("Expected a distinct candidate version")
+            return candidate
+
+        @task
+        def compare(context, candidate):
+            report = worker.compare(context, candidate)
+            if (report.get("current_version"), report.get("candidate_version"), report.get("run_id")) != (
+                    context["current_version"], candidate, context["run_id"]):
+                raise ValueError("Evaluation refers to a different run or bundle")
+            if model == "conversion_model":
+                decision = conversion_run_decision(
+                    report, context["targets"], cutoff_utc=context["cutoff_utc"],
+                    evaluation_period=context["evaluation_period_utc"],
+                    model_versions={"current": context["current_version"], "candidate": candidate},
+                )
+            else:
+                recommendation_window(context, report["evaluation_period_utc"])
+                decision = recommendation_decision(report, context["targets"])
+            return {"decision": decision, "candidate": candidate}
+
+        @task
+        def register(context, result):
+            if result["decision"] == "candidate":
+                worker.register_candidate(context, result["candidate"])
+            return result
+
+        @task(retries=2, retry_delay=10)
+        def apply(context, result):
+            if result["decision"] != "candidate":
+                if release_candidate:
+                    release_candidate(context, result["candidate"])
+                return result["decision"]
+            candidate = result["candidate"]
+            # A successful offline decision makes a candidate eligible for validation.
+            if worker.serving_validation_passed(context, candidate) is not True:
+                if release_candidate:
+                    release_candidate(context, candidate)
+                return "defer"
+            # The publisher verifies the expected old version and is retry-safe for this run ID.
+            previous = worker.switch(context, candidate)
+            try:
+                if worker.serving_version_is_healthy(context, candidate) is True:
+                    return "switched"
+            except Exception:
+                worker.rollback(context, candidate, previous)
+                raise
+            worker.rollback(context, candidate, previous)
+            return "rolled_back"
+
+        frozen = gate(request, audit, targets)
+        selected = prepare(frozen)
+        table = relations(frozen, selected) if model == "rec_model" else None
+        candidate = train(frozen, selected, table)
+        return apply(frozen, register(frozen, compare(frozen, candidate)))
+
+    return path()
