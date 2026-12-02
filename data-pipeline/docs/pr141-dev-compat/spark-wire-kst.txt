@@ -9,12 +9,12 @@ test_v1_ignores_extra_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests
 
 [Stage 0:>                                                          (0 + 1) / 1]
 
-                                                                                
+
 ok
-test_v2_uses_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v2_uses_v2_timestamps) ... 
+test_v2_uses_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v2_uses_v2_timestamps) ...
 [Stage 3:>                                                          (0 + 1) / 1]
 
-                                                                                
+
 ok
 test_bootstrap_and_clock_use_shared_connection (test_wire_v2_contract.WireContractTests.test_bootstrap_and_clock_use_shared_connection) ... ok
 test_incomplete_sentinel_settings_fail (test_wire_v2_contract.WireContractTests.test_incomplete_sentinel_settings_fail) ... ok
