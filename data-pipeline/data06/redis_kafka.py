@@ -6,11 +6,11 @@ import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
 
-import redis
 from confluent_kafka import Consumer, KafkaException, OFFSET_INVALID, TopicPartition
 
+from redis_connection import connect_redis
 from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, in_recovery_snapshot, now_ms, record_session_positions
-from recent_actions import ConversionRequests
+from recent_actions import ConversionRequests, serving_requests
 
 
 def group_id(args, recovery):
@@ -74,7 +74,8 @@ def consume(args, root, recovery):
               'enable.auto.commit': False, 'enable.auto.offset.store': False,
               'auto.offset.reset': 'error', 'allow.auto.create.topics': False,
               'isolation.level': 'read_committed'}
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5,
+                       db=1 if getattr(args, 'live_action_clock', False) else 0) as client:
         if args.redis_direct_offsets == 'kafka':
             consume_group(args, recovery, config, client)
             return
@@ -119,7 +120,7 @@ def poll_local(args, recovery, db, source, client):
 
 def poll_records(args, recovery, source, client, commit, progress=None):
     apply = client.register_script(REDIS_APPLY)
-    requests = ConversionRequests(args) if args.prediction_topic else None
+    requests = serving_requests(args)
     progress = {} if progress is None else progress
     batch = 0
     limit = 1 if args.fail == 'redis-after-first' else min(args.batch_size, 1_000_000)

@@ -8,31 +8,57 @@ from uuid import uuid4
 
 from pyspark.sql import Window, functions as F
 
-from bootstrap_redis import seed_users
-import redis
-from redis_contract import batch_values, replace_values, user_key, utc_string
+from bootstrap_redis import seed_users, materialize_seed, assigned_seed_events
+from redis_connection import connect_redis
+from redis_contract import batch_values, replace_values, user_key, utc_string, parse_time, publish_batch_values
 from refined import next_user_state, redis_message_key, action_table, apply_redis_pipeline, REDIS_APPLY
-from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists
+from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists, actions_from_history
+from online_features.daily_interest import daily_interest, read_events, publish
 from stream import spark_session
 
 
-def restore_serving_keys(client, run_id, seeds, events, ttl):
+def pinned_interest_rows(spark, manifest, run_id):
+    if manifest['replay_run_id'] != run_id:
+        raise ValueError('Interest snapshot belongs to another replay')
+    if manifest.get('seed_input'):
+        source = assigned_seed_events(spark.read.format('delta').option('versionAsOf', manifest['delta_version'])
+                                      .load(manifest['delta_path']))
+        source = source.select(F.col('user_id').cast('string').alias('user_id'),
+            F.col('product_id').cast('string').alias('product_id'), 'event_type',
+            F.col('event_time').alias('at'), F.lit(-1).alias('partition'),
+            F.col('seed_order').alias('offset'), 'session_id')
+    else:
+        source = read_events(spark, manifest['delta_path'], manifest['delta_version'], run_id)
+    return daily_interest(source, parse_time(manifest['cutoff'])).collect()
+
+
+def restore_interest_snapshots(client, run_id, interest, current_rows, previous_rows=None):
+    key = f"rec:feat:interest:v{interest['definition_version']}"
+    client.delete(key, key + ':previous')
+    for name in client.scan_iter(match='rec:feat:user:*:interest7d'):
+        client.delete(name)
+    if previous_rows is not None:
+        previous = interest['previous']
+        publish(client, previous_rows, cutoff=parse_time(previous['cutoff']),
+                definition_version=previous['definition_version'], run_id=run_id, recovery_metadata=previous)
+    publish(client, current_rows, cutoff=parse_time(interest['cutoff']),
+            definition_version=interest['definition_version'], run_id=run_id, recovery_metadata=interest)
+
+
+def restore_serving_keys(client, run_id, seeds, events, ttl, replay_time=None):
     """Replay the bounded prefix through the live writer, without publishing requests."""
     from types import SimpleNamespace
 
     # Writers and replay are stopped. Discard incomplete serving state before rebuilding.
-    for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*:purchased',
-                    'feat:user:*:interest_day:*'):
+    for pattern in ('rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*:purchased',
+                    'rec:feat:user:*:interest_day:*', 'rec:feat:browser:*:purchased'):
         for key in client.scan_iter(match=pattern, count=500):
             client.delete(key)
     replace_values(client, run_id, {user_key(run_id, user): state for user, state in seeds.items()})
-    restore_session_lists(client, run_id, seeds, ttl)
-    for user, state in seeds.items():
-        if state.get('purchases'):
-            client.hset(f'feat:user:{user}:purchased', mapping={
-                'items': json.dumps({product: utc_string(datetime.fromtimestamp(at, timezone.utc))
-                                     for product, at in state['purchases'].items()}),
-                'last_positions': '{}'})
+    if seeds:
+        cutoff = parse_time(replay_time) if replay_time else max(parse_time(s['event_time']) for s in seeds.values())
+        materialize_seed(client, run_id, seeds, cutoff, ttl)
+        replace_values(client, run_id, {user_key(run_id, user): state for user, state in seeds.items()})
     # This object supplies the live writer's TTL without sending recovery actions to Kafka.
     requests = SimpleNamespace(ttl=ttl, publish=lambda *args: False)
     apply = client.register_script(REDIS_APPLY)
@@ -52,7 +78,7 @@ def delta_committed_offsets(root, topic):
     return json.loads(lines[2]).get(topic, {})
 
 
-def regenerate_prediction_requests(events, run_id, completed_offsets, requests):
+def regenerate_prediction_requests(events, run_id, completed_offsets, requests, seeds=None):
     """Replay complete session prefixes, emitting only actions past completed offsets."""
     session = None
     actions = []
@@ -61,8 +87,10 @@ def regenerate_prediction_requests(events, run_id, completed_offsets, requests):
     for row in events:
         if row.session_id != session:
             session = row.session_id
-            actions = []
-            purchased = False
+            initial = next((state for state in (seeds or {}).values()
+                            if state['features']['session_start_event_id'] == session), None)
+            actions = actions_from_history(initial['history'], session) if initial else []
+            purchased = initial['session_purchased'] if initial else False
         actions = apply_list_event(actions, row)
         if (not purchased and row.event_type in ACTION_TYPES
                 and row.refined_offset >= completed_offsets[str(row.refined_partition)]):
@@ -72,7 +100,7 @@ def regenerate_prediction_requests(events, run_id, completed_offsets, requests):
 
 
 def restore_current_sessions(client, run_id, users, positions, ttl):
-    prefix = 'feat:current_session:'
+    prefix = 'rec:feat:current_session:'
     stale = []
     for name in client.scan_iter(match=prefix + '*'):
         processed = client.hget(name, 'processed_position')
@@ -136,18 +164,11 @@ def restore(spark, args, root):
         restart_offsets[partition] = min(restart_offsets[partition], offset)
     accepted = bounded.where("status = 'accepted'")
     seeds = {str(key): value for key, value in seed_users(spark, root).items()}
-    users = {key: dict(value) for key, value in seeds.items()}
     positions = {}
     ordered = bounded.where("status IN ('accepted', 'late', 'duplicate')").orderBy('origin_partition', 'origin_offset')
     for row in ordered.toLocalIterator():
         key = redis_message_key(row)
         positions[key] = row
-        if row.status != 'accepted':
-            continue
-        previous = users.get(key, {})
-        if previous and previous['origin_partition'] not in (None, row.origin_partition):
-            raise ValueError('User changed partitions across the recovery boundary')
-        users[key] = next_user_state(previous, row)
 
     prediction_requests = 0
     if args.prediction_topic:
@@ -160,25 +181,68 @@ def restore(spark, args, root):
         history = (accepted.where(F.col('session_id').isNotNull())
                    .orderBy('session_id', 'origin_partition', 'origin_offset'))
         prediction_requests = regenerate_prediction_requests(
-            history.toLocalIterator(), args.run_id, completed, ConversionRequests(args))
+            history.toLocalIterator(), args.run_id, completed, ConversionRequests(args), seeds)
+
+    # Read pinned batch inputs before destructive replacement. A missing or bad
+    # manifest must fail while the existing Redis state is still intact.
+    manifest_path = getattr(args, 'interest_manifest', None) or root / 'interest-publication.json'
+    interest = json.loads(Path(manifest_path).read_text(encoding='utf-8')) if Path(manifest_path).exists() else None
+    interest_rows = None
+    previous_interest_rows = None
+    if interest:
+        interest_rows = pinned_interest_rows(spark, interest, args.run_id)
+        if interest.get('previous'):
+            previous_interest_rows = pinned_interest_rows(spark, interest['previous'], args.run_id)
+    elif getattr(args, 'interest_manifest', None):
+        raise ValueError('Interest publication manifest is missing')
+    batch_manifest_path = getattr(args, 'batch_manifest', None) or root / 'batch-publication.json'
+    batch_manifest = (json.loads(Path(batch_manifest_path).read_text(encoding='utf-8'))
+                      if Path(batch_manifest_path).exists() else None)
+    if batch_manifest:
+        if (batch_manifest['run_id'] != args.run_id or
+            str(batch_manifest['definition_version']) != str(getattr(args, 'feature_definition_version', '1'))):
+            raise ValueError('Batch snapshot belongs to another run or definition')
+        batches = batch_values(spark, args.run_id, batch_manifest['delta_path'],
+                               batch_manifest['selected_at'], batch_manifest['delta_version'])
+    elif getattr(args, 'batch_manifest', None):
+        raise ValueError('Batch publication manifest is missing')
+    else:
+        bootstrap_metadata = root / 'bootstrap-manifest.json'
+        if bootstrap_metadata.exists() and json.loads(bootstrap_metadata.read_text(encoding='utf-8')).get('batch_history'):
+            raise ValueError('Published bootstrap batch metadata is missing; refuse to select a newer batch')
+        batches = batch_values(spark, args.run_id, args.batch_history, args.replay_time) if args.batch_history else {}
 
     # Publishers and Redis workers must be paused for this local replacement.
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=10) as client:
-        ttl = args.session_safety_ttl_seconds or 300
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10, db=0) as client:
+        ttl = args.session_safety_ttl_seconds or 3600
+        if interest and parse_time(interest['available_at']) > parse_time(
+                client.hget(f'rec:clock:{args.run_id}', 'replay_time_utc') or args.replay_time):
+            raise ValueError('Interest snapshot is not yet available at the restore time')
+        bootstrap_manifest = root / 'bootstrap-manifest.json'
+        seed_time = (json.loads(bootstrap_manifest.read_text(encoding='utf-8'))['start']
+                     if bootstrap_manifest.exists() else getattr(args, 'replay_time', None))
         restore_serving_keys(client, args.run_id, seeds,
-                             accepted.orderBy('origin_partition', 'origin_offset').toLocalIterator(), ttl)
-        restore_session_lists(client, args.run_id, users, ttl)
+                             accepted.orderBy('origin_partition', 'origin_offset').toLocalIterator(), ttl,
+                             seed_time)
+        # Use the actual live writer's states, including purchase and action sequence
+        # fields. Recalculating them with a second state machine loses those fields.
+        users = {name.split(':user:', 1)[1]: json.loads(client.get(name))
+                 for name in client.scan_iter(match=f'data06:{args.run_id}:user:*')}
         restore_current_sessions(client, args.run_id, users, positions, ttl)
         values = {user_key(args.run_id, user): state for user, state in users.items()}
-        if args.batch_history:
-            values.update(batch_values(spark, args.run_id, args.batch_history, args.replay_time))
+        values.update(batches)
         replace_values(client, args.run_id, values)
+        publish_batch_values(client, args.run_id, batches, getattr(args, 'feature_definition_version', '1'))
+        if interest:
+            restore_interest_snapshots(client, args.run_id, interest, interest_rows, previous_interest_rows)
 
     receipt = {'run_id': args.run_id, 'refined_topic': args.refined_topic, 'generation': uuid4().hex,
                'boundary': boundary, 'restart_offsets': restart_offsets, 'delta_committed_offsets': observed,
                'restored_user_keys': len(users), 'restored_batch_keys': len(values) - len(users),
                'prediction_requests_republished': prediction_requests,
                'restored_current_session_keys': len(positions)}
+    receipt['interest_snapshot_restored'] = bool(interest)
+    receipt['batch_snapshot_pinned'] = bool(batch_manifest)
     if args.behavior_boundary:
         receipt['behavior_boundary'] = behavior
     with args.recover_redis.open('x', encoding='utf-8') as output:
@@ -194,8 +258,11 @@ def main():
     cli.add_argument('--boundary', required=True)
     cli.add_argument('--behavior-boundary', help='Exclusive end offsets for the original behavior topic')
     cli.add_argument('--behavior-topic')
-    cli.add_argument('--redis-url', required=True)
+    cli.add_argument('--redis-url')
     cli.add_argument('--batch-history', type=Path)
+    cli.add_argument('--interest-manifest', type=Path, help='Pinned daily-interest publication metadata')
+    cli.add_argument('--batch-manifest', type=Path, help='Original batch Delta version and selection time')
+    cli.add_argument('--feature-definition-version', default='1')
     cli.add_argument('--replay-time')
     cli.add_argument('--session-safety-ttl-seconds', type=int, help='Rebuild 19-2 lists when restoring Redis')
     cli.add_argument('--prediction-topic')

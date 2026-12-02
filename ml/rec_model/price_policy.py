@@ -4,14 +4,20 @@ from dataclasses import replace
 
 from reco.core import State, generate
 from reco.prior_interest import supplement_prior_interest
+from libs.features.product_category import december_category
 
 
 PRICE_POLICY = 'zero-as-missing-v1'
 
 
 class PriceState(State):
+    def __init__(self, config, category_reference=None):
+        super().__init__(config)
+        self.category_reference = category_reference
+
     def observe(self, event):
-        super().observe(replace(event, price=None) if event.price == 0 else event)
+        super().observe(replace(event, price=None if event.price == 0 else event.price,
+            category=december_category(event.item, event.ts, event.category, self.category_reference)))
 
 
 def prior_visit_limit(config):

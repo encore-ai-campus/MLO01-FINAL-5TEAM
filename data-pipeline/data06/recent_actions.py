@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from importlib import import_module
+from types import SimpleNamespace
 
 import event_schema as fields
 from redis_contract import parse_time
@@ -10,6 +11,11 @@ from redis_contract import parse_time
 
 ACTION_TYPES = ('view', 'cart')
 SESSION_GAP_MS = 30 * 60 * 1000
+
+
+def serving_requests(args):
+    return (ConversionRequests(args) if args.prediction_topic else
+            SimpleNamespace(ttl=args.session_safety_ttl_seconds or 3600, publish=lambda *args: False))
 
 
 def session_id_after(session_id, last_ms, event_id, event_ms):
@@ -23,8 +29,17 @@ def format_time(value):
 
 
 def session_keys(session_id):
-    key = f'feat:session:{session_id}'
+    key = f'rec:feat:session:{session_id}'
     return key, key + ':actions'
+
+
+def session_events(state, session_id):
+    """Every accepted action in this visit, including repeats and purchases."""
+    return [{**row, 'session_id': session_id, 'product_id': str(row['product_id']),
+             'occurred_at': row['event_time'], 'source': row.get('origin_type', 'replay'),
+             'source_file': None if row.get('origin_type') in ('web', 'loadtest') else row['source'],
+             'source_row': None if row.get('origin_type') in ('web', 'loadtest') else row['event_seq']}
+            for row in state['history'] if row['session_start_event_id'] == session_id]
 
 
 def advance_actions(actions, *, event_id, product_id, event_type, sequence, event_time):
@@ -77,19 +92,19 @@ def restore_session_lists(client, run_id, users, ttl):
         snapshots.append((key, list_key, state, actions, revision))
 
     # The recovery caller pauses the live writers and replaces the user namespace separately.
-    previous = [key for key in client.scan_iter(match='feat:session:*', _type='hash')
+    previous = [key for key in client.scan_iter(match='rec:feat:session:*', _type='hash')
                 if client.hget(key, 'run_id') == run_id]
     seconds, microseconds = client.time()
     expires_ms = seconds * 1000 + microseconds // 1000 + ttl * 1000
     with client.pipeline(transaction=True) as pipe:
         for key in previous:
-            pipe.delete(key, key + ':actions', key + ':recent')
+            pipe.delete(key, key + ':actions', key + ':recent', key + ':events')
         for key, list_key, state, actions, revision in snapshots:
             pipe.hset(key, mapping={'run_id': run_id, 'features': json.dumps(state['features']),
                                     'feature_revision': revision, 'origin_partition': str(state['origin_partition']),
                                     'origin_offset': str(state['origin_offset']),
                                     'purchased': int(state['session_purchased']), 'as_of': state['event_time']})
-            available = client.hget(f'clock:{run_id}', 'replay_time_utc')
+            available = state.get('available_at') or client.hget(f'rec:clock:{run_id}', 'replay_time_utc')
             if available:
                 pipe.hset(key, 'available_at', available)
             pipe.pexpireat(key, expires_ms)
@@ -104,6 +119,11 @@ def restore_session_lists(client, run_id, users, ttl):
             if recent:
                 pipe.rpush(key + ':recent', *recent)
                 pipe.pexpireat(key + ':recent', expires_ms)
+            pipe.delete(key + ':events')
+            history = session_events(state, state['features']['session_start_event_id'])
+            if history:
+                pipe.rpush(key + ':events', *(json.dumps(row) for row in history))
+                pipe.pexpireat(key + ':events', expires_ms)
         pipe.execute()
 
 
@@ -135,16 +155,17 @@ class ConversionRequests:
         user = getattr(event, fields.USER_ID)
         raw_session = getattr(event, 'raw_session_id', None) or getattr(event, fields.USER_SESSION, None)
         message = {
-            'schema_version': '1', 'source': source,
+            'schema_version': '2', 'source': source,
             'replay_run_id': getattr(event, 'replay_run_id', None) if source in ('web', 'loadtest') else run_id,
             'event_id': current['event_id'], 'event_type': current['event_type'], 'sequence': current['sequence'],
-            'event_time_utc': current['event_time_utc'],
-            'replay_time_utc': format_time(getattr(event, 'replay_time_utc', None) or current['event_time_utc']),
+            'occurred_at': current['event_time_utc'],
+            'replay_clock_at': format_time(getattr(event, 'replay_clock_at', None)
+                                          or getattr(event, 'replay_time_utc', None) or current['event_time_utc']),
             'user_id': str(user) if user is not None else None, 'raw_session_id': raw_session,
             'session_id': session_id, 'input_event_id': current['event_id'],
-            'input_time_utc': current['event_time_utc'], 'input_version': self.version, 'inputs': inputs,
+            'input_occurred_at': current['event_time_utc'], 'input_version': self.version, 'inputs': inputs,
             'feature_revision': f'{run_id}:{event.origin_partition}:{event.origin_offset}',
-            'produced_at_utc': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+            'produced_at': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
         }
         key = str(user) if source == 'replay' else raw_session
         self.send(self.producer, self.topic, key=key.encode(), value=json.dumps(message, allow_nan=False).encode(),

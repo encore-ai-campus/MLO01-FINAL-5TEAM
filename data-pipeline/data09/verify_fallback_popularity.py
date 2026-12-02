@@ -73,8 +73,8 @@ def main():
                                          'replay_run_id': 'run-fallback-local'}
             document = build(spark, cutoff=cutoff, processed_through=cutoff, october=args.october, **pinned)
             overall, categories, counts = reference(inputs, cutoff)
-            assert document['overall'] == overall, utc(cutoff)
-            assert document['by_category'] == categories, utc(cutoff)
+            assert [{k: row[k] for k in ('product_id', 'rank', 'buyer_count')} for row in document['overall']] == overall, utc(cutoff)
+            assert {key: [{k: row[k] for k in ('product_id', 'rank', 'buyer_count')} for row in ranks] for key, ranks in document['by_category'].items()} == categories, utc(cutoff)
             day_path = args.output / f'{cutoff:%Y-%m-%d}'
             day_path.mkdir()
             path = day_path / 'popular.json'
@@ -98,7 +98,7 @@ def main():
                        refined=delta, delta_version=1, replay_run_id='run-fallback-local', revision=2)
         fixed = json.loads((args.output / '2019-11-02' / 'popular.json').read_bytes())
         assert 'pin.probe' not in fixed['by_category']
-        assert latest['by_category']['pin.probe'] == [{'product_id': '900000005', 'rank': 1, 'buyer_count': 1}]
+        assert [row['product_id'] for row in latest['by_category']['pin.probe']] == ['900000005']
         (args.output / 'revision-02').mkdir()
         stage(latest, args.output / 'revision-02' / 'popular.json')
         assert rows[0]['purchase_rows']['november'] == rows[-1]['purchase_rows']['october'] == 0

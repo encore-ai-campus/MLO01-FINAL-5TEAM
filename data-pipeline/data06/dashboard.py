@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 import redis
+from redis_connection import connect_redis
 from kafka import KafkaConsumer, TopicPartition
 from kafka.errors import KafkaError
 
@@ -193,8 +194,7 @@ def quantiles(points):
 def service_health(redis_port, spark_port):
     result = {'redis': False, 'spark_workers': None}
     try:
-        with redis.Redis(host='127.0.0.1', port=redis_port, socket_timeout=0.8,
-                         socket_connect_timeout=0.8) as client:
+        with connect_redis(f'redis://127.0.0.1:{redis_port}/0', socket_timeout=0.8, db=0) as client:
             result['redis'] = client.ping()
     except (redis.RedisError, OSError):
         pass

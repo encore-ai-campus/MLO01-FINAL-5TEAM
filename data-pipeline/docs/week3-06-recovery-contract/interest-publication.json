@@ -1,0 +1,10 @@
+{
+  "replay_run_id": "data06-81097ce8",
+  "definition_version": "1",
+  "cutoff": "2019-11-01T00:00:00Z",
+  "available_at": "2019-11-01T00:00:00Z",
+  "generation": "093c347b56044ccf9bef29d931e1a396",
+  "delta_path": "/results/checkpoint/data06-81097ce8/bootstrap_history",
+  "delta_version": 0,
+  "seed_input": true
+}
