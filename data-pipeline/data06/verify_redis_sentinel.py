@@ -17,9 +17,9 @@ from refined import REDIS_APPLY, apply_redis_pipeline, next_user_state
 
 RUN = 'sentinel-test'
 DAY = datetime(2019, 11, 2, tzinfo=timezone.utc)
-DAILY = 'feat:interest:v1'
-INTEREST = 'feat:user:42:interest7d'
-CLOCK = f'clock:{RUN}'
+DAILY = 'rec:feat:interest:v1'
+INTEREST = 'rec:feat:user:42:interest7d'
+CLOCK = f'rec:clock:{RUN}'
 
 
 def event(offset, kind, product, user=42):
@@ -48,7 +48,7 @@ def main():
              event(4, 'view', 102, 43)]
     extra = event(5, 'view', 103)
     session_key = user_key(RUN, 42)
-    with connect_redis() as sink, connect_redis() as daily:
+    with connect_redis(db=0) as sink, connect_redis(db=0) as daily, connect_redis(db=1) as live:
         old_primary = sink.info('server')['run_id']
         assert daily.info('server')['run_id'] == old_primary
         manager = sink.connection_pool.sentinel_manager
@@ -65,6 +65,10 @@ def main():
             raise TimeoutError('Isolated Sentinel quorum or replica did not become ready')
         old_address = manager.discover_master(RUN)
         assert sink.dbsize() == 0
+        sink.set('rec:feat:db-probe', 'replay')
+        live.set('rec:feat:db-probe', 'live')
+        assert live.get('rec:feat:db-probe') == 'live'
+        assert sink.get('rec:feat:db-probe') == 'replay'
         apply = sink.register_script(REDIS_APPLY)
 
         def write(rows):
@@ -103,6 +107,11 @@ def main():
         else:
             raise TimeoutError('Sentinel did not reconnect to a different primary')
         assert daily.info('server')['run_id'] == new_primary
+        assert live.info('server')['run_id'] == new_primary
+        assert live.get('rec:feat:db-probe') == 'live'
+        live.set('rec:feat:after-failover', 'live')
+        assert sink.get('rec:feat:after-failover') is None
+        assert sink.get('rec:feat:db-probe') == 'replay'
         assert sink.info('replication')['role'] == 'master'
         new_address = manager.discover_master(RUN)
         assert new_address != old_address
@@ -142,6 +151,7 @@ def main():
             'online_events_before_failover': len(first), 'online_events_after_failover': 1,
             'duplicate_events_skipped': 1, 'daily_publications': 2,
             'reconnected_without_restarting_clients': True,
+            'database_0_1_preserved_after_failover': True,
             'reload_source': 'ordered test events, Redis replacement from recover_redis.py',
         }), flush=True)
 

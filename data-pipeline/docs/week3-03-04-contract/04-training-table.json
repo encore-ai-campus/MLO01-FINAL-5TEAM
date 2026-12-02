@@ -1,0 +1,169 @@
+{
+  "common_input": {
+    "source": "2019-Oct.parquet",
+    "source_rows": 42448764,
+    "sample_rows": 848343,
+    "sample_users": 60130,
+    "file": "2019-Oct-sample.parquet",
+    "sha256": "bcf5d9e323b8d23359ba1c4bca969d82a3d354cbfebcb93ddb3caf7d138cb6ce",
+    "duplicate_event_ids": 0
+  },
+  "indexed_event_comparison_count": 848343,
+  "feature_order": [
+    "cf_score",
+    "cf_rank",
+    "source_cf",
+    "source_session",
+    "source_popular",
+    "session_viewed",
+    "session_carted",
+    "session_views",
+    "session_carts",
+    "session_elapsed_log",
+    "session_actions_log",
+    "category_affinity",
+    "brand_affinity",
+    "price_distance",
+    "price_missing",
+    "purchase_popularity_log",
+    "last_item_gap_log",
+    "history_size_log"
+  ],
+  "feature_dtype": "float32",
+  "price_policy": "zero-as-missing-v1",
+  "interest_policy": "shared-session-portions-v1; 20+10 daily plus live; no recut",
+  "interest_publication_policy": "UTC midnight; replay paused at the day boundary",
+  "query_plan": {
+    "rank_train": {
+      "eligible_sessions": 89208,
+      "eligible_requests": 173670,
+      "selected_queries": 20000,
+      "unfinished_or_crossing_end": 4,
+      "crossing_start": 0,
+      "sampling": "deterministic request hash; first view/cart plus up to 2 prefix-triggered requests; outcomes unused"
+    },
+    "validation": {
+      "eligible_sessions": 33251,
+      "eligible_requests": 64225,
+      "selected_queries": 6000,
+      "unfinished_or_crossing_end": 13,
+      "crossing_start": 0,
+      "sampling": "deterministic request hash; first view/cart plus up to 2 prefix-triggered requests; outcomes unused"
+    },
+    "test": {
+      "eligible_sessions": 0,
+      "eligible_requests": 0,
+      "selected_queries": 0,
+      "unfinished_or_crossing_end": 0,
+      "crossing_start": 0,
+      "sampling": "deterministic request hash; first view/cart plus up to 2 prefix-triggered requests; outcomes unused"
+    },
+    "future": {
+      "eligible_sessions": 0,
+      "eligible_requests": 0,
+      "selected_queries": 0,
+      "unfinished_or_crossing_end": 0,
+      "crossing_start": 0,
+      "sampling": "deterministic request hash; first view/cart plus up to 2 prefix-triggered requests; outcomes unused"
+    }
+  },
+  "requests_per_snapshot": {
+    "2019-10-08T00:00:00+00:00": 8238,
+    "2019-10-15T00:00:00+00:00": 8355,
+    "2019-10-22T00:00:00+00:00": 3407,
+    "2019-10-25T00:00:00+00:00": 6000
+  },
+  "positive_candidate_rows_per_snapshot": {
+    "2019-10-08T00:00:00+00:00": 276,
+    "2019-10-15T00:00:00+00:00": 292,
+    "2019-10-22T00:00:00+00:00": 144,
+    "2019-10-25T00:00:00+00:00": 190
+  },
+  "candidate_rows_per_split": {
+    "rank_train": 2000000,
+    "validation": 600000
+  },
+  "snapshots": [
+    {
+      "file": "cf-2019-10-08.json",
+      "sha256": "37ab726bc3ae5af1b0de3a88787cb896b47b148add0d386e6cb782935bf9f318",
+      "cutoff": "2019-10-08T00:00:00+00:00",
+      "support": {
+        "users": 19084,
+        "items": 3949,
+        "nonzero_interactions": 65546,
+        "relations": 283483,
+        "history_mode": "rolling",
+        "events_considered": 177371,
+        "oldest_event_ts": 1569888153,
+        "newest_event_ts": 1570492795,
+        "cutoff_ts": 1570492800,
+        "user_item_cap": 200,
+        "item_cap": 20000
+      }
+    },
+    {
+      "file": "cf-2019-10-15.json",
+      "sha256": "0509ea0f514e157c0b0a88680774ef8eafe4247d609d68ec703ea8004460b827",
+      "cutoff": "2019-10-15T00:00:00+00:00",
+      "support": {
+        "users": 33747,
+        "items": 8203,
+        "nonzero_interactions": 158093,
+        "relations": 723782,
+        "history_mode": "rolling",
+        "events_considered": 380588,
+        "oldest_event_ts": 1569888153,
+        "newest_event_ts": 1571097582,
+        "cutoff_ts": 1571097600,
+        "user_item_cap": 200,
+        "item_cap": 20000
+      }
+    },
+    {
+      "file": "cf-2019-10-22.json",
+      "sha256": "3fcad50b7fe84793a179d331a2a9151ef685ceb84756a75199e28e82bb15b2bb",
+      "cutoff": "2019-10-22T00:00:00+00:00",
+      "support": {
+        "users": 45997,
+        "items": 11754,
+        "nonzero_interactions": 252698,
+        "relations": 1100677,
+        "history_mode": "rolling",
+        "events_considered": 586721,
+        "oldest_event_ts": 1569888153,
+        "newest_event_ts": 1571702390,
+        "cutoff_ts": 1571702400,
+        "user_item_cap": 200,
+        "item_cap": 20000
+      }
+    },
+    {
+      "file": "cf-2019-10-25.json",
+      "sha256": "3aa005f875cb29931bfd39cec6eabe38a368d32cbdb7a000edcbd7658b2ea8ad",
+      "cutoff": "2019-10-25T00:00:00+00:00",
+      "support": {
+        "users": 50928,
+        "items": 13046,
+        "nonzero_interactions": 290426,
+        "relations": 1235128,
+        "history_mode": "rolling",
+        "events_considered": 668428,
+        "oldest_event_ts": 1569888153,
+        "newest_event_ts": 1571961333,
+        "cutoff_ts": 1571961600,
+        "user_item_cap": 200,
+        "item_cap": 20000
+      }
+    }
+  ],
+  "all_candidate_rows_cutoff_verified": true,
+  "same_session_future_purchase_only": true,
+  "files": [
+    {
+      "file": "october_recommendation_features_18.parquet",
+      "sha256": "d0ef36d77bfb021234b797338ebe1fc1a9337661296dd0bf69b995a938b88005",
+      "rows": 2600000
+    }
+  ]
+}

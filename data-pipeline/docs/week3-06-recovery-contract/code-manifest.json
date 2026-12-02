@@ -1,0 +1,33 @@
+{
+  "base_commit": "d0662f2",
+  "final_worktree_files": {
+    "data-pipeline/data06/REDIS_RECOVERY.md": "1ac060cd7a20cb93fb918977a095c74012aa8af8b0bcee0a276d68e78c0abfe9",
+    "data-pipeline/data06/bootstrap_redis.py": "2698d97c2ce6b928bc405dce4c9abce2a7df46ee4e3b3efd862a3b67cf739e1b",
+    "data-pipeline/data06/online_features/README.md": "f70b0dc2dafab3575dcc956dde8e43bd9e1cb79136a5bfd02b63b07a9f6928c3",
+    "data-pipeline/data06/online_features/__init__.py": "47e59a3816ccfff29c1143d16dd4d176d3b78af230edd2d01ea28f58f83a276f",
+    "data-pipeline/data06/online_features/daily_interest.py": "caf0b2ab9539a65745d1d27c1cfef19c7ec205ba64e18eaa7ccc5a505659fb49",
+    "data-pipeline/data06/recent_actions.py": "5b37f7cd54872fa7ee31ddceae95be879ba2b0055aeee543ead67b1367255d12",
+    "data-pipeline/data06/recover_redis.py": "c397252fa93331264b8bba5456f8305f7db5ea10ccf6c9d80b8145108763867b",
+    "data-pipeline/data06/redis_connection.py": "d5388336ed361faa7ae127e375ed9e2bc1151896dad1f9cf8661cb88e8bdf456",
+    "data-pipeline/data06/redis_contract.py": "873ba2b5bffdb314105cfe83074e82a3648be7967f19e4945606ec772e2793af",
+    "data-pipeline/data06/redis_kafka.py": "4c60fe1bc4197d7691c1a07da541c5366c1c87f6666ee1ac9e1c77e82b95af14",
+    "data-pipeline/data06/refined.py": "4f11d5b98dc15b495fe13ec6cd1aa636946eeaa4a882b9b489e1c984ef776f01",
+    "data-pipeline/data06/spark_decision.py": "30f86646f8ad639f4e666f3452893aca8f9ddbb8e63aad89ff5408ca4417f4eb",
+    "data-pipeline/data06/stream.py": "735a1ec07104cca5652d2468268a4dd1fab329fc68c050676621f6ca6980bb67",
+    "data-pipeline/data06/verify_data06_recovery_contract.py": "55953f89c61fdd42b5dfd5a34322f623c29d3d8f46c3bc61f6b6ec87784ed421",
+    "data-pipeline/data06/verify_online_features.py": "46dbfd91c3c4b73521702e927851d3e681c203d6a14262023472219fcada5ec5",
+    "data-pipeline/data06/verify_pr136_recovery.py": "7a4b14dd8080a2682ebf691007b78d85ea2640b569b51329f7977ffa1e7a8842",
+    "data-pipeline/data06/verify_prediction_recovery.py": "6c06bdbf04e39d5397897b5251689b8094be1f7d76f515296c4d7c3e4514bbd1",
+    "data-pipeline/data06/verify_recent_actions.py": "09a75fc37422b505dd70c17b97e16ff72a7cb0019c00e36fb38fa83cb631a53c",
+    "data-pipeline/data06/verify_redis_sentinel.py": "6d3e6c2114900a4bb5d1186b5a6e09a994c3448d8be34e54a433f0a6d24ee66d",
+    "data-pipeline/data06/verify_session_contract.py": "91b6f5ed86c776ae23a641d94be18b80c882f2d23e02356db60875395a6c0972",
+    "data-pipeline/data06/verify_session_write_failures.py": "ff6441586b31141032571f1c9d89bda9b5ec84e40d0a0a68595f92c8385dc777",
+    "data-pipeline/data09/bootstrap_state.py": "30e91b5fa3a3202278d5ccd221508443799ed440fa209219b2fbfa204c97443a",
+    "data-pipeline/reco/replay_parquet.py": "572f2ae2dddeac1b7d034966c7f77f64d354f49fd23f77acaa55d5383aed6412",
+    "data-pipeline/reco/replay_status.py": "4526c7e26820836acca6f16cee98b23f07527f2c9dc6b6e0fc68c617278aa007",
+    "data-pipeline/tests/test_online_state_contract.py": "82cf160c01066fd429f1fa2c9b0efe781399ab11f85307f016d6498e7e1eda63",
+    "data-pipeline/tests/test_recovery_seed_contract.py": "a81b465c051bce824095add133a7139d975602b7500b2ae797ea1e6f604fb2eb"
+  },
+  "run_id": "data06-81097ce8",
+  "scope": "local functional bootstrap/recovery; no team or performance completion"
+}

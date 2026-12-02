@@ -67,7 +67,7 @@ def write_redis(spark, batch, table, client, namespace):
 
 def poll(spark, args, path):
     table = f'delta.`{path}`'
-    client = connect_redis(args.redis_url, socket_timeout=15)
+    client = connect_redis(args.redis_url, socket_timeout=15, db=0)
     client.ping()
     raw = (spark.readStream.format('kafka').option('kafka.bootstrap.servers', args.kafka)
            .option('subscribe', args.topic).option('startingOffsets', 'earliest')

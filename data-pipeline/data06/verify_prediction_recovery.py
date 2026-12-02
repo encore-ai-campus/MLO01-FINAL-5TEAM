@@ -72,8 +72,8 @@ def verify(spark, root, run, kafka, redis_url):
         assert len({(v['session_id'], v['input_event_id'], v['feature_revision']) for v in copies}) == 1
         assert copies[0]['inputs'] == copies[1]['inputs']
     with redis.Redis.from_url(redis_url, decode_responses=True) as client:
-        current = client.hgetall('feat:current_session:' + browser)
-        late = client.hgetall('feat:current_session:' + browser + '-late')
+        current = client.hgetall('rec:feat:current_session:' + browser)
+        late = client.hgetall('rec:feat:current_session:' + browser + '-late')
         assert current['processed_position'] == f'{run}:0:5'
         assert current['feature_revision'] == f'{run}:0:4'
         assert late == {'processed_position': f'{run}:1:0'}

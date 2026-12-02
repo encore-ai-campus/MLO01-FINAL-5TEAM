@@ -13,13 +13,24 @@ from reco.team_replay import ROOT, data_receipt, load_policy, snapshot
 from .artifact_readiness import verify_readiness
 from .hybrid_replay import attach_context, load_initial_ranker, score_hybrid
 from .price_policy import prior_visit_limit, request_candidates
+from .price_policy import PriceState
+from functools import partial
+from hashlib import sha256
 
 
 HYBRID_RANKING_MODE = 'protected_interest_then_lightgbm'
 
 
 def recommend(database, config, output, receipt, cutoff, event_id, ranking=None, *, on_features=None,
-              user_context=None, model_config=None, readiness_file=None, state_factory=State):
+              user_context=None, model_config=None, readiness_file=None, state_factory=State, category_reference_file=None):
+    category_receipt = None
+    if category_reference_file is not None:
+        raw_reference = Path(category_reference_file).read_bytes()
+        reference = json.loads(raw_reference)
+        if not isinstance(reference, dict) or any(not isinstance(v, dict) for v in reference.values()):
+            raise ValueError('Category reference must map product IDs to category objects')
+        state_factory = partial(PriceState, category_reference=reference)
+        category_receipt = sha256(raw_reference).hexdigest()
     if model_config is not None and not model_config.is_file():
         raise FileNotFoundError(f'Model configuration file does not exist: {model_config}')
     mode = ranking or 'rules'
@@ -65,6 +76,7 @@ def recommend(database, config, output, receipt, cutoff, event_id, ranking=None,
                     items = ranked_items(query, 'ranker', score_hybrid(booster, query), k=limit)
                 return {
                     **receipt, 'event_id': event_id, 'as_of': iso(event.ts), 'cutoff': iso(cutoff),
+                    'category_reference_sha256': category_receipt,
                     'relation_sha256': info['sha256'], 'readiness': readiness,
                     'ranking_mode': HYBRID_RANKING_MODE if mode == 'hybrid' else config['ranking_mode'],
                     'candidate_count': len(query['items']), 'recommended_item_ids': items,
@@ -85,6 +97,7 @@ def main():
     parser.add_argument('--ranking', choices=['hybrid', 'rules'], default='rules')
     parser.add_argument('--model-config', type=Path)
     parser.add_argument('--availability-receipt', type=Path)
+    parser.add_argument('--category-reference', type=Path, help='Pinned October/November category JSON for December requests')
     args = parser.parse_args()
     if args.sample == 'team' and args.availability_receipt is None:
         parser.error('--sample team requires --availability-receipt')
@@ -95,6 +108,7 @@ def main():
         args.events, config, args.output, data_receipt(args.events, args.sample),
         timestamp(args.cutoff or config['first_cutoff']), args.event_id, args.ranking,
         model_config=args.model_config, readiness_file=args.availability_receipt,
+        category_reference_file=args.category_reference,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

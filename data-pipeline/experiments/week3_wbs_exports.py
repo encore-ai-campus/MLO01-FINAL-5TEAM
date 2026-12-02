@@ -4,7 +4,7 @@ import argparse
 import json
 import math
 import sqlite3
-from collections import Counter, deque
+from collections import Counter, deque, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -20,6 +20,8 @@ from libs.features.purchase_sequence import FEATURE_NAMES, sequence_inputs
 from ml.conversion_model.data_prep.labels import CURRENT_LABEL_VERSION, Window, label_candidate
 from ml.conversion_model.data_prep.visits import INACTIVITY, Visit
 from ml.rec_model.price_policy import PRICE_POLICY, PriceState, request_candidates
+from ml.rec_model.price_inputs.team_training import InterestBatch, reconstruct_prior_interest
+from ml.rec_model.inference import request_team_candidates
 from reco import cf
 from reco.core import FEATURES, Event, iso, session_for, targets, timestamp
 from reco.evaluate_cumulative import read_month
@@ -209,16 +211,27 @@ def purchase_exports(folder, output):
 
 
 class FourRelations:
-    def __init__(self, database, config, output):
+    def __init__(self, database, config, output, relations_dir=None):
         self.database, self.config, self.output = database, config, output
         self.cutoffs = [timestamp(f'2019-10-{day:02d}T00:00:00Z') for day in RELATION_DAYS]
         self.current, self.relations = None, None
         self.receipts = {}
+        self.relations_dir = relations_dir
 
     def for_request(self, ts):
         cutoff = max(day for day in self.cutoffs if day <= ts)
         if cutoff != self.current:
-            values, info = cf.fit_db(self.database, cutoff, tuple(self.config['cf_weights']), self.config)
+            existing = self.relations_dir / f'cf-{iso(cutoff)[:10]}.json' if self.relations_dir else None
+            if existing:
+                old = json.loads((self.relations_dir / 'verification.json').read_text(encoding='utf-8'))
+                verified = next(row for row in old['snapshots'] if timestamp(row['cutoff']) == cutoff)
+                if checksum(existing) != verified['sha256']:
+                    raise ValueError('Reused CF snapshot checksum differs')
+                values = {int(k): [(int(p), float(s)) for p, s in rows]
+                          for k, rows in json.loads(existing.read_text(encoding='utf-8')).items()}
+                info = verified['support']
+            else:
+                values, info = cf.fit_db(self.database, cutoff, tuple(self.config['cf_weights']), self.config)
             if info['newest_event_ts'] >= cutoff:
                 raise ValueError('Relationship snapshot used an event at or after the cutoff')
             path = self.output / f'cf-{iso(cutoff)[:10]}.json'
@@ -238,7 +251,7 @@ RANKING = pa.schema([
 ])
 
 
-def ranking_exports(folder, database, output):
+def ranking_exports(folder, database, output, relations_dir=None):
     october, oct_info = month_receipt(folder, 'Oct')
     end = int(NOV.timestamp())
     with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
@@ -267,7 +280,7 @@ def ranking_exports(folder, database, output):
               'validation': ['2019-10-25T00:00:00Z', NOV.isoformat()],
               'test': [NOV.isoformat()] * 2, 'future': [NOV.isoformat()] * 2, 'queries_per_session': 3,
               'query_limits': {'rank_train': 20000, 'validation': 6000, 'test': 0, 'future': 0}}
-    timeline = FourRelations(database, config, output)
+    timeline = FourRelations(database, config, output, relations_dir)
     config['cf_history_start'] = OCT.isoformat()
     start = timestamp(config['rank_train'][0])
     events, sessions = read_month(database, start, end, config['session_gap_seconds'], config['session_gap_boundary'])
@@ -279,20 +292,38 @@ def ranking_exports(folder, database, output):
     def rows():
         state = PriceState(config)
         previous = {}
+        interest_history = defaultdict(deque)
+        current_events = {}
         replayed = 0
         with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
             cursor = conn.execute('SELECT * FROM events WHERE ts >= ? AND ts <= ? ORDER BY ts,source,row_no',
                                   (int(OCT.timestamp()), max(event.ts for event, _ in requests.values())))
-            for raw in cursor:
-                event = Event(*raw)
-                event.session = session_for(event, previous.get(event.user), config['session_gap_seconds'], config['session_gap_boundary'])
+            for order, raw in enumerate(cursor):
+                event = Event(*raw, order=order)
+                prior = previous.get(event.user)
+                event.session = (prior.session if prior and event.ts-prior.ts <= config['session_gap_seconds']
+                                 else event.event_id)
                 previous[event.user] = event
                 state.observe(event)
+                history = interest_history[event.user]
+                history.append(event)
+                while history and history[0].ts < event.ts - 8 * 86400 and history[0].session != event.session:
+                    history.popleft()
+                if not current_events.get(event.user) or current_events[event.user][-1].session != event.session:
+                    current_events[event.user] = []
+                current_events[event.user].append(event)
                 if event.event_id not in requests:
                     continue
                 planned, split = requests[event.event_id]
                 cutoff, relations = timeline.for_request(event.ts)
-                result = request_candidates(state, event, relations, tuple(config['request_weights']))
+                midnight = event.ts // 86400 * 86400
+                batches = (InterestBatch(midnight, midnight), InterestBatch(midnight-86400, midnight-86400))
+                prior_interest = reconstruct_prior_interest(history, event, interest_batches=batches)
+                purchased = {item for at, item in state.purchases[event.user]
+                             if at > event.ts - config['purchase_exclusion_days'] * 86400}
+                result = request_team_candidates(state, event, relations, tuple(config['request_weights']),
+                    prior_interest=prior_interest, current_events=current_events[event.user],
+                    user_purchases=purchased, browser_purchases=())
                 matrix, items = result['features'], result['items']
                 if (matrix.shape != (len(items), len(FEATURES)) or matrix.dtype != np.float32
                         or len(set(items)) != len(items) or len(items) > 100 or not np.isfinite(matrix).all()):
@@ -309,7 +340,7 @@ def ranking_exports(folder, database, output):
                     yield {
                         'request_event_id': event.event_id, 'request_time_utc': stamp,
                         'request_source_file': event.source, 'request_source_row': event.row_no,
-                        'session_id': sessions[planned.session][0].event_id, 'user_id': str(event.user),
+                        'session_id': event.session, 'user_id': str(event.user),
                         'candidate_product_id': str(item), 'candidate_position': rank, 'split': split,
                         'cf_cutoff_utc': cutoff_stamp, 'cf_sha256': timeline.receipts[cutoff]['sha256'],
                         **{name: float(value) for name, value in zip(FEATURES, values, strict=True)},
@@ -329,6 +360,8 @@ def ranking_exports(folder, database, output):
     write_json(output / 'verification.json', {
         'common_input': oct_info, 'indexed_event_comparison_count': count,
         'feature_order': FEATURES, 'feature_dtype': 'float32', 'price_policy': PRICE_POLICY,
+        'interest_policy': 'shared-session-portions-v1; 20+10 daily plus live; no recut',
+        'interest_publication_policy': 'UTC midnight; replay paused at the day boundary',
         'query_plan': plan_counts, 'requests_per_snapshot': dict(requests_per_snapshot),
         'positive_candidate_rows_per_snapshot': dict(positive_per_snapshot),
         'candidate_rows_per_split': dict(counts), 'snapshots': list(timeline.receipts.values()),
@@ -344,6 +377,7 @@ def main():
     parser.add_argument('--common', type=Path, required=True)
     parser.add_argument('--database', type=Path)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--relations-dir', type=Path, help='Reuse verified October weekly CF artifacts')
     args = parser.parse_args()
     if args.kind == 'ranking' and args.database is None:
         parser.error('--database is required for ranking')
@@ -351,7 +385,7 @@ def main():
     if args.kind == 'purchase':
         purchase_exports(args.common, args.output)
     else:
-        ranking_exports(args.common, args.database, args.output)
+        ranking_exports(args.common, args.database, args.output, args.relations_dir)
 
 
 if __name__ == '__main__':

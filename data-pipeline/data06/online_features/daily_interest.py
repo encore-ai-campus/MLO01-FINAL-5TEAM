@@ -3,10 +3,12 @@ import argparse
 import json
 from datetime import timedelta, timezone
 from uuid import uuid4
+from pathlib import Path
 
 from redis_connection import connect_redis
 from online_features import _stamp, _time
 from online_features.interest import merge_interest
+from libs.features.recommendation_interest import BASE_ITEMS, EXTRA_ITEMS, MIN_VIEWS
 
 
 def daily_interest(events, cutoff):
@@ -32,9 +34,9 @@ def daily_interest(events, cutoff):
                 .select('*', 'last.at', 'last.partition', 'last.offset')
                 .withColumn('rank', F.row_number().over(user)))
     extra = user.rowsBetween(Window.unboundedPreceding, Window.currentRow)
-    return (products.withColumn('eligible', (F.col('rank') > 20) & ((F.col('views') >= 2) | (F.col('carts') > 0)))
+    return (products.withColumn('eligible', (F.col('rank') > BASE_ITEMS) & ((F.col('views') >= MIN_VIEWS) | (F.col('carts') > 0)))
             .withColumn('extra_rank', F.count_if('eligible').over(extra))
-            .where((F.col('rank') <= 20) | (F.col('eligible') & (F.col('extra_rank') <= 10)))
+            .where((F.col('rank') <= BASE_ITEMS) | (F.col('eligible') & (F.col('extra_rank') <= EXTRA_ITEMS)))
             .groupBy('user_id').agg(F.sort_array(F.collect_list(F.struct(
                 'rank', 'product_id', 'parts'))).alias('items')))
 
@@ -61,6 +63,7 @@ local previous = redis.call('HGET', KEYS[1], '_as_of')
 if previous and previous >= ARGV[1] then return 0 end
 local at = redis.call('HGET', KEYS[3], 'replay_time_utc')
 if not at then return redis.error_reply('Replay clock is missing') end
+if ARGV[2] ~= '' then at = ARGV[2] end
 redis.call('HSET', KEYS[2], '_as_of', ARGV[1], '_available_at', at)
 if previous then redis.call('RENAME', KEYS[1], KEYS[4]) end
 redis.call('RENAME', KEYS[2], KEYS[1])
@@ -69,16 +72,22 @@ return 1
 """
 
 
-def publish(redis, rows, *, cutoff, definition_version, run_id):
+def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None):
     if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
         raise ValueError('Interest cutoff must be a UTC day boundary')
-    key = f'feat:interest:v{definition_version}'
+    key = f'rec:feat:interest:v{definition_version}'
     as_of = _stamp(cutoff)
     previous, generation = redis.hmget(key, '_as_of', '_generation')
     preceding = redis.hget(key + ':previous', '_generation')
     if previous and previous >= as_of:
         return False
-    new_generation = uuid4().hex
+    if recovery_metadata:
+        if (recovery_metadata['cutoff'] != as_of or recovery_metadata['replay_run_id'] != run_id
+                or str(recovery_metadata['definition_version']) != str(definition_version)):
+            raise ValueError('Interest recovery metadata does not match the requested snapshot')
+        if _time(recovery_metadata['available_at']) > _time(redis.hget(f'rec:clock:{run_id}', 'replay_time_utc')):
+            raise ValueError('Cannot restore an unpublished interest snapshot')
+    new_generation = recovery_metadata['generation'] if recovery_metadata else uuid4().hex
     staging = f'{key}:staging:{new_generation}'
     try:
         with redis.pipeline(transaction=True) as pipe:
@@ -100,7 +109,7 @@ def publish(redis, rows, *, cutoff, definition_version, run_id):
                                   **{k: v for k, v in total.items() if k != 'order'}, 'portions': portions})
                 # The per-user key keeps the published slots readable while the next
                 # snapshot is staged. The shared pointer only advances after all writes.
-                user_key = f'feat:user:{row.user_id}:interest7d'
+                user_key = f'rec:feat:user:{row.user_id}:interest7d'
                 versions = json.loads(redis.get(user_key) or '{}')
                 slots = versions.get(str(definition_version), {})
                 versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation, preceding)
@@ -110,7 +119,8 @@ def publish(redis, rows, *, cutoff, definition_version, run_id):
                 if index % 1000 == 0:
                     pipe.execute()
             pipe.execute()
-        return bool(redis.eval(PUBLISH, 4, key, staging, f'clock:{run_id}', key + ':previous', as_of))
+        return bool(redis.eval(PUBLISH, 4, key, staging, f'rec:clock:{run_id}', key + ':previous', as_of,
+                               recovery_metadata['available_at'] if recovery_metadata else ''))
     finally:
         redis.delete(staging)
 
@@ -125,15 +135,27 @@ def main():
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--definition-version', required=True)
     parser.add_argument('--cutoff', required=True, type=_time)
+    parser.add_argument('--snapshot-manifest', type=Path,
+                        help='Save the pinned input and original publication metadata for Redis recovery')
     args = parser.parse_args()
     spark = spark_session('daily-interest')
     try:
         events = read_events(spark, args.refined_delta, args.delta_version, args.run_id)
         rows = daily_interest(events, args.cutoff).toLocalIterator()
-        with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5) as client:
-            print(json.dumps({'published': publish(client, rows, cutoff=args.cutoff,
-                                                    definition_version=args.definition_version,
-                                                    run_id=args.run_id)}))
+        with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5, db=0) as client:
+            published = publish(client, rows, cutoff=args.cutoff,
+                                definition_version=args.definition_version, run_id=args.run_id)
+            if args.snapshot_manifest:
+                if not published:
+                    raise ValueError('Cannot infer the original input version from an already published Redis snapshot')
+                pointer = client.hgetall(f'rec:feat:interest:v{args.definition_version}')
+                args.snapshot_manifest.write_text(json.dumps({
+                    'replay_run_id': args.run_id, 'definition_version': args.definition_version,
+                    'delta_path': args.refined_delta, 'delta_version': args.delta_version,
+                    'cutoff': _stamp(args.cutoff), 'available_at': pointer['_available_at'],
+                    'generation': pointer['_generation'], 'seed_input': False,
+                }, indent=2), encoding='utf-8')
+            print(json.dumps({'published': published}))
     finally:
         spark.stop()
 

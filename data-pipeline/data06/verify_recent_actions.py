@@ -101,7 +101,7 @@ def verify():
                '--replay-prediction-permille', '1000', *common]
     with redis.Redis(host='127.0.0.1', port=36606, decode_responses=True, socket_timeout=5) as client:
         ns = lambda user: f'data06:{run_id}:user:{user}'
-        session = lambda row: f"feat:session:{row['event_id']}"
+        session = lambda row: f"rec:feat:session:{row['event_id']}"
         with worker(output, f'{run_id}-missing-topic', options, image_only=True) as (process, log):
             assert process.wait(timeout=75) != 0
             error = log.read_text(encoding='utf-8', errors='replace')

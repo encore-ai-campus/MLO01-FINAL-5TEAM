@@ -19,10 +19,10 @@ from stream import spark_session
 
 async def verify(url, definition, run, at):
     async with Redis.from_url(url, decode_responses=True, socket_timeout=3) as client:
-        at_publication = await read_session_features(client, 'missing', '1001', definition, at)
+        at_publication = await read_session_features(client, 'missing', '1001', definition, at, replay_run_id=run)
         assert at_publication['recent_interest'] is None
         after = '2019-11-18T00:06:00Z'
-        result = await read_session_features(client, 'missing', '1001', definition, after)
+        result = await read_session_features(client, 'missing', '1001', definition, after, replay_run_id=run)
         interest = result['recent_interest']
         assert interest['as_of'] == '2019-11-18T00:00:00Z' and interest['available_at'] == at
         products = interest['features']
@@ -33,18 +33,18 @@ async def verify(url, definition, run, at):
         assert not {'98', '99'} & {row['product_id'] for row in products}
         assert result['purchase_history']['items'] == {'2': '2019-10-19T00:06:01Z'}
         assert result['user_batch']['features'] == {'views_30d': 4}
-        assert (await read_session_features(client, 'missing', None, definition, after))['recent_interest'] is None
-        assert (await read_candidate_features(client, ['1', '2', '1'], definition)) == {
+        assert (await read_session_features(client, 'missing', None, definition, after, replay_run_id=run))['recent_interest'] is None
+        assert (await read_candidate_features(client, ['1', '2', '1'], definition, replay_run_id=run)) == {
             '1': {'features': {'popularity': 5}, 'definition_version': definition,
                   'as_of': '2019-11-18T00:00:00Z', 'available_at': at},
             '2': None,
         }
-        current = await read_current_session(client, f'web-{run}')
+        current = await read_current_session(client, f'web-{run}', replay_run_id=run)
         assert current['session_id'] is None
         assert is_action_applied(current['processed_position'], dict(run_id=run, partition=1, offset=13))
         assert not is_action_applied(current['processed_position'], dict(run_id=run, partition=0, offset=13))
-        assert (await read_current_session(client, f'never-{run}')) is None
-        a = await read_session_features(client, f'{run}-a', '1001', definition, after)
+        assert (await read_current_session(client, f'never-{run}', replay_run_id=run)) is None
+        a = await read_session_features(client, f'{run}-a', '1001', definition, after, replay_run_id=run)
         by_product = {row['product_id']: row for row in a['interest_products']}
         assert by_product['25']['current_session']['views'] == 1
         assert by_product['25']['previous_sessions'] is None
@@ -55,7 +55,7 @@ async def verify(url, definition, run, at):
         assert len(a['interest_products']) == 32
     async with Redis(host='127.0.0.1', port=1, socket_timeout=.2) as unavailable:
         try:
-            await read_current_session(unavailable, 'missing')
+            await read_current_session(unavailable, 'missing', replay_run_id=run)
         except OnlineFeatureReadError:
             pass
         else:
@@ -67,12 +67,12 @@ def main():
     run = uuid4().hex[:10]
     definition = f'fixture-{run}'
     url = 'redis://redis:6379/0'
-    clock = f'clock:{run}'
-    active = f'feat:interest:v{definition}'
-    user = f'feat:user:v{definition}:1001'
-    item = f'feat:item:v{definition}:1'
-    purchased = 'feat:user:1001:purchased'
-    current = f'feat:current_session:web-{run}'
+    clock = f'rec:clock:{run}'
+    active = f'rec:feat:interest:v{definition}'
+    user = f'rec:feat:user:v{definition}:1001'
+    item = f'rec:feat:item:v{definition}:1'
+    purchased = 'rec:feat:user:1001:purchased'
+    current = f'rec:feat:current_session:web-{run}'
     cutoff = datetime(2019, 11, 18, tzinfo=timezone.utc)
     published_at = '2019-11-18T00:05:00Z'
     rows = [(1001, i, 'view', cutoff - timedelta(minutes=27 - i), 0, i) for i in range(1, 26)]
@@ -110,7 +110,7 @@ def main():
                     publish(client, [], cutoff=cutoff + timedelta(days=1), definition_version=definition,
                             run_id=f'missing-{run}')
                 except ResponseError:
-                    assert client.exists('feat:user:1001:interest7d')
+                    assert client.exists('rec:feat:user:1001:interest7d')
                 else:
                     raise AssertionError('The previous list must survive an interrupted publication')
                 meta = dict(as_of='2019-11-18T00:00:00Z', available_at=published_at)
@@ -122,7 +122,7 @@ def main():
                 filtered = [SimpleNamespace(source='web', raw_session_id=f'web-{run}',
                                             origin_partition=1, origin_offset=offset) for offset in (13, 12)]
                 record_filtered_positions(client, run, filtered, 60)
-                day = 'feat:user:1001:interest_day:2019-11-18'
+                day = 'rec:feat:user:1001:interest_day:2019-11-18'
                 client.delete(day)
                 def action(browser, item_id, partition, minute):
                     return SimpleNamespace(source='web', raw_session_id=f'web-{run}-{browser}', user_id=1001,
@@ -143,15 +143,15 @@ def main():
 
                 async def verify_rollover():
                     async with Redis.from_url(url, decode_responses=True, socket_timeout=3) as online:
-                        prior = await read_session_features(online, 'missing', '1001', definition, next_time)
+                        prior = await read_session_features(online, 'missing', '1001', definition, next_time, replay_run_id=run)
                         assert prior['recent_interest']['as_of'] == '2019-11-18T00:00:00Z'
-                        after = await read_session_features(online, 'missing', '1001', definition, '2019-11-19T00:06:00Z')
+                        after = await read_session_features(online, 'missing', '1001', definition, '2019-11-19T00:06:00Z', replay_run_id=run)
                         assert after['recent_interest'] is None
 
                 asyncio.run(verify_rollover())
             finally:
                 client.delete(clock, active, active + ':previous', user, item, purchased, current,
-                              'feat:user:1001:interest_day:2019-11-18')
+                              'rec:feat:user:1001:interest_day:2019-11-18')
         print('ONLINE_FEATURES_VERIFIED ' + json.dumps({
             'interest_max': 30, 'combined_products': 32, 'interest_users': len(snapshot), 'no_same_day_actions': True,
             'pinned_delta_version': 0, 'other_source_run_and_duplicate_excluded': True,

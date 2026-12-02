@@ -85,6 +85,10 @@ class ActionDecisions(StatefulProcessor):
         self.last_order = handle.getValueState(
             'last_order', 'event_ms long, source string, seq long, partition int, offset long, session_id string')
 
+    def handleInitialState(self, key, initialState, timerValues):
+        self.last_order.update((initialState.event_ms, initialState.source, initialState.seq,
+                                -1, -1, initialState.session_id))
+
     def advance_seen_clock(self, clock_ms):
         saved = self.replay_clock.get()
         previous = saved[0] if saved else 0
@@ -169,7 +173,7 @@ def decision_metadata(event, event_ms, key, run_id, partition, offset, wire_fiel
 
 
 def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_ms=DEFAULT_RETENTION_SECONDS * 1000,
-              trim_shuffle_payload=False, cache_last_order=False):
+              trim_shuffle_payload=False, cache_last_order=False, initial_sessions=None):
     # Only valid events advance the clock. ProcessingTime keeps late inputs visible.
     metadata = F.udf(decision_metadata, StructType([
         StructField('group', StringType()), StructField('valid_time_ms', LongType()),
@@ -195,4 +199,5 @@ def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_
         ActionDecisions(allowed_lateness_ms, seen_retention_ms, cache_last_order),
         'partition int, offset long, broker_ms long, key string, status string, rejection_reason string, '
         'event_json string, session_id string, classified_ms long, classify_us long',
-        'append', 'ProcessingTime')
+        'append', 'ProcessingTime',
+        initialState=initial_sessions.groupBy('decision_group') if initial_sessions is not None else None)

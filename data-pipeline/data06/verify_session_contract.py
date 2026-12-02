@@ -118,13 +118,13 @@ def verify():
     assert {row['origin_partition'] for row in rows if row['status'] == 'accepted'} == {0, 1}
 
     redis_url = 'redis://redis:6379/0'
-    current = f'feat:current_session:{browser}'
+    current = f'rec:feat:current_session:{browser}'
     with redis.Redis(host='127.0.0.1', port=36606, decode_responses=True, socket_timeout=5) as client:
         spark('spark-redis', 'redis', run_id, action_topic, refined_topic, '--redis-url', redis_url)
         state = client.hgetall(current)
         assert state['session_id'] == first['event_id'] and state['processed_position'] == f'{run_id}:0:5', state
         assert state['feature_revision'] == f'{run_id}:0:3', state
-        load_current = client.hgetall(f'feat:current_session:{load_session}')
+        load_current = client.hgetall(f'rec:feat:current_session:{load_session}')
         assert load_current['processed_position'] == f'{run_id}:1:2', load_current
         features = json.loads(client.get(f'data06:{run_id}:user:{browser}'))['features']
         assert features['event_count'] == 4
@@ -135,23 +135,42 @@ def verify():
         spark('spark-redis-restart', 'redis', run_id, action_topic, refined_topic, '--redis-url', redis_url)
         assert client.hget(current, 'session_id') == fresh['event_id']
 
-    # Exercise the direct Redis worker without prediction routing, in an independent DB.
-    with redis.Redis(host='127.0.0.1', port=36606, db=12, decode_responses=True, socket_timeout=5) as client:
+    # The contract fixes replay to DB 0. Rebuild only this fixture's state before
+    # exercising the other writer, rather than using an arbitrary test DB.
+    with redis.Redis(host='127.0.0.1', port=36606, db=0, decode_responses=True, socket_timeout=5) as client:
+        for key in client.scan_iter(match=f'data06:{run_id}:user:*'):
+            client.delete(key)
+        for row in rows:
+            identity = row.get('raw_session_id') or row.get('user_id')
+            client.delete(f'rec:feat:current_session:{identity}')
+            if row.get('session_id'):
+                key = f"rec:feat:session:{row['session_id']}"
+                client.delete(key, key + ':actions', key + ':recent', key + ':events')
         options = ['--stage', 'redis', '--continuous', '--redis-direct', '--redis-direct-offsets', 'kafka',
-                   '--redis-url', 'redis://redis:6379/12', '--run-id', run_id, '--topic', action_topic,
+                   '--redis-url', 'redis://redis:6379/0', '--run-id', run_id, '--topic', action_topic,
                    '--refined-topic', refined_topic]
         with worker(output, f'{run_id}-direct', options) as (process, log):
             wait_for(lambda: client.hget(current, 'session_id') == fresh['event_id'], process, log)
-            assert client.hget(f'feat:current_session:{load_session}', 'processed_position') == f'{run_id}:1:2'
+            assert client.hget(f'rec:feat:current_session:{load_session}', 'processed_position') == f'{run_id}:1:2'
 
     live_expected = {}
     send(live_action, [(0, browser, no_run, 'accepted', no_run['event_id'], None),
                        (1, replay_user, replay, 'invalid', None, 'invalid_replay_run')], live_expected)
     decide('live-isolation', live_run, live_action, live_refined, '--live-action-clock')
     check(live_refined, live_expected)
+    spark('live-redis', 'redis', live_run, live_action, live_refined,
+          '--live-action-clock', '--redis-url', redis_url)
+    with redis.Redis(host='127.0.0.1', port=36606, db=1, decode_responses=True) as live_client:
+        assert live_client.hget(current, 'session_id') == no_run['event_id']
+        history = [json.loads(value) for value in live_client.lrange(
+            f"rec:feat:session:{no_run['event_id']}:events", 0, -1)]
+        assert len(history) == 1 and history[0]['event_id'] == no_run['event_id']
+    with redis.Redis(host='127.0.0.1', port=36606, db=0, decode_responses=True) as replay_client:
+        assert replay_client.hget(current, 'session_id') == fresh['event_id']
     report = {'run_id': run_id, 'partitions': 2, 'restart': True, 'standalone_live_checkpoint': live_run,
               'spark_redis_processed_position': state['processed_position'],
               'spark_redis_feature_revision': state['feature_revision'], 'direct_redis_verified': True,
+              'live_redis_db1_and_replay_db0_isolated': True,
               'counts': dict(Counter(row['status'] for row in rows)), 'rows': rows}
     (output / 'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(output / 'verification.json', flush=True)

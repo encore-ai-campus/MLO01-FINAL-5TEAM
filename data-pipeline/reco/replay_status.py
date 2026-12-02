@@ -11,6 +11,8 @@ DAY_SECONDS = 86400
 
 class RedisReplayStatus:
     def __init__(self, client, run_id, positions, *, interval=1.0, boundary_delay=6.0):
+        if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
+            raise ValueError('Replay status must use a connection fixed to Redis database 0')
         self.client = client
         self.run_id = run_id
         self.positions = positions
@@ -38,7 +40,7 @@ class RedisReplayStatus:
         previous = self.client.hget(CURRENT_KEY, 'last_run_id')
         last_run = previous or self.client.hget(CURRENT_KEY, 'replay_run_id')
         if last_run and last_run != self.run_id:
-            for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*', 'feat:interest:v*',
+            for pattern in ('rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*', 'rec:feat:browser:*', 'rec:feat:interest:v*',
                             f'data06:{last_run}:user:*', f'data06:{last_run}:batch:*'):
                 for key in self.client.scan_iter(match=pattern, count=500):
                     self.client.unlink(key)
@@ -62,8 +64,6 @@ class RedisReplayStatus:
             with self.client.pipeline() as pipe:
                 pipe.hset(self.key, mapping=value)
                 pipe.hset(CURRENT_KEY, mapping=current)
-                # Current consumers still read this hash while moving to the shared contract.
-                pipe.hset(f'clock:{self.run_id}', mapping={'replay_time_utc': value['replay_time_utc']})
                 if boundary is not None:
                     pipe.hset(self.key, mapping={'boundary_time_utc': boundary,
                                                   'behavior_end_offsets': json.dumps(positions, sort_keys=True)})

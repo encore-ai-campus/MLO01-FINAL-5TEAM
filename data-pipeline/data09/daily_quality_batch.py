@@ -124,7 +124,7 @@ def write_audit(spark, path, records):
 
 
 def downstream_allowed(rows):
-    return all(row[3] in {'pass', 'warning'} for row in rows)
+    return bool(rows) and all(row[3] in {'pass', 'warning'} for row in rows)
 
 
 def main():
@@ -138,7 +138,14 @@ def main():
     parser.add_argument('--limits', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audit', type=Path)
+    parser.add_argument('--snapshot-id')
+    parser.add_argument('--publish-bucket')
+    parser.add_argument('--publication-root')
     args = parser.parse_args()
+    if any((args.snapshot_id, args.publish_bucket, args.publication_root)) and not (
+        args.snapshot_id and args.publish_bucket and args.publication_root and args.delta_version is not None
+    ):
+        parser.error('Publication requires snapshot-id, publish-bucket, publication-root and delta-version')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     spark = spark_session(output)
@@ -164,6 +171,19 @@ def main():
         audit = args.audit or output / 'quality_check_results'
         write_audit(spark, audit, [(args.run_id, args.attempt, *row) for row in rows])
         elapsed = perf_counter() - started
+        if args.publish_bucket:
+            import boto3
+            from mlops.quality_publication import publish_audit
+            blocking = [r for r in rows if r[3] not in {'pass', 'warning'}]
+            status = ('execution_error' if any(r[3] == 'execution_error' for r in blocking)
+                      else 'missing_check' if any(r[3] == 'missing_check' for r in blocking)
+                      else 'violation' if blocking else 'pass')
+            result = (status, len(rows), len(rows)-len(blocking), len(blocking),
+                      round(elapsed, 3), max(samples, default=0),
+                      '; '.join(r[0] + ':' + r[3] for r in blocking))
+            publish_audit(spark, args.publication_root, boto3.client('s3'), args.publish_bucket,
+                          args.run_id, args.snapshot_id, 'daily_quality', args.attempt, result,
+                          delta_version=args.delta_version)
     finally:
         done.set()
         sampler.join()

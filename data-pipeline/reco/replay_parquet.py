@@ -272,7 +272,7 @@ def replay_to_kafka(args):
             finally:
                 consumer.close()
 
-        client = connect_redis(clock_url, decode_responses=True, socket_timeout=5)
+        client = connect_redis(clock_url, db=0, decode_responses=True, socket_timeout=5)
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             client.close()
             raise ValueError('Replay clock requires Redis logical DB 0')

@@ -12,7 +12,7 @@ def audit_key(run_id, snapshot_id, attempt):
     return f"quality/{identifier(run_id)}/{identifier(snapshot_id)}/{attempt}"
 
 
-def publish_audit(spark, delta_root, s3, bucket, run_id, snapshot_id, case, attempt, result):
+def publish_audit(spark, delta_root, s3, bucket, run_id, snapshot_id, case, attempt, result, *, delta_version=None):
     """Call with the frozen snapshot's actual evaluate() result, including failures."""
     from quality_gate import AUDIT_SCHEMA
 
@@ -21,7 +21,13 @@ def publish_audit(spark, delta_root, s3, bucket, run_id, snapshot_id, case, atte
     status, evaluated, passed, failed, elapsed, memory, errors = result
     values = (case, attempt, status, evaluated, passed, failed, elapsed, memory,
               status != "pass", status == "pass", errors[:600], run_id, snapshot_id)
-    frame = spark.createDataFrame([values], AUDIT_SCHEMA + ", run_id string, snapshot_id string")
+    schema = AUDIT_SCHEMA + ", run_id string, snapshot_id string"
+    if delta_version is not None:
+        if type(delta_version) is not int or delta_version < 0:
+            raise ValueError('A nonnegative pinned Delta version is required')
+        values += (delta_version,)
+        schema += ', delta_version long'
+    frame = spark.createDataFrame([values], schema)
     # The same attempt may be retried after the Delta commit but before S3 publication.
     frame.write.format("delta").mode("append").option("txnAppId", key).option("txnVersion", 1).save(path)
     rows = spark.read.format("delta").option("versionAsOf", 0).load(path).take(2)
@@ -36,6 +42,8 @@ def load_audit(s3, bucket, request):
     key = audit_key(request["run_id"], request["snapshot_id"], request["audit_attempt"])
     raw, _ = object_bytes(s3, bucket, key + ".json")
     row = json.loads(raw)
+    if 'delta_version' in request and row.get('delta_version') != request['delta_version']:
+        raise ValueError('Quality audit Delta version differs from training input')
     if (row["run_id"], row["snapshot_id"], row["attempt"]) != (
             request["run_id"], request["snapshot_id"], request["audit_attempt"]):
         raise ValueError("Persisted quality audit does not belong to this input")

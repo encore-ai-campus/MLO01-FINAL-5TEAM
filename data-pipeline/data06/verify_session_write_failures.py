@@ -21,12 +21,12 @@ from tool_kafka import acknowledged_producer, create_topics, read_snapshot, send
 
 
 KAFKA = os.getenv('VERIFY_KAFKA', 'kafka-1:9092,kafka-2:9092,kafka-3:9092')
-REDIS = os.getenv('VERIFY_REDIS', 'redis://mlo-d167-ab-redis:6379/3')
+REDIS = os.getenv('VERIFY_REDIS', 'redis://data01-failures-redis:6379/0')
 USER = 16701
-DAY_KEY = f'feat:user:{USER}:interest_day:2019-11-17'
-PURCHASE_KEY = f'feat:user:{USER}:purchased'
+DAY_KEY = f'rec:feat:user:{USER}:interest_day:2019-11-17'
+PURCHASE_KEY = f'rec:feat:user:{USER}:purchased'
 LUA_FAILURES = {
-    'partial-user': '    if purchase_items then\n',
+    'partial-user': '    for index, value in pairs(purchases) do\n',
     'after-user': "    redis.call('HSET', KEYS[2], 'run_id',",
     'partial-session': "    redis.call('HSET', KEYS[4], 'session_id',",
 }
@@ -96,8 +96,12 @@ def snapshot(client, rows):
             'interest_by_session': counters, 'day_positions': {k: v for k, v in day.items() if k.startswith('pos:')},
             'day_revision': int(day.get('revision', 0)), 'purchase_items': json.loads(purchases.get('items', '{}')),
             'purchase_positions': json.loads(purchases.get('last_positions', '{}')),
-            'current': {k: client.hgetall(f'feat:current_session:{k}') for k in browsers},
-            'sessions': {k: client.hgetall(f'feat:session:{k}') for k in sessions}}
+            'current': {k: client.hgetall(f'rec:feat:current_session:{k}') for k in browsers},
+            'sessions': {k: client.hgetall(f'rec:feat:session:{k}') for k in sessions},
+            'session_events': {k: [json.loads(row) for row in client.lrange(
+                f'rec:feat:session:{k}:events', 0, -1)] for k in sessions},
+            'browser_purchases': {k: json.loads(client.hget(
+                f'rec:feat:browser:{k}:purchased', 'items') or '{}') for k in browsers}}
 
 
 def requests(topic):
@@ -107,8 +111,11 @@ def requests(topic):
 def verify_case(output, client, failure):
     run = f'fail167-{uuid4().hex[:8]}'
     refined, predicted = run + '-refined', run + '-prediction'
-    create_topics(KAFKA, [NewTopic(refined, 2, 3, config={'min.insync.replicas': '2'}),
-                          NewTopic(predicted, 1, 3, config={'min.insync.replicas': '2'})])
+    replicas = int(os.getenv('VERIFY_REPLICATION_FACTOR', '3'))
+    settings = {'min.insync.replicas': '2' if replicas >= 3 else '1',
+                'message.timestamp.type': 'LogAppendTime'}
+    create_topics(KAFKA, [NewTopic(refined, 2, replicas, config=settings),
+                          NewTopic(predicted, 1, replicas, config=settings)])
     first, second = ('web-' + str(uuid4()) for _ in range(2))
     purchase = event(run, first, 0, 0, 'purchase', 101, 1)
     after_purchase = event(run, first, 0, 1, 'view', 102, 2, session=purchase['session_id'])
@@ -180,12 +187,17 @@ def verify_case(output, client, failure):
     assert observed['current'][second]['processed_position'] == f'{run}:1:0'
     assert observed['purchase_positions'] == {'0': f'{run}:0:0'} and set(observed['purchase_items']) == {'101'}
     assert observed['day_positions'] == {f'pos:{run}:0': '1', f'pos:{run}:1': '0'}
+    for session in {row['session_id'] for row in rows}:
+        expected_ids = [row['event_id'] for row in rows if row['session_id'] == session]
+        assert [row['event_id'] for row in observed['session_events'][session]] == expected_ids
+    assert set(observed['browser_purchases'][first]) == {'101'}
+    assert observed['browser_purchases'][second] == {}
 
     sent = requests(predicted)
     assert {msg['input_event_id'] for msg in sent} == {eligible['event_id']}
     assert len(sent) == (2 if failure == 'after-publish' else 1) and all(len(msg['inputs']) == 6 for msg in sent)
-    assert all({k: v for k, v in msg.items() if k != 'produced_at_utc'} ==
-               {k: v for k, v in sent[0].items() if k != 'produced_at_utc'} for msg in sent)
+    assert all({k: v for k, v in msg.items() if k not in ('produced_at_utc', 'produced_at')} ==
+               {k: v for k, v in sent[0].items() if k not in ('produced_at_utc', 'produced_at')} for msg in sent)
     # A local receiver fixture tests replayable identity; the team serving process is separate.
     with closing(sqlite3.connect(':memory:')) as sink:
         sink.execute('CREATE TABLE results (source TEXT, run TEXT, event TEXT, PRIMARY KEY(source, run, event))')
@@ -197,6 +209,8 @@ def verify_case(output, client, failure):
     return {'run_id': run, 'before_restart': before, 'after_restart': observed,
             'raw_requests_before_restart': len(raw_before), 'raw_requests': len(sent),
             'unique_local_prediction_results': unique, 'prediction_missing': 0, 'local_result_duplicates': 0,
+            'full_session_events_missing': 0, 'full_session_events_duplicates': 0,
+            'browser_purchase_missing': 0,
             'post_purchase_requests': 0, 'final_committed_offsets': {'0': 2, '1': 1}}
 
 

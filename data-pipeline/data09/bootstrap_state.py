@@ -184,7 +184,7 @@ def run(spark, root, inputs, start, redis_url):
     expected = payloads(users, items, *offline)
     initial = payloads(users, items, sessions, purchases, batches)
     namespace = f'bootstrap:{uuid4().hex}:'
-    with connect_redis(redis_url, decode_responses=True, socket_timeout=5) as client:
+    with connect_redis(redis_url, decode_responses=True, socket_timeout=5, db=0) as client:
         keys = [namespace + key for key in initial]
         for _ in range(2):
             with client.pipeline(transaction=True) as pipeline:
