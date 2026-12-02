@@ -80,24 +80,40 @@ def start():
 
 
 def verify():
+    import boto3
+    from ml.conversion_model.models.logistic.bundle_registry import object_bytes
+    from mlops.checks.verify_quality_publication import load_fixture_input
+    from mlops.quality_publication import load_audit
+
     dag = "common_model_retraining"
+    s3 = boto3.client("s3")
+    bucket = os.environ["MODEL_BUCKET"]
     db = sqlite3.connect(Path(os.environ["AIRFLOW_HOME"]) / "airflow.db")
     for case in ("duplicate", "good", "good-again"):
+        fixture = load_fixture_input(s3, bucket, case)
         spec = request("rec_model")
         spec.pop("model")
         spec.pop("current_version")
-        spec.update(run_id="qa-" + case, snapshot_id="snapshot-" + case, audit_attempt=1,
-                    models={"conversion_model": {"current_version": "conversion-2026.12.01-3",
-                                                  "evaluation_period_utc": purchase_report()["period_utc"]},
-                            "rec_model": {"current_version": "rec-2026.12.01-3"}})
+        spec.update(fixture)
+        spec["models"] = {
+            "conversion_model": {
+                "current_version": "conversion-2026.12.01-3",
+                "evaluation_period_utc": purchase_report()["period_utc"],
+            },
+            "rec_model": {"current_version": "rec-2026.12.01-3"},
+        }
         if case == "good":
             spec.update(cutoff_utc="2019-11-14T18:00:00Z", previous_cutoff_utc="2019-11-14T12:00:00Z")
         if case == "good-again":
             spec["models"]["conversion_model"]["current_version"] = "conversion-2026.12.01-4"
         run_id = spec["run_id"]
-        exists = db.execute("SELECT 1 FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
+        audit = load_audit(s3, bucket, spec)
+        assert audit["delta_versions"] == spec["delta_versions"]
+        exists = db.execute("SELECT conf FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
         if not exists:
             subprocess.run(["airflow", "dags", "trigger", dag, "--run-id", run_id, "--conf", json.dumps(spec)], check=True)
+        else:
+            assert json.loads(exists[0]) == spec, f"Stored DAG request differs for {run_id}"
         for _ in range(150):
             state = db.execute("SELECT state FROM dag_run WHERE dag_id=? AND run_id=?", (dag, run_id)).fetchone()
             if state and state[0] in ("failed", "success"):
@@ -105,6 +121,7 @@ def verify():
             time.sleep(2)
         tasks = dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=? AND run_id=? ORDER BY try_number", (dag, run_id)))
         print("AIRFLOW", run_id, state, tasks, flush=True)
+        print("AUDIT INPUT", json.dumps(fixture, sort_keys=True), "cutoff", spec["cutoff_utc"], flush=True)
         assert tasks["quality"] == "success"
         for model in spec["models"]:
             assert tasks[model + ".gate"] == ("failed" if case == "duplicate" else "success")
@@ -118,8 +135,12 @@ def verify():
             p = configured_publisher("conversion_model")
             expected = "conversion-2026.12.01-" + ("4" if case == "good" else "5")
             # On a repeated check, the later run or its rollback may already be active.
-            receipt = f"{p.root}/operations/{run_id}/promote/completed.json"
-            p.s3.head_object(Bucket=p.bucket, Key=receipt)
+            receipt_key = f"{p.root}/operations/{run_id}/promote/completed.json"
+            receipt = json.loads(object_bytes(p.s3, p.bucket, receipt_key)[0])
+            previous = spec["models"]["conversion_model"]["current_version"]
+            assert (receipt["run_id"], receipt["expected"], receipt["target_version"]) == (run_id, previous, expected)
+            assert tasks["conversion_model.apply"] == "success"
+            print("PURCHASE PROMOTION", run_id, previous, "->", expected, flush=True)
             if not exists or p.current()[p.version_field] == expected:
                 observe(p, run_id, expected)
             assert not p.registry.get_registered_model(p.registered).aliases.get("candidate")
