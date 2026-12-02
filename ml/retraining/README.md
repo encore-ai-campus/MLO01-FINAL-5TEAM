@@ -52,6 +52,8 @@
 | `live_feature_version(context)` | 현재 실시간 입력의 실제 정의 버전. 후보의 버전으로 대신 채우지 않는다. |
 | `serving_validation_passed(context, candidate, registration)` | 해당 후보에 대한 서비스 사전검증 결과. 명시적인 `True`일 때만 통과하며, 미확인을 통과로 바꾸지 않는다. |
 
+추천 비교 평가는 상위 10개를 기준으로 한다. 게시할 `policy.json`의 `recommendation_limit`이 정수 10일 때만 진행한다. 값이 빠졌거나 다르면 입력 준비에서 중단한다. 중간 단계부터 다시 실행할 때도 저장된 정책을 관계표 생성과 학습·비교 전에 확인한다.
+
 워커는 원본 관계표의 입력·마감·체크섬을 확인한 뒤 `ml.rec_model.load_postgres_relations.load_relations`를 호출한다. 이 함수의 ready 검수 결과가 맞아야 학습한다. 요청의 후보·입력 18개는 아래 기존 학습·호출 재구성 검사도 통과해야 한다. 요청별 정책이 게시할 `policy.json`과 다르면 학습을 중단한다.
 
 출력은 기존 `candidate/`, `evaluation/`에 실행 요청·선정 근거·관계표 검수·배포 버전 연결 기록을 더한 구조다. 학습 결과의 내용 해시와 `rec-날짜-순번` 배포 버전을 따로 보존한다. 세 비교를 통과한 후보만 기존 `ml.trial_registry.register_trial` 형식으로 묶어 등록한다. 자료가 부족하거나 판정이 보류되면 등록하지 않는다.

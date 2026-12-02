@@ -111,6 +111,35 @@ class RecommendationWorkerTests(unittest.TestCase):
             self.worker.build_relations(self.context, {**selected, "sample_user_list_sha256": "f" * 64})
         self.connect.assert_not_called()
 
+    def test_non_top_ten_publication_policy_stops_in_preparation(self):
+        for limit in (5, 11, "10", 10.0, None):
+            with self.subTest(limit=limit):
+                policy = dict(self.source.cfg)
+                if limit is None:
+                    policy.pop("recommendation_limit")
+                else:
+                    policy["recommendation_limit"] = limit
+                self.source.metadata = {**self.source.metadata, "policy": policy}
+                with self.assertRaisesRegex(ValueError, "recommendation_limit"):
+                    self.worker.training_input(self.context)
+        root = self.worker.directory(self.context)
+        self.assertFalse((root / "publication.json").exists())
+        self.assertFalse((root / "selection.json").exists())
+        self.connect.assert_not_called()
+
+    def test_resumed_run_rechecks_the_frozen_publication_policy(self):
+        root = self.worker.directory(self.context)
+        selected = self.source.training_input(self.context)
+        pin(root / "publication.json", {**self.source.metadata,
+                                       "policy": {**self.source.cfg, "recommendation_limit": 5}})
+        with patch.object(self.source, "build_relations", wraps=self.source.build_relations) as build:
+            with self.assertRaisesRegex(ValueError, "recommendation_limit"):
+                self.worker.build_relations(self.context, selected)
+            build.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "recommendation_limit"):
+            self.worker.stage(self.context)
+        self.connect.assert_not_called()
+
     def test_bad_relation_cutoff_or_input_stops_before_db(self):
         selected = self.worker.training_input(self.context)
         with patch.object(self.source, "build_relations", wraps=self.source.build_relations) as builder:
@@ -119,6 +148,7 @@ class RecommendationWorkerTests(unittest.TestCase):
                 context = {**self.context, "run_id": "bad-" + key}
                 if key == "cutoff_utc":
                     context[key] = value
+                pin(self.worker.directory(context) / "publication.json", self.source.metadata)
                 bad = {**selected, key: value} if key == "relation_data_version" else selected
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     self.worker.build_relations(context, bad)

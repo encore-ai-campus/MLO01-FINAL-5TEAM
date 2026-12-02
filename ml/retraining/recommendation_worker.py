@@ -12,9 +12,20 @@ import re
 from tempfile import TemporaryDirectory
 
 from ml.retraining.recommendation_stages import (
-    RecommendationStages, digest_json, file_sha, verified_candidate, write_json,
+    COMPARISON_RECOMMENDATION_LIMIT, RecommendationStages, digest_json, file_sha, verified_candidate, write_json,
 )
 from ml.retraining.steps import recommendation_decision, training_commit, utc, validate_training_input
+
+
+def comparison_policy(publication):
+    policy = publication.get("policy")
+    limit = policy.get("recommendation_limit") if isinstance(policy, dict) else None
+    if type(limit) is not int or limit != COMPARISON_RECOMMENDATION_LIMIT:
+        raise ValueError(
+            f"Recommendation retraining requires policy.recommendation_limit to be the integer "
+            f"{COMPARISON_RECOMMENDATION_LIMIT} for comparison"
+        )
+    return policy
 
 
 def pin(path, value):
@@ -140,7 +151,7 @@ class RecommendationWorker:
     def stage(self, context):
         root = self.directory(context)
         publication = json.loads((root / "publication.json").read_bytes())
-        return RecommendationStages(root, PolicyInputs(self.inputs, publication["policy"]), **self.options)
+        return RecommendationStages(root, PolicyInputs(self.inputs, comparison_policy(publication)), **self.options)
 
     def training_input(self, context):
         root = self.directory(context)
@@ -150,15 +161,16 @@ class RecommendationWorker:
         publication = self.inputs.publication(context)
         version = publication.get("deploy_version")
         if (not isinstance(version, str) or not re.fullmatch(r"rec-\d{4}\.\d{2}\.\d{2}-[1-9]\d*", version)
-                or version == context["current_version"] or not publication.get("feature_version")
-                or not isinstance(publication.get("policy"), dict) or not publication["policy"]):
-            raise ValueError("Expected an assigned new deployment version, feature definition and policy")
+                or version == context["current_version"] or not publication.get("feature_version")):
+            raise ValueError("Expected an assigned new deployment version and feature definition")
+        comparison_policy(publication)
         pin(root / "publication.json", publication)
         return pin(root / "selection.json", selected)
 
     def build_relations(self, context, selected):
         root = self.directory(context)
         validate_training_input(context, selected)
+        comparison_policy(json.loads((root / "publication.json").read_bytes()))
         pin(root / "selection.json", selected)
         # The adapter calls the existing relation builder; it must reuse the same
         # immutable export on a retry. No data-pipeline source is changed here.

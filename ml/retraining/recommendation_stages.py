@@ -11,6 +11,9 @@ from tempfile import TemporaryDirectory
 from ml.retraining.steps import development_window, population_digest, recommendation_window, training_commit, utc, validate_training_input
 
 
+COMPARISON_RECOMMENDATION_LIMIT = 10
+
+
 def runtime(layout):
     """Use the existing ranker, rules and serving order of the selected source tree."""
     if layout == "dev":
@@ -325,7 +328,7 @@ class RecommendationStages:
                                            ("old_bundle", base, old), ("new_bundle", trial, new)):
                         scores = rules(q) if ranker is None else hybrid(ranker, q)
                         line = {"request_id": q["request_id"], "user": q["user"], "candidate_ids": q["items"],
-                                "ranked_ids": order(q, "ranker", scores, k=10),
+                                "ranked_ids": order(q, "ranker", scores, k=COMPARISON_RECOMMENDATION_LIMIT),
                                 "eligible_purchase_ids": sorted(q["truth"])}
                         sinks[key].write(json.dumps(line, allow_nan=False) + "\n")
             if hasattr(self.provider, "verify_inputs"):
