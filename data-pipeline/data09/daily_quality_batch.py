@@ -127,6 +127,16 @@ def downstream_allowed(rows):
     return bool(rows) and all(row[3] in {'pass', 'warning'} for row in rows)
 
 
+def summarize_checks(rows, elapsed, memory):
+    """Keep a failed attempt's identity stable when scan result order changes."""
+    blocking = sorted((r for r in rows if r[3] not in {'pass', 'warning'}), key=lambda r: (r[0], r[3]))
+    status = ('execution_error' if any(r[3] == 'execution_error' for r in blocking)
+              else 'missing_check' if any(r[3] == 'missing_check' for r in blocking)
+              else 'violation' if blocking else 'pass' if rows else 'missing_check')
+    return (status, len(rows), len(rows)-len(blocking), len(blocking), round(elapsed, 3), memory,
+            '; '.join(r[0] + ':' + r[3] for r in blocking))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', required=True, help='Parquet file or pinned Delta table of replay events')
@@ -174,13 +184,7 @@ def main():
         if args.publish_bucket:
             import boto3
             from mlops.quality_publication import publish_audit
-            blocking = [r for r in rows if r[3] not in {'pass', 'warning'}]
-            status = ('execution_error' if any(r[3] == 'execution_error' for r in blocking)
-                      else 'missing_check' if any(r[3] == 'missing_check' for r in blocking)
-                      else 'violation' if blocking else 'pass')
-            result = (status, len(rows), len(rows)-len(blocking), len(blocking),
-                      round(elapsed, 3), max(samples, default=0),
-                      '; '.join(r[0] + ':' + r[3] for r in blocking))
+            result = summarize_checks(rows, elapsed, max(samples, default=0))
             publish_audit(spark, args.publication_root, boto3.client('s3'), args.publish_bucket,
                           args.run_id, args.snapshot_id, 'daily_quality', args.attempt, result,
                           delta_versions={'silver_behavior': args.delta_version})
