@@ -101,8 +101,8 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
         raise PersonalizationSkipped('no_session')
     sid = current['session_id']
     pos = _position(current, payload, run)
-    current_key = f'feat:current_session:{key}'
-    session_key = f'feat:session:{sid}'
+    current_key = f'rec:feat:current_session:{key}'
+    session_key = f'rec:feat:session:{sid}'
     events_key = f'rec:feat:session:{sid}:events'
     history_key = f"data06:{pos['run_id']}:user:{key}"
     async with store.pipeline(transaction=True) as guard:
@@ -115,7 +115,7 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
         day_keys = {}
         if effective_user is not None:
             days = (at.date() - timedelta(days=1), at.date())
-            day_keys = {day.isoformat(): f'feat:user:{effective_user}:interest_day:{day.isoformat()}' for day in days}
+            day_keys = {day.isoformat(): f'rec:feat:user:{effective_user}:interest_day:{day.isoformat()}' for day in days}
             if day_keys:
                 await guard.watch(*day_keys.values())
         guard.multi()

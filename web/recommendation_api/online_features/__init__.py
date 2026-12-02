@@ -129,7 +129,8 @@ def convert_session_event(raw_item, order):
         raise OnlineFeatureValueError('Invalid session event timestamp') from exc
     ts = int(dt.timestamp())
 
-    raw_seq = raw_item.get('event_seq', raw_item.get('sequence', order))
+    raw_seq = raw_item.get('event_seq')
+    if raw_seq is None: raw_seq = raw_item.get('sequence', order)
     if type(raw_seq) is not int or raw_seq < 0:
         raise OnlineFeatureValueError('Invalid session event sequence')
 
@@ -228,7 +229,7 @@ async def _execute(pipeline):
 async def read_current_session(redis, message_key):
     """Read with a redis.asyncio client configured with decode_responses=True."""
     try:
-        row = await redis.hgetall(f'feat:current_session:{message_key}')
+        row = await redis.hgetall(f'rec:feat:current_session:{message_key}')
     except RedisError as exc:
         raise OnlineFeatureReadError('Current session lookup failed') from exc
     if not row:
@@ -266,19 +267,19 @@ def _interest(values, definition_version, replay_time):
 
 
 async def _read_session_pipe(redis, session_id, user_id, definition_version, days):
-    session = f'feat:session:{session_id}'
+    session = f'rec:feat:session:{session_id}'
     events_key = f'rec:feat:session:{session_id}:events'
     async with redis.pipeline(transaction=True) as pipe:
         pipe.hgetall(session).lrange(session + ':recent', 0, 19).lrange(events_key, 0, -1)
         if user_id is not None:
-            interest_key = f'feat:interest:v{definition_version}'
-            pipe.hgetall(f'feat:user:{user_id}:purchased')
+            interest_key = f'rec:feat:interest:v{definition_version}'
+            pipe.hgetall(f'rec:feat:user:{user_id}:purchased')
             pipe.hmget(interest_key, str(user_id), '_as_of', '_available_at', '_generation')
             pipe.hmget(interest_key + ':previous', str(user_id), '_as_of', '_available_at', '_generation')
-            pipe.get(f'feat:user:{user_id}:interest7d')
-            pipe.hgetall(f'feat:user:v{definition_version}:{user_id}')
+            pipe.get(f'rec:feat:user:{user_id}:interest7d')
+            pipe.hgetall(f'rec:feat:user:v{definition_version}:{user_id}')
             for day in days:
-                pipe.hmget(f'feat:user:{user_id}:interest_day:{day}', 'state', 'revision', 'run_id')
+                pipe.hmget(f'rec:feat:user:{user_id}:interest_day:{day}', 'state', 'revision', 'run_id')
         return await _execute(pipe)
 
 
@@ -363,6 +364,6 @@ async def read_candidate_features(redis, product_ids, definition_version):
         return {}
     async with redis.pipeline(transaction=True) as pipe:
         for product_id in product_ids:
-            pipe.hgetall(f'feat:item:v{definition_version}:{product_id}')
+            pipe.hgetall(f'rec:feat:item:v{definition_version}:{product_id}')
         rows = await _execute(pipe)
     return {product_id: _batch(row, definition_version) for product_id, row in zip(product_ids, rows, strict=True)}

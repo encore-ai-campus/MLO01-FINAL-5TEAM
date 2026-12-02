@@ -148,7 +148,7 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
         anon_redis.pipeline.return_value = anon_pipe
         anon = await read_session_features(anon_redis, "sess-curr", None, "1", replay_time)
         anon_redis.pipeline.assert_called_once_with(transaction=True)
-        self.assertIn(("hgetall", "feat:session:sess-curr"), anon_pipe.commands)
+        self.assertIn(("hgetall", "rec:feat:session:sess-curr"), anon_pipe.commands)
         self.assertIn(("lrange", "rec:feat:session:sess-curr:events", 0, -1), anon_pipe.commands)
         self.assertIsNone(anon["purchase_history"])
         self.assertEqual(anon["session"]["feature_revision"], "run-1:0:5")
@@ -238,8 +238,8 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
         redis.pipeline.return_value = pipe
         batches = await read_candidate_features(redis, ["1001", 1001, "9999"], "1")
         self.assertEqual(pipe.commands, [
-            ("hgetall", "feat:item:v1:1001"),
-            ("hgetall", "feat:item:v1:9999"),
+            ("hgetall", "rec:feat:item:v1:1001"),
+            ("hgetall", "rec:feat:item:v1:9999"),
         ])
         self.assertEqual(batches["1001"]["definition_version"], "1")
         self.assertEqual(batches["1001"]["as_of"], "2019-11-03T00:00:00Z")
@@ -545,4 +545,4 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
         res_anchor7 = await read_session_features(redis_mock2, "sess-mid2", "web-99", "1", "2019-11-05T12:00:00Z")
         self.assertEqual(list(res_anchor7["purchase_history"]["items"].keys()), ["777"])
         self.assertEqual(res_anchor7["feature_read_at"], datetime(2019, 11, 5, 12, 5, 0, tzinfo=timezone.utc))
-        self.assertIn(("hgetall", "feat:user:web-7:purchased"), pipe_anchor7.commands)
+        self.assertIn(("hgetall", "rec:feat:user:web-7:purchased"), pipe_anchor7.commands)
