@@ -96,48 +96,57 @@ def _position(current, payload, run):
 
 
 async def _read_consistent(store, payload, key, user, run, at, definition):
-    current = await read_current_session(store, key)
+    current = await read_current_session(store, key, replay_run_id=run)
     if not current or not current['session_id']:
         raise PersonalizationSkipped('no_session')
     sid = current['session_id']
     pos = _position(current, payload, run)
-    current_key = f'feat:current_session:{key}'
-    session_key = f'feat:session:{sid}'
-    events_key = f'rec:feat:session:{sid}:events'
-    history_key = f"data06:{pos['run_id']}:user:{key}"
+    current_key = f'rec:feat:current_session:{key}'
+    session_key = f'rec:feat:session:{sid}'
+    events_key = session_key + ':events'
+    browser_key = f'rec:feat:browser:{key}:purchased'
     async with store.pipeline(transaction=True) as guard:
-        # The DE reader executes its own transaction. Fence the extra keys and
-        # the current-session pointer while reading from both representations.
-        await guard.watch(current_key, session_key, events_key, history_key)
-        features = await read_session_features(store, sid, user, definition, at.isoformat())
-        anchor = features.get('anchor_event')
-        effective_user = anchor['user_id'] if anchor is not None else user
+        # The official reader owns its MULTI/EXEC. Fence the browser/session
+        # records so every extra consistency check refers to the same revision.
+        await guard.watch(current_key, session_key, events_key, browser_key)
+        features = await read_session_features(
+            store, sid, user, definition, at.isoformat(),
+            replay_run_id=run, raw_session_id=key,
+        )
+        events = parse_session_events(features['current_events'])
+        effective_user = events[-1]['user_id'] if events else user
+        if effective_user != user:
+            features = await read_session_features(
+                store, sid, effective_user, definition, at.isoformat(),
+                replay_run_id=run, raw_session_id=key,
+            )
+            events = parse_session_events(features['current_events'])
+            if events and events[-1]['user_id'] != effective_user:
+                raise PersonalizationSkipped('session_changed')
         day_keys = {}
         if effective_user is not None:
             days = (at.date() - timedelta(days=1), at.date())
-            day_keys = {day.isoformat(): f'feat:user:{effective_user}:interest_day:{day.isoformat()}' for day in days}
-            if day_keys:
-                await guard.watch(*day_keys.values())
+            day_keys = {
+                day.isoformat(): f'rec:feat:user:{effective_user}:interest_day:{day.isoformat()}'
+                for day in days
+            }
+            await guard.watch(*day_keys.values())
         guard.multi()
         guard.hmget(current_key, 'session_id', 'processed_position', 'last_accepted_at')
-        guard.get(history_key)
-        # PR #136 updates user-day interest before the purchase and session keys.
-        # A Lua error can leave the next session in this user's prior interests.
         selected_days = (features['today_interest'] or {}).get('revisions', {})
         for day in selected_days:
             guard.hget(day_keys[day], f"pos:{pos['run_id']}:{pos['partition']}")
-        last, raw_history, *day_offsets = await guard.execute()
+        last, *day_offsets = await guard.execute()
     stamp = f"{pos['run_id']}:{pos['partition']}:{pos['offset']}"
     if last != [sid, stamp, current['last_accepted_at']]:
         raise PersonalizationSkipped('session_changed')
     ack_offset = payload['last_action_position']['offset']
     if any(_number(offset, 0, 2**63 - 1) > ack_offset for offset in day_offsets if offset is not None):
         raise PersonalizationSkipped('session_changed')
-    parsed_history = json.loads(raw_history) if raw_history else None
-    if not features.get('events') and (not parsed_history or not parsed_history.get('history')):
+    if not events:
         logger.warning('online_session_empty_events session_id=%s raw_session_id=%s', sid, key)
         raise PersonalizationSkipped('empty_session_events')
-    return current, features, parsed_history
+    return current, features, None
 
 
 def _current_events(state, session, current, at, ack, raw_events=None):
@@ -219,7 +228,7 @@ def _user_purchases(history, position, ack):
 def _build_snapshot(payload, current, result, history, user, run, at):
     session = result['session']
     ack = payload['last_action_position']
-    events = _current_events(history, session, current, at, ack, raw_events=result.get('events'))
+    events = _current_events(history, session, current, at, ack, raw_events=parse_session_events(result['current_events']))
     anchor = events[-1]
     effective_user = anchor.get('user_id') or None
     product = payload.get('current_product_id')
@@ -240,7 +249,9 @@ def _build_snapshot(payload, current, result, history, user, run, at):
         raise PersonalizationSkipped('session_changed')
     user_history = result['purchase_history'] if effective_user is not None else None
     user_purchases = _user_purchases(user_history, current['processed_position'], ack)
-    browser_purchases = _browser_purchases(history, read_at) if history is not None else []
+    browser_purchases = _user_purchases(
+        result['browser_purchase_history'], current['processed_position'], ack,
+    )
     excluded = set(user_purchases) | set(browser_purchases)
     if payload.get('page', 'home') == 'home' and anchor['event_type'] == 'purchase':
         excluded.update(event['product_id'] for event in events if event['event_type'] == 'purchase')

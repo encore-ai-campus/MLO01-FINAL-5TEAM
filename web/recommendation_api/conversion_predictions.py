@@ -167,8 +167,7 @@ def prediction(model, fields, raw_inputs):
     row = {
         **fields, 'prediction_id': str(uuid4()), 'conversion_model_version': model.version,
         'model_format': scorer.model_format, 'model_artifact_sha256': scorer.artifact_sha256,
-        # This handoff loads the verified file without an S3 deployment bundle.
-        'model_bundle_sha256': None, 'coupon_rule_version': 'coupon-v1', 'label_version': 'purchase-label-v3',
+        'model_bundle_sha256': getattr(model, 'bundle_sha256', None), 'coupon_rule_version': 'coupon-v1', 'label_version': 'purchase-label-v3',
         'status': 'invalid_input', 'purchase_probability': None, 'coupon_eligible': False,
     }
     if fields['input_event_id'] != fields['event_id'] or fields['input_occurred_at'] != fields['occurred_at']:
@@ -193,9 +192,21 @@ _LOOKUP = """
     SELECT prediction_id, status, reason, purchase_probability, coupon_eligible,
            conversion_model_version, feature_revision, model_format, model_artifact_sha256,
            model_bundle_sha256, coupon_rule_version, label_version, inputs, input_version, user_id,
-           session_id, occurred_at
+           session_id, occurred_at, source, replay_run_id, raw_session_id, event_id, sequence,
+           event_type, replay_clock_at, produced_at, input_event_id, input_occurred_at,
+           CASE WHEN coupon_claimed_at IS NULL THEN false ELSE NULL END AS coupon_shown,
+           NULL::timestamptz AS coupon_shown_at, published_at
     FROM conversion.prediction
     WHERE source = %(source)s AND {run_predicate} AND event_id = %(event_id)s
+"""
+_PENDING = _LOOKUP.split('    WHERE source =', 1)[0] + """
+    WHERE published_at IS NULL AND source <> 'test' AND created_at <= %s
+    ORDER BY created_at, prediction_id
+    LIMIT 1 FOR UPDATE SKIP LOCKED
+"""
+_PUBLISHED = """
+    UPDATE conversion.prediction SET published_at = clock_timestamp()
+    WHERE prediction_id = %s AND published_at IS NULL
 """
 _INSERT = """
     INSERT INTO conversion.prediction (
@@ -258,6 +269,8 @@ def feedback_message(row):
         'event_id': row['event_id'],
         'sequence': row['sequence'],
         'event_type': row['event_type'],
+        'input_event_id': row.get('input_event_id'),
+        'input_occurred_at': _utc_ms(row.get('input_occurred_at')),
         'input_version': row['input_version'],
         'feature_revision': row['feature_revision'],
         'inputs': row['inputs'],
@@ -271,6 +284,8 @@ def feedback_message(row):
         'model_bundle_sha256': row['model_bundle_sha256'],
         'coupon_rule_version': row['coupon_rule_version'],
         'label_version': row['label_version'],
+        'coupon_shown': row.get('coupon_shown', False),
+        'coupon_shown_at': _utc_ms(row.get('coupon_shown_at')),
     }
 
 
@@ -365,7 +380,8 @@ async def save(request, fields, raw_inputs):
             model = await state.conversion_models.get()
             if model is None:
                 raise HTTPException(503, 'Conversion model unavailable')
-            row = prediction(model, fields, raw_inputs)
+            row = {**prediction(model, fields, raw_inputs), 'coupon_shown': False,
+                   'coupon_shown_at': None, 'published_at': None}
             inputs = Jsonb(row['inputs']) if row['inputs'] is not None else None
             await cur.execute(_INSERT, {**row, 'inputs': inputs})
             if await cur.fetchone() is not None:
@@ -374,6 +390,7 @@ async def save(request, fields, raw_inputs):
                         # Roll back just the failed claim. Keep the eligible prediction.
                         async with conn.transaction():
                             await cur.execute(_CLAIM, (row['prediction_id'],))
+                        row['coupon_shown'] = None
                     except UniqueViolation as exc:
                         if exc.diag.constraint_name != 'predictions_one_coupon_per_session':
                             raise
@@ -389,11 +406,49 @@ async def save(request, fields, raw_inputs):
                 state.conversion_conflicts_total += 1
                 logger.warning('conversion input_conflict request_id=%s fields=%s worker_total=%d',
                                request.state.request_id, ','.join(changed), state.conversion_conflicts_total)
-            feedback_row = {**fields, **previous}
-    publish = getattr(state, 'publish_feedback', None)
-    if feedback_row['source'] != 'test' and publish is not None:
+            # The stored row includes the original envelope and coupon state at
+            # commit time. A retry must never rebuild them from its new body.
+            feedback_row = previous
+    if feedback_row['source'] != 'test' and feedback_row['published_at'] is None:
+        publish = getattr(state, 'publish_feedback', None)
+        if publish is None:
+            raise HTTPException(503, 'Prediction feedback publisher unavailable')
         await publish('rec_feedback', feedback_key(feedback_row), feedback_message(feedback_row))
+        async with state.conversion_pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(_PUBLISHED, (feedback_row['prediction_id'],))
     return {key: feedback_row[key] for key in RESPONSE}
+
+
+async def recover_feedback(pool, publish, *, min_age_seconds=5, limit=20):
+    """Republish committed rows with no ACK marker, bounded to one batch.
+
+    Each worker locks one old row at a time; another recovery worker skips it.
+    A crash after Kafka ACK can repeat a message, retaining the original log ID
+    and snapshot so the downstream consumer can remove duplicates.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=min_age_seconds)
+    recovered = 0
+    for _ in range(limit):
+        async with pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(_PENDING, (cutoff,))
+            row = await cur.fetchone()
+            if row is None:
+                break
+            await publish('rec_feedback', feedback_key(row), feedback_message(row))
+            await cur.execute(_PUBLISHED, (row['prediction_id'],))
+        recovered += 1
+    return recovered
+
+
+async def feedback_recovery(pool, publish):
+    while True:
+        try:
+            recovered = await recover_feedback(pool, publish)
+            if recovered:
+                logger.info('conversion feedback recovered=%d', recovered)
+        except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
+            logger.warning('conversion feedback recovery unavailable reason=%s', type(exc).__name__)
+        await asyncio.sleep(1)
 
 
 @router.post('/internal/conversion-predictions')

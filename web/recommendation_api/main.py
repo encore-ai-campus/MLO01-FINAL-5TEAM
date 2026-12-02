@@ -269,6 +269,34 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
         return _fallback(request, type(exc).__name__)
 
 
+
+async def model_version(name: str, request: Request, response: Response):
+    """Report only the snapshot currently loaded by this serving process."""
+    response.headers['Cache-Control'] = 'no-store'
+    state = request.app.state
+    if name == 'rec_model':
+        registry = getattr(state, 'request_bundles', None)
+        try:
+            if registry is None:
+                raise BundleUnavailable('No recommendation registry')
+            version = registry.pin().version
+        except BundleUnavailable as exc:
+            raise HTTPException(503, 'Recommendation model is not loaded') from exc
+        return {'rec_model_version': version.rec_model_version,
+                'bundle_sha256': version.bundle_sha256}
+    if name == 'conversion_model':
+        loader = getattr(state, 'conversion_models', None)
+        model = getattr(loader, 'current', None)
+        if model is None:
+            raise HTTPException(503, 'Conversion model is not loaded')
+        # Legacy receipt/logistic files verify the model, not a published bundle.
+        # Keep that distinction so deployment checks cannot falsely pass.
+        return {'conversion_model_version': model.version,
+                'model_sha256': model.scorer.artifact_sha256,
+                'bundle_sha256': getattr(model, 'bundle_sha256', None)}
+    raise HTTPException(404, 'Unknown model')
+
+
 def create_app(lifespan=serving_lifespan):
     @asynccontextmanager
     async def resources(app):
@@ -304,6 +332,8 @@ def create_app(lifespan=serving_lifespan):
     app.add_middleware(RequestTiming)
     app.include_router(conversion_router, dependencies=[Depends(authenticate)])
     app.include_router(screen_state_router, dependencies=[Depends(authenticate)])
+    app.add_api_route('/internal/model-version/{name}', model_version, methods=['GET'],
+                      dependencies=[Depends(authenticate)])
     app.add_api_route('/internal/recommendations', recommend, methods=['POST'])
     return app
 

@@ -2,6 +2,7 @@ services:
   recommendation-api:
     build: ./recommendation_api
     environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       REC_REQUEST_TIMEOUT_S: ${REC_REQUEST_TIMEOUT_S:-4.5}
       REC_BUNDLE_BUCKET: ${REC_BUNDLE_BUCKET:-}
       REC_CURRENT_KEY: ${REC_CURRENT_KEY:-}

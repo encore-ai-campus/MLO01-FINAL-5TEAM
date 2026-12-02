@@ -56,16 +56,18 @@ def cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
         product.catalog_id: (product.pk, sample_card(product))
         for product in Product.objects.filter(catalog_id__in=quantities).order_by("art")
     }
-    historical_ids = [str(pid) for pid in quantities if pid not in sample_by_id and pid > 0]
+    # Public sample IDs are real catalog IDs: resolve them at the same time
+    # as purchase.prepare instead of preferring their fixed display prices.
+    historical_ids = [str(pid) for pid in quantities if pid > 0]
     cards = {}
     if historical_ids:
-        if at is None:
+        if at is None and history_order_columns():
             at = catalog_time(request if request is not None else HttpRequest())
         cards = {key: card for key, card in cards_for_product_ids(at, historical_ids).items()
                  if card["historical"]}
     priced_rows = []
     for catalog_id, count in quantities.items():
-        if catalog_id in sample_by_id:
+        if catalog_id < 0 and catalog_id in sample_by_id:
             product_key, card = sample_by_id[catalog_id]
         else:
             product_key = str(catalog_id)
@@ -225,7 +227,7 @@ def mutate_cart(request, kind):
                     else:
                         at = catalog_time(request)
                         card = cards_for_product_ids(at, [key]).get(key)
-                        found = bool(card and card["historical"]) or sample_exists
+                        found = bool(card and card["historical"])
                 if not found:
                     transaction.set_rollback(True)
                     return api_error("상품을 찾을 수 없습니다.", 404)

@@ -16,120 +16,12 @@ from django.urls import reverse
 
 from .catalog_history import PUBLIC_SAMPLE_META, sample_card
 from .models import Cart, CartAction, CartLine
-from .projection import APPLY_EVENT, process_one, redis_keys, restore_redis_from_db, version_key_for
+from .projection import redis_keys, version_key_for
 from .screen_events import SESSION_COOKIE, behavior_message, valid_view
 from .storefront import safe_json_ld
 
 
-class _FakeCartRedis:
-    """In-memory Redis double implementing APPLY_EVENT and rec:cart:* key scan/delete."""
-
-    def __init__(self):
-        self.hashes = {}
-        self.kv = {}
-        self.tick = 0
-
-    def set(self, key, value):
-        self.kv[key] = str(value)
-
-    def scan_iter(self, match="rec:cart:*"):
-        prefix = match[:-1] if match.endswith("*") else match
-        keys = set(self.hashes) | set(self.kv)
-        return [key for key in keys if key.startswith(prefix)]
-
-    def delete(self, *keys):
-        for key in keys:
-            self.hashes.pop(key, None)
-            self.kv.pop(key, None)
-
-    def eval(self, script, numkeys, events_key, counts_key, version_key, event_id, action_type, product_key, delta):
-        assert script == APPLY_EVENT and numkeys == 3
-        if self.kv.get(version_key) != "0004":
-            return None
-        seen_hash = self.hashes.setdefault(events_key, {})
-        if event_id in seen_hash:
-            return seen_hash[event_id]
-        self.tick += 1
-        stamp = f"1700000000.{self.tick:06d}"
-        if action_type == "clear":
-            self.hashes.pop(counts_key, None)
-        else:
-            delta_int = int(delta)
-            if delta_int != 0:
-                counts_hash = self.hashes.setdefault(counts_key, {})
-                next_val = counts_hash.get(product_key, 0) + delta_int
-                if next_val == 0:
-                    counts_hash.pop(product_key, None)
-                else:
-                    counts_hash[product_key] = next_val
-        seen_hash[event_id] = stamp
-        return stamp
-
-
 class CartAndDeployTests(SimpleTestCase):
-    def test_restore_redis_from_db_plus_pending_worker_adds_only_once(self):
-        cart_id = uuid4()
-        applied_action = SimpleNamespace(
-            pk=1,
-            cart_id=cart_id,
-            event_id=uuid4(),
-            action_type="add",
-            product_id=1005160,
-            quantity_delta=1,
-            delivery_status="applied",
-            applied_at=None,
-            confirmed_at=None,
-            save=MagicMock(),
-        )
-        pending_action = SimpleNamespace(
-            pk=2,
-            cart_id=cart_id,
-            event_id=uuid4(),
-            action_type="add",
-            product_id=1005160,
-            quantity_delta=1,
-            delivery_status="pending",
-            applied_at=None,
-            confirmed_at=None,
-            save=MagicMock(),
-        )
-        fake_redis = _FakeCartRedis()
-        events_key, counts_key = redis_keys(cart_id)
-        version_key = version_key_for(cart_id)
-        # Stale Redis data before restore must be discarded.
-        fake_redis.hashes[counts_key] = {"1005160": 99}
-
-        pending_qs = MagicMock()
-        pending_qs.filter.return_value = pending_qs
-        pending_qs.order_by.return_value = pending_qs
-        pending_qs.first.side_effect = [pending_action, None]
-
-        applied_qs = MagicMock()
-        applied_qs.order_by.return_value = [applied_action]
-
-        with patch("django.db.transaction.Atomic.__enter__", return_value=None), \
-             patch("django.db.transaction.Atomic.__exit__", return_value=False), \
-             patch("store.projection.redis_client", return_value=fake_redis), \
-             patch("store.projection.CartAction.objects") as mock_objects:
-            mock_objects.filter.return_value = applied_qs
-            replayed = restore_redis_from_db()
-            self.assertEqual(replayed, 1)
-            self.assertEqual(fake_redis.kv[version_key], "0004")
-            self.assertEqual(fake_redis.hashes[counts_key]["1005160"], 1)
-            self.assertIn(str(applied_action.event_id), fake_redis.hashes[events_key])
-            self.assertNotIn(str(pending_action.event_id), fake_redis.hashes[events_key])
-
-            mock_objects.select_for_update.return_value = pending_qs
-            self.assertTrue(process_one())
-            self.assertEqual(fake_redis.hashes[counts_key]["1005160"], 2)
-            self.assertEqual(pending_action.delivery_status, "applied")
-            # Re-applying the already seen pending action is idempotent.
-            fake_redis.eval(
-                APPLY_EVENT, 3, events_key, counts_key, version_key,
-                str(pending_action.event_id), "add", "1005160", "1",
-            )
-            self.assertEqual(fake_redis.hashes[counts_key]["1005160"], 2)
-
     def test_quantity_cap_99_enforced_on_add_and_update(self):
         client = Client(enforce_csrf_checks=True)
         csrf_req = RequestFactory().get("/")

@@ -70,7 +70,7 @@ async def _state(request, query):
     if ack is not None and ack.run_id != query.replay_run_id:
         return _result("pending")
     try:
-        current = await read_current_session(store, query.raw_session_id)
+        current = await read_current_session(store, query.raw_session_id, replay_run_id=query.replay_run_id)
         if not current or not current["processed_position"]:
             return _result("pending")
         pos = current["processed_position"]
@@ -96,7 +96,7 @@ async def _state(request, query):
             return _result("applied", sid, writer)
         # The DE reader decodes a missing purchased flag as false. Only an explicit 0
         # at the same session/position can authorize the SQL operation.
-        values = await store.hmget(f"feat:current_session:{query.raw_session_id}",
+        values = await store.hmget(f"rec:feat:current_session:{query.raw_session_id}",
                                    "session_id", "processed_position", "purchased")
         can_check = values == [sid, f"{writer}:{part}:{offset}", "0"]
         return _result("applied", sid, writer, can_check)

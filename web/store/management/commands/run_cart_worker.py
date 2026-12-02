@@ -1,10 +1,10 @@
 import time
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import OperationalError, close_old_connections
 from redis.exceptions import RedisError
 
-from store.projection import process_one, restore_redis_from_db
+from store.projection import ProjectionBusy, process_one, restore_redis_from_db
 
 
 class Command(BaseCommand):
@@ -16,7 +16,10 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         if options["restore"]:
-            restored = restore_redis_from_db()
+            try:
+                restored = restore_redis_from_db()
+            except ProjectionBusy as exc:
+                raise CommandError(str(exc)) from exc
             self.stdout.write(f"Redis 장바구니 복원 완료: {restored}건")
         if options["once"]:
             process_one()

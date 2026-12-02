@@ -1,21 +1,41 @@
-"""Load the small handoff model and open the independent prediction database pool."""
+"""Verify a conversion bundle (or legacy handoff) and open its database pool."""
 
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import logging
 import os
 from pathlib import Path
+import re
 from time import monotonic
 
 from psycopg import Error as DatabaseError
 from psycopg_pool import AsyncConnectionPool
 
-from conversion_predictions import create_kafka_feedback_publisher
+from conversion_predictions import create_kafka_feedback_publisher, feedback_recovery
 
 
 logger = logging.getLogger('uvicorn.error')
+
+
+@dataclass(frozen=True)
+class BundleScorer:
+    """Expose the API scorer interface without bypassing ML probability calibration."""
+
+    bundle: object
+
+    @property
+    def model_format(self):
+        return self.bundle.model.model_format
+
+    @property
+    def artifact_sha256(self):
+        return self.bundle.model.artifact_sha256
+
+    def predict(self, inputs):
+        return self.bundle.predict(inputs)
 
 
 @dataclass(frozen=True)
@@ -23,10 +43,14 @@ class ConversionModel:
     scorer: object
     version: str
     input_version: str
+    bundle_sha256: str | None = None
 
     @classmethod
     def load(cls, directory):
-        # Use the same scorer, feature order and validation as the ML handoff.
+        directory = Path(directory)
+        if (directory / 'current.json').exists():
+            return cls.load_bundle(directory)
+        # Compatibility for the earlier receipt/logistic handoff, without a bundle hash.
         from ml.conversion_model.models.logistic.model import LogisticModel, MODEL_FORMAT
         from ml.conversion_model.models.logistic.features import HISTORY_SIZE, possible_inputs
 
@@ -42,6 +66,36 @@ class ConversionModel:
         for size in range(1, HISTORY_SIZE + 1):
             possible_inputs(size)
         return cls(model, version, receipt['feature_version'])
+
+    @classmethod
+    def load_bundle(cls, directory):
+        from ml.conversion_model.models.logistic.bundle_registry import ServingBundle
+        from ml.conversion_model.models.logistic.features import HISTORY_SIZE, possible_inputs
+        from ml.conversion_model.models.logistic.model import COUPON_MIN, COUPON_MAX
+
+        pointer = json.loads((directory / 'current.json').read_bytes())
+        if not isinstance(pointer, dict):
+            raise ValueError('Expected a conversion current version object')
+        version = pointer.get('conversion_model_version')
+        if not isinstance(version, str) or not re.fullmatch(r'conversion-\d{4}\.\d{2}\.\d{2}-[1-9]\d*', version):
+            raise ValueError('Invalid conversion deployment version')
+        key = pointer.get('bundle_key')
+        if not isinstance(key, str) or key.rsplit('/', 1)[-1] != 'purchase.json':
+            raise ValueError('Expected the conversion purchase.json bundle')
+        # Deployment stages these two verified originals together. Never resolve
+        # the remote object key as a local filesystem path.
+        payload = (directory / 'purchase.json').read_bytes()
+        checksum = sha256(payload).hexdigest()
+        if checksum != pointer.get('bundle_sha256'):
+            raise ValueError('Conversion bundle checksum mismatch')
+        bundle = ServingBundle(payload)
+        expected = {'input_version': 'sequence-input-v1', 'coupon': [COUPON_MIN, COUPON_MAX]}
+        if bundle.input_version != expected['input_version'] or pointer.get('settings') != expected:
+            raise ValueError('Conversion bundle input or coupon settings mismatch')
+        bundle.deploy_version = version
+        for size in range(1, HISTORY_SIZE + 1):
+            possible_inputs(size)
+        return cls(BundleScorer(bundle), version, bundle.input_version, checksum)
 
 
 class ModelLoader:
@@ -70,9 +124,11 @@ async def conversion_resources(app):
     state.conversion_models = ModelLoader(os.getenv('CONVERSION_MODEL_DIR'))
     state.conversion_pool = None
     state.conversion_conflicts_total = 0
-    bootstrap = os.getenv('KAFKA_BOOTSTRAP_SERVERS')
+    bootstrap = os.getenv('KAFKA_BOOTSTRAP_SERVERS', '').strip()
     state.publish_feedback = create_kafka_feedback_publisher(bootstrap) if bootstrap else None
     dsn = os.getenv('CONVERSION_DATABASE_DSN')
+    if dsn and not bootstrap:
+        logger.warning('conversion feedback unavailable: KAFKA_BOOTSTRAP_SERVERS is not configured')
     if dsn:
         await state.conversion_models.get()
         try:
@@ -89,8 +145,17 @@ async def conversion_resources(app):
                 await state.conversion_pool.close()
             state.conversion_pool = None
             logger.warning('conversion database unavailable reason=%s', type(exc).__name__)
+    recovery = None
+    if state.conversion_pool is not None and state.publish_feedback is not None:
+        recovery = asyncio.create_task(
+            feedback_recovery(state.conversion_pool, state.publish_feedback),
+            name='conversion-feedback-recovery',
+        )
     try:
         yield
     finally:
+        if recovery is not None:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
         if state.conversion_pool is not None:
             await state.conversion_pool.close()

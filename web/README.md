@@ -14,7 +14,7 @@
 - 같은 손님·같은 행동 ID 재전송 시 1회 반영. 수량 변경·삭제·전체 비우기 지원. 재생 시각을 되돌린 뒤에도 이미 담긴 상품의 수량 감소·삭제는 허용한다.
 - 장바구니 이행 `0004_team_cart_schema`와 `0005_cart_action_purchase`, `0006_public_sample_products`는 `web.cart`, `web.cart_line`, `web.cart_action` 테이블을 생성하고 구매 행동(`purchase`) 제약 및 공용 양수 `catalog_id` 예시 상품을 반영한다.
 - 기존 설치에서 `0004_team_cart_schema`를 적용할 때는 DB 백업 후 웹과 워커를 중지한 상태에서 이관하며, 기존 `public.store_*` 데이터는 조건에 따라 이관하거나 `web_cart_legacy_0003` 스키마에 보관한다.
-- **장바구니 Redis 복원 절차:** `python manage.py run_cart_worker --restore`는 실행 중인 **다른 모든 `run_cart_worker` 컨테이너·프로세스를 중지한 뒤 단독으로 실행**한다(예: `docker compose stop worker` → `docker compose run --rm worker python manage.py run_cart_worker --restore --once` → `docker compose up -d worker`). 동시 실행 중 `--restore`를 돌리면 다른 워커의 증분 반영과 복원 초기화가 겹쳐 수량이 어긋날 수 있다.
+- **장바구니 Redis 복원 절차:** 같은 PostgreSQL DB의 트랜잭션 범위 advisory lock으로 복원과 일반 워커의 Redis 반영을 서로 배제한다. 일반 워커는 공유 잠금으로 서로 다른 장바구니를 병렬 처리하고, 복원 중에는 다음 회차까지 대기한다. 복원은 배타 잠금을 즉시 얻지 못하면 Redis에 손대지 않고 명확한 오류로 종료한다. 동시 복원도 거절하며 성공·실패·연결 종료 때 잠금은 자동 해제된다. 복원을 확실히 시작하려면 **다른 모든 `run_cart_worker` 컨테이너·프로세스를 중지한 뒤 단독으로 실행**한다(예: `docker compose stop worker` → `docker compose run --rm worker python manage.py run_cart_worker --restore --once` → `docker compose up -d worker`). 잠금에 참여하지 않는 이전 버전 워커도 반드시 정지한다. 복원의 기존 키 삭제·버전 설정·행동 재생은 한 번의 Redis MULTI/EXEC에 모아 네트워크 단절 때 부분 재생 상태가 노출되지 않게 한다. 다만 Redis 명령 실행 오류를 되돌리는 분산 트랜잭션은 아니므로 복원이 실패하면 워커를 재개하기 전에 복원을 다시 완료한다.
 - 워커에서 커밋된 행동을 Redis에 비동기 반영. 내부 추천 API 골격은 아래 연결 시험에서 사용.
 
 | 요청 | 용도 |
@@ -45,13 +45,27 @@
 
 - 실제 개인화에는 `REC_BUNDLE_BUCKET`, `REC_CURRENT_KEY`, `REC_RELATION_DSN`을 함께 지정한다. DB 연결 사용자는 준비된 `rec.item_neighbor`, `rec.recommendation_relation_version`, 과거 시점의 `catalog.product_history`를 읽을 수 있어야 한다. S3 호환 저장소는 기존 자격 증명과 `REC_S3_ENDPOINT_URL`을 사용한다. 모델과 온라인 피처가 준비되기 전에는 기존 대체 추천을 제공한다.
 - 추천 API의 `REC_FEATURE_REDIS_URL`은 DE가 반영한 Redis 주소다. Sentinel이면 `REC_FEATURE_SENTINELS`에 쉼표로 구분한 호스트·포트, `REC_FEATURE_MASTER_NAME`에 마스터 이름을 설정한다. 인증을 사용하는 Sentinel 구성은 컨테이너에 `REC_FEATURE_SENTINEL_PASSWORD`, `REC_FEATURE_REDIS_USER`, `REC_FEATURE_REDIS_PASSWORD`를 필요한 범위에서 제공한다. 재생은 DB 0, 재생 없음은 DB 1을 쓴다. `REC_FEATURE_DEFINITION_VERSION`은 DE 일 배치 정의 버전이며 기본값은 `1`이다. 모델 묶음의 피처 스키마 버전은 해당 묶음에서 읽는다. 재생 없이 시작하는 환경에서는 `REC_FALLBACK_LIVE_RUN_ID`에 실시간 인기 목록을 게시하는 실행 ID를 지정한다. 상품 배치와 게시된 전체 인기 목록의 기준 시각이 다르면 대체 추천을 사용한다.
-- 이미지의 `online_features/` 두 Python 파일은 이재원 님의 `feat;#135` 커밋 `28ba0d83`에서 가져왔다. 패키지를 갱신할 때는 같은 커밋의 `__init__.py`와 `interest.py`를 함께 반영한다. 순위 계산은 Dockerfile에 고정한 팀 모델 커밋 `8485e321`을 사용한다. [DE 조회 패키지·README](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/tree/28ba0d83e954eba74374be60d744484b736fb11e/data-pipeline/data06/online_features) · [PR #136](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/136)
+- 이미지에는 DE dev `ad0e6962`의 공식 온라인 피처 읽기 계약을 반영한다. `rec:feat:*` 키, 명시적인 `replay_run_id`, 브라우저 세션·구매 이력을 함께 사용한다. 읽기 패키지를 갱신할 때 호출 인자·반환값과 상품 관심도 계산 도우미도 함께 대조한다. 순위 계산은 Dockerfile에 고정한 팀 모델 커밋 `8485e321`을 사용한다. [DE 읽기 패키지](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/tree/ad0e6962ee071695dcdaeb407ed184aeba5dc7a2/data-pipeline/data06/online_features)
 - 웹은 확인한 브라우저 세션과 마지막 행동의 Kafka 위치, 요청의 기준 시각을 전달한다. API는 그 위치까지 반영된 세션에서 조회·담기·구매 순서와 회원·브라우저의 최근 30일 구매 상품을 읽는다. 같은 모델 묶음의 관계표와 18개 피처로 순위를 계산하고, 행동이 대기 중이거나 리비전을 확인할 수 없으면 대체 추천을 반환한다.
-- 팀 환경에서는 웹이 보내는 v2 행동을 DE가 읽고 같은 Redis에 반영하는지 확인해야 한다. 위 PR의 정제 입력 검사는 v1을 받는다. [DE 정제 입력](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/28ba0d83e954eba74374be60d744484b736fb11e/data-pipeline/data06/refined.py#L181-L206)
+- DE dev `ad0e6962`는 v1·v2 행동을 수용한다. 배포된 DE 버전에서 웹이 보낸 조회·담기·구매가 같은 Redis에 반영되는지는 팀 환경에서 확인한다. [DE 정제 입력](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/ad0e6962ee071695dcdaeb407ed184aeba5dc7a2/data-pipeline/data06/refined.py)
 
 ### 구매 전환 예측과 다음 화면 (#183)
 
-- 추천 API 컨테이너에 DB 설계 4.3·A.3의 `conversion.prediction`을 읽고 저장할 `rec_api` 연결 주소를 `CONVERSION_DATABASE_DSN`으로 제공한다. `CONVERSION_MODEL_SOURCE`에는 ML 담당이 전달한 작은 모델의 `receipt.json`과 `logistic.json`이 함께 있는 호스트 디렉터리를 지정한다. Compose는 이 디렉터리를 `/models/conversion`에 읽기 전용으로 연결한다. 프로세스는 시작할 때 모델 해시와 입력 버전을 확인한다.
+- 추천 API 컨테이너에 DB 설계 4.3·A.3의 `conversion.prediction`을 읽고 저장할 `rec_api` 연결 주소를 `CONVERSION_DATABASE_DSN`으로 제공한다. 정식 모델의 `CONVERSION_MODEL_SOURCE`에는 원본 `current.json`과 `purchase.json`이 함께 있는 호스트 디렉터리를 지정한다. `/models/conversion`에 읽기 전용으로 연결하며, 시작할 때 묶음 원본 SHA·배포 버전·입력/쿠폰 설정을 검증한 뒤 공식 모델의 확률 보정을 그대로 사용한다. 기존 `receipt.json`·`logistic.json` 인계도 호환하며, `current.json`이 존재하지만 검증에 실패하면 이전 모델 형식으로 넘어가지 않는다.
 - 처리 작업이 공통 내부 토큰으로 `POST /internal/conversion-predictions`를 호출한다. v2 메시지와 기존 DE v1의 UTC 시각 필드 네 개를 받는다. 응답은 최초 예측 ID·확률·모델 버전·피처 리비전을 담는다. 같은 행동의 재전송은 저장된 결과를 재사용한다. 식별할 수 없는 요청은 422, 모델이나 DB를 사용할 수 없는 새 요청은 503으로 응답한다.
+- API에도 `KAFKA_BOOTSTRAP_SERVERS`를 제공한다. 일반 예측은 DB 커밋 후 `rec_feedback`의 ACK를 받고 `published_at`을 기록해야 성공한다. 발행기가 없으면 경고와 503을 반환하며 저장 행은 복구를 위해 유지한다. API의 복구 작업은 5초 이상 지난 미발행 행을 한 회차 최대 20개씩 재발행하고 1초 뒤 재확인한다. 여러 프로세스는 `FOR UPDATE SKIP LOCKED`로 행을 나누며, ACK 후 표시 전에 종료되면 같은 키·본문·예측 ID가 재발행될 수 있다. 후단 중복 제거는 계속 필요하다.
 - 홈·목록·장바구니는 `GET /api/screen/reflection/`으로 화면을 열기 전까지 보낸 행동의 Kafka 위치를 확인한다. `REFLECTION_POLL_INTERVAL_MS` 기본값은 300, `REFLECTION_TIMEOUT_MS` 기본값은 10000이다. 홈·목록은 추천을 표시하고, 장바구니는 쿠폰만 확인한다. 반영 확인 때 발급한 확인서와 같은 브라우저의 CSRF 토큰으로 `POST /api/screen/coupon/`을 호출한다. 구매 표시를 읽지 못하면 쿠폰 조회를 생략한다.
 - 브라우저 성능 항목 `rec.screen.first_recommendation_response`는 추천 JSON을 받은 때, `rec.screen.first_card_visible`은 보이는 탭의 화면 안에 카드가 들어온 때를 기록한다. 새 문서는 탐색 시작 시각, 복원한 문서는 복원 시각이 기준이다. 두 항목의 `detail.request_id`로 추천 API 응답과 대조할 수 있다.
+
+- 실제 서빙 중인 버전은 공통 내부 Bearer 토큰으로 `GET /internal/model-version/rec_model` 또는 `/internal/model-version/conversion_model`을 조회한다. 모델 미로드는 503이며 저장소 포인터로 로드 상태를 대신 보고하지 않는다. 추천은 `rec_model_version`·`bundle_sha256`, 정식 예측은 `conversion_model_version`·`model_sha256`·`bundle_sha256`을 반환한다. 이전 receipt/logistic 모드만 묶음 해시가 null이며 묶음 배포 확인 통과로 취급하지 않는다. 재학습 `mlops/retraining_dag.py`는 `MODEL_VERSION_API`와 `MODEL_VERSION_TOKEN_FILE`(기본 `/run/secrets/recommendation_token`)을 사용해 같은 토큰을 전달하며 리다이렉트를 따라가지 않는다.
+
+### 로컬 마무리와 인프라 배포 인계 (2026-12-02)
+
+- 웹 이미지는 PC3의 Django·장바구니 워커, API 이미지는 PC2의 추천·구매 확률 API에 사용한다. 인프라 담당이 실제 포트·네트워크·비밀 설정과 기동을 적용한다. 두 이미지의 내부 포트는 8000이며 웹은 Gunicorn, API는 Uvicorn을 기본 실행한다.
+- 운영 웹의 migrate는 이미지 CMD에 포함하지 않는다. 인프라 배포 절차에서 Django 마이그레이션을 별도 실행한 뒤 웹을 시작한다. 예측 테이블·쿠폰 제약·rec_api 권한은 팀 DB 설계의 배포 절차를 따른다.
+- 웹과 API, 재학습 작업에 같은 내부 토큰을 파일로 제공한다. 토큰 내용은 소스·이미지·인계 묶음에 넣지 않는다. API의 DB·Kafka·피처 Redis/Sentinel·추천 S3 설정은 위 항목을 적용하고, 대체 목록은 DE가 실제 게시한 manifest와 읽기 권한을 맞춘다.
+- 정식 예측 기준은 conversion-2026.12.02-1, 묶음 SHA e6d348dc36da8ee6cadac998034378025c4f2efc5ee816fc6dd36220bc9aacc3이다. 모델 디렉터리는 원본 두 파일을 함께 교체하고 API를 다시 기동한 후 내부 버전 응답으로 확인한다. 현재 로더는 메모리에 로드한 모델을 유지한다.
+- 배포 소스는 승인된 PR 커밋으로 고정하고 이미지 ID·파일 해시와 함께 인계한다. 이전 로컬 이미지 태그만으로 이후 리뷰 수정의 포함을 판단하지 않는다. PR #150은 Plane #181~#183을 다루며, Plane #184의 공식 r2 기본 목록·로더 수정은 이 PR을 기반으로 한 별도 PR, Plane #185의 재생 요청 생성기는 별도 작업이다.
+- 로컬 신규 테스트 범위는 가격/시각 6개, 공유 조회 취소 3개, 학습·서빙 입력 비교 4개, 정식 모델 묶음 7개, 재학습 인증 4개다. 입력 비교는 고정 ML 코드와 합성 사례의 100×18 행렬 3개이며 전체 학습 데이터·팀 환경 결과로 확대하지 않는다.
+- 복원 변경은 PostgreSQL 18 별도 연결의 잠금 검증 5개와 Redis 8.2의 복원·EXEC 전 실패·응답 유실 검증 3개를 통과했다. 기존 모의 복원 시험 1개는 실제 DB/Redis 시험으로 옮겼다. 배포 때는 잠금이 없는 구버전 워커를 먼저 모두 종료한다.
+- 배포 후 팀 확인은 #181~#184의 실제 파이프라인·목록 연결과 기능, 12월 4일 혼합 부하·전체 경로, 12월 7일 VPN·오전 예측 API 측정이다. 추천 100ms 가안은 12월 9일 전에 확정한다.

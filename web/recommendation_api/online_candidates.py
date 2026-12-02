@@ -115,22 +115,30 @@ class CandidateInputs:
         return self.order_columns
 
     async def _coalesced(self, inflight, key, factory):
-        pending = inflight.get(key)
-        if pending is not None:
-            return await asyncio.shield(pending)
-        loop = asyncio.get_running_loop()
-        future = loop.create_future()
-        inflight[key] = future
+        shared = inflight.get(key)
+        if shared is None:
+            task = asyncio.create_task(factory())
+            shared = {'task': task, 'waiters': 0}
+            inflight[key] = shared
+
+            def finished(done):
+                if inflight.get(key) is shared:
+                    inflight.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        task = shared['task']
+        shared['waiters'] += 1
         try:
-            result = await factory()
-            future.set_result(result)
-            return result
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-            raise
+            return await asyncio.shield(task)
         finally:
-            inflight.pop(key, None)
+            shared['waiters'] -= 1
+            if shared['waiters'] == 0 and not task.done():
+                # Keep shared work alive for other requests, never without a waiter.
+                task.cancel()
+                if inflight.get(key) is shared:
+                    inflight.pop(key, None)
 
     async def __call__(self, request, bundle, snapshot, rows):
         state = request.app.state
@@ -216,7 +224,10 @@ class CandidateInputs:
             async def fetch_cand_features():
                 try:
                     client = state.online_stores[1 if live else 0]
-                    batches = await read_candidate_features(client, catalog, state.feature_definition_version)
+                    batches = await read_candidate_features(
+                        client, catalog, state.feature_definition_version,
+                        replay_run_id=snapshot['replay_run_id'],
+                    )
                     parsed = _candidate_publications(batches, read_at)
                 except (OnlineFeatureReadError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
                     raise PersonalizationSkipped("candidate_features_unavailable") from exc

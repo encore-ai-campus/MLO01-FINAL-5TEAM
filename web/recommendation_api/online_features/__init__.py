@@ -218,6 +218,13 @@ def build_team_prior_interest(anchor_event, prior_interest_items, feature_read_a
     return TeamPriorInterest(anchor_event['event_id'], anchor_user, anchor_session, as_of, prior)
 
 
+# Redis read contract: data06 ad0e6962 (the model conversion helpers above are serving-local).
+def feature_database(replay_run_id):
+    if replay_run_id is not None and (not isinstance(replay_run_id, str) or not replay_run_id.strip()):
+        raise ValueError('Use a nonempty replay run ID, or None for live traffic')
+    return 0 if replay_run_id is not None else 1
+
+
 async def _execute(pipeline):
     try:
         return await pipeline.execute()
@@ -225,10 +232,19 @@ async def _execute(pipeline):
         raise OnlineFeatureReadError('Online feature lookup failed') from exc
 
 
-async def read_current_session(redis, message_key):
+def _client(redis, replay_run_id):
+    db = feature_database(replay_run_id)
+    client = redis[db] if isinstance(redis, dict) else redis
+    if int(client.connection_pool.connection_kwargs.get('db', 0)) != db:
+        raise ValueError(f'Use a dedicated Redis connection fixed to database {db}')
+    return client
+
+
+async def read_current_session(redis, message_key, *, replay_run_id):
     """Read with a redis.asyncio client configured with decode_responses=True."""
+    redis = _client(redis, replay_run_id)
     try:
-        row = await redis.hgetall(f'feat:current_session:{message_key}')
+        row = await redis.hgetall(f'rec:feat:current_session:{message_key}')
     except RedisError as exc:
         raise OnlineFeatureReadError('Current session lookup failed') from exc
     if not row:
@@ -265,56 +281,39 @@ def _interest(values, definition_version, replay_time):
     return _batch(row, definition_version, replay_time)
 
 
-async def _read_session_pipe(redis, session_id, user_id, definition_version, days):
-    session = f'feat:session:{session_id}'
-    events_key = f'rec:feat:session:{session_id}:events'
+async def read_session_features(redis, session_id, user_id, definition_version, replay_time, *,
+                                replay_run_id, raw_session_id=None):
+    redis = _client(redis, replay_run_id)
+    at = _time(replay_time)
+    session = f'rec:feat:session:{session_id}'
+    days = [(at.date() - timedelta(days=1)).isoformat(), at.date().isoformat()]
     async with redis.pipeline(transaction=True) as pipe:
-        pipe.hgetall(session).lrange(session + ':recent', 0, 19).lrange(events_key, 0, -1)
+        pipe.hgetall(session).lrange(session + ':recent', 0, 19)
+        pipe.lrange(session + ':events', 0, -1)
+        if raw_session_id is not None:
+            pipe.hgetall(f'rec:feat:browser:{raw_session_id}:purchased')
         if user_id is not None:
-            interest_key = f'feat:interest:v{definition_version}'
-            pipe.hgetall(f'feat:user:{user_id}:purchased')
+            interest_key = f'rec:feat:interest:v{definition_version}'
+            pipe.hgetall(f'rec:feat:user:{user_id}:purchased')
             pipe.hmget(interest_key, str(user_id), '_as_of', '_available_at', '_generation')
             pipe.hmget(interest_key + ':previous', str(user_id), '_as_of', '_available_at', '_generation')
-            pipe.get(f'feat:user:{user_id}:interest7d')
-            pipe.hgetall(f'feat:user:v{definition_version}:{user_id}')
+            pipe.get(f'rec:feat:user:{user_id}:interest7d')
+            pipe.hgetall(f'rec:feat:user:v{definition_version}:{user_id}')
             for day in days:
-                pipe.hmget(f'feat:user:{user_id}:interest_day:{day}', 'state', 'revision', 'run_id')
-        return await _execute(pipe)
-
-
-async def read_session_features(redis, session_id, user_id, definition_version, replay_time):
-    at = _time(replay_time)
-    days = [(at.date() - timedelta(days=1)).isoformat(), at.date().isoformat()]
-    row, recent, raw_events, *user_rows = await _read_session_pipe(
-        redis, session_id, user_id, definition_version, days
-    )
-    events = parse_session_events(raw_events)
-    anchor_event = events[-1] if events else None
-    effective_user = anchor_event['user_id'] if anchor_event is not None else user_id
-    if effective_user is not None and effective_user != user_id:
-        row, recent, raw_events, *user_rows = await _read_session_pipe(
-            redis, session_id, effective_user, definition_version, days
-        )
-        events = parse_session_events(raw_events)
-        anchor_event = events[-1] if events else None
-        effective_user = anchor_event['user_id'] if anchor_event is not None else effective_user
-
+                pipe.hmget(f'rec:feat:user:{user_id}:interest_day:{day}', 'state', 'revision', 'run_id')
+        row, recent, current_events, *user_rows = await _execute(pipe)
+    browser = user_rows.pop(0) if raw_session_id is not None else None
     snapshot = None if not row else {
         'features': json.loads(row['features']), 'recent_viewed_products': recent,
         'as_of': row.get('as_of'), 'available_at': row.get('available_at'),
         'feature_revision': row.get('feature_revision'),
     }
-    result = {
-        'session': snapshot,
-        'events': events,
-        'anchor_event': anchor_event,
-        'purchase_history': None,
-        'recent_interest': None,
-        'user_batch': None,
-        'today_interest': None,
-        'interest_products': [],
-    }
-    if effective_user is not None:
+    result = {'session': snapshot, 'purchase_history': None, 'recent_interest': None, 'user_batch': None,
+              'today_interest': None, 'interest_products': [],
+              'current_events': [json.loads(event) for event in current_events],
+              'browser_purchase_history': _purchase_history(browser, at),
+              'browser_purchases': list((_purchase_history(browser, at) or {}).get('items', {}))}
+    if user_id is not None:
         bought, interest, previous_interest, user_interest, batch, *day_rows = user_rows
         # A user absent from an already visible snapshot has dropped out of the window.
         # Only an unpublished snapshot may fall back to the previous one.
@@ -341,28 +340,21 @@ async def read_session_features(redis, session_id, user_id, definition_version, 
                                      'views': item.get('views', 0), 'carted': item.get('carted', False),
                                      'order': [timestamp, 0, '0']}}
                 batch_parts[item['product_id']] = portions
-        result.update(
-            purchase_history=_purchase_history(bought, at),
-            recent_interest=recent_interest,
-            user_batch=_batch(batch, definition_version, at),
-            today_interest={'products': split_interest(contributions, session_id),
-                            'revisions': revisions} if revisions else None,
-            interest_products=split_interest([batch_parts, *contributions], session_id),
-        )
-    feature_read_at = compute_feature_read_at(at, anchor_event, result['interest_products'])
-    result['feature_read_at'] = feature_read_at
-    result['team_prior_interest'] = build_team_prior_interest(
-        anchor_event, result['interest_products'], feature_read_at
-    )
+        result.update(purchase_history=_purchase_history(bought, at), recent_interest=recent_interest,
+                      user_batch=_batch(batch, definition_version, at),
+                      today_interest={'products': split_interest(contributions, session_id),
+                                      'revisions': revisions} if revisions else None,
+                      interest_products=split_interest([batch_parts, *contributions], session_id))
     return result
 
 
-async def read_candidate_features(redis, product_ids, definition_version):
+async def read_candidate_features(redis, product_ids, definition_version, *, replay_run_id):
+    redis = _client(redis, replay_run_id)
     product_ids = list(dict.fromkeys(map(str, product_ids)))
     if not product_ids:
         return {}
     async with redis.pipeline(transaction=True) as pipe:
         for product_id in product_ids:
-            pipe.hgetall(f'feat:item:v{definition_version}:{product_id}')
+            pipe.hgetall(f'rec:feat:item:v{definition_version}:{product_id}')
         rows = await _execute(pipe)
     return {product_id: _batch(row, definition_version) for product_id, row in zip(product_ids, rows, strict=True)}

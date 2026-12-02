@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from types import SimpleNamespace
@@ -92,8 +92,9 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(is_action_applied(None, {"run_id": "run-1", "partition": 2, "offset": 41}))
 
         redis = AsyncMock()
+        redis.connection_pool.connection_kwargs = {"db": 0}
         redis.hgetall = AsyncMock(return_value={})
-        self.assertIsNone(await read_current_session(redis, "web-missing"))
+        self.assertIsNone(await read_current_session(redis, "web-missing", replay_run_id="run-1"))
 
         redis.hgetall = AsyncMock(return_value={
             "session_id": "web:s1",
@@ -101,7 +102,8 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
             "last_accepted_at": "2019-11-03T14:20:00Z",
             "purchased": "0",
         })
-        current = await read_current_session(redis, "web-key")
+        current = await read_current_session(redis, "web-key", replay_run_id="run-1")
+        redis.hgetall.assert_awaited_once_with("rec:feat:current_session:web-key")
         self.assertEqual(current, {
             "session_id": "web:s1",
             "processed_position": {"run_id": "run-1", "partition": 2, "offset": 41},
@@ -111,7 +113,7 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
 
         redis.hgetall = AsyncMock(side_effect=RedisConnectionError("vpn down"))
         with self.assertRaises(OnlineFeatureReadError):
-            await read_current_session(redis, "web-key")
+            await read_current_session(redis, "web-key", replay_run_id="run-1")
 
     async def test_read_session_features_30d_filter_visibility_and_interest_split(self):
         replay_time = "2019-11-05T12:00:00Z"
@@ -145,20 +147,26 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
             raw_events_anon,
         ])
         anon_redis = MagicMock()
+        anon_redis.connection_pool.connection_kwargs = {"db": 0}
         anon_redis.pipeline.return_value = anon_pipe
-        anon = await read_session_features(anon_redis, "sess-curr", None, "1", replay_time)
+        anon = await read_session_features(
+            anon_redis, "sess-curr", None, "1", replay_time, replay_run_id="run-1",
+        )
         anon_redis.pipeline.assert_called_once_with(transaction=True)
-        self.assertIn(("hgetall", "feat:session:sess-curr"), anon_pipe.commands)
+        self.assertIn(("hgetall", "rec:feat:session:sess-curr"), anon_pipe.commands)
         self.assertIn(("lrange", "rec:feat:session:sess-curr:events", 0, -1), anon_pipe.commands)
         self.assertIsNone(anon["purchase_history"])
         self.assertEqual(anon["session"]["feature_revision"], "run-1:0:5")
         self.assertEqual(anon["session"]["as_of"], "2019-11-05T11:59:59Z")
         self.assertEqual(anon["session"]["available_at"], "2019-11-05T12:00:00Z")
         self.assertEqual(anon["session"]["recent_viewed_products"], ["1002", "1001"])
-        self.assertEqual([e["action"] for e in anon["events"]], [0, 1])
-        self.assertEqual([e["product_id"] for e in anon["events"]], [1001, 1002])
-        self.assertEqual([e["order"] for e in anon["events"]], [0, 1])
-        self.assertEqual(anon["anchor_event"]["event_id"], "e2")
+        self.assertEqual(anon["current_events"], [json.loads(event) for event in raw_events_anon])
+        # The serving adapter now owns model conversion; the shared reader returns DE events.
+        events = parse_session_events(anon["current_events"])
+        self.assertEqual([e["action"] for e in events], [0, 1])
+        self.assertEqual([e["product_id"] for e in events], [1001, 1002])
+        self.assertEqual([e["order"] for e in events], [0, 1])
+        self.assertEqual(events[-1]["event_id"], "e2")
 
         # Authenticated user: 30d expiry filter + unpublished current interest falls back to :previous
         # + previous-day & today interest split between current_session and previous_sessions
@@ -217,8 +225,11 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
             {}, [], raw_events_user, bought_row, unpublished_interest, prev_interest, None, user_batch, day_prev, day_curr,
         ])
         user_redis = MagicMock()
+        user_redis.connection_pool.connection_kwargs = {"db": 0}
         user_redis.pipeline.return_value = user_pipe
-        res = await read_session_features(user_redis, "sess-curr", "web-7", "1", replay_time)
+        res = await read_session_features(
+            user_redis, "sess-curr", "web-7", "1", replay_time, replay_run_id="run-1",
+        )
         self.assertIsNone(res["session"])
         self.assertEqual(list(res["purchase_history"]["items"].keys()), ["901"])
         self.assertEqual(res["recent_interest"]["as_of"], "2019-11-04T00:00:00Z")
@@ -235,11 +246,14 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
             {},
         ])
         redis = MagicMock()
+        redis.connection_pool.connection_kwargs = {"db": 0}
         redis.pipeline.return_value = pipe
-        batches = await read_candidate_features(redis, ["1001", 1001, "9999"], "1")
+        batches = await read_candidate_features(
+            redis, ["1001", 1001, "9999"], "1", replay_run_id="run-1",
+        )
         self.assertEqual(pipe.commands, [
-            ("hgetall", "feat:item:v1:1001"),
-            ("hgetall", "feat:item:v1:9999"),
+            ("hgetall", "rec:feat:item:v1:1001"),
+            ("hgetall", "rec:feat:item:v1:9999"),
         ])
         self.assertEqual(batches["1001"]["definition_version"], "1")
         self.assertEqual(batches["1001"]["as_of"], "2019-11-03T00:00:00Z")
@@ -252,7 +266,7 @@ class OnlineFeaturesContractTests(unittest.IsolatedAsyncioTestCase):
         failing_pipe.execute = AsyncMock(side_effect=RedisConnectionError("timeout"))
         redis.pipeline.return_value = failing_pipe
         with self.assertRaises(OnlineFeatureReadError):
-            await read_candidate_features(redis, ["1001"], "1")
+            await read_candidate_features(redis, ["1001"], "1", replay_run_id="run-1")
 
 
 class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
@@ -279,9 +293,10 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
                 online_session._store_clock(bad)
             self.assertEqual(ctx.exception.reason, "clock_unavailable")
 
-        # Merge browser 30-day purchases with authenticated user purchases into excluded_ids
+        # Merge the official browser and user purchase records after the 30-day cutoff.
+        raw_session_id = "web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47"
         payload = {
-            "raw_session_id": "web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47",
+            "raw_session_id": raw_session_id,
             "last_action_position": {"run_id": "run-1", "partition": 0, "offset": 2},
             "replay_status": "replaying",
             "page": "home",
@@ -292,50 +307,57 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
             "last_accepted_at": at.isoformat(),
             "purchased": True,
         }
-        history = {
-            "origin_partition": 0,
-            "origin_offset": 2,
-            "event_time": at.isoformat(),
-            "history": [{
-                "session_start_event_id": "web:s1",
-                "event_id": "web:s1",
-                "event_time": at.isoformat(),
-                "source": "web",
-                "event_seq": 1,
-                "event_type": "view",
-                "product_id": "1001",
-                "user_id": "web-7",
-            }],
-            "purchases": {
-                "2001": (at.timestamp() - 31 * 86400),  # expired
-                "2002": (at.timestamp() - 60),          # valid browser purchase
-            },
+        event = {
+            "session_start_event_id": "web:s1", "event_id": "web:s1",
+            "event_time": at.isoformat(), "source": "web", "event_seq": 1,
+            "event_type": "view", "product_id": "1001", "user_id": "web-7",
         }
-        result = {
-            "session": {
-                "feature_revision": "run-1:0:2",
-                "as_of": at.isoformat(),
-                "available_at": at.isoformat(),
-                "features": {"session_start_event_id": "web:s1", "last_event_id": "web:s1", "event_count": 1},
-                "recent_viewed_products": ["1001"],
-            },
-            "purchase_history": {
-                "items": {"3001": at.isoformat()},
-                "last_positions": {0: {"run_id": "run-1", "partition": 0, "offset": 2}},
-            },
-            "interest_products": [],
-            "user_batch": None,
-            "recent_interest": None,
-            "today_interest": None,
+        session_row = {
+            "feature_revision": "run-1:0:2", "as_of": at.isoformat(), "available_at": at.isoformat(),
+            "features": json.dumps({
+                "session_start_event_id": "web:s1", "last_event_id": "web:s1", "event_count": 1,
+            }),
         }
-        snap_auth = online_session._build_snapshot(payload, current, result, history, "web-7", "run-1", at)
+        browser_row = {
+            "items": json.dumps({
+                "2001": (at - timedelta(days=31)).isoformat(),
+                "2002": (at - timedelta(seconds=60)).isoformat(),
+                "2003": (at + timedelta(seconds=1)).isoformat(),
+            }),
+            "last_positions": json.dumps({"0": "run-1:0:2"}),
+        }
+        user_row = {
+            "items": json.dumps({"3001": at.isoformat()}),
+            "last_positions": json.dumps({"0": "run-1:0:2"}),
+        }
+        user_pipe = _FakeAsyncPipeline([
+            session_row, ["1001"], [json.dumps(event)], browser_row, user_row,
+            [None] * 4, [None] * 4, None, {}, (None, None, None), (None, None, None),
+        ])
+        store = MagicMock()
+        store.connection_pool.connection_kwargs = {"db": 0}
+        store.pipeline.return_value = user_pipe
+        result = await read_session_features(
+            store, "web:s1", "web-7", "1", at.isoformat(),
+            replay_run_id="run-1", raw_session_id=raw_session_id,
+        )
+        self.assertIn(("hgetall", f"rec:feat:browser:{raw_session_id}:purchased"), user_pipe.commands)
+        self.assertEqual(result["browser_purchases"], ["2002"])
+        snap_auth = online_session._build_snapshot(payload, current, result, None, "web-7", "run-1", at)
         self.assertEqual(snap_auth["browser_purchases"], [2002])
         self.assertEqual(snap_auth["user_purchases"], [3001])
         self.assertEqual(snap_auth["excluded_ids"], [2002, 3001])
 
-        anon_history = {**history, "history": [{**history["history"][0], "user_id": None}]}
+        anon_pipe = _FakeAsyncPipeline([
+            session_row, ["1001"], [json.dumps({**event, "user_id": None})], browser_row,
+        ])
+        store.pipeline.return_value = anon_pipe
+        anon_result = await read_session_features(
+            store, "web:s1", None, "1", at.isoformat(),
+            replay_run_id="run-1", raw_session_id=raw_session_id,
+        )
         snap_anon = online_session._build_snapshot(
-            payload, current, {**result, "purchase_history": None}, anon_history, None, "run-1", at
+            payload, current, anon_result, None, None, "run-1", at,
         )
         self.assertEqual(snap_anon["user_purchases"], [])
         self.assertEqual(snap_anon["excluded_ids"], [2002])
@@ -468,7 +490,7 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("online_feature_value_error" in line for line in logs.output), logs.output)
 
         # Empty events list when session_id exists -> warning + PersonalizationSkipped("empty_session_events")
-        guard_pipe = _FakeAsyncPipeline([["web:s1", "run-1:0:2", "2019-11-03T14:20:00Z"], None])
+        guard_pipe = _FakeAsyncPipeline([["web:s1", "run-1:0:2", "2019-11-03T14:20:00Z"]])
         store = MagicMock()
         store.pipeline.return_value = guard_pipe
         current_ok = {
@@ -477,7 +499,7 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
             "last_accepted_at": "2019-11-03T14:20:00Z",
             "purchased": False,
         }
-        empty_features = {"session": {}, "events": [], "anchor_event": None, "today_interest": None}
+        empty_features = {"session": {}, "current_events": [], "today_interest": None}
         with patch.object(online_session, "read_current_session", AsyncMock(return_value=current_ok)), \
              patch.object(online_session, "read_session_features", AsyncMock(return_value=empty_features)), \
              self.assertLogs("uvicorn.error", level="WARNING") as empty_logs:
@@ -498,51 +520,66 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(team_prior.as_of, int(lifted.timestamp()))
         self.assertIn(1001, team_prior.items)
 
-        # Mid-session login: request says user_id="web-99", but anchor event has user_id=None -> empty prior & purchases
-        anon_anchor_events = [
-            json.dumps({
-                "event_id": "sess-mid",
-                "product_id": "1001",
-                "event_type": "view",
-                "occurred_at": "2019-11-05T12:00:00Z",
-                "user_id": None,
-                "session_id": "sess-mid",
-            })
-        ]
-        pipe_anon_anchor = _FakeAsyncPipeline([
-            {}, [], anon_anchor_events,
-            {"items": json.dumps({"999": "2019-11-05T11:00:00Z"}), "last_positions": json.dumps({"0": "run-1:0:1"})},
-            [None, None, None, None], [None, None, None, None], None, {}, (None, None, None), (None, None, None),
-        ])
-        redis_mock = MagicMock()
-        redis_mock.pipeline.return_value = pipe_anon_anchor
-        res_anon = await read_session_features(redis_mock, "sess-mid", "web-99", "1", "2019-11-05T12:00:00Z")
-        self.assertIsNone(res_anon["purchase_history"])
-        self.assertEqual(res_anon["interest_products"], [])
-        self.assertEqual(res_anon["team_prior_interest"].items, {})
+        # The adapter follows the last accepted action, even if the request login changed.
+        raw_session_id = "web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47"
+        for anchor_user, session_id, anchor_at, expected_bought in (
+            (None, "sess-mid", "2019-11-05T12:00:00Z", []),
+            ("web-7", "sess-mid2", "2019-11-05T12:05:00Z", [777]),
+        ):
+            with self.subTest(anchor_user=anchor_user):
+                current = {
+                    "session_id": session_id,
+                    "processed_position": {"run_id": "run-1", "partition": 0, "offset": 1},
+                    "last_accepted_at": anchor_at, "purchased": False,
+                }
+                event = {
+                    "event_id": session_id, "product_id": "1001", "event_type": "view",
+                    "occurred_at": anchor_at, "user_id": anchor_user, "session_id": session_id,
+                }
+                session_row = {
+                    "features": json.dumps({
+                        "session_start_event_id": session_id, "last_event_id": session_id, "event_count": 1,
+                    }),
+                    "as_of": anchor_at, "available_at": anchor_at, "feature_revision": "run-1:0:1",
+                }
+                def user_values(product_id):
+                    return [
+                        {"items": json.dumps({product_id: "2019-11-05T11:00:00Z"}),
+                         "last_positions": json.dumps({"0": "run-1:0:1"})},
+                        [None] * 4, [None] * 4, None, {}, (None, None, None), (None, None, None),
+                    ]
 
-        # Mid-session mismatch: request has "web-99", anchor has "web-7" -> re-reads keys for "web-7"
-        user7_events = [
-            json.dumps({
-                "event_id": "sess-mid2",
-                "product_id": "1001",
-                "event_type": "view",
-                "occurred_at": "2019-11-05T12:05:00Z",
-                "user_id": "web-7",
-                "session_id": "sess-mid2",
-            })
-        ]
-        pipe_req99 = _FakeAsyncPipeline([
-            {}, [], user7_events, {}, [None, None, None, None], [None, None, None, None], None, {}, (None, None, None), (None, None, None),
-        ])
-        pipe_anchor7 = _FakeAsyncPipeline([
-            {}, [], user7_events,
-            {"items": json.dumps({"777": "2019-11-05T11:00:00Z"}), "last_positions": json.dumps({"0": "run-1:0:1"})},
-            [None, None, None, None], [None, None, None, None], None, {}, (None, None, None), (None, None, None),
-        ])
-        redis_mock2 = MagicMock()
-        redis_mock2.pipeline.side_effect = [pipe_req99, pipe_anchor7]
-        res_anchor7 = await read_session_features(redis_mock2, "sess-mid2", "web-99", "1", "2019-11-05T12:00:00Z")
-        self.assertEqual(list(res_anchor7["purchase_history"]["items"].keys()), ["777"])
-        self.assertEqual(res_anchor7["feature_read_at"], datetime(2019, 11, 5, 12, 5, 0, tzinfo=timezone.utc))
-        self.assertIn(("hgetall", "feat:user:web-7:purchased"), pipe_anchor7.commands)
+                # Guard, requested web-99, then the accepted action's actual owner.
+                guard = _FakeAsyncPipeline([[session_id, "run-1:0:1", anchor_at]])
+                common = [session_row, [], [json.dumps(event)], {}]
+                request_user = _FakeAsyncPipeline(common + user_values("999"))
+                actual_user = _FakeAsyncPipeline(common + (user_values("777") if anchor_user else []))
+                store = MagicMock()
+                store.connection_pool.connection_kwargs = {"db": 0}
+                store.pipeline.side_effect = [guard, request_user, actual_user]
+                store.hgetall = AsyncMock(return_value={
+                    **current, "processed_position": "run-1:0:1", "purchased": "0",
+                })
+                request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+                    online_stores={0: store}, feature_definition_version="1",
+                )))
+                payload = {
+                    "replay_status": "replaying", "replay_run_id": "run-1",
+                    "replay_at": "2019-11-05T12:00:00Z",
+                    "raw_session_id": raw_session_id, "pending": False, "user_id": "web-99",
+                    "last_action_position": {"run_id": "run-1", "partition": 0, "offset": 1},
+                }
+                snapshot = await online_session.read_session_inputs(request, payload, None)
+                self.assertEqual(snapshot["user_id"], anchor_user)
+                self.assertEqual(snapshot["user_purchases"], expected_bought)
+                self.assertNotIn(999, snapshot["excluded_ids"])
+                self.assertEqual(snapshot["interest_products"], [])
+                self.assertEqual(snapshot["team_prior_interest"].items, {})
+                self.assertEqual(
+                    snapshot["feature_read_at"], datetime.fromisoformat(anchor_at.replace("Z", "+00:00")),
+                )
+                self.assertIn(("hgetall", "rec:feat:user:web-99:purchased"), request_user.commands)
+                if anchor_user:
+                    self.assertIn(("hgetall", "rec:feat:user:web-7:purchased"), actual_user.commands)
+                else:
+                    self.assertFalse(any("rec:feat:user:" in str(command) for command in actual_user.commands))

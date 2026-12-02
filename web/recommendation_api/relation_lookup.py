@@ -68,34 +68,44 @@ async def read_neighbors_async(pool, bundle, source_item_ids, request_id):
                 return cached_neighbors
             _RELATION_CACHE.pop(cache_key, None)
 
-    pending = _RELATION_INFLIGHT.get(cache_key)
-    if pending is not None:
-        neighbors = await asyncio.shield(pending)
-        _log_lookup(request_id, bundle.version, neighbors, started)
-        return neighbors
+    shared = _RELATION_INFLIGHT.get(cache_key)
+    if shared is None:
+        task = asyncio.create_task(_fetch_neighbors(pool, bundle, source_item_ids, cache_key, ttl))
+        shared = {'task': task, 'waiters': 0}
+        _RELATION_INFLIGHT[cache_key] = shared
 
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-    _RELATION_INFLIGHT[cache_key] = future
+        def finished(done):
+            if _RELATION_INFLIGHT.get(cache_key) is shared:
+                _RELATION_INFLIGHT.pop(cache_key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+    task = shared['task']
+    shared['waiters'] += 1
     try:
-        async with pool.connection() as connection:
-            reader = PostgresRelationReader(connection, bundle.version.retriever_version)
-            raw_neighbors = await reader.get_many_async(source_item_ids)
-        neighbors = MappingProxyType({k: tuple(v) for k, v in raw_neighbors.items()})
-        if ttl > 0:
-            jitter = ttl * (0.9 + 0.2 * random.random())
-            _RELATION_CACHE[cache_key] = (monotonic() + jitter, neighbors)
-            _RELATION_CACHE.move_to_end(cache_key)
-            while len(_RELATION_CACHE) > _RELATION_CACHE_MAX:
-                _RELATION_CACHE.popitem(last=False)
-        future.set_result(neighbors)
-    except BaseException as exc:
-        if not future.done():
-            future.set_exception(exc)
-        raise
+        neighbors = await asyncio.shield(task)
     finally:
-        _RELATION_INFLIGHT.pop(cache_key, None)
+        shared['waiters'] -= 1
+        if shared['waiters'] == 0 and not task.done():
+            task.cancel()
+            if _RELATION_INFLIGHT.get(cache_key) is shared:
+                _RELATION_INFLIGHT.pop(cache_key, None)
     _log_lookup(request_id, bundle.version, neighbors, started)
+    return neighbors
+
+
+async def _fetch_neighbors(pool, bundle, source_item_ids, cache_key, ttl):
+    async with pool.connection() as connection:
+        reader = PostgresRelationReader(connection, bundle.version.retriever_version)
+        raw_neighbors = await reader.get_many_async(source_item_ids)
+    neighbors = MappingProxyType({k: tuple(v) for k, v in raw_neighbors.items()})
+    if ttl > 0:
+        jitter = ttl * (0.9 + 0.2 * random.random())
+        _RELATION_CACHE[cache_key] = (monotonic() + jitter, neighbors)
+        _RELATION_CACHE.move_to_end(cache_key)
+        while len(_RELATION_CACHE) > _RELATION_CACHE_MAX:
+            _RELATION_CACHE.popitem(last=False)
     return neighbors
 
 

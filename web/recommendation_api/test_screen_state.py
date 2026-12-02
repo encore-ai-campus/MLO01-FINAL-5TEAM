@@ -191,13 +191,16 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         # Case 1: first insert is coupon_eligible=True, but _CLAIM hits predictions_one_coupon_per_session
         # Only inner savepoint rolls back; prediction row is still saved and returned as status="ok".
         seen_sql = []
+        publish1 = AsyncMock()
         cursor1 = AsyncMock()
         cursor1.fetchone = AsyncMock(side_effect=[None, {"prediction_id": "row-inserted"}])
 
         async def exec1(sql, params=None):
             seen_sql.append((sql, params))
-            if "UPDATE conversion.prediction" in sql:
+            if "SET coupon_claimed_at" in sql:
                 raise _FakeCouponViolation("predictions_one_coupon_per_session")
+            if "SET published_at" in sql:
+                publish1.assert_awaited_once()
 
         cursor1.execute = AsyncMock(side_effect=exec1)
 
@@ -228,7 +231,7 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
                     conversion_pool=SimpleNamespace(connection=fake_conn1),
                     conversion_models=SimpleNamespace(get=AsyncMock(return_value=model)),
                     conversion_conflicts_total=0,
-                    publish_feedback=None,
+                    publish_feedback=publish1,
                 )
             ),
         )
@@ -238,9 +241,21 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         inserted_id = res1["prediction_id"]
         self.assertEqual(seen_sql[1][1]["prediction_id"], inserted_id)
         self.assertEqual(seen_sql[2][1], (inserted_id,))
+        publish1.assert_awaited_once()
+        topic, key, message = publish1.await_args.args
+        self.assertEqual((topic, key), ("rec_feedback", body["raw_session_id"]))
+        self.assertEqual(message["prediction_id"], inserted_id)
+        self.assertFalse(message["coupon_shown"])
+        self.assertIsNone(message["coupon_shown_at"])
+        self.assertEqual(message["input_event_id"], event_id)
+        self.assertEqual(message["input_occurred_at"], body["input_occurred_at"])
+        self.assertEqual(len(seen_sql), 4)
+        self.assertIn("SET published_at", seen_sql[3][0])
+        self.assertEqual(seen_sql[3][1], (inserted_id,))
 
         # Case 2: duplicate retransmission reuses original row; differing inputs increment conversion_conflicts_total
         previous_row = {
+            **fields,  # SELECT returns the complete original event envelope.
             "prediction_id": inserted_id,
             "status": "ok",
             "reason": None,
@@ -258,7 +273,11 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
             "user_id": body["user_id"],
             "session_id": session_id,
             "occurred_at": fields["occurred_at"],
+            "coupon_shown": False,
+            "coupon_shown_at": None,
+            "published_at": datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc),
         }
+        publish2 = AsyncMock()
         cursor2 = AsyncMock()
         cursor2.fetchone = AsyncMock(return_value=previous_row)
         cursor2.execute = AsyncMock()
@@ -280,11 +299,14 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
                     conversion_pool=SimpleNamespace(connection=fake_conn2),
                     conversion_models=SimpleNamespace(get=AsyncMock(side_effect=AssertionError("should not score"))),
                     conversion_conflicts_total=0,
-                    publish_feedback=None,
+                    publish_feedback=publish2,
                 )
             ),
         )
         res2 = await cp.save(req2, fields, body["inputs"])
         self.assertEqual(res2["prediction_id"], inserted_id)
         self.assertEqual(req2.app.state.conversion_conflicts_total, 1)
+        req2.app.state.conversion_models.get.assert_not_awaited()
+        scorer.predict.assert_called_once()
+        publish2.assert_not_awaited()
         cursor2.execute.assert_awaited_once()

@@ -11,7 +11,7 @@ def split_interest(snapshots, session_id):
     products = {}
     for snapshot in snapshots:
         for product, sessions in snapshot.items():
-            totals = products.setdefault(product, {'current_session': None, 'previous_sessions': None})
+            totals = products.setdefault(str(product), {'current_session': None, 'previous_sessions': None})
             for owner, item in sessions.items():
                 key = 'current_session' if owner == session_id else 'previous_sessions'
                 totals[key] = merge_interest(totals[key], item)
