@@ -9,6 +9,12 @@ class AuditVersionTest(unittest.TestCase):
         request={'run_id':'r','snapshot_id':'s','audit_attempt':1,'delta_version':7}
         with patch('mlops.quality_publication.object_bytes',return_value=(json.dumps(row).encode(),None)):
             self.assertEqual(load_audit(None,'bucket',request),row)
+            mapped = {k:v for k,v in request.items() if k != 'delta_version'}
+            self.assertEqual(load_audit(None,'bucket',{**mapped,'delta_versions':{'action_table':7}}),row)
+            self.assertEqual(load_audit(None,'bucket',{**mapped,'delta_versions':{'behavior_clean':7,'feature_history':12}}),row)
+            for versions in ({}, {'action_table':8}, {'one':7,'two':7}):
+                with self.assertRaises(ValueError):
+                    load_audit(None,'bucket',{**mapped,'delta_versions':versions})
             for version in (6,8):
                 with self.assertRaises(ValueError):
                     load_audit(None,'bucket',{**request,'delta_version':version})

@@ -42,7 +42,17 @@ def load_audit(s3, bucket, request):
     key = audit_key(request["run_id"], request["snapshot_id"], request["audit_attempt"])
     raw, _ = object_bytes(s3, bucket, key + ".json")
     row = json.loads(raw)
-    if 'delta_version' in request and row.get('delta_version') != request['delta_version']:
+    expected = request.get('delta_version')
+    versions = request.get('delta_versions', {})
+    if expected is None and versions:
+        expected = versions.get('behavior_clean', versions.get('action_table'))
+        if expected is None and len(versions) == 1:
+            expected = next(iter(versions.values()))
+        if expected is None:
+            raise ValueError('Specify the audited action_table version explicitly')
+    if expected is None or type(expected) is not int or expected < 0:
+        raise ValueError('Training request requires the audited Delta version')
+    if row.get('delta_version') != expected:
         raise ValueError('Quality audit Delta version differs from training input')
     if (row["run_id"], row["snapshot_id"], row["attempt"]) != (
             request["run_id"], request["snapshot_id"], request["audit_attempt"]):
