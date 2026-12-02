@@ -12,6 +12,7 @@ from itertools import islice
 from pathlib import Path
 
 import redis
+from redis_connection import connect_redis
 from kafka import KafkaConsumer, TopicPartition
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,7 +108,7 @@ def verify(source, results_root):
     if len(events) < 100 or not all(action_counts.values()):
         raise ValueError('The test requires a real prefix with view, cart and purchase events')
     first_state, final_state = redis_expected(events[:50]), redis_expected(events)
-    client = redis.Redis.from_url(REDIS, decode_responses=True, socket_timeout=15)
+    client = connect_redis(REDIS, socket_timeout=15, db=0)
     started = time.monotonic()
     send(50, '02-send-first-50')
     spark('03-initial-spark')
