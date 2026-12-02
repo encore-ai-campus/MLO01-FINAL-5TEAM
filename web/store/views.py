@@ -210,7 +210,12 @@ def mutate_cart(request, kind):
             lines.delete()
         else:
             line = CartLine.objects.filter(cart=cart, product_id=catalog_id).first()
-            if line is None or kind == "add" or (kind == "update" and target):
+            before = line.quantity if line else 0
+            after = before + 1 if kind == "add" else target
+            if after > CART_QUANTITY_LIMIT:
+                transaction.set_rollback(True)
+                return api_error(f"상품당 최대 {CART_QUANTITY_LIMIT}개까지만 담을 수 있습니다.", 400)
+            if line is None or after > before:
                 if catalog_id < 0:
                     found = True
                 else:
@@ -224,11 +229,6 @@ def mutate_cart(request, kind):
                 if not found:
                     transaction.set_rollback(True)
                     return api_error("상품을 찾을 수 없습니다.", 404)
-            before = line.quantity if line else 0
-            after = before + 1 if kind == "add" else target
-            if after > CART_QUANTITY_LIMIT:
-                transaction.set_rollback(True)
-                return api_error(f"상품당 최대 {CART_QUANTITY_LIMIT}개까지만 담을 수 있습니다.", 400)
             delta = after - before
             if line is None and after:
                 CartLine.objects.create(cart=cart, product_id=catalog_id, quantity=after)

@@ -9,11 +9,12 @@
 
 ## 사용자 흐름
 
-- 상품 목록·상세·장바구니에서 브랜드·카테고리·가격 표시. 초기 상품 4개는 로컬 샘플.
+- 상품 목록·상세·장바구니에서 브랜드·카테고리·가격 표시. 초기 예시 상품은 `0006_public_sample_products` 이후 실제 공용 카탈로그 ID(`1004856`, `1004767`, `1005115`, `4804056`)를 사용해 행동 토픽으로 음수 상품 ID 없이 전송한다.
 - Django 서명 쿠키 `deskroom_session`으로 손님 식별. PostgreSQL에 수량과 행동 ID 저장.
-- 같은 손님·같은 행동 ID 재전송 시 1회 반영. 수량 변경·삭제·전체 비우기 지원.
-- 장바구니 이행 `0004_team_cart_schema`와 `0005_cart_action_purchase`는 `web.cart`, `web.cart_line`, `web.cart_action` 테이블을 생성하고 구매 행동(`purchase`) 제약을 포함한다. 기존 샘플 상품에는 로컬 전용 음수 `catalog_id`를 부여해 샘플 URL을 유지하고, 실제 카탈로그 상품에는 숫자 `product_id`(`bigint`)를 사용한다.
+- 같은 손님·같은 행동 ID 재전송 시 1회 반영. 수량 변경·삭제·전체 비우기 지원. 재생 시각을 되돌린 뒤에도 이미 담긴 상품의 수량 감소·삭제는 허용한다.
+- 장바구니 이행 `0004_team_cart_schema`와 `0005_cart_action_purchase`, `0006_public_sample_products`는 `web.cart`, `web.cart_line`, `web.cart_action` 테이블을 생성하고 구매 행동(`purchase`) 제약 및 공용 양수 `catalog_id` 예시 상품을 반영한다.
 - 기존 설치에서 `0004_team_cart_schema`를 적용할 때는 DB 백업 후 웹과 워커를 중지한 상태에서 이관하며, 기존 `public.store_*` 데이터는 조건에 따라 이관하거나 `web_cart_legacy_0003` 스키마에 보관한다.
+- **장바구니 Redis 복원 절차:** `python manage.py run_cart_worker --restore`는 실행 중인 **다른 모든 `run_cart_worker` 컨테이너·프로세스를 중지한 뒤 단독으로 실행**한다(예: `docker compose stop worker` → `docker compose run --rm worker python manage.py run_cart_worker --restore --once` → `docker compose up -d worker`). 동시 실행 중 `--restore`를 돌리면 다른 워커의 증분 반영과 복원 초기화가 겹쳐 수량이 어긋날 수 있다.
 - 워커에서 커밋된 행동을 Redis에 비동기 반영. 내부 추천 API 골격은 아래 연결 시험에서 사용.
 
 | 요청 | 용도 |

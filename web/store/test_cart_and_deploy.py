@@ -14,9 +14,10 @@ from django.middleware.csrf import get_token
 from django.test import Client, RequestFactory, SimpleTestCase
 from django.urls import reverse
 
+from .catalog_history import PUBLIC_SAMPLE_META, sample_card
 from .models import Cart, CartAction, CartLine
 from .projection import APPLY_EVENT, process_one, redis_keys, restore_redis_from_db, version_key_for
-from .screen_events import SESSION_COOKIE
+from .screen_events import SESSION_COOKIE, behavior_message, valid_view
 from .storefront import safe_json_ld
 
 
@@ -262,3 +263,70 @@ class CartAndDeployTests(SimpleTestCase):
         restore_mock.assert_called_once_with()
         process_mock.assert_called_once_with()
         self.assertEqual(order, ["restore", "process"])
+
+    def test_rewind_allows_quantity_decrease_without_catalog_history_but_blocks_increase(self):
+        client = Client(enforce_csrf_checks=True)
+        csrf_req = RequestFactory().get("/")
+        token = get_token(csrf_req)
+        client.cookies[settings.CSRF_COOKIE_NAME] = csrf_req.META["CSRF_COOKIE"]
+
+        cart = SimpleNamespace(pk=uuid4(), revision=2, save=MagicMock())
+        line = SimpleNamespace(quantity=5, save=MagicMock())
+        line_qs = MagicMock()
+        line_qs.first.return_value = line
+        action_qs = MagicMock()
+        action_qs.first.return_value = None
+
+        with patch("store.views.guest_id", return_value=cart.pk), \
+             patch("store.views.transaction.atomic", return_value=nullcontext()), \
+             patch("store.views.transaction.set_rollback") as set_rollback, \
+             patch("store.views.Cart.objects.select_for_update") as sel_cart, \
+             patch("store.views.CartAction.objects.filter", return_value=action_qs), \
+             patch("store.views.CartLine.objects.filter", return_value=line_qs), \
+             patch("store.views.Product.objects.filter") as prod_filter, \
+             patch("store.views.catalog_time", return_value=datetime(2019, 10, 1, tzinfo=timezone.utc)), \
+             patch("store.views.cards_for_product_ids", return_value={}), \
+             patch("store.views.CartAction.objects.create") as create_action, \
+             patch("store.views.cart_snapshot", return_value={"revision": 3, "quantity": 2, "total": 0, "items": []}):
+            sel_cart.return_value.get_or_create.return_value = (cart, False)
+            prod_filter.return_value.exists.return_value = False
+
+            dec_res = client.post(
+                reverse("cart-update"),
+                data={"event_id": str(uuid4()), "product_id": "1005160", "quantity": 2},
+                content_type="application/json",
+                HTTP_X_CSRFTOKEN=token,
+            )
+            self.assertEqual(dec_res.status_code, 200)
+            self.assertEqual(line.quantity, 2)
+            create_action.assert_called_once()
+
+            inc_res = client.post(
+                reverse("cart-update"),
+                data={"event_id": str(uuid4()), "product_id": "1005160", "quantity": 6},
+                content_type="application/json",
+                HTTP_X_CSRFTOKEN=token,
+            )
+            self.assertEqual(inc_res.status_code, 404)
+            set_rollback.assert_called_once_with(True)
+
+    def test_public_sample_products_have_positive_ids_and_valid_behavior_payload(self):
+        clock = SimpleNamespace(at=datetime(2019, 11, 2, tzinfo=timezone.utc), run_id="run-public-sample")
+        self.assertEqual(len(PUBLIC_SAMPLE_META), 4)
+        for pid, (category_id, category_code, _brand, source_price) in PUBLIC_SAMPLE_META.items():
+            self.assertGreater(int(pid), 0)
+            card = sample_card(SimpleNamespace(pk=pid, category=category_code, price=int(round(source_price))))
+            self.assertTrue(card["historical"])
+            self.assertEqual(card["category_id"], category_id)
+            self.assertIsNotNone(card["source_price"])
+            payload = {
+                "event_id": f"web:{uuid4()}",
+                "sequence": 1,
+                "product_id": pid,
+                "raw_session_id": f"web-{uuid4()}",
+            }
+            self.assertTrue(valid_view(payload))
+            msg = behavior_message(None, payload, clock, card, "cart")
+            self.assertGreater(int(msg["product_id"]), 0)
+            self.assertEqual(msg["category_id"], category_id)
+            self.assertEqual(msg["event_type"], "cart")

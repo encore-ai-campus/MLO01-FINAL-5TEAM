@@ -18,6 +18,12 @@ SAMPLE_BRANDS = {
     "mechanical-keyboard": "샘플 데스크",
     "wireless-mouse": "샘플 데스크",
 }
+PUBLIC_SAMPLE_META = {
+    "1004856": ("2053013555631882655", "electronics.smartphone", "samsung", 128.42),
+    "1004767": ("2053013555631882655", "electronics.smartphone", "samsung", 242.63),
+    "1005115": ("2053013555631882655", "electronics.smartphone", "apple", 949.47),
+    "4804056": ("2053013554658804075", "electronics.audio.headphone", "apple", 160.57),
+}
 PRICE_ORDER = {
     "default": "product_id DESC",
     "price-asc": "price ASC NULLS LAST, product_id DESC",
@@ -104,6 +110,13 @@ def make_card(pid, category, code, category_id, brand, price, source_price, *, h
 
 
 def sample_card(product):
+    meta = PUBLIC_SAMPLE_META.get(product.pk)
+    if meta is not None:
+        category_id, category_code, brand, source_price = meta
+        return make_card(
+            product.pk, category_code, category_code, category_id, brand,
+            source_price, source_price, historical=True,
+        )
     return make_card(product.pk, product.category, None, None, SAMPLE_BRANDS.get(product.pk),
                      product.price or None, product.price, historical=False)
 
