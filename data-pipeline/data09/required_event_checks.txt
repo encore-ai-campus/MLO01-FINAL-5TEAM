@@ -1,0 +1,10 @@
+nonempty_day
+event_identity_matches_source
+event_id_present
+event_id_unique
+event_time_present
+event_type_allowed
+source_present
+event_seq_present
+user_id_present
+product_id_present

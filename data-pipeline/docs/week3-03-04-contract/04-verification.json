@@ -1,0 +1,44 @@
+{
+  "parity": {
+    "merged_products": 32,
+    "candidate_count": 100,
+    "feature_count": 18,
+    "dtype": "float32",
+    "candidate_mismatches": 0,
+    "feature_mismatches": 0,
+    "six_day_old_cart_retained": true,
+    "midnight_current_session_removed": true,
+    "two_browser_counts_equal": true,
+    "future_excluded": true,
+    "same_publication_time_uses_previous": true,
+    "price_zero_missing": true,
+    "actual_shared_function_called": true
+  },
+  "category": {
+    "same_second_last_source_row": 3,
+    "december_future_not_in_reference": true,
+    "unknown_december_only": true,
+    "raw_unchanged": true,
+    "ml_and_spark_equal": true
+  },
+  "memory": {
+    "inputs": [
+      "/samples/2019-Oct-sample.parquet",
+      "/samples/2019-Nov-sample.parquet"
+    ],
+    "sample": "common hash user 2%",
+    "cutoff_utc": "2019-11-18T00:00:00+00:00",
+    "users": 30401,
+    "user_key_memory_bytes": 79149248,
+    "mean_key_bytes": 2603.51,
+    "p95_key_bytes": 8256,
+    "max_key_bytes": 10304,
+    "redis_used_memory_delta_bytes": 80098064,
+    "ttl_seconds": 691200,
+    "comparison_budget_bytes": 268435456,
+    "comparison_source": "2026-11-19 recommendation estimate; provisional, not current team approval",
+    "key_bytes_fraction_of_provisional_budget": 0.29485392570495605,
+    "category_reference_products": 107633,
+    "category_reference_excludes_december": true
+  }
+}

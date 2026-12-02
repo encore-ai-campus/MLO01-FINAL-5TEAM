@@ -1,0 +1,17 @@
+{
+  "before_expected": {
+    "as_of": "2019-10-31T00:00:00Z",
+    "available_at": "2019-10-31T23:59:59Z",
+    "purchases_30d": 1,
+    "views_30d": 4
+  },
+  "before_restored": {
+    "as_of": "2019-10-31T00:00:00Z",
+    "available_at": "2019-11-01T00:00:00Z",
+    "purchases_30d": 999,
+    "views_30d": 999
+  },
+  "before_mismatched_keys": 2,
+  "after_mismatched_keys": 0,
+  "fix": "reuse published Delta version and selection time"
+}
