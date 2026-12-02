@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
-import redis
+from redis_connection import connect_redis
 from pyspark.sql import Window, functions as F
 
 from verify_tools import spark_session
@@ -184,7 +184,7 @@ def run(spark, root, inputs, start, redis_url):
     expected = payloads(users, items, *offline)
     initial = payloads(users, items, sessions, purchases, batches)
     namespace = f'bootstrap:{uuid4().hex}:'
-    with redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=5) as client:
+    with connect_redis(redis_url, decode_responses=True, socket_timeout=5, db=0) as client:
         keys = [namespace + key for key in initial]
         for _ in range(2):
             with client.pipeline(transaction=True) as pipeline:
@@ -226,7 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', nargs='+', required=True)
     parser.add_argument('--start', required=True)
-    parser.add_argument('--redis-url', default='redis://redis:6379/0')
+    parser.add_argument('--redis-url')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     start = datetime.fromisoformat(args.start)

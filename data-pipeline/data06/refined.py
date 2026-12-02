@@ -12,7 +12,6 @@ from pathlib import Path
 from threading import Event
 from time import perf_counter, time
 
-import redis
 import event_schema as fields
 from pyspark.sql import Window, functions as F
 from pyspark.sql.types import LongType, StringType, StructField, StructType
@@ -21,8 +20,9 @@ from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
 from delta_contract import RESULT, batch_replay_time, behavior_rows
 from feature_history import write_history
 from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
+from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
-from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys
+from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys, session_events, serving_requests
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
 
 
@@ -88,6 +88,7 @@ ACTION_MESSAGE_FIELDS = {
     'event_time_utc': StringType(), 'replay_time_utc': StringType(),
     'source_file': StringType(), 'source_row': LongType(),
     'schema_version': StringType(), 'produced_at_utc': StringType(),
+    'occurred_at': StringType(), 'replay_clock_at': StringType(), 'produced_at': StringType(),
 }
 INTERACTIVE_SOURCES = ('web', 'loadtest')
 UUID_PATTERN = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.IGNORECASE)
@@ -179,7 +180,12 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
     if source in INTERACTIVE_SOURCES:
         if run_id is None or (replay_id is not None if live else replay_id != run_id):
             return 'invalid_replay_run'
-        if wire_fields is None or INTERACTIVE_REQUIRED - wire_fields or event.get('schema_version') != '1':
+        required = INTERACTIVE_REQUIRED
+        if event.get('schema_version') == '2':
+            renamed = {'event_time_utc': 'occurred_at', 'replay_time_utc': 'replay_clock_at',
+                       'produced_at_utc': 'produced_at'}
+            required = frozenset(renamed.get(name, name) for name in required)
+        if wire_fields is None or required - wire_fields or event.get('schema_version') not in ('1', '2'):
             return 'invalid_message_fields'
         raw_session = event.get('raw_session_id') or ''
         event_id = event.get(fields.EVENT_ID) or ''
@@ -204,8 +210,9 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
                 return 'invalid_kafka_key'
             if not user_id or not re.fullmatch(r'load-[A-Za-z0-9_.-]+', user_id):
                 return 'invalid_user_id'
-        if event_ms is None or not all(action_time_valid(event.get(name))
-                                       for name in ('event_time_utc', 'replay_time_utc', 'produced_at_utc')):
+        time_names = ('occurred_at', 'replay_clock_at', 'produced_at') if event.get('schema_version') == '2' else (
+            'event_time_utc', 'replay_time_utc', 'produced_at_utc')
+        if event_ms is None or not all(action_time_valid(event.get(name)) for name in time_names):
             return 'invalid_event_time'
         if event[fields.PRODUCT_ID] is None:
             return 'missing_product_id'
@@ -235,6 +242,10 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
 
 def decision_input(spark, args, include_web=False):
     raw = kafka_stream(spark, args, args.topic)
+    return parsed_actions(raw, include_web=include_web)
+
+
+def parsed_actions(raw, include_web=False):
     schema = EVENT_SCHEMA
     if include_web:
         # The team wire format sends IDs as decimal strings. Parse both the old numeric
@@ -249,8 +260,13 @@ def decision_input(spark, args, include_web=False):
         'mode': 'PERMISSIVE', 'columnNameOfCorruptRecord': '_corrupt_record'}))
     event_time = F.col(f'event.{fields.EVENT_TIME}')
     if include_web:
-        event_time = F.coalesce(F.col('event.event_time_utc'), event_time)
+        v2 = F.col('event.schema_version') == '2'
+        event_time = F.when(v2, F.col('event.occurred_at')).otherwise(
+            F.coalesce(F.col('event.event_time_utc'), event_time))
         event = F.col('event').withField(fields.EVENT_TIME, event_time)
+        for old, new in (('event_time_utc', 'occurred_at'), ('replay_time_utc', 'replay_clock_at'),
+                         ('produced_at_utc', 'produced_at')):
+            event = event.withField(old, F.when(v2, F.col(f'event.{new}')).otherwise(F.col(f'event.{old}')))
         for name in (fields.PRODUCT_ID, fields.CATEGORY_ID):
             event = event.withField(name, F.col(f'event.{name}').try_cast('bigint'))
         parsed = parsed.withColumn('event', event)
@@ -324,6 +340,9 @@ def decision_producer(args):
 def spark_decision_worker(spark, args, root):
     from spark_decision import decisions
 
+    if (root / 'bootstrap_history').exists() and not (root / 'bootstrap-manifest.json').exists():
+        raise ValueError('Bootstrap is incomplete; do not start decision workers')
+
     checkpoint = root / 'decision-spark-checkpoint'
     contract_file = root / 'decision-spark-contract.json'
     if (root / 'decision.sqlite').exists() or (root / 'decision-checkpoint').exists():
@@ -333,6 +352,16 @@ def spark_decision_worker(spark, args, root):
                 args.decision_id_retention_seconds, args.decision_publisher]
     if args.decision_trim_shuffle_payload:
         contract.append('trim-shuffle-payload')
+    initial_sessions = None
+    if not args.live_action_clock and (root / 'bootstrap_history').exists():
+        from bootstrap_redis import assigned_seed_events
+        seed = assigned_seed_events(spark.read.format('delta').load(str(root / 'bootstrap_history')))
+        latest = Window.partitionBy('user_id').orderBy(F.desc('event_time'), F.desc('source'), F.desc('event_seq'))
+        initial_sessions = (seed.withColumn('_last', F.row_number().over(latest)).where('_last = 1')
+            .select(F.to_json(F.array(F.lit('replay'), F.lit(args.run_id), F.col('user_id').cast('string')))
+                    .alias('decision_group'), F.unix_millis('event_time').alias('event_ms'),
+                    'source', F.col('event_seq').alias('seq'), 'session_id'))
+        contract.append('bootstrap-initial-sessions-v1')
     try:
         with contract_file.open('x', encoding='utf-8') as stream:
             json.dump(contract, stream)
@@ -352,7 +381,7 @@ def spark_decision_worker(spark, args, root):
                            getattr(args, 'live_action_clock', False),
                            seen_retention_ms=args.decision_id_retention_seconds * 1000,
                            trim_shuffle_payload=args.decision_trim_shuffle_payload,
-                           cache_last_order=args.decision_cache_last_order)
+                           cache_last_order=args.decision_cache_last_order, initial_sessions=initial_sessions)
     producer = decision_producer(args)
 
     def process(batch, batch_id):
@@ -501,31 +530,38 @@ if #KEYS > 1 then
         return redis.error_reply('Invalid session write')
     end
     local available_at = redis.call('HGET', KEYS[5], 'replay_time_utc')
+    if not available_at and ARGV[22] ~= '' then available_at = ARGV[22] end
     local recent = cjson.decode(ARGV[12])
-    for _, index in ipairs({4, 6}) do
+    for _, index in ipairs({4, 6, 12}) do
         local target = redis.call('TYPE', KEYS[index]).ok
         if target ~= 'none' and target ~= (index == 4 and 'hash' or 'list') then
             return redis.error_reply('Online feature key has the wrong type')
         end
     end
-    local purchase_items, purchase_positions
-    if ARGV[14] ~= '' then
-        purchase_items = cjson.decode(redis.call('HGET', KEYS[7], 'items') or '{}')
-        purchase_positions = cjson.decode(redis.call('HGET', KEYS[7], 'last_positions') or '{}')
-        if not purchase_items[ARGV[14]] or purchase_items[ARGV[14]] < ARGV[15] then
-            purchase_items[ARGV[14]] = ARGV[15]
-        end
-        local previous = purchase_positions[ARGV[1]]
-        local offset = previous and string.match(previous, ':(%d+)$')
-        if not offset or #offset < #ARGV[2] or (#offset == #ARGV[2] and offset < ARGV[2]) then
-            purchase_positions[ARGV[1]] = ARGV[9]
+    local purchases = {}
+    for _, index in ipairs({7, 11}) do
+        if KEYS[index] ~= '' then
+            local kind = redis.call('TYPE', KEYS[index]).ok
+            if kind ~= 'none' and kind ~= 'hash' then return redis.error_reply('Purchase key has the wrong type') end
+            local items = cjson.decode(redis.call('HGET', KEYS[index], 'items') or '{}')
+            local positions = cjson.decode(redis.call('HGET', KEYS[index], 'last_positions') or '{}')
+            for product, at in pairs(items) do if at <= ARGV[20] then items[product] = nil end end
+            if ARGV[14] ~= '' then
+                if not items[ARGV[14]] or items[ARGV[14]] < ARGV[15] then items[ARGV[14]] = ARGV[15] end
+                local previous = positions[ARGV[1]]
+                local offset = previous and string.match(previous, ':(%d+)$')
+                if not offset or #offset < #ARGV[2] or (#offset == #ARGV[2] and offset < ARGV[2]) then
+                    positions[ARGV[1]] = ARGV[9]
+                end
+            end
+            purchases[index] = {items, positions}
         end
     end
 """ + PREPARE_INTEREST + WRITE_INTEREST + """
     -- Daily interest has its own replay guard. Complete user writes before any session position.
-    if purchase_items then
-        redis.call('HSET', KEYS[7], 'items', cjson.encode(purchase_items),
-                   'last_positions', cjson.encode(purchase_positions))
+    for index, value in pairs(purchases) do
+        redis.call('HSET', KEYS[index], 'items', cjson.encode(value[1]), 'last_positions', cjson.encode(value[2]))
+        redis.call('EXPIRE', KEYS[index], 2592000)
     end
     local clock = redis.call('TIME')
     local expires = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000) + ttl * 1000
@@ -543,7 +579,10 @@ if #KEYS > 1 then
     redis.call('DEL', KEYS[6])
     for _, item in ipairs(recent) do redis.call('RPUSH', KEYS[6], item) end
     if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
-    if previous_owner then redis.call('DEL', KEYS[8], KEYS[9], KEYS[8] .. ':recent') end
+    redis.call('DEL', KEYS[12])
+    for _, event in ipairs(cjson.decode(ARGV[21])) do redis.call('RPUSH', KEYS[12], event) end
+    redis.call('PEXPIREAT', KEYS[12], expires)
+    if previous_owner then redis.call('DEL', KEYS[8], KEYS[9], KEYS[8] .. ':recent', KEYS[8] .. ':events') end
     redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
                'feature_revision', ARGV[9], 'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
     redis.call('PEXPIREAT', KEYS[4], expires)
@@ -592,6 +631,11 @@ def next_user_state(previous, event):
     at = utc_string(now)
     history.append({'event_id': event_id, 'source': source_file, 'event_seq': source_row,
                     'event_time': at, 'event_type': event_type, 'product_id': product_id,
+                    'user_id': str(event.user_id) if event.user_id is not None else None,
+                    'origin_type': getattr(event, 'source', None) if is_interactive else 'replay',
+                    'raw_session_id': getattr(event, 'raw_session_id', None),
+                    'sequence': getattr(event, 'sequence', None),
+                    'behavior_partition': event.origin_partition, 'behavior_offset': event.origin_offset,
                     'session_start_event_id': session_start})
     views = set() if new_session else set(features['viewed_product_ids'])
     carts = set() if new_session else set(features['carted_product_ids'])
@@ -654,7 +698,7 @@ def record_filtered_positions(client, run_id, events, ttl):
     update = client.register_script(CURRENT_SESSION_POSITION)
     with client.pipeline(transaction=False) as pipe:
         for event in events:
-            update(keys=[f'feat:current_session:{redis_message_key(event)}'],
+            update(keys=[f'rec:feat:current_session:{redis_message_key(event)}'],
                    args=[f'{run_id}:{event.origin_partition}:', event.origin_offset, ttl, '', '', 0], client=pipe)
         pipe.execute()
 
@@ -668,8 +712,8 @@ def record_session_positions(client, run_id, events, ttl):
             session_id = event.session_id if event.status == 'accepted' else ''
             if event.status == 'accepted' and not session_id:
                 continue  # SQLite comparison records do not assign a serving session.
-            at = getattr(event, fields.EVENT_TIME) if session_id else ''
-            update(keys=[f'feat:current_session:{redis_message_key(event)}'],
+            at = utc_string(parse_time(getattr(event, fields.EVENT_TIME))) if session_id else ''
+            update(keys=[f'rec:feat:current_session:{redis_message_key(event)}'],
                    args=[f'{run_id}:{event.origin_partition}:', event.origin_offset, ttl,
                          session_id or '', at, int(getattr(event, fields.EVENT_TYPE) == 'purchase')], client=pipe)
         pipe.execute()
@@ -697,7 +741,7 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         actions = [json.loads(item) for item in client.lrange(list_key, 0, -1)] if current_session else []
         revision = f'{run_id}:{event.origin_partition}:{event.origin_offset}'
         if current_session and (actions[-1]['seq'] if actions else 0) != previous.get('recent_action_seq'):
-            if client.hget(session_key, 'feature_revision') != revision:
+            if client.hget(session_key, 'feature_revision') not in (None, revision):
                 raise ValueError('Recent actions need to be restored before resuming this session')
             # A partial Redis script may have advanced the list before the session position.
             # Compute the retry from the preceding fully applied message's history.
@@ -714,16 +758,20 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
                                     if row['event_type'] == 'view'
                                     and row['session_start_event_id'] == session_id))[:20]
-        keys = [key, session_key, list_key, f'feat:current_session:{message_key}', f'clock:{run_id}',
-                session_key + ':recent', f'feat:user:{user_id}:purchased']
+        keys = [key, session_key, list_key, f'rec:feat:current_session:{message_key}', f'rec:clock:{run_id}',
+                session_key + ':recent', f'rec:feat:user:{user_id}:purchased' if user_id is not None else '']
         keys.extend(session_keys(old_session) if old_session and not current_session else ('', ''))
         computed = now_ms()
         if event_type in ACTION_TYPES and not purchased:
             requests.publish(run_id, event, session_id, actions)
-        purchased_item = str(getattr(event, fields.PRODUCT_ID)) if event_type == 'purchase' and user_id is not None else ''
+        purchased_item = str(getattr(event, fields.PRODUCT_ID)) if event_type == 'purchase' else ''
         purchase_time = parse_time(state['event_time']).isoformat(timespec='microseconds')
         at = parse_time(purchase_time)
-        keys.append(f'feat:user:{user_id}:interest_day:{at.date().isoformat()}')
+        keys.append(f'rec:feat:user:{user_id}:interest_day:{at.date().isoformat()}')
+        raw_session = getattr(event, 'raw_session_id', None)
+        keys.extend((f'rec:feat:browser:{raw_session}:purchased'
+                     if getattr(event, 'source', None) in INTERACTIVE_SOURCES and raw_session else '',
+                     session_key + ':events'))
         day_product = str(getattr(event, fields.PRODUCT_ID)) if user_id is not None else ''
         day_ttl = int(os.getenv('DATA06_INTEREST_DAY_TTL_SECONDS', '25920'))
         if day_ttl < 1:
@@ -732,7 +780,11 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
                                  run_id, requests.ttl, json.dumps([json.dumps(item) for item in actions]),
                                  json.dumps(state['features']), revision, int(state['session_purchased']),
                                  state['event_time'], json.dumps(recent), session_id, purchased_item, purchase_time,
-                                 day_product, event_type, int(at.timestamp() * 1000), day_ttl]):
+                                 day_product, event_type, int(at.timestamp() * 1000), day_ttl,
+                                 (at - timedelta(days=30)).isoformat(timespec='microseconds'),
+                                 json.dumps([json.dumps(row) for row in session_events(state, session_id)]),
+                                 utc_string(datetime.now().astimezone())
+                                 if int(client.connection_pool.connection_kwargs.get('db', 0)) == 1 else '']):
             applied += 1
             publish_latency(event, lookup, computed, now_ms())
         else:
@@ -741,6 +793,9 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
 
 
 def apply_redis_pipeline(client, apply, run_id, events, publish_latency, requests=None):
+    if requests is None and events and all(getattr(event, 'session_id', None) for event in events):
+        from types import SimpleNamespace
+        requests = SimpleNamespace(ttl=3600, publish=lambda *args: False)
     if requests is not None:
         return apply_recent_actions(client, apply, run_id, events, publish_latency, requests)
     if not events:
@@ -795,8 +850,9 @@ def redis_worker(spark, args, root):
     starting = json.dumps({args.refined_topic: recovery['restart_offsets']}) if recovery else 'earliest'
     checkpoint = root / (f"redis-recovery-{recovery['generation']}" if recovery else 'redis-checkpoint')
     frame = refined_rows(kafka_stream(spark, args, args.refined_topic, starting))
-    requests = ConversionRequests(args) if args.prediction_topic else None
-    with redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=5) as client:
+    requests = serving_requests(args)
+    with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5,
+                       db=1 if getattr(args, 'live_action_clock', False) else 0) as client:
         apply = client.register_script(REDIS_APPLY)
 
         def process(batch, batch_id):
@@ -855,7 +911,7 @@ def redis_worker(spark, args, root):
                 event for event in rows
                 if not in_recovery_snapshot(recovery, event.refined_partition, event.refined_offset,
                                             event.origin_partition, event.origin_offset)
-            ], args.session_safety_ttl_seconds or 300)
+            ], args.session_safety_ttl_seconds or 3600)
             stats = {'batch': batch_id, 'applied': applied, 'skipped': skipped}
             if recovery:
                 stats['boundary_skipped'] = boundary_skipped
@@ -912,7 +968,7 @@ def delta_merge(frame, path, keys):
 def write_action_contract(raw, clean_input, root, args):
     live = getattr(args, 'live_action_clock', False)
     raw_name = 'bronze_behavior_live' if live else 'behavior_raw'
-    clean_name = 'silver_behavior_live' if live else 'behavior_clean'
+    clean_name = 'silver_behavior_live' if live else 'silver_behavior'
     delta_merge(behavior_rows(raw, args.run_id), action_table(root, raw_name),
                 ('behavior_partition', 'behavior_offset'))
     clean = behavior_rows(clean_input, args.run_id, clean=True)
@@ -1024,7 +1080,7 @@ def main():
     parser.add_argument('--topic', required=True)
     parser.add_argument('--refined-topic', required=True)
     parser.add_argument('--kafka', default='kafka:9092')
-    parser.add_argument('--redis-url', default='redis://redis:6379/0')
+    parser.add_argument('--redis-url')
     parser.add_argument('--redis-recovery', type=Path)
     parser.add_argument('--prediction-topic', help='Enable the 19-2 Redis List and conversion request publishing')
     parser.add_argument('--prediction-input-calculator', help='Shared ML function as module:function')
@@ -1069,13 +1125,14 @@ def main():
     parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first',
                                            'delta-before-write', 'delta-after-write'))
     args = parser.parse_args()
-    if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
-            args.session_safety_ttl_seconds is not None)) and (
+    if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version)) and (
             not all((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
                      args.session_safety_ttl_seconds)) or args.session_safety_ttl_seconds < 1
             or args.stage not in ('redis', 'bundled') or args.prediction_topic in (args.topic, args.refined_topic)
             or args.trace_revisions):
         parser.error('19-2 requires a separate prediction topic, calculator, version and positive safety TTL on Redis')
+    if args.session_safety_ttl_seconds is not None and args.session_safety_ttl_seconds < 1:
+        parser.error('Session safety TTL must be positive; default without prediction is 3600 seconds')
     if not 0 <= args.replay_prediction_permille <= 1000:
         parser.error('Replay prediction sampling must be between 0 and 1000 permille')
     if args.live_action_clock and args.decision_state_store != 'spark':

@@ -20,7 +20,7 @@ from stream import spark_session
 def snapshot(client):
     result = {}
     for key in sorted(client.scan_iter()):
-        if not key.startswith(('feat:', 'data06:')):
+        if not key.startswith(('rec:feat:', 'data06:')):
             continue
         kind = client.type(key)
         if kind == 'hash':
@@ -72,7 +72,7 @@ def main():
                    session_safety_ttl_seconds=300, prediction_topic=None)
         with Redis.from_url(args.redis_url, decode_responses=True) as client:
             assert client.dbsize() == 0
-            client.hset(f'clock:{run}', 'replay_time_utc', '2019-11-17T00:00:04Z')
+            client.hset(f'rec:clock:{run}', 'replay_time_utc', '2019-11-17T00:00:04Z')
             apply = client.register_script(REDIS_APPLY)
             requests = Row(ttl=300, publish=lambda *args: False)
             rows = [Row(**event) for event in events]
@@ -81,16 +81,16 @@ def main():
             expected = snapshot(client)
             for attempt in (1, 2):
                 for key in list(client.scan_iter()):
-                    if key.startswith(('feat:', 'data06:')):
+                    if key.startswith(('rec:feat:', 'data06:')):
                         client.delete(key)
                 args.recover_redis = root / f'receipt-{attempt}.json'
                 restore(spark, args, local)
                 actual = snapshot(client)
                 assert actual == expected, {'missing': sorted(set(expected) - set(actual)),
                                              'differing': [key for key in expected if expected[key] != actual.get(key)]}
-            assert client.lrange('feat:session:2019-Nov.csv.gz:0:recent', 0, -1) == ['101', '100']
-            assert json.loads(client.hget('feat:user:42:purchased', 'items'))['100']
-            day = json.loads(client.hget('feat:user:42:interest_day:2019-11-17', 'state'))
+            assert client.lrange('rec:feat:session:2019-Nov.csv.gz:0:recent', 0, -1) == ['101', '100']
+            assert json.loads(client.hget('rec:feat:user:42:purchased', 'items'))['100']
+            day = json.loads(client.hget('rec:feat:user:42:interest_day:2019-11-17', 'state'))
             assert day['products']['100']['2019-Nov.csv.gz:0']['views'] == 2
 
             # Replay the same day under a fresh run after clearing all old publication pointers.
@@ -103,7 +103,7 @@ def main():
             status.finished.set()
             status.thread.join()
             status.lock.release()
-            assert not client.exists('feat:interest:vreview', 'feat:interest:vreview:previous')
+            assert not client.exists('rec:feat:interest:vreview', 'rec:feat:interest:vreview:previous')
             assert publish(client, [], cutoff=cutoff, definition_version='review', run_id='fresh-review')
 
         import pyarrow as pa

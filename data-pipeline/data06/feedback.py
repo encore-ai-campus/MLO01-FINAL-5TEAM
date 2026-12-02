@@ -70,7 +70,8 @@ def validate(rows):
 def write_feedback(batch, path):
     canonical = normalize_replay_run(feedback_rows(batch))
     modern = canonical.where('schema_version IS NOT NULL')
-    valid = (F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
+    valid = (F.col('schema_version').isin('1', '2') & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
+             & F.col('replay_time_utc').isNotNull()
              & F.col('produced_at_utc').isNotNull() & F.col('raw_session_id').isNotNull()
              & F.col('log_type').isin('impression', 'click', 'prediction'))
     if modern.where(~F.coalesce(valid, F.lit(False))).take(1):

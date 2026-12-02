@@ -9,8 +9,25 @@ CURRENT_KEY = 'rec:clock:current'
 DAY_SECONDS = 86400
 
 
+def prepare_replay_namespace(client, run_id):
+    """With all writers stopped, clean before seeding, never after seeding."""
+    previous = client.hget(CURRENT_KEY, 'last_run_id') or client.hget(CURRENT_KEY, 'replay_run_id')
+    if previous != run_id:
+        patterns = ['rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*',
+                    'rec:feat:browser:*', 'rec:feat:interest:v*', 'rec:feat:item:*']
+        if previous:
+            patterns += [f'data06:{previous}:user:*', f'data06:{previous}:batch:*']
+        for pattern in patterns:
+            for key in client.scan_iter(match=pattern, count=500):
+                client.unlink(key)
+        client.hset(CURRENT_KEY, mapping={'last_run_id': run_id, 'replay_run_id': run_id,
+                                         'status': 'waiting_daily_batch'})
+
+
 class RedisReplayStatus:
     def __init__(self, client, run_id, positions, *, interval=1.0, boundary_delay=6.0):
+        if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
+            raise ValueError('Replay status must use a connection fixed to Redis database 0')
         self.client = client
         self.run_id = run_id
         self.positions = positions
@@ -35,13 +52,7 @@ class RedisReplayStatus:
             raise
 
     def _initialize(self):
-        previous = self.client.hget(CURRENT_KEY, 'last_run_id')
-        last_run = previous or self.client.hget(CURRENT_KEY, 'replay_run_id')
-        if last_run and last_run != self.run_id:
-            for pattern in ('feat:session:*', 'feat:current_session:*', 'feat:user:*', 'feat:interest:v*',
-                            f'data06:{last_run}:user:*', f'data06:{last_run}:batch:*'):
-                for key in self.client.scan_iter(match=pattern, count=500):
-                    self.client.unlink(key)
+        prepare_replay_namespace(self.client, self.run_id)
         self.publish()
         self.thread = threading.Thread(target=self.heartbeat, daemon=True)
         self.thread.start()
@@ -62,8 +73,6 @@ class RedisReplayStatus:
             with self.client.pipeline() as pipe:
                 pipe.hset(self.key, mapping=value)
                 pipe.hset(CURRENT_KEY, mapping=current)
-                # Current consumers still read this hash while moving to the shared contract.
-                pipe.hset(f'clock:{self.run_id}', mapping={'replay_time_utc': value['replay_time_utc']})
                 if boundary is not None:
                     pipe.hset(self.key, mapping={'boundary_time_utc': boundary,
                                                   'behavior_end_offsets': json.dumps(positions, sort_keys=True)})

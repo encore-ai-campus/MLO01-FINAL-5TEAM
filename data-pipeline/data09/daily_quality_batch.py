@@ -17,6 +17,7 @@ import yaml
 from quality_gate import peak_process_tree
 from verify_tools import spark_session
 from event_schema import legacy_event_columns
+from quality_summary import check_row, summarize_checks
 
 
 HERE = Path(__file__).parent
@@ -25,10 +26,6 @@ AUDIT_SCHEMA = (
     'failure_threshold string, result string, severity string'
 )
 NULL_FIELDS = ('category_id', 'category_code', 'brand', 'price')
-
-
-def check_row(check_id, metrics, threshold, result, severity='block'):
-    return (check_id, json.dumps(metrics, sort_keys=True, default=str), str(threshold), result, severity)
 
 
 def soda_rows(spark, data, contract):
@@ -124,7 +121,7 @@ def write_audit(spark, path, records):
 
 
 def downstream_allowed(rows):
-    return all(row[3] in {'pass', 'warning'} for row in rows)
+    return bool(rows) and all(row[3] in {'pass', 'warning'} for row in rows)
 
 
 def main():
@@ -138,7 +135,14 @@ def main():
     parser.add_argument('--limits', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audit', type=Path)
+    parser.add_argument('--snapshot-id')
+    parser.add_argument('--publish-bucket')
+    parser.add_argument('--publication-root')
     args = parser.parse_args()
+    if any((args.snapshot_id, args.publish_bucket, args.publication_root)) and not (
+        args.snapshot_id and args.publish_bucket and args.publication_root and args.delta_version is not None
+    ):
+        parser.error('Publication requires snapshot-id, publish-bucket, publication-root and delta-version')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     spark = spark_session(output)
@@ -164,6 +168,13 @@ def main():
         audit = args.audit or output / 'quality_check_results'
         write_audit(spark, audit, [(args.run_id, args.attempt, *row) for row in rows])
         elapsed = perf_counter() - started
+        if args.publish_bucket:
+            import boto3
+            from mlops.quality_publication import publish_audit
+            result = summarize_checks(rows, elapsed, max(samples, default=0))
+            publish_audit(spark, args.publication_root, boto3.client('s3'), args.publish_bucket,
+                          args.run_id, args.snapshot_id, 'daily_quality', args.attempt, result,
+                          delta_versions={'silver_behavior': args.delta_version})
     finally:
         done.set()
         sampler.join()

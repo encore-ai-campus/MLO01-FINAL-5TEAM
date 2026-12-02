@@ -56,7 +56,14 @@ def _parsed(frame, types, aliases):
 
     def field(name):
         values = [F.get_json_object('value', '$.' + key) for key in (name, *aliases.get(name, ()))]
-        return F.coalesce(*values) if len(values) > 1 else values[0]
+        result = F.coalesce(*values) if len(values) > 1 else values[0]
+        renamed = {'event_time_utc': 'occurred_at', 'replay_time_utc': 'replay_clock_at',
+                   'produced_at_utc': 'produced_at', 'input_time_utc': 'input_occurred_at',
+                   'feature_as_of_utc': 'feature_as_of_at', 'coupon_shown_at_utc': 'coupon_shown_at'}
+        if name in renamed:
+            return F.when(F.get_json_object('value', '$.schema_version') == '2',
+                          F.get_json_object('value', '$.' + renamed[name])).otherwise(result)
+        return result
 
     return {name: F.try_parse_json(field(name)) if kind == 'variant' else field(name).try_cast(kind)
             for name, kind in types.items()}
@@ -65,7 +72,9 @@ def _parsed(frame, types, aliases):
 def behavior_rows(frame, run_id, *, clean=False):
     from pyspark.sql import functions as F
 
-    columns = _parsed(frame, ACTION, {'event_time_utc': ('event_time',), 'source_row': ('event_seq',),
+    columns = _parsed(frame, ACTION, {'event_time_utc': ('occurred_at', 'event_time'),
+                                    'replay_time_utc': ('replay_clock_at',), 'produced_at_utc': ('produced_at',),
+                                    'source_row': ('event_seq',),
                                     'sequence': ('source_row', 'event_seq'), 'raw_session_id': ('user_session',)})
     original = columns['source']
     legacy = ~original.isin('replay', 'web', 'loadtest')
@@ -87,9 +96,12 @@ def behavior_rows(frame, run_id, *, clean=False):
 def feedback_rows(frame):
     from pyspark.sql import functions as F
 
-    columns = _parsed(frame, FEEDBACK, {'event_time_utc': ('event_time',),
-                                        'replay_time_utc': ('replay_time',),
-                                        'feature_as_of_utc': ('feature_as_of',),
+    columns = _parsed(frame, FEEDBACK, {'event_time_utc': ('occurred_at', 'event_time'),
+                                        'replay_time_utc': ('replay_clock_at', 'replay_time'),
+                                        'produced_at_utc': ('produced_at',),
+                                        'input_time_utc': ('input_occurred_at',),
+                                        'coupon_shown_at_utc': ('coupon_shown_at',),
+                                        'feature_as_of_utc': ('feature_as_of_at', 'feature_as_of'),
                                         'purchase_probability': ('prediction_probability',)})
     return frame.select(*(col.alias(name) for name, col in columns.items()),
                         F.col('partition').alias('feedback_partition'), F.col('offset').alias('feedback_offset'),

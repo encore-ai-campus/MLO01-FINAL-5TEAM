@@ -9,10 +9,10 @@ from itertools import groupby
 from pathlib import Path
 from time import monotonic, time
 
-import redis
 from pyspark.sql import SparkSession, functions as F
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 
+from redis_connection import connect_redis
 import event_schema as fields
 
 
@@ -67,7 +67,7 @@ def write_redis(spark, batch, table, client, namespace):
 
 def poll(spark, args, path):
     table = f'delta.`{path}`'
-    client = redis.Redis.from_url(args.redis_url, socket_timeout=15)
+    client = connect_redis(args.redis_url, socket_timeout=15, db=0)
     client.ping()
     raw = (spark.readStream.format('kafka').option('kafka.bootstrap.servers', args.kafka)
            .option('subscribe', args.topic).option('startingOffsets', 'earliest')
@@ -176,7 +176,7 @@ def main():
     cli.add_argument('--run-id', required=True)
     cli.add_argument('--kafka', default='kafka:9092')
     cli.add_argument('--topic', required=True)
-    cli.add_argument('--redis-url', default='redis://redis:6379/0')
+    cli.add_argument('--redis-url')
     cli.add_argument('--fail-after-delta', action='store_true')
     cli.add_argument('--inspect', action='store_true')
     cli.add_argument('--through-offset', type=int)

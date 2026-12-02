@@ -1,0 +1,14 @@
+{
+  "default_ttl": 3600,
+  "real_wait_seconds": 361.0188419740298,
+  "initial_ttls": {
+    "rec:feat:session:web:pm141-1": 3600,
+    "rec:feat:session:web:pm141-1:actions": 3600,
+    "rec:feat:session:web:pm141-1:events": 3600,
+    "rec:feat:session:web:pm141-1:recent": 3600
+  },
+  "after_idle_events": 2,
+  "after_expiry_events": 3,
+  "missing": 0,
+  "duplicates": 0
+}

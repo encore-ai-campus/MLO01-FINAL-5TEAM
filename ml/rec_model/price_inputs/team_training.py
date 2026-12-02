@@ -2,24 +2,12 @@
 
 from dataclasses import dataclass
 
-from reco.prior_interest import MIN_VIEWS
 from ml.rec_model.candidates.team_prior_interest import PriorSessionItem, TeamPriorInterest, is_utc_seconds
 from reco.core import DAY
 from ml.rec_model.data_prep.team_sessions import iter_team_events
 from ml.rec_model.inference import request_team_candidates
 from ml.rec_model.price_policy import PriceState
-
-
-def _summarize_interest(events):
-    items = {}
-    for event in events:
-        previous = items.get(event.item, PriorSessionItem(0, False, event.ts))
-        items[event.item] = PriorSessionItem(
-            previous.view_count + int(event.action == 0),
-            previous.carted or event.action == 1,
-            event.ts,
-        )
-    return items
+from libs.features.recommendation_interest import reconstruct_interest, seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,34 +31,20 @@ def reconstruct_prior_interest(history, request, *, interest_batches, feature_re
         if batch.available_at < read_at and (cutoff is None or batch.cutoff > cutoff):
             cutoff = batch.cutoff
 
-    yesterday = read_at // DAY * DAY - DAY
-    batched, live = [], []
-    if request.user is not None:
-        for event in history:
-            if (event.user != request.user or event.action not in (0, 1) or event.ts > read_at
-                    or (feature_read_at is None and event.order >= request.order)):
-                continue
-            if cutoff is not None and cutoff - 7 * DAY <= event.ts < cutoff:
-                batched.append(event)
-            elif event.ts >= yesterday and (cutoff is None or event.ts >= cutoff):
-                if event.session != request.session:
-                    live.append(event)
-
-    totals = _summarize_interest(batched)
-    # Input rows are ordered by UTC time, partition and offset, including ties.
-    last_order = {event.item: event.order for event in batched}
-    latest = sorted(totals, key=lambda item: (-totals[item].last_seen, -last_order[item], item))
-    extra = [item for item in latest[20:] if totals[item].carted or totals[item].view_count >= MIN_VIEWS][:10]
-    selected = set(latest[:20] + extra)
-    retained = [event for event in batched if event.item in selected and event.session != request.session]
+    rows = [dict(user_id=e.user, product_id=e.item, event_type=('view','cart','purchase')[e.action],
+                 at=e.ts, session_id=e.session, partition=0, offset=e.order)
+            for e in history if feature_read_at is not None or e.order < request.order]
+    products = reconstruct_interest(rows, user_id=request.user, session_id=request.session,
+                                    cutoff=cutoff, read_at=read_at)
     return TeamPriorInterest(request.event_id, request.user, request.session, read_at,
-                             _summarize_interest([*retained, *live]))
+        {int(p['product_id']): PriorSessionItem(v['views'], v['carted'], seconds(v['event_time_utc']))
+         for p in products if (v := p['previous_sessions']) is not None})
 
 
 def prepare_team_training_request(rows, event_id, config, neighbors, *, browser_purchases,
-                                  interest_batches, feature_read_at=None):
+                                  interest_batches, feature_read_at=None, category_reference=None):
     """Without a read clock stop at the action. For a home read, supply its visible row prefix."""
-    state = PriceState(config)
+    state = PriceState(config, category_reference)
     history = []
     request = None
     if feature_read_at is not None and not is_utc_seconds(feature_read_at):

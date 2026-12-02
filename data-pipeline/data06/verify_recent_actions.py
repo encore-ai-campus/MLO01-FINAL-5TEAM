@@ -101,7 +101,7 @@ def verify():
                '--replay-prediction-permille', '1000', *common]
     with redis.Redis(host='127.0.0.1', port=36606, decode_responses=True, socket_timeout=5) as client:
         ns = lambda user: f'data06:{run_id}:user:{user}'
-        session = lambda row: f"feat:session:{row['event_id']}"
+        session = lambda row: f"rec:feat:session:{row['event_id']}"
         with worker(output, f'{run_id}-missing-topic', options, image_only=True) as (process, log):
             assert process.wait(timeout=75) != 0
             error = log.read_text(encoding='utf-8', errors='replace')
@@ -117,7 +117,8 @@ def verify():
             actions = [json.loads(row) for row in client.lrange(session(main[0]) + ':actions', 0, -1)]
             assert [row['seq'] for row in actions] == [4, 5, 6, 7, 8]
             assert [row['sequence'] for row in actions] == [4, 5, 6, 7, 9]
-            assert all(row['product_id'] == '55' and row['event_time_utc'].endswith('.123Z') for row in actions)
+            assert all(row['product_id'] == '55' and
+                       row.get('occurred_at', row.get('event_time_utc', '')).endswith('.123Z') for row in actions)
             same_expiry = client.pexpiretime(session(main[0])) == client.pexpiretime(session(main[0]) + ':actions') > 0
             assert same_expiry
             new_actions = [json.loads(row) for row in client.lrange(session(edge[-1]) + ':actions', 0, -1)]
@@ -137,7 +138,7 @@ def verify():
                 assert request['sequence'] == event['event_seq']
                 timestamp = datetime.fromisoformat(event['event_time']).isoformat(timespec='milliseconds')
                 timestamp = timestamp.replace('+00:00', 'Z')
-                assert request['event_time_utc'] == request['input_time_utc'] == timestamp
+                assert request['occurred_at'] == request['input_occurred_at'] == timestamp
             assert sent[-1]['feature_revision'] == client.hget(session(edge[-1]), 'feature_revision')
 
     report = {'input_records': len(inputs), 'predictions': len(sent), 'prediction_event_ids': expected,
