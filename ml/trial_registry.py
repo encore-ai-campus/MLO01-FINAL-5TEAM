@@ -11,6 +11,7 @@ import re
 from tempfile import TemporaryDirectory
 import os
 
+from ml.official_sample import validate_official_training
 from ml.rec_model.relation_provenance import read_generation_report, relation_times, utc_time
 from ml.conversion_model.models.logistic.bundle_registry import (
     ServingBundle, encode, object_bytes, purchase_payload, ready_model_version, submit_model_version,
@@ -267,6 +268,7 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
         check_relation_cutoff(relation, tags)
         if not relation_status or relation_status(relation) is not True:
             raise ValueError('Matching verified recommendation relation is required')
+    validate_official_training(name, folder, receipt)
     import mlflow
     from mlflow.exceptions import MlflowException
     # MLflow 3.18 also consults the process registry URI when it resolves models:/.
@@ -393,10 +395,12 @@ def main():
                                json.loads(args.relation_check.read_bytes()), generation)
 
     receipt = json.loads(args.receipt.read_bytes())
+    validate_official_training(args.model_name, args.training_folder, receipt)
     relation = checked_relation() if args.model_name == 'rec_model' else None
     if relation is not None:
         check_relation_cutoff(relation, receipt)
 
+    training_files(args.model_name, args.training_folder, receipt, relation)
     import boto3
     import mlflow
     from mlflow.exceptions import MlflowException

@@ -5,6 +5,7 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 
+from ml.official_sample import validate_official_training
 from ml.conversion_model.models.logistic.bundle_registry import ServingBundle
 from ml.rec_model.relation_provenance import read_generation_report, relation_times
 from ml.trial_registry import (
@@ -13,6 +14,11 @@ from ml.trial_registry import (
 
 
 def check_worker(inputs):
+    inputs = Path(inputs)
+    for name, directory in [('conversion_model', 'conversion'), ('rec_model', 'recommendation')]:
+        folder = inputs / directory
+        receipt = json.loads((folder / 'receipt.json').read_bytes())
+        validate_official_training(name, folder, receipt)
     # Load the native PostgreSQL driver and the clients used by the real commands.
     # Reading package metadata alone would also pass for an unusable native library.
     for module, entrypoint in [('mlflow', 'MlflowClient'), ('psycopg', 'connect'), ('boto3', 'client')]:
