@@ -17,6 +17,34 @@ from online_features.daily_interest import daily_interest, read_events, publish
 from stream import spark_session
 
 
+def pinned_interest_rows(spark, manifest, run_id):
+    if manifest['replay_run_id'] != run_id:
+        raise ValueError('Interest snapshot belongs to another replay')
+    if manifest.get('seed_input'):
+        source = assigned_seed_events(spark.read.format('delta').option('versionAsOf', manifest['delta_version'])
+                                      .load(manifest['delta_path']))
+        source = source.select(F.col('user_id').cast('string').alias('user_id'),
+            F.col('product_id').cast('string').alias('product_id'), 'event_type',
+            F.col('event_time').alias('at'), F.lit(-1).alias('partition'),
+            F.col('seed_order').alias('offset'), 'session_id')
+    else:
+        source = read_events(spark, manifest['delta_path'], manifest['delta_version'], run_id)
+    return daily_interest(source, parse_time(manifest['cutoff'])).collect()
+
+
+def restore_interest_snapshots(client, run_id, interest, current_rows, previous_rows=None):
+    key = f"rec:feat:interest:v{interest['definition_version']}"
+    client.delete(key, key + ':previous')
+    for name in client.scan_iter(match='rec:feat:user:*:interest7d'):
+        client.delete(name)
+    if previous_rows is not None:
+        previous = interest['previous']
+        publish(client, previous_rows, cutoff=parse_time(previous['cutoff']),
+                definition_version=previous['definition_version'], run_id=run_id, recovery_metadata=previous)
+    publish(client, current_rows, cutoff=parse_time(interest['cutoff']),
+            definition_version=interest['definition_version'], run_id=run_id, recovery_metadata=interest)
+
+
 def restore_serving_keys(client, run_id, seeds, events, ttl, replay_time=None):
     """Replay the bounded prefix through the live writer, without publishing requests."""
     from types import SimpleNamespace
@@ -160,19 +188,11 @@ def restore(spark, args, root):
     manifest_path = getattr(args, 'interest_manifest', None) or root / 'interest-publication.json'
     interest = json.loads(Path(manifest_path).read_text(encoding='utf-8')) if Path(manifest_path).exists() else None
     interest_rows = None
+    previous_interest_rows = None
     if interest:
-        if interest['replay_run_id'] != args.run_id:
-            raise ValueError('Interest snapshot belongs to another replay')
-        if interest.get('seed_input'):
-            source = assigned_seed_events(spark.read.format('delta').option('versionAsOf', interest['delta_version'])
-                                          .load(interest['delta_path']))
-            source = source.select(F.col('user_id').cast('string').alias('user_id'),
-                F.col('product_id').cast('string').alias('product_id'), 'event_type',
-                F.col('event_time').alias('at'), F.lit(-1).alias('partition'),
-                F.col('seed_order').alias('offset'), 'session_id')
-        else:
-            source = read_events(spark, interest['delta_path'], interest['delta_version'], args.run_id)
-        interest_rows = daily_interest(source, parse_time(interest['cutoff'])).collect()
+        interest_rows = pinned_interest_rows(spark, interest, args.run_id)
+        if interest.get('previous'):
+            previous_interest_rows = pinned_interest_rows(spark, interest['previous'], args.run_id)
     elif getattr(args, 'interest_manifest', None):
         raise ValueError('Interest publication manifest is missing')
     batch_manifest_path = getattr(args, 'batch_manifest', None) or root / 'batch-publication.json'
@@ -194,7 +214,7 @@ def restore(spark, args, root):
 
     # Publishers and Redis workers must be paused for this local replacement.
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10, db=0) as client:
-        ttl = args.session_safety_ttl_seconds or 300
+        ttl = args.session_safety_ttl_seconds or 3600
         if interest and parse_time(interest['available_at']) > parse_time(
                 client.hget(f'rec:clock:{args.run_id}', 'replay_time_utc') or args.replay_time):
             raise ValueError('Interest snapshot is not yet available at the restore time')
@@ -214,12 +234,7 @@ def restore(spark, args, root):
         replace_values(client, args.run_id, values)
         publish_batch_values(client, args.run_id, batches, getattr(args, 'feature_definition_version', '1'))
         if interest:
-            key = f"rec:feat:interest:v{interest['definition_version']}"
-            client.delete(key, key + ':previous')
-            for name in client.scan_iter(match='rec:feat:user:*:interest7d'):
-                client.delete(name)
-            publish(client, interest_rows, cutoff=parse_time(interest['cutoff']),
-                    definition_version=interest['definition_version'], run_id=args.run_id, recovery_metadata=interest)
+            restore_interest_snapshots(client, args.run_id, interest, interest_rows, previous_interest_rows)
 
     receipt = {'run_id': args.run_id, 'refined_topic': args.refined_topic, 'generation': uuid4().hex,
                'boundary': boundary, 'restart_offsets': restart_offsets, 'delta_committed_offsets': observed,

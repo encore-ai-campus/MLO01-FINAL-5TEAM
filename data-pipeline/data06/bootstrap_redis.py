@@ -111,6 +111,8 @@ def bootstrap(spark, args, root):
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10, db=0) as client:
         if next(client.scan_iter(match=run_prefix(args.run_id) + '*'), None) is not None:
             raise ValueError('Bootstrap requires an empty Redis namespace')
+        from reco.replay_status import prepare_replay_namespace
+        prepare_replay_namespace(client, args.run_id)
         seed.write.format('delta').mode('errorifexists').save(str(path))
         users = seed_users(spark, root)
         clock = client.hget(f'rec:clock:{args.run_id}', 'replay_time_utc')
@@ -118,7 +120,7 @@ def bootstrap(spark, args, root):
             raise ValueError('Pause the replay clock at the bootstrap start')
         client.hset(f'rec:clock:{args.run_id}', 'replay_time_utc', replay_time)
         materialize_seed(client, args.run_id, users, args.start,
-                         getattr(args, 'session_safety_ttl_seconds', 300))
+                         getattr(args, 'session_safety_ttl_seconds', 3600))
         values = {user_key(args.run_id, user): state for user, state in users.items()}
         batch_manifest = None
         if args.batch_history:
@@ -150,7 +152,7 @@ def main():
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--redis-url')
     parser.add_argument('--batch-history', type=Path)
-    parser.add_argument('--session-safety-ttl-seconds', type=int, default=300)
+    parser.add_argument('--session-safety-ttl-seconds', type=int, default=3600)
     parser.add_argument('--feature-definition-version', default='1')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.start.utcoffset() is None:

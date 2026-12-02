@@ -25,9 +25,9 @@ try:
         failures=[r for r in checks if r[3] not in ('pass','warning')]
         result=('violation' if failures else 'pass',len(checks),len(checks)-len(failures),len(failures),0.0,0,';'.join(r[0] for r in failures))
         run='local-'+case
-        spec=dict(run_id=run,snapshot_id='snapshot-'+case,audit_attempt=1,delta_versions={'action_table':0},current_version='rec-current',model='rec_model',mode='normal',cutoff_utc='2019-11-18T00:00:00Z',code_version='a'*40)
-        published=publish_audit(spark,'/results/audit',s3,'quality-local',run,spec['snapshot_id'],case,1,result,delta_version=0)
-        publish_audit(spark,'/results/audit',s3,'quality-local',run,spec['snapshot_id'],case,1,result,delta_version=0)
+        spec=dict(run_id=run,snapshot_id='snapshot-'+case,audit_attempt=1,delta_versions={'silver_behavior':0},current_version='rec-current',model='rec_model',mode='normal',cutoff_utc='2019-11-18T00:00:00Z',code_version='a'*40)
+        published=publish_audit(spark,'/results/audit',s3,'quality-local',run,spec['snapshot_id'],case,1,result,delta_versions=spec['delta_versions'])
+        publish_audit(spark,'/results/audit',s3,'quality-local',run,spec['snapshot_id'],case,1,result,delta_versions=spec['delta_versions'])
         loaded=load_audit(s3,'quality-local',spec)
         allowed=True
         try: run_inputs(spec,loaded,load_targets())

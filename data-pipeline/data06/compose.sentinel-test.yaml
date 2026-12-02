@@ -41,7 +41,7 @@ services:
     image: ${DATA06_SPARK_IMAGE:-mlo-data06-split-spark:4.2.0}
     entrypoint: [/opt/spark/bin/spark-submit, --master, 'local[1]', /work/verify_redis_sentinel.py]
     environment:
-      PYTHONPATH: /work:/opt/data06-python:/opt/spark/python
+      PYTHONPATH: /work:/opt/data06:/opt/data06-python:/opt/spark/python
       DATA06_REDIS_SENTINELS: sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
       DATA06_REDIS_SENTINEL_MASTER: sentinel-test
     volumes:

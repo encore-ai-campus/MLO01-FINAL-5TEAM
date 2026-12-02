@@ -6,7 +6,7 @@
 
 1. 새 재생 실행 ID와 새 체크포인트를 준비하고 생산자·Redis 반영 작업을 멈춘다.
 2. 재생 시작 시각을 정한다. bootstrap_redis.py는 그 시각 **미만** 원본만 읽는다.
-3. Spark에서 bootstrap_redis.py를 실행한다. 원본의 구·신 열 이름은 공통 대응 함수를 사용한다.
+3. Spark에서 bootstrap_redis.py를 실행한다. 이 작업은 이전 실행의 서빙 키·배치 키를 먼저 정리하고 rec:clock:current의 last_run_id를 새 실행으로 고정한 뒤 초기 적재한다. 재생 시작은 이 작업이 끝난 뒤에만 한다. 원본의 구·신 열 이름은 공통 대응 함수를 사용한다.
 4. 내부 상태와 서빙 키, 열린 세션·전체 행동·최근 5개·구매 이력, 시점 배치 피처, 같은 daily_interest 코드의 최근 7일 관심을 채운다.
 5. bootstrap-manifest.json이 기록된 뒤 판정·Redis 반영·Delta 작업을 시작한다. Spark 판정은 bootstrap_history에서 사용자별 마지막 순서·세션 ID를 초기 상태로 읽어 월 경계의 열린 세션을 잇는다.
 
@@ -17,7 +17,7 @@ bootstrap_redis.py
   --run-id replay-nov
   --batch-history /state/batch-history
   --feature-definition-version 1
-  --session-safety-ttl-seconds 600
+  --session-safety-ttl-seconds 3600
 ```
 
 run별 /state/split/{run_id} 아래 bootstrap_history, bootstrap-manifest.json, interest-publication.json, batch-publication.json을 체크포인트와 함께 보존한다. 과거 원본의 행을 Kafka에 처리한 것처럼 위치를 만들지 않는다. 첫 재생 행동이 들어온 뒤 실제 원본 토픽 위치로 리비전·처리 위치를 갱신한다.

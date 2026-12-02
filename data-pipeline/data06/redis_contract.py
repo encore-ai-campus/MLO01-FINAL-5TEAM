@@ -55,6 +55,10 @@ def replace_values(client, run_id, values, *, require_empty=False):
 
 
 def publish_batch_values(client, run_id, values, definition_version):
+    # Replace the published set, including entities absent from the pinned batch.
+    for kind in ('user', 'item'):
+        for key in client.scan_iter(match=f'rec:feat:{kind}:v{definition_version}:*', count=500):
+            client.unlink(key)
     prefix = run_prefix(run_id) + 'batch:'
     for key, value in values.items():
         if not key.startswith(prefix):

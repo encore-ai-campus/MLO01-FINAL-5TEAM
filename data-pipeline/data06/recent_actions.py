@@ -15,7 +15,7 @@ SESSION_GAP_MS = 30 * 60 * 1000
 
 def serving_requests(args):
     return (ConversionRequests(args) if args.prediction_topic else
-            SimpleNamespace(ttl=args.session_safety_ttl_seconds or 300, publish=lambda *args: False))
+            SimpleNamespace(ttl=args.session_safety_ttl_seconds or 3600, publish=lambda *args: False))
 
 
 def session_id_after(session_id, last_ms, event_id, event_ms):

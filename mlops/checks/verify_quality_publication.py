@@ -31,7 +31,8 @@ def main():
                 result = evaluate(source, contract, required)
                 assert result[0] == status, result
                 record = publish_audit(spark, directory, boto3.client("s3"), os.environ["MODEL_BUCKET"],
-                                       "qa-" + case, "snapshot-" + case, case, 1, result)
+                                       "qa-" + case, "snapshot-" + case, case, 1, result,
+                                       delta_versions={'silver_behavior': 0})
                 print("AUDIT", record, flush=True)
         finally:
             spark.stop()

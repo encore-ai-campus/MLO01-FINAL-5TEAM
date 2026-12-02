@@ -82,7 +82,7 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
     if previous and previous >= as_of:
         return False
     if recovery_metadata:
-        if (recovery_metadata['cutoff'] != as_of or recovery_metadata['replay_run_id'] != run_id
+        if (_time(recovery_metadata['cutoff']) != _time(as_of) or recovery_metadata['replay_run_id'] != run_id
                 or str(recovery_metadata['definition_version']) != str(definition_version)):
             raise ValueError('Interest recovery metadata does not match the requested snapshot')
         if _time(recovery_metadata['available_at']) > _time(redis.hget(f'rec:clock:{run_id}', 'replay_time_utc')):
@@ -143,6 +143,8 @@ def main():
         events = read_events(spark, args.refined_delta, args.delta_version, args.run_id)
         rows = daily_interest(events, args.cutoff).toLocalIterator()
         with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5, db=0) as client:
+            previous = (json.loads(args.snapshot_manifest.read_text(encoding='utf-8'))
+                        if args.snapshot_manifest and args.snapshot_manifest.exists() else None)
             published = publish(client, rows, cutoff=args.cutoff,
                                 definition_version=args.definition_version, run_id=args.run_id)
             if args.snapshot_manifest:
@@ -154,6 +156,7 @@ def main():
                     'delta_path': args.refined_delta, 'delta_version': args.delta_version,
                     'cutoff': _stamp(args.cutoff), 'available_at': pointer['_available_at'],
                     'generation': pointer['_generation'], 'seed_input': False,
+                    'previous': {k: v for k, v in previous.items() if k != 'previous'} if previous else None,
                 }, indent=2), encoding='utf-8')
             print(json.dumps({'published': published}))
     finally:

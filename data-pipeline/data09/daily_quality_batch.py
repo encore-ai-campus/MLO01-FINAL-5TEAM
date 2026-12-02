@@ -183,7 +183,7 @@ def main():
                       '; '.join(r[0] + ':' + r[3] for r in blocking))
             publish_audit(spark, args.publication_root, boto3.client('s3'), args.publish_bucket,
                           args.run_id, args.snapshot_id, 'daily_quality', args.attempt, result,
-                          delta_version=args.delta_version)
+                          delta_versions={'silver_behavior': args.delta_version})
     finally:
         done.set()
         sampler.join()

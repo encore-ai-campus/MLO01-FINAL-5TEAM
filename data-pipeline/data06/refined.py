@@ -741,7 +741,7 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         actions = [json.loads(item) for item in client.lrange(list_key, 0, -1)] if current_session else []
         revision = f'{run_id}:{event.origin_partition}:{event.origin_offset}'
         if current_session and (actions[-1]['seq'] if actions else 0) != previous.get('recent_action_seq'):
-            if client.hget(session_key, 'feature_revision') != revision:
+            if client.hget(session_key, 'feature_revision') not in (None, revision):
                 raise ValueError('Recent actions need to be restored before resuming this session')
             # A partial Redis script may have advanced the list before the session position.
             # Compute the retry from the preceding fully applied message's history.
@@ -795,7 +795,7 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
 def apply_redis_pipeline(client, apply, run_id, events, publish_latency, requests=None):
     if requests is None and events and all(getattr(event, 'session_id', None) for event in events):
         from types import SimpleNamespace
-        requests = SimpleNamespace(ttl=300, publish=lambda *args: False)
+        requests = SimpleNamespace(ttl=3600, publish=lambda *args: False)
     if requests is not None:
         return apply_recent_actions(client, apply, run_id, events, publish_latency, requests)
     if not events:
@@ -911,7 +911,7 @@ def redis_worker(spark, args, root):
                 event for event in rows
                 if not in_recovery_snapshot(recovery, event.refined_partition, event.refined_offset,
                                             event.origin_partition, event.origin_offset)
-            ], args.session_safety_ttl_seconds or 300)
+            ], args.session_safety_ttl_seconds or 3600)
             stats = {'batch': batch_id, 'applied': applied, 'skipped': skipped}
             if recovery:
                 stats['boundary_skipped'] = boundary_skipped
@@ -1125,13 +1125,14 @@ def main():
     parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first',
                                            'delta-before-write', 'delta-after-write'))
     args = parser.parse_args()
-    if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
-            args.session_safety_ttl_seconds is not None)) and (
+    if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version)) and (
             not all((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
                      args.session_safety_ttl_seconds)) or args.session_safety_ttl_seconds < 1
             or args.stage not in ('redis', 'bundled') or args.prediction_topic in (args.topic, args.refined_topic)
             or args.trace_revisions):
         parser.error('19-2 requires a separate prediction topic, calculator, version and positive safety TTL on Redis')
+    if args.session_safety_ttl_seconds is not None and args.session_safety_ttl_seconds < 1:
+        parser.error('Session safety TTL must be positive; default without prediction is 3600 seconds')
     if not 0 <= args.replay_prediction_permille <= 1000:
         parser.error('Replay prediction sampling must be between 0 and 1000 permille')
     if args.live_action_clock and args.decision_state_store != 'spark':
