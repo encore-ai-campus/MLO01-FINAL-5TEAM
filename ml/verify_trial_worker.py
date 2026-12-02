@@ -5,6 +5,7 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 
+from ml.official_sample import read_training_report, validate_official_training
 from ml.conversion_model.models.logistic.bundle_registry import ServingBundle
 from ml.rec_model.relation_provenance import read_generation_report, relation_times
 from ml.trial_registry import (
@@ -13,6 +14,14 @@ from ml.trial_registry import (
 
 
 def check_worker(inputs):
+    inputs = Path(inputs)
+    models = {}
+    for name, directory in [('conversion_model', 'conversion'), ('rec_model', 'recommendation')]:
+        folder = inputs / directory
+        receipt = json.loads((folder / 'receipt.json').read_bytes())
+        report_bytes = read_training_report(name, folder)
+        validate_official_training(name, folder, receipt, report_bytes=report_bytes)
+        models[name] = (folder, receipt, tags_for(name, receipt), report_bytes)
     # Load the native PostgreSQL driver and the clients used by the real commands.
     # Reading package metadata alone would also pass for an unusable native library.
     for module, entrypoint in [('mlflow', 'MlflowClient'), ('psycopg', 'connect'), ('boto3', 'client')]:
@@ -24,13 +33,10 @@ def check_worker(inputs):
     relation = {'retriever_version': export['retriever_version'],
                 'data_cutoff_at': boundary.isoformat(), 'train_cutoff_at': last.isoformat()}
     probes = {}
-    for name, directory in [('conversion_model', 'conversion'), ('rec_model', 'recommendation')]:
-        folder = inputs / directory
-        receipt = json.loads((folder / 'receipt.json').read_bytes())
-        tags = tags_for(name, receipt)
+    for name, (folder, receipt, tags, report_bytes) in models.items():
         if name == 'rec_model':
             check_relation_cutoff(relation, tags)
-        files, _ = training_files(name, folder, receipt, relation)
+        files, _ = training_files(name, folder, receipt, relation, report_bytes=report_bytes)
         if name == 'conversion_model':
             model = ServingBundle(files['purchase.json'])
         else:
