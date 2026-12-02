@@ -130,7 +130,7 @@ class FrozenInputTests(unittest.TestCase):
         self.assertEqual(feature, 1.)
 
     def test_snapshot_sample_and_artifact_mutation_fail(self):
-        for key, value in (("snapshot_id", "other"), ("delta_versions", {"behavior_clean": 42}),
+        for key, value in (("snapshot_id", "other"), ("delta_versions", {"silver_behavior": 42}),
                            ("sample_version", "other")):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "another"):
                 self.inputs.training_input({**self.context, key: value})

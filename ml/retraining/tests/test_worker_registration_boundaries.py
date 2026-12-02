@@ -170,7 +170,7 @@ class RegistrationTimingEvidenceTests(unittest.TestCase):
         # snapshot/sample/table set, relation source or component must be rejected.
         identity = evidence["training_candidate_id"]
         for key, changed in (("snapshot_id", "other"), ("sample_version", "other"),
-                             ("delta_versions", {"behavior_clean": 42}),
+                             ("delta_versions", {"silver_behavior": 42}),
                              ("cutoff_utc", "2019-11-16T00:00:00Z"),
                              ("sample_user_list_sha256", "f" * 64),
                              ("selection_sha256", "f" * 64),

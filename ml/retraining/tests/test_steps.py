@@ -18,14 +18,14 @@ def request(model):
         "model": model, "mode": "demo", "run_id": "local-176", "snapshot_id": "fixture",
         "sample_version": "synthetic", "current_version": "synthetic-before", "code_version": "a" * 40,
         "cutoff_utc": "2019-11-15T00:00:00Z", "previous_cutoff_utc": "2019-11-14T18:00:00Z",
-        "delta_versions": {"feature_history": 12, "behavior_clean": 15},
+        "delta_versions": {"gold_session_feature": 12, "silver_behavior": 15},
     }
 
 
 def quality():
     return {"run_id": "local-176", "snapshot_id": "fixture", "status": "pass", "downstream_allowed": True,
             "evaluated_checks": 7, "passed_checks": 7, "failed_checks": 0,
-            "delta_versions": {"feature_history": 12, "behavior_clean": 15}}
+            "delta_versions": {"gold_session_feature": 12, "silver_behavior": 15}}
 
 
 def selection(context):
@@ -122,15 +122,51 @@ class RetrainingTests(unittest.TestCase):
 
     def test_matching_audit_versions_allow_zero_and_ignore_table_order_for_both_models(self):
         for model in ("rec_model", "conversion_model"):
-            spec = {**request(model), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
-            audit = {**quality(), "delta_versions": {"behavior_clean": 1, "feature_history": 0}}
+            spec = {**request(model), "delta_versions": {"gold_session_feature": 0, "silver_behavior": 1}}
+            audit = {**quality(), "delta_versions": {"silver_behavior": 1, "gold_session_feature": 0}}
             original_spec, original_audit = deepcopy(spec), deepcopy(audit)
             with self.subTest(model=model):
                 context = run_inputs(spec, audit, self.policy)
-                self.assertEqual(context["delta_versions"], {"feature_history": 0, "behavior_clean": 1})
+                self.assertEqual(context["delta_versions"], {"gold_session_feature": 0, "silver_behavior": 1})
                 self.assertEqual(spec, original_spec)
                 self.assertEqual(audit, original_audit)
                 self.assertIsNot(spec["delta_versions"], audit["delta_versions"])
+
+    def test_published_audit_must_carry_inspected_table_versions_before_either_worker_runs(self):
+        from mlops import quality_publication
+
+        # The stored audit row has its own run, snapshot and attempt. Versions
+        # read from the training request cannot substitute for audit evidence.
+        row = {"case": "clean", "attempt": 1, "status": "pass", "evaluated_checks": 10,
+               "passed_checks": 10, "failed_checks": 0, "elapsed_seconds": 0.5,
+               "peak_process_tree_rss_bytes": 1024, "alert_requested": False,
+               "downstream_allowed": True, "error_summary": "", "run_id": "local-176",
+               "snapshot_id": "fixture"}
+        for model in ("rec_model", "conversion_model"):
+            spec = {**request(model), "audit_attempt": 1, "delta_versions": {"silver_behavior": 0}}
+            for extra, error in (
+                ({}, "Quality audit must provide delta_versions"),
+                ({"delta_version": 0}, "Quality audit must provide delta_versions"),
+                ({"delta_versions": {"silver_behavior": 1}}, "Delta tables or versions differ"),
+                ({"delta_versions": {"silver_behavior": 0, "gold_session_feature": 3}}, "Delta tables or versions differ"),
+                ({"delta_versions": {"silver_behavior": 0}}, None),
+            ):
+                stored = {**row, **extra}
+                with self.subTest(model=model, audit=extra), patch.object(
+                    quality_publication, "object_bytes", return_value=(json.dumps(stored).encode(), "etag")
+                ) as read:
+                    if error is None:
+                        audit = quality_publication.load_audit(Mock(), "bucket", spec)
+                        self.assertEqual(audit, stored)
+                        self.assertEqual(run_inputs(spec, audit, self.policy)["delta_versions"], spec["delta_versions"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            run_inputs(spec, stored, self.policy)
+                        # Either the shared reader or the ML gate may reject the published row.
+                        with self.assertRaisesRegex(ValueError, "(?i)delta"):
+                            audit = quality_publication.load_audit(Mock(), "bucket", spec)
+                            run_inputs(spec, audit, self.policy)
+                    self.assertEqual(read.call_args.args[2], "quality/local-176/fixture/1.json")
 
     def test_missing_malformed_or_different_audit_versions_stop_both_models_before_preparation(self):
         from ml.retraining.airflow_tasks import add_model_tasks
@@ -141,20 +177,20 @@ class RetrainingTests(unittest.TestCase):
         missing = quality()
         del missing["delta_versions"]
         invalid = [missing] + [{**quality(), "delta_versions": value} for value in (
-            None, {}, [], "behavior_clean@15", 15,
-            {"feature_history": False, "behavior_clean": 1},
-            {"feature_history": 0, "behavior_clean": True},
-            {"feature_history": 0, "behavior_clean": 1.0},
-            {"feature_history": 0, "behavior_clean": "1"},
-            {"feature_history": 0, "behavior_clean": -1},
+            None, {}, [], "silver_behavior@15", 15,
+            {"gold_session_feature": False, "silver_behavior": 1},
+            {"gold_session_feature": 0, "silver_behavior": True},
+            {"gold_session_feature": 0, "silver_behavior": 1.0},
+            {"gold_session_feature": 0, "silver_behavior": "1"},
+            {"gold_session_feature": 0, "silver_behavior": -1},
             {"": 0}, {" ": 0}, {1: 0},
-            {"behavior_clean": 1},
-            {"feature_history": 0, "behavior_clean": 1, "feedback_raw": 0},
-            {"feature_history": 0, "behavior_raw": 1},
-            {"feature_history": 0, "behavior_clean": 2},
+            {"silver_behavior": 1},
+            {"gold_session_feature": 0, "silver_behavior": 1, "feedback_raw": 0},
+            {"gold_session_feature": 0, "behavior_raw": 1},
+            {"gold_session_feature": 0, "silver_behavior": 2},
         )]
         for model in ("rec_model", "conversion_model"):
-            spec = {**self.request, "model": model, "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
+            spec = {**self.request, "model": model, "delta_versions": {"gold_session_feature": 0, "silver_behavior": 1}}
             for audit in invalid:
                 worker = Mock()
                 original_spec, original_audit = deepcopy(spec), deepcopy(audit)
@@ -176,13 +212,13 @@ class RetrainingTests(unittest.TestCase):
 
     def test_only_integer_versions_identify_the_selected_delta_snapshot(self):
         for model in ("rec_model", "conversion_model"):
-            spec = {**request(model), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
-            audit = {**quality(), "delta_versions": {"feature_history": 0, "behavior_clean": 1}}
+            spec = {**request(model), "delta_versions": {"gold_session_feature": 0, "silver_behavior": 1}}
+            audit = {**quality(), "delta_versions": {"gold_session_feature": 0, "silver_behavior": 1}}
             context = run_inputs(spec, audit, self.policy)
             selected = selection(context)
             self.assertEqual(validate_training_input(context, selected), selected)
-            for invalid in ({"feature_history": False, "behavior_clean": 1},
-                            {"feature_history": 0, "behavior_clean": 1.0}, {1: 0}):
+            for invalid in ({"gold_session_feature": False, "silver_behavior": 1},
+                            {"gold_session_feature": 0, "silver_behavior": 1.0}, {1: 0}):
                 with self.subTest(model=model, invalid=invalid):
                     with self.assertRaises(ValueError):
                         run_inputs({**spec, "delta_versions": invalid}, audit, self.policy)

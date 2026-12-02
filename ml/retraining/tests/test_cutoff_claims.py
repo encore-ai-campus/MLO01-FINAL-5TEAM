@@ -104,7 +104,7 @@ class CutoffClaimsTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 claim_training_cutoff({**context, field: value}, selected)
         changed = deepcopy(selected)
-        changed["delta_versions"]["behavior_clean"] += 1
+        changed["delta_versions"]["silver_behavior"] += 1
         with self.assertRaises(ValueError):
             claim_training_cutoff(context, changed)
 
