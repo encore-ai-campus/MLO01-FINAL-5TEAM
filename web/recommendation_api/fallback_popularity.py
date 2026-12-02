@@ -119,7 +119,10 @@ class FallbackPopularity:
         path = Path(__file__).with_name("fallback_base.json")
         raw = path.read_bytes()
         checksum = path.with_suffix(".json.sha256").read_text("ascii").strip()
-        return cls(PopularitySnapshot.load(raw, checksum, "base", "pop-20191101T000000Z-r1", BASE_CUTOFF))
+        metadata = json.loads(raw)
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("list_version"), str):
+            raise ValueError("Missing base list version")
+        return cls(PopularitySnapshot.load(raw, checksum, "base", metadata["list_version"], BASE_CUTOFF))
 
     def snapshot_for(self, run, replay_at):
         current = self._current
