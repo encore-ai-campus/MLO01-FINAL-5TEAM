@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ml import official_sample as official, trial_registry as registry, verify_trial_worker as worker
+from ml.conversion_model.models.logistic.model import MODEL_FORMAT, SCHEMAS
 
 
 class OfficialRegistrationTests(unittest.TestCase):
@@ -35,8 +36,11 @@ class OfficialRegistrationTests(unittest.TestCase):
                           training_input={**origin, 'team_sample': dict(official.SAMPLE),
                                           'sample_users_sha256': official.USERS_SHA256,
                                           'sample_users_all_months': 157092, 'october': october})
+        prefix = 'conversion' if name == 'conversion_model' else 'rec'
         receipt = {'sample_version': official.SAMPLE['version'], 'dataset_version': official.SAMPLE['version'],
-                   'code_version': self.source['git_commit']}
+                   'code_version': self.source['git_commit'], 'deploy_version': f'{prefix}-2026.12.02-1',
+                   'feature_version': 'sequence-input-v1', 'train_cutoff_at': '2019-10-31T23:59:59Z',
+                   'input_tables': {'events': 0}, 'metrics': {'probe': 1.0}}
         if name == 'rec_model':
             receipt['feature_version'] = report['input_code_version']
         self.write_report(folder, name, report)
@@ -103,7 +107,7 @@ class OfficialRegistrationTests(unittest.TestCase):
 
     def test_receipt_dataset_sample_and_commit_must_match(self):
         folder, _, receipt = self.evidence()
-        for key in receipt:
+        for key in ('sample_version', 'dataset_version', 'code_version'):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 official.validate_official_training('conversion_model', folder, {**receipt, key: 'fixture-only'})
 
@@ -124,32 +128,104 @@ class OfficialRegistrationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'input version'):
                 official.validate_official_training('rec_model', folder, receipt)
 
-    def test_direct_registration_rejects_fixture_before_external_calls(self):
-        for shared in (False, True):
-            folder, _, _ = self.evidence()
-            (folder / 'report.json').write_text('{"training_executed":true,"sample":{"version":"synthetic"}}')
-            s3, client = Mock(), Mock()
-            receipt = dict(deploy_version='conversion-2026.12.02-1', feature_version='sequence-input-v1',
-                           dataset_version=official.SAMPLE['version'], sample_version=official.SAMPLE['version'],
-                           train_cutoff_at='2019-10-20T23:29:16Z', code_version='a'*40,
-                           input_tables={'training.parquet': 'b'*64}, metrics={'ap': .2})
-            with self.subTest(shared=shared), self.assertRaisesRegex(ValueError, 'Official 2%'):
-                registry.register_trial(s3, 'bucket', 'trial', client, 'experiment', 'conversion_model',
-                                        folder, receipt, shared=shared)
-            self.assertFalse(s3.mock_calls or client.mock_calls)
+    def test_shared_registration_accepts_model_swap_and_weekly_report_formats(self):
+        for name in ('conversion_model', 'rec_model'):
+            folder, report, receipt = self.evidence(name)
+            del report['training_executed']
+            del report['training_code']
+            receipt.update(dataset_version='weekly-or-smoke', sample_version='weekly-or-smoke')
+            relation = None
+            if name == 'conversion_model':
+                scaled, columns = SCHEMAS[MODEL_FORMAT]
+                raw = registry.encode(dict(version=MODEL_FORMAT, scaled_columns=scaled, columns=columns,
+                                           mean=[0] * len(scaled), scale=[1] * len(scaled),
+                                           coefficients=[0] * len(columns), intercept=-2))
+                (folder / 'logistic.json').write_bytes(raw)
+                report.update(input_version=receipt['feature_version'], sample={'version': receipt['sample_version']},
+                              files_sha256={'logistic.json': registry.digest(raw)})
+            else:
+                raw, policy = b'ranker fixture', b'{}'
+                (folder / 'ranker.txt').write_bytes(raw)
+                (folder / 'policy.json').write_bytes(policy)
+                report['training_input'] = {'team_sample': {'version': receipt['sample_version']}}
+                report['checksums'] = {'ranker.txt': registry.digest(raw), 'policy.json': registry.digest(policy)}
+                relation = {'retriever_version': 'test', 'train_cutoff_at': receipt['train_cutoff_at'],
+                            'data_cutoff_at': '2019-11-01T00:00:00Z'}
+            receipt['model_sha256'] = registry.digest(raw)
+            self.write_report(folder, name, report)
+            uri = 'http://unused.invalid'
+            s3, client = Mock(), Mock(tracking_uri=uri)
+            client.create_registered_model.side_effect = RuntimeError('registry reached')
+            mlflow = Mock(get_registry_uri=Mock(return_value=uri), get_tracking_uri=Mock(return_value=uri))
+            with self.subTest(name=name), patch.dict('sys.modules', {
+                'mlflow': mlflow, 'mlflow.exceptions': Mock(MlflowException=type('FakeMlflowError', (Exception,), {})),
+            }), patch.object(registry, 'read_ranker'), self.assertRaisesRegex(RuntimeError, 'registry reached'):
+                registry.register_trial(s3, 'bucket', 'trial', client, 'experiment', name, folder, receipt,
+                                        relation=relation, relation_status=lambda value: True, shared=True)
+            client.create_registered_model.assert_called_once()
+            self.assertFalse(s3.mock_calls)
+
+    def cli_args(self, folder):
+        return ['registry', '--model-name', 'rec_conversion', '--training-folder', str(folder),
+                '--receipt', str(folder/'receipt.json'), '--trial-id', 'test', '--bucket', 'unused']
 
     def test_cli_rejects_fixture_before_registration(self):
         folder, report, receipt = self.evidence()
         report['sample']['version'] = 'synthetic'
         self.write_report(folder, 'conversion_model', report)
-        argv = ['registry', '--model-name', 'rec_conversion', '--training-folder', str(folder),
-                '--receipt', str(folder/'receipt.json'), '--trial-id', 'test', '--bucket', 'unused']
+        argv = self.cli_args(folder)
         for option in ('--shared-tracking-uri', '--trial-tracking-uri'):
             with patch('sys.argv', argv + [option, 'http://unused.invalid']), \
                     patch.object(registry, 'register_trial') as publish, \
                     self.assertRaisesRegex(ValueError, 'Official 2%'):
                 registry.main()
             publish.assert_not_called()
+
+    def test_cli_rejects_dataset_version_conflict_before_creating_experiment(self):
+        folder, _, receipt = self.evidence()
+        receipt['train_data_version'] = 'conflicting-version'
+        (folder / 'receipt.json').write_bytes(registry.encode(receipt))
+        mlflow = Mock()
+        with patch('sys.argv', self.cli_args(folder) + ['--trial-tracking-uri', 'http://unused.invalid']), \
+                patch.dict('sys.modules', {'mlflow': mlflow}), \
+                self.assertRaisesRegex(ValueError, 'Conflicting dataset versions'):
+            registry.main()
+        self.assertFalse(mlflow.mock_calls)
+
+    def test_cli_passes_same_report_bytes_to_validation_and_publication(self):
+        folder, _, _ = self.evidence()
+        original = (folder / 'report.json').read_bytes()
+        mlflow = Mock()
+
+        def validate(*args, **kwargs):
+            official.validate_official_training(*args, **kwargs)
+            (folder / 'report.json').write_bytes(b'{}')
+
+        with patch('sys.argv', self.cli_args(folder) + ['--trial-tracking-uri', 'http://unused.invalid']), \
+                patch.dict('sys.modules', {'mlflow': mlflow, 'mlflow.exceptions': Mock(), 'boto3': Mock()}), \
+                patch.object(registry, 'read_training_report', wraps=official.read_training_report) as read, \
+                patch.object(registry, 'validate_official_training', side_effect=validate) as check, \
+                patch.object(registry, 'training_files') as prepare, \
+                patch.object(registry, 'register_trial', return_value={}) as publish, patch('builtins.print'):
+            registry.main()
+        read.assert_called_once_with('conversion_model', folder)
+        self.assertEqual([call.call_args.kwargs['report_bytes'] for call in (check, prepare, publish)],
+                         [original] * 3)
+
+    def test_recommendation_bundle_keeps_the_checked_report_bytes(self):
+        folder, report, receipt = self.evidence('rec_model')
+        raw, policy = b'ranker fixture', b'{}'
+        (folder / 'ranker.txt').write_bytes(raw)
+        (folder / 'policy.json').write_bytes(policy)
+        report['checksums'] = {'ranker.txt': registry.digest(raw), 'policy.json': registry.digest(policy)}
+        receipt['model_sha256'] = registry.digest(raw)
+        original = registry.encode(report)
+        official.validate_official_training('rec_model', folder, receipt, report_bytes=original)
+        (folder / 'price-model.json').write_bytes(b'{}')
+        with patch.object(registry, 'read_ranker'):
+            files, _ = registry.training_files('rec_model', folder, receipt, {'retriever_version': 'test'},
+                                              report_bytes=original)
+        self.assertEqual(files['price-model.json'], original)
 
     def test_worker_rejects_fixture_before_client_imports(self):
         folder, report, _ = self.evidence()

@@ -11,7 +11,7 @@ import re
 from tempfile import TemporaryDirectory
 import os
 
-from ml.official_sample import validate_official_training
+from ml.official_sample import read_training_report, validate_official_training
 from ml.rec_model.relation_provenance import read_generation_report, relation_times, utc_time
 from ml.conversion_model.models.logistic.bundle_registry import (
     ServingBundle, encode, object_bytes, purchase_payload, ready_model_version, submit_model_version,
@@ -86,12 +86,13 @@ def read_ranker(content, features):
     return ranker
 
 
-def recommendation_files(folder, receipt, relation):
+def recommendation_files(folder, receipt, relation, report_bytes):
     features, price_policy = recommendation_contract()
-    report = json.loads((folder / 'price-model.json').read_bytes())
+    report = json.loads(report_bytes)
     if report['features'] != features or report['price_policy'] != price_policy:
         raise ValueError('Unsupported recommendation inputs or price policy')
-    contents = {key: (folder / key).read_bytes() for key in ('ranker.txt', 'policy.json', 'price-model.json')}
+    contents = {key: (folder / key).read_bytes() for key in ('ranker.txt', 'policy.json')}
+    contents['price-model.json'] = report_bytes
     for key in ('ranker.txt', 'policy.json'):
         if report['checksums'][key] != digest(contents[key]):
             raise ValueError(f'Recommendation checksum mismatch for {key}')
@@ -107,9 +108,11 @@ def recommendation_files(folder, receipt, relation):
     return contents, settings
 
 
-def training_files(name, folder, receipt, relation):
+def training_files(name, folder, receipt, relation, *, report_bytes=None):
+    if report_bytes is None:
+        report_bytes = read_training_report(name, folder)
     if name == 'conversion_model':
-        report = json.loads((folder / 'report.json').read_bytes())
+        report = json.loads(report_bytes)
         if receipt['feature_version'] != report['input_version'] or receipt.get('sample_version') != report['sample']['version']:
             raise ValueError('Purchase receipt differs from the training inputs')
         training_commit = report.get('training_code', {}).get('git_commit')
@@ -123,7 +126,7 @@ def training_files(name, folder, receipt, relation):
         settings = {'input_version': bundle.input_version, 'coupon': [.1, .3]}
         actual = bundle.model.artifact_sha256
     else:
-        files, settings = recommendation_files(folder, receipt, relation)
+        files, settings = recommendation_files(folder, receipt, relation, report_bytes)
         actual = digest(files['ranker.txt'])
     if receipt.get('model_sha256') != actual:
         raise ValueError('Evaluation receipt does not match the trained model')
@@ -257,7 +260,7 @@ def candidate_lock(bucket, registry_name, trial_id):
 
 
 def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, receipt, *, relation=None,
-                   relation_status=None, shared=False):
+                   relation_status=None, shared=False, report_bytes=None):
     """Publish a verified trial pointer and candidate under the selected registry ownership policy."""
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', trial_id):
         raise ValueError('Invalid trial ID')
@@ -268,13 +271,12 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
         check_relation_cutoff(relation, tags)
         if not relation_status or relation_status(relation) is not True:
             raise ValueError('Matching verified recommendation relation is required')
-    validate_official_training(name, folder, receipt)
     import mlflow
     from mlflow.exceptions import MlflowException
     # MLflow 3.18 also consults the process registry URI when it resolves models:/.
     if client.tracking_uri != mlflow.get_registry_uri() or client.tracking_uri != mlflow.get_tracking_uri():
         raise ValueError('Trial requires matching client, tracking and registry URIs')
-    files, settings = training_files(name, folder, receipt, relation)
+    files, settings = training_files(name, folder, receipt, relation, report_bytes=report_bytes)
     root = f'trials/{trial_id}/{name}'
     prefix = f'{root}/bundles/{tags["deploy_version"]}'
     entry = 'purchase.json'
@@ -395,12 +397,14 @@ def main():
                                json.loads(args.relation_check.read_bytes()), generation)
 
     receipt = json.loads(args.receipt.read_bytes())
-    validate_official_training(args.model_name, args.training_folder, receipt)
+    report_bytes = read_training_report(args.model_name, args.training_folder)
+    validate_official_training(args.model_name, args.training_folder, receipt, report_bytes=report_bytes)
+    tags = tags_for(args.model_name, receipt)
     relation = checked_relation() if args.model_name == 'rec_model' else None
     if relation is not None:
-        check_relation_cutoff(relation, receipt)
+        check_relation_cutoff(relation, tags)
 
-    training_files(args.model_name, args.training_folder, receipt, relation)
+    training_files(args.model_name, args.training_folder, receipt, relation, report_bytes=report_bytes)
     import boto3
     import mlflow
     from mlflow.exceptions import MlflowException
@@ -418,7 +422,7 @@ def main():
     result = register_trial(boto3.client('s3'), args.bucket, args.trial_id, client, experiment_id,
                             args.model_name, args.training_folder, receipt,
                             relation=relation, relation_status=lambda expected: checked_relation() == expected,
-                            shared=bool(args.shared_tracking_uri))
+                            shared=bool(args.shared_tracking_uri), report_bytes=report_bytes)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

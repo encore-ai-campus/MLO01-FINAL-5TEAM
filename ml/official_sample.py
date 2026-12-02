@@ -25,12 +25,18 @@ def require(condition, message):
         raise ValueError('Official 2% registration: ' + message)
 
 
-def validate_official_training(name, folder, receipt):
+def read_training_report(name, folder):
+    filename = 'report.json' if name == 'conversion_model' else 'price-model.json'
+    return (Path(folder) / filename).read_bytes()
+
+
+def validate_official_training(name, folder, receipt, *, report_bytes=None):
     """Reject nonofficial or incomplete evidence before registry/storage writes."""
     try:
         require(name in ('conversion_model', 'rec_model'), 'unsupported model')
-        report = json.loads((Path(folder) / ('report.json' if name == 'conversion_model'
-                                            else 'price-model.json')).read_bytes())
+        if report_bytes is None:
+            report_bytes = read_training_report(name, folder)
+        report = json.loads(report_bytes)
         require(report.get('training_executed') is True, 'completed training is required')
         sample = report['sample'] if name == 'conversion_model' else report['training_input']['team_sample']
         require(all(type(sample.get(k)) is type(v) and sample[k] == v for k, v in SAMPLE.items()),
