@@ -11,7 +11,7 @@ RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4
 RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
 COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
 COPY data-pipeline/data06/online_features/__init__.py data-pipeline/data06/online_features/daily_interest.py data-pipeline/data06/online_features/interest.py data-pipeline/data06/online_features/interest_storage.py /opt/data06/online_features/
-COPY data-pipeline/data06/user_state_storage.py /opt/data06/
+COPY data-pipeline/data06/user_state_storage.py data-pipeline/data06/rewrite_storage_legacy.py /opt/data06/
 COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
 COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/

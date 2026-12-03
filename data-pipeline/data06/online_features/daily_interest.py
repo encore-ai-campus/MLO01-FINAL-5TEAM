@@ -8,7 +8,7 @@ from pathlib import Path
 from redis_connection import connect_redis
 from online_features import _stamp, _time
 from online_features.interest import merge_interest
-from online_features.interest_storage import encode_items
+from online_features.interest_storage import store_items, storage_format
 from libs.features.recommendation_interest import BASE_ITEMS, EXTRA_ITEMS, MIN_VIEWS
 
 
@@ -88,7 +88,8 @@ def prune_generations(redis, definition_version, generations):
             redis.set(key, json.dumps(versions, separators=(',', ':')), keepttl=True)
 
 
-def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None):
+def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None):
+    selected_storage = storage_format(selected_storage)
     if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
         raise ValueError('Interest cutoff must be a UTC day boundary')
     key = f'rec:feat:interest:v{definition_version}'
@@ -97,6 +98,13 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
     preceding = redis.hget(key + ':previous', '_generation')
     if previous and previous >= as_of:
         return False
+    if selected_storage == 'legacy':
+        # Switching a writer alone cannot make existing compressed generations
+        # readable to an older web deployment, including time-travel reads.
+        for user_key in redis.scan_iter(match='rec:feat:user:*:interest7d', count=500):
+            slots = json.loads(redis.get(user_key) or '{}').get(str(definition_version), {})
+            if any(not isinstance(items, list) for items in slots.values()):
+                raise ValueError('Convert existing interest slots to legacy before enabling the legacy writer')
     if recovery_metadata:
         if (_time(recovery_metadata['cutoff']) != _time(as_of) or recovery_metadata['replay_run_id'] != run_id
                 or str(recovery_metadata['definition_version']) != str(definition_version)):
@@ -131,7 +139,7 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
                 slots = versions.get(str(definition_version), {})
                 versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation,)
                                                      if stamp in slots}
-                versions[str(definition_version)][new_generation] = encode_items(items)
+                versions[str(definition_version)][new_generation] = store_items(items, selected_storage)
                 pipe.set(user_key, json.dumps(versions, separators=(',', ':')), ex=8 * 86400)
                 if index % 1000 == 0:
                     pipe.execute()

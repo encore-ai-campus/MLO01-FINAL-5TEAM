@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'data06'), str(ROOT.parent)]
 from redis import Redis
 from online_features.daily_interest import publish, PUBLISH
+from online_features.interest_storage import decode_items
 
 AT = datetime(2019, 11, 18, tzinfo=timezone.utc)
 
@@ -78,6 +79,33 @@ class InterestPublicationTests(unittest.TestCase):
         slots = json.loads(self.redis.get('rec:feat:user:absent:interest7d'))['1']
         self.assertEqual(list(slots), [current])
         self.assertGreater(self.redis.ttl('rec:feat:user:absent:interest7d'), 0)
+
+    def test_default_publication_is_readable_by_existing_web(self):
+        self.send(0)
+        items, = self.generations().values()
+        self.assertIsInstance(items, list)
+        self.assertEqual(items[0]['product_id'], '100')
+
+    def test_explicit_compressed_publication_preserves_values(self):
+        publish(self.redis, rows(), cutoff=AT, definition_version='1', run_id='test', selected_storage='compressed')
+        stored, = self.generations().values()
+        self.assertEqual(stored['encoding'], 'zlib-json-v1')
+        self.assertEqual(decode_items(stored)[0]['product_id'], '100')
+
+    def test_switching_existing_compressed_data_requires_conversion_first(self):
+        publish(self.redis, rows(), cutoff=AT, definition_version='1', run_id='test', selected_storage='compressed')
+        pointer = self.redis.hgetall('rec:feat:interest:v1')
+        with self.assertRaisesRegex(ValueError, 'Convert existing interest slots'):
+            publish(self.redis, rows(), cutoff=AT+timedelta(days=1), definition_version='1', run_id='test', selected_storage='legacy')
+        self.assertEqual(self.redis.hgetall('rec:feat:interest:v1'), pointer)
+
+    def test_after_conversion_legacy_publication_can_resume(self):
+        from rewrite_storage_legacy import rewrite
+        publish(self.redis, rows(), cutoff=AT, definition_version='1', run_id='test', selected_storage='compressed')
+        result = rewrite(self.redis, 'test', apply=True, writers_stopped=True)
+        self.assertEqual(result['logical_differences'], 0)
+        self.assertTrue(self.send(1))
+        self.assertTrue(all(isinstance(items, list) for items in self.generations().values()))
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 """Lossless internal user-state storage; Kafka CAS positions stay Lua-readable."""
 import base64
 import json
+import os
 import zlib
 
 ENCODING = 'zlib-json-v2'
@@ -20,7 +21,12 @@ PRESET = (json.dumps(_TEMPLATE, sort_keys=True, separators=(',', ':')) +
     'T00:00:00Z+00:00replayviewcartpurchasewebnullfalse"source":').encode('utf-8')
 
 
-def dump_user_state(state):
+def dump_user_state(state, storage_format=None):
+    selected = storage_format if storage_format is not None else os.getenv('DATA06_USER_STATE_STORAGE_FORMAT', 'compressed')
+    if selected == 'legacy':
+        return json.dumps(state, sort_keys=True, separators=(',', ':'))
+    if selected != 'compressed':
+        raise ValueError('User state storage format must be legacy or compressed')
     body = {key: value for key, value in state.items() if key not in POSITIONS}
     compressor = zlib.compressobj(level=9, zdict=PRESET)
     payload = json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')

@@ -1,9 +1,22 @@
 """Lossless internal interest storage; legacy JSON lists remain readable."""
 import base64
 import json
+import os
 import zlib
 
 ENCODING = 'zlib-json-v1'
+
+
+def storage_format(value=None):
+    value = value if value is not None else os.getenv('DATA06_INTEREST_STORAGE_FORMAT', 'legacy')
+    if value not in ('legacy', 'compressed'):
+        raise ValueError('Interest storage format must be legacy or compressed')
+    return value
+
+
+def store_items(items, selected=None):
+    """Legacy lists are the rollout default until every reader can decompress."""
+    return encode_items(items) if storage_format(selected) == 'compressed' else items
 
 
 def encode_items(items):

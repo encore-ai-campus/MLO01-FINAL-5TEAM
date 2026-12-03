@@ -3,6 +3,7 @@ import base64
 import zlib
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,16 @@ def state():
 
 
 class UserStateStorageTests(unittest.TestCase):
+    def test_legacy_writer_switch_remains_readable_by_original_json_reader(self):
+        value = state()
+        with patch.dict('os.environ', {'DATA06_USER_STATE_STORAGE_FORMAT': 'legacy'}):
+            self.assertEqual(json.loads(dump_user_state(value)), value)
+            self.assertNotIn('_state_encoding', json.loads(dump_user_state(value)))
+
+    def test_invalid_writer_format_fails_closed(self):
+        with self.assertRaises(ValueError):
+            dump_user_state(state(), storage_format='invalid')
+
     def test_complete_state_roundtrip_retains_every_field_and_repeat(self):
         value = state()
         self.assertEqual(load_user_state(dump_user_state(value)), value)

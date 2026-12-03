@@ -34,7 +34,7 @@
 
 입력은 `vm6h-e6c181079555`, UTC 11/17 12:00~18:00, behavior_raw103·silver_behavior101·feature_history101의 고정 완료 문서와 bootstrap_history0이다. 기준 결과는 `vmdone-c08cc9f157/runtime-outcomes/sessions`이며 기존 표·공유 파일을 덮어쓰지 않았다. 새 결과는 `/state/solo168/vmsolo168-fb89dcbef7/outcomes/`에 있다. 검증용 복제본이므로 ML이 기존 수신 파일을 교체할 필요가 없다.
 
-기존 합본 단위11개에는 데이터10 예측별 정답 시험4개가 포함됐다. 이번 파일은 데이터10의 미게시 모듈을 import하지 않도록 02 공통7개와 추가 경계2개, 총9개로 분리했다. 테스트를 skip해 통과로 계산하지 않았다. 데이터10 소스를 끌어오거나 해당 카드 수정으로 범위를 넓히지 않았다.
+기존 합본 단위11개에는 데이터10 예측별 정답 시험4개가 포함됐다. 현재 데이터02 시험은 **방문 정책6개와 완료 게시 검사3개, 총9개**다. 데이터10 시험4개는 PR #168의 `tests/test_prediction_outcomes.py` 안 `LabelPartitionTests`에 옮겼다: `test_negative_requires_completion_strictly_after_close`, `test_late_and_open_are_not_negative`, `test_demo_load_and_user_mismatch_are_excluded`, `test_future_purchase_snapshot_is_rejected`. 시험을 skip해 통과로 계산하거나 예측 정답 경계 시험을 없앤 것이 아니다.
 
 ## 데이터와 인계 영향
 
@@ -42,6 +42,6 @@
 
 ## 실행·게시 상태
 
-저장소 루트/`data-pipeline` Python 경로에서 기존 export 명령을 사용한다. 순수 단위 시험은 data-pipeline에서 `python -m unittest tests.test_done_02510 -v`로 실행한다. VM의 실제 build/비교 명령은 첨부 `launch.json`, 진행/결과는 `progress.json`, 로그와 새 검증 Parquet도 ZIP에 포함한다.
+저장소 루트/`data-pipeline` Python 경로에서 기존 export 명령을 사용한다. 순수 단위 시험은 data-pipeline에서 `python -m unittest tests.test_done_02510 -v`로 실행한다. VM의 실제 build/비교 명령은 첨부 `launch.json`, 진행/결과는 `progress.json`, 로그와 새 검증 Parquet도 **tar.gz 증빙 파일**에 포함한다.
 
 사용자 요청으로 최신 dev 기준의 데이터02 전용 PR에 코드·검증 증빙을 게시한다. 새 전체 재생이나 모델 학습은 실행하지 않았고, 위 VM 수치는 기존 완료 실행의 결과다. 코드 리뷰·병합 절차 외에 새로운 팀 연결 시험이나 다른 담당 구현 대기는 없다. Plane 댓글·카드 상태는 자동 변경하지 않는다.
