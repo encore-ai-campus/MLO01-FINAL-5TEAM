@@ -1,0 +1,22 @@
+{
+  "data_work_complete": true,
+  "official_card_done_changed": false,
+  "tests_passed": 88,
+  "skipped": 0,
+  "vm_run_id": "vm200-6b9c461c38",
+  "base_dev": "c6168cc578b9cc8313aec6b71606c52934a72fea",
+  "vm_source_hash_differences": 0,
+  "contract_fields": [
+    "redis_run_id",
+    "checked_at",
+    "replay_run_id"
+  ],
+  "shared_redis_modified": false,
+  "web_ml_mlops_infra_source_changes": 0,
+  "ready_marker_databases": [
+    0,
+    1
+  ],
+  "vm_driver_scope": "local[2] on team VM, dedicated Redis; no actual web/API/Kafka poller",
+  "whole_day_performance_pass_claimed": false
+}

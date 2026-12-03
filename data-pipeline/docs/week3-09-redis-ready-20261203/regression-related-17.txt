@@ -1,0 +1,22 @@
+test_pause_resume_and_speed_preserve_event_clock (tests.test_replay_parquet.ReplayClockTests.test_pause_resume_and_speed_preserve_event_clock) ... ok
+test_stop_and_invalid_speed (tests.test_replay_parquet.ReplayClockTests.test_stop_and_invalid_speed) ... ok
+test_team_retention_rejects_exact_queue_lifetime_at_start_and_on_speed_change (tests.test_replay_parquet.ReplayClockTests.test_team_retention_rejects_exact_queue_lifetime_at_start_and_on_speed_change) ... ok
+test_apply_requires_stopped_writers (tests.test_storage_rollback.StorageRollbackTests.test_apply_requires_stopped_writers) ... ok
+test_apply_retains_logical_values_ttl_pointers_and_unrelated_keys (tests.test_storage_rollback.StorageRollbackTests.test_apply_retains_logical_values_ttl_pointers_and_unrelated_keys) ... ok
+test_dry_run_never_writes (tests.test_storage_rollback.StorageRollbackTests.test_dry_run_never_writes) ... ok
+test_retry_is_idempotent_and_persistent_keys_remain_persistent (tests.test_storage_rollback.StorageRollbackTests.test_retry_is_idempotent_and_persistent_keys_remain_persistent) ... ok
+test_unknown_encoding_fails_preflight_without_partial_writes (tests.test_storage_rollback.StorageRollbackTests.test_unknown_encoding_fails_preflight_without_partial_writes) ... ok
+test_completion_must_be_strictly_after_confirmation (tests.test_done_02510.CommonVisitPolicyTests.test_completion_must_be_strictly_after_confirmation) ... ok
+test_exact_30_minutes_remains_same_and_one_second_more_splits (tests.test_done_02510.CommonVisitPolicyTests.test_exact_30_minutes_remains_same_and_one_second_more_splits) ... ok
+test_month_boundary_same_second_repeat_and_first_purchase (tests.test_done_02510.CommonVisitPolicyTests.test_month_boundary_same_second_repeat_and_first_purchase) ... ok
+test_order_and_cutoff_are_enforced (tests.test_done_02510.CommonVisitPolicyTests.test_order_and_cutoff_are_enforced) ... ok
+test_unfinished_purchase_visit_has_no_target (tests.test_done_02510.CommonVisitPolicyTests.test_unfinished_purchase_visit_has_no_target) ... ok
+test_users_do_not_share_a_visit_at_the_same_time (tests.test_done_02510.CommonVisitPolicyTests.test_users_do_not_share_a_visit_at_the_same_time) ... ok
+test_lag_gap_or_duplicate_never_publishes (tests.test_done_02510.CompletionGuardTests.test_lag_gap_or_duplicate_never_publishes) ... ok
+test_not_drained_cannot_be_a_completion_document (tests.test_done_02510.CompletionGuardTests.test_not_drained_cannot_be_a_completion_document) ... ok
+test_version_bool_float_negative_and_empty_are_rejected (tests.test_done_02510.CompletionGuardTests.test_version_bool_float_negative_and_empty_are_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.090s
+
+OK

@@ -1,0 +1,76 @@
+"""Exercise the real Kafka sink loop's pending-batch/commit ordering on Redis."""
+import json,os,sys,time,unittest
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace as Row
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'data06'))
+
+
+@unittest.skipUnless(os.getenv('DATA09_TEST_REDIS_URL') and sys.platform!='win32',
+                     'Dedicated Redis and the Linux Kafka sink runtime required')
+class WorkerRecoveryTests(unittest.TestCase):
+    def exercise(self,failure_point):
+        import redis_kafka as sink
+        from redis.exceptions import ConnectionError
+        from redis_connection import connect_redis
+        from redis_recovery_ready import verify_and_publish
+        from user_state_storage import load_user_state
+        client=connect_redis(os.environ['DATA09_TEST_REDIS_URL'],db=0)
+        self.addCleanup(client.close);client.flushdb()
+        run='worker-recovery';event_id='web:pending:1';sid=event_id
+        payload={'run_id':run,'source':'web','source_file':None,'source_row':None,'event_seq':1,'sequence':1,
+          'event_id':event_id,'event_time':'2019-11-01T00:00:00Z','replay_time_utc':'2019-11-01T00:00:00Z',
+          'replay_run_id':run,'event_type':'view','product_id':'100','user_id':None,'raw_session_id':'browser',
+          'session_id':sid,'origin_partition':0,'origin_offset':0,'status':'accepted','origin_broker_ms':1,'decision_ms':2}
+        record=Row(error=lambda:None,partition=lambda:0,offset=lambda:0,
+                   value=lambda:json.dumps(payload).encode(),timestamp=lambda:(1,3))
+        class Finished(Exception):pass
+        class Source:
+            calls=0
+            def consume(self,**kwargs):
+                self.calls+=1
+                if self.calls==1:return [record]
+                raise Finished()
+        source=Source();commits=[];errors=[];calls=[]
+        original=getattr(sink,failure_point)
+        def flaky(*args,**kwargs):
+            calls.append(1)
+            if len(calls)==1:raise ConnectionError('deliberate Redis transport failure')
+            return original(*args,**kwargs)
+        args=Row(run_id=run,fail=None,batch_size=100,benchmark_progress=False,prediction_topic=None,
+                 session_safety_ttl_seconds=3600,live_action_clock=False)
+        def target():
+            try:sink.poll_records(args,None,source,client,lambda p:commits.append(p))
+            except Finished:pass
+            except BaseException as e:errors.append(repr(e))
+        with patch.object(sink,failure_point,side_effect=flaky):
+            thread=Thread(target=target,daemon=True);thread.start()
+            deadline=time.monotonic()+2
+            while not calls and time.monotonic()<deadline:time.sleep(.01)
+            time.sleep(.08)
+            self.assertEqual(commits,[])
+            self.assertEqual(source.calls,1)  # Already consumed batch is not discarded/repolled.
+            expected=({'rec:feat:session:'+sid:{'type':'hash','subset':True,
+                       'value':{'feature_revision':run+':0:0'}}} if failure_point=='record_session_positions' else {})
+            manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
+              'redis_server_run_id':client.info('server')['run_id'],'checkpoint':'/outside/kafka-boundary.json',
+              'delta_versions':{'feature_history':0},'behavior_boundary':{'0':1 if expected else 0},
+              'batch_publication_manifest':'/outside/batch.json','expected':expected,
+              'empty_snapshot_verified':not expected,'feature_history_rows':1 if expected else 0}
+            self.assertTrue(verify_and_publish(client,manifest)['ready'])
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors,[])
+        self.assertEqual(commits,[{'0':1}])
+        self.assertEqual(source.calls,2)
+        state=load_user_state(client.get(f'data06:{run}:user:browser'))
+        self.assertEqual([e['event_id'] for e in state['history']],[event_id])
+        self.assertEqual(client.llen('rec:feat:session:'+sid+':events'),1)
+
+    def test_write_failure_keeps_batch_and_commit_waits_for_recovery(self):
+        self.exercise('apply_redis_pipeline')
+
+    def test_position_failure_does_not_commit_or_duplicate_history(self):
+        self.exercise('record_session_positions')

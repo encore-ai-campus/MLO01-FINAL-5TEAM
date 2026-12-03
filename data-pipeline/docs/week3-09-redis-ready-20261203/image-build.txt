@@ -1,0 +1,180 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 2.29kB 0.0s done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu
+#2 DONE 0.1s
+
+#3 [internal] load metadata for docker.io/library/python:3.12-slim-bookworm
+#3 DONE 0.1s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 2.23kB 0.0s done
+#5 DONE 0.0s
+
+#6 [spark_distribution 1/1] FROM docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df
+#6 resolve docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df 0.1s done
+#6 DONE 0.1s
+
+#7 [stage-1  1/14] FROM docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+#7 resolve docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df 0.1s done
+#7 DONE 0.1s
+
+#8 [stage-1  2/14] COPY --from=spark_distribution /opt/spark /opt/spark
+#8 CACHED
+
+#9 [stage-1  3/14] COPY --from=spark_distribution /opt/java/openjdk /opt/java/openjdk
+#9 CACHED
+
+#10 [stage-1  4/14] RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+#10 0.574 Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]
+#10 0.592 Get:2 http://deb.debian.org/debian bookworm-updates InRelease [55.4 kB]
+#10 0.592 Get:3 http://deb.debian.org/debian-security bookworm-security InRelease [34.8 kB]
+#10 0.681 Get:4 http://deb.debian.org/debian bookworm/main amd64 Packages [8790 kB]
+#10 1.321 Get:5 http://deb.debian.org/debian bookworm-updates/main amd64 Packages [6924 B]
+#10 1.323 Get:6 http://deb.debian.org/debian-security bookworm-security/main amd64 Packages [386 kB]
+#10 2.943 Fetched 9424 kB in 3s (3731 kB/s)
+#10 2.943 Reading package lists...
+#10 3.404 Reading package lists...
+#10 3.860 Building dependency tree...
+#10 3.986 Reading state information...
+#10 4.204 The following additional packages will be installed:
+#10 4.205   libproc2-0
+#10 4.208 Recommended packages:
+#10 4.208   psmisc
+#10 4.245 The following NEW packages will be installed:
+#10 4.246   libproc2-0 procps
+#10 4.283 0 upgraded, 2 newly installed, 0 to remove and 6 not upgraded.
+#10 4.283 Need to get 772 kB of archives.
+#10 4.283 After this operation, 2379 kB of additional disk space will be used.
+#10 4.283 Get:1 http://deb.debian.org/debian bookworm/main amd64 libproc2-0 amd64 2:4.0.2-3 [62.8 kB]
+#10 4.291 Get:2 http://deb.debian.org/debian bookworm/main amd64 procps amd64 2:4.0.2-3 [709 kB]
+#10 4.503 debconf: delaying package configuration, since apt-utils is not installed
+#10 4.559 Fetched 772 kB in 0s (11.6 MB/s)
+#10 4.612 Selecting previously unselected package libproc2-0:amd64.
+#10 4.616 (Reading database ... 
+(Reading database ... 5%
+(Reading database ... 10%
+(Reading database ... 15%
+(Reading database ... 20%
+(Reading database ... 25%
+(Reading database ... 30%
+(Reading database ... 35%
+(Reading database ... 40%
+(Reading database ... 45%
+(Reading database ... 50%
+(Reading database ... 55%
+(Reading database ... 60%
+(Reading database ... 65%
+(Reading database ... 70%
+(Reading database ... 75%
+(Reading database ... 80%
+(Reading database ... 85%
+(Reading database ... 90%
+(Reading database ... 95%
+(Reading database ... 100%
+(Reading database ... 6701 files and directories currently installed.)
+#10 4.626 Preparing to unpack .../libproc2-0_2%3a4.0.2-3_amd64.deb ...
+#10 4.647 Unpacking libproc2-0:amd64 (2:4.0.2-3) ...
+#10 4.752 Selecting previously unselected package procps.
+#10 4.754 Preparing to unpack .../procps_2%3a4.0.2-3_amd64.deb ...
+#10 4.794 Unpacking procps (2:4.0.2-3) ...
+#10 4.963 Setting up libproc2-0:amd64 (2:4.0.2-3) ...
+#10 4.992 Setting up procps (2:4.0.2-3) ...
+#10 5.093 Processing triggers for libc-bin (2.36-9+deb12u14) ...
+#10 DONE 5.3s
+
+#11 [stage-1  5/14] RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4.1 confluent-kafka==2.16.1     numpy==2.2.6 pandas==2.2.3 pyarrow==26.0.1 protobuf==6.33.5
+#11 4.788 Collecting redis==7.4.1
+#11 4.989   Downloading redis-7.4.1-py3-none-any.whl.metadata (12 kB)
+#11 5.102 Collecting confluent-kafka==2.16.1
+#11 5.109   Downloading confluent_kafka-2.16.1-cp312-cp312-manylinux_2_28_x86_64.whl.metadata (38 kB)
+#11 5.466 Collecting numpy==2.2.6
+#11 5.472   Downloading numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (62 kB)
+#11 5.614 Collecting pandas==2.2.3
+#11 5.622   Downloading pandas-2.2.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (89 kB)
+#11 5.764 Collecting pyarrow==26.0.1
+#11 5.770   Downloading pyarrow-26.0.1-cp312-cp312-manylinux_2_28_x86_64.whl.metadata (3.0 kB)
+#11 5.906 Collecting protobuf==6.33.5
+#11 5.911   Downloading protobuf-6.33.5-cp39-abi3-manylinux2014_x86_64.whl.metadata (593 bytes)
+#11 5.941 Collecting python-dateutil>=2.8.2 (from pandas==2.2.3)
+#11 5.946   Downloading python_dateutil-4.0.0-py3-none-any.whl.metadata (7.3 kB)
+#11 5.987 Collecting pytz>=2020.1 (from pandas==2.2.3)
+#11 5.994   Downloading pytz-2026.6-py2.py3-none-any.whl.metadata (22 kB)
+#11 6.012 Collecting tzdata>=2022.7 (from pandas==2.2.3)
+#11 6.020   Downloading tzdata-2026.6-py2.py3-none-any.whl.metadata (1.4 kB)
+#11 6.036 Downloading redis-7.4.1-py3-none-any.whl (410 kB)
+#11 6.063 Downloading confluent_kafka-2.16.1-cp312-cp312-manylinux_2_28_x86_64.whl (5.0 MB)
+#11 6.342    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 5.0/5.0 MB 18.5 MB/s eta 0:00:00
+#11 6.356 Downloading numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (16.5 MB)
+#11 7.516    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 16.5/16.5 MB 14.3 MB/s eta 0:00:00
+#11 7.522 Downloading pandas-2.2.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (12.7 MB)
+#11 8.273    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 12.7/12.7 MB 17.1 MB/s eta 0:00:00
+#11 8.281 Downloading pyarrow-26.0.1-cp312-cp312-manylinux_2_28_x86_64.whl (55.0 MB)
+#11 15.39    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 55.0/55.0 MB 7.7 MB/s eta 0:00:00
+#11 15.41 Downloading protobuf-6.33.5-cp39-abi3-manylinux2014_x86_64.whl (323 kB)
+#11 15.46 Downloading python_dateutil-4.0.0-py3-none-any.whl (92 kB)
+#11 15.48 Downloading pytz-2026.6-py2.py3-none-any.whl (506 kB)
+#11 15.57 Downloading tzdata-2026.6-py2.py3-none-any.whl (348 kB)
+#11 16.10 Installing collected packages: pytz, tzdata, redis, pyarrow, protobuf, numpy, confluent-kafka, python-dateutil, pandas
+#11 30.29 Successfully installed confluent-kafka-2.16.1 numpy-2.2.6 pandas-2.2.3 protobuf-6.33.5 pyarrow-26.0.1 python-dateutil-4.0.0 pytz-2026.6 redis-7.4.1 tzdata-2026.6
+#11 30.29 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#11 30.44 
+#11 30.44 [notice] A new release of pip is available: 25.0.1 -> 26.3
+#11 30.44 [notice] To update, run: pip install --upgrade pip
+#11 DONE 43.5s
+
+#12 [stage-1  6/14] RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
+#12 0.902 Collecting delta-spark==4.4.1
+#12 0.965   Downloading delta_spark-4.4.1-py3-none-any.whl.metadata (2.2 kB)
+#12 0.976 Downloading delta_spark-4.4.1-py3-none-any.whl (54 kB)
+#12 0.993 Installing collected packages: delta-spark
+#12 1.072 Successfully installed delta-spark-4.4.1
+#12 1.074 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+#12 1.195 
+#12 1.195 [notice] A new release of pip is available: 25.0.1 -> 26.3
+#12 1.195 [notice] To update, run: pip install --upgrade pip
+#12 DONE 1.3s
+
+#13 [stage-1  7/14] COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
+#13 DONE 0.3s
+
+#14 [stage-1  8/14] COPY data-pipeline/data06/online_features/__init__.py data-pipeline/data06/online_features/daily_interest.py data-pipeline/data06/online_features/interest.py data-pipeline/data06/online_features/interest_storage.py /opt/data06/online_features/
+#14 DONE 0.1s
+
+#15 [stage-1  9/14] COPY data-pipeline/data06/user_state_storage.py data-pipeline/data06/rewrite_storage_legacy.py /opt/data06/
+#15 DONE 0.1s
+
+#16 [stage-1 10/14] COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
+#16 DONE 0.1s
+
+#17 [stage-1 11/14] COPY libs/ /opt/data06/libs/
+#17 DONE 0.0s
+
+#18 [stage-1 12/14] COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
+#18 DONE 0.1s
+
+#19 [stage-1 13/14] COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
+#19 DONE 0.1s
+
+#20 [stage-1 14/14] COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py /opt/data06/reco/
+#20 DONE 0.1s
+
+#21 exporting to image
+#21 exporting layers
+#21 exporting layers 22.4s done
+#21 exporting manifest sha256:f5548fdcaa1248d741ab9b31e0d9ad1f6ded99f13c946bcc0784b223e4285369 0.0s done
+#21 exporting config sha256:faa8702ef8b8d2446e0be6cf19712163c116f084121173fc648cc1303e701c5a 0.1s done
+#21 exporting attestation manifest sha256:5afd3f9fc396959b02bce0258e669febf2b17f7b00677406d9b51d5061e123c1
+#21 exporting attestation manifest sha256:5afd3f9fc396959b02bce0258e669febf2b17f7b00677406d9b51d5061e123c1 0.0s done
+#21 exporting manifest list sha256:3983a3f13b278a225938bf9c0fb0183f1288c5373b4e850073a9fb557d3916c4 0.0s done
+#21 naming to docker.io/library/mlo-data09-recovery-final:local done
+#21 unpacking to docker.io/library/mlo-data09-recovery-final:local
+#21 unpacking to docker.io/library/mlo-data09-recovery-final:local 4.7s done
+#21 DONE 27.4s

@@ -1,0 +1,236 @@
+{
+  "complete": true,
+  "pid": 54,
+  "scope": "actual Redis/Spark/Delta; production writer and reconnect guard; no web/API or Kafka poller",
+  "initial_empty_install": {
+    "0": {
+      "ready": true,
+      "redis_server_run_id": "7d24491f8227e16afe69fa27e77d8c5c210586af",
+      "manifest_sha256": "23fa07b1777e026a76009f9e33ad3f19020569dcb755e45462afcf51ebf2cd9c",
+      "keys": 0,
+      "matched": 0,
+      "match_pct": 100,
+      "differences": []
+    },
+    "1": {
+      "ready": true,
+      "redis_server_run_id": "7d24491f8227e16afe69fa27e77d8c5c210586af",
+      "manifest_sha256": "9e6208b5b1813c64cfc8a7d7139649c3c383030c239d265c22f4cc751bf7f7dd",
+      "keys": 0,
+      "matched": 0,
+      "match_pct": 100,
+      "differences": []
+    }
+  },
+  "initial_markers": {
+    "0": {
+      "redis_run_id": "7d24491f8227e16afe69fa27e77d8c5c210586af",
+      "replay_run_id": "",
+      "checked_at": "2026-12-03T08:07:20.181658Z"
+    },
+    "1": {
+      "redis_run_id": "7d24491f8227e16afe69fa27e77d8c5c210586af",
+      "replay_run_id": "",
+      "checked_at": "2026-12-03T08:07:20.182313Z"
+    }
+  },
+  "cases": [
+    {
+      "case": "stale_rdb",
+      "old_redis_run_id": "7d24491f8227e16afe69fa27e77d8c5c210586af",
+      "new_redis_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+      "before": {
+        "ready": false,
+        "redis_server_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+        "keys": 9,
+        "matched": 2,
+        "match_pct": 22.22222222222222,
+        "differences": [
+          {
+            "key": "data06:data09-replay:user:browser-replay",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:browser:browser-replay:purchased",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:current_session:browser-replay",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:session:session-replay",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:session:session-replay:actions",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:session:session-replay:events",
+            "reason": "value"
+          },
+          {
+            "key": "rec:feat:user:42:purchased",
+            "reason": "value"
+          }
+        ]
+      },
+      "after": {
+        "ready": true,
+        "redis_server_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+        "manifest_sha256": "95235098b6a41f933029719af7a7d0b9ec0f66c31b2866412ec0f5c1752f3e75",
+        "keys": 9,
+        "matched": 9,
+        "match_pct": 100.0,
+        "differences": []
+      },
+      "live_retained_check": {
+        "ready": true,
+        "redis_server_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+        "manifest_sha256": "67d69c26a066393ba75edd9697bc3c74a081a28b80d6c781eb3b6fdd5fabcda5",
+        "keys": 6,
+        "matched": 6,
+        "match_pct": 100.0,
+        "differences": []
+      },
+      "live_delta_rebuilt": false,
+      "live_before_new_action": [
+        "web:live:0"
+      ],
+      "live_after_new_action": [
+        "web:live:0",
+        "web:live:2"
+      ],
+      "ready_markers": {
+        "0": {
+          "redis_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+          "replay_run_id": "data09-replay",
+          "checked_at": "2026-12-03T08:07:25.953472Z"
+        },
+        "1": {
+          "redis_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+          "replay_run_id": "",
+          "checked_at": "2026-12-03T08:07:25.955858Z"
+        }
+      },
+      "same_process": true,
+      "same_redis_clients": true,
+      "restored_events": 3,
+      "redis_missing": 0,
+      "redis_duplicates": 0,
+      "reapplied_duplicates": 0,
+      "delta_input_events": 3,
+      "delta_input_unique_events": 3,
+      "delta_missing": 0,
+      "delta_duplicates": 0,
+      "pending_writer_result": [
+        0,
+        3
+      ],
+      "daily_publisher_resumed": true,
+      "restart_and_repair_seconds": 0.823
+    },
+    {
+      "case": "no_rdb",
+      "old_redis_run_id": "9afc503a99270018bfcc251cbd263360e74f12e9",
+      "new_redis_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+      "before": {
+        "ready": false,
+        "redis_server_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+        "keys": 9,
+        "matched": 0,
+        "match_pct": 0.0,
+        "differences": [
+          {
+            "key": "data06:data09-replay:user:browser-replay",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:browser:browser-replay:purchased",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:current_session:browser-replay",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:session:session-replay",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:session:session-replay:actions",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:session:session-replay:events",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:session:session-replay:recent",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:user:42:purchased",
+            "reason": "missing"
+          },
+          {
+            "key": "rec:feat:user:v1:42",
+            "reason": "missing"
+          }
+        ]
+      },
+      "after": {
+        "ready": true,
+        "redis_server_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+        "manifest_sha256": "4c47db282e02548a6190a61ff92ae03dda6b12721ce714f8f4e8430161811334",
+        "keys": 9,
+        "matched": 9,
+        "match_pct": 100.0,
+        "differences": []
+      },
+      "live_retained_check": {
+        "ready": true,
+        "redis_server_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+        "manifest_sha256": "2484fc0972fc8c103b6f19b17087b8eb2474825bd81043203f4c5abf5a48c0a8",
+        "keys": 0,
+        "matched": 0,
+        "match_pct": 100,
+        "differences": []
+      },
+      "live_delta_rebuilt": false,
+      "live_before_new_action": [],
+      "live_after_new_action": [
+        "web:live:2"
+      ],
+      "ready_markers": {
+        "0": {
+          "redis_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+          "replay_run_id": "data09-replay",
+          "checked_at": "2026-12-03T08:07:26.613368Z"
+        },
+        "1": {
+          "redis_run_id": "22b5268b585755713b8e4fa2041ab5830486cdad",
+          "replay_run_id": "",
+          "checked_at": "2026-12-03T08:07:26.614324Z"
+        }
+      },
+      "same_process": true,
+      "same_redis_clients": true,
+      "restored_events": 3,
+      "redis_missing": 0,
+      "redis_duplicates": 0,
+      "reapplied_duplicates": 0,
+      "delta_input_events": 3,
+      "delta_input_unique_events": 3,
+      "delta_missing": 0,
+      "delta_duplicates": 0,
+      "pending_writer_result": [
+        0,
+        3
+      ],
+      "daily_publisher_resumed": true,
+      "restart_and_repair_seconds": 0.668
+    }
+  ]
+}

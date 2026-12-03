@@ -50,6 +50,9 @@ def restore_interest_snapshots(client, run_id, interest, current_rows, previous_
 def restore_serving_keys(client, run_id, seeds, events, ttl, replay_time=None):
     """Replay the bounded prefix through the live writer, without publishing requests."""
     from types import SimpleNamespace
+    from redis_recovery_ready import READY_KEY
+
+    client.delete(READY_KEY)  # A partial rebuild must never retain a ready receipt.
 
     # Writers and replay are stopped. Discard incomplete serving state before rebuilding.
     for pattern in ('rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*:purchased',

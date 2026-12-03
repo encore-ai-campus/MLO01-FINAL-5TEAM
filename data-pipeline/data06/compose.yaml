@@ -69,6 +69,23 @@ services:
                  "--conf", "spark.jars.ivy=/state/ivy",
                  "--packages", "${DATA06_SPARK_PACKAGES:-io.delta:delta-spark_2.13:4.4.1,org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0}",
                  "/opt/data06/stream.py"]
+  redis-readiness:
+    image: ${DATA06_SPARK_IMAGE:-mlo-data06-split-spark:4.2.0}
+    profiles: ["recovery"]
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    volumes:
+      - state:/state
+    environment:
+      DATA06_REDIS_URL:
+      DATA06_REDIS_SENTINELS:
+      DATA06_REDIS_SENTINEL_MASTER:
+      PYTHONPATH: /opt/data06-python:/opt/data06:/opt
+    entrypoint: ["python3", "/opt/data06/redis_recovery_ready.py"]
+    command: ["--watch", "--manifest", "${DATA09_READY_MANIFEST_DB0:-/state/recovery/db0.json}",
+              "--manifest", "${DATA09_READY_MANIFEST_DB1:-/state/recovery/db1.json}",
+              "--report", "${DATA09_READY_REPORT:-/state/recovery/check-result.json}"]
 volumes:
   kafka:
   redis:

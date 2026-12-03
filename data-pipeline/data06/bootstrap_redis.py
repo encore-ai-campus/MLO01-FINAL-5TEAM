@@ -114,6 +114,8 @@ def bootstrap(spark, args, root):
         if next(client.scan_iter(match=run_prefix(args.run_id) + '*'), None) is not None:
             raise ValueError('Bootstrap requires an empty Redis namespace')
         from reco.replay_status import prepare_replay_namespace
+        from redis_recovery_ready import READY_KEY
+        client.delete(READY_KEY)  # Initial state is unready until the pinned check passes.
         prepare_replay_namespace(client, args.run_id)
         seed.write.format('delta').mode('errorifexists').save(str(path))
         users = seed_users(spark, root)

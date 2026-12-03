@@ -13,6 +13,8 @@ def prepare_replay_namespace(client, run_id):
     """With all writers stopped, clean before seeding, never after seeding."""
     previous = client.hget(CURRENT_KEY, 'last_run_id') or client.hget(CURRENT_KEY, 'replay_run_id')
     if previous != run_id:
+        from redis_recovery_ready import READY_KEY
+        client.delete(READY_KEY)
         patterns = ['rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*',
                     'rec:feat:browser:*', 'rec:feat:interest:v*', 'rec:feat:item:*']
         if previous:
