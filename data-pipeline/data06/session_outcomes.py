@@ -73,11 +73,13 @@ def build(spark, args):
     if start >= before:
         raise ValueError('INVALID_REPLAY_INTERVAL')
     frames = {}
-    for name in ('behavior_raw', 'silver_behavior'):
+    # Old pinned completion documents remain reproducible; new runs use bronze.
+    raw_name = 'bronze_behavior' if 'bronze_behavior' in completed['delta_versions'] else 'behavior_raw'
+    for name in (raw_name, 'silver_behavior'):
         frames[name] = (spark.read.format('delta').option('versionAsOf', completed['delta_versions'][name])
-                        .load(args.raw_delta if name == 'behavior_raw' else args.clean_delta)
+                        .load(args.raw_delta if name == raw_name else args.clean_delta)
                         .where((F.col('source') == 'replay') & (F.col('replay_run_id') == run_id)))
-    raw_coverage, clean_coverage = coverage(frames['behavior_raw']), coverage(frames['silver_behavior'])
+    raw_coverage, clean_coverage = coverage(frames[raw_name]), coverage(frames['silver_behavior'])
     from completion_guard import require_coverage
     require_coverage(completed['source_end_offsets'], raw_coverage)
     require_coverage(completed['source_end_offsets'], clean_coverage)

@@ -1,0 +1,283 @@
+{
+  "complete": true,
+  "window_utc": [
+    "2019-11-17T12:37:00+00:00",
+    "2019-11-17T12:40:00+00:00"
+  ],
+  "events": 556,
+  "warmup": 20,
+  "speed": 10,
+  "runs": {
+    "direct30": {
+      "run_id": "concurrent-a22d75d2-direct30",
+      "delta_interval": "30 seconds",
+      "bundled": false,
+      "resources": {
+        "memory_bytes": 6981383352,
+        "spark_memory_bytes": 5994119689,
+        "disk_bytes": 438652928
+      },
+      "samples": [
+        {
+          "timestamp_ms": 1795663822565,
+          "daily_running": true,
+          "memory_bytes": 5363770322,
+          "spark_memory_bytes": 4423497545,
+          "disk_bytes": 336588800
+        },
+        {
+          "timestamp_ms": 1795663827403,
+          "daily_running": true,
+          "memory_bytes": 5556213379,
+          "spark_memory_bytes": 4682846042,
+          "disk_bytes": 337027072
+        },
+        {
+          "timestamp_ms": 1795663832433,
+          "daily_running": true,
+          "memory_bytes": 5863998745,
+          "spark_memory_bytes": 4904355623,
+          "disk_bytes": 337731584
+        },
+        {
+          "timestamp_ms": 1795663837427,
+          "daily_running": true,
+          "memory_bytes": 6028008614,
+          "spark_memory_bytes": 5092738593,
+          "disk_bytes": 338477056
+        },
+        {
+          "timestamp_ms": 1795663842386,
+          "daily_running": true,
+          "memory_bytes": 6211668798,
+          "spark_memory_bytes": 5323173655,
+          "disk_bytes": 428744704
+        },
+        {
+          "timestamp_ms": 1795663847292,
+          "daily_running": true,
+          "memory_bytes": 6422002660,
+          "spark_memory_bytes": 5500538189,
+          "disk_bytes": 428466176
+        },
+        {
+          "timestamp_ms": 1795663851742,
+          "daily_running": true,
+          "memory_bytes": 6592504263,
+          "spark_memory_bytes": 5582067070,
+          "disk_bytes": 428851200
+        },
+        {
+          "timestamp_ms": 1795663856354,
+          "daily_running": true,
+          "memory_bytes": 6650402436,
+          "spark_memory_bytes": 5674043963,
+          "disk_bytes": 429023232
+        },
+        {
+          "timestamp_ms": 1795663860676,
+          "daily_running": true,
+          "memory_bytes": 6754629841,
+          "spark_memory_bytes": 5827895228,
+          "disk_bytes": 429051904
+        },
+        {
+          "timestamp_ms": 1795663865920,
+          "daily_running": true,
+          "memory_bytes": 6956919025,
+          "spark_memory_bytes": 5920690009,
+          "disk_bytes": 432250880
+        },
+        {
+          "timestamp_ms": 1795663870884,
+          "daily_running": true,
+          "memory_bytes": 6981383352,
+          "spark_memory_bytes": 5994119689,
+          "disk_bytes": 438652928
+        }
+      ],
+      "overlap_samples": 11,
+      "daily": {
+        "events": 119424,
+        "checks": 10
+      },
+      "feedback_sent": 12,
+      "delta_commits": [
+        {
+          "path": "s3a://delta-bench/actions/concurrent-a22d75d2-direct30/raw",
+          "started_ms": 1795663831391,
+          "finished_ms": 1795663838359,
+          "requests": {
+            "HEAD": 26,
+            "GET": 20,
+            "PUT": 5,
+            "DELETE": 1
+          },
+          "request_count": 52,
+          "write_request_count": 6,
+          "elapsed_ms": 6968
+        },
+        {
+          "path": "s3a://delta-bench/actions/concurrent-a22d75d2-direct30/refined",
+          "started_ms": 1795663839306,
+          "finished_ms": 1795663844076,
+          "requests": {
+            "HEAD": 26,
+            "GET": 20,
+            "PUT": 5,
+            "DELETE": 1
+          },
+          "request_count": 52,
+          "write_request_count": 6,
+          "elapsed_ms": 4770
+        },
+        {
+          "path": "s3a://delta-bench/actions/concurrent-a22d75d2-direct30/raw",
+          "started_ms": 1795663861332,
+          "finished_ms": 1795663865637,
+          "requests": {
+            "HEAD": 29,
+            "GET": 23,
+            "PUT": 5,
+            "DELETE": 1
+          },
+          "request_count": 58,
+          "write_request_count": 6,
+          "elapsed_ms": 4305
+        },
+        {
+          "path": "s3a://delta-bench/actions/concurrent-a22d75d2-direct30/refined",
+          "started_ms": 1795663866795,
+          "finished_ms": 1795663871043,
+          "requests": {
+            "HEAD": 29,
+            "GET": 23,
+            "PUT": 5,
+            "DELETE": 1
+          },
+          "request_count": 58,
+          "write_request_count": 6,
+          "elapsed_ms": 4248
+        }
+      ],
+      "latency_breakdown": {
+        "kafka_to_executor_decision": {
+          "p95_ms": 5513,
+          "p99_ms": 6020
+        },
+        "executor_classification_only": {
+          "p95_ms": 32.699,
+          "p99_ms": 81.253
+        },
+        "last_executor_to_collected_and_sorted": {
+          "p95_ms": 495,
+          "p99_ms": 495
+        },
+        "driver_encoding": {
+          "p95_ms": 8,
+          "p99_ms": 8
+        },
+        "publish_to_ack": {
+          "p95_ms": 41,
+          "p99_ms": 41
+        },
+        "action_kafka_to_decision": {
+          "p95_ms": 6157,
+          "p99_ms": 6578
+        },
+        "decision_to_refined_kafka": {
+          "p95_ms": 24,
+          "p99_ms": 26
+        },
+        "refined_kafka_to_redis_write": {
+          "p95_ms": 128,
+          "p99_ms": 128
+        },
+        "action_kafka_to_redis_write": {
+          "p95_ms": 6292,
+          "p99_ms": 6640
+        }
+      },
+      "stream": {
+        "run_id": "concurrent-a22d75d2-direct30",
+        "speed": 10,
+        "events": 556,
+        "accepted_with_warmup": 576,
+        "ingress_eps": 30.96,
+        "peak_one_second_ingress": 51,
+        "send_seconds": 17.926,
+        "stages": {
+          "decision": {
+            "effective_eps": 25.92,
+            "pending_midpoint": 150,
+            "pending_at_send_end": 150,
+            "pending_after_drain": 0,
+            "drain_after_send_seconds": 3.526,
+            "backlog_growth": false,
+            "last_commit_ms": 1795663841513
+          },
+          "redis": {
+            "effective_eps": 25.95,
+            "pending_midpoint": 150,
+            "pending_at_send_end": 150,
+            "pending_after_drain": 0,
+            "drain_after_send_seconds": 3.498,
+            "backlog_growth": false,
+            "last_commit_ms": 1795663841485
+          },
+          "delta": {
+            "effective_eps": 10.8,
+            "pending_midpoint": 263,
+            "pending_at_send_end": 556,
+            "pending_after_drain": 0,
+            "drain_after_send_seconds": 33.54,
+            "backlog_growth": true,
+            "last_commit_ms": 1795663871527
+          }
+        },
+        "refined_consumer_queues": {
+          "redis": {
+            "effective_eps": 30.22,
+            "pending_midpoint": 0,
+            "pending_at_send_end": 53,
+            "pending_after_drain": 0,
+            "drain_after_send_seconds": 0.051,
+            "backlog_growth": false,
+            "last_commit_ms": 1795663841485
+          },
+          "delta": {
+            "effective_eps": 11.48,
+            "pending_midpoint": 223,
+            "pending_at_send_end": 556,
+            "pending_after_drain": 0,
+            "drain_after_send_seconds": 30.093,
+            "backlog_growth": true,
+            "last_commit_ms": 1795663871527
+          }
+        },
+        "kafka_to_stage_commit_latency": {
+          "decision": {
+            "p95_ms": 6300,
+            "p99_ms": 6684
+          },
+          "redis": {
+            "p95_ms": 6302,
+            "p99_ms": 6650
+          },
+          "delta": {
+            "p95_ms": 47257,
+            "p99_ms": 47935
+          }
+        }
+      },
+      "integrity": {
+        "delta_raw_rows": 576,
+        "delta_refined_rows": 576,
+        "verified_redis_users": 219,
+        "missing_or_extra_origin_positions": 0,
+        "duplicate_delta_origin_positions": 0,
+        "redis_double_applications": 0
+      }
+    }
+  }
+}
