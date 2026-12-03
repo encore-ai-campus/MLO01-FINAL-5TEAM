@@ -13,7 +13,7 @@ from redis_connection import connect_redis
 from redis_contract import batch_values, replace_values, user_key, utc_string, parse_time, publish_batch_values
 from refined import next_user_state, redis_message_key, action_table, apply_redis_pipeline, REDIS_APPLY
 from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists, actions_from_history
-from online_features.daily_interest import daily_interest, read_events, publish
+from online_features.daily_interest import daily_interest, read_events, publish_for_recovery
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint, checkpoint_child, checkpoint_names, checkpoint_text
 from user_state_storage import load_user_state
@@ -41,15 +41,20 @@ def restore_interest_snapshots(client, run_id, interest, current_rows, previous_
         client.delete(name)
     if previous_rows is not None:
         previous = interest['previous']
-        publish(client, previous_rows, cutoff=parse_time(previous['cutoff']),
-                definition_version=previous['definition_version'], run_id=run_id, recovery_metadata=previous)
-    publish(client, current_rows, cutoff=parse_time(interest['cutoff']),
-            definition_version=interest['definition_version'], run_id=run_id, recovery_metadata=interest)
+        publish_for_recovery(client, previous_rows, cutoff=parse_time(previous['cutoff']),
+                definition_version=previous['definition_version'], run_id=run_id,
+                recovery_metadata=previous, writers_stopped=True)
+    publish_for_recovery(client, current_rows, cutoff=parse_time(interest['cutoff']),
+            definition_version=interest['definition_version'], run_id=run_id,
+            recovery_metadata=interest, writers_stopped=True)
 
 
 def restore_serving_keys(client, run_id, seeds, events, ttl, replay_time=None):
     """Replay the bounded prefix through the live writer, without publishing requests."""
     from types import SimpleNamespace
+    from redis_recovery_ready import READY_KEY
+
+    client.delete(READY_KEY)  # A partial rebuild must never retain a ready receipt.
 
     # Writers and replay are stopped. Discard incomplete serving state before rebuilding.
     for pattern in ('rec:feat:session:*', 'rec:feat:current_session:*', 'rec:feat:user:*:purchased',

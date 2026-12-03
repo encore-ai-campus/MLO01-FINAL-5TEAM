@@ -1,0 +1,12 @@
+{
+  "vm_run_id": "vm200-94bd059e9a",
+  "tested_code_commit": "83054197aa3d0bd3207c39f20e0f24057557b03c",
+  "base_dev": "c6168cc578b9cc8313aec6b71606c52934a72fea",
+  "files_checked": 101,
+  "working_byte_hash_differences": [],
+  "git_crlf_lf_normalized_differences": [],
+  "generated_package_markers": [
+    "libs/__init__.py",
+    "libs/features/__init__.py"
+  ]
+}

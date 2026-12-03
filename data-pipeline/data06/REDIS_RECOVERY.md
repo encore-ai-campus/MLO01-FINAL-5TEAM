@@ -2,6 +2,42 @@
 
 재생 DB 0의 절차다. 실제 시각 행동 DB 1은 지우지 않는다. Redis 반영의 운영 경로는 정제 Kafka를 읽는 Python 컨슈머이며, Spark 판정·Delta 적재는 유지한다.
 
+## Redis 기동 후 완료 표시 — 온라인 피처 읽기 계약 4.1
+
+키는 두 논리 DB 각각의 `rec:redis:recovered`(Hash)이며 공유 필드는 정확히 세 개다.
+
+| 필드 | 값 |
+|---|---|
+| redis_run_id | 점검 당시 `INFO server`의 `run_id` |
+| checked_at | 실제 점검 시각, UTC ISO 8601 |
+| replay_run_id | 점검한 재생 실행 ID, 재생 없음은 빈 문자열 |
+
+저장 파일의 예전 표시가 살아나도 현재 Redis 실행 번호와 다르면 사용할 수 없다. 최초 설치한 빈 Redis도 점검을 거쳐 DB0·DB1에 표시를 쓴다. 일반 재생 중의 피처 변경마다 이 표시를 다시 쓰는 것은 아니다. 초기 적재/새 실행 키 정리/재적재를 시작하면 DB0의 기존 표시는 먼저 지운다. 완료 영수증이 있다는 사실만으로 표시를 쓰지 않는다.
+
+`redis_recovery_ready.py`는 외부에 고정한 기대값을 실제 Redis와 대조하고, 없는 키도 불일치로 센다. 같은 경계의 Delta 피처 이력에서 최신 리비전을 고르는 `latest_sessions`를 제공한다. 세션 전체 행동은 JSON의 필드 나열 순서가 아니라 **값과 목록 순서**를 비교하며 내부 압축 상태도 원래 값으로 풀어 비교한다. 검사 중 대상 값이 바뀌면 WATCH가 게시를 막는다.
+
+입력 manifest는 신뢰된 복구/점검 작업이 **생산자와 writer를 멈춘 뒤** 만들어 Redis 밖에 보관한다. `writers_paused=true`는 운영자가 실제 정지를 마쳤다는 전제이며 이 도구가 생산자를 대신 멈추지는 않는다. 기대값을 현재 Redis에서 복사해 만들면 안 된다. `redis_server_run_id`에 이번 Redis 실행 번호를 고정하므로 오래된 외부 manifest도 새 실행을 자동 승인하지 못한다.
+
+- DB0: 실제 검사한 `delta_versions`, 파티션별 **배타적** `behavior_boundary`, 체크포인트 위치, 배치 게시 기록, 해당 경계에서 계산한 `expected` 키/값을 기록한다. 처음부터 입력이 없는 설치는 실제 고정 Delta가 0행이고 모든 입력 경계가 0인 것을 확인한 뒤 `empty_snapshot_verified=true`, `feature_history_rows=0`을 기록한다. Redis에 피처가 남아 있으면 빈 스냅샷 검사를 통과하지 못한다.
+- DB1: 설계서 4.3.1대로 재생 Delta 재적재 범위 밖이다. `replay_run_id`는 빈 문자열, `live_state_policy=retain_saved_state`, `live_snapshot_checked=true`로 저장 파일에 남은 상태의 일관성을 확인한다. 잃은 행동을 재생 이력으로 되살리지 않는다. 빈 경우도 확인 뒤 표시를 쓰고 새 행동부터 다시 쌓는다.
+- 내부 운영용 `run_id`와 체크포인트·경계·Delta 버전·manifest 해시는 외부 증빙용이다. 이 값들을 완료 표시의 추가 필드로 쓰지 않는다.
+
+```text
+python /opt/data06/redis_recovery_ready.py --manifest /state/recovery/db0.json --manifest /state/recovery/db1.json --report /state/recovery/check-result.json
+```
+
+`--watch`는 같은 연결 객체로 Redis 실행 번호를 관찰한다. 새로 뜨면 외부 manifest를 다시 읽고 점검한다. 손실 때문에 맞지 않으면 표시하지 않고 대기한다. 경계를 다시 고정하고 재적재를 마친 운영자가 새 실행 번호의 manifest를 임시 파일→rename으로 갱신하면 재검사한다. 이전 manifest의 실행 번호만 바꾸는 것은 실제 경계·입력 검사를 대신하지 않는다. Compose의 `recovery` 프로필에 Python 전용 `redis-readiness`를 준비했다. Spark를 시작하는 서비스가 아니며 팀 배포 설정에는 인프라 담당이 같은 절차로 연결한다.
+
+같은 Redis 실행 안에서 새 재생을 시작하거나 이미 통과한 경계를 다른 경계로 바꿀 때는, 초기 적재/경계 고정 뒤 **once 명령을 다시 실행하거나 점검 서비스를 재시작**한다. watch는 Redis 서버 실행별 기동 점검용이며 모든 manifest 수정이나 새 재생 실행을 자동 감지하는 스케줄러가 아니다. 이 점검을 마치기 전에는 생산자와 writer를 재개하지 않는다.
+
+직접 Kafka 소비자는 **작업의 최초 호출부터 매번** 현재 실행 번호·재생 실행의 완료 표시를 확인한다. 표시가 없거나 오래되면 첫 배치도 쓰지 않는다. Redis 연결 오류가 나면 **이미 읽은 배치를 메모리에 둔 채**, 새 완료 표시가 확인될 때까지 기다린다. 완료 뒤 기존 Lua 위치 CAS로 같은 배치를 재적용하고, 처리 위치 기록이 성공한 뒤에만 Kafka offset을 커밋한다. 정상 연결 중에도 실행 번호 변경을 감지해 오래된 RDB에 바로 이어 쓰지 않는다. Kafka 소유권/보존 한도 오류나 데이터 오류는 숨기지 않는다. Redis 복구 대기 중 Kafka 재배정이 발생한 경우의 재시작은 기존 그룹 위치·복구 영수증 절차를 따른다.
+
+운영 일 배치의 `online_features.daily_interest.publish`도 함수 자체에서 같은 점검을 먼저 기다린다. CLI·Airflow 재시도가 이 함수를 새 연결로 호출해도 동일하다. 이때 Spark의 일회용 행 iterator를 소비하거나 staging/user/pointer 키를 쓰기 전에 기다린다. 게시 도중 Redis 연결이 끊기면 오류를 상위 작업에 반환한다. 이미 소비한 iterator를 함수 안에서 재사용하지 않고, 상위 작업의 재시도가 같은 고정 Delta 입력에서 새 iterator를 만들어야 한다.
+
+표시를 만들기 위한 초기 적재·복구는 일반 게시와 다르다. `publish_for_recovery`는 **모든 writer 정지 선언(`writers_stopped=True`)·DB0·기존 표시 제거**를 확인한 경우에만 표시 없이 원래 게시를 수행한다. 운영 호출처는 bootstrap_redis와 recover_redis뿐이며 일반 일 배치 CLI는 이 함수를 사용하지 않는다. 이 함수가 표시를 쓰지는 않고, 재적재 뒤 별도 일치 점검이 성공해야 표시를 쓴다. 표시를 먼저 임의로 써서 초기 적재의 대기를 우회하면 안 된다.
+
+검증 범위: `verify_redis_restart.py`는 전용 Redis에서 실제 SIGKILL, 마지막 저장 뒤 쓰기 손실, RDB 없는 재기동을 시험한다. 팀 공용 Redis를 멈추지 않는다. 같은 프로세스의 실제 writer/일 배치 함수와 재접속 guard를 검증하지만 웹/API 호출·실제 Kafka poll 루프·VM 전원 중단·하루 성능 시험은 별도다.
+
 ## 재생 시작 전
 
 1. 새 재생 실행 ID와 새 체크포인트를 준비하고 생산자·Redis 반영 작업을 멈춘다.

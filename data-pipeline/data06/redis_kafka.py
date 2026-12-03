@@ -11,6 +11,7 @@ from confluent_kafka import Consumer, KafkaException, OFFSET_INVALID, TopicParti
 from redis_connection import connect_redis
 from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, in_recovery_snapshot, now_ms, record_session_positions
 from recent_actions import ConversionRequests, serving_requests
+from redis_recovery_ready import run_after_redis_recovery
 
 
 def group_id(args, recovery):
@@ -160,7 +161,11 @@ def poll_records(args, recovery, source, client, commit, progress=None):
             applied_positions.append([event.origin_partition, event.origin_offset, event.origin_broker_ms, acked])
 
         applied_positions = []
-        applied, skipped = apply_redis_pipeline(client, apply, args.run_id, events, emit, requests=requests)
+        def apply_pending():
+            return apply_redis_pipeline(client, apply, args.run_id, events, emit, requests=requests)
+
+        applied, skipped = run_after_redis_recovery(client, apply_pending,
+            replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
         if args.fail == 'redis-after-first' and applied:
             event = events[0]
             print('INJECTED_REDIS_AFTER_WRITE ' + json.dumps({
@@ -168,7 +173,9 @@ def poll_records(args, recovery, source, client, commit, progress=None):
                 'applied': applied, 'positions': positions,
             }), flush=True)
             os._exit(91)
-        record_session_positions(client, args.run_id, session_rows, args.session_safety_ttl_seconds or 300)
+        run_after_redis_recovery(client,
+            lambda: record_session_positions(client, args.run_id, session_rows, args.session_safety_ttl_seconds or 300),
+            replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
         commit(positions)
         progress.update(positions)
         committed = now_ms()
