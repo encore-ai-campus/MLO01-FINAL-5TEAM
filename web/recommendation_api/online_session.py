@@ -55,7 +55,7 @@ def _parse_position(value):
 def _store_clock(payload):
     status = payload.get('replay_status')
     run = payload.get('replay_run_id')
-    if status == 'no_replay' and run in (None, ''):
+    if status == 'no_replay' and run in (None, '') and payload.get('source') != 'replay':
         # Django may also pass the actual UTC time fixed at web request entry.
         at = payload.get('replay_at')
         return 1, None, _utc(at) if at is not None else datetime.now(timezone.utc)
@@ -64,17 +64,36 @@ def _store_clock(payload):
     raise PersonalizationSkipped('clock_unavailable')
 
 
+def _valid_ack_position(ack, run):
+    return (
+        isinstance(ack, dict)
+        and 'run_id' in ack
+        and ack['run_id'] == run
+        and type(ack.get('partition')) is int
+        and 0 <= ack['partition'] < 2**31
+        and type(ack.get('offset')) is int
+        and 0 <= ack['offset'] < 2**63
+    )
+
+
 def _message_key(payload, run):
+    if payload.get('source') == 'replay':
+        key = payload.get('user_id')
+        if not isinstance(key, str) or not key.isascii() or not key.isdecimal():
+            raise PersonalizationSkipped('no_session')
+        if payload.get('pending') not in (None, False):
+            raise PersonalizationSkipped('action_pending')
+        ack = payload.get('last_action_position')
+        if ack is not None and not _valid_ack_position(ack, run):
+            raise PersonalizationSkipped('action_not_applied')
+        return key
     key = payload.get('raw_session_id')
     if not isinstance(key, str) or not key.strip():
         raise PersonalizationSkipped('no_session')
     if payload.get('pending') is not False:
         raise PersonalizationSkipped('action_pending')
     ack = payload.get('last_action_position')
-    if not isinstance(ack, dict) or 'run_id' not in ack or ack['run_id'] != run:
-        raise PersonalizationSkipped('action_not_applied')
-    if (type(ack.get('partition')) is not int or not 0 <= ack['partition'] < 2**31
-            or type(ack.get('offset')) is not int or not 0 <= ack['offset'] < 2**63):
+    if not _valid_ack_position(ack, run):
         raise PersonalizationSkipped('action_not_applied')
     return key
 
@@ -87,9 +106,15 @@ def _position(current, payload, run):
     # even in the isolated live DB. Use that DB's observed writer ID for comparison.
     writer = position['run_id']
     if (not isinstance(writer, str) or not writer or (run is not None and run != writer)
+            or not 0 <= position['partition'] < 2**31
             or not 0 <= position['offset'] < 2**63):
         raise PersonalizationSkipped('action_not_applied')
-    ack = {**payload['last_action_position'], 'run_id': writer}
+    raw_ack = payload.get('last_action_position')
+    if raw_ack is None:
+        if payload.get('source') == 'replay':
+            return position
+        raise PersonalizationSkipped('action_not_applied')
+    ack = {**raw_ack, 'run_id': writer}
     if not is_action_applied(position, ack):
         raise PersonalizationSkipped('action_not_applied')
     return position
@@ -101,24 +126,28 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
         raise PersonalizationSkipped('no_session')
     sid = current['session_id']
     pos = _position(current, payload, run)
+    is_replay = payload.get('source') == 'replay'
+    raw_session_arg = None if is_replay else key
     current_key = f'rec:feat:current_session:{key}'
     session_key = f'rec:feat:session:{sid}'
     events_key = session_key + ':events'
-    browser_key = f'rec:feat:browser:{key}:purchased'
+    watch_keys = [current_key, session_key, events_key]
+    if raw_session_arg is not None:
+        watch_keys.append(f'rec:feat:browser:{raw_session_arg}:purchased')
     async with store.pipeline(transaction=True) as guard:
         # The official reader owns its MULTI/EXEC. Fence the browser/session
         # records so every extra consistency check refers to the same revision.
-        await guard.watch(current_key, session_key, events_key, browser_key)
+        await guard.watch(*watch_keys)
         features = await read_session_features(
             store, sid, user, definition, at.isoformat(),
-            replay_run_id=run, raw_session_id=key,
+            replay_run_id=run, raw_session_id=raw_session_arg,
         )
         events = parse_session_events(features['current_events'])
         effective_user = events[-1]['user_id'] if events else user
         if effective_user != user:
             features = await read_session_features(
                 store, sid, effective_user, definition, at.isoformat(),
-                replay_run_id=run, raw_session_id=key,
+                replay_run_id=run, raw_session_id=raw_session_arg,
             )
             events = parse_session_events(features['current_events'])
             if events and events[-1]['user_id'] != effective_user:
@@ -140,7 +169,7 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
     stamp = f"{pos['run_id']}:{pos['partition']}:{pos['offset']}"
     if last != [sid, stamp, current['last_accepted_at']]:
         raise PersonalizationSkipped('session_changed')
-    ack_offset = payload['last_action_position']['offset']
+    ack_offset = (payload.get('last_action_position') or pos)['offset']
     if any(_number(offset, 0, 2**63 - 1) > ack_offset for offset in day_offsets if offset is not None):
         raise PersonalizationSkipped('session_changed')
     if not events:
@@ -227,10 +256,12 @@ def _user_purchases(history, position, ack):
 
 def _build_snapshot(payload, current, result, history, user, run, at):
     session = result['session']
-    ack = payload['last_action_position']
+    ack = payload.get('last_action_position') or current['processed_position']
     events = _current_events(history, session, current, at, ack, raw_events=parse_session_events(result['current_events']))
     anchor = events[-1]
     effective_user = anchor.get('user_id') or None
+    if payload.get('source') == 'replay' and effective_user != user:
+        raise PersonalizationSkipped('session_changed')
     product = payload.get('current_product_id')
     if product is not None:
         product = _product_id(product)
@@ -257,7 +288,9 @@ def _build_snapshot(payload, current, result, history, user, run, at):
         excluded.update(event['product_id'] for event in events if event['event_type'] == 'purchase')
     team_prior = build_team_prior_interest(anchor, prior, read_at)
     return {
-        'session_id': current['session_id'], 'raw_session_id': payload['raw_session_id'], 'user_id': effective_user,
+        'session_id': current['session_id'],
+        'raw_session_id': payload.get('raw_session_id') or anchor.get('raw_session_id') or '',
+        'user_id': effective_user,
         'current_events': events, 'anchor_event': anchor, 'prior_interest': prior,
         'team_prior_interest': team_prior, 'feature_read_at': read_at,
         'session_features': session['features'],
