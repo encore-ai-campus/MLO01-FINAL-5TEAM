@@ -123,7 +123,7 @@ elif args.mode=='verify':
     ids={r['event_id'] for r in measured['events']};all_ids=ids|{r['event_id'] for r in warm['events']}
     expected=len(ids);total=len(all_ids)
     original={ (r['partition'],r['offset']):r for r in measured['events']+warm['events']}
-    raw,_=delta_rows(case/'behavior_raw');silver,_=delta_rows(case/'silver_behavior');history,commits=delta_rows(case/'feature_history',True)
+    raw,_=delta_rows(case/'bronze_behavior');silver,_=delta_rows(case/'silver_behavior');history,commits=delta_rows(case/'feature_history',True)
     compatibility,_=delta_rows(case/'refined')
     assert all(len(table)==total and {r['event_id'] for r in table}==all_ids for table in (raw,silver,history))
     assert all(r['judge_result']=='passed' for r in silver)

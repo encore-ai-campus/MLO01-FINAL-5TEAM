@@ -63,7 +63,7 @@ def ack_count(path):
             if line.startswith('DATA06_REDIS_APPLIED ')) if path.exists() else 0
 def observe(case):
  global last_sample
- values={name:count(case/name) for name in ('behavior_raw','silver_behavior','feature_history')}
+ values={name:count(case/name) for name in ('bronze_behavior','silver_behavior','feature_history')}
  report['live']={'case':case.name,'rows':values,'redis_acks':ack_count(case/'vm-logs/redis.log')}
  if time.monotonic()-last_sample>20:
   last_sample=time.monotonic()
