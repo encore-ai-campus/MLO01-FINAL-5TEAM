@@ -12,7 +12,7 @@ report={'run_id':run,'complete':False,'stage':'prepare','cases':{},'case_order':
  'other_services_stopped':False,'resource_profile':{'driver_heap':'1536m','executor_heap':'768m',
  'executor_cores':1,'total_executor_cores_per_app':2,'state_partitions':2},
  'redis_mode':'Kafka direct, Kafka group offsets','checkpoint':'RustFS','delta_trigger':'30 seconds',
- 'delta_max_offsets':1000,'prediction_sample_permille':100,'feature_definition':'1'}
+ 'delta_max_offsets':4000,'prediction_sample_permille':100,'feature_definition':'1'}
 children=[];logs=[];start=time.monotonic();last_sample=0
 def save():
  report['elapsed_seconds']=round(time.monotonic()-start,3)
@@ -104,7 +104,7 @@ try:
    '--continuous','--benchmark-progress','--batch-size','1000']
   commands={'decision':spark(case_run+'-decision','/opt/data06/stream.py',['--stage','decision',*common,
     '--trigger',trigger,'--decision-state-partitions','2','--decision-id-retention-seconds','10800','--replay-speed','10']),
-   'delta':spark(case_run+'-delta','/opt/data06/stream.py',['--stage','delta',*common,'--trigger','30 seconds','--delta-batch-size','1000']),
+   'delta':spark(case_run+'-delta','/opt/data06/stream.py',['--stage','delta',*common,'--trigger','30 seconds','--delta-batch-size','4000']),
    'redis':python(case_run+'-redis',['-u','/opt/data06/stream.py','--stage','redis',*common,
     '--redis-url',f'redis://127.0.0.1:{port}/0','--redis-direct','--redis-direct-offsets','kafka',
     '--session-safety-ttl-seconds','3600','--prediction-topic',case_run+'-predictions',
