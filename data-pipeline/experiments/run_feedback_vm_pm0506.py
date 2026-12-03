@@ -85,4 +85,3 @@ except Exception as exc:
     report['stage']='failed';report['error']=type(exc).__name__+': '+str(exc)
     raise
 finally: save()
-
