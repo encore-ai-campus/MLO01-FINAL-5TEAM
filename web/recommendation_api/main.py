@@ -6,7 +6,7 @@ import math
 import os
 from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -41,6 +41,7 @@ class ActionPosition(BaseModel):
 
 class RecommendationInput(BaseModel):
     model_config = ConfigDict(extra='allow')
+    source: Literal['web', 'replay', 'loadtest'] = 'web'
     popular_only: bool = Field(default=False, strict=True)
     session_id: str | None = None
     raw_session_id: str | None = Field(default=None, min_length=1, max_length=256)
@@ -169,13 +170,23 @@ def _observe_clock(state, payload, snapshot=None):
 
 def _fallback(request, reason):
     state = request.app.state
-    context = _fallback_input(request.state.payload, getattr(request.state, 'session_snapshot', None))
+    payload = request.state.payload
+    snapshot = getattr(request.state, 'session_snapshot', None)
+    context = _fallback_input(payload, snapshot)
     result = {
         **state.fallback.recommend(request.state.request_id, **context),
         'feature_read_at': None,
         'interest_day_revisions': None,
         'interest7d_as_of_at': None,
     }
+    if payload.get('source') == 'replay':
+        result = {**result, 'fallback_reason': reason}
+        if isinstance(snapshot, dict):
+            sid = snapshot.get('session_id')
+            if isinstance(sid, str):
+                result['session_id'] = sid
+            if 'feature_record' in snapshot:
+                result['feature_record'] = snapshot['feature_record']
     request.state.result_reason = reason
     request.state.fallback_reason = reason
     request.state.is_fallback = True
@@ -218,11 +229,20 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
         record = {"request_id": request.state.request_id, **snapshot['feature_record']}
         logger.info("recommendation_features %s", json.dumps(record, separators=(",", ":")))
     request.state.is_fallback = False
-    if payload.get('raw_session_id') and isinstance(snapshot, dict):
+    if payload.get('source') != 'replay' and payload.get('raw_session_id') and isinstance(snapshot, dict):
         position = snapshot.get('processed_position')
         sid = snapshot.get('session_id')
         if isinstance(sid, str) and isinstance(position, dict) and isinstance(position.get('run_id'), str):
             ranked = {**ranked, 'screen_session_id': sid, 'screen_writer_run_id': position['run_id']}
+    elif payload.get('source') == 'replay' and isinstance(snapshot, dict):
+        extras = {}
+        sid = snapshot.get('session_id')
+        if isinstance(sid, str):
+            extras['session_id'] = sid
+        if 'feature_record' in snapshot:
+            extras['feature_record'] = snapshot['feature_record']
+        if extras:
+            ranked = {**ranked, **extras}
     return {**ranked, 'request_id': request.state.request_id, 'status': 'ok', 'is_fallback': False}
 
 

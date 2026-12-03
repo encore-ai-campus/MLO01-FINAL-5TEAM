@@ -1,0 +1,611 @@
+"""End-to-end and unit tests for #185 replay request generator."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import uvicorn
+
+from online_candidates import CandidateInputs
+from online_session import interest_item_ids, read_session_inputs
+import replay_request_generator as gen
+from request_bundle import BundleVersion, RequestBundle
+
+
+_MAIN_SPEC = importlib.util.spec_from_file_location(
+    "recommendation_replay_gen_main", Path(__file__).with_name("main.py"),
+)
+rec_main = importlib.util.module_from_spec(_MAIN_SPEC)
+with patch.object(Path, "read_bytes", return_value=b"replay-test-token"):
+    _MAIN_SPEC.loader.exec_module(rec_main)
+
+
+class _InMemoryRedisPipeline:
+    def __init__(self, store: "_InMemoryAsyncRedis"):
+        self._store = store
+        self._ops: list[tuple[str, tuple]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def watch(self, *keys):
+        return None
+
+    def multi(self):
+        return None
+
+    def hgetall(self, key):
+        self._ops.append(("hgetall", (key,)))
+        return self
+
+    def lrange(self, key, start, stop):
+        self._ops.append(("lrange", (key, start, stop)))
+        return self
+
+    def hmget(self, key, *fields):
+        self._ops.append(("hmget", (key, fields)))
+        return self
+
+    def get(self, key):
+        self._ops.append(("get", (key,)))
+        return self
+
+    def hget(self, key, field):
+        self._ops.append(("hget", (key, field)))
+        return self
+
+    async def execute(self):
+        out = []
+        for op, args in self._ops:
+            if op == "hgetall":
+                out.append(await self._store.hgetall(args[0]))
+            elif op == "lrange":
+                out.append(await self._store.lrange(args[0], args[1], args[2]))
+            elif op == "hmget":
+                out.append(await self._store.hmget(args[0], *args[1]))
+            elif op == "get":
+                out.append(await self._store.get(args[0]))
+            elif op == "hget":
+                out.append(await self._store.hget(args[0], args[1]))
+        return out
+
+
+class _InMemoryAsyncRedis:
+    """Minimal decode_responses=True async Redis mock exercising real online_features."""
+
+    def __init__(self, *, db: int = 0):
+        self.connection_pool = SimpleNamespace(connection_kwargs={"db": db})
+        self.hashes: dict[str, dict[str, str]] = {}
+        self.lists: dict[str, list[str]] = {}
+        self.strings: dict[str, str] = {}
+        self._delayed_current_reads: dict[str, list[dict[str, str]]] = {}
+
+    def pipeline(self, transaction=True):
+        return _InMemoryRedisPipeline(self)
+
+    def schedule_delayed_current(self, user_id: str, stale_rows: list[dict[str, str]]) -> None:
+        self._delayed_current_reads[f"rec:feat:current_session:{user_id}"] = list(stale_rows)
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        queued = self._delayed_current_reads.get(key)
+        if queued:
+            return dict(queued.pop(0))
+        return dict(self.hashes.get(key, {}))
+
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
+
+    async def hmget(self, key: str, *fields: str) -> list[str | None]:
+        row = self.hashes.get(key, {})
+        return [row.get(field) for field in fields]
+
+    async def get(self, key: str) -> str | None:
+        return self.strings.get(key)
+
+    async def lrange(self, key: str, start: int, stop: int) -> list[str]:
+        items = self.lists.get(key, [])
+        if stop == -1:
+            return list(items[start:])
+        return list(items[start:stop + 1])
+
+
+class _FakeRelationCursor:
+    def __init__(self, catalog_rows: dict[int, tuple[str, str, float, datetime]]):
+        self.catalog_rows = catalog_rows
+        self._mode = ""
+        self._last_product = None
+        self._wanted: list[int] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, sql, params=None):
+        if "pg_catalog.pg_attribute" in sql:
+            self._mode = "attrs"
+        elif "FROM catalog.product_history WHERE product_id = %s" in sql:
+            self._mode = "anchor"
+            self._last_product = int(params[0])
+        elif "WITH wanted" in sql:
+            self._mode = "catalog"
+            self._wanted = [int(x) for x in params[0]]
+        else:
+            self._mode = "other"
+
+    async def fetchone(self):
+        if self._mode == "anchor":
+            row = self.catalog_rows.get(self._last_product)
+            return (row[0],) if row else None
+        return None
+
+    async def fetchall(self):
+        if self._mode == "attrs":
+            return [("observed_at",), ("source",), ("event_seq",)]
+        if self._mode == "catalog":
+            rows = []
+            for pid, (cat, brand, price, dt) in self.catalog_rows.items():
+                if pid in self._wanted or len(rows) < 5:
+                    rows.append((pid, cat, brand, price, dt))
+            return rows
+        return []
+
+
+class _FakeRelationConn:
+    def __init__(self, catalog_rows):
+        self.catalog_rows = catalog_rows
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def transaction(self):
+        return self
+
+    def cursor(self):
+        return _FakeRelationCursor(self.catalog_rows)
+
+
+class _FakeRelationPool:
+    def __init__(self, catalog_rows):
+        self.catalog_rows = catalog_rows
+
+    def connection(self):
+        return _FakeRelationConn(self.catalog_rows)
+
+
+def _make_bundle():
+    version = BundleVersion(
+        rec_model_version="rec-2026.12.01-1",
+        retriever_version="cf-20261101",
+        ranker_version="ranker-v1",
+        feature_schema_version=1,
+        policy_version="p1",
+        bundle_key="rec/test/manifest.json",
+        bundle_sha256="c" * 64,
+    )
+    policy = {"candidate_limit": 100, "recommendation_limit": 10}
+    return RequestBundle(version=version, assets=SimpleNamespace(policy=policy))
+
+
+class ReplayRequestGeneratorUnitTests(unittest.TestCase):
+    def test_replay_sample_user_matches_reference_examples_and_boundaries(self):
+        expected = {
+            "1": False,
+            "5": True,
+            "1055": True,
+            "2156": True,
+            "299": False,
+            "2102": False,
+            "512345949": True,
+            "512346905": False,
+        }
+        for uid, flag in expected.items():
+            with self.subTest(uid=uid):
+                self.assertIs(gen.replay_sample_user(uid, 100), flag)
+                self.assertIs(gen.replay_sample_user(int(uid), 100), flag)
+
+        self.assertIs(gen.replay_sample_user("1055", 0), False)
+        self.assertIs(gen.replay_sample_user("2102", 1000), True)
+        for bad_uid in (None, "", "web-5", -1, True):
+            with self.assertRaises(ValueError):
+                gen.replay_sample_user(bad_uid, 100)
+        for bad_permille in (-1, 1001, True, "100"):
+            with self.assertRaises(ValueError):
+                gen.replay_sample_user("5", bad_permille)
+
+    def test_parse_clean_event_supports_v2_and_v1_and_filters_non_replay_or_non_view(self):
+        v2_view = {
+            "schema_version": "2",
+            "source": "replay",
+            "replay_run_id": "run-185",
+            "judge_result": "passed",
+            "event_id": "2019-Nov.csv.gz:10",
+            "event_type": "view",
+            "user_id": "5",
+            "product_id": "1004856",
+            "occurred_at": "2019-11-05T12:00:00Z",
+            "replay_clock_at": "2019-11-05T12:00:01Z",
+            "behavior_partition": 0,
+            "behavior_offset": 10,
+        }
+        parsed_v2 = gen.parse_clean_event(v2_view, expected_run_id="run-185")
+        self.assertIsNotNone(parsed_v2)
+        self.assertEqual(parsed_v2.user_id, "5")
+        self.assertEqual(parsed_v2.product_id, 1004856)
+        self.assertEqual(parsed_v2.occurred_at, "2019-11-05T12:00:00.000Z")
+
+        v1_view = {
+            "run_id": "run-185",
+            "status": "accepted",
+            "source": "2019-Nov.csv.gz",
+            "event_id": "2019-Nov.csv.gz:11",
+            "event_type": "view",
+            "user_id": 1055,
+            "product_id": 1004741,
+            "event_time": "2019-11-05T12:00:02+00:00",
+            "origin_partition": 1,
+            "origin_offset": 22,
+        }
+        parsed_v1 = gen.parse_clean_event(v1_view, expected_run_id="run-185")
+        self.assertIsNotNone(parsed_v1)
+        self.assertEqual(parsed_v1.user_id, "1055")
+        self.assertEqual(parsed_v1.behavior_partition, 1)
+        self.assertEqual(parsed_v1.behavior_offset, 22)
+
+        for skip in (
+            {**v2_view, "event_type": "cart"},
+            {**v2_view, "event_type": "purchase"},
+            {**v2_view, "judge_result": "late"},
+            {**v2_view, "judge_result": "duplicate"},
+            {**v2_view, "source": "web"},
+            {**v2_view, "source": "loadtest"},
+            {**v2_view, "replay_run_id": "other-run"},
+        ):
+            self.assertIsNone(gen.parse_clean_event(skip, expected_run_id="run-185"))
+
+    def test_kafka_sink_forbids_rec_feedback_and_publishes_to_dedicated_topic(self):
+        with self.assertRaises(ValueError):
+            gen.KafkaRecordSink("127.0.0.1:9092", "rec_feedback")
+
+        sent = []
+
+        class FakeProducer:
+            def __init__(self):
+                self.flushed = False
+
+            def produce(self, topic, *, key, value, on_delivery):
+                sent.append((topic, key, json.loads(value.decode("utf-8"))))
+                on_delivery(None, None)
+
+            def poll(self, _timeout):
+                return 0
+
+            def flush(self, _timeout):
+                self.flushed = True
+                return 0
+
+        fake = FakeProducer()
+        sink = gen.KafkaRecordSink("127.0.0.1:9092", "rec_replay_recommendations", producer=fake)
+        sink.write({"user_id": "5", "event_id": "e1", "recommendations": ["1004741"]})
+        sink.close()
+        self.assertTrue(fake.flushed)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "rec_replay_recommendations")
+        self.assertEqual(sent[0][1], b"5")
+
+
+class ReplayRequestGeneratorEndToEndTests(unittest.IsolatedAsyncioTestCase):
+    async def _start_api_server(self, redis_store, catalog_rows):
+        def fake_rank(bundle, snapshot, rows):
+            items = [{"item_id": "1004741", "rank": 1, "reason": "최근 관심 상품과 함께 관심받은 상품"}]
+            return {
+                "rec_model_version": bundle.version.rec_model_version,
+                "retriever_version": bundle.version.retriever_version,
+                "ranker_version": bundle.version.ranker_version,
+                "ranking_mode": "protected_interest_then_lightgbm",
+                "items": items,
+                "recommendations": ["1004741"],
+                "candidate_count": 2,
+                "feature_count": 18,
+                "feature_revision": snapshot["feature_revision"],
+                "feature_as_of_at": snapshot["feature_as_of_at"],
+                "feature_read_at": snapshot["feature_read_at"],
+                "occurred_at": snapshot["current_events"][-1]["event_time"],
+                "session": {"as_of": snapshot["as_of"], "available_at": snapshot["available_at"]},
+            }
+
+        @asynccontextmanager
+        async def test_lifespan(app):
+            app.state.request_bundles = SimpleNamespace(pin=_make_bundle)
+            app.state.relation_pool = _FakeRelationPool(catalog_rows)
+            app.state.online_stores = {0: redis_store}
+            app.state.feature_definition_version = "1"
+            app.state.read_session_inputs = read_session_inputs
+            app.state.interest_item_ids = interest_item_ids
+            app.state.read_candidate_inputs = CandidateInputs()
+            app.state.rank_recommendations = fake_rank
+            yield
+
+        with patch.object(Path, "read_bytes", return_value=b"replay-test-token"):
+            app = rec_main.create_app(lifespan=test_lifespan)
+
+        server_box = {}
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        config = uvicorn.Config(app, log_config=None, access_log=False)
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not server.started and thread.is_alive() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        if not server.started:
+            listener.close()
+            raise RuntimeError("Test recommendation API failed to start")
+        server_box["server"] = server
+        server_box["thread"] = thread
+        server_box["listener"] = listener
+        return app, f"http://127.0.0.1:{port}/internal/recommendations", server_box
+
+    def _stop_server(self, server_box):
+        server = server_box["server"]
+        server.should_exit = True
+        server_box["thread"].join(5)
+        server_box["listener"].close()
+
+    def _seed_user_state(self, redis_store, *, run_id, user_id, offset, product_id, occurred_at, clock_at, day_rev):
+        session_id = f"2019-Nov.csv.gz:{offset}"
+        rev = f"{run_id}:0:{offset}"
+        redis_store.hashes[f"rec:feat:current_session:{user_id}"] = {
+            "session_id": session_id,
+            "processed_position": rev,
+            "last_accepted_at": occurred_at,
+            "purchased": "0",
+        }
+        redis_store.hashes[f"rec:feat:session:{session_id}"] = {
+            "features": json.dumps({
+                "session_start_event_id": session_id,
+                "last_event_id": session_id,
+                "event_count": 1,
+            }),
+            "as_of": occurred_at,
+            "available_at": clock_at,
+            "feature_revision": rev,
+        }
+        redis_store.lists[f"rec:feat:session:{session_id}:recent"] = [str(product_id)]
+        redis_store.lists[f"rec:feat:session:{session_id}:events"] = [json.dumps({
+            "event_id": session_id,
+            "product_id": str(product_id),
+            "event_type": "view",
+            "occurred_at": occurred_at,
+            "event_seq": offset,
+            "source": "2019-Nov.csv.gz",
+            "user_id": user_id,
+            "session_id": session_id,
+        })]
+        redis_store.hashes[f"rec:feat:user:{user_id}:purchased"] = {
+            "items": json.dumps({"9001": "2019-11-01T10:00:00Z"}),
+            "last_positions": json.dumps({"0": rev}),
+        }
+        interest_row = redis_store.hashes.setdefault("rec:feat:interest:v1", {
+            "_as_of": "2019-11-04T00:00:00Z",
+            "_available_at": "2019-11-04T00:01:00Z",
+            "_generation": "gen-1",
+        })
+        interest_row[user_id] = json.dumps([
+            {"product_id": "1004741", "views": 2, "carted": False,
+             "event_time_utc": "2019-11-03T10:00:00Z"},
+        ])
+        redis_store.hashes[f"rec:feat:user:v1:{user_id}"] = {
+            "features": json.dumps({"views_30d": 15, "purchases_30d": 1}),
+            "as_of": "2019-11-01T00:00:00Z",
+            "available_at": "2019-11-01T00:01:00Z",
+        }
+        day = occurred_at[:10]
+        redis_store.hashes[f"rec:feat:user:{user_id}:interest_day:{day}"] = {
+            "state": json.dumps({"products": {str(product_id): {session_id: {
+                "views": 1, "carted": False, "event_type": "view",
+                "event_time_utc": occurred_at, "order": [occurred_at, 0, str(offset)],
+            }}}}),
+            "revision": str(day_rev),
+            "run_id": run_id,
+            f"pos:{run_id}:0": str(offset),
+        }
+
+    async def test_end_to_end_real_online_features_and_api_records_revisions_and_reconciles(self):
+        run_id = "run-185-e2e"
+        occurred = "2019-11-05T12:00:00.000Z"
+        # Simulate 10x replay clock 15 seconds ahead of event occurred_at.
+        clock_at = "2019-11-05T12:00:15.000Z"
+        redis_store = _InMemoryAsyncRedis(db=0)
+        redis_store.hashes[f"rec:clock:{run_id}"] = {"replay_time_utc": clock_at}
+        for pid in ("1004856", "1004741"):
+            redis_store.hashes[f"rec:feat:item:v1:{pid}"] = {
+                "features": json.dumps({"views_1d": 10, "views_7d": 50}),
+                "as_of": "2019-11-01T00:00:00Z",
+                "available_at": "2019-11-01T00:01:00Z",
+            }
+
+        sampled = [("5", 10, 1004856, 4), ("1055", 11, 1004856, 7), ("2156", 12, 1004856, 9), ("512345949", 13, 1004856, 12)]
+        for uid, off, pid, day_rev in sampled:
+            self._seed_user_state(
+                redis_store, run_id=run_id, user_id=uid, offset=off, product_id=pid,
+                occurred_at=occurred, clock_at=clock_at, day_rev=day_rev,
+            )
+        # Delay Redis visibility for user "5" for the first 2 polls of read_current_session.
+        redis_store.schedule_delayed_current("5", [
+            {"session_id": "2019-Nov.csv.gz:10", "processed_position": f"{run_id}:0:9",
+             "last_accepted_at": occurred, "purchased": "0"},
+            {"session_id": "2019-Nov.csv.gz:10", "processed_position": f"{run_id}:0:9",
+             "last_accepted_at": occurred, "purchased": "0"},
+        ])
+
+        dt = datetime(2019, 11, 5, 11, 59, 0, tzinfo=timezone.utc)
+        catalog_rows = {
+            1004856: ("electronics.smartphone", "samsung", 500.0, dt),
+            1004741: ("electronics.smartphone", "xiaomi", 300.0, dt),
+        }
+        app, api_url, server_box = await self._start_api_server(redis_store, catalog_rows)
+        try:
+            with patch.object(rec_main, "read_neighbors_async", return_value={1004856: [(1004741, 0.9)]}) as neighbors_mock, \
+                 tempfile.TemporaryDirectory() as tmp:
+                # Make read_neighbors_async awaitable.
+                async def fake_neighbors(_pool, _bundle, _ids, _req_id):
+                    return {1004856: [(1004741, 0.9)]}
+                neighbors_mock.side_effect = fake_neighbors
+
+                out_path = Path(tmp) / "replay_records.jsonl"
+                client = gen.RecommendationApiClient(api_url, "replay-test-token", timeout_s=5.0)
+                sink = gen.JsonlRecordSink(out_path)
+                generator = gen.ReplayRequestGenerator(
+                    run_id=run_id,
+                    api_client=client,
+                    sink=sink,
+                    redis_client=redis_store,
+                    permille=100,
+                    max_concurrency=4,
+                    redis_wait_timeout_s=1.0,
+                    redis_poll_interval_s=0.01,
+                )
+
+                events = [
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": f"2019-Nov.csv.gz:{off}", "event_type": "view", "user_id": uid,
+                     "product_id": str(pid), "occurred_at": occurred, "replay_clock_at": occurred,
+                     "behavior_partition": 0, "behavior_offset": off}
+                    for uid, off, pid, _ in sampled
+                ] + [
+                    # Non-sampled users, non-view, late, web: must not trigger API calls.
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": "2019-Nov.csv.gz:20", "event_type": "view", "user_id": "1",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 20},
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": "2019-Nov.csv.gz:21", "event_type": "view", "user_id": "299",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 21},
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": "2019-Nov.csv.gz:22", "event_type": "view", "user_id": "512346905",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 22},
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": "2019-Nov.csv.gz:23", "event_type": "cart", "user_id": "5",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 23},
+                    {"schema_version": "2", "source": "replay", "replay_run_id": run_id, "judge_result": "late",
+                     "event_id": "2019-Nov.csv.gz:24", "event_type": "view", "user_id": "5",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 24},
+                    {"schema_version": "2", "source": "web", "replay_run_id": run_id, "judge_result": "passed",
+                     "event_id": "web:1", "event_type": "view", "user_id": "5",
+                     "product_id": "1004856", "occurred_at": occurred, "behavior_partition": 0, "behavior_offset": 25},
+                ]
+                for row in events:
+                    await generator.submit(row)
+                summary = await generator.close(drain_timeout_s=5.0)
+                reconciliation = gen.reconcile_records_file(out_path, summary)
+
+                self.assertEqual(summary["sampled_view_events"], 4)
+                self.assertEqual(summary["api_calls_attempted"], 4)
+                self.assertEqual(summary["personalized_count"], 4)
+                self.assertEqual(summary["fallback_count"], 0)
+                self.assertEqual(summary["failed_count"], 0)
+                self.assertEqual(summary["records_written"], 4)
+                self.assertTrue(summary["counts_match"])
+                self.assertTrue(reconciliation["reconciled"])
+                self.assertEqual(summary["redis_wait_counts"], {"applied": 4})
+
+                rows_by_user = {
+                    row["user_id"]: row
+                    for row in (json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines())
+                }
+                for uid, off, _, day_rev in sampled:
+                    row = rows_by_user[uid]
+                    self.assertEqual(row["replay_run_id"], run_id)
+                    self.assertEqual(row["replay_at"], clock_at)
+                    self.assertEqual(row["feature_revision"], f"{run_id}:0:{off}")
+                    self.assertEqual(row["recent_interest_as_of"], "2019-11-04T00:00:00Z")
+                    self.assertEqual(row["user_batch_as_of"], "2019-11-01T00:00:00Z")
+                    self.assertEqual(row["popularity_as_of_at"], "2019-11-01T00:00:00Z")
+                    self.assertEqual(row["today_interest_revisions"], {"2019-11-05": {"run_id": run_id, "revision": day_rev}})
+                    self.assertEqual(row["recommendations"], ["1004741"])
+        finally:
+            self._stop_server(server_box)
+
+    async def test_graceful_drain_finishes_slow_inflight_requests_and_records_failures_without_dropping(self):
+        class SlowAndFailingApiClient:
+            def __init__(self):
+                self.calls = 0
+
+            async def recommend(self, request_id, payload):
+                self.calls += 1
+                if payload["user_id"] == "1055":
+                    await asyncio.sleep(0.15)
+                    return 500, {"detail": "upstream_error"}, "http_500"
+                await asyncio.sleep(0.15)
+                return 200, {
+                    "request_id": request_id,
+                    "status": "fallback",
+                    "is_fallback": True,
+                    "fallback_reason": "bundle_unavailable",
+                    "rec_model_version": "pop-20191101T000000Z-r2",
+                    "feature_as_of_at": "2019-11-01T00:00:00Z",
+                    "recommendations": ["1004856"],
+                    "items": [{"product_id": "1004856", "rank": 1}],
+                }, None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "drain_records.jsonl"
+            sink = gen.JsonlRecordSink(out_path)
+            api_client = SlowAndFailingApiClient()
+            generator = gen.ReplayRequestGenerator(
+                run_id="run-drain",
+                api_client=api_client,
+                sink=sink,
+                redis_client=None,
+                permille=100,
+                max_concurrency=4,
+            )
+            for uid, offset in (("5", 1), ("1055", 2)):
+                await generator.submit({
+                    "schema_version": "2",
+                    "source": "replay",
+                    "replay_run_id": "run-drain",
+                    "judge_result": "passed",
+                    "event_id": f"2019-Nov.csv.gz:{offset}",
+                    "event_type": "view",
+                    "user_id": uid,
+                    "product_id": "1004856",
+                    "occurred_at": "2019-11-05T12:00:00Z",
+                    "behavior_partition": 0,
+                    "behavior_offset": offset,
+                })
+            # Close immediately while both 0.15s requests are still in flight.
+            summary = await generator.close(drain_timeout_s=5.0)
+            reconciliation = gen.reconcile_records_file(out_path, summary)
+
+            self.assertEqual(summary["drained_inflight_at_close"], 2)
+            self.assertEqual(summary["pending_at_exit"], 0)
+            self.assertEqual(summary["sampled_view_events"], 2)
+            self.assertEqual(summary["api_calls_attempted"], 2)
+            self.assertEqual(summary["records_written"], 2)
+            self.assertEqual(summary["fallback_count"], 1)
+            self.assertEqual(summary["failed_count"], 1)
+            self.assertTrue(summary["counts_match"])
+            self.assertFalse(summary["zero_failures"])
+            self.assertTrue(reconciliation["reconciled"])
+            self.assertEqual(len(summary["failure_samples"]), 1)
+            self.assertEqual(summary["failure_samples"][0]["user_id"], "1055")

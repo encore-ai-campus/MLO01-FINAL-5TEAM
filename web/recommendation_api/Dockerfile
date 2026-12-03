@@ -20,7 +20,7 @@ COPY --from=team_model /ml/rec_model/inference.py /ml/rec_model/hybrid_replay.py
 COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates
 COPY --from=team_model /ml/rec_model/data_prep/team_sessions.py /opt/team/ml/rec_model/data_prep/
 COPY online_features/ ./online_features/
-COPY feature_store.py online_session.py online_candidates.py online_ranking.py ./
+COPY feature_store.py online_session.py online_candidates.py online_ranking.py replay_request_generator.py ./
 COPY fallback_popularity.py fallback_base.json fallback_base.json.sha256 ./
 USER nobody
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
