@@ -22,8 +22,8 @@ PM 지적대로 노출·클릭에는 session_id가 없다. `link_feedback`에서
 
 ## 파일과 범위
 
-- feedback-verification.json,feedback-unit-tests.log:05새실측/5개로그
-- previous-replay-verification.json,reset-unit-tests.log:06새실측/20개로그
+- feedback-verification.json,feedback-unit-tests.txt:05새실측/5개로그
+- previous-replay-verification.json,reset-unit-tests.txt:06새실측/20개로그
 - image-smoke.json:패키지내import
 - experiments/verify_feedback_links_contract.py,verify_previous_replay_reset.py:실제프로브
 - data06/verify_data06_recovery_contract.py:전체복구검증에낡은키사례를추가

@@ -1,0 +1,27 @@
+test_bad_path_components_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_path_components_are_rejected) ... ok
+test_bad_roots_and_embedded_credentials_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_roots_and_embedded_credentials_are_rejected) ... ok
+test_configured_root_isolates_runs_stages_and_feedback (tests.test_checkpoint_paths.CheckpointPathsTests.test_configured_root_isolates_runs_stages_and_feedback) ... ok
+test_existing_nfs_layout_can_be_explicitly_selected (tests.test_checkpoint_paths.CheckpointPathsTests.test_existing_nfs_layout_can_be_explicitly_selected) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmpwmu4m9lo/split/run-a/delta-checkpoint"}
+test_explicit_existing_nfs_root_keeps_the_same_location (tests.test_checkpoint_paths.CheckpointPathsTests.test_explicit_existing_nfs_root_keeps_the_same_location) ... ok
+test_file_uri_is_a_local_path_and_not_a_uri_named_directory (tests.test_checkpoint_paths.CheckpointPathsTests.test_file_uri_is_a_local_path_and_not_a_uri_named_directory) ... ok
+test_legacy_checkpoint_cannot_be_silently_bypassed (tests.test_checkpoint_paths.CheckpointPathsTests.test_legacy_checkpoint_cannot_be_silently_bypassed) ... ok
+test_local_checkpoint_read_helpers_use_utf8 (tests.test_checkpoint_paths.CheckpointPathsTests.test_local_checkpoint_read_helpers_use_utf8) ... ok
+test_remote_uri_preserves_scheme (tests.test_checkpoint_paths.CheckpointPathsTests.test_remote_uri_preserves_scheme) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmprm9jn72b/split/run-a/delta-checkpoint"}
+test_selection_is_pinned_and_repeated_selection_is_identical (tests.test_checkpoint_paths.CheckpointPathsTests.test_selection_is_pinned_and_repeated_selection_is_identical) ... ok
+test_unset_preserves_all_legacy_locations (tests.test_checkpoint_paths.CheckpointPathsTests.test_unset_preserves_all_legacy_locations) ... ok
+test_completed_prefix_affects_input_but_is_not_republished (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_completed_prefix_affects_input_but_is_not_republished) ... ok
+test_incomplete_bootstrap_blocks_decision_start (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_incomplete_bootstrap_blocks_decision_start) ... ok
+test_initial_session_prefix_is_kept (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_initial_session_prefix_is_kept) ... ok
+test_new_visit_does_not_inherit_previous_visit_actions (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_new_visit_does_not_inherit_previous_visit_actions) ... ok
+test_purchase_before_replay_stops_prediction_in_the_same_session (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_purchase_before_replay_stops_prediction_in_the_same_session) ... ok
+test_spark_initial_state_has_no_invented_kafka_position (tests.test_recovery_seed_contract.RecoverySeedContractTests.test_spark_initial_state_has_no_invented_kafka_position) ... ok
+test_default_path_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_default_path_matches_writer) ... ok
+test_file_uri_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_file_uri_matches_writer) ... ok
+test_s3a_path_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_s3a_path_matches_writer) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.061s
+
+OK
