@@ -1,0 +1,10 @@
+{
+  "base_revision": "40170bf1cc234f82edc356095296e0d38c681f8a",
+  "export_policy_ast_equal": true,
+  "full_export_import_identity": true,
+  "unit_tests_passed": 9,
+  "vm_run_id": "vmsolo168-fb89dcbef7",
+  "vm_all_column_differences": 0,
+  "existing_handoff_files_modified": false,
+  "vm_reexecuted_for_this_pr": false
+}
