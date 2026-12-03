@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 import unittest
 import subprocess
 import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'data06'))
 from prediction_outcomes import label_group
 START = datetime(2019,10,31,23,55,tzinfo=timezone.utc)
 
@@ -61,5 +63,9 @@ result = unittest.TextTestRunner(verbosity=2).run(suite)
 assert result.testsRun == 4 and result.wasSuccessful()
 assert not any(k.split('.')[0] in ('pyspark', 'delta') for k in sys.modules)
 '''
-        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+        # The child must not depend on an inherited worker-only data06 PYTHONPATH.
+        pipeline = Path(__file__).resolve().parents[1]
+        code = 'import sys\nsys.path.insert(0, ' + repr(str(pipeline / 'data06')) + ')\n' + code
+        result = subprocess.run([sys.executable, '-c', code], cwd=pipeline,
+                                capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
