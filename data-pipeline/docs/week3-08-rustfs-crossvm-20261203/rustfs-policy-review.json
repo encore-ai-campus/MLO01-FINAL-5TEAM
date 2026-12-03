@@ -1,0 +1,11 @@
+{
+  "account": "team5-spark-delta",
+  "identity_sha256_equal": true,
+  "policy": "team5-spark-delta-write",
+  "preserved_existing_statements": 3,
+  "added_statements": 2,
+  "added_prefix": "team5-shop-test/checkpoints/data08-crossvm/*",
+  "other_accounts_modified": false,
+  "applied": true,
+  "saved_policy_semantically_rechecked": true
+}

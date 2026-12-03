@@ -1,0 +1,11 @@
+{
+  "host": "192.168.0.234",
+  "application_id": "app-20261203021705-0065",
+  "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-41c4601195/decision-spark-checkpoint",
+  "query_metadata": {
+    "id": "738ede9f-5de9-464f-a29e-566bb64e1953"
+  },
+  "commits": [
+    0
+  ]
+}
