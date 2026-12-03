@@ -1,0 +1,23 @@
+{
+  "source_title": "11 · 데이터 파이프라인·피처 스토어 설계서",
+  "source_url": "https://ohio-carlo-lip-associate.trycloudflare.com/team3/projects/81e08c8d-b01a-47e4-a7ab-8d97691bfccd/pages/350e98a2-d225-4418-9915-7817e81955c3/",
+  "read_date_kst": "2026-12-03",
+  "read_method": "authenticated browser UI; read-only",
+  "section": "10.1, 10.4, 3.4",
+  "published_redis_container_bytes": [
+    10000000000,
+    11000000000
+  ],
+  "published_expected_peak_usage_bytes": 4600000000,
+  "published_peak_7day_users": 1840000,
+  "published_definition_version_count": 2,
+  "status": "published design estimate, explicitly marked estimated; not a verified hard deployment quota",
+  "maxmemory_example_fraction": [
+    0.6,
+    0.7
+  ],
+  "notes": [
+    "Document GB interpreted as decimal GB; no silent conversion to GiB.",
+    "Redis maxmemory at 60-70% is an example policy, not an observed configured value."
+  ]
+}

@@ -22,6 +22,7 @@ from feature_history import write_history
 from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
 from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
+from user_state_storage import dump_user_state, load_user_state
 from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys, session_events, serving_requests
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
 from checkpoint_paths import selected_checkpoint
@@ -664,7 +665,7 @@ def next_user_state(previous, event):
 
 
 def redis_input_state(raw, event):
-    previous = json.loads(raw) if raw else {}
+    previous = load_user_state(raw) if raw else {}
     if previous and previous['origin_partition'] not in (None, event.origin_partition):
         raise ValueError('User changed Kafka partition within one replay')
     if previous and previous['origin_offset'] is not None and int(previous['origin_offset']) >= event.origin_offset:
@@ -781,7 +782,7 @@ def apply_recent_actions(client, apply, run_id, events, publish_latency, request
         day_ttl = int(os.getenv('DATA06_INTEREST_DAY_TTL_SECONDS', '25920'))
         if day_ttl < 1:
             raise ValueError('Interest day TTL must be positive')
-        if apply(keys=keys, args=[event.origin_partition, event.origin_offset, raw or '', json.dumps(state),
+        if apply(keys=keys, args=[event.origin_partition, event.origin_offset, raw or '', dump_user_state(state),
                                  run_id, requests.ttl, json.dumps([json.dumps(item) for item in actions]),
                                  json.dumps(state['features']), revision, int(state['session_purchased']),
                                  state['event_time'], json.dumps(recent), session_id, purchased_item, purchase_time,
@@ -818,7 +819,7 @@ def apply_redis_pipeline(client, apply, run_id, events, publish_latency, request
             if previous is None:
                 skipped += 1
                 continue
-            payload = json.dumps(next_user_state(previous, event))
+            payload = dump_user_state(next_user_state(previous, event))
             current[key] = payload
             apply(keys=[key], args=[event.origin_partition, event.origin_offset, raw or '', payload], client=pipe)
             pending.append((event, now_ms()))
@@ -901,7 +902,7 @@ def redis_worker(spark, args, root):
                     if previous is None:
                         skipped += 1
                         continue
-                    payload = json.dumps(next_user_state(previous, event))
+                    payload = dump_user_state(next_user_state(previous, event))
                     computed = now_ms()
                     if apply(keys=[key], args=[event.origin_partition, event.origin_offset, raw or '', payload]):
                         applied += 1
@@ -910,7 +911,7 @@ def redis_worker(spark, args, root):
                         if args.trace_revisions:
                             print('DATA06_REDIS_REVISION ' + json.dumps([
                                 event.refined_partition, event.refined_offset, event[fields.USER_ID], acked,
-                                json.loads(payload)]), flush=True)
+                                load_user_state(payload)]), flush=True)
                     if args.fail == 'redis-after-first' and applied == 1:
                         raise RuntimeError('INJECTED_REDIS_AFTER_FIRST')
             record_session_positions(client, args.run_id, [

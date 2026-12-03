@@ -13,6 +13,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from data06.user_state_storage import load_user_state
 from reco.core import DAY, FEATURES, Event, State, generate, iso, timestamp
 from reco.evaluate_cumulative import read_month, replay_month
 from reco.team_replay import FixedRelations, load_policy
@@ -154,7 +155,7 @@ def verify_redis(database, run_id, config):
         assert {int(key.removeprefix(key_prefix)) for key in client.scan_iter(match=key_prefix + '*')} == set(latest)
         for user_id, last in latest.items():
             session = session_snapshot(state, last)
-            actual = json.loads(client.get(f'{key_prefix}{user_id}'))['features']
+            actual = load_user_state(client.get(f'{key_prefix}{user_id}'))['features']
             assert actual == {'event_count': totals[user_id], 'last_event_id': session['last_event_id'],
                               'last_event_time': iso(session['last_time']).replace('+00:00', 'Z'),
                               'session_start_event_id': session['start_event_id'],

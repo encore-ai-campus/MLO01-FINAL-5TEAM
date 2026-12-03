@@ -1,5 +1,6 @@
 """Verify batch independence and restart recovery of Spark decision state."""
 import json
+from user_state_storage import load_user_state
 import os
 import subprocess
 from collections import Counter, defaultdict
@@ -63,7 +64,7 @@ def check_case(test, rows, batch_size):
     with redis.Redis(host='127.0.0.1', port=int(test.environment['DATA06_REDIS_PORT']), decode_responses=True) as client:
         users = compare_redis(client, test.run_id, accepted, copies)
         prefix = f'data06:{test.run_id}:user:'
-        states = {key.removeprefix(prefix): json.loads(client.get(key))
+        states = {key.removeprefix(prefix): load_user_state(client.get(key))
                   for key in client.scan_iter(match=prefix + '*')}
     # Refined offsets can differ because the injected failure replays different-sized batches.
     for state in states.values():

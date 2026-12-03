@@ -1,0 +1,14 @@
+{
+  "complete_local": true,
+  "tests": 64,
+  "passed": 64,
+  "skipped": 0,
+  "unchanged_web_reader_legacy_compatible": true,
+  "rollback_logical_difference": 0,
+  "rollback_ttl_pointer_offset_preserved": true,
+  "rollback_retry_idempotent": true,
+  "legacy_publication_resumes_after_conversion": true,
+  "public_redis_deployed": false,
+  "infra_capacity_confirmation": "pending",
+  "source_scope": "data-pipeline only"
+}

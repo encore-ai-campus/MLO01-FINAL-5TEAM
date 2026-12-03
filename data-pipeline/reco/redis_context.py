@@ -3,9 +3,11 @@ from collections import deque
 
 from .core import Event, timestamp
 from .data import ACTIONS
+from data06.user_state_storage import load_user_state
 
 
 def use_redis_context(state, request, payload):
+    payload = load_user_state(payload)
     if state.c['history_days'] > 7:
         raise ValueError('Redis online history supports recommendation windows of up to seven days')
     history = deque(Event(event_id=row['event_id'], ts=timestamp(row['event_time']), row_no=row['event_seq'],

@@ -1,0 +1,112 @@
+{
+  "complete": true,
+  "phase": "complete",
+  "states": 87120,
+  "source_db_read_only": true,
+  "shared_redis_modified": false,
+  "processed": 87120,
+  "logical_state_differences": 0,
+  "history_rows": 961104,
+  "history_bytes_uncompressed": 360422327,
+  "source_serialized_bytes": 402590569,
+  "logical_sha256": "7993b9f1118bebd7c01e906b350a9d9950b043b1795fbf1d957320533c3e4945",
+  "restored_logical_sha256": "7993b9f1118bebd7c01e906b350a9d9950b043b1795fbf1d957320533c3e4945",
+  "before": {
+    "keys": 126058,
+    "bytes": 470665767,
+    "key_types": {
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 444878592
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      },
+      "current_session": {
+        "keys": 30,
+        "bytes": 5760
+      },
+      "interest_pointer": {
+        "keys": 2,
+        "bytes": 376
+      },
+      "session_hash": {
+        "keys": 30,
+        "bytes": 34064
+      },
+      "session_actions": {
+        "keys": 30,
+        "bytes": 18464
+      },
+      "session_events": {
+        "keys": 30,
+        "bytes": 123471
+      },
+      "session_recent": {
+        "keys": 30,
+        "bytes": 3368
+      },
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 23889728
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1711840
+      }
+    }
+  },
+  "after": {
+    "keys": 126058,
+    "bytes": 82510259,
+    "key_types": {
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 56738496
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      },
+      "current_session": {
+        "keys": 30,
+        "bytes": 5760
+      },
+      "interest_pointer": {
+        "keys": 2,
+        "bytes": 368
+      },
+      "session_hash": {
+        "keys": 30,
+        "bytes": 18660
+      },
+      "session_actions": {
+        "keys": 30,
+        "bytes": 18464
+      },
+      "session_events": {
+        "keys": 30,
+        "bytes": 123471
+      },
+      "session_recent": {
+        "keys": 30,
+        "bytes": 3368
+      },
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 23889728
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1711840
+      }
+    }
+  },
+  "total_seconds": 71.217,
+  "population_scale": 60.524324857734946,
+  "projected_total_gb": 4.993877719811849,
+  "full_history_preserved": true,
+  "no_history_or_users_expired": true,
+  "source_snapshot": "data04-memory-final; exact unchanged 2% sample 1737579 events / 87120 users"
+}

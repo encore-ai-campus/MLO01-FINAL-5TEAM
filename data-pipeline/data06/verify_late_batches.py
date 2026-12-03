@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+from user_state_storage import load_user_state
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -69,7 +70,7 @@ def check_case(test, rows, batch_size):
                      decode_responses=True, socket_timeout=5) as client:
         compare_redis(client, test.run_id, accepted, copies)
         prefix = f'data06:{test.run_id}:user:'
-        states = {key.removeprefix(prefix): json.loads(client.get(key))
+        states = {key.removeprefix(prefix): load_user_state(client.get(key))
                   for key in client.scan_iter(match=prefix + '*')}
     batches = [offsets(record)[test.actions] for record in progress['decision']]
     return {'run_id': test.run_id, 'decision_batch_size': batch_size, 'decision_batches': batches,

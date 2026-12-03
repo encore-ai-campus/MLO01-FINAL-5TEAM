@@ -1,6 +1,7 @@
 """Test Redis loss and catch-up against the local Kafka and Delta pipeline."""
 import argparse
 import json
+from user_state_storage import load_user_state
 import subprocess
 import uuid
 from collections import Counter
@@ -74,7 +75,7 @@ def verify(output, workload, batch_history, bootstrap_report):
                      '--batch-history', '/batch-history', '--replay-time', event_time, failure=failure)
 
     def snapshot(client):
-        return {name.removeprefix(prefix): json.loads(client.get(name))
+        return {name.removeprefix(prefix): load_user_state(client.get(name))
                 for name in sorted(client.scan_iter(match=prefix + '*'))}
 
     def kafka_snapshot():

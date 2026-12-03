@@ -1,0 +1,264 @@
+{
+  "card": 170,
+  "comparison_completed": true,
+  "full_operation_capacity_passed": false,
+  "verdict": "warning: two-definition projection exceeds PM 6.2GB estimate; actual hard quota remains unverified",
+  "source_plan": {
+    "source_title": "11 · 데이터 파이프라인·피처 스토어 설계서",
+    "source_url": "https://ohio-carlo-lip-associate.trycloudflare.com/team3/projects/81e08c8d-b01a-47e4-a7ab-8d97691bfccd/pages/350e98a2-d225-4418-9915-7817e81955c3/",
+    "read_date_kst": "2026-12-03",
+    "read_method": "authenticated browser UI; read-only",
+    "section": "10.1, 10.4, 3.4",
+    "published_redis_container_bytes": [
+      10000000000,
+      11000000000
+    ],
+    "published_expected_peak_usage_bytes": 4600000000,
+    "published_peak_7day_users": 1840000,
+    "published_definition_version_count": 2,
+    "status": "published design estimate, explicitly marked estimated; not a verified hard deployment quota",
+    "maxmemory_example_fraction": [
+      0.6,
+      0.7
+    ],
+    "notes": [
+      "Document GB interpreted as decimal GB; no silent conversion to GiB.",
+      "Redis maxmemory at 60-70% is an example policy, not an observed configured value."
+    ]
+  },
+  "pm_comment": {
+    "id": "ff17be35-a87f-4f29-94db-12043f8c5abb",
+    "created_at": "2026-12-03T10:38:52.972579+09:00",
+    "estimated_peak_gb": 6.2,
+    "per_user_single_generation_max_bytes": 1000,
+    "max_generations_per_definition": 2
+  },
+  "population": 1840000,
+  "sample_interest_users": 30401,
+  "GB_bytes": 1000000000,
+  "source_sample_events": 1737579,
+  "source_historical_users": 87120,
+  "current_measurement": {
+    "complete": true,
+    "source_db": 4,
+    "source_keys": 125908,
+    "historical_user_states": 87120,
+    "source_definition": "memory-v1",
+    "expired_short_lived_keys_since_original_measurement": 150,
+    "source_read_only": true,
+    "source_key_count_after": 125908,
+    "shared_redis_modified": false,
+    "interest_users": 30401,
+    "population": 1840000,
+    "population_scale": 60.524324857734946,
+    "generation_counts_per_definition": {
+      "2": 30401
+    },
+    "second_definitions_copied": 30401,
+    "one_definition": {
+      "keys": 125908,
+      "key_types": {
+        "internal_user_state": {
+          "keys": 87120,
+          "bytes": 56738496
+        },
+        "clock": {
+          "keys": 1,
+          "bytes": 104
+        },
+        "interest_pointer": {
+          "keys": 2,
+          "bytes": 368
+        },
+        "interest7d": {
+          "keys": 30401,
+          "bytes": 23646520
+        },
+        "purchased": {
+          "keys": 8384,
+          "bytes": 1644768
+        }
+      },
+      "key_memory_bytes": 82030256,
+      "used_memory": 84963144,
+      "empty_server_used_memory": 1087808,
+      "used_memory_dataset_delta": 83875336,
+      "used_memory_rss": 106168320,
+      "used_memory_peak": 84985256,
+      "fragmentation_ratio": 1.25,
+      "projected_keys_decimal_gb": 4.964825862307161,
+      "projected_used_delta_decimal_gb": 5.076498083615671,
+      "projected_rss_decimal_gb": 6.425765889279957
+    },
+    "two_definitions": {
+      "keys": 125910,
+      "key_types": {
+        "internal_user_state": {
+          "keys": 87120,
+          "bytes": 56738496
+        },
+        "clock": {
+          "keys": 1,
+          "bytes": 104
+        },
+        "interest_pointer": {
+          "keys": 4,
+          "bytes": 768
+        },
+        "interest7d": {
+          "keys": 30401,
+          "bytes": 46262072
+        },
+        "purchased": {
+          "keys": 8384,
+          "bytes": 1644768
+        }
+      },
+      "key_memory_bytes": 104646208,
+      "used_memory": 107628504,
+      "empty_server_used_memory": 1087808,
+      "used_memory_dataset_delta": 106540696,
+      "used_memory_rss": 129630208,
+      "used_memory_peak": 107669440,
+      "fragmentation_ratio": 1.2,
+      "projected_keys_decimal_gb": 6.333641088122102,
+      "projected_used_delta_decimal_gb": 6.448303695273182,
+      "projected_rss_decimal_gb": 7.845780820367751
+    },
+    "seconds": 12.351,
+    "scale_is_estimate_not_full_population_measurement": true,
+    "two_definitions_have_same_payload_distribution": true,
+    "missing_runtime_keys_and_replication_persistence_buffers_included": false
+  },
+  "previous_full_snapshot_memory": {
+    "complete": true,
+    "phase": "complete",
+    "states": 87120,
+    "source_db_read_only": true,
+    "shared_redis_modified": false,
+    "processed": 87120,
+    "logical_state_differences": 0,
+    "history_rows": 961104,
+    "history_bytes_uncompressed": 360422327,
+    "source_serialized_bytes": 402590569,
+    "logical_sha256": "7993b9f1118bebd7c01e906b350a9d9950b043b1795fbf1d957320533c3e4945",
+    "restored_logical_sha256": "7993b9f1118bebd7c01e906b350a9d9950b043b1795fbf1d957320533c3e4945",
+    "before": {
+      "keys": 126058,
+      "bytes": 470665767,
+      "key_types": {
+        "internal_user_state": {
+          "keys": 87120,
+          "bytes": 444878592
+        },
+        "clock": {
+          "keys": 1,
+          "bytes": 104
+        },
+        "current_session": {
+          "keys": 30,
+          "bytes": 5760
+        },
+        "interest_pointer": {
+          "keys": 2,
+          "bytes": 376
+        },
+        "session_hash": {
+          "keys": 30,
+          "bytes": 34064
+        },
+        "session_actions": {
+          "keys": 30,
+          "bytes": 18464
+        },
+        "session_events": {
+          "keys": 30,
+          "bytes": 123471
+        },
+        "session_recent": {
+          "keys": 30,
+          "bytes": 3368
+        },
+        "interest7d": {
+          "keys": 30401,
+          "bytes": 23889728
+        },
+        "purchased": {
+          "keys": 8384,
+          "bytes": 1711840
+        }
+      }
+    },
+    "after": {
+      "keys": 126058,
+      "bytes": 82510259,
+      "key_types": {
+        "internal_user_state": {
+          "keys": 87120,
+          "bytes": 56738496
+        },
+        "clock": {
+          "keys": 1,
+          "bytes": 104
+        },
+        "current_session": {
+          "keys": 30,
+          "bytes": 5760
+        },
+        "interest_pointer": {
+          "keys": 2,
+          "bytes": 368
+        },
+        "session_hash": {
+          "keys": 30,
+          "bytes": 18660
+        },
+        "session_actions": {
+          "keys": 30,
+          "bytes": 18464
+        },
+        "session_events": {
+          "keys": 30,
+          "bytes": 123471
+        },
+        "session_recent": {
+          "keys": 30,
+          "bytes": 3368
+        },
+        "interest7d": {
+          "keys": 30401,
+          "bytes": 23889728
+        },
+        "purchased": {
+          "keys": 8384,
+          "bytes": 1711840
+        }
+      }
+    },
+    "total_seconds": 71.217,
+    "population_scale": 60.524324857734946,
+    "projected_total_gb": 4.993877719811849,
+    "full_history_preserved": true,
+    "no_history_or_users_expired": true,
+    "source_snapshot": "data04-memory-final; exact unchanged 2% sample 1737579 events / 87120 users"
+  },
+  "one_definition_margin_to_6_2_gb": 1.1235019163843294,
+  "two_definitions_over_6_2_gb": 0.24830369527318208,
+  "two_definitions_excess_pct": 4.004898310857774,
+  "missing_keys_buffers_and_persistence_included": false,
+  "actual_maxmemory_verified": false,
+  "shared_redis_deployed": false,
+  "runtime_read_only": {
+    "observed_at_utc": "2026-12-03T04:59:30.508497+00:00",
+    "host": "192.168.0.232",
+    "port": 6379,
+    "read_only": true,
+    "keys_written": 0,
+    "credentials_saved": false,
+    "error": "AuthenticationError"
+  },
+  "training_table_changed": false,
+  "relation_tables_changed": false,
+  "model_changed": false,
+  "other_owner_source_changed": false
+}

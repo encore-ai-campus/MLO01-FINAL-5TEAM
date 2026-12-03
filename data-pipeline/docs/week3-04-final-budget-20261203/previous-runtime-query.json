@@ -1,0 +1,21 @@
+{
+  "observed_at_utc": "2026-12-03T00:31:18.368349+00:00",
+  "host": "192.168.0.232",
+  "container": "team5-test-redis-1",
+  "container_memory_limit_bytes": 0,
+  "redis_configuration": {},
+  "memory": {
+    "used_memory": null,
+    "used_memory_rss": null,
+    "used_memory_peak": null,
+    "maxmemory": null,
+    "maxmemory_policy": null,
+    "mem_fragmentation_ratio": null
+  },
+  "keyspace": {},
+  "read_error": "Redis read-only command failed; credential output suppressed",
+  "username_configured": false,
+  "read_only": true,
+  "keys_written": 0,
+  "credentials_printed": false
+}

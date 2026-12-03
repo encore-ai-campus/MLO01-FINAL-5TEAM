@@ -1,6 +1,7 @@
 """Run against an isolated Sentinel test stack, then stop its initial primary."""
 
 import json
+from user_state_storage import load_user_state
 import os
 from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep, time_ns
@@ -79,7 +80,7 @@ def main():
         expected = {}
         for key, value in initial_states.items():
             raw = sink.get(key)
-            assert json.loads(raw) == value
+            assert load_user_state(raw) == value
             expected[key] = {'type': 'string', 'value': raw}
         daily.hset(CLOCK, 'replay_time_utc', '2019-11-02T00:00:00Z')
         assert publish(daily, daily_rows(), cutoff=DAY, definition_version=1, run_id=RUN)

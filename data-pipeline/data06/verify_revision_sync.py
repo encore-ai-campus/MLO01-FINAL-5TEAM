@@ -1,6 +1,7 @@
 """Measure freshness and compare Redis revisions with state rebuilt from committed Delta rows."""
 import argparse
 import json
+from user_state_storage import load_user_state
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -113,7 +114,7 @@ def run_case(test, events, measured_ids):
                      decode_responses=True) as client:
         users = compare_redis(client, test.run_id, events, copies)
         for user, expected in final.items():
-            if json.loads(client.get(f'data06:{test.run_id}:user:{user}')) != expected:
+            if load_user_state(client.get(f'data06:{test.run_id}:user:{user}')) != expected:
                 raise ValueError('Final Redis value differs from the last revision')
     sync_max = max(right - left for left, right in sync_points)
     return {'run_id': test.run_id, 'users': users, 'revisions_compared': len(states),

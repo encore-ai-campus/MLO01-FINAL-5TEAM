@@ -1,0 +1,14 @@
+test_closed_owner_omission_keeps_aggregate (tests.test_interest_storage.InterestStorageTests.test_closed_owner_omission_keeps_aggregate) ... ok
+test_legacy_lists_remain_readable (tests.test_interest_storage.InterestStorageTests.test_legacy_lists_remain_readable) ... ok
+test_many_products_are_not_truncated (tests.test_interest_storage.InterestStorageTests.test_many_products_are_not_truncated) ... ok
+test_one_open_session_must_keep_owner (tests.test_interest_storage.InterestStorageTests.test_one_open_session_must_keep_owner) ... ok
+test_two_owners_and_tie_order_survive (tests.test_interest_storage.InterestStorageTests.test_two_owners_and_tie_order_survive) ... ok
+test_unknown_storage_encoding_is_rejected (tests.test_interest_storage.InterestStorageTests.test_unknown_storage_encoding_is_rejected) ... ok
+test_failed_publish_keeps_visible_generation_then_retries (tests.test_interest_publication.InterestPublicationTests.test_failed_publish_keeps_visible_generation_then_retries) ... ok
+test_four_publications_keep_two_at_every_user_write (tests.test_interest_publication.InterestPublicationTests.test_four_publications_keep_two_at_every_user_write) ... ok
+test_legacy_third_slot_for_absent_user_is_removed (tests.test_interest_publication.InterestPublicationTests.test_legacy_third_slot_for_absent_user_is_removed) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.167s
+
+OK

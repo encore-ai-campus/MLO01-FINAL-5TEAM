@@ -1,6 +1,7 @@
 """Exercise the split workers with real November events and isolated local services."""
 import argparse
 import json
+from user_state_storage import load_user_state
 import math
 import os
 import subprocess
@@ -56,7 +57,7 @@ def compare_redis(client, run_id, events, copies):
         row = by_id[features['last_event_id']]
         expected_positions[user] = (row['origin_partition'], str(row['origin_offset']), str(row['refined_offset']))
     prefix = f'data06:{run_id}:user:'
-    actual = {int(key.removeprefix(prefix)): json.loads(client.get(key))
+    actual = {int(key.removeprefix(prefix)): load_user_state(client.get(key))
               for key in client.scan_iter(match=prefix + '*')}
     assert {user: row['features'] for user, row in actual.items()} == users
     assert {user: (row['origin_partition'], row['origin_offset'], row['refined_offset'])

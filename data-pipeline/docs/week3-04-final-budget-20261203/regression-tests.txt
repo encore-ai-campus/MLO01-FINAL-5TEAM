@@ -1,0 +1,48 @@
+WARNING: Links on the default bridge network are deprecated and will be removed in a future release. Use a custom network instead.
+test_bootstrap_null_positions_remain_null (tests.test_user_state_storage.UserStateStorageTests.test_bootstrap_null_positions_remain_null) ... ok
+test_complete_state_roundtrip_retains_every_field_and_repeat (tests.test_user_state_storage.UserStateStorageTests.test_complete_state_roundtrip_retains_every_field_and_repeat) ... ok
+test_deterministic_serialization_does_not_modify_input (tests.test_user_state_storage.UserStateStorageTests.test_deterministic_serialization_does_not_modify_input) ... ok
+test_existing_plain_json_and_mapping_are_accepted (tests.test_user_state_storage.UserStateStorageTests.test_existing_plain_json_and_mapping_are_accepted) ... ok
+test_lua_positions_remain_readable_and_exact (tests.test_user_state_storage.UserStateStorageTests.test_lua_positions_remain_readable_and_exact) ... ok
+test_previous_compressed_encoding_is_accepted (tests.test_user_state_storage.UserStateStorageTests.test_previous_compressed_encoding_is_accepted) ... ok
+test_unknown_encoding_and_corrupt_payload_fail_closed (tests.test_user_state_storage.UserStateStorageTests.test_unknown_encoding_and_corrupt_payload_fail_closed) ... ok
+test_anonymous_purchase_survives_login_and_browser_isolation (tests.test_online_state_contract.OnlineStateContractTests.test_anonymous_purchase_survives_login_and_browser_isolation) ... ok
+test_exact_boundary_keeps_history_and_next_session_deletes_old_list (tests.test_online_state_contract.OnlineStateContractTests.test_exact_boundary_keeps_history_and_next_session_deletes_old_list) ... ok
+test_failed_ack_cannot_advance_any_redis_state (tests.test_online_state_contract.OnlineStateContractTests.test_failed_ack_cannot_advance_any_redis_state) ... ok
+test_fresh_replay_resets_only_db0_features (tests.test_online_state_contract.OnlineStateContractTests.test_fresh_replay_resets_only_db0_features) ... ok
+test_full_history_retains_repeats_purchases_and_filtered_positions (tests.test_online_state_contract.OnlineStateContractTests.test_full_history_retains_repeats_purchases_and_filtered_positions) ... ok
+test_public_state_written_without_prediction_producer (tests.test_online_state_contract.OnlineStateContractTests.test_public_state_written_without_prediction_producer) ... ok
+test_purchase_merge_max_time_partition_positions_and_30_day_boundary (tests.test_online_state_contract.OnlineStateContractTests.test_purchase_merge_max_time_partition_positions_and_30_day_boundary) ... ok
+test_reader_rejects_wrong_db_for_all_three_functions (tests.test_online_state_contract.OnlineStateContractTests.test_reader_rejects_wrong_db_for_all_three_functions) ... ok
+test_same_session_keys_are_isolated_by_database (tests.test_online_state_contract.OnlineStateContractTests.test_same_session_keys_are_isolated_by_database) ... ok
+test_shared_restore_writer_restores_full_history_and_browser_purchases (tests.test_online_state_contract.OnlineStateContractTests.test_shared_restore_writer_restores_full_history_and_browser_purchases) ... ok
+test_closed_owner_omission_keeps_aggregate (tests.test_interest_storage.InterestStorageTests.test_closed_owner_omission_keeps_aggregate) ... ok
+test_legacy_lists_remain_readable (tests.test_interest_storage.InterestStorageTests.test_legacy_lists_remain_readable) ... ok
+test_many_products_are_not_truncated (tests.test_interest_storage.InterestStorageTests.test_many_products_are_not_truncated) ... ok
+test_one_open_session_must_keep_owner (tests.test_interest_storage.InterestStorageTests.test_one_open_session_must_keep_owner) ... ok
+test_two_owners_and_tie_order_survive (tests.test_interest_storage.InterestStorageTests.test_two_owners_and_tie_order_survive) ... ok
+test_unknown_storage_encoding_is_rejected (tests.test_interest_storage.InterestStorageTests.test_unknown_storage_encoding_is_rejected) ... ok
+test_failed_publish_keeps_visible_generation_then_retries (tests.test_interest_publication.InterestPublicationTests.test_failed_publish_keeps_visible_generation_then_retries) ... ok
+test_four_publications_keep_two_at_every_user_write (tests.test_interest_publication.InterestPublicationTests.test_four_publications_keep_two_at_every_user_write) ... ok
+test_legacy_third_slot_for_absent_user_is_removed (tests.test_interest_publication.InterestPublicationTests.test_legacy_third_slot_for_absent_user_is_removed) ... ok
+test_default_path_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_default_path_matches_writer) ... ok
+test_file_uri_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_file_uri_matches_writer) ... ok
+test_s3a_path_matches_writer (tests.test_recovery_storage_contract.RecoveryStorageContractTests.test_s3a_path_matches_writer) ... ok
+test_bad_path_components_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_path_components_are_rejected) ... ok
+test_bad_roots_and_embedded_credentials_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_roots_and_embedded_credentials_are_rejected) ... ok
+test_configured_root_isolates_runs_stages_and_feedback (tests.test_checkpoint_paths.CheckpointPathsTests.test_configured_root_isolates_runs_stages_and_feedback) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmpf7vwfu11/split/run-a/delta-checkpoint"}
+test_existing_nfs_layout_can_be_explicitly_selected (tests.test_checkpoint_paths.CheckpointPathsTests.test_existing_nfs_layout_can_be_explicitly_selected) ... ok
+test_explicit_existing_nfs_root_keeps_the_same_location (tests.test_checkpoint_paths.CheckpointPathsTests.test_explicit_existing_nfs_root_keeps_the_same_location) ... ok
+test_file_uri_is_a_local_path_and_not_a_uri_named_directory (tests.test_checkpoint_paths.CheckpointPathsTests.test_file_uri_is_a_local_path_and_not_a_uri_named_directory) ... ok
+test_legacy_checkpoint_cannot_be_silently_bypassed (tests.test_checkpoint_paths.CheckpointPathsTests.test_legacy_checkpoint_cannot_be_silently_bypassed) ... ok
+test_local_checkpoint_read_helpers_use_utf8 (tests.test_checkpoint_paths.CheckpointPathsTests.test_local_checkpoint_read_helpers_use_utf8) ... ok
+test_remote_uri_preserves_scheme (tests.test_checkpoint_paths.CheckpointPathsTests.test_remote_uri_preserves_scheme) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmp_bw7g3ec/split/run-a/delta-checkpoint"}
+test_selection_is_pinned_and_repeated_selection_is_identical (tests.test_checkpoint_paths.CheckpointPathsTests.test_selection_is_pinned_and_repeated_selection_is_identical) ... ok
+test_unset_preserves_all_legacy_locations (tests.test_checkpoint_paths.CheckpointPathsTests.test_unset_preserves_all_legacy_locations) ... ok
+
+----------------------------------------------------------------------
+Ran 40 tests in 1.977s
+
+OK

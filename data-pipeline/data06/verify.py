@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+from user_state_storage import load_user_state
 import subprocess
 import sys
 import time
@@ -51,7 +52,7 @@ def redis_expected(events):
 def assert_redis(client, run_id, expected):
     prefix = f'data06:{run_id}:user:'
     keys = sorted(client.scan_iter(match=prefix + '*'))
-    actual = {int(key.removeprefix(prefix)): json.loads(payload)
+    actual = {int(key.removeprefix(prefix)): load_user_state(payload)
               for key, payload in zip(keys, client.mget(keys))} if keys else {}
     if actual != expected:
         raise AssertionError(f'Redis differs for {run_id}: {len(actual)} observed, {len(expected)} expected users')
