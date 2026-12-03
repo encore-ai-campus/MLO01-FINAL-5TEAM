@@ -120,7 +120,8 @@ def wait_rows(case,expected,timeout=1800):
    if line.startswith('DATA07_SPLIT '):
     point=json.loads(line.split(' ',1)[1]);committed=sum(point['end_offsets'].get(case.name+'-refined',{}).values())
   if (values['bronze_behavior']==expected and values['silver_behavior']==expected
-      and values['feature_history']==report['live']['redis_acks'] and committed>=expected):return
+      and values['feature_history']==report['live']['redis_acks'] and committed>=expected
+      and count(case/'raw')==expected and count(case/'refined')==expected):return
   time.sleep(2)
  raise TimeoutError('Drain exceeded bounded wait')
 try:
