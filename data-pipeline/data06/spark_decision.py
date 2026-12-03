@@ -173,7 +173,10 @@ def decision_metadata(event, event_ms, key, run_id, partition, offset, wire_fiel
 
 
 def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_ms=DEFAULT_RETENTION_SECONDS * 1000,
-              trim_shuffle_payload=False, cache_last_order=False, initial_sessions=None):
+              trim_shuffle_payload=False, cache_last_order=False, initial_sessions=None,
+              owner_buckets=EVENT_OWNER_BUCKETS):
+    if type(owner_buckets) is not int or not 1 <= owner_buckets <= EVENT_OWNER_BUCKETS:
+        raise ValueError('Event owner buckets must be an integer between 1 and 1024')
     # Only valid events advance the clock. ProcessingTime keeps late inputs visible.
     metadata = F.udf(decision_metadata, StructType([
         StructField('group', StringType()), StructField('valid_time_ms', LongType()),
@@ -186,7 +189,7 @@ def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_
              .withColumn('input_rejection', F.col('metadata.rejection_reason')).drop('metadata')
              .withColumn('cross_key_duplicate', F.lit(False))
              .withColumn('owner_bucket', F.pmod(F.xxhash64(F.col(f'event.{fields.EVENT_ID}')),
-                                                F.lit(EVENT_OWNER_BUCKETS))))
+                                                F.lit(owner_buckets))))
     if trim_shuffle_payload:
         timed = timed.select('partition', 'offset', 'broker_ms', 'key', 'event', 'event_ms',
                              'clock_time', 'decision_group', 'input_rejection', 'cross_key_duplicate', 'owner_bucket')
