@@ -1,6 +1,8 @@
+import ast
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -583,3 +585,58 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(("hgetall", "rec:feat:user:web-7:purchased"), actual_user.commands)
                 else:
                     self.assertFalse(any("rec:feat:user:" in str(command) for command in actual_user.commands))
+
+    def test_interest_module_uses_shared_libs_module(self):
+        import libs.features.recommendation_interest as shared_interest
+        import online_features.interest as web_interest
+
+        self.assertIs(web_interest.merge_interest, shared_interest.merge_interest)
+        self.assertIs(web_interest.split_interest, shared_interest.split_interest)
+        interest_source = (Path(__file__).resolve().parent / "online_features" / "interest.py").read_text(encoding="utf-8")
+        self.assertRegex(interest_source, r"(?m)^from libs\.features\.recommendation_interest import\b")
+
+    def test_web_and_data_pipeline_redis_keys_match(self):
+        def extract_rec_feat_keys(path):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            found = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("rec:feat:"):
+                    found.add(node.value)
+                elif isinstance(node, ast.JoinedStr):
+                    parts = []
+                    for value in node.values:
+                        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                            parts.append(value.value)
+                        else:
+                            parts.append("{}")
+                    rendered = "".join(parts)
+                    if rendered.startswith("rec:feat:"):
+                        found.add(rendered)
+            return found
+
+        def check_key_parity(web_keys, data_keys):
+            return sorted(web_keys - data_keys)
+
+        service_dir = Path(__file__).resolve().parent
+        repo_root = service_dir.parents[1]
+        data_online_init = repo_root / "data-pipeline" / "data06" / "online_features" / "__init__.py"
+        self.assertTrue(data_online_init.is_file(), f"Missing DE module: {data_online_init}")
+
+        web_init_keys = extract_rec_feat_keys(service_dir / "online_features" / "__init__.py")
+        data_init_keys = extract_rec_feat_keys(data_online_init)
+        self.assertTrue(web_init_keys)
+        self.assertEqual(web_init_keys, data_init_keys)
+
+        web_session_keys = extract_rec_feat_keys(service_dir / "online_session.py")
+        data_writer_keys = set(data_init_keys)
+        for rel in (
+            "data-pipeline/data06/recent_actions.py",
+            "data-pipeline/data06/redis_contract.py",
+            "data-pipeline/data06/online_features/daily_interest.py",
+            "data-pipeline/data06/bootstrap_redis.py",
+        ):
+            data_writer_keys.update(extract_rec_feat_keys(repo_root / rel))
+
+        self.assertEqual(check_key_parity(web_init_keys | web_session_keys, data_writer_keys), [])
+        tampered = set(web_init_keys) | {"rec:feat:current_sesson:{}"}
+        self.assertEqual(check_key_parity(tampered, data_writer_keys), ["rec:feat:current_sesson:{}"])
