@@ -239,10 +239,10 @@ else:
                 assert all({k:v for k,v in row.items() if k!='decision_ms'}==
                            {k:v for k,v in copies[0].items() if k!='decision_ms'} for row in copies)
             counts={}
-            for name in ('behavior_raw','silver_behavior','feature_history'):
+            for name in ('bronze_behavior','silver_behavior','feature_history'):
                 frame=spark.read.format('delta').load(str(root/name));counts[name]=frame.count()
             silver=spark.read.format('delta').load(str(root/'silver_behavior'))
-            assert counts=={'behavior_raw':16,'silver_behavior':16,'feature_history':10},counts
+            assert counts=={'bronze_behavior':16,'silver_behavior':16,'feature_history':10},counts
             assert silver.select('behavior_partition','behavior_offset').distinct().count()==16
             dump('clean-physical-rows.json',rows)
             dump('redis-final.json',states)

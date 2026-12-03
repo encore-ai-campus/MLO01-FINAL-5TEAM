@@ -1,0 +1,401 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+:: loading settings :: file = /repo/data-pipeline/data06/ivy.xml
+:: loading settings :: url = jar:file:/opt/spark/jars/ivy-2.5.3.jar!/org/apache/ivy/core/settings/ivysettings.xml
+Ivy Default Cache set to: /state/ivy/cache
+The jars for the packages stored in: /state/ivy/jars
+io.delta#delta-spark_2.13 added as a dependency
+:: resolving dependencies :: org.apache.spark#spark-submit-parent-f802bf58-1a56-4b9b-9c05-d1f8cbe12da2;1.0
+	confs: [default]
+	found io.delta#delta-spark_2.13;4.4.1 in central
+	found io.delta#delta-storage;4.4.1 in central
+	found io.unitycatalog#unitycatalog-client;0.6.0 in central
+	found org.slf4j#slf4j-api;2.0.13 in central
+	found org.apache.logging.log4j#log4j-slf4j2-impl;2.25.3 in central
+	found org.apache.logging.log4j#log4j-api;2.25.3 in central
+	found com.google.code.findbugs#jsr305;3.0.2 in central
+	found io.unitycatalog#unitycatalog-hadoop;0.6.0 in central
+	found org.apache.logging.log4j#log4j-core;2.25.3 in central
+	found io.delta#delta-kernel-api;4.4.1 in central
+	found org.roaringbitmap#RoaringBitmap;0.9.25 in central
+	found com.fasterxml.jackson.core#jackson-databind;2.13.5 in central
+	found com.fasterxml.jackson.core#jackson-annotations;2.13.5 in central
+	found com.fasterxml.jackson.core#jackson-core;2.13.5 in central
+	found com.fasterxml.jackson.datatype#jackson-datatype-jdk8;2.13.5 in central
+	found org.roaringbitmap#shims;0.9.25 in central
+	found io.delta#delta-kernel-defaults;4.4.1 in central
+	found org.apache.hadoop#hadoop-client-runtime;3.4.2 in central
+	found org.apache.parquet#parquet-hadoop;1.16.0 in central
+	found org.apache.parquet#parquet-column;1.16.0 in central
+	found org.apache.parquet#parquet-common;1.16.0 in central
+	found org.apache.parquet#parquet-format-structures;1.16.0 in central
+	found javax.annotation#javax.annotation-api;1.3.2 in central
+	found org.apache.parquet#parquet-encoding;1.16.0 in central
+	found org.locationtech.jts#jts-core;1.20.0 in central
+	found org.xerial.snappy#snappy-java;1.1.10.7 in central
+	found io.airlift#aircompressor;2.0.2 in central
+	found commons-pool#commons-pool;1.6 in central
+	found com.github.luben#zstd-jni;1.5.7-3 in central
+	found org.apache.hadoop#hadoop-client-api;3.4.2 in central
+	found commons-logging#commons-logging;1.3.0 in central
+	found org.apache.parquet#parquet-jackson;1.16.0 in central
+	found io.delta#delta-kernel-unitycatalog;4.4.1 in central
+:: resolution report :: resolve 1792ms :: artifacts dl 45ms
+	:: evicted modules:
+	org.slf4j#slf4j-api;2.0.17 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.slf4j#slf4j-api;1.7.36 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.slf4j#slf4j-api;1.7.33 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.xerial.snappy#snappy-java;1.1.10.4 by [org.xerial.snappy#snappy-java;1.1.10.7] in [default]
+	---------------------------------------------------------------------
+	|                  |            modules            ||   artifacts   |
+	|       conf       | number| search|dwnlded|evicted|| number|dwnlded|
+	---------------------------------------------------------------------
+	|      default     |   37  |   0   |   0   |   4   ||   33  |   0   |
+	---------------------------------------------------------------------
+:: retrieving :: org.apache.spark#spark-submit-parent-f802bf58-1a56-4b9b-9c05-d1f8cbe12da2
+	confs: [default]
+	0 artifacts copied, 33 already retrieved (0kB/31ms)
+26/12/03 06:33:27 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+26/12/03 06:33:35 INFO SparkContext: Running Spark version 4.2.0
+26/12/03 06:33:35 INFO SparkContext: OS info Linux, 6.6.87.2-microsoft-standard-WSL2, amd64
+26/12/03 06:33:35 INFO SparkContext: Java version 21.0.13+9-LTS
+26/12/03 06:33:35 INFO ResourceUtils: ==============================================================
+26/12/03 06:33:35 INFO ResourceUtils: No custom resources configured for spark.driver.
+26/12/03 06:33:35 INFO ResourceUtils: ==============================================================
+26/12/03 06:33:35 INFO SparkContext: Submitted application: verify-delta-contract
+26/12/03 06:33:35 INFO SecurityManager: Changing view acls to: root
+26/12/03 06:33:35 INFO SecurityManager: Changing modify acls to: root
+26/12/03 06:33:35 INFO SecurityManager: Changing view acls groups to: root
+26/12/03 06:33:35 INFO SecurityManager: Changing modify acls groups to: root
+26/12/03 06:33:35 INFO SecurityManager: SecurityManager: authentication disabled; ui acls disabled; users with view permissions: root groups with view permissions: EMPTY; users with modify permissions: root; groups with modify permissions: EMPTY; RPC SSL disabled
+26/12/03 06:33:35 INFO Utils: Successfully started service 'sparkDriver' on port 34141.
+26/12/03 06:33:36 INFO SparkEnv: Registering MapOutputTracker
+26/12/03 06:33:36 INFO SparkEnv: Registering BlockManagerMaster
+26/12/03 06:33:36 INFO BlockManagerMasterEndpoint: Using org.apache.spark.storage.DefaultTopologyMapper for getting topology information
+26/12/03 06:33:36 INFO BlockManagerMasterEndpoint: BlockManagerMasterEndpoint up
+26/12/03 06:33:36 INFO SparkEnv: Registering BlockManagerMasterHeartbeat
+26/12/03 06:33:36 INFO DiskBlockManager: Created local directory at /tmp/blockmgr-073aa53a-1c09-447b-8c89-deccf9898c8e
+26/12/03 06:33:36 INFO SparkEnv: Registering OutputCommitCoordinator
+26/12/03 06:33:36 INFO JettyUtils: Start Jetty 0.0.0.0:4040 for SparkUI
+26/12/03 06:33:36 INFO Utils: Successfully started service 'SparkUI' on port 4040.
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar at spark://74ce5ea83ba7:34141/jars/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar at spark://74ce5ea83ba7:34141/jars/io.delta_delta-storage-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar at spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar at spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar at spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar at spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar at spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar at spark://74ce5ea83ba7:34141/jars/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar at spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar at spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar at spark://74ce5ea83ba7:34141/jars/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar at spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar at spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar at spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar at spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar at spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:36 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar at spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar at spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar at spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar at spark://74ce5ea83ba7:34141/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar at spark://74ce5ea83ba7:34141/jars/io.airlift_aircompressor-2.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar at spark://74ce5ea83ba7:34141/jars/commons-pool_commons-pool-1.6.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar at spark://74ce5ea83ba7:34141/jars/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar at spark://74ce5ea83ba7:34141/jars/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar at spark://74ce5ea83ba7:34141/jars/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar at spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/commons-logging_commons-logging-1.3.0.jar at spark://74ce5ea83ba7:34141/jars/commons-logging_commons-logging-1.3.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar at spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar at file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-spark_2.13-4.4.1.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar at file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.delta_delta-storage-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-storage-4.4.1.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar at file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-api-4.4.1.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar at file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-defaults-4.4.1.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar at file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-unitycatalog-4.4.1.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar at file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-client-0.6.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar at file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar at file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.slf4j_slf4j-api-2.0.13.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar at file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar at file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-api-2.25.3.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar at file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.google.code.findbugs_jsr305-3.0.2.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar at file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-core-2.25.3.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar at file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_RoaringBitmap-0.9.25.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar at file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar at file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-core-2.13.5.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar at file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar at file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar at file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_shims-0.9.25.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar at file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-hadoop-1.16.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-column-1.16.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-format-structures-1.16.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-common-1.16.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar at file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.xerial.snappy_snappy-java-1.1.10.7.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar at file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/io.airlift_aircompressor-2.0.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.airlift_aircompressor-2.0.2.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar at file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/commons-pool_commons-pool-1.6.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-pool_commons-pool-1.6.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar at file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.github.luben_zstd-jni-1.5.7-3.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-encoding-1.16.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar at file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.locationtech.jts_jts-core-1.20.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar at file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/javax.annotation_javax.annotation-api-1.3.2.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar at file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-api-3.4.2.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/commons-logging_commons-logging-1.3.0.jar at file:///state/ivy/jars/commons-logging_commons-logging-1.3.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/commons-logging_commons-logging-1.3.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-logging_commons-logging-1.3.0.jar
+26/12/03 06:33:37 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar at file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-jackson-1.16.0.jar
+26/12/03 06:33:37 INFO ResourceProfile: Default ResourceProfile created, executor resources: Map(cores -> name: cores, amount: 1, script: , vendor: , memory -> name: memory, amount: 1024, script: , vendor: , offHeap -> name: offHeap, amount: 0, script: , vendor: ), task resources: Map(cpus -> name: cpus, amount: 1.0)
+26/12/03 06:33:37 INFO ResourceProfile: Limiting resource is cpu
+26/12/03 06:33:37 INFO ResourceProfileManager: Added ResourceProfile id: 0
+26/12/03 06:33:37 INFO SecurityManager: Changing view acls to: root
+26/12/03 06:33:37 INFO SecurityManager: Changing modify acls to: root
+26/12/03 06:33:37 INFO SecurityManager: Changing view acls groups to: root
+26/12/03 06:33:37 INFO SecurityManager: Changing modify acls groups to: root
+26/12/03 06:33:37 INFO SecurityManager: SecurityManager: authentication disabled; ui acls disabled; users with view permissions: root groups with view permissions: EMPTY; users with modify permissions: root; groups with modify permissions: EMPTY; RPC SSL disabled
+26/12/03 06:33:37 INFO Executor: Starting executor ID driver on host 74ce5ea83ba7
+26/12/03 06:33:37 INFO Executor: Running Spark version 4.2.0
+26/12/03 06:33:37 INFO Executor: OS info Linux, 6.6.87.2-microsoft-standard-WSL2, amd64
+26/12/03 06:33:37 INFO Executor: Java version 21.0.13+9-LTS
+26/12/03 06:33:37 INFO Executor: Starting executor with user classpath (userClassPathFirst = false): ''
+26/12/03 06:33:37 INFO Executor: Created or updated repl class loader org.apache.spark.util.MutableURLClassLoader@6ff18c11 for default.
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-api-4.4.1.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-client-0.6.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-api-2.25.3.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-format-structures-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/javax.annotation_javax.annotation-api-1.3.2.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-encoding-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-api-3.4.2.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.delta_delta-storage-4.4.1.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-storage-4.4.1.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_shims-0.9.25.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-core-2.25.3.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/commons-logging_commons-logging-1.3.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/commons-logging_commons-logging-1.3.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-logging_commons-logging-1.3.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_RoaringBitmap-0.9.25.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-hadoop-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/commons-pool_commons-pool-1.6.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-pool_commons-pool-1.6.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-common-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-defaults-4.4.1.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.xerial.snappy_snappy-java-1.1.10.7.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.github.luben_zstd-jni-1.5.7-3.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-core-2.13.5.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-column-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.locationtech.jts_jts-core-1.20.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.slf4j_slf4j-api-2.0.13.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/io.airlift_aircompressor-2.0.2.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.airlift_aircompressor-2.0.2.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.google.code.findbugs_jsr305-3.0.2.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:37 INFO Utils: /state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-jackson-1.16.0.jar
+26/12/03 06:33:37 INFO Executor: Fetching file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: /state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar
+26/12/03 06:33:38 INFO Executor: Fetching file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: /state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-unitycatalog-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Fetching file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: /state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-spark_2.13-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO TransportClientFactory: Successfully created connection to 74ce5ea83ba7/172.17.0.9:34141 after 61 ms (0 ms spent in bootstraps)
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp5062532918424200981.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp5062532918424200981.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-core-2.25.3.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-core-2.25.3.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp10662487521553246857.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp10662487521553246857.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-client-0.6.0.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-client-0.6.0.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.google.code.findbugs_jsr305-3.0.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp9498488017886242689.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp9498488017886242689.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.google.code.findbugs_jsr305-3.0.2.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.google.code.findbugs_jsr305-3.0.2.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp7405394244098120332.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp7405394244098120332.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_RoaringBitmap-0.9.25.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_RoaringBitmap-0.9.25.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-defaults-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3898698839133102602.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3898698839133102602.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-defaults-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-defaults-4.4.1.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp9594678437491469535.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp9594678437491469535.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3528855827594406691.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3528855827594406691.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-format-structures-1.16.0.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-format-structures-1.16.0.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/commons-logging_commons-logging-1.3.0.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/commons-logging_commons-logging-1.3.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp17009298957303390742.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp17009298957303390742.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-logging_commons-logging-1.3.0.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-logging_commons-logging-1.3.0.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp358772116474425281.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp358772116474425281.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-hadoop-1.16.0.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-hadoop-1.16.0.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.github.luben_zstd-jni-1.5.7-3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp10696872765467306419.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp10696872765467306419.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.github.luben_zstd-jni-1.5.7-3.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.github.luben_zstd-jni-1.5.7-3.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.slf4j_slf4j-api-2.0.13.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6269607704467490157.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6269607704467490157.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.slf4j_slf4j-api-2.0.13.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.slf4j_slf4j-api-2.0.13.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4695830405556248751.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4695830405556248751.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-unitycatalog-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-unitycatalog-4.4.1.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-spark_2.13-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp7853352584893785538.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp7853352584893785538.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-spark_2.13-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-spark_2.13-4.4.1.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp12621300457712107647.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp12621300457712107647.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-api-2.25.3.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-api-2.25.3.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-storage-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-storage-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp1642418446949837916.tmp
+26/12/03 06:33:38 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp1642418446949837916.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-storage-4.4.1.jar
+26/12/03 06:33:38 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-storage-4.4.1.jar to class loader default
+26/12/03 06:33:38 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796279614998
+26/12/03 06:33:38 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.delta_delta-kernel-api-4.4.1.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp16769414071706114941.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp16769414071706114941.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-api-4.4.1.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.delta_delta-kernel-api-4.4.1.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp5958239165579405676.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp5958239165579405676.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-core-2.13.5.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-core-2.13.5.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.airlift_aircompressor-2.0.2.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.airlift_aircompressor-2.0.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3272616926361709526.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp3272616926361709526.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.airlift_aircompressor-2.0.2.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.airlift_aircompressor-2.0.2.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp11913240281841004501.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp11913240281841004501.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-common-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp13290063561891206824.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp13290063561891206824.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-common-1.16.0.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-common-1.16.0.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-api-3.4.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6394362259850894690.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6394362259850894690.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-api-3.4.2.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-api-3.4.2.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp15278870962553871794.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp15278870962553871794.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/javax.annotation_javax.annotation-api-1.3.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4771610587770034596.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4771610587770034596.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/javax.annotation_javax.annotation-api-1.3.2.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/javax.annotation_javax.annotation-api-1.3.2.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-encoding-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4699696509586674398.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4699696509586674398.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-encoding-1.16.0.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-encoding-1.16.0.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-column-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp13824407356055146842.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp13824407356055146842.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-column-1.16.0.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-column-1.16.0.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/commons-pool_commons-pool-1.6.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/commons-pool_commons-pool-1.6.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp8896526939060441311.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp8896526939060441311.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-pool_commons-pool-1.6.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/commons-pool_commons-pool-1.6.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4561795718204331582.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4561795718204331582.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.roaringbitmap_shims-0.9.25.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp2356740554539745682.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp2356740554539745682.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_shims-0.9.25.jar
+26/12/03 06:33:39 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.roaringbitmap_shims-0.9.25.jar to class loader default
+26/12/03 06:33:39 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar with timestamp 1796279614998
+26/12/03 06:33:39 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp874137286361798967.tmp
+26/12/03 06:33:39 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp874137286361798967.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar
+26/12/03 06:33:40 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.hadoop_hadoop-client-runtime-3.4.2.jar to class loader default
+26/12/03 06:33:40 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar with timestamp 1796279614998
+26/12/03 06:33:40 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.xerial.snappy_snappy-java-1.1.10.7.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4701841507765854915.tmp
+26/12/03 06:33:40 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp4701841507765854915.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.xerial.snappy_snappy-java-1.1.10.7.jar
+26/12/03 06:33:40 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.xerial.snappy_snappy-java-1.1.10.7.jar to class loader default
+26/12/03 06:33:40 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796279614998
+26/12/03 06:33:40 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.locationtech.jts_jts-core-1.20.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp16661156341295423683.tmp
+26/12/03 06:33:40 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp16661156341295423683.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.locationtech.jts_jts-core-1.20.0.jar
+26/12/03 06:33:40 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.locationtech.jts_jts-core-1.20.0.jar to class loader default
+26/12/03 06:33:40 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796279614998
+26/12/03 06:33:40 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6107513540842037133.tmp
+26/12/03 06:33:40 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp6107513540842037133.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar
+26/12/03 06:33:40 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar to class loader default
+26/12/03 06:33:40 INFO Executor: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796279614998
+26/12/03 06:33:40 INFO Utils: Fetching spark://74ce5ea83ba7:34141/jars/org.apache.parquet_parquet-jackson-1.16.0.jar to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp969961846733316566.tmp
+26/12/03 06:33:40 INFO Utils: /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/fetchFileTemp969961846733316566.tmp has been previously copied to /tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-jackson-1.16.0.jar
+26/12/03 06:33:40 INFO Executor: Adding file:/tmp/spark-c42d957a-301c-4fd1-bcad-4ff8ab6fa373/userFiles-2f800180-b67c-4a88-8bf6-1ddd6909e26f/org.apache.parquet_parquet-jackson-1.16.0.jar to class loader default
+26/12/03 06:33:40 INFO Utils: Successfully started service 'org.apache.spark.network.netty.NettyBlockTransferService' on port 40321.
+26/12/03 06:33:40 INFO NettyBlockTransferService: Server created on 74ce5ea83ba7:40321
+26/12/03 06:33:40 INFO BlockManager: Using org.apache.spark.storage.RandomBlockReplicationPolicy for block replication policy
+26/12/03 06:33:40 INFO BlockManagerMaster: Registering BlockManager BlockManagerId(driver, 74ce5ea83ba7, 40321, None)
+26/12/03 06:33:40 INFO BlockManagerMasterEndpoint: Registering block manager 74ce5ea83ba7:40321 with 434.4 MiB RAM, BlockManagerId(driver, 74ce5ea83ba7, 40321, None)
+26/12/03 06:33:40 INFO BlockManagerMaster: Registered BlockManager BlockManagerId(driver, 74ce5ea83ba7, 40321, None)
+26/12/03 06:33:40 INFO BlockManager: Initialized BlockManager: BlockManagerId(driver, 74ce5ea83ba7, 40321, None)
+26/12/03 06:34:10 WARN SparkStringUtils: Truncated the string representation of a plan since it was too large. This behavior can be adjusted by setting 'spark.sql.debug.maxToStringFields'.
+DELTA_96_VERIFIED {"bronze_behavior": 6, "silver_behavior": 6, "feature_history": 3, "feedback_raw": 3, "action_batch_retry_extra_rows": 0, "feedback_duplicate_extra_rows": 0, "deterministic_judge_fields": true, "incremental_feature_state": true, "live_bronze_rows": 1, "live_silver_rows": 1, "live_retry_extra_rows": 0, "delta_versions": {"silver_behavior": 2}, "folder_matches_audit_table": true}

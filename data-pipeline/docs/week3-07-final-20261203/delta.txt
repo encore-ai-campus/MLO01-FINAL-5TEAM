@@ -1,0 +1,260 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+:: loading settings :: file = /opt/data06/ivy.xml
+:: loading settings :: url = jar:file:/opt/spark/jars/ivy-2.5.3.jar!/org/apache/ivy/core/settings/ivysettings.xml
+Ivy Default Cache set to: /state/ivy/cache
+The jars for the packages stored in: /state/ivy/jars
+io.delta#delta-spark_2.13 added as a dependency
+org.apache.spark#spark-sql-kafka-0-10_2.13 added as a dependency
+org.apache.hadoop#hadoop-aws added as a dependency
+software.amazon.awssdk#bundle added as a dependency
+:: resolving dependencies :: org.apache.spark#spark-submit-parent-561d7d94-b852-4e6a-8242-b999125a4580;1.0
+	confs: [default]
+	found io.delta#delta-spark_2.13;4.4.1 in central
+	found io.delta#delta-storage;4.4.1 in central
+	found io.unitycatalog#unitycatalog-client;0.6.0 in central
+	found org.slf4j#slf4j-api;2.0.13 in central
+	found org.apache.logging.log4j#log4j-slf4j2-impl;2.25.3 in central
+	found org.apache.logging.log4j#log4j-api;2.25.3 in central
+	found com.google.code.findbugs#jsr305;3.0.2 in central
+	found io.unitycatalog#unitycatalog-hadoop;0.6.0 in central
+	found org.apache.logging.log4j#log4j-core;2.25.3 in central
+	found io.delta#delta-kernel-api;4.4.1 in central
+	found org.roaringbitmap#RoaringBitmap;0.9.25 in central
+	found com.fasterxml.jackson.core#jackson-databind;2.13.5 in central
+	found com.fasterxml.jackson.core#jackson-annotations;2.13.5 in central
+	found com.fasterxml.jackson.core#jackson-core;2.13.5 in central
+	found com.fasterxml.jackson.datatype#jackson-datatype-jdk8;2.13.5 in central
+	found org.roaringbitmap#shims;0.9.25 in central
+	found io.delta#delta-kernel-defaults;4.4.1 in central
+	found org.apache.hadoop#hadoop-client-runtime;3.4.2 in central
+	found org.apache.parquet#parquet-hadoop;1.16.0 in central
+	found org.apache.parquet#parquet-column;1.16.0 in central
+	found org.apache.parquet#parquet-common;1.16.0 in central
+	found org.apache.parquet#parquet-format-structures;1.16.0 in central
+	found javax.annotation#javax.annotation-api;1.3.2 in central
+	found org.apache.parquet#parquet-encoding;1.16.0 in central
+	found org.locationtech.jts#jts-core;1.20.0 in central
+	found org.xerial.snappy#snappy-java;1.1.10.7 in central
+	found io.airlift#aircompressor;2.0.2 in central
+	found commons-pool#commons-pool;1.6 in central
+	found com.github.luben#zstd-jni;1.5.7-3 in central
+	found org.apache.hadoop#hadoop-client-api;3.4.2 in central
+	found commons-logging#commons-logging;1.3.0 in central
+	found org.apache.parquet#parquet-jackson;1.16.0 in central
+	found io.delta#delta-kernel-unitycatalog;4.4.1 in central
+	found org.apache.spark#spark-sql-kafka-0-10_2.13;4.2.0 in central
+	found org.apache.spark#spark-token-provider-kafka-0-10_2.13;4.2.0 in central
+	found org.apache.kafka#kafka-clients;3.9.2 in central
+	found at.yawk.lz4#lz4-java;1.11.0 in central
+	found org.xerial.snappy#snappy-java;1.1.10.8 in central
+	found org.apache.hadoop#hadoop-client-runtime;3.5.0 in central
+	found org.apache.hadoop#hadoop-client-api;3.5.0 in central
+	found org.scala-lang.modules#scala-parallel-collections_2.13;1.2.0 in central
+	found org.apache.commons#commons-pool2;2.13.1 in central
+	found org.apache.hadoop#hadoop-aws;3.5.0 in central
+	found software.amazon.awssdk#bundle;2.35.4 in central
+	found software.amazon.s3.analyticsaccelerator#analyticsaccelerator-s3;1.3.1 in central
+	found org.wildfly.openssl#wildfly-openssl;2.2.5.Final in central
+:: resolution report :: resolve 570ms :: artifacts dl 11ms
+	:: evicted modules:
+	org.slf4j#slf4j-api;2.0.17 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.slf4j#slf4j-api;1.7.36 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.apache.hadoop#hadoop-client-runtime;3.4.2 by [org.apache.hadoop#hadoop-client-runtime;3.5.0] in [default]
+	org.slf4j#slf4j-api;1.7.33 by [org.slf4j#slf4j-api;2.0.13] in [default]
+	org.xerial.snappy#snappy-java;1.1.10.7 by [org.xerial.snappy#snappy-java;1.1.10.8] in [default]
+	org.apache.hadoop#hadoop-client-api;3.4.2 by [org.apache.hadoop#hadoop-client-api;3.5.0] in [default]
+	org.xerial.snappy#snappy-java;1.1.10.4 by [org.xerial.snappy#snappy-java;1.1.10.7] in [default]
+	commons-logging#commons-logging;1.3.0 transitively in [default]
+	com.google.code.findbugs#jsr305;3.0.0 by [com.google.code.findbugs#jsr305;3.0.2] in [default]
+	---------------------------------------------------------------------
+	|                  |            modules            ||   artifacts   |
+	|       conf       | number| search|dwnlded|evicted|| number|dwnlded|
+	---------------------------------------------------------------------
+	|      default     |   51  |   0   |   0   |   9   ||   42  |   0   |
+	---------------------------------------------------------------------
+:: retrieving :: org.apache.spark#spark-submit-parent-561d7d94-b852-4e6a-8242-b999125a4580
+	confs: [default]
+	0 artifacts copied, 42 already retrieved (0kB/7ms)
+26/12/03 06:49:17 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+26/12/03 06:49:19 INFO SparkContext: Running Spark version 4.2.0
+26/12/03 06:49:19 INFO SparkContext: OS info Linux, 7.0.0-44-generic, amd64
+26/12/03 06:49:19 INFO SparkContext: Java version 21.0.13+9-LTS
+26/12/03 06:49:19 INFO ResourceUtils: ==============================================================
+26/12/03 06:49:19 INFO ResourceUtils: No custom resources configured for spark.driver.
+26/12/03 06:49:19 INFO ResourceUtils: ==============================================================
+26/12/03 06:49:19 INFO SparkContext: Submitted application: data-06-delta
+26/12/03 06:49:19 INFO SecurityManager: Changing view acls to: sparkvm
+26/12/03 06:49:19 INFO SecurityManager: Changing modify acls to: sparkvm
+26/12/03 06:49:19 INFO SecurityManager: Changing view acls groups to: sparkvm
+26/12/03 06:49:19 INFO SecurityManager: Changing modify acls groups to: sparkvm
+26/12/03 06:49:19 INFO SecurityManager: SecurityManager: authentication disabled; ui acls disabled; users with view permissions: sparkvm groups with view permissions: EMPTY; users with modify permissions: sparkvm; groups with modify permissions: EMPTY; RPC SSL disabled
+26/12/03 06:49:19 INFO Utils: Successfully started service 'sparkDriver' on port 37013.
+26/12/03 06:49:19 INFO SparkEnv: Registering MapOutputTracker
+26/12/03 06:49:19 INFO SparkEnv: Registering BlockManagerMaster
+26/12/03 06:49:19 INFO BlockManagerMasterEndpoint: Using org.apache.spark.storage.DefaultTopologyMapper for getting topology information
+26/12/03 06:49:19 INFO BlockManagerMasterEndpoint: BlockManagerMasterEndpoint up
+26/12/03 06:49:19 INFO SparkEnv: Registering BlockManagerMasterHeartbeat
+26/12/03 06:49:19 INFO DiskBlockManager: Created local directory at /tmp/blockmgr-b94dc02c-cedd-4be4-8b88-532b698f112a
+26/12/03 06:49:19 INFO SparkEnv: Registering OutputCommitCoordinator
+26/12/03 06:49:20 INFO JettyUtils: Start Jetty 192.168.0.230:4040 for SparkUI
+26/12/03 06:49:20 INFO Utils: Successfully started service 'SparkUI' on port 4040.
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar at spark://192.168.0.230:37013/jars/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar at spark://192.168.0.230:37013/jars/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.hadoop_hadoop-aws-3.5.0.jar at spark://192.168.0.230:37013/jars/org.apache.hadoop_hadoop-aws-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/software.amazon.awssdk_bundle-2.35.4.jar at spark://192.168.0.230:37013/jars/software.amazon.awssdk_bundle-2.35.4.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar at spark://192.168.0.230:37013/jars/io.delta_delta-storage-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar at spark://192.168.0.230:37013/jars/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar at spark://192.168.0.230:37013/jars/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar at spark://192.168.0.230:37013/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar at spark://192.168.0.230:37013/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar at spark://192.168.0.230:37013/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar at spark://192.168.0.230:37013/jars/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar at spark://192.168.0.230:37013/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar at spark://192.168.0.230:37013/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar at spark://192.168.0.230:37013/jars/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar at spark://192.168.0.230:37013/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar at spark://192.168.0.230:37013/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar at spark://192.168.0.230:37013/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar at spark://192.168.0.230:37013/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar at spark://192.168.0.230:37013/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar at spark://192.168.0.230:37013/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar at spark://192.168.0.230:37013/jars/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar at spark://192.168.0.230:37013/jars/io.airlift_aircompressor-2.0.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar at spark://192.168.0.230:37013/jars/commons-pool_commons-pool-1.6.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar at spark://192.168.0.230:37013/jars/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar at spark://192.168.0.230:37013/jars/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar at spark://192.168.0.230:37013/jars/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar at spark://192.168.0.230:37013/jars/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar at spark://192.168.0.230:37013/jars/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar at spark://192.168.0.230:37013/jars/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.kafka_kafka-clients-3.9.2.jar at spark://192.168.0.230:37013/jars/org.apache.kafka_kafka-clients-3.9.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.commons_commons-pool2-2.13.1.jar at spark://192.168.0.230:37013/jars/org.apache.commons_commons-pool2-2.13.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar at spark://192.168.0.230:37013/jars/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/at.yawk.lz4_lz4-java-1.11.0.jar at spark://192.168.0.230:37013/jars/at.yawk.lz4_lz4-java-1.11.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.8.jar at spark://192.168.0.230:37013/jars/org.xerial.snappy_snappy-java-1.1.10.8.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.5.0.jar at spark://192.168.0.230:37013/jars/org.apache.hadoop_hadoop-client-api-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar at spark://192.168.0.230:37013/jars/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added JAR file:///state/ivy/jars/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar at spark://192.168.0.230:37013/jars/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/releases/vm194-a8070381c8/pipeline.zip at spark://192.168.0.230:37013/files/pipeline.zip with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/releases/vm194-a8070381c8/pipeline.zip to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/pipeline.zip
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar at spark://192.168.0.230:37013/files/io.delta_delta-spark_2.13-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.delta_delta-spark_2.13-4.4.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.delta_delta-spark_2.13-4.4.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar at spark://192.168.0.230:37013/files/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.spark_spark-sql-kafka-0-10_2.13-4.2.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.hadoop_hadoop-aws-3.5.0.jar at spark://192.168.0.230:37013/files/org.apache.hadoop_hadoop-aws-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.hadoop_hadoop-aws-3.5.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.hadoop_hadoop-aws-3.5.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/software.amazon.awssdk_bundle-2.35.4.jar at spark://192.168.0.230:37013/files/software.amazon.awssdk_bundle-2.35.4.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/software.amazon.awssdk_bundle-2.35.4.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/software.amazon.awssdk_bundle-2.35.4.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-storage-4.4.1.jar at spark://192.168.0.230:37013/files/io.delta_delta-storage-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.delta_delta-storage-4.4.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.delta_delta-storage-4.4.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar at spark://192.168.0.230:37013/files/io.delta_delta-kernel-api-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-api-4.4.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.delta_delta-kernel-api-4.4.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar at spark://192.168.0.230:37013/files/io.delta_delta-kernel-defaults-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-defaults-4.4.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.delta_delta-kernel-defaults-4.4.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar at spark://192.168.0.230:37013/files/io.delta_delta-kernel-unitycatalog-4.4.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.delta_delta-kernel-unitycatalog-4.4.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.delta_delta-kernel-unitycatalog-4.4.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar at spark://192.168.0.230:37013/files/io.unitycatalog_unitycatalog-client-0.6.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.unitycatalog_unitycatalog-client-0.6.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.unitycatalog_unitycatalog-client-0.6.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar at spark://192.168.0.230:37013/files/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.unitycatalog_unitycatalog-hadoop-0.6.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar at spark://192.168.0.230:37013/files/org.slf4j_slf4j-api-2.0.13.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.slf4j_slf4j-api-2.0.13.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.slf4j_slf4j-api-2.0.13.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar at spark://192.168.0.230:37013/files/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.logging.log4j_log4j-slf4j2-impl-2.25.3.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar at spark://192.168.0.230:37013/files/org.apache.logging.log4j_log4j-api-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-api-2.25.3.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.logging.log4j_log4j-api-2.25.3.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar at spark://192.168.0.230:37013/files/com.google.code.findbugs_jsr305-3.0.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.google.code.findbugs_jsr305-3.0.2.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.google.code.findbugs_jsr305-3.0.2.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar at spark://192.168.0.230:37013/files/org.apache.logging.log4j_log4j-core-2.25.3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.logging.log4j_log4j-core-2.25.3.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.logging.log4j_log4j-core-2.25.3.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar at spark://192.168.0.230:37013/files/org.roaringbitmap_RoaringBitmap-0.9.25.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.roaringbitmap_RoaringBitmap-0.9.25.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.roaringbitmap_RoaringBitmap-0.9.25.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar at spark://192.168.0.230:37013/files/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.fasterxml.jackson.core_jackson-databind-2.13.5.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar at spark://192.168.0.230:37013/files/com.fasterxml.jackson.core_jackson-core-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-core-2.13.5.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.fasterxml.jackson.core_jackson-core-2.13.5.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar at spark://192.168.0.230:37013/files/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.fasterxml.jackson.core_jackson-annotations-2.13.5.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar at spark://192.168.0.230:37013/files/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.fasterxml.jackson.datatype_jackson-datatype-jdk8-2.13.5.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar at spark://192.168.0.230:37013/files/org.roaringbitmap_shims-0.9.25.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.roaringbitmap_shims-0.9.25.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.roaringbitmap_shims-0.9.25.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-hadoop-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-hadoop-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-hadoop-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-column-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-column-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-column-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-format-structures-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-format-structures-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-format-structures-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-common-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-common-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-common-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/io.airlift_aircompressor-2.0.2.jar at spark://192.168.0.230:37013/files/io.airlift_aircompressor-2.0.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/io.airlift_aircompressor-2.0.2.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/io.airlift_aircompressor-2.0.2.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/commons-pool_commons-pool-1.6.jar at spark://192.168.0.230:37013/files/commons-pool_commons-pool-1.6.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/commons-pool_commons-pool-1.6.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/commons-pool_commons-pool-1.6.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar at spark://192.168.0.230:37013/files/com.github.luben_zstd-jni-1.5.7-3.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/com.github.luben_zstd-jni-1.5.7-3.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/com.github.luben_zstd-jni-1.5.7-3.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-encoding-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-encoding-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-encoding-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar at spark://192.168.0.230:37013/files/org.locationtech.jts_jts-core-1.20.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.locationtech.jts_jts-core-1.20.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.locationtech.jts_jts-core-1.20.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar at spark://192.168.0.230:37013/files/javax.annotation_javax.annotation-api-1.3.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/javax.annotation_javax.annotation-api-1.3.2.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/javax.annotation_javax.annotation-api-1.3.2.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar at spark://192.168.0.230:37013/files/org.apache.parquet_parquet-jackson-1.16.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.parquet_parquet-jackson-1.16.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.parquet_parquet-jackson-1.16.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar at spark://192.168.0.230:37013/files/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.spark_spark-token-provider-kafka-0-10_2.13-4.2.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar at spark://192.168.0.230:37013/files/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.scala-lang.modules_scala-parallel-collections_2.13-1.2.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.kafka_kafka-clients-3.9.2.jar at spark://192.168.0.230:37013/files/org.apache.kafka_kafka-clients-3.9.2.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.kafka_kafka-clients-3.9.2.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.kafka_kafka-clients-3.9.2.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.commons_commons-pool2-2.13.1.jar at spark://192.168.0.230:37013/files/org.apache.commons_commons-pool2-2.13.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.commons_commons-pool2-2.13.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.commons_commons-pool2-2.13.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar at spark://192.168.0.230:37013/files/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.hadoop_hadoop-client-runtime-3.5.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/at.yawk.lz4_lz4-java-1.11.0.jar at spark://192.168.0.230:37013/files/at.yawk.lz4_lz4-java-1.11.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/at.yawk.lz4_lz4-java-1.11.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/at.yawk.lz4_lz4-java-1.11.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.8.jar at spark://192.168.0.230:37013/files/org.xerial.snappy_snappy-java-1.1.10.8.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.xerial.snappy_snappy-java-1.1.10.8.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.xerial.snappy_snappy-java-1.1.10.8.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.5.0.jar at spark://192.168.0.230:37013/files/org.apache.hadoop_hadoop-client-api-3.5.0.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.apache.hadoop_hadoop-client-api-3.5.0.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.apache.hadoop_hadoop-client-api-3.5.0.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar at spark://192.168.0.230:37013/files/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/software.amazon.s3.analyticsaccelerator_analyticsaccelerator-s3-1.3.1.jar
+26/12/03 06:49:20 INFO SparkContext: Added file file:///state/ivy/jars/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar at spark://192.168.0.230:37013/files/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar with timestamp 1796280559544
+26/12/03 06:49:20 INFO Utils: Copying /state/ivy/jars/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar to /tmp/spark-070243b1-9652-4438-8403-f6738c5d9c68/userFiles-b6f57546-e4c3-4c7c-a388-1847b7ffe8a9/org.wildfly.openssl_wildfly-openssl-2.2.5.Final.jar
+26/12/03 06:49:20 INFO ResourceProfile: Default ResourceProfile created, executor resources: Map(cores -> name: cores, amount: 1, script: , vendor: , memory -> name: memory, amount: 768, script: , vendor: , offHeap -> name: offHeap, amount: 0, script: , vendor: ), task resources: Map(cpus -> name: cpus, amount: 1.0)
+26/12/03 06:49:20 INFO ResourceProfile: Limiting resource is cpus at 1 tasks per executor
+26/12/03 06:49:20 INFO ResourceProfileManager: Added ResourceProfile id: 0
+26/12/03 06:49:20 INFO SecurityManager: Changing view acls to: sparkvm
+26/12/03 06:49:20 INFO SecurityManager: Changing modify acls to: sparkvm
+26/12/03 06:49:20 INFO SecurityManager: Changing view acls groups to: sparkvm
+26/12/03 06:49:20 INFO SecurityManager: Changing modify acls groups to: sparkvm
+26/12/03 06:49:20 INFO SecurityManager: SecurityManager: authentication disabled; ui acls disabled; users with view permissions: sparkvm groups with view permissions: EMPTY; users with modify permissions: sparkvm; groups with modify permissions: EMPTY; RPC SSL disabled
+26/12/03 06:49:20 INFO StandaloneAppClient$ClientEndpoint: Connecting to master spark://192.168.0.230:7077...
+26/12/03 06:49:20 INFO TransportClientFactory: Successfully created connection to /192.168.0.230:7077 after 21 ms (0 ms spent in bootstraps)
+26/12/03 06:49:20 INFO StandaloneSchedulerBackend: Connected to Spark cluster with app ID app-20261203064920-0077
+26/12/03 06:49:20 INFO StandaloneAppClient$ClientEndpoint: Executor added: app-20261203064920-0077/0 on worker-20261203001137-192.168.0.234-46739 (192.168.0.234:46739) with 1 core(s)
+26/12/03 06:49:20 INFO StandaloneSchedulerBackend: Granted executor ID app-20261203064920-0077/0 on hostPort 192.168.0.234:46739 with 1 core(s), 768.0 MiB RAM
+26/12/03 06:49:20 INFO StandaloneAppClient$ClientEndpoint: Executor added: app-20261203064920-0077/1 on worker-20261201045250-192.168.0.231-42517 (192.168.0.231:42517) with 1 core(s)
+26/12/03 06:49:20 INFO StandaloneSchedulerBackend: Granted executor ID app-20261203064920-0077/1 on hostPort 192.168.0.231:42517 with 1 core(s), 768.0 MiB RAM
+26/12/03 06:49:20 INFO Utils: Successfully started service 'org.apache.spark.network.netty.NettyBlockTransferService' on port 33563.
+26/12/03 06:49:20 INFO NettyBlockTransferService: Server created on 192.168.0.230:33563
+26/12/03 06:49:20 INFO BlockManager: Using org.apache.spark.storage.RandomBlockReplicationPolicy for block replication policy
+26/12/03 06:49:20 INFO BlockManagerMaster: Registering BlockManager BlockManagerId(driver, 192.168.0.230, 33563, None)
+26/12/03 06:49:20 INFO BlockManagerMasterEndpoint: Registering block manager 192.168.0.230:33563 with 434.4 MiB RAM, BlockManagerId(driver, 192.168.0.230, 33563, None)
+26/12/03 06:49:20 INFO BlockManagerMaster: Registered BlockManager BlockManagerId(driver, 192.168.0.230, 33563, None)
+26/12/03 06:49:20 INFO BlockManager: Initialized BlockManager: BlockManagerId(driver, 192.168.0.230, 33563, None)
+26/12/03 06:49:20 INFO StandaloneAppClient$ClientEndpoint: Executor updated: app-20261203064920-0077/0 is now RUNNING
+26/12/03 06:49:20 INFO StandaloneAppClient$ClientEndpoint: Executor updated: app-20261203064920-0077/1 is now RUNNING
+26/12/03 06:49:21 INFO StandaloneSchedulerBackend: SchedulerBackend is ready for scheduling beginning after reached minRegisteredResourcesRatio: 0.0
+DATA06_DELTA_CONFIG {"max_offsets_per_trigger": 1000, "subscribed_topics": ["vm194-a8070381c8-behavior", "vm194-a8070381c8-clean"], "trigger": "30 seconds"}
+DATA06_CHECKPOINT {"run_id": "vm194-a8070381c8", "namespace": "split", "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/vm194-a8070381c8/split/vm194-a8070381c8/delta-checkpoint"}
+SLF4J: Failed to load class "org.slf4j.impl.StaticLoggerBinder".
+SLF4J: Defaulting to no-operation (NOP) logger implementation
+SLF4J: See http://www.slf4j.org/codes.html#StaticLoggerBinder for further details.
+26/12/03 06:49:57 WARN SparkStringUtils: Truncated the string representation of a plan since it was too large. This behavior can be adjusted by setting 'spark.sql.debug.maxToStringFields'.

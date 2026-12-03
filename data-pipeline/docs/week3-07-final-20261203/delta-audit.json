@@ -1,0 +1,28 @@
+{
+  "complete": true,
+  "run_id": "vm194-a8070381c8",
+  "tables": {
+    "bronze_behavior": {
+      "version": 2,
+      "rows": 576,
+      "unique_event_ids": 576,
+      "unique_positions": 576
+    },
+    "silver_behavior": {
+      "version": 2,
+      "rows": 576,
+      "unique_event_ids": 576,
+      "unique_positions": 576
+    },
+    "feature_history": {
+      "version": 2,
+      "rows": 576,
+      "unique_event_ids": 576,
+      "unique_positions": 576
+    }
+  },
+  "delta_missing": 0,
+  "delta_duplicate": 0,
+  "old_behavior_raw_folder_exists": false,
+  "scope": "576-event bounded committed JSON Delta logs, after successful writer exit"
+}
