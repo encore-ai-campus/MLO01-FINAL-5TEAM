@@ -42,9 +42,26 @@ def visit_events(connection, visit):
 
 
 def replay_timestamp(value):
-    parsed = datetime.fromisoformat(value)
+    parsed = datetime.fromisoformat(value.replace('Z', '+00:00')) if isinstance(value, str) else value
     # Spark's local Delta inspect uses an explicitly UTC SQL session.
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def normalize_prediction(log):
+    """Read team Delta columns; retain legacy names only when the new key is absent.
+
+    request_id is nullable and is never the identity of a prediction. V2 wire
+    fields must first go through delta_contract.feedback_record at ingestion.
+    """
+    result = dict(log)
+    for current, legacy in (('replay_time_utc', 'replay_time'),
+                            ('conversion_model_version', 'model_version'),
+                            ('purchase_probability', 'prediction_probability')):
+        if current not in result and legacy in result:
+            result[current] = result[legacy]
+    if result.get('replay_time_utc') is None:
+        raise ValueError('PREDICTION_TIME_REQUIRED')
+    return result
 
 
 def marked_late_visits(visits, records):
@@ -117,13 +134,14 @@ def build_labels(logs, visits, database, *, late_records=()):
         for log in logs:
             if log['log_type'] != 'prediction':
                 continue
+            log = normalize_prediction(log)
             key = (log['replay_run_id'], log['prediction_id'])
             if not all(key) or key in keys:
                 raise ValueError(f'Missing or duplicate prediction key: {key}')
             keys.add(key)
             visit_id = log['session_id']
             visit = visits.get(visit_id)
-            predicted = replay_timestamp(log['replay_time'])
+            predicted = replay_timestamp(log['replay_time_utc'])
             eligible = (log['source'] == 'replay' and visit and visit['is_closed']
                         and log['user_id'] == str(visit['user_id'])
                         and visit['started_at'] <= predicted < visit['closed_at'])
@@ -134,10 +152,10 @@ def build_labels(logs, visits, database, *, late_records=()):
             label, state, reason, purchase = classify(log, predicted, visit, histories.get(visit_id, ()),
                                                       has_late_events=has_late_events)
             result.append({
-                'replay_run_id': key[0], 'prediction_id': key[1], 'request_id': log['request_id'],
+                'replay_run_id': key[0], 'prediction_id': key[1], 'request_id': log.get('request_id'),
                 'visit_id': visit_id, 'user_id': log['user_id'], 'source': log['source'],
-                'predicted_at': predicted, 'model_version': log['model_version'],
-                'prediction_probability': log['prediction_probability'],
+                'predicted_at': predicted, 'model_version': log.get('conversion_model_version'),
+                'prediction_probability': log.get('purchase_probability'),
                 'label': label, 'status': state, 'reason': reason,
                 'visit_closed_at': visit['closed_at'] if state == 'final' else None,
                 'first_purchase_after_prediction_at': purchase,

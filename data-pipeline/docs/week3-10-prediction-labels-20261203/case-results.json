@@ -1,0 +1,212 @@
+[
+  {
+    "case": "purchased-after-prediction",
+    "expected": [
+      1,
+      "final",
+      null
+    ],
+    "actual": [
+      1,
+      "final",
+      null
+    ],
+    "passed": true
+  },
+  {
+    "case": "confirmed-no-purchase",
+    "expected": [
+      0,
+      "final",
+      null
+    ],
+    "actual": [
+      0,
+      "final",
+      null
+    ],
+    "passed": true
+  },
+  {
+    "case": "open-session",
+    "expected": [
+      null,
+      "pending",
+      "visit_open"
+    ],
+    "actual": [
+      null,
+      "pending",
+      "visit_open"
+    ],
+    "passed": true
+  },
+  {
+    "case": "late-session",
+    "expected": [
+      null,
+      "excluded",
+      "late_event_in_visit"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "late_event_in_visit"
+    ],
+    "passed": true
+  },
+  {
+    "case": "web",
+    "expected": [
+      null,
+      "excluded",
+      "web"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "web"
+    ],
+    "passed": true
+  },
+  {
+    "case": "loadtest",
+    "expected": [
+      null,
+      "excluded",
+      "loadtest"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "loadtest"
+    ],
+    "passed": true
+  },
+  {
+    "case": "other-user",
+    "expected": [
+      null,
+      "excluded",
+      "user_mismatch"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "user_mismatch"
+    ],
+    "passed": true
+  },
+  {
+    "case": "missing-session",
+    "expected": [
+      null,
+      "pending",
+      "visit_not_found"
+    ],
+    "actual": [
+      null,
+      "pending",
+      "visit_not_found"
+    ],
+    "passed": true
+  },
+  {
+    "case": "foreign-run",
+    "expected": [
+      null,
+      "pending",
+      "visit_not_found"
+    ],
+    "actual": [
+      null,
+      "pending",
+      "visit_not_found"
+    ],
+    "passed": true
+  },
+  {
+    "case": "same-purchase-time",
+    "expected": [
+      null,
+      "excluded",
+      "purchase_at_prediction_time"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "purchase_at_prediction_time"
+    ],
+    "passed": true
+  },
+  {
+    "case": "before-session",
+    "expected": [
+      null,
+      "excluded",
+      "outside_observed_visit"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "outside_observed_visit"
+    ],
+    "passed": true
+  },
+  {
+    "case": "at-session-close",
+    "expected": [
+      null,
+      "excluded",
+      "outside_observed_visit"
+    ],
+    "actual": [
+      null,
+      "excluded",
+      "outside_observed_visit"
+    ],
+    "passed": true
+  },
+  {
+    "case": "completion--1",
+    "expected": [
+      null,
+      "pending",
+      "completion_boundary_not_past_close"
+    ],
+    "actual": [
+      null,
+      "pending",
+      "completion_boundary_not_past_close"
+    ],
+    "passed": true
+  },
+  {
+    "case": "completion-0",
+    "expected": [
+      null,
+      "pending",
+      "completion_boundary_not_past_close"
+    ],
+    "actual": [
+      null,
+      "pending",
+      "completion_boundary_not_past_close"
+    ],
+    "passed": true
+  },
+  {
+    "case": "completion-1",
+    "expected": [
+      0,
+      "final",
+      null
+    ],
+    "actual": [
+      0,
+      "final",
+      null
+    ],
+    "passed": true
+  }
+]
