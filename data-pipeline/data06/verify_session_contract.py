@@ -1,5 +1,6 @@
 """Exercise PM-11 action contracts on two Kafka partitions, Spark, and Redis."""
 import json
+from user_state_storage import load_user_state
 import os
 import subprocess
 from collections import Counter
@@ -126,7 +127,7 @@ def verify():
         assert state['feature_revision'] == f'{run_id}:0:3', state
         load_current = client.hgetall(f'rec:feat:current_session:{load_session}')
         assert load_current['processed_position'] == f'{run_id}:1:2', load_current
-        features = json.loads(client.get(f'data06:{run_id}:user:{browser}'))['features']
+        features = load_user_state(client.get(f'data06:{run_id}:user:{browser}'))['features']
         assert features['event_count'] == 4
         # Another Spark launch reads from its Redis checkpoint. This accepted row goes into a new session.
         send(action_topic, [last_case], expected)

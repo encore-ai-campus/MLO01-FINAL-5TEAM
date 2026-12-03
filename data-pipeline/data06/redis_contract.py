@@ -1,6 +1,7 @@
 """Run-scoped Redis keys and common payloads for online feature state."""
 import json
 from datetime import datetime, timezone
+from user_state_storage import dump_user_state, load_user_state
 
 
 def run_prefix(run_id):
@@ -47,9 +48,11 @@ def replace_values(client, run_id, values, *, require_empty=False):
         for key in old:
             pipeline.delete(key)
         for key, value in values.items():
-            pipeline.set(key, json.dumps(value, sort_keys=True))
+            pipeline.set(key, dump_user_state(value) if key.startswith(prefix + 'user:')
+                         else json.dumps(value, sort_keys=True))
         pipeline.execute()
-    restored = dict(zip(values, map(json.loads, client.mget(list(values))), strict=True)) if values else {}
+    restored = {key: (load_user_state(raw) if key.startswith(prefix + 'user:') else json.loads(raw))
+                for key, raw in zip(values, client.mget(list(values)), strict=True)} if values else {}
     if restored != values or set(client.scan_iter(match=prefix + '*')) != set(values):
         raise RuntimeError('Redis readback differs from the expected values')
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from redis_connection import connect_redis
 from online_features import _stamp, _time
 from online_features.interest import merge_interest
+from online_features.interest_storage import encode_items
 from libs.features.recommendation_interest import BASE_ITEMS, EXTRA_ITEMS, MIN_VIEWS
 
 
@@ -72,6 +73,21 @@ return 1
 """
 
 
+def prune_generations(redis, definition_version, generations):
+    """Migrate legacy three-slot values, including users absent from today's rows."""
+    version = str(definition_version)
+    retained = set(g for g in generations if g)
+    for key in redis.scan_iter(match='rec:feat:user:*:interest7d', count=500):
+        versions = json.loads(redis.get(key) or '{}')
+        if version not in versions:
+            continue
+        slots = versions[version]
+        kept = {g: slots[g] for g in slots if g in retained}
+        if kept != slots:
+            versions[version] = kept
+            redis.set(key, json.dumps(versions, separators=(',', ':')), keepttl=True)
+
+
 def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None):
     if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
         raise ValueError('Interest cutoff must be a UTC day boundary')
@@ -89,6 +105,7 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
             raise ValueError('Cannot restore an unpublished interest snapshot')
     new_generation = recovery_metadata['generation'] if recovery_metadata else uuid4().hex
     staging = f'{key}:staging:{new_generation}'
+    prune_generations(redis, definition_version, (generation, preceding))
     try:
         with redis.pipeline(transaction=True) as pipe:
             pipe.hset(staging, '_generation', new_generation).expire(staging, 3600).execute()
@@ -112,10 +129,10 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
                 user_key = f'rec:feat:user:{row.user_id}:interest7d'
                 versions = json.loads(redis.get(user_key) or '{}')
                 slots = versions.get(str(definition_version), {})
-                versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation, preceding)
+                versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation,)
                                                      if stamp in slots}
-                versions[str(definition_version)][new_generation] = items
-                pipe.set(user_key, json.dumps(versions), ex=8 * 86400)
+                versions[str(definition_version)][new_generation] = encode_items(items)
+                pipe.set(user_key, json.dumps(versions, separators=(',', ':')), ex=8 * 86400)
                 if index % 1000 == 0:
                     pipe.execute()
             pipe.execute()

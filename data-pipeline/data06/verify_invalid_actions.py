@@ -1,6 +1,7 @@
 """Verify that invalid inputs are quarantined across a Kafka publication retry."""
 import argparse
 import json
+from user_state_storage import load_user_state
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -102,7 +103,7 @@ def verify(output):
     with redis.Redis(host='127.0.0.1', port=int(test.environment['DATA06_REDIS_PORT']),
                      decode_responses=True, socket_timeout=5) as client:
         users = compare_redis(client, test.run_id, accepted, copies)
-        state = json.loads(client.get(f'data06:{test.run_id}:user:10'))
+        state = load_user_state(client.get(f'data06:{test.run_id}:user:10'))
     assert [event['event_id'] for event in state['history']] == [event['event_id'] for event in accepted]
     progress = (folder / f'{test.run_id}-restart-redis.log').read_text(encoding='utf-8')
     assert sum(row['applied'] for row in markers(progress, 'DATA06_REDIS ')) == len(accepted)

@@ -1,5 +1,6 @@
 """Verify replay-clock expiration and Kafka partial publication against both Redis sinks."""
 import json
+from user_state_storage import load_user_state
 import os
 import subprocess
 from contextlib import closing
@@ -86,12 +87,12 @@ def verify():
             send(refined, [(1, duplicate)])
 
             wait_for(lambda: totals(log) == (4, 1), process, log)
-            direct_state = {key: json.loads(direct.get(key)) for key in direct.scan_iter(match=f'data06:{run}:user:*')}
+            direct_state = {key: load_user_state(direct.get(key)) for key in direct.scan_iter(match=f'data06:{run}:user:*')}
 
     spark('03-spark-redis', 'redis', run, action, refined, '--redis-url', 'redis://redis:6379/12')
     assert totals(output / '03-spark-redis.log') == (4, 1)
     with redis.Redis(host='127.0.0.1', port=36606, db=12, decode_responses=True, socket_timeout=5) as store:
-        spark_state = {key: json.loads(store.get(key)) for key in store.scan_iter(match=f'data06:{run}:user:*')}
+        spark_state = {key: load_user_state(store.get(key)) for key in store.scan_iter(match=f'data06:{run}:user:*')}
     for states in (direct_state, spark_state):
         assert len(states) == 2
         for user, ids in {71: [original[0][1]['event_id'], original[1][1]['event_id']],

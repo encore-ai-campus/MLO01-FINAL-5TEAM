@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+from user_state_storage import load_user_state
 import subprocess
 import sys
 import time
@@ -106,7 +107,7 @@ def wait_offsets(test, workers, phases, target, fallback=None, *, milestones=Non
 
 def snapshot(client, prefix):
     keys = sorted(set(client.scan_iter(match=prefix + '*')))
-    return {key: json.loads(value) for index in range(0, len(keys), 1000)
+    return {key: load_user_state(value) for index in range(0, len(keys), 1000)
             for key, value in zip(keys[index:index + 1000], client.mget(keys[index:index + 1000]), strict=True)}
 
 

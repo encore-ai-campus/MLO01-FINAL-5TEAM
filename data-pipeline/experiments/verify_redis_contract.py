@@ -17,6 +17,7 @@ from local_integration import ROOT, verify
 
 sys.path.insert(0, str(ROOT / 'data06'))
 from benchmark_refined import BOOTSTRAP, COMPOSE, ENVIRONMENT, read_topic
+from user_state_storage import load_user_state
 from redis_contract import run_prefix, user_key
 from tool_kafka import acknowledged_producer, create_topics, send_record
 from verify_recovery import expected_batch_history
@@ -64,7 +65,7 @@ def run(output, batch_history):
 
     def snapshot(client, replay_id):
         prefix = run_prefix(replay_id)
-        return {key.removeprefix(prefix): json.loads(client.get(key))
+        return {key.removeprefix(prefix): load_user_state(client.get(key))
                 for key in sorted(client.scan_iter(match=prefix + '*'))}
 
     docker('00-services', 'up', '-d', '--wait', 'kafka', 'redis')
@@ -110,7 +111,7 @@ def run(output, batch_history):
         publish(cold_run, events)
         stage('06-full-decision', cold_run, 'decision')
         stage('07-full-redis', cold_run, 'redis')
-        full = json.loads(client.get(user_key(cold_run, request['user_id'])))
+        full = load_user_state(client.get(user_key(cold_run, request['user_id'])))
         offsets = {'origin_partition', 'origin_offset', 'refined_offset'}
         assert {key: value for key, value in full.items() if key not in offsets} == (
             {key: value for key, value in after[fixed_key].items() if key not in offsets})

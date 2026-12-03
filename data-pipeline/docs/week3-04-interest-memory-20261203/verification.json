@@ -1,0 +1,159 @@
+{
+  "complete": true,
+  "run_id": "data04-memory",
+  "scope": "local 2% full pre-Nov18 bootstrap snapshot; not a live peak",
+  "source_files_read_only": true,
+  "shared_redis_modified": false,
+  "phase": "complete",
+  "input_events": 1737579,
+  "input_users": 87120,
+  "interest_users": 30401,
+  "old_single_generation": {
+    "users": 30401,
+    "bytes": 79149248,
+    "mean": 2603.508042498602,
+    "p95": 8256,
+    "maximum": 10304,
+    "generation_counts": {
+      "1": 30401
+    }
+  },
+  "new_single_generation": {
+    "users": 30401,
+    "bytes": 13270080,
+    "mean": 436.5014308739844,
+    "p95": 704,
+    "maximum": 960,
+    "generation_counts": {
+      "1": 30401
+    }
+  },
+  "interest_item_differences": 0,
+  "interest_product_list_differences": 0,
+  "max_encoded_generation_bytes": 773,
+  "old_three_publications": {
+    "users": 30401,
+    "bytes": 228278080,
+    "mean": 7508.900365119568,
+    "p95": 24640,
+    "maximum": 32832,
+    "generation_counts": {
+      "3": 30401
+    }
+  },
+  "new_three_publications": {
+    "users": 30401,
+    "bytes": 23889728,
+    "mean": 785.8204664320252,
+    "p95": 1344,
+    "maximum": 1856,
+    "generation_counts": {
+      "2": 30401
+    }
+  },
+  "bootstrap_events_processed": 1700000,
+  "old_all_keys": {
+    "key_types": {
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 228278080
+      },
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 444878592
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1711840
+      },
+      "current_session": {
+        "keys": 30,
+        "bytes": 5760
+      },
+      "session_recent": {
+        "keys": 30,
+        "bytes": 3368
+      },
+      "session_hash": {
+        "keys": 30,
+        "bytes": 34064
+      },
+      "session_events": {
+        "keys": 30,
+        "bytes": 123471
+      },
+      "session_actions": {
+        "keys": 30,
+        "bytes": 18464
+      },
+      "interest_pointer": {
+        "keys": 2,
+        "bytes": 376
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      }
+    },
+    "keys": 126058,
+    "key_bytes": 675054119,
+    "redis_used_memory": 1152325304
+  },
+  "new_all_keys": {
+    "key_types": {
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 23889728
+      },
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 444878592
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1711840
+      },
+      "current_session": {
+        "keys": 30,
+        "bytes": 5760
+      },
+      "session_recent": {
+        "keys": 30,
+        "bytes": 3368
+      },
+      "session_hash": {
+        "keys": 30,
+        "bytes": 34064
+      },
+      "session_events": {
+        "keys": 30,
+        "bytes": 123471
+      },
+      "session_actions": {
+        "keys": 30,
+        "bytes": 18464
+      },
+      "interest_pointer": {
+        "keys": 2,
+        "bytes": 376
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      }
+    },
+    "keys": 126058,
+    "key_bytes": 470665767,
+    "redis_used_memory": 1152340664
+  },
+  "total_seconds": 776.026,
+  "bootstrap_users": 87120,
+  "absent_key_types": [
+    "today_interest (bootstrap has no post-cutoff live events)",
+    "item/user batch (no batch_history provided)",
+    "browser purchases (historical data have no anonymous web actions)",
+    "consumer offsets (bootstrap before replay)"
+  ],
+  "full_population_projection_users": 1840000,
+  "projection_denominator": "interest users 30401; planning-only same cohort ratio; not measured full-user peak"
+}

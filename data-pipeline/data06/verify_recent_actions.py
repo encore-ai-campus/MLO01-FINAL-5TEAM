@@ -1,5 +1,6 @@
 """Local 19-2 integration test with the Spark decision and Kafka Redis workers."""
 import json
+from user_state_storage import load_user_state
 import os
 import subprocess
 from contextlib import contextmanager
@@ -112,7 +113,7 @@ def verify():
         with worker(output, f'{run_id}-retry', options, image_only=True) as (process, log):
             def finished():
                 last = client.get(ns(72))
-                return last and json.loads(last)['features']['last_event_id'] == edge[-1]['event_id']
+                return last and load_user_state(last)['features']['last_event_id'] == edge[-1]['event_id']
             wait_for(finished, process, log)
             actions = [json.loads(row) for row in client.lrange(session(main[0]) + ':actions', 0, -1)]
             assert [row['seq'] for row in actions] == [4, 5, 6, 7, 8]

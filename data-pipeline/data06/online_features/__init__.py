@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from redis.exceptions import RedisError
 from online_features.interest import split_interest
+from online_features.interest_storage import decode_items
 from redis_connection import feature_database
 
 __all__ = ['OnlineFeatureReadError', 'read_current_session', 'read_session_features',
@@ -137,7 +138,7 @@ async def read_session_features(redis, session_id, user_id, definition_version, 
         if user_interest and interest[3]:
             slots = json.loads(user_interest).get(str(definition_version), {})
             if interest[3] in slots:
-                interest = (json.dumps(slots[interest[3]]), *interest[1:])
+                interest = (json.dumps(decode_items(slots[interest[3]])), *interest[1:])
         recent_interest = _interest(interest, definition_version, at)
         cutoff_day = _time(interest[1]).date().isoformat() if interest[1] else days[0]
         contributions, revisions = [], {}

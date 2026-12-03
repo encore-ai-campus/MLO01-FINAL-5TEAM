@@ -16,6 +16,7 @@ from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, r
 from online_features.daily_interest import daily_interest, read_events, publish
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint, checkpoint_child, checkpoint_names, checkpoint_text
+from user_state_storage import load_user_state
 
 
 def pinned_interest_rows(spark, manifest, run_id):
@@ -227,7 +228,7 @@ def restore(spark, args, root):
                              seed_time)
         # Use the actual live writer's states, including purchase and action sequence
         # fields. Recalculating them with a second state machine loses those fields.
-        users = {name.split(':user:', 1)[1]: json.loads(client.get(name))
+        users = {name.split(':user:', 1)[1]: load_user_state(client.get(name))
                  for name in client.scan_iter(match=f'data06:{args.run_id}:user:*')}
         restore_current_sessions(client, args.run_id, users, positions, ttl)
         values = {user_key(args.run_id, user): state for user, state in users.items()}
