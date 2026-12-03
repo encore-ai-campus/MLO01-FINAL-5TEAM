@@ -1,0 +1,25 @@
+{
+  "complete": true,
+  "run_id": "reset-956cccb4",
+  "previous_keys_seeded": 14,
+  "previous_types": [
+    "session hash/actions/recent/events",
+    "current session",
+    "interest payload/pointers",
+    "user/browser purchases",
+    "internal user/batch",
+    "clock"
+  ],
+  "bootstrap_source_rows": 4,
+  "bootstrap_delta_version": 0,
+  "bootstrap_to_clock_key_differences": 0,
+  "first_request_purchase_items": [
+    "901"
+  ],
+  "first_request_interest_contains_902": true,
+  "old_poison_in_first_request": false,
+  "old_browser_purchases_absent": true,
+  "scope": "local actual Spark/Delta/Redis bootstrap and clock; full recovery/Kafka failure replay not rerun",
+  "seconds": 44.732,
+  "other_owner_source_changed": false
+}

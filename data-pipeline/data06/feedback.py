@@ -44,7 +44,6 @@ def normalize_replay_run(rows):
 def matching_fields(left, right, fields):
     return reduce(and_, (
         F.col(f'{left}.{name}').eqNullSafe(F.col(f'{right}.{name}'))
-        if name == 'replay_run_id' else F.col(f'{left}.{name}') == F.col(f'{right}.{name}')
         for name in fields
     ))
 
@@ -168,12 +167,12 @@ def inspect(spark, root):
 
 def link_feedback(rows):
     """The prediction request_id is NULL; the exposure owns the prediction link."""
-    context = ('replay_run_id', 'source', 'raw_session_id', 'session_id')
+    context = ('replay_run_id', 'source')
     clicks = rows.where("log_type='click'").alias('c')
     impressions = rows.where("log_type='impression'").alias('i')
     linked = clicks.join(impressions,
         (F.col('c.impression_id') == F.col('i.log_id'))
-        & matching_fields('c', 'i', (*context, 'request_id', 'product_id', 'position')), 'left').select(
+        & matching_fields('c', 'i', (*context, 'raw_session_id')), 'left').select(
             'c.*', F.col('i.log_id').alias('matched_impression'),
             F.col('i.prediction_id').alias('exposure_prediction_id'))
     predictions = rows.where("log_type='prediction'").select(

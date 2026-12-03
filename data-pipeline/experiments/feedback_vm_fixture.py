@@ -45,6 +45,7 @@ for index,(source,run) in enumerate(contexts):
              'user_id':None,'session_id':'fixture-session-'+str(index),'feature_revision':f'{args.run}:0:0',
              'feature_as_of_at':at,'rec_model_version':'fixture-only','is_fallback':False}
         if kind in ('impression','click'):
+            row.pop('session_id')
             row.update(product_id='2053013555631882655',position=1,impression_id=args.run+'-impression',
                        prediction_id=args.run+'-prediction-'+str(index))
         if kind=='impression':

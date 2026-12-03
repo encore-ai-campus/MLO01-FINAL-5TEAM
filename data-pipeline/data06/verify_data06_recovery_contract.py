@@ -27,6 +27,28 @@ START = datetime(2019, 11, 1, tzinfo=timezone.utc)
 OUTPUT = Path(os.getenv('VERIFY_OUTPUT', '/results'))
 
 
+def seed_previous_replay(client):
+    """Seed actual stale sessions, interests and purchases before bootstrap."""
+    old_run, marker = 'recovery-fixture-old', 'stale-product-99909999'
+    session = 'rec:feat:session:recovery-fixture-old-first'
+    client.hset('rec:clock:current', mapping={'last_run_id': old_run})
+    client.hset('rec:feat:user:v1:stale-bootstrap', mapping={'features': '{}'})
+    client.hset(session, mapping={'run_id': old_run, 'features': json.dumps({'old': marker})})
+    for suffix in (':actions', ':recent', ':events'):
+        client.rpush(session + suffix, marker)
+    client.hset('rec:feat:current_session:42', mapping={'run_id': old_run,
+        'session_id': 'recovery-fixture-old-first', 'processed_position': old_run + ':0:9'})
+    for key in ('rec:feat:user:42:purchased', 'rec:feat:browser:stale-browser:purchased'):
+        client.hset(key, mapping={'items': json.dumps({marker: START.isoformat()}), 'last_positions': '{}'})
+    client.set('rec:feat:user:42:interest7d', json.dumps({'1': {'old-generation': [{'product_id': marker}]}}))
+    client.hset('rec:feat:interest:v1', mapping={'_generation': 'old-generation',
+        '_as_of': (START-timedelta(days=1)).isoformat(), '_available_at': (START-timedelta(days=1)).isoformat()})
+    client.hset('rec:feat:interest:v1:previous', mapping={'_generation': 'older-generation'})
+    client.set(f'data06:{old_run}:user:42', json.dumps({'old': marker}))
+    client.set(f'data06:{old_run}:batch:user:42', marker)
+    return {'old_run_id': old_run, 'poison_marker': marker, 'seeded_keys': 14}
+
+
 def snapshot(client, run):
     values = {}
     for key in sorted(client.scan_iter()):
@@ -77,8 +99,7 @@ def main():
         # dedicated Redis instance. Refuse to run against a populated database.
         if client.dbsize() != 0:
             raise ValueError('Recovery verification requires an empty dedicated Redis database')
-        client.hset('rec:clock:current',mapping={'last_run_id':'recovery-fixture-old'})
-        client.hset('rec:feat:user:v1:stale-bootstrap',mapping={'features':'{}'})
+        stale_fixture = seed_previous_replay(client)
         seed_rows = [
             (-30*86400, 42, 900, 'purchase'), (-29*86400, 42, 901, 'purchase'),
             (-6*86400, 42, 902, 'cart'), (-1200, 42, 100, 'view'), (-900, 42, 100, 'view'),
@@ -216,6 +237,10 @@ def main():
                 assert set(value['purchase_history']['items'])=={'901'}
                 assert value['user_batch']['features']=={'views_30d':4,'purchases_30d':1}
                 assert '902' in {p['product_id'] for p in value['interest_products']}
+                assert stale_fixture['poison_marker'] not in json.dumps(value)
+                assert not client.exists('rec:feat:session:recovery-fixture-old-first',
+                    'rec:feat:browser:stale-browser:purchased',
+                    f"data06:{stale_fixture['old_run_id']}:user:42")
                 (OUTPUT/'first-request.json').write_text(json.dumps(value,indent=2),encoding='utf-8')
         asyncio.run(first_request())
         async def serving_probe(label):
