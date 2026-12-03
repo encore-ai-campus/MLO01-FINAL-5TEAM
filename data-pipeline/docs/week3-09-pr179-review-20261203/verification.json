@@ -1,0 +1,17 @@
+{
+  "review_items_fixed": [
+    1,
+    2
+  ],
+  "tests": 93,
+  "passed": 93,
+  "skipped": 0,
+  "tested_code_commit": "83054197aa3d0bd3207c39f20e0f24057557b03c",
+  "vm_run_id": "vm200-94bd059e9a",
+  "source_differences": 0,
+  "production_daily_publish_guard": true,
+  "fresh_sink_first_write_guard": true,
+  "shared_redis_modified": false,
+  "other_owner_source_changes": 0,
+  "official_card_done_changed": false
+}
