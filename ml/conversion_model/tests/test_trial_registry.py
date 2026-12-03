@@ -8,10 +8,30 @@ from unittest.mock import Mock
 
 from ml.conversion_model.models.logistic.model import MODEL_FORMAT, SCHEMAS
 from ml.conversion_model.models.logistic.bundle_registry import encode, fetch_bundle, purchase_payload
-from ml.trial_registry import check_relation_cutoff, read_trial, register_trial, tags_for, verify_relation
+from ml.trial_registry import check_relation_cutoff, read_trial, register_trial, registry_metrics, tags_for, verify_relation
 
 
 class TestTrialRegistry(unittest.TestCase):
+    def test_official_evaluation_names_map_without_changing_source(self):
+        source = {'recall@10': 0.5833333333333334, 'ndcg@10': 0.47864214881399675}
+        original = dict(source)
+        self.assertEqual(registry_metrics(source), {'recall_at_10': source['recall@10'], 'ndcg_at_10': source['ndcg@10']})
+        self.assertEqual(source, original)
+        purchase = {'session_weighted_ap': .23, 'session_weighted_brier': .04, 'first_coupon_sessions': 158}
+        self.assertEqual(registry_metrics(purchase), purchase)
+
+    def test_metric_name_collision_fails_even_when_values_match(self):
+        for metrics in ({'recall@10': .5, 'recall_at_10': .5}, {'ndcg@10': .4, 'ndcg_at_10': .3}):
+            with self.subTest(metrics=metrics), self.assertRaisesRegex(ValueError, 'Conflicting'):
+                tags_for('conversion_model', {**self.receipt, 'metrics': metrics})
+
+    def test_unknown_metric_name_fails_before_external_writes(self):
+        s3, client = Mock(), Mock()
+        with self.assertRaisesRegex(ValueError, 'Unsupported MLflow metric name'):
+            register_trial(s3, 'bucket', 'trial', client, 'experiment', 'conversion_model', self.model_path.parent,
+                           {**self.receipt, 'metrics': {'recall@20': .5}})
+        self.assertFalse(s3.mock_calls or client.mock_calls)
+
     def setUp(self):
         scaled, columns = SCHEMAS[MODEL_FORMAT]
         self.model_path = Path(self.enterContext(TemporaryDirectory())) / 'logistic.json'

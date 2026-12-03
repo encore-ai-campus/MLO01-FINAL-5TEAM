@@ -23,6 +23,20 @@ MODEL_KEYS = {registered: key for key, registered in REGISTRY_NAMES.items()}
 REQUIRED_TAGS = ('deploy_version', 'feature_version', 'dataset_version', 'train_cutoff_at', 'code_version')
 
 
+def registry_metrics(metrics):
+    """Keep source metric names in receipts; use explicit MLflow-compatible names on the wire."""
+    aliases = {'recall@10': 'recall_at_10', 'ndcg@10': 'ndcg_at_10'}
+    result = {}
+    for original, value in metrics.items():
+        name = aliases.get(original, original)
+        if not isinstance(name, str) or not re.fullmatch(r'[\w.\- /:]+', name):
+            raise ValueError('Unsupported MLflow metric name')
+        if name in result:
+            raise ValueError('Conflicting MLflow metric names')
+        result[name] = value
+    return result
+
+
 def time_field(record, current, previous):
     if current in record and previous in record:
         if utc_time(record[current]) != utc_time(record[previous]):
@@ -65,6 +79,7 @@ def tags_for(name, receipt):
     if not isinstance(metrics, dict) or not metrics or any(type(v) not in (int, float) or not math.isfinite(v)
                                                            for v in metrics.values()):
         raise ValueError('Missing finite evaluation metrics')
+    registry_metrics(metrics)
     return tags
 
 
@@ -313,7 +328,7 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
         run = client.create_run(experiment_id, tags={**tags, 'trial_id': trial_id})
         run_id = run.info.run_id
         try:
-            for key, value in receipt['metrics'].items():
+            for key, value in registry_metrics(receipt['metrics']).items():
                 client.log_metric(run_id, key, value)
             with TemporaryDirectory() as folder:
                 out = Path(folder)
@@ -328,7 +343,7 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
             raise
         client.set_terminated(run_id)
     recorded = client.get_run(version.run_id)
-    if (any(version.tags.get(k) != v for k, v in tags.items()) or recorded.data.metrics != receipt['metrics']
+    if (any(version.tags.get(k) != v for k, v in tags.items()) or recorded.data.metrics != registry_metrics(receipt['metrics'])
             or recorded.data.tags.get('trial_id') != trial_id):
         raise ValueError('Registered trial provenance differs from the supplied evidence')
     manifest['mlflow_version'] = str(version.version)
@@ -369,7 +384,8 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
             raise RuntimeError('Production changed during candidate registration')
         put_once(s3, bucket, completion_key, completion)
     return {**current, 'current_key': key, 'run_id': version.run_id, 'tags': tags,
-            'metrics': recorded.data.metrics, 'alias': 'candidate', 'models_uri': uri, 'probe_score': score,
+            'metrics': dict(receipt['metrics']), 'mlflow_metrics': recorded.data.metrics,
+            'alias': 'candidate', 'models_uri': uri, 'probe_score': score,
             'production_before': production_before, 'production_after': production_after}
 
 
