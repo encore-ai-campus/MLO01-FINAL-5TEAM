@@ -1,8 +1,11 @@
 """Fit two purchase models on one versioned October input snapshot."""
 
 import argparse
+import hashlib
 import json
 import platform
+import subprocess
+import sys
 from pathlib import Path
 
 import lightgbm
@@ -26,6 +29,37 @@ SNAPSHOT_FILES = ('snapshot.json', 'observations.jsonl', 'visits.jsonl', 'truth.
 PERIODS = ('training_period_utc', 'validation_period_utc', 'development_evaluation_period_utc')
 OCTOBER_START = utc_datetime('2019-10-01T00:00:00Z')
 NOVEMBER_START = utc_datetime('2019-11-01T00:00:00Z')
+
+
+def training_code():
+    """Record the project modules loaded by the trainer and the commit only if they match HEAD."""
+    root = Path(__file__).resolve().parents[3]
+    paths = {Path(__file__).resolve()}
+    external_modules = []
+    for name, module in sys.modules.copy().items():
+        if ((name in {'ml', 'ml.conversion_model', 'libs', 'libs.features', 'scripts'}
+             or name.startswith(('ml.conversion_model.', 'libs.features.', 'scripts.')))
+                and '.tests.' not in name and getattr(module, '__file__', None)):
+            path = Path(module.__file__).resolve()
+            if not path.is_relative_to(root):
+                external_modules.append(name)
+            elif path.suffix == '.py':
+                paths.add(path)
+    files = {path.relative_to(root).as_posix(): digest(path) for path in sorted(paths)}
+    commit = None
+    try:
+        def git(*args):
+            return subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=True, text=True).stdout.strip()
+        if not external_modules and Path(git('rev-parse', '--show-toplevel')).resolve() == root:
+            head = git('rev-parse', '--verify', 'HEAD')
+            git('ls-files', '--error-unmatch', '--', *files)
+            git('diff', '--quiet', head, '--', *files)
+            commit = head
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
+    file_manifest = json.dumps(files, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return {'git_commit': commit, 'files_sha256': files,
+            'source_sha256': hashlib.sha256(file_manifest).hexdigest()}
 
 
 def october_periods(config):
