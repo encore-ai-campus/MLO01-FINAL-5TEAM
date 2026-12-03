@@ -1,27 +1,35 @@
 """Compare purchase probabilities on one set of confirmed predictions.
 
 Each row contains prediction_id, session_id, event_time_utc, sequence, label and
-cart_count. All predictions in a session must have the same confirmed label.
+cart_count. A validated session seq is required when time and source sequence
+tie in a session. All predictions in a session must have the same confirmed label.
 Model scores are mappings from prediction ID to probability.
 The two cart rates must be fixed from the training sample, in order of no cart,
 then cart. Evaluation labels never set the baseline rates.
 """
 
 from collections import Counter
-from datetime import datetime, timedelta
 from itertools import groupby
 from math import fsum, isfinite
 from numbers import Real
 
+from ml.conversion_model.evaluation.coupon import first_coupon_metrics
+from ml.conversion_model.evaluation.session_order import ordered_predictions
+from ml.conversion_model.models.logistic.model import COUPON_MAX, COUPON_MIN
 
 MIN_PURCHASE_SESSIONS_FOR_AP = 10
 PROBABILITY_EDGES = (0.0, 0.10, 0.30, 0.50, 0.80, 1.0)
 
 
 def evaluate(rows, model_scores, *, cart_rates_without_with):
-    """Report session-weighted AP and Brier, calibration bands and top 10%."""
+    """Report session-weighted AP and Brier, calibration, top 10% and coupon metrics."""
     rows = list(rows)
-    ids, first_indices = _check_rows(rows)
+    ids = _check_rows(rows)
+    order = ordered_predictions(rows, session_field='session_id', source_field='sequence')
+    first = {}
+    for index in order:
+        first.setdefault(rows[index]['session_id'], index)
+    first_indices = list(first.values())
     if 'cart' in model_scores:
         raise ValueError('cart is reserved for the cart baseline')
     compared = {}
@@ -47,6 +55,8 @@ def evaluate(rows, model_scores, *, cart_rates_without_with):
             'session_weighted_brier': brier,
             'calibration_per_prediction': _probability_bands(labels, probabilities),
             'top_10pct_precision': _top_precision(labels, probabilities, first_indices, slots),
+            'coupon': first_coupon_metrics(rows, probabilities, order, session_field='session_id',
+                                           session_count=len(counts), lower=COUPON_MIN, upper=COUPON_MAX),
         }
     return {
         'prediction_rows': len(rows),
@@ -59,10 +69,9 @@ def evaluate(rows, model_scores, *, cart_rates_without_with):
 
 
 def _check_rows(rows):
-    ids, ordering_keys = set(), set()
+    ids = set()
     session_labels = {}
-    first = {}
-    for index, row in enumerate(rows):
+    for row in rows:
         prediction_id, session_id = row['prediction_id'], row['session_id']
         if not isinstance(prediction_id, str) or not prediction_id.strip() or prediction_id in ids:
             raise ValueError('Expected a unique, nonempty string prediction_id')
@@ -74,21 +83,8 @@ def _check_rows(rows):
             raise ValueError(f'Conflicting purchase labels in session {session_id}')
         if type(row['cart_count']) is not int or row['cart_count'] < 0:
             raise ValueError('Expected a nonnegative integer cart_count')
-        if type(row['sequence']) is not int or row['sequence'] < 0:
-            raise ValueError('Expected a nonnegative integer sequence')
-        event_time = datetime.fromisoformat(row['event_time_utc'])
-        if event_time.utcoffset() != timedelta(0):
-            raise ValueError('Expected event_time_utc to be in UTC')
-
-        order = (event_time, row['sequence'])
-        key = (session_id, order)
-        if key in ordering_keys:
-            raise ValueError(f'Ambiguous prediction order in session {session_id}')
         ids.add(prediction_id)
-        ordering_keys.add(key)
-        if session_id not in first or order < first[session_id][0]:
-            first[session_id] = (order, index)
-    return ids, [index for _, index in first.values()]
+    return ids
 
 
 def _probability(value):
