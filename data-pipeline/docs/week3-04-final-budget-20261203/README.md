@@ -76,6 +76,6 @@ TTL만료로 이번 표본에 없는 current_session·session_hash/actions/event
 
 ## 제출
 
-PR: PR 게시 후 갱신
+PR: https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/170
 
 최신ZIP에 소스,40개원본로그,이미지결과,모든키·두정의실측JSON,실제Delta복구전후24키,예산재계산코드,근거사본·SHA256을 넣는다. 이전 학습표 ZIP은 유지하고 이 추가ZIP만04번에 첨부하면 된다.
