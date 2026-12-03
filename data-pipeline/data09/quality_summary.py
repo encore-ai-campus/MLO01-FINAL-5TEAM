@@ -12,7 +12,7 @@ DISTRIBUTION_CHECKS = {
 
 
 def load_distribution_limits(path=DEFAULT_LIMITS):
-    """Read the versioned proposal; incomplete/invalid configuration blocks startup."""
+    """Read the PM-confirmed defaults or a reviewed override; invalid configuration blocks startup."""
     limits = json.loads(Path(path).read_text(encoding='utf-8'))
     if not isinstance(limits, dict) or set(limits) != DISTRIBUTION_CHECKS:
         raise ValueError('Configure exactly the six distribution checks')

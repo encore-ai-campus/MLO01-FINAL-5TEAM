@@ -9,7 +9,7 @@ from quality_summary import load_distribution_limits
 
 
 class QualityLimitsTests(unittest.TestCase):
-    def test_versioned_proposal_matches_the_measured_profile(self):
+    def test_pm_confirmed_limits_match_the_measured_profile(self):
         limits = load_distribution_limits()
         self.assertEqual({name: rule['max'] for name, rule in limits.items()}, {
             'category_id_null_rate': .01, 'category_code_null_rate': .40,

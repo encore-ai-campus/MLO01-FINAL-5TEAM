@@ -4,7 +4,7 @@
   "unchanged_from_measured_zip_limits": true,
   "normalized_limits_sha256": "1fd7dd709ae4ec8a7e0b197b932d18cba93d01526e86b50ce9aebe0a93ee8a04",
   "distribution_checks": 6,
-  "severity": "warning; PM proposal, not finalized",
+  "severity": "warning; PM confirmed 2026-12-03; warning-only does not block",
   "unit_tests": {
     "passed": 5,
     "failed": 0,
@@ -29,5 +29,14 @@
   "automatic_trigger_in_deployed_environment": "unconfirmed",
   "airflow_task_states_verified": false,
   "team_alert_delivery_verified": false,
-  "other_owner_code_modified": false
+  "other_owner_code_modified": false,
+  "latest_dev": "c471deedc8985e1463b06f7f7e8c119164cb9ed1",
+  "confirmation": {
+    "date": "2026-12-03",
+    "github_pr": 160,
+    "plane_card": 169,
+    "plane_comment_id": "09497928-dec5-4d4d-b291-fae375c815dc",
+    "limits_changed": false,
+    "required_check_ids_changed": false
+  }
 }

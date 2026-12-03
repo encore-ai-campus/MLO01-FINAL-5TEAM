@@ -134,7 +134,7 @@ def main():
     parser.add_argument('--attempt', type=int, default=1)
     parser.add_argument('--contract', type=Path, default=HERE / 'events_contract.yaml')
     parser.add_argument('--limits', type=Path, default=DEFAULT_LIMITS,
-                        help='Versioned distribution-limit proposal; override explicitly for a reviewed profile')
+                        help='PM-confirmed distribution warning limits (2026-12-03); override explicitly for a reviewed profile')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audit', type=Path)
     parser.add_argument('--snapshot-id')
