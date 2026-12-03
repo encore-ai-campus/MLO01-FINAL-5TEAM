@@ -15,7 +15,7 @@ from stream import spark_session
 from event_schema import legacy_event_columns
 from recent_actions import actions_from_history, restore_session_lists
 from checkpoint_paths import checkpoint_location, checkpoint_child, checkpoint_exists
-from online_features.daily_interest import daily_interest, publish
+from online_features.daily_interest import daily_interest, publish_for_recovery
 
 
 def assigned_seed_events(source):
@@ -87,7 +87,8 @@ def publish_seed_interest(spark, client, root, run_id, at, version):
         F.col('event_time').alias('at'), F.lit(-1).alias('partition'), F.col('seed_order').alias('offset'), 'session_id')
     cutoff = at.replace(hour=0, minute=0, second=0, microsecond=0)
     rows = daily_interest(events, cutoff).toLocalIterator()
-    if not publish(client, rows, cutoff=cutoff, definition_version=version, run_id=run_id):
+    if not publish_for_recovery(client, rows, cutoff=cutoff, definition_version=version,
+                                run_id=run_id, writers_stopped=True):
         raise ValueError('Bootstrap interest snapshot already exists')
     pointer = client.hgetall(f'rec:feat:interest:v{version}')
     manifest = {'replay_run_id': run_id, 'definition_version': str(version), 'cutoff': utc_string(cutoff),

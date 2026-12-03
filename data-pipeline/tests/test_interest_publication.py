@@ -28,6 +28,9 @@ class InterestPublicationTests(unittest.TestCase):
         self.redis.flushdb()  # Only the dedicated test server's DB15.
         self.addCleanup(self.redis.close)
         self.redis.hset('rec:clock:test', 'replay_time_utc', (AT+timedelta(days=5)).isoformat())
+        self.redis.hset('rec:redis:recovered',mapping={
+            'redis_run_id':self.redis.info('server')['run_id'],
+            'checked_at':datetime.now(timezone.utc).isoformat(),'replay_run_id':'test'})
 
     def generations(self):
         return json.loads(self.redis.get('rec:feat:user:7:interest7d'))['1']

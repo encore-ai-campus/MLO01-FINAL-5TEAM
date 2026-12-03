@@ -127,10 +127,11 @@ def main():
         # All recovery inputs are stored outside Redis before the kill.
         m=manifest(0,expected,old_id)
         (out/'recovery-manifest-db0.json').write_text(json.dumps(m,indent=2),encoding='utf-8')
-        def worker(name,client,callback,replay):
+        def worker(name,client,callback,replay,guard=True):
             def target():
                 try:
-                    worker_results[name]=run_after_redis_recovery(client,callback,replay_run_id=replay,poll_seconds=.05)
+                    worker_results[name]=(run_after_redis_recovery(client,callback,replay_run_id=replay,poll_seconds=.05)
+                                          if guard else callback())
                 except BaseException as error:errors.append(name+':'+repr(error))
             t=Thread(target=target,daemon=True);t.start();workers.append(t)
         (out/'restart-request.json').write_text(json.dumps({'case':mode,'old_server_run_id':old_id}),encoding='utf-8')
@@ -141,12 +142,11 @@ def main():
                 def pending_write():
                     clients[0].ping();return write(0,rows)
                 def daily_write():
-                    daily.ping()
                     day=datetime(2019,11,2 if mode=='stale_rdb' else 3,tzinfo=timezone.utc)
                     item=Row(product_id='100',parts=[Row(owner='',views=1,carts=1,last=Row(at=day,partition=0,offset=1,event_type='cart'))])
                     return publish(daily,[Row(user_id='42',items=[item])],cutoff=day,definition_version='1',run_id=run)
                 worker('redis_writer',clients[0],pending_write,run)
-                worker('daily_publisher',daily,daily_write,run)
+                worker('daily_publisher',daily,daily_write,run,guard=False)
                 time.sleep(.2);assert not worker_results
                 (out/'outage-probed.json').write_text('{}',encoding='utf-8');probed=True
             time.sleep(.05)

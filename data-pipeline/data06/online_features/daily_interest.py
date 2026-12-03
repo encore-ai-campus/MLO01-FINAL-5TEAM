@@ -9,6 +9,7 @@ from redis_connection import connect_redis
 from online_features import _stamp, _time
 from online_features.interest import merge_interest
 from online_features.interest_storage import store_items, storage_format
+from redis_recovery_ready import READY_KEY, run_after_redis_recovery
 from libs.features.recommendation_interest import BASE_ITEMS, EXTRA_ITEMS, MIN_VIEWS
 
 
@@ -89,6 +90,31 @@ def prune_generations(redis, definition_version, generations):
 
 
 def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None):
+    """Normal daily/Airflow publication: verify current readiness before ANY write.
+
+    Wait before consuming rows, which may be a one-pass Spark iterator. A Redis
+    error during staging is propagated so Airflow can rebuild a fresh iterator;
+    never retry an already-consumed iterator inside the connection guard.
+    """
+    run_after_redis_recovery(redis, lambda: None, replay_run_id=run_id)
+    return _publish(redis, rows, cutoff=cutoff, definition_version=definition_version,
+                    run_id=run_id, recovery_metadata=recovery_metadata, selected_storage=selected_storage)
+
+
+def publish_for_recovery(redis, rows, *, cutoff, definition_version, run_id,
+                         writers_stopped=False, recovery_metadata=None, selected_storage=None):
+    """Only initial seeding/rebuild, BEFORE verification; not a normal daily job."""
+    if writers_stopped is not True:
+        raise ValueError('Stop all writers before bootstrap/recovery publication')
+    if int(redis.connection_pool.connection_kwargs.get('db', 0)) != 0:
+        raise ValueError('Replay bootstrap/recovery publication is restricted to DB0')
+    if redis.exists(READY_KEY):
+        raise ValueError('Invalidate the readiness marker before rebuilding interest')
+    return _publish(redis, rows, cutoff=cutoff, definition_version=definition_version,
+                    run_id=run_id, recovery_metadata=recovery_metadata, selected_storage=selected_storage)
+
+
+def _publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None):
     selected_storage = storage_format(selected_storage)
     if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
         raise ValueError('Interest cutoff must be a UTC day boundary')

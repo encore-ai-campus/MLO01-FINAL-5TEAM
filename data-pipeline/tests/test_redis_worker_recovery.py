@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'data06'))
 @unittest.skipUnless(os.getenv('DATA09_TEST_REDIS_URL') and sys.platform!='win32',
                      'Dedicated Redis and the Linux Kafka sink runtime required')
 class WorkerRecoveryTests(unittest.TestCase):
-    def exercise(self,failure_point):
+    def exercise(self,failure_point,initially_ready=True):
         import redis_kafka as sink
         from redis.exceptions import ConnectionError
         from redis_connection import connect_redis
@@ -34,10 +34,12 @@ class WorkerRecoveryTests(unittest.TestCase):
                 if self.calls==1:return [record]
                 raise Finished()
         source=Source();commits=[];errors=[];calls=[]
-        original=getattr(sink,failure_point)
+        original=getattr(sink,failure_point or 'apply_redis_pipeline')
         def flaky(*args,**kwargs):
             calls.append(1)
-            if len(calls)==1:raise ConnectionError('deliberate Redis transport failure')
+            if failure_point and len(calls)==1:
+                client.delete('rec:redis:recovered')
+                raise ConnectionError('deliberate Redis transport failure')
             return original(*args,**kwargs)
         args=Row(run_id=run,fail=None,batch_size=100,benchmark_progress=False,prediction_topic=None,
                  session_safety_ttl_seconds=3600,live_action_clock=False)
@@ -45,13 +47,22 @@ class WorkerRecoveryTests(unittest.TestCase):
             try:sink.poll_records(args,None,source,client,lambda p:commits.append(p))
             except Finished:pass
             except BaseException as e:errors.append(repr(e))
-        with patch.object(sink,failure_point,side_effect=flaky):
+        initial_manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
+              'redis_server_run_id':client.info('server')['run_id'],'checkpoint':'/outside/kafka-boundary.json',
+              'delta_versions':{'feature_history':0},'behavior_boundary':{'0':0},
+              'batch_publication_manifest':'/outside/batch.json','expected':{},
+              'empty_snapshot_verified':True,'feature_history_rows':0}
+        if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
+        with patch.object(sink,failure_point or 'apply_redis_pipeline',side_effect=flaky):
             thread=Thread(target=target,daemon=True);thread.start()
             deadline=time.monotonic()+2
-            while not calls and time.monotonic()<deadline:time.sleep(.01)
+            while initially_ready and not calls and time.monotonic()<deadline:time.sleep(.01)
             time.sleep(.08)
             self.assertEqual(commits,[])
             self.assertEqual(source.calls,1)  # Already consumed batch is not discarded/repolled.
+            if not initially_ready:
+                self.assertEqual(calls,[])
+                self.assertFalse(client.exists(f'data06:{run}:user:browser'))
             expected=({'rec:feat:session:'+sid:{'type':'hash','subset':True,
                        'value':{'feature_revision':run+':0:0'}}} if failure_point=='record_session_positions' else {})
             manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
@@ -74,3 +85,6 @@ class WorkerRecoveryTests(unittest.TestCase):
 
     def test_position_failure_does_not_commit_or_duplicate_history(self):
         self.exercise('record_session_positions')
+
+    def test_fresh_sink_cannot_apply_first_batch_before_ready(self):
+        self.exercise(None,initially_ready=False)

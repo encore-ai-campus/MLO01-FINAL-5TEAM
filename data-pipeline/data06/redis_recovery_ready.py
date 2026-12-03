@@ -176,11 +176,10 @@ def run_after_redis_recovery(client, operation, *, replay_run_id, poll_seconds=.
     """
     while True:
         try:
-            identity = client.info('server')['run_id']
-            previous = getattr(client, '_data09_checked_server_run_id', None)
-            if previous is not None and previous != identity and not is_ready(client, replay_run_id=replay_run_id):
-                raise RedisConnectionError('Redis restarted; paused-boundary verification required')
-            client._data09_checked_server_run_id = identity
+            # This is required on the FIRST invocation too: the worker itself
+            # may have restarted alongside Redis and have no previous run ID.
+            if not is_ready(client, replay_run_id=replay_run_id):
+                raise RedisConnectionError('Current Redis readiness verification required')
             return operation()
         except (RedisConnectionError, RedisTimeoutError):
             print('DATA09_REDIS_RECOVERY_WAIT', flush=True)
