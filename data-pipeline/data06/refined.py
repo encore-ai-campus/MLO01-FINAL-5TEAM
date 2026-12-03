@@ -407,6 +407,10 @@ def spark_decision_worker(spark, args, root):
         outgoing = [decision_message(args, batch_id, row, event, row.status, row.rejection_reason,
                                      row.session_id, judged_at)
                     for row, event in payloads]
+        from session_lifecycle import batch_boundary
+        boundary = batch_boundary(spark, checkpoint, batch_id, args.topic, args.allowed_lateness_seconds)
+        outgoing = [(key, json.dumps({**json.loads(value), 'session_cleanup_boundary': boundary}), partition, offset)
+                    for key, value, partition, offset in outgoing]
         publish_started = now_ms()
         publish_decisions(spark, args, producer, outgoing)
         if args.benchmark_progress:
@@ -580,18 +584,18 @@ if #KEYS > 1 then
     end
     redis.call('DEL', KEYS[3])
     for _, action in ipairs(actions) do redis.call('RPUSH', KEYS[3], action) end
-    redis.call('PEXPIREAT', KEYS[2], expires)
-    if #actions > 0 then redis.call('PEXPIREAT', KEYS[3], expires) end
+    redis.call('PERSIST', KEYS[2])
+    if #actions > 0 then redis.call('PERSIST', KEYS[3]) end
     redis.call('DEL', KEYS[6])
     for _, item in ipairs(recent) do redis.call('RPUSH', KEYS[6], item) end
-    if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
+    if #recent > 0 then redis.call('PERSIST', KEYS[6]) end
     redis.call('DEL', KEYS[12])
     for _, event in ipairs(cjson.decode(ARGV[21])) do redis.call('RPUSH', KEYS[12], event) end
-    redis.call('PEXPIREAT', KEYS[12], expires)
-    if previous_owner then redis.call('DEL', KEYS[8], KEYS[9], KEYS[8] .. ':recent', KEYS[8] .. ':events') end
+    redis.call('PERSIST', KEYS[12])
+    -- An older visit remains readable until the global late cutoff is safe.
     redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
                'feature_revision', ARGV[9], 'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
-    redis.call('PEXPIREAT', KEYS[4], expires)
+    redis.call('PERSIST', KEYS[4])
     if day_notice then redis.log(redis.LOG_WARNING, 'interest_day: ' .. day_notice) end
 end
 redis.call('SET', KEYS[1], ARGV[4])
@@ -695,7 +699,7 @@ if ARGV[4] ~= '' then
     if session_changed or ARGV[6] == '1' then redis.call('HSET', KEYS[1], 'purchased', ARGV[6]) end
 end
 redis.call('HSET', KEYS[1], 'processed_position', ARGV[1] .. ARGV[2])
-if not previous or ARGV[4] ~= '' then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+redis.call('PERSIST', KEYS[1])
 return 1
 """
 

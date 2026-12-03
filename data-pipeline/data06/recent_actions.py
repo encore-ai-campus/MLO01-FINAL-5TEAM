@@ -79,7 +79,7 @@ def actions_from_history(history, session_id):
 
 def restore_session_lists(client, run_id, users, ttl):
     snapshots = []
-    for state in users.values():
+    for identity, state in users.items():
         session_id = state['features']['session_start_event_id']
         key, list_key = session_keys(session_id)
         if client.hget(key, 'run_id') not in (None, run_id):
@@ -90,7 +90,7 @@ def restore_session_lists(client, run_id, users, ttl):
         state['recent_action_seq'] = actions[-1]['seq'] if actions else 0
         partition, offset = state['origin_partition'], state['origin_offset']
         revision = f'{run_id}:{partition}:{offset}' if offset is not None else ''
-        snapshots.append((key, list_key, state, actions, revision))
+        snapshots.append((key, list_key, state, actions, revision, identity))
 
     # The recovery caller pauses the live writers and replaces the user namespace separately.
     previous = [key for key in client.scan_iter(match='rec:feat:session:*', _type='hash')
@@ -100,7 +100,7 @@ def restore_session_lists(client, run_id, users, ttl):
     with client.pipeline(transaction=True) as pipe:
         for key in previous:
             pipe.delete(key, key + ':actions', key + ':recent', key + ':events')
-        for key, list_key, state, actions, revision in snapshots:
+        for key, list_key, state, actions, revision, identity in snapshots:
             pipe.hset(key, mapping={'run_id': run_id, 'features': json.dumps(state['features']),
                                     'feature_revision': revision, 'origin_partition': str(state['origin_partition']),
                                     'origin_offset': str(state['origin_offset']),
@@ -108,23 +108,23 @@ def restore_session_lists(client, run_id, users, ttl):
             available = state.get('available_at') or client.hget(f'rec:clock:{run_id}', 'replay_time_utc')
             if available:
                 pipe.hset(key, 'available_at', available)
-            pipe.pexpireat(key, expires_ms)
+            pipe.persist(key)
             pipe.delete(list_key)
             if actions:
                 pipe.rpush(list_key, *(json.dumps(action) for action in actions))
-                pipe.pexpireat(list_key, expires_ms)
+                pipe.persist(list_key)
             recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
                                         if row['event_type'] == 'view'
                                         and row['session_start_event_id'] == state['features']['session_start_event_id']))[:20]
             pipe.delete(key + ':recent')
             if recent:
                 pipe.rpush(key + ':recent', *recent)
-                pipe.pexpireat(key + ':recent', expires_ms)
+                pipe.persist(key + ':recent')
             pipe.delete(key + ':events')
             history = session_events(state, state['features']['session_start_event_id'])
             if history:
                 pipe.rpush(key + ':events', *(json.dumps(row) for row in history))
-                pipe.pexpireat(key + ':events', expires_ms)
+                pipe.persist(key + ':events')
         pipe.execute()
 
 

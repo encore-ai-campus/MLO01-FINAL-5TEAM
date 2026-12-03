@@ -126,7 +126,7 @@ def restore_current_sessions(client, run_id, users, positions, ttl):
                              purchased=int(state['session_purchased']),
                              feature_revision=f"{run_id}:{state['origin_partition']}:{state['origin_offset']}")
             pipe.hset(prefix + key, mapping=value)
-            pipe.expire(prefix + key, ttl)
+            pipe.persist(prefix + key)
         pipe.execute()
 
 
@@ -239,6 +239,11 @@ def restore(spark, args, root):
         values = {user_key(args.run_id, user): state for user, state in users.items()}
         values.update(batches)
         replace_values(client, args.run_id, values)
+        from session_lifecycle import applied_boundary, rebuild_index
+        rebuild_index(client, args.run_id, users)
+        applied_boundary(client, args.run_id, [
+            {'origin_partition': event.origin_partition, 'origin_offset': event.origin_offset}
+            for event in positions.values()])
         publish_batch_values(client, args.run_id, batches, getattr(args, 'feature_definition_version', '1'))
         if interest:
             restore_interest_snapshots(client, args.run_id, interest, interest_rows, previous_interest_rows)

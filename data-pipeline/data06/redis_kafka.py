@@ -12,6 +12,7 @@ from redis_connection import connect_redis
 from refined import INVALID, REDIS_APPLY, apply_redis_pipeline, in_recovery_snapshot, now_ms, record_session_positions
 from recent_actions import ConversionRequests, serving_requests
 from redis_recovery_ready import run_after_redis_recovery
+from session_lifecycle import DEFAULT_SAFETY_TTL_SECONDS, applied_boundary, cleanup_sessions, retain_sessions
 
 
 def group_id(args, recovery):
@@ -132,12 +133,14 @@ def poll_records(args, recovery, source, client, commit, progress=None):
         received = now_ms()
         events = []
         session_rows = []
+        lifecycle_records = []
         positions = {}
         for record in records:
             if record.error() is not None:
                 raise KafkaException(record.error())
             partition, offset = record.partition(), record.offset()
             payload = json.loads(record.value())
+            lifecycle_records.append(payload)
             if payload['run_id'] != args.run_id or payload['origin_partition'] != partition:
                 raise ValueError('Refined record belongs to a different run or partition')
             if payload['status'] not in ('accepted', 'duplicate', 'late', INVALID):
@@ -174,7 +177,17 @@ def poll_records(args, recovery, source, client, commit, progress=None):
             }), flush=True)
             os._exit(91)
         run_after_redis_recovery(client,
-            lambda: record_session_positions(client, args.run_id, session_rows, args.session_safety_ttl_seconds or 300),
+            lambda: record_session_positions(client, args.run_id, session_rows,
+                                             args.session_safety_ttl_seconds or DEFAULT_SAFETY_TTL_SECONDS),
+            replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
+        def finish_lifecycle():
+            retain_sessions(client, args.run_id, session_rows)
+            applied_boundary(client, args.run_id, lifecycle_records)
+            boundaries = {json.dumps(row['session_cleanup_boundary'], sort_keys=True)
+                          for row in lifecycle_records if row.get('session_cleanup_boundary')}
+            for value in sorted(boundaries):
+                cleanup_sessions(client, args.run_id, json.loads(value))
+        run_after_redis_recovery(client, finish_lifecycle,
             replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
         commit(positions)
         progress.update(positions)

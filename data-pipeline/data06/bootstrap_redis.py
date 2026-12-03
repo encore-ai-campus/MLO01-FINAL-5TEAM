@@ -75,7 +75,7 @@ def materialize_seed(client, run_id, users, at, ttl):
         client.hset(pointer, mapping={'session_id': state['features']['session_start_event_id'],
             'last_accepted_at': state['event_time'], 'purchased': int(state['session_purchased']),
             'feature_revision': ''})
-        client.expire(pointer, ttl)
+        client.persist(pointer)
     return len(active)
 
 
@@ -136,6 +136,8 @@ def bootstrap(spark, args, root):
                 'delta_version': batch_version, 'selected_at': replay_time,
                 'definition_version': getattr(args, 'feature_definition_version', '1')}
         replace_values(client, args.run_id, values, require_empty=True)
+        from session_lifecycle import rebuild_index
+        rebuild_index(client, args.run_id, users)
         publish_seed_interest(spark, client, root, args.run_id, args.start,
                               getattr(args, 'feature_definition_version', '1'))
         from redis_contract import publish_batch_values
