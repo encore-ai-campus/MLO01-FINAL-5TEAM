@@ -28,9 +28,13 @@
     return match ? decodeURIComponent(match[1]) : "";
   }
 
-  async function requestJson(url, options = {}) {
+  async function requestJson(url, options = {}, timeoutMs = 12000) {
     const abort = new AbortController();
-    const timeout = window.setTimeout(() => abort.abort(), 12000);
+    const cancel = () => abort.abort();
+    const source = options.signal;
+    if (source?.aborted) cancel();
+    else source?.addEventListener("abort", cancel, { once: true });
+    const timeout = window.setTimeout(() => abort.abort(), timeoutMs);
     try {
       const response = await fetch(url, {
         credentials: "same-origin",
@@ -49,6 +53,7 @@
       return await response.json();
     } finally {
       window.clearTimeout(timeout);
+      source?.removeEventListener("abort", cancel);
     }
   }
 

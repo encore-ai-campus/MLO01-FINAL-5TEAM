@@ -1,0 +1,193 @@
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.conf import settings
+from django.middleware.csrf import get_token
+from django.test import Client, RequestFactory, SimpleTestCase
+from django.urls import reverse
+from kafka.errors import KafkaTimeoutError
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from .screen_events import SESSION_COOKIE
+
+
+class ScreenFeedbackTests(SimpleTestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.impression_url = reverse("screen-impression")
+        self.click_url = reverse("screen-click")
+        csrf_request = RequestFactory().get("/")
+        self.token = get_token(csrf_request)
+        self.client.cookies[settings.CSRF_COOKIE_NAME] = csrf_request.META["CSRF_COOKIE"]
+        cookie = str(uuid4())
+        self.client.cookies[SESSION_COOKIE] = cookie
+        self.raw_session_id = f"web-{cookie}"
+        self.impression_id = str(uuid4())
+        self.impression_payload = {
+            "log_id": self.impression_id,
+            "impression_id": self.impression_id,
+            "request_id": str(uuid4()),
+            "raw_session_id": self.raw_session_id,
+            "prediction_id": "pred-001",
+            "product_id": "1005160",
+            "position": 2,
+            "rec_model_version": "rec-2026.12.01-1",
+            "is_fallback": False,
+            "feature_revision": "run-nov:2:41",
+            "feature_as_of_at": "2019-11-03T00:00:00Z",
+            "feature_read_at": "2019-11-03T14:20:11.386000+00:00",
+            "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": 2}},
+            "interest7d_as_of_at": "2019-11-03T00:00:00Z",
+        }
+        self.click_payload = {
+            "log_id": str(uuid4()),
+            "impression_id": self.impression_id,
+            "request_id": self.impression_payload["request_id"],
+            "raw_session_id": self.raw_session_id,
+            "product_id": "1005160",
+            "position": 2,
+        }
+        self.clock = {
+            "status": "replaying",
+            "replay_run_id": "run-nov",
+            "replay_time_utc": "2019-11-03T14:20:11.386Z",
+            "updated_at_utc": "2026-12-01T05:20:11.000Z",
+        }
+        self.redis = self.enterContext(patch("store.screen_feedback.redis_client")).return_value
+        self.redis.hgetall.return_value = self.clock
+        self.producer = self.enterContext(patch("store.screen_feedback.behavior_producer")).return_value
+        self.delivery = self.producer.send.return_value
+        self.delivery.get.return_value = SimpleNamespace(topic="rec_feedback", partition=1, offset=9)
+
+    def post_json(self, url, payload):
+        return self.client.post(
+            url,
+            data=payload,
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.token,
+        )
+
+    def test_impression_publishes_v2_record_under_replaying_and_paused_clocks(self):
+        for status in ("replaying", "operator_paused"):
+            with self.subTest(status=status):
+                self.redis.hgetall.return_value = {**self.clock, "status": status}
+                before = datetime.now(timezone.utc)
+                response = self.post_json(self.impression_url, self.impression_payload)
+                after = datetime.now(timezone.utc)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {
+                    "log_id": self.impression_id,
+                    "log_type": "impression",
+                    "replay_run_id": "run-nov",
+                    "topic": "rec_feedback",
+                    "partition": 1,
+                    "offset": 9,
+                })
+                topic, = self.producer.send.call_args.args
+                kwargs = self.producer.send.call_args.kwargs
+                self.assertEqual(topic, "rec_feedback")
+                self.assertEqual(kwargs["key"].decode(), self.raw_session_id)
+                message = json.loads(kwargs["value"])
+                produced = datetime.fromisoformat(message.pop("produced_at"))
+                self.assertLessEqual(before.replace(microsecond=before.microsecond // 1000 * 1000), produced)
+                self.assertLessEqual(produced, after)
+                self.assertEqual(message, {
+                    "schema_version": "2",
+                    "log_id": self.impression_id,
+                    "log_type": "impression",
+                    "request_id": self.impression_payload["request_id"],
+                    "source": "web",
+                    "replay_run_id": "run-nov",
+                    "occurred_at": self.clock["replay_time_utc"],
+                    "replay_clock_at": self.clock["replay_time_utc"],
+                    "user_id": None,
+                    "raw_session_id": self.raw_session_id,
+                    "impression_id": self.impression_id,
+                    "prediction_id": "pred-001",
+                    "product_id": "1005160",
+                    "position": 2,
+                    "rec_model_version": "rec-2026.12.01-1",
+                    "is_fallback": False,
+                    "feature_revision": "run-nov:2:41",
+                    "feature_as_of_at": "2019-11-03T00:00:00Z",
+                    "feature_read_at": "2019-11-03T14:20:11.386000+00:00",
+                    "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": 2}},
+                    "interest7d_as_of_at": "2019-11-03T00:00:00Z",
+                })
+
+    def test_click_publishes_v2_record_with_null_impression_only_fields(self):
+        response = self.post_json(self.click_url, self.click_payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["log_type"], "click")
+        message = json.loads(self.producer.send.call_args.kwargs["value"])
+        self.assertEqual(message["schema_version"], "2")
+        self.assertEqual(message["log_type"], "click")
+        self.assertEqual(message["log_id"], self.click_payload["log_id"])
+        self.assertEqual(message["impression_id"], self.impression_id)
+        self.assertEqual(message["request_id"], self.impression_payload["request_id"])
+        self.assertEqual(message["product_id"], "1005160")
+        self.assertEqual(message["position"], 2)
+        for nullable in (
+            "prediction_id",
+            "rec_model_version",
+            "is_fallback",
+            "feature_revision",
+            "feature_as_of_at",
+            "feature_read_at",
+            "interest_day_revisions",
+            "interest7d_as_of_at",
+        ):
+            self.assertIsNone(message[nullable])
+
+    def test_no_replay_uses_live_utc_on_rec_feedback(self):
+        self.redis.hgetall.return_value = {"status": "no_replay", "updated_at_utc": self.clock["updated_at_utc"]}
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        response = self.post_json(self.click_url, self.click_payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.producer.send.call_args.args, ("rec_feedback",))
+        message = json.loads(self.producer.send.call_args.kwargs["value"])
+        self.assertIsNone(message["replay_run_id"])
+        self.assertEqual(message["occurred_at"], message["replay_clock_at"])
+        self.assertLessEqual(before, datetime.fromisoformat(message["occurred_at"]))
+
+    def test_daily_batch_redis_or_kafka_failure_returns_503(self):
+        self.redis.hgetall.return_value = {**self.clock, "status": "waiting_daily_batch"}
+        res_batch = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(res_batch.status_code, 503)
+        self.assertEqual(res_batch["Retry-After"], "1")
+
+        self.redis.hgetall.side_effect = RedisConnectionError()
+        self.assertEqual(self.post_json(self.click_url, self.click_payload).status_code, 503)
+        self.producer.send.assert_not_called()
+
+        self.redis.hgetall.side_effect = None
+        self.redis.hgetall.return_value = self.clock
+        self.delivery.get.side_effect = KafkaTimeoutError()
+        self.assertEqual(self.post_json(self.impression_url, self.impression_payload).status_code, 503)
+
+    def test_validation_content_type_and_session_checks(self):
+        bad_mime = self.client.post(self.impression_url, "{}", content_type="text/plain", HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(bad_mime.status_code, 415)
+        bad_json = self.client.post(self.impression_url, "{", content_type="application/json", HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(bad_json.status_code, 400)
+
+        for bad in (
+            {**self.impression_payload, "impression_id": str(uuid4())},
+            {**self.impression_payload, "position": 0},
+            {**self.impression_payload, "position": 11},
+            {**self.impression_payload, "is_fallback": "false"},
+            {**self.impression_payload, "product_id": "0123"},
+            {**self.impression_payload, "feature_read_at": ""},
+            {**self.impression_payload, "interest7d_as_of_at": 123},
+            {**self.impression_payload, "interest_day_revisions": "bad"},
+            {**self.impression_payload, "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": "2"}}},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.post_json(self.impression_url, bad).status_code, 400)
+
+        mismatch = self.post_json(self.click_url, {**self.click_payload, "raw_session_id": f"web-{uuid4()}"})
+        self.assertEqual(mismatch.status_code, 403)
+        self.producer.send.assert_not_called()

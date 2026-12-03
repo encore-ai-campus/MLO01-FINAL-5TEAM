@@ -1,0 +1,19 @@
+{% extends "store_base.html" %}
+{% block title %}홈{% endblock %}
+{% block content %}
+<h1 class="page-heading">쇼핑 홈</h1>
+{% include "_store_recommendation_shelf.html" %}
+<section id="recent-shelf" class="screen-shelf" aria-label="최근 본 상품" hidden>
+  <h2>최근 본 상품</h2>
+  <ul data-shelf-items class="shelf-grid"></ul>
+</section>
+<section class="category-browser" aria-labelledby="category-heading">
+  <h2 id="category-heading">카테고리</h2>
+  <nav class="category-links" aria-label="카테고리 바로가기">
+    <a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품</a>
+    {% for key,label in category_options %}
+    <a href="{% url 'store-catalog' %}?category={{ key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">{{ label }}</a>
+    {% endfor %}
+  </nav>
+</section>
+{% endblock %}

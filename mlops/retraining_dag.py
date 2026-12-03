@@ -8,6 +8,36 @@ from ml.retraining.airflow_tasks import add_model_tasks
 from ml.retraining.steps import load_targets
 
 
+def _read_serving_version(name):
+    """Read the serving snapshot with the same token as internal API callers."""
+    import json
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    if name not in ("rec_model", "conversion_model"):
+        raise ValueError("Unsupported serving model")
+    base = os.environ["MODEL_VERSION_API"].rstrip("/")
+    parsed = urlsplit(base)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment):
+        raise ValueError("Invalid model version API address")
+    token_file = os.environ.get("MODEL_VERSION_TOKEN_FILE", "/run/secrets/recommendation_token")
+    token = Path(token_file).read_text(encoding="utf-8").strip()
+    if not token or not token.isascii() or any(char.isspace() for char in token):
+        raise ValueError("Invalid internal model version token")
+    request = Request(base + "/internal/model-version/" + name,
+                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+    # Never forward the internal token to a redirect target.
+    with build_opener(NoRedirect()).open(request, timeout=30) as response:
+        return json.load(response)
+
+
 class PublishingWorker:
     def __init__(self, training):
         self.training = training
@@ -54,13 +84,9 @@ class PublishingWorker:
             live_feature=self.training.live_feature_version(context))
 
     def serving_version_is_healthy(self, context, candidate):
-        from urllib.request import urlopen
-        import json
         from mlops.model_versions import configured_publisher
         name = context["model"]
-        url = os.environ["MODEL_VERSION_API"].rstrip("/") + "/internal/model-version/" + name
-        with urlopen(url, timeout=30) as response:
-            result = json.load(response)
+        result = _read_serving_version(name)
         publisher = configured_publisher(name)
         pointer = publisher.current()
         production = publisher.registry.get_model_version_by_alias(publisher.registered, "production")

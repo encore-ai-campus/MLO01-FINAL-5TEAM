@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -33,6 +34,8 @@ DATABASES = {
         "PASSWORD": os.environ["POSTGRES_PASSWORD"],
         "HOST": os.environ.get("POSTGRES_HOST", "db"),
         "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+        "CONN_MAX_AGE": int(os.environ.get("DJANGO_DB_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
     }
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -42,6 +45,13 @@ SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 CSRF_COOKIE_NAME = "local_cart_csrf"
 CSRF_FAILURE_VIEW = "store.views.csrf_failure"
 RECOMMENDATION_API_HOST = os.environ.get("RECOMMENDATION_API_HOST", "recommendation-api:8000")
+REC_REQUEST_TIMEOUT_S = float(os.environ.get("REC_REQUEST_TIMEOUT_S", "4.5"))
+if not math.isfinite(REC_REQUEST_TIMEOUT_S) or REC_REQUEST_TIMEOUT_S <= 0:
+    raise ValueError("REC_REQUEST_TIMEOUT_S must be a positive finite number")
+REFLECTION_POLL_INTERVAL_MS = int(os.environ.get("REFLECTION_POLL_INTERVAL_MS", "300"))
+REFLECTION_TIMEOUT_MS = int(os.environ.get("REFLECTION_TIMEOUT_MS", "10000"))
+if not 0 < REFLECTION_POLL_INTERVAL_MS <= REFLECTION_TIMEOUT_MS:
+    raise ValueError("The reflection poll interval must fit in the screen wait limit")
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

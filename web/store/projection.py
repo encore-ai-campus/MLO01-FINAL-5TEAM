@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone as dt_timezone
 from functools import lru_cache
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from redis import Redis
@@ -11,6 +11,26 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 
 from .models import Cart, CartAction, CartLine
+
+# Stable two-int PostgreSQL advisory key ("TEAM", "CART"), shared by every
+# worker and restorer connected to the same application database.
+PROJECTION_LOCK_KEY = (0x5445414D, 0x43415254)
+
+
+class ProjectionBusy(RuntimeError):
+    """Another worker or restorer owns an incompatible projection lock."""
+
+
+def _try_projection_lock(*, shared):
+    if not connection.in_atomic_block:
+        raise RuntimeError("Projection locks require an active transaction")
+    sql = (
+        "SELECT pg_try_advisory_xact_lock_shared(%s, %s)"
+        if shared else "SELECT pg_try_advisory_xact_lock(%s, %s)"
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, PROJECTION_LOCK_KEY)
+        return cursor.fetchone()[0]
 
 
 # 같은 행동 ID를 다시 받으면 처음 기록한 시각을 반환한다.
@@ -46,8 +66,12 @@ def redis_client():
 
 
 def redis_keys(cart_id):
-    prefix = f"cart:{{{cart_id}}}"
+    prefix = f"rec:cart:{{{cart_id}}}"
     return f"{prefix}:events", f"{prefix}:counts"
+
+
+def version_key_for(cart_id):
+    return f"rec:cart:{{{cart_id}}}:projection-version"
 
 
 def stamp_datetime(value):
@@ -103,11 +127,11 @@ def restore_projection(client, action, seen_key, counts_key, version_key):
     return stamp
 
 
-def apply_to_redis(action):
+def apply_to_redis(action, *, client=None):
     seen, counts = redis_keys(action.cart_id)
-    version_key = f"cart:{{{action.cart_id}}}:projection-version"
-    client = redis_client()
-    value = client.eval(
+    version_key = version_key_for(action.cart_id)
+    store = client if client is not None else redis_client()
+    value = store.eval(
         APPLY_EVENT,
         3,
         seen,
@@ -115,16 +139,49 @@ def apply_to_redis(action):
         version_key,
         str(action.event_id),
         action.action_type,
-        action.product_id if action.product_id is not None else "",
+        str(action.product_id) if action.product_id is not None else "",
         str(action.quantity_delta),
     )
     if value is None:
-        value = restore_projection(client, action, seen, counts, version_key)
+        value = restore_projection(store, action, seen, counts, version_key)
     return stamp_datetime(value)
 
 
 @transaction.atomic
+def restore_redis_from_db(*, client=None):
+    """같은 시점의 PostgreSQL applied 행동만으로 장바구니 Redis를 복원한다."""
+    if not _try_projection_lock(shared=False):
+        raise ProjectionBusy(
+            "다른 장바구니 워커 또는 복원이 실행 중입니다. 기존 작업이 끝난 뒤 다시 복원해 주세요."
+        )
+    store = client if client is not None else redis_client()
+    applied = list(CartAction.objects.filter(delivery_status="applied").order_by("pk"))
+    stale_keys = list(store.scan_iter(match="rec:cart:*"))
+    # Queue the whole restoration before EXEC. A lost connection before EXEC
+    # leaves the previous projection; after EXEC it leaves the complete rebuild.
+    with store.pipeline(transaction=True) as pipe:
+        if stale_keys:
+            pipe.delete(*stale_keys)
+        seeded_carts = set()
+        for action in applied:
+            version_key = version_key_for(action.cart_id)
+            if action.cart_id not in seeded_carts:
+                pipe.set(version_key, "0004")
+                seeded_carts.add(action.cart_id)
+            seen, counts = redis_keys(action.cart_id)
+            pipe.eval(
+                APPLY_EVENT, 3, seen, counts, version_key, str(action.event_id),
+                action.action_type, str(action.product_id) if action.product_id is not None else "",
+                str(action.quantity_delta),
+            )
+        pipe.execute()
+    return len(applied)
+
+
+@transaction.atomic
 def process_one():
+    if not _try_projection_lock(shared=True):
+        return False
     earlier_pending = CartAction.objects.filter(
         cart_id=OuterRef("cart_id"), pk__lt=OuterRef("pk"), delivery_status="pending",
     )
