@@ -3,7 +3,7 @@ Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
 Setting default log level to "WARN".
 To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
 26/12/03 04:09:28 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
-test_null_browser_is_null_safe (tests.test_feedback_links.FeedbackLinksTests.test_null_browser_is_null_safe) ... 
+test_null_browser_is_null_safe (tests.test_feedback_links.FeedbackLinksTests.test_null_browser_is_null_safe) ...
 [Stage 0:>                                                          (0 + 2) / 2]
 
 [Stage 0:>                  (0 + 2) / 2][Stage 1:>                  (0 + 0) / 2]
@@ -18,7 +18,7 @@ test_null_browser_is_null_safe (tests.test_feedback_links.FeedbackLinksTests.tes
 
 [Stage 2:=============================>                             (1 + 1) / 2]
 
-                                                                                
+
 ok
 test_prediction_must_match_run_and_source (tests.test_feedback_links.FeedbackLinksTests.test_prediction_must_match_run_and_source) ... ok
 test_real_web_null_run_and_no_session_column_links (tests.test_feedback_links.FeedbackLinksTests.test_real_web_null_run_and_no_session_column_links) ... ok
