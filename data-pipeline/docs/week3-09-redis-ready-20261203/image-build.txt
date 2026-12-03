@@ -58,7 +58,7 @@
 #10 4.503 debconf: delaying package configuration, since apt-utils is not installed
 #10 4.559 Fetched 772 kB in 0s (11.6 MB/s)
 #10 4.612 Selecting previously unselected package libproc2-0:amd64.
-#10 4.616 (Reading database ... 
+#10 4.616 (Reading database ...
 (Reading database ... 5%
 (Reading database ... 10%
 (Reading database ... 15%
@@ -125,7 +125,7 @@
 #11 16.10 Installing collected packages: pytz, tzdata, redis, pyarrow, protobuf, numpy, confluent-kafka, python-dateutil, pandas
 #11 30.29 Successfully installed confluent-kafka-2.16.1 numpy-2.2.6 pandas-2.2.3 protobuf-6.33.5 pyarrow-26.0.1 python-dateutil-4.0.0 pytz-2026.6 redis-7.4.1 tzdata-2026.6
 #11 30.29 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
-#11 30.44 
+#11 30.44
 #11 30.44 [notice] A new release of pip is available: 25.0.1 -> 26.3
 #11 30.44 [notice] To update, run: pip install --upgrade pip
 #11 DONE 43.5s
@@ -137,7 +137,7 @@
 #12 0.993 Installing collected packages: delta-spark
 #12 1.072 Successfully installed delta-spark-4.4.1
 #12 1.074 WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
-#12 1.195 
+#12 1.195
 #12 1.195 [notice] A new release of pip is available: 25.0.1 -> 26.3
 #12 1.195 [notice] To update, run: pip install --upgrade pip
 #12 DONE 1.3s
