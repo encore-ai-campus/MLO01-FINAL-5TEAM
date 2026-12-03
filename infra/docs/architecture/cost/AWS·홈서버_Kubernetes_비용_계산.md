@@ -1,10 +1,74 @@
 # AWS·홈서버 Kubernetes 비용 계산과 자원 배치
 
-[팀 Google 스프레드시트에서 환경별 예산표 보기](https://docs.google.com/spreadsheets/d/1Fq3ehbfiuN_C6vOyaasdc9fB8arHJTSBjkykjE_t_Lc/edit?gid=1938380801#gid=1938380801)
+[실측 기반 검토에 사용한 예산표](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit?gid=1691077440#gid=1691077440) · [#84 초기 예산표](https://docs.google.com/spreadsheets/d/1Fq3ehbfiuN_C6vOyaasdc9fB8arHJTSBjkykjE_t_Lc/edit?gid=1938380801#gid=1938380801)
+
+## 실측 기반 견적 검토
+
+구글 시트의 2026년 12월 3일 오전 11시 13분 버전 기준이다. 예산은 $300, 참고 환율은 1,340원/USD다. 아래 금액은 부가세 10%를 포함한다.
+
+| 배치 · 일정 | 낮은 사용량 | 높은 사용량 | 높은 사용량 기준 예산 잔액 |
+|---|---:|---:|---:|
+| 하이브리드 · 70시간 | $32.67 | $72.94 | $227.06 |
+| 하이브리드 · 105시간 | $48.16 | $96.75 | $203.25 |
+| 전체 AWS 온디맨드 · 70시간 | $156.11 | $185.11 | $114.89 |
+| 전체 AWS 온디맨드 · 105시간 | $233.37 | **$268.88** | **$31.12** |
+
+전체 AWS의 105시간 상단은 **360,299원**, 402,000원 예산에서 남는 금액은 **41,701원**이다. 이 견적은 EBS·EFS 요금을 제외했다. 데이터 서버 3대의 gp3 디스크는 사양에만 기록했다. [전체 예산](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=1691077440&range=A7:G18) · [전체 AWS 비용 산식](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=831384156&range=A9:F27)
+
+| 배치 | 이 버전의 산정 기준 |
+|---|---|
+| 하이브리드 | Cloudflare를 통해 AWS의 웹 서버에 접속한다. 컨트롤 플레인 `t3.medium` 1대와 웹 워커 `t3.large` 2대를 운영하고, 추론과 Spark는 로컬에서 실행한다. 재학습 때 로컬 Airflow가 AWS 학습 EC2·MLflow·배스천을 기동한다. 서울 S3의 Delta·체크포인트·학습 입력·모델·대체 목록과 웹·VPN·S3 송신을 계산한다. |
+| 전체 AWS | EC2 9대와 워커용 NAT를 한 가용영역에 두고, 인터넷 ALB는 두 가용영역에 연결한다. EC2, ALB, NAT, 공인 IPv4, S3, 인터넷 송신을 계산한다. |
+
+[하이브리드 비용 산식](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=831384156&range=A64:F80) · [서버 사양과 산정 가정](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=2070858522&range=A5:G56)
+
+## #137 후속 배치의 실측 자료
+
+아래 측정값과 워커 사양은 이후에 검토한 배치의 시험 자료다. 위 금액은 오전 11시 13분 시트의 배치와 산식을 따른다.
+
+### 실측 범위와 미확인 항목
+
+| 항목 | 확보한 근거 | 견적에 적용할 조건 |
+|---|---|---|
+| VM 동시 기동 | 11월 30일~12월 1일 기존 VM 8대의 동시 합계에서 지표별 최대는 18.914코어, RAM 26.799 GiB, 루트 사용량 193.515 GiB였다. 시험 마스터의 루트는 최대 35.998 GiB였다. | 최신 내부망은 별도 Redis VM을 포함해 9대다. 8대 기록은 이전 구성의 참고값이다. 후속안에서는 루트 30 GiB를 가정했고, 컨트롤 플레인과 워커 각각의 이미지·로그를 포함한 디스크 사용량을 AWS 시험에서 확인한다. |
+| 요청 경로 | 목표 부하에서 추천·구매 전환 예측 API 각각의 필요 파드 수·CPU·메모리는 아직 근거 로그가 연결되지 않았다. | 아래 파드 요청량은 시험 시작값이다. HPA CPU 목표는 60%다. 프론트 1~3개, 추천 API가 포함된 FastAPI는 NFR-11을 적용한 운영 견적에서 2~3개다. 최소 1개는 별도의 시험 조건이다. |
+| 최대 배속 | 하루 119,424건 로컬 10배속, Redis 반영 Spark 트리거 1초에서 Kafka→Redis 지연은 p95 5.655초, p99 6.363초였다. 당시 목표는 3초·5초였다. | 10배속은 해당 로컬 시험의 재생 속도다. 팀 환경에서 지연·처리량 목표를 함께 만족하는 최대 배속과 그때의 송수신 바이트를 확인한다. |
+| 일 배치 | 전체 하루 6,395,377행 품질 검사에서 120.110초, 최대 프로세스 트리 RSS 4.29 GiB였다. 로컬 Spark `local[2]`, 힙 3 GiB, 컨테이너 한도 5 GiB에서 실행한 기록이다. | 품질 검사에는 시험 요청량 2 vCPU·5 GiB를 잡는다. 인기 목록 생성은 기존 2 vCPU·4 GiB 제안으로 순차 실행한다. 두 작업과 재처리·게시를 모두 포함한 AWS 소요 시간과 최대 사용량은 미확인이다. |
+| 모델 학습 | 팀 VM 관측 요약에서 추천 학습의 평균 CPU·최대 RSS는 1.05코어·4.55 GiB, 구매 전환은 1.05코어·5.13 GiB였다. | 학습 파드를 분리하는 경우 추천 1.5 vCPU·6 GiB, 구매 전환 1.5 vCPU·7 GiB를 차례로 잡는다. DAG의 동시 태스크 수는 1이지만 테스트 구성은 태스크 안에서 학습 함수를 호출하므로, 별도 학습 파드 기동과 자원 귀속은 배포 시 확인한다. |
+| Airflow·MLflow | 팀 VM 컨테이너의 3초 CPU 평균은 각각 0.045·0.092코어, 기록된 최대 메모리는 약 990 MiB·1.95 GiB였다. | Airflow 0.15 vCPU·1.2 GiB와 MLflow 0.15 vCPU·2.1 GiB는 서버 몫이다. 하이브리드는 내부에서, 전체 AWS는 공용 워커에서 실행한다. |
+| Redis | 2% 표본을 활동 사용자 184만 명으로 환산했다. 두 정의가 공존할 때 압축 형식은 `used_memory` 증가분 6.45 GB·RSS 7.85 GB였다. 관심 키 기본 형식(legacy)의 별도 로컬 재현값은 21.01 GB·22.90 GB다. | 두 추정 모두 운영 동시 피크, 복제·영속화 버퍼는 미포함이다. 기존 6.2 GB는 실측 전 추정이었다. AWS A·B에 주·복제본을 나눠 각각 같은 데이터와 버퍼 여유를 확보하고 A·B·C에 Sentinel을 1개씩 둔다. 노트북 VM과 AWS 서버의 Kafka·PostgreSQL 동시 사용량은 배포 형식을 정한 뒤 검증한다. |
+
+[추천 API 최소 복제 수](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0836ad26363027bb2786f13870140a5bad540ec8/docs/요구사항_정의서.md#L236) · [재생 시험 기록](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/59f0b9d47d82de7639c4bd9a2e6fe7b470305611/data-pipeline/WEEK3_HANDOFF.md#L24) · [하루치 품질 검사 측정 조건](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/59f0b9d47d82de7639c4bd9a2e6fe7b470305611/data-pipeline/docs/week3-03-pm-20261203/README.md) · [Redis 압축 모드 키별 측정·환산](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/59f0b9d47d82de7639c4bd9a2e6fe7b470305611/data-pipeline/docs/week3-04-final-budget-20261203/README.md) · [Airflow 순차 실행 설정](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/59f0b9d47d82de7639c4bd9a2e6fe7b470305611/mlops/retraining_dag.py) · [학습 태스크 구현](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/59f0b9d47d82de7639c4bd9a2e6fe7b470305611/ml/retraining/airflow_tasks.py)
+
+### 전체 AWS 워커 요청량
+
+컨트롤 플레인 원안은 `c6a.xlarge`였다. 서울 리전 제공 목록과 단가표에 맞춰 후속 배치안에서는 두 환경 모두 `c5a.xlarge` 1대(4 vCPU·8 GiB, $0.172/시간)를 두는 안을 검토했다. 하이브리드와 전체 AWS 모두 인터넷용 ALB 1개에 서로 다른 두 가용영역의 퍼블릭 서브넷을 연결한다. 모든 EC2(워커·데이터·배스천 포함), NAT 게이트웨이와 EBS는 서울 A(`ap-northeast-2a`)에만 배치한다. 두 번째 가용영역의 EC2는 0대이며, 견적에는 ALB 공인 IPv4를 서브넷당 1개로 잡는다. [ALB 서브넷 요건](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#availability-zone-subnets) · [ALB 교차 영역 과금](https://aws.amazon.com/elasticloadbalancing/faqs/) · [서울 ALB 단가](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSELB/current/ap-northeast-2/index.json) [서울 리전 제공 인스턴스](https://docs.aws.amazon.com/ko_kr/ec2/latest/instancetypes/ec2-instance-regions.html#ec2-instance-regions-ap-northeast-2) · [서울 Linux 온디맨드 가격표](https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/ec2/USD/current/ec2-ondemand-without-sec-sel/Asia%20Pacific%20%28Seoul%29/Linux/index.json)
+
+하이브리드는 `m5a.xlarge` 워커 2대(합계 8 vCPU·32 GiB), 전체 AWS는 같은 워커 4대(합계 16 vCPU·64 GiB)를 잡는다. 하이브리드에서 웹과 추론이 각각 3개로 확장되면 해당 파드 요청만 **5.1 vCPU·6.49 GiB**다. 아래의 전체 AWS 표는 각 워커에 배치될 파드의 **요청량**을 계산한다.
+
+| 파드·작업 | 파드당 vCPU / 메모리 | 계산할 복제 수·시점 |
+|---|---|---|
+| Nginx + Django | 0.30 / 576 MiB | 1~3개. Nginx 50m·64 MiB, Django 250m·512 MiB |
+| FastAPI | 1.40 / 1.6 GiB | 추천·구매 전환을 한 파드에서 제공. 기존 사이드카 몫을 포함한 총예산으로 2~3개 |
+| 장바구니 워커 | 0.25 / 100 MiB | 1개 가정 |
+| Spark | 드라이버 1 / 3 GiB, 실행기 1 / 4 GiB | 앱당 드라이버 1개·실행기 2개. #137 기준 판정·Redis 반영 각 1세트, 합계 **6 vCPU·22 GiB** |
+| Prometheus·Grafana | 각각 0.25 / 512 MiB, 0.25 / 1.5 GiB | 각 1개. 후속 배치의 Prometheus 영속 볼륨 제안은 EBS 5 GiB |
+| Metrics Server·Process Exporter | 각각 0.10 / 200 MiB, 0.10 / 64 MiB | Metrics Server 1개, Process Exporter 워커당 1개(총 4개) |
+| Airflow·MLflow | 각각 0.15 / 1.2 GiB, 0.15 / 2.1 GiB | 서버 각 1개. 학습 파드 별도 |
+| Argo CD·Argo Rollouts | 구성 전체 1 / 2 GiB, 컨트롤러 0.10 / 0.25 GiB | 소규모 시험 가정. CI는 클러스터 외부 러너를 쓰는 경우 |
+| 재생기·일 배치·학습 | 재생기 1 / 256 MiB, 품질 검사 2 / 5 GiB, 학습 최대 1.5 / 7 GiB | 해당 작업이 실행되는 구간에만 가산 |
+
+HPA 최대(웹·FastAPI 각 3개)에서 Spark·재생·마감·학습을 제외한 합계는 **7.75 vCPU·14.58 GiB**다. #137의 실시간 Spark 2세트를 더하면 **13.75 vCPU·36.58 GiB**, 재생기까지 동시에 띄우면 **14.75 vCPU·36.83 GiB**다. 판정·Redis 반영·Delta 적재가 한 앱을 공유하는 시험안은 Spark 1세트를 쓰므로 같은 HPA 최대에서 재생기 투입 전 **10.75 vCPU·25.58 GiB**다. #137 방식에서 Delta 적재를 독립 앱으로 실행하면 그 드라이버·실행기 자원도 별도로 필요하다.
+
+후속 워커 시험에서는 재생을 멈추고 마지막 이벤트가 처리·저장된 뒤 일 마감을 진행한다. 실시간 Spark 두 세트를 계속 두고 HPA 최대와 품질 검사가 겹치면 **15.75 vCPU·41.58 GiB**로, 노드 시스템·추가 적재 앱·카나리 파드를 배정하기 전에 명목 CPU가 0.25 vCPU만 남는다. 워커별 `Allocatable`과 기존 파드 요청량을 대조해 실제로 들어가는지 확인한다. 운영 시험에서는 재생·마감·학습 시간대와 별도 적재 앱 수를 기록해야 4대 사양을 확정할 수 있다.
+
+**판정 증빙.** 위 링크는 공유 저장소의 측정 보고서와 구현을 가리킨다. #137 완료 확인에는 오재석의 목표 부하별 API 파드 수·메모리, 팀 최대 배속 로그, 최신 9대 구성의 동시 기동·노드별 디스크 로그, 두 학습의 원본 `/usr/bin/time -v`와 입력 규모가 더 필요하다. 기본 형식 Redis의 로컬 재현 파일(`default-budget.json`, SHA-256 `f280fc27b7f3f4a69cb5637ae95f4d946c2464664a2074d498ac38bde88513f2`)도 공유 근거에 첨부할 대상이다. [이슈 #137](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/issues/137) · [Plane 측정·예산 완료 기준](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-44/)
+
+아래는 #84 당시의 산정 과정이다.
 
 ## 환경별 비용 계산
 
-2026년 11월 26일 계획 기준. 환경별 금액과 단가는 위 예산표에서 확인한다.
+2026년 11월 26일 계획 기준. 환경별 당시 금액과 단가는 #84 초기 예산표에서 확인한다.
 
 | 환경 | 비용에 포함하는 항목 | 산정 기준 |
 |---|---|---|

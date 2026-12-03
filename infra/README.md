@@ -4,9 +4,17 @@
 
 쇼핑·추천 서비스의 웹 요청은 Django와 FastAPI가 처리합니다. 사용자 행동 이벤트는 Kafka가 수집하고 Spark가 처리해 Redis에 최신 상태를 반영하고 Delta Lake에 이력을 저장합니다.
 
-## 인프라 배포 계획
+## #137 실측 기반 배치와 비용
 
-2026년 11월 26일 기준으로 검토한 세 가지 배치안입니다.
+내부망·하이브리드·전체 AWS 배치도는 `doc#171`의 `docs/인프라_아키택처.md`에서 관리합니다. [인프라 아키텍처 원본과 배치도 3장](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0836ad26363027bb2786f13870140a5bad540ec8/docs/인프라_아키택처.md)
+
+인프라 팀이 정한 서비스 위치, AWS 기동 시점, 워커 사양의 근거는 아래 문서에 기록합니다. [#137 배치와 설계 근거](docs/architecture/홈서버_11월_아키텍처와_설계근거.md#실측-기반-배치-검토) · [실측 자료](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md#실측-범위와-미확인-항목) · [이슈 #137](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/issues/137)
+
+12월 3일 오전 11시 13분에 저장한 견적은 하이브리드에서 웹·재학습을 AWS에, 추론을 내부망에 둔 당시 배치를 계산합니다. [이전 배치 견적 시트(12월 3일 11:13)](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit?gid=1691077440#gid=1691077440) · [견적에 포함된 항목](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md#실측-기반-견적-검토)
+
+## #84 초기 배치 비교
+
+아래 표와 그림 세 장은 11월 26일 비교 당시의 구성입니다. 당시 하이브리드안은 웹 요청을 홈서버에서 받고 일 마감 작업만 AWS로 옮겼습니다.
 
 | 구성 | 서버 | 웹·실시간 처리 위치 | 선택 근거 |
 |---|---|---|---|
@@ -16,19 +24,19 @@
 
 ### 1. 홈서버
 
-![홈서버 PC 5대의 서비스 배치와 데이터 흐름](docs/architecture/홈서버_클러스터_배치.png)
+![홈서버 PC 5대의 서비스 배치와 데이터 흐름](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/3e3903ad77d94e09c33d412feeee5514b294c73e/infra/docs/architecture/홈서버_클러스터_배치.png?raw=true)
 
 Cloudflare를 통해 강의장 홈서버에 접속합니다. 웹 서비스와 데이터 처리는 기존 장비에서 운영합니다.
 
 ### 2. 홈서버 중심 하이브리드
 
-![홈서버와 AWS 일 마감 워커의 역할 및 기동 시점](docs/architecture/홈서버_AWS_하이브리드_배치.png)
+![홈서버와 AWS 일 마감 워커의 역할 및 기동 시점](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/3e3903ad77d94e09c33d412feeee5514b294c73e/infra/docs/architecture/홈서버_AWS_하이브리드_배치.png?raw=true)
 
 하루치 재생이 끝나면 AWS 워커가 품질 검사와 집계를 수행합니다. 결과를 S3에 게시한 뒤 워커를 중지합니다.
 
 ### 3. AWS 전체 배포
 
-![AWS EC2 9대의 사양과 웹·데이터·관리 접속 경로](docs/architecture/AWS_전체_배포_EC2_9대.png)
+![AWS EC2 9대의 사양과 웹·데이터·관리 접속 경로](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/3e3903ad77d94e09c33d412feeee5514b294c73e/infra/docs/architecture/AWS_전체_배포_EC2_9대.png?raw=true)
 
 서비스는 AWS에서 운영하며 웹 요청과 관리자 접속에 서로 다른 진입점을 사용합니다.
 
