@@ -28,6 +28,8 @@ python /opt/data06/redis_recovery_ready.py --manifest /state/recovery/db0.json -
 
 `--watch`는 같은 연결 객체로 Redis 실행 번호를 관찰한다. 새로 뜨면 외부 manifest를 다시 읽고 점검한다. 손실 때문에 맞지 않으면 표시하지 않고 대기한다. 경계를 다시 고정하고 재적재를 마친 운영자가 새 실행 번호의 manifest를 임시 파일→rename으로 갱신하면 재검사한다. 이전 manifest의 실행 번호만 바꾸는 것은 실제 경계·입력 검사를 대신하지 않는다. Compose의 `recovery` 프로필에 Python 전용 `redis-readiness`를 준비했다. Spark를 시작하는 서비스가 아니며 팀 배포 설정에는 인프라 담당이 같은 절차로 연결한다.
 
+같은 Redis 실행 안에서 새 재생을 시작하거나 이미 통과한 경계를 다른 경계로 바꿀 때는, 초기 적재/경계 고정 뒤 **once 명령을 다시 실행하거나 점검 서비스를 재시작**한다. watch는 Redis 서버 실행별 기동 점검용이며 모든 manifest 수정이나 새 재생 실행을 자동 감지하는 스케줄러가 아니다. 이 점검을 마치기 전에는 생산자와 writer를 재개하지 않는다.
+
 직접 Kafka 소비자는 Redis 연결 오류가 나면 **이미 읽은 배치를 메모리에 둔 채**, 새 완료 표시가 확인될 때까지 기다린다. 완료 뒤 기존 Lua 위치 CAS로 같은 배치를 재적용하고, 처리 위치 기록이 성공한 뒤에만 Kafka offset을 커밋한다. 정상 연결 중에도 실행 번호 변경을 감지해 오래된 RDB에 바로 이어 쓰지 않는다. Kafka 소유권/보존 한도 오류나 데이터 오류는 숨기지 않는다. Redis 복구 대기 중 Kafka 재배정이 발생한 경우의 재시작은 기존 그룹 위치·복구 영수증 절차를 따른다.
 
 검증 범위: `verify_redis_restart.py`는 전용 Redis에서 실제 SIGKILL, 마지막 저장 뒤 쓰기 손실, RDB 없는 재기동을 시험한다. 팀 공용 Redis를 멈추지 않는다. 같은 프로세스의 실제 writer/일 배치 함수와 재접속 guard를 검증하지만 웹/API 호출·실제 Kafka poll 루프·VM 전원 중단·하루 성능 시험은 별도다.
