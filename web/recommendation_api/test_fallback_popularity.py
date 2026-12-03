@@ -91,7 +91,7 @@ class FallbackPopularityTests(unittest.TestCase):
     def test_incompatible_metadata_or_identity_never_replaces_valid_list(self):
         first, _ = self.publish(2, 1)
         self.assertTrue(self.refresh("2019-11-02T00:00:00Z"))
-        for revision, defect in enumerate(("price", "category_id", "version", "wrong_run"), start=1):
+        for revision, defect in enumerate(("price", "category_id", "brand", "category_code", "version", "wrong_run"), start=1):
             with self.subTest(defect=defect):
                 def change(document):
                     if defect == "version":

@@ -1,23 +1,12 @@
-"""Merge interest contributions using the requested session ID."""
+"""Re-export shared ownership rules and keep the Redis writer's Lua contract."""
+from pathlib import Path
+import sys
 
-def merge_interest(left, right):
-    if left is None:
-        return dict(right)
-    latest = max((left, right), key=lambda item: (item['order'][0], int(item['order'][1]), int(item['order'][2])))
-    return {**latest, 'views': left['views'] + right['views'], 'carted': left['carted'] or right['carted']}
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if (_REPO_ROOT / "libs" / "features" / "recommendation_interest.py").is_file() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-
-def split_interest(snapshots, session_id):
-    products = {}
-    for snapshot in snapshots:
-        for product, sessions in snapshot.items():
-            totals = products.setdefault(str(product), {'current_session': None, 'previous_sessions': None})
-            for owner, item in sessions.items():
-                key = 'current_session' if owner == session_id else 'previous_sessions'
-                totals[key] = merge_interest(totals[key], item)
-    return [{'product_id': product, **{name: ({k: v for k, v in item.items() if k != 'order'} if item else None)
-                                     for name, item in splits.items()}}
-            for product, splits in products.items()]
+from libs.features.recommendation_interest import merge_interest, split_interest
 
 
 PREPARE_INTEREST = """

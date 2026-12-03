@@ -1,5 +1,5 @@
 FROM scratch AS team_model
-ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#8485e321b85fdaef378a76868003599de5e2d4ca /
+ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#87246a591425513b41c2f8a2736f5d76d98ff163 /
 
 FROM python:3.12-slim
 ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline
@@ -13,7 +13,7 @@ COPY conversion_model.py conversion_predictions.py screen_state.py ./
 COPY --from=team_model /ml/conversion_model/models/logistic/model.py /ml/conversion_model/models/logistic/features.py /opt/team/ml/conversion_model/models/logistic/
 COPY --from=team_model /ml/conversion_model/models/logistic/bundle_registry.py /ml/conversion_model/models/logistic/calibration.py /opt/team/ml/conversion_model/models/logistic/
 COPY --from=team_model /ml/conversion_model/storage.py /opt/team/ml/conversion_model/
-COPY --from=team_model /libs/features/purchase_sequence.py /opt/team/libs/features/
+COPY --from=team_model /libs/features/purchase_sequence.py /libs/features/recommendation_interest.py /opt/team/libs/features/
 COPY --from=team_model /data-pipeline/audit_2pct.py /opt/team/data-pipeline/
 COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
 COPY --from=team_model /ml/rec_model/inference.py /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
