@@ -105,6 +105,18 @@ class SessionLifecycleTests(unittest.TestCase):
         self.retained(row)
         self.assertEqual(cleanup_sessions(self.client, RUN, {'cutoff_ms': 2**62, 'origin_end_offsets': {'1': 1}}), 0)
 
+    def test_retry_after_cleanup_before_kafka_commit_does_not_leave_stale_pointer(self):
+        row = event(1)
+        self.retained(row)
+        boundary = {'cutoff_ms': 2**62, 'origin_end_offsets': {'0': 2}}
+        applied_boundary(self.client, RUN, [{'origin_partition': 0, 'origin_offset': 1}])
+        self.assertEqual(cleanup_sessions(self.client, RUN, boundary), 1)
+        self.assertEqual(self.write([row]), (0, 1))
+        retain_sessions(self.client, RUN, [row])
+        cleanup_sessions(self.client, RUN, boundary)
+        self.assertFalse(self.client.exists('rec:feat:current_session:web-contract'))
+        self.assertFalse(self.client.exists('rec:feat:session:web:first'))
+
 
 if __name__ == '__main__':
     unittest.main()
