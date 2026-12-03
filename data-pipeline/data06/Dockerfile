@@ -16,5 +16,6 @@ COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection
 COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
 COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
+COPY data-pipeline/data06/spark_memory.py /opt/data06/
 COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
 COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py /opt/data06/reco/

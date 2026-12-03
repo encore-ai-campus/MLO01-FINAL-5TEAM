@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "spark": "4.2.0",
+  "configuration": {
+    "spark.sql.ui.retainedExecutions": "20",
+    "spark.ui.retainedJobs": "20",
+    "spark.ui.retainedStages": "50",
+    "spark.ui.retainedTasks": "1000",
+    "spark.sql.streaming.ui.retainedProgressUpdates": "20",
+    "spark.databricks.delta.maxSnapshotLineageLength": "10"
+  },
+  "delta_rows": 2,
+  "delta_lineage_default": "50",
+  "delta_lineage_effective": "10"
+}
