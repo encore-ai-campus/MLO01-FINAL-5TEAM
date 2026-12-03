@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 
 from feature_store import feature_clients
 from online_features import OnlineFeatureReadError, is_action_applied, read_current_session
+from pg_retry import database_connection, request_deadline, retry_database
 
 
 @asynccontextmanager
@@ -111,6 +112,19 @@ async def screen_reflection(request: Request, query: ScreenQuery):
 
 @router.post("/coupon")
 async def screen_coupon(request: Request, query: CouponQuery):
+    deadline = request_deadline(request, getattr(request.app.state, "request_timeout", 4.5))
+
+    async def claim_once():
+        # Recheck purchase/session state after waiting for a new primary.
+        return await _claim_coupon(request, query)
+
+    try:
+        return await retry_database(claim_once, deadline=deadline)
+    except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
+        raise HTTPException(503, "Coupon database unavailable") from exc
+
+
+async def _claim_coupon(request, query):
     result = {"request_id": request.state.request_id, "prediction_id": None}
     row = await _state(request, query)
     if (row["status"] != "applied" or not row["can_check_coupon"]
@@ -119,20 +133,17 @@ async def screen_coupon(request: Request, query: CouponQuery):
     pool = getattr(request.app.state, "conversion_pool", None)
     if pool is None:
         raise HTTPException(503, "Coupon database unavailable")
-    try:
-        async with pool.connection() as db:
-            cursor = await db.execute(
-                """UPDATE conversion.prediction
-                      SET coupon_shown = TRUE, coupon_shown_at = clock_timestamp()
-                    WHERE source = 'web' AND replay_run_id IS NOT DISTINCT FROM %s AND session_id = %s
-                      AND (raw_session_id IS NULL OR raw_session_id = %s) AND occurred_at <= %s
-                      AND coupon_claimed_at IS NOT NULL AND coupon_shown IS NULL
-                    RETURNING prediction_id""",
-                (query.replay_run_id, row["session_id"], query.raw_session_id, query.replay_at),
-            )
-            claim = await cursor.fetchone()
-    except (DatabaseError, PoolTimeout, OSError) as exc:
-        raise HTTPException(503, "Coupon database unavailable") from exc
+    async with database_connection(pool) as db:
+        cursor = await db.execute(
+            """UPDATE conversion.prediction
+                  SET coupon_shown = TRUE, coupon_shown_at = clock_timestamp()
+                WHERE source = 'web' AND replay_run_id IS NOT DISTINCT FROM %s AND session_id = %s
+                  AND (raw_session_id IS NULL OR raw_session_id = %s) AND occurred_at <= %s
+                  AND coupon_claimed_at IS NOT NULL AND coupon_shown IS NULL
+                RETURNING prediction_id""",
+            (query.replay_run_id, row["session_id"], query.raw_session_id, query.replay_at),
+        )
+        claim = await cursor.fetchone()
     if claim:
         result["prediction_id"] = claim[0]
     return result

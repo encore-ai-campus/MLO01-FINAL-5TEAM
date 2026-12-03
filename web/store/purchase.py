@@ -5,13 +5,14 @@ from hashlib import sha256
 from uuid import uuid4
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Sum
 from django.http import JsonResponse
 from django.urls import reverse
 from django.utils import timezone
 
 from .catalog_history import cards_for_product_ids
+from .db_retry import run_db_retry
 from .models import Cart, CartAction, CartLine
 from .projection import redis_client
 from .screen_events import (
@@ -120,15 +121,8 @@ def screen_event(item, raw):
 
 @contextmanager
 def db_budget(deadline):
-    def bounded(execute, sql, params, many, context):
-        if sql.startswith(("SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT ")):
-            return execute(sql, params, many, context)
-        millis = max(1, int(remaining_seconds(deadline) * 1000))
-        if connection.vendor == "postgresql":
-            execute("SELECT set_config('statement_timeout', %s, true)", [f"{millis}ms"], False, context)
-        return execute(sql, params, many, context)
-
-    with transaction.atomic(), connection.execute_wrapper(bounded):
+    remaining_seconds(deadline)
+    with transaction.atomic():
         yield
 
 
@@ -144,6 +138,13 @@ def reserve(store, keys, signature, mode, bundle=""):
 
 
 def prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
+    return run_db_retry(
+        lambda: _prepare(payload, guest, user_id, clock, store, keys, signature, deadline),
+        deadline=deadline,
+    )
+
+
+def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
     items, mode = payload["items"], payload["mode"]
     ids = [item["product_id"] for item in items]
     with db_budget(deadline):
@@ -192,8 +193,17 @@ def prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
 
 
 def apply_purchase(guest, items, bundle, store, group, token, deadline):
+    return run_db_retry(
+        lambda: _apply_purchase(guest, items, bundle, store, group, token, deadline),
+        deadline=deadline,
+    )
+
+
+def _apply_purchase(guest, items, bundle, store, group, token, deadline):
     with db_budget(deadline):
-        cart = Cart.objects.select_for_update().get(pk=guest)
+        # A direct checkout reservation can survive a rolled-back first cart
+        # INSERT in Redis. Recreate that empty cart before applying its receipt.
+        cart, _ = Cart.objects.select_for_update().get_or_create(pk=guest)
         if store.hget(group, "token") != token:
             raise ScreenUnavailable
         actions = CartAction.objects.filter(cart=cart)

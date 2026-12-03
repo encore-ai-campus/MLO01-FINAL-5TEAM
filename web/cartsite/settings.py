@@ -36,8 +36,19 @@ DATABASES = {
         "PORT": os.environ.get("POSTGRES_PORT", "5432"),
         "CONN_MAX_AGE": int(os.environ.get("DJANGO_DB_CONN_MAX_AGE", "60")),
         "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "connect_timeout": int(os.environ.get("POSTGRES_CONNECT_TIMEOUT", "3")),
+            "target_session_attrs": os.environ.get("POSTGRES_TARGET_SESSION_ATTRS", "read-write"),
+            "keepalives": 1,
+            "keepalives_idle": int(os.environ.get("POSTGRES_KEEPALIVES_IDLE", "15")),
+            "keepalives_interval": int(os.environ.get("POSTGRES_KEEPALIVES_INTERVAL", "5")),
+            "keepalives_count": int(os.environ.get("POSTGRES_KEEPALIVES_COUNT", "3")),
+        },
     }
 }
+POSTGRES_RETRY_TIMEOUT_S = float(os.environ.get("POSTGRES_RETRY_TIMEOUT_S", "5"))
+if not math.isfinite(POSTGRES_RETRY_TIMEOUT_S) or POSTGRES_RETRY_TIMEOUT_S <= 0:
+    raise ValueError("POSTGRES_RETRY_TIMEOUT_S must be a positive finite number")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 SESSION_COOKIE_NAME = "deskroom_session"

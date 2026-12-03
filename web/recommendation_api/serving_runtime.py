@@ -70,8 +70,14 @@ async def serving_lifespan(app):
     if not all((bucket, key, dsn)):
         raise RuntimeError("Set REC_BUNDLE_BUCKET, REC_CURRENT_KEY and REC_RELATION_DSN together")
     refresh_seconds = float(os.getenv("REC_BUNDLE_REFRESH_SECONDS", "5"))
-    pool = AsyncConnectionPool(dsn, **relation_pool_settings(), timeout=2,
-                               kwargs={"autocommit": True, "connect_timeout": 2}, open=False)
+    pool = AsyncConnectionPool(
+        dsn, **relation_pool_settings(), timeout=2,
+        check=AsyncConnectionPool.check_connection, max_idle=60, reconnect_timeout=10,
+        kwargs={"autocommit": True, "connect_timeout": 2,
+                "keepalives": 1, "keepalives_idle": 15,
+                "keepalives_interval": 5, "keepalives_count": 3},
+        open=False,
+    )
     async with pool, feature_clients() as online_stores:
         with ExitStack() as storage:
             store_lock = Lock()
