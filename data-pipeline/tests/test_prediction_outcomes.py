@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import unittest
+import subprocess
+import sys
 from prediction_outcomes import label_group
 START = datetime(2019,10,31,23,55,tzinfo=timezone.utc)
 
@@ -41,3 +43,23 @@ class LabelPartitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'FUTURE_PURCHASE'):
             list(label_group((('run-a','visit'),[('purchase',record),('prediction',self.prediction())]),
                              'snapshot',True,START+timedelta(days=1)))
+
+
+class OptionalRuntimeImportTests(unittest.TestCase):
+    def test_classifier_tests_run_without_spark_or_delta(self):
+        code = '''
+import importlib.abc
+import sys
+import unittest
+class NoSparkOrDelta(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in ('pyspark', 'delta'):
+            raise ModuleNotFoundError(fullname)
+sys.meta_path.insert(0, NoSparkOrDelta())
+suite = unittest.defaultTestLoader.loadTestsFromName('tests.test_prediction_outcomes.LabelPartitionTests')
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+assert result.testsRun == 4 and result.wasSuccessful()
+assert not any(k.split('.')[0] in ('pyspark', 'delta') for k in sys.modules)
+'''
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

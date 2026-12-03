@@ -1,5 +1,8 @@
 # 3주-데이터-10: 팀 Delta 계약·예측별 정답
 
+> PR 리뷰 후 추가 검증: [리뷰 반영 결과](review-verification.md). 관련21개 통과, Delta import 차단 전체80개(67통과·13skip·오류0), Spark/Delta 경계15개 재확인. 아래20개는 최초 게시 당시 기록이다.
+
+
 작업자: 이재원. Plane #201의 2026-12-03 PM 추가 요청 3건 대응.
 변경 범위는 data-pipeline이다. 웹·ML·mlops·인프라 소스, 관계표와 학습표는 변경하지 않는다.
 

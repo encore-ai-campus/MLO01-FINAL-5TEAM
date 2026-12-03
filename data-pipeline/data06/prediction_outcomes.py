@@ -6,12 +6,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from delta.tables import DeltaTable
-from pyspark.sql import functions as F
 from completion_guard import completion_document, require_versions, utc
-from reco.prediction_labels import classify
-from session_outcomes import spark_utc
-from stream import spark_session
+from reco.prediction_labels import classify, replay_timestamp as spark_utc
 
 
 OUTPUT_SCHEMA = ('replay_run_id string,prediction_id string,request_id string,session_id string,visit_id string,'
@@ -60,6 +56,8 @@ def label_group(group, snapshot_id, fixture_only, completed_before):
 
 
 def merge_results(spark, frame, output):
+    from delta.tables import DeltaTable
+    from pyspark.sql import functions as F
     if not DeltaTable.isDeltaTable(spark, output):
         frame.write.format('delta').mode('errorifexists').save(output)
         return
@@ -78,6 +76,7 @@ def merge_results(spark, frame, output):
 
 
 def build(spark, args):
+    from pyspark.sql import functions as F
     completed = completion_document(args.completion)
     before = utc(completed['complete_before_utc'])
     manifest = json.loads(Path(args.session_manifest).read_text(encoding='utf-8'))
@@ -151,6 +150,7 @@ def build(spark, args):
 
 
 def main():
+    from stream import spark_session
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('feedback-delta','sessions','purchases','session-manifest','completion','output','report'):
         parser.add_argument('--'+name, required=True)

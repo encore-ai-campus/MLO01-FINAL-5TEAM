@@ -1,9 +1,0 @@
-@ducks9372 #201 추가 요청하신 팀 Delta 컬럼명과 새 예측 로그 형식을 반영했습니다.
-
-replay_time_utc·conversion_model_version·purchase_probability를 읽고, log_id=prediction_id 및 request_id=null인 입력을 실행 ID·예측 ID로 연결합니다. 최신 Delta 스키마로 경계 사례 15/15 통과, 재실행 후 15행·내용 동일, DATA-10 전용 단위 11개와 공통 회귀 9개를 합쳐 20/20 통과했습니다. 기존 VM 팀 시험 예측 4건도 다시 읽어 정답·상태 차이 0건을 확인했습니다.
-
-ZIP에는 현재 코드, 시험 Delta·Parquet, 경계별 결과 JSON, 원본 로그, 기존 VM 검증 자료, 실행·조회 방법과 SHA-256 목록을 넣었습니다. 기존 팀 시험 4건은 당시 ID 규칙의 자료로 구분했고, 새 형식 검증은 이번 15건으로 확인했습니다. 출력은 fixture_only=true라 모델 성능 집계에서 제외합니다. 실제 ML 읽기 판정은 3주-ML-09 범위입니다.
-
-https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/168
-
-공유폴더 week3/10은 현재 서버 연결 타임아웃으로 업로드하지 못했습니다. ZIP을 카드에 첨부해 확인하실 수 있도록 준비했습니다.
