@@ -4,6 +4,6 @@ replay_time_utc·conversion_model_version·purchase_probability를 읽고, log_i
 
 ZIP에는 현재 코드, 시험 Delta·Parquet, 경계별 결과 JSON, 원본 로그, 기존 VM 검증 자료, 실행·조회 방법과 SHA-256 목록을 넣었습니다. 기존 팀 시험 4건은 당시 ID 규칙의 자료로 구분했고, 새 형식 검증은 이번 15건으로 확인했습니다. 출력은 fixture_only=true라 모델 성능 집계에서 제외합니다. 실제 ML 읽기 판정은 3주-ML-09 범위입니다.
 
-PR作成後更新
+https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/168
 
 공유폴더 week3/10은 현재 서버 연결 타임아웃으로 업로드하지 못했습니다. ZIP을 카드에 첨부해 확인하실 수 있도록 준비했습니다.

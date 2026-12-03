@@ -41,5 +41,3 @@ class LabelPartitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'FUTURE_PURCHASE'):
             list(label_group((('run-a','visit'),[('purchase',record),('prediction',self.prediction())]),
                              'snapshot',True,START+timedelta(days=1)))
-
-
