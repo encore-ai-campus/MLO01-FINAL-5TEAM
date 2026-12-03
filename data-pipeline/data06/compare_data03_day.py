@@ -24,6 +24,7 @@ from run_direct_day_check import inputs, prevent_idle_sleep, save
 from run_load_failure_check import compare_sinks
 from tool_kafka import acknowledged_producer, create_topics, read_snapshot, send_record, topic_metadata
 from verify_refined import markers, percentiles
+from host_metrics import host_memory
 
 
 MODES = {'spark-500ms': '500 milliseconds', 'spark-1s': '1 second', 'direct': None}
@@ -186,7 +187,8 @@ def mount_decision_checkpoint(test, storage):
 
 def cross_key_probe(folder, compose, bootstrap, environment, *, kafka=KAFKA, replication=3,
                     decision_changelog=False, decision_collection='rows', checkpoint_storage='docker-volume',
-                    trim_shuffle_payload=False, cache_last_order=False, expect_cross_key_guard=True):
+                    trim_shuffle_payload=False, cache_last_order=False, expect_cross_key_guard=True,
+                    owner_buckets=1024):
     test = Workload(folder, 'cross-key', DELTA_TRIGGER, 0, 5, compose=compose, bootstrap=bootstrap,
                     kafka=kafka, environment=environment, replication=replication, decision_publisher='driver')
     mount_decision_checkpoint(test, checkpoint_storage)
@@ -205,6 +207,7 @@ def cross_key_probe(folder, compose, bootstrap, environment, *, kafka=KAFKA, rep
 
     def drain(phase, count):
         options = {'decision': ('--decision-collection', decision_collection)
+                   + (('--decision-owner-buckets', str(owner_buckets)) if owner_buckets != 1024 else ())
                    + (('--decision-changelog',) if decision_changelog else ())
                    + (('--decision-trim-shuffle-payload',) if trim_shuffle_payload else ())
                    + (('--decision-cache-last-order',) if cache_last_order else ())}
@@ -358,15 +361,17 @@ def write_pm_evidence(folder, report, destination, *, filename='19_하루치_10�
     temporary.replace(target)
 
 
-def unused_redis_db(environment, assigned):
-    for db in range(1, 16):
+def unused_redis_db(environment, assigned, *, dedicated_replay=False):
+    # Replay features now use DB 0 by contract. Isolate runs with a dedicated
+    # Redis service instead of silently writing DB 0 and verifying another DB.
+    for db in ((0,) if dedicated_replay else range(1, 16)):
         if db in assigned:
             continue
         with redis.Redis(host='127.0.0.1', port=int(environment['DATA06_REDIS_PORT']), db=db,
                          socket_timeout=5) as client:
             if client.dbsize() == 0:
                 return db
-    raise RuntimeError('The benchmark Redis has no empty logical database available')
+    raise RuntimeError('Use a fresh dedicated Redis service: replay feature DB 0 is not empty')
 
 
 def compare_case(mode, folder, compose, bootstrap, environment, warm, size, report, checkpoint_report, pilot, redis_db):
@@ -382,6 +387,8 @@ def compare_case(mode, folder, compose, bootstrap, environment, warm, size, repo
     checkpoint_report()
     test.publish('warm', 1_000_000)
     decision_options = ('--decision-state-partitions', '2', '--decision-collection', report['decision_collection'])
+    if report.get('decision_owner_buckets', 1024) != 1024:
+        decision_options += ('--decision-owner-buckets', str(report['decision_owner_buckets']))
     if report['decision_changelog']:
         decision_options += ('--decision-changelog',)
     if report['profile_decision_state']:
@@ -398,6 +405,7 @@ def compare_case(mode, folder, compose, bootstrap, environment, warm, size, repo
     with test.workers('live', stage_options=options, stage_environment=DELTA_ENVIRONMENT) as (workers, _):
         test.wait(workers, 'live', warm, timeout=330)
         report['running']['phase'] = 'replaying'
+        report['running']['host_memory_before_replay'] = host_memory()
         checkpoint_report()
 
         def supervise():
@@ -409,6 +417,7 @@ def compare_case(mode, folder, compose, bootstrap, environment, warm, size, repo
         report['running']['phase'] = 'draining'
         checkpoint_report()
         test.wait(workers, 'live', warm + size, timeout=1200)
+        report['running']['host_memory_after_drain'] = host_memory()
     raw, refined = [read_with_key(bootstrap, name) for name in (test.actions, test.refined)]
     if report['profile_decision_state']:
         with (folder / f'{test.run_id}-spark-events.jsonl').open('wb') as event_log:
@@ -418,6 +427,8 @@ def compare_case(mode, folder, compose, bootstrap, environment, warm, size, repo
                            cwd=ROOT, env=environment, stdout=event_log, check=True, timeout=90)
     return {
         'run_id': test.run_id, 'redis_trigger': trigger, 'redis_db': redis_db,
+        'host_memory_before_replay': report['running'].get('host_memory_before_replay'),
+        'host_memory_after_drain': report['running'].get('host_memory_after_drain'),
         'latency': read_latency(test, raw, refined),
         'event_id_audit': audit_event_ids(raw, refined),
         'sink_integrity': compare_sinks(test, timeout=900, raw=[(*row[:3], row[4]) for row in raw],
@@ -428,14 +439,16 @@ def compare_case(mode, folder, compose, bootstrap, environment, warm, size, repo
 def run(source, output, *, pilot=False, modes=MODES, isolated=False, pm_dir=None, decision_changelog=False,
         decision_collection='rows', checkpoint_storage='docker-volume', profile_decision_state=False,
         trim_shuffle_payload=False, cache_last_order=False, pre_cross_key_source=None,
-        redis_test_service=None, redis_test_port=None):
+        redis_test_service=None, redis_test_port=None, owner_buckets=1024, worker_source=None,
+        skip_cross_key_probe=False, broker_health_interval=None):
     limits = {name: os.environ.get(name, default) for name, default in LOCAL_SPARK_LIMITS.items()}
     environment = {**ENV, **limits}
     folder = output.resolve()
     folder.mkdir(parents=True, exist_ok=False)
     snapshot = folder / 'code'
     snapshot.mkdir()
-    for path in sorted(CODE.glob('*.py')) + [CODE / 'ivy.xml']:
+    code_source = worker_source.resolve() if worker_source is not None else CODE
+    for path in sorted(code_source.glob('*.py')) + [code_source / 'ivy.xml']:
         (snapshot / path.name).write_bytes(path.read_bytes())
     if pre_cross_key_source:
         # Adapt the call site in the benchmark copy; keep the historical module byte-identical.
@@ -451,8 +464,12 @@ def run(source, output, *, pilot=False, modes=MODES, isolated=False, pm_dir=None
                           'seen_retention_ms=args.decision_id_retention_seconds * 1000)'), encoding='utf-8')
     package = snapshot / 'online_features'
     package.mkdir()
-    for path in sorted((CODE / 'online_features').glob('*.py')):
+    for path in sorted((code_source / 'online_features').glob('*.py')):
         (package / path.name).write_bytes(path.read_bytes())
+    # The worker snapshot masks /opt/data06, so include the shared feature library.
+    import shutil
+    shutil.copytree(CODE.parents[1] / 'libs', snapshot / 'libs',
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     override = folder / 'compose.json'
     override.write_text(json.dumps({'services': {'spark': {'volumes': [
         {'type': 'bind', 'source': snapshot.as_posix(), 'target': '/opt/data06', 'read_only': True}
@@ -464,6 +481,13 @@ def run(source, output, *, pilot=False, modes=MODES, isolated=False, pm_dir=None
         compose += ['-f', str(CODE / 'compose.data03-isolated.yaml')]
         environment['DATA06_REDIS_PORT'] = '36651'
         bootstrap = ISOLATED_BOOTSTRAP
+    if broker_health_interval:
+        if not isolated:
+            raise ValueError('Health interval experiment requires isolated Kafka')
+        health = folder / 'health-compose.json'
+        health.write_text(json.dumps({'services': {broker: {'healthcheck': {'interval': broker_health_interval}}
+                                                   for broker in BROKERS}}), encoding='utf-8')
+        compose += ['-f', str(health)]
     if pilot:
         window, warm, size = read_window(source, folder)
     else:
@@ -480,6 +504,12 @@ def run(source, output, *, pilot=False, modes=MODES, isolated=False, pm_dir=None
               'message_timestamp_type': 'LogAppendTime', 'producer_acks': 'all',
               'decision_trigger': DECISION_TRIGGER, 'delta_trigger': DELTA_TRIGGER, 'delta_batch_size': 4000,
               'decision_changelog': decision_changelog,
+              'decision_owner_buckets': owner_buckets,
+              'cross_key_probe_skipped': skip_cross_key_probe,
+              'worker_source': str(code_source),
+              'host_memory_at_start': host_memory(),
+              'spark_image': environment.get('DATA06_SPARK_IMAGE'),
+              'broker_health_interval': broker_health_interval,
               'decision_collection': decision_collection,
               'decision_checkpoint_storage': checkpoint_storage,
               'profile_decision_state': profile_decision_state,
@@ -507,20 +537,21 @@ def run(source, output, *, pilot=False, modes=MODES, isolated=False, pm_dir=None
         if isolated:
             report['kafka_preflight'] = check_brokers(bootstrap, folder.name)
             checkpoint_report()
-        if pilot:
+        if pilot and not skip_cross_key_probe:
             report['injected_cross_key_audit'] = cross_key_probe(folder, compose, bootstrap, environment,
                                                                  decision_changelog=decision_changelog,
                                                                  decision_collection=decision_collection,
                                                                  checkpoint_storage=checkpoint_storage,
                                                                  trim_shuffle_payload=trim_shuffle_payload,
                                                                  cache_last_order=cache_last_order,
-                                                                 expect_cross_key_guard=pre_cross_key_source is None)
+                                                                 expect_cross_key_guard=pre_cross_key_source is None,
+                                                                 owner_buckets=owner_buckets)
             save(manifest, report)
         assigned = set()
         case_environment = {**environment, 'DATA06_REDIS_PORT': str(redis_test_port)} if redis_test_port else environment
         for mode in modes:
             try:
-                db = unused_redis_db(case_environment, assigned)
+                db = unused_redis_db(case_environment, assigned, dedicated_replay=bool(redis_test_service))
                 assigned.add(db)
                 report['cases'][mode] = compare_case(mode, folder, compose, bootstrap, case_environment,
                                                      warm, size, report, checkpoint_report, pilot, db)
@@ -559,6 +590,12 @@ if __name__ == '__main__':
     parser.add_argument('--profile-decision-state', action='store_true')
     parser.add_argument('--decision-trim-shuffle-payload', action='store_true')
     parser.add_argument('--decision-cache-last-order', action='store_true')
+    parser.add_argument('--decision-owner-buckets', type=int, default=1024)
+    parser.add_argument('--worker-source', type=Path, help='Saved complete worker snapshot for a controlled historical replay')
+    parser.add_argument('--broker-health-interval', choices=('5s', '30s'),
+                        help='Local isolated Kafka healthcheck interval; API check and Kafka durability unchanged')
+    parser.add_argument('--skip-cross-key-probe', action='store_true',
+                        help='Skip only the separately reported correctness probe on a repeat baseline')
     parser.add_argument('--pre-cross-key-source', type=Path, help='Historical spark_decision.py for a pilot A/B run')
     parser.add_argument('--redis-test-service', help='Name of an isolated Redis on the benchmark Docker network')
     parser.add_argument('--redis-test-port', type=int, help='Host port of the isolated Redis')
@@ -578,4 +615,7 @@ if __name__ == '__main__':
                 profile_decision_state=args.profile_decision_state,
                 trim_shuffle_payload=args.decision_trim_shuffle_payload,
                 cache_last_order=args.decision_cache_last_order, pre_cross_key_source=args.pre_cross_key_source,
-                redis_test_service=args.redis_test_service, redis_test_port=args.redis_test_port)
+                redis_test_service=args.redis_test_service, redis_test_port=args.redis_test_port,
+                owner_buckets=args.decision_owner_buckets, worker_source=args.worker_source,
+                skip_cross_key_probe=args.skip_cross_key_probe,
+                broker_health_interval=args.broker_health_interval)

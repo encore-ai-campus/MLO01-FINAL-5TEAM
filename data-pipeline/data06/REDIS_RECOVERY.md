@@ -63,6 +63,18 @@ recover_redis.py
 
 ## 로컬 시험
 
-verify_data06_recovery_contract.py는 별도 Redis, Kafka 2파티션과 Spark/Delta를 사용한다. 10월 경계 시드, 새 Spark 초기 상태, 정상 직접 반영, 끝 위치 고정·Delta 대기, Redis 삭제·2회 복구, 화면 대기열 및 컨슈머 재개를 검사한다. 실제 공용 피처 조회 결과와 원본·정제 건수도 대조한다. 출력은 실행마다 새 디렉터리를 사용한다.
+verify_data06_recovery_contract.py는 별도 Redis, Kafka 2파티션과 Spark/Delta를 사용한다. 10월 경계 시드, 새 Spark 초기 상태, 정상 직접 반영, 끝 위치 고정·Delta 대기, Redis 삭제·2회 복구를 검사한다. 경계를 확정한 뒤 화면 형식 행동을 실제 Kafka에 보내고 판정·Delta가 진행돼도 이전 경계 복구에 섞이지 않는지, 재개 후 한 번 반영되는지 확인한다. 예측 요청을 Kafka에 쓰기 직전 프로세스를 종료한 뒤 복구·재시도해 요청 누락이 없는지도 검사한다. 실제 공용 피처 조회 결과와 원본·정제 건수도 대조한다. 출력은 실행마다 새 디렉터리를 사용한다.
+
+`--fail prediction-before-publish`는 Redis 작업의 명시적 장애 주입 옵션이다. 예측 요청 생산자의 Kafka 전송 함수 호출 직전에 종료 코드92로 프로세스를 멈춘다. 기본값은 꺼져 있으며 전용 시험에서만 사용한다. 실제 웹 화면·쿠폰 조회는 별도 백엔드 통합 시험이다.
 
 tests/test_recovery_seed_contract.py와 tests/test_online_state_contract.py는 복구 입력 경계와 01 기능 회귀를 검사한다. 팀의 객체 저장소·실제 화면 대기열·API/쿠폰·실제 예측 소비자 검증을 대신하지 않는다.
+
+## Spark 체크포인트 경로 설정
+
+`DATA06_CHECKPOINT_ROOT`가 비어 있으면 기존 `/state/split/{run_id}/{작업별 체크포인트}` 경로를 사용한다. 예를 들어 `/state/checkpoints`로 지정하면 `/state/checkpoints/split/{run_id}/delta-checkpoint`와 `decision-spark-checkpoint`를 사용한다. 피드백은 `feedback/{run_id}/checkpoint`, 예전 단일 작업은 `legacy/{run_id}/checkpoint`로 구분한다.
+
+초기 적재의 시작 검사와 Redis 복구의 Delta 완료 위치 조회도 같은 경로 계산 함수를 사용한다. 따라서 복구 명령에도 실행 작업과 같은 환경변수를 전달한다. Kafka 직접 읽기 Redis 소비자의 진행 위치는 Kafka 소비 그룹에 저장되며 이 Spark 경로 설정과 구분한다.
+
+실행별 `*.location.json`에 선택한 위치를 고정한다. 이미 시작한 실행의 위치를 바꾸거나 기존 체크포인트를 빈 새 경로로 우회하면 거절한다. 새 경로는 새 실행 ID에 적용하거나 검증된 별도 이관 절차를 사용한다. 환경변수 변경만으로 기존 체크포인트 파일을 복사하지 않는다.
+
+2026-12-02 VM의 기본·설정 NFS 경로에서 별도 드라이버 컨테이너로 다시 시작해 Spark query ID·중복 판정 상태·Delta 완료 위치가 이어지는 것을 확인했다. S3 URI의 형식 처리는 준비했지만 S3 접속·권한·커넥터와 강제 장애 뒤 재시작은 별도 검증 대상이다.

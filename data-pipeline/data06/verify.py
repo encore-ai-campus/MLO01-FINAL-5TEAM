@@ -13,7 +13,6 @@ from pathlib import Path
 
 import redis
 from redis_connection import connect_redis
-from kafka import KafkaConsumer, TopicPartition
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -59,6 +58,7 @@ def assert_redis(client, run_id, expected):
 
 
 def verify(source, results_root):
+    from kafka import KafkaConsumer, TopicPartition
     run_id = 'data06-' + uuid.uuid4().hex[:12]
     results = results_root / run_id
     results.mkdir(parents=True)

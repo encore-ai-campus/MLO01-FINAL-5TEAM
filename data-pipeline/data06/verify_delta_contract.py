@@ -48,7 +48,8 @@ def main():
                 'replay_time_utc': start.isoformat(), 'produced_at_utc': start.isoformat(),
                 'product_id': '2053013555631882655' if kind != 'prediction' else None}
         if kind == 'prediction':
-            value.update(purchase_probability=.42, conversion_model_version='fixture', status='ok',
+            value.update(prediction_id=value['log_id'], request_id=None,
+                         purchase_probability=.42, conversion_model_version='fixture', status='ok',
                          inputs={'sequence_actions': 1, 'last_pair': 'start'})
         return value
 

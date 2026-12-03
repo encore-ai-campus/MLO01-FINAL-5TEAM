@@ -14,6 +14,7 @@ from refined import next_user_state
 from stream import spark_session
 from event_schema import legacy_event_columns
 from recent_actions import actions_from_history, restore_session_lists
+from checkpoint_paths import checkpoint_location, checkpoint_child, checkpoint_exists
 from online_features.daily_interest import daily_interest, publish
 
 
@@ -100,7 +101,8 @@ def publish_seed_interest(spark, client, root, run_id, at, version):
 
 def bootstrap(spark, args, root):
     path = root / 'bootstrap_history'
-    if any((root / name / 'commits').exists() for name in (
+    if any((root / name / 'commits').exists() or
+           checkpoint_exists(spark, checkpoint_child(checkpoint_location(root, name), 'commits')) for name in (
             'redis-checkpoint', 'decision-checkpoint', 'decision-spark-checkpoint')):
         raise ValueError('Bootstrap must run before the replay workers')
     source = legacy_event_columns(spark.read.parquet(*args.bootstrap_input))

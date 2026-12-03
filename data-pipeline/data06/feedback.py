@@ -9,8 +9,9 @@ from pathlib import Path
 from pyspark.sql import Window, functions as F
 
 from delta_contract import FEEDBACK, feedback_rows
-from refined import delta_merge, kafka_stream, run_query
+from refined import delta_exists, delta_merge, kafka_stream, run_query
 from stream import spark_session
+from checkpoint_paths import selected_checkpoint
 
 
 FIELDS = {
@@ -43,7 +44,6 @@ def normalize_replay_run(rows):
 def matching_fields(left, right, fields):
     return reduce(and_, (
         F.col(f'{left}.{name}').eqNullSafe(F.col(f'{right}.{name}'))
-        if name == 'replay_run_id' else F.col(f'{left}.{name}') == F.col(f'{right}.{name}')
         for name in fields
     ))
 
@@ -74,16 +74,29 @@ def write_feedback(batch, path):
              & F.col('replay_time_utc').isNotNull()
              & F.col('produced_at_utc').isNotNull() & F.col('raw_session_id').isNotNull()
              & F.col('log_type').isin('impression', 'click', 'prediction'))
+    prediction = modern.where("log_type = 'prediction'")
+    if prediction.where(~F.coalesce(
+            F.col('log_id').eqNullSafe(F.col('prediction_id')) & F.col('prediction_id').isNotNull()
+            & F.col('request_id').isNull(), F.lit(False))).take(1):
+        raise ValueError('Prediction feedback requires log_id=prediction_id and request_id=null')
     if modern.where(~F.coalesce(valid, F.lit(False))).take(1):
         raise ValueError('Invalid feedback record for the 9.6 table')
     keys = ('replay_run_id', 'log_id')
     rank = Window.partitionBy(*keys).orderBy('feedback_partition', 'feedback_offset')
     rows = canonical.withColumn('_n', F.row_number().over(rank)).where('_n = 1').drop('_n')
+    # Existing feedback tables predate these optional exposure fields. Evolve
+    # only this single-writer table; keep all older rows readable with NULLs.
+    if delta_exists(batch.sparkSession, path):
+        existing = set(batch.sparkSession.read.format('delta').load(str(path)).columns)
+        additions = [f'`{name}` {FEEDBACK[name]}' for name in (
+            'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at') if name not in existing]
+        if additions:
+            batch.sparkSession.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({', '.join(additions)})")
     delta_merge(rows, path, keys)
 
 
 def ingest(spark, args, root):
-    checkpoint = root / 'checkpoint'
+    checkpoint = selected_checkpoint(spark, root, 'checkpoint', namespace='feedback')
     table = root / 'logs'
     source = kafka_stream(spark, args, args.topic)
 
@@ -125,6 +138,13 @@ def ingest(spark, args, root):
 
 
 def inspect(spark, root):
+    if delta_exists(spark, root / 'feedback_raw'):
+        modern = spark.read.format('delta').load(str(root / 'feedback_raw')).where('schema_version IS NOT NULL')
+        if not modern.isEmpty():
+            for row in link_feedback(modern).select('replay_run_id', 'source', 'log_id',
+                    'matched_impression', 'matched_prediction_id').toLocalIterator():
+                print('FEEDBACK_JOIN ' + json.dumps(row.asDict(), default=str), flush=True)
+            return
     rows = spark.read.format('delta').load(str(root / 'logs'))
     context = ('replay_run_id', 'request_id', 'source', 'session_id')
     click = rows.where("log_type = 'click'").alias('c')
@@ -143,6 +163,24 @@ def inspect(spark, root):
                              F.col('matched_prediction_id').alias('prediction_id')).orderBy(
             'replay_run_id', 'log_id').toLocalIterator():
         print('FEEDBACK_JOIN ' + json.dumps(row.asDict()), flush=True)
+
+
+def link_feedback(rows):
+    """The prediction request_id is NULL; the exposure owns the prediction link."""
+    context = ('replay_run_id', 'source')
+    clicks = rows.where("log_type='click'").alias('c')
+    impressions = rows.where("log_type='impression'").alias('i')
+    linked = clicks.join(impressions,
+        (F.col('c.impression_id') == F.col('i.log_id'))
+        & matching_fields('c', 'i', (*context, 'raw_session_id')), 'left').select(
+            'c.*', F.col('i.log_id').alias('matched_impression'),
+            F.col('i.prediction_id').alias('exposure_prediction_id'))
+    predictions = rows.where("log_type='prediction'").select(
+        *context, 'prediction_id').alias('p')
+    return linked.alias('c').join(predictions,
+        (F.col('c.exposure_prediction_id') == F.col('p.prediction_id'))
+        & matching_fields('c', 'p', context), 'left').select(
+            'c.*', F.col('p.prediction_id').alias('matched_prediction_id'))
 
 
 def main():
