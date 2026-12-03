@@ -1,0 +1,32 @@
+{
+  "run_id": "vm171-6bbc0a2fb9",
+  "phase": "final",
+  "delta_rows": 12,
+  "distinct_keys": 12,
+  "missing_rows": 0,
+  "duplicate_rows": 0,
+  "required_field_nulls": 0,
+  "linked_chains": 4,
+  "link_method": "click.impression_id -> exposure.log_id -> exposure.prediction_id -> prediction.prediction_id",
+  "prediction_request_ids_null": true,
+  "new_fields_preserved": 4,
+  "logged_in_rows": 3,
+  "source_counts": {
+    "web": 3,
+    "replay": 6,
+    "loadtest": 3
+  },
+  "type_counts": {
+    "impression": 4,
+    "prediction": 4,
+    "click": 4
+  },
+  "null_replay_run_rows": 3,
+  "delta_version": 1,
+  "migration_and_negative_tests": {
+    "old_schema_rows": 12,
+    "new_field_impressions": 4,
+    "invalid_prediction_shapes_rejected": 2
+  },
+  "scope": "real Kafka/Spark/Delta; synthetic contract messages; no API calls"
+}

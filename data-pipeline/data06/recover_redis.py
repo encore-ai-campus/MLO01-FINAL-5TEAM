@@ -15,6 +15,7 @@ from refined import next_user_state, redis_message_key, action_table, apply_redi
 from recent_actions import ACTION_TYPES, ConversionRequests, apply_list_event, restore_session_lists, actions_from_history
 from online_features.daily_interest import daily_interest, read_events, publish
 from stream import spark_session
+from checkpoint_paths import selected_checkpoint, checkpoint_child, checkpoint_names, checkpoint_text
 
 
 def pinned_interest_rows(spark, manifest, run_id):
@@ -69,10 +70,10 @@ def restore_serving_keys(client, run_id, seeds, events, ttl, replay_time=None):
     return count
 
 
-def delta_committed_offsets(root, topic):
-    checkpoint = root / 'delta-checkpoint'
-    committed = max(int(path.name) for path in (checkpoint / 'commits').iterdir() if path.name.isdecimal())
-    lines = (checkpoint / 'offsets' / str(committed)).read_text().splitlines()
+def delta_committed_offsets(root, topic, *, spark=None):
+    checkpoint = selected_checkpoint(spark, root, 'delta-checkpoint')
+    committed = max(int(name) for name in checkpoint_names(spark, checkpoint_child(checkpoint, 'commits')) if name.isdecimal())
+    lines = checkpoint_text(spark, checkpoint_child(checkpoint_child(checkpoint, 'offsets'), str(committed))).splitlines()
     if len(lines) != 3 or lines[0] != 'v1':
         raise ValueError('Unexpected Delta checkpoint format or source count')
     return json.loads(lines[2]).get(topic, {})
@@ -128,14 +129,14 @@ def restore(spark, args, root):
     if (not isinstance(boundary, dict) or not boundary or
             any(not key.isdecimal() or type(value) is not int or value < 0 for key, value in boundary.items())):
         raise ValueError('Provide a map of partition IDs to exclusive Kafka end offsets')
-    observed = delta_committed_offsets(root, args.refined_topic)
+    observed = delta_committed_offsets(root, args.refined_topic, spark=spark)
     if set(boundary) != set(observed):
         raise ValueError('RECOVERY_BOUNDARY_PARTITIONS_MISMATCH')
     if any(observed.get(partition, -1) < offset for partition, offset in boundary.items()):
         raise ValueError('DELTA_BEHIND_RECOVERY_BOUNDARY')
     if args.behavior_boundary:
         behavior = json.loads(args.behavior_boundary)
-        behavior_observed = delta_committed_offsets(root, args.behavior_topic)
+        behavior_observed = delta_committed_offsets(root, args.behavior_topic, spark=spark)
         if (set(behavior) != set(behavior_observed) or any(
                 type(value) is not int or not 0 <= value <= behavior_observed[partition]
                 for partition, value in behavior.items())):

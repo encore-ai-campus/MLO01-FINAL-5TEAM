@@ -23,6 +23,7 @@ FEEDBACK = {
     'raw_session_id': 'string', 'impression_id': 'string', 'prediction_id': 'string',
     'product_id': 'string', 'position': 'int', 'rec_model_version': 'string', 'is_fallback': 'boolean',
     'feature_revision': 'string', 'feature_as_of_utc': 'timestamp', 'session_id': 'string',
+    'feature_read_at': 'timestamp', 'interest_day_revisions': 'variant', 'interest7d_as_of_at': 'timestamp',
     'conversion_model_version': 'string', 'event_id': 'string', 'sequence': 'bigint',
     'event_type': 'string', 'input_event_id': 'string', 'input_time_utc': 'timestamp',
     'input_version': 'string', 'inputs': 'variant', 'status': 'string', 'reason': 'string',

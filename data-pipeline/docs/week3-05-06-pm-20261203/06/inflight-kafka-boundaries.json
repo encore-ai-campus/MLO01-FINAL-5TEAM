@@ -1,0 +1,22 @@
+{
+  "frozen_behavior_end": {
+    "0": 5,
+    "1": 4
+  },
+  "frozen_clean_end": {
+    "0": 5,
+    "1": 4
+  },
+  "after_inflight_behavior_end": {
+    "0": 5,
+    "1": 5
+  },
+  "after_inflight_clean_end": {
+    "0": 5,
+    "1": 5
+  },
+  "event_id": "web:f23f782e-a283-4509-a99e-8c43d9deb094",
+  "partition": 1,
+  "origin_offset": 4,
+  "clean_offset": 4
+}

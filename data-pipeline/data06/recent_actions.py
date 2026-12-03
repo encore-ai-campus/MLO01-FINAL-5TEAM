@@ -1,6 +1,7 @@
 """The 19-2 action list and its broker-confirmed online write."""
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
@@ -141,6 +142,7 @@ class ConversionRequests:
         self.version = args.prediction_input_version
         self.permille = args.replay_prediction_permille
         self.ttl = args.session_safety_ttl_seconds
+        self.fail_before_publish = getattr(args, 'fail', '') == 'prediction-before-publish'
 
     def publish(self, run_id, event, session_id, actions):
         source = getattr(event, 'source', None)
@@ -168,6 +170,12 @@ class ConversionRequests:
             'produced_at': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
         }
         key = str(user) if source == 'replay' else raw_session
+        if self.fail_before_publish:
+            print('INJECTED_PREDICTION_BEFORE_PUBLISH ' + json.dumps({
+                'event_id': current['event_id'], 'session_id': session_id,
+                'origin_partition': event.origin_partition, 'origin_offset': event.origin_offset,
+            }), flush=True)
+            os._exit(92)
         self.send(self.producer, self.topic, key=key.encode(), value=json.dumps(message, allow_nan=False).encode(),
                   timeout=30)
         return True

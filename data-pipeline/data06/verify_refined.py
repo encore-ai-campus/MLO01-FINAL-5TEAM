@@ -12,8 +12,6 @@ from datetime import timedelta
 from itertools import islice
 from pathlib import Path
 
-from kafka import KafkaConsumer, KafkaProducer, TopicPartition
-from kafka.admin import KafkaAdminClient, NewTopic
 
 import redis
 from verify import ROOT, redis_expected
@@ -67,6 +65,8 @@ def compare_redis(client, run_id, events, copies):
 
 
 def verify(source, output, *, decision_publisher='spark'):
+    from kafka import KafkaConsumer, KafkaProducer, TopicPartition
+    from kafka.admin import KafkaAdminClient, NewTopic
     started = time.monotonic()
     run_id = 'split-' + uuid.uuid4().hex[:12]
     result = output / run_id

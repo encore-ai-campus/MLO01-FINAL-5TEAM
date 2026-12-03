@@ -1,0 +1,11 @@
+{
+  "exit_code": 92,
+  "failed_input_event_id": "2019-Nov.csv.gz:10",
+  "requests_for_failed_event_before_restore": 0,
+  "requests_for_failed_event_after_two_restores": 2,
+  "logical_requests": 5,
+  "physical_requests": 14,
+  "same_recovered_inputs": true,
+  "processed_position_did_not_advance": true,
+  "final_repeated_restore_equal": true
+}

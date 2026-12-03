@@ -14,6 +14,7 @@ from pyspark.sql.types import DoubleType, LongType, StringType, StructField, Str
 
 from redis_connection import connect_redis
 import event_schema as fields
+from checkpoint_paths import selected_checkpoint
 
 
 KAFKA_JSON_TYPES = {
@@ -126,7 +127,8 @@ def poll(spark, args, path):
         finally:
             rows.unpersist()
 
-    writer = parsed.writeStream.option('checkpointLocation', f'/state/{args.run_id}/checkpoint').foreachBatch(process)
+    checkpoint = selected_checkpoint(spark, Path('/state') / args.run_id, 'checkpoint', namespace='legacy')
+    writer = parsed.writeStream.option('checkpointLocation', str(checkpoint)).foreachBatch(process)
     if not args.through_offset:
         writer.trigger(availableNow=True).start().awaitTermination()
         return

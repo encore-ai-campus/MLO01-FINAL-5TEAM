@@ -24,16 +24,18 @@ from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
 from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys, session_events, serving_requests
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
+from checkpoint_paths import selected_checkpoint
 
 
 def now_ms():
     return int(time() * 1000)
 
 
-def kafka_stream(spark, args, topics, starting_offsets='earliest'):
+def kafka_stream(spark, args, topics, starting_offsets='earliest', *, max_offsets=None):
     return (spark.readStream.format('kafka')
             .option('kafka.bootstrap.servers', args.kafka).option('subscribe', topics)
-            .option('startingOffsets', starting_offsets).option('maxOffsetsPerTrigger', args.batch_size)
+            .option('startingOffsets', starting_offsets).option('maxOffsetsPerTrigger',
+                args.batch_size if max_offsets is None else max_offsets)
             .option('kafka.isolation.level', 'read_committed').load()
             .select('topic', 'partition', 'offset', F.unix_millis('timestamp').alias('broker_ms'),
                     F.col('key').cast('string').alias('key'), F.col('value').cast('string').alias('value')))
@@ -343,7 +345,7 @@ def spark_decision_worker(spark, args, root):
     if (root / 'bootstrap_history').exists() and not (root / 'bootstrap-manifest.json').exists():
         raise ValueError('Bootstrap is incomplete; do not start decision workers')
 
-    checkpoint = root / 'decision-spark-checkpoint'
+    checkpoint = selected_checkpoint(spark, root, 'decision-spark-checkpoint')
     contract_file = root / 'decision-spark-contract.json'
     if (root / 'decision.sqlite').exists() or (root / 'decision-checkpoint').exists():
         raise ValueError('Switching decision backends requires a new run ID and fresh topics/checkpoints')
@@ -352,6 +354,8 @@ def spark_decision_worker(spark, args, root):
                 args.decision_id_retention_seconds, args.decision_publisher]
     if args.decision_trim_shuffle_payload:
         contract.append('trim-shuffle-payload')
+    if getattr(args, 'decision_owner_buckets', 1024) != 1024:
+        contract.append({'event_owner_buckets': args.decision_owner_buckets})
     initial_sessions = None
     if not args.live_action_clock and (root / 'bootstrap_history').exists():
         from bootstrap_redis import assigned_seed_events
@@ -380,6 +384,7 @@ def spark_decision_worker(spark, args, root):
     classified = decisions(decision_input(spark, args, include_web=True), args.allowed_lateness_seconds * 1000, args.run_id,
                            getattr(args, 'live_action_clock', False),
                            seen_retention_ms=args.decision_id_retention_seconds * 1000,
+                           owner_buckets=getattr(args, 'decision_owner_buckets', 1024),
                            trim_shuffle_payload=args.decision_trim_shuffle_payload,
                            cache_last_order=args.decision_cache_last_order, initial_sessions=initial_sessions)
     producer = decision_producer(args)
@@ -848,7 +853,8 @@ def in_recovery_snapshot(recovery, refined_partition, refined_offset, origin_par
 def redis_worker(spark, args, root):
     recovery = redis_recovery_plan(args)
     starting = json.dumps({args.refined_topic: recovery['restart_offsets']}) if recovery else 'earliest'
-    checkpoint = root / (f"redis-recovery-{recovery['generation']}" if recovery else 'redis-checkpoint')
+    checkpoint = selected_checkpoint(spark, root,
+        f"redis-recovery-{recovery['generation']}" if recovery else 'redis-checkpoint')
     frame = refined_rows(kafka_stream(spark, args, args.refined_topic, starting))
     requests = serving_requests(args)
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5,
@@ -994,7 +1000,10 @@ def delta_worker(spark, args, root):
     except FileExistsError:
         if json.loads(contract.read_text(encoding='utf-8')) != config:
             raise ValueError('Changing the feature definition requires a new run and checkpoint')
-    frame = kafka_stream(spark, args, f'{args.topic},{args.refined_topic}')
+    limit = getattr(args, 'delta_batch_size', None) or args.batch_size
+    print('DATA06_DELTA_CONFIG ' + json.dumps({'max_offsets_per_trigger': limit,
+        'subscribed_topics': [args.topic, args.refined_topic], 'trigger': args.trigger}), flush=True)
+    frame = kafka_stream(spark, args, f'{args.topic},{args.refined_topic}', max_offsets=limit)
 
     def process(batch, _batch_id):
         batch.persist()
@@ -1019,7 +1028,7 @@ def delta_worker(spark, args, root):
         finally:
             batch.unpersist()
 
-    run_query(frame, root / 'delta-checkpoint', process, args)
+    run_query(frame, selected_checkpoint(spark, root, 'delta-checkpoint'), process, args)
 
 
 def inspect_worker(spark, args, root):
@@ -1089,6 +1098,8 @@ def main():
     parser.add_argument('--replay-prediction-permille', type=int, default=100)
     parser.add_argument('--allowed-lateness-seconds', type=int, default=60)
     parser.add_argument('--batch-size', type=int, default=1000)
+    parser.add_argument('--delta-batch-size', type=int, default=os.getenv('DATA06_DELTA_BATCH_SIZE'),
+                        help='Combined raw+clean Kafka limit for Delta only; defaults to --batch-size')
     parser.add_argument('--decision-state-store', choices=('spark', 'sqlite'),
                         default=os.environ.get('DATA06_DECISION_STATE_STORE', 'spark'))
     parser.add_argument('--continuous', action='store_true')
@@ -1112,6 +1123,8 @@ def main():
     parser.add_argument('--decision-state-partitions', type=int,
                         help='Set shuffle partitions for a fresh Spark decision checkpoint')
     parser.add_argument('--profile-decision-state', action='store_true')
+    parser.add_argument('--decision-owner-buckets', type=int, default=1024,
+                        help='Experimental event-owner grouping; changing it requires a new checkpoint')
     parser.add_argument('--decision-trim-shuffle-payload', action='store_true',
                         help='Drop unused Kafka columns before the stateful shuffles')
     parser.add_argument('--decision-cache-last-order', action='store_true',
@@ -1122,7 +1135,7 @@ def main():
     parser.add_argument('--fail-decision-after-batch', type=int, default=0)
     parser.add_argument('--benchmark-progress', action='store_true', help='Log committed Kafka positions')
     parser.add_argument('--trace-revisions', action='store_true', help='Trace test states in Redis and from Delta')
-    parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first',
+    parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first', 'prediction-before-publish',
                                            'delta-before-write', 'delta-after-write'))
     args = parser.parse_args()
     if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version)) and (
@@ -1141,7 +1154,7 @@ def main():
         parser.error('DATA06_DECISION_STATE_STORE must be spark or sqlite')
     if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.topic == args.refined_topic:
         parser.error('Use a lowercase run ID and distinct action and refined topics')
-    if args.batch_size < 1 or args.allowed_lateness_seconds < 0:
+    if args.batch_size < 1 or (args.delta_batch_size is not None and args.delta_batch_size < 1) or args.allowed_lateness_seconds < 0:
         parser.error('Batch size must be positive and lateness cannot be negative')
     if args.decision_id_retention_seconds < 1:
         parser.error('Decision ID retention must be positive')
@@ -1163,13 +1176,15 @@ def main():
     if args.decision_state_partitions is not None and (
             args.decision_state_partitions < 1 or args.stage != 'decision' or args.decision_state_store != 'spark'):
         parser.error('Decision state partitions require the Spark decision stage and a positive count')
+    if not 1 <= args.decision_owner_buckets <= 1024:
+        parser.error('Decision owner buckets must be between 1 and 1024')
     if (args.profile_decision_state or args.decision_changelog) and (
             args.stage != 'decision' or args.decision_state_store != 'spark'):
         parser.error('Decision profiling and changelog require the Spark decision stage')
     if args.profile_decision_state and not args.benchmark_progress:
         parser.error('Decision profiling requires benchmark progress')
     failure_stages = {'decision-after-publish': 'decision', 'decision-partial-publish': 'decision',
-                      'redis-after-first': 'redis',
+                      'redis-after-first': 'redis', 'prediction-before-publish': 'redis',
                       'delta-before-write': 'delta', 'delta-after-write': 'delta'}
     if args.fail and failure_stages[args.fail] != args.stage:
         parser.error('Injected failure must match the selected stage')

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic, sleep
@@ -16,14 +17,14 @@ from redis import Redis
 from pyspark.sql import functions as F
 
 from bootstrap_redis import bootstrap
-from online_features import read_current_session, read_session_features
+from online_features import read_current_session, read_session_features, is_action_applied
 from recover_redis import restore
 from refined import action_table, delta_worker, spark_decision_worker
 from stream import spark_session
 from tool_kafka import acknowledged_producer, create_topics, read_snapshot, send_record
 
 START = datetime(2019, 11, 1, tzinfo=timezone.utc)
-OUTPUT = Path('/results')
+OUTPUT = Path(os.getenv('VERIFY_OUTPUT', '/results'))
 
 
 def snapshot(client, run):
@@ -47,12 +48,15 @@ def snapshot(client, run):
 
 
 def main():
-    run = 'data06-' + uuid4().hex[:8]
+    run = os.getenv('VERIFY_RUN_ID') or 'data06-' + uuid4().hex[:8]
     root = OUTPUT / 'checkpoint' / run
     root.mkdir(parents=True)
     kafka, redis_url = os.environ['VERIFY_KAFKA'], os.environ['VERIFY_REDIS']
     topics = {kind: f'{run}-{kind}' for kind in ('behavior', 'clean', 'prediction')}
-    create_topics(kafka, [NewTopic(t, 2, 1, config={'message.timestamp.type': 'LogAppendTime'}) for t in topics.values()])
+    replication = int(os.getenv('VERIFY_KAFKA_REPLICATION_FACTOR', '1'))
+    minimum_isr = os.getenv('VERIFY_KAFKA_MIN_ISR', '1')
+    create_topics(kafka, [NewTopic(t, 2, replication, config={
+        'message.timestamp.type': 'LogAppendTime', 'min.insync.replicas': minimum_isr}) for t in topics.values()])
     os.environ['DATA06_ACTION_DELTA_URI'] = (OUTPUT / 'object-tables').as_uri()
     spark = spark_session('data06-bootstrap-recovery')
     spark.sparkContext.setLogLevel('ERROR')
@@ -61,10 +65,20 @@ def main():
     client = Redis.from_url(redis_url, decode_responses=True)
     child = None
     report = {'run_id': run, 'phases': [], 'scope': 'small real integration; performance not measured'}
+    started = monotonic()
     def phase(name):
         report['phases'].append(name)
+        report['stage'] = name
+        report['elapsed_seconds'] = round(monotonic() - started, 3)
+        (OUTPUT/'progress.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
         print('DATA06_PHASE ' + name, flush=True)
     try:
+        # This verifier deletes serving namespaces, so it must own an empty,
+        # dedicated Redis instance. Refuse to run against a populated database.
+        if client.dbsize() != 0:
+            raise ValueError('Recovery verification requires an empty dedicated Redis database')
+        client.hset('rec:clock:current',mapping={'last_run_id':'recovery-fixture-old'})
+        client.hset('rec:feat:user:v1:stale-bootstrap',mapping={'features':'{}'})
         seed_rows = [
             (-30*86400, 42, 900, 'purchase'), (-29*86400, 42, 901, 'purchase'),
             (-6*86400, 42, 902, 'cart'), (-1200, 42, 100, 'view'), (-900, 42, 100, 'view'),
@@ -97,6 +111,28 @@ def main():
         assert json.loads(client.hget('rec:feat:user:v1:42', 'features')) == {'views_30d': 4, 'purchases_30d': 1}
         assert client.llen('rec:feat:session:2019-Oct.csv.gz:3:events') == 2
         assert (root/'batch-publication.json').exists()
+        # A previous replay must not cause a later replay-clock start to erase
+        # the just-published bootstrap features.
+        from reco.replay_status import RedisReplayStatus
+        bootstrap_expected=snapshot(client,run)
+        clock=Args(changed=threading.Condition(),batch_wait=False,
+            status=lambda:{'stopped':False,'paused':True,'replay_time':START.isoformat()},stop=lambda:None)
+        status=RedisReplayStatus(client,run,lambda:{},interval=60)
+        status.start(clock)
+        status.close()
+        assert snapshot(client,run)==bootstrap_expected
+        assert not client.exists('rec:feat:user:v1:stale-bootstrap')
+        report['bootstrap_then_clock_preserved']=True
+        # Keep the current and preceding daily generations, using the same
+        # daily-interest calculator and immutable seed Delta as bootstrap.
+        from recover_redis import pinned_interest_rows, restore_interest_snapshots
+        interest=json.loads((root/'interest-publication.json').read_text())
+        previous={**interest,'cutoff':(START-timedelta(days=1)).isoformat().replace('+00:00','Z'),
+                  'generation':uuid4().hex}
+        interest['previous']=previous
+        restore_interest_snapshots(client,run,interest,pinned_interest_rows(spark,interest,run),
+                                   pinned_interest_rows(spark,previous,run))
+        (root/'interest-publication.json').write_text(json.dumps(interest,indent=2),encoding='utf-8')
         args = Args(run_id=run, topic=topics['behavior'], refined_topic=topics['clean'], kafka=kafka,
             allowed_lateness_seconds=60, judge_run_id=run+'-judge', live_action_clock=False,
             decision_id_retention_seconds=10800, decision_publisher='driver', decision_trim_shuffle_payload=False,
@@ -144,10 +180,10 @@ def main():
             '--redis-url',redis_url,'--continuous','--redis-direct','--redis-direct-offsets','kafka',
             '--prediction-topic',topics['prediction'],'--prediction-input-calculator','libs.features.redis_purchase_inputs:calculate',
             '--prediction-input-version','data06-test','--replay-prediction-permille','1000','--session-safety-ttl-seconds','600']
-        def start_writer(label, receipt=None):
+        def start_writer(label, receipt=None, fail=None):
             nonlocal child
             log=(OUTPUT/f'{label}.log').open('w')
-            options = base + (['--redis-recovery',str(receipt)] if receipt else [])
+            options = base + (['--redis-recovery',str(receipt)] if receipt else []) + (['--fail',fail] if fail else [])
             child=subprocess.Popen(options,stdout=log,stderr=subprocess.STDOUT)
             return log
         def wait_writer(target, generation=None):
@@ -170,6 +206,7 @@ def main():
         client.hset(f'rec:clock:{run}','replay_time_utc',(START+timedelta(seconds=5)).isoformat())
         log=start_writer('normal-writer'); wait_writer(clean_end); stop_writer(); log.close()
         expected=snapshot(client,run)
+        (OUTPUT/'redis-before.json').write_text(json.dumps(expected,indent=2),encoding='utf-8')
         async def first_request():
             from redis.asyncio import Redis as AsyncRedis
             async with AsyncRedis.from_url(redis_url,decode_responses=True) as online:
@@ -181,10 +218,51 @@ def main():
                 assert '902' in {p['product_id'] for p in value['interest_products']}
                 (OUTPUT/'first-request.json').write_text(json.dumps(value,indent=2),encoding='utf-8')
         asyncio.run(first_request())
+        async def serving_probe(label):
+            from redis.asyncio import Redis as AsyncRedis
+            values={}
+            async with AsyncRedis.from_url(redis_url,decode_responses=True) as online:
+                for key in ('42',browser,filtered):
+                    value=await read_current_session(online,key,replay_run_id=run)
+                    assert value is not None and value['processed_position'] is not None
+                    position=value['processed_position']
+                    assert is_action_applied(position,dict(position))
+                    assert not is_action_applied(position,{**position,'offset':position['offset']+1})
+                    assert not is_action_applied(position,dict(position),pending=True)
+                    if key==filtered:
+                        assert value['session_id'] is None and value['purchased'] is None
+                    else:
+                        assert value['session_id'] is not None
+                        raw=await online.hmget('rec:feat:current_session:'+key,
+                            'session_id','processed_position','purchased')
+                        assert raw[0]==value['session_id']
+                        assert raw[1]==f"{run}:{position['partition']}:{position['offset']}"
+                        assert raw[2] in ('0','1')
+                        assert value['purchased']==(raw[2]=='1')
+                    values[key]=value
+            (OUTPUT/('serving-read-'+label+'.json')).write_text(json.dumps(values,indent=2),encoding='utf-8')
+            return values
+        expected_serving=asyncio.run(serving_probe('before'))
         phase('freeze-producers-writer-and-wait-delta')
         # The controlled producer has finished and the writer is stopped. The ends
         # are recaptured and must remain unchanged while the two-input Delta job runs.
         assert ends(topics['clean'])==clean_end and ends(topics['behavior'])==behavior_end
+        # Real Kafka arrival AFTER the frozen boundary while the Redis writer is
+        # stopped. Decision/Delta may advance, but restore must honor H/E, not
+        # accidentally include this new screen action from the latest table.
+        queued_purchase=web(3,browser,11,'purchase',user='web-42',product=222)
+        (OUTPUT/'inflight-web-message.json').write_text(json.dumps(queued_purchase,indent=2),encoding='utf-8')
+        send([(1,queued_purchase)])
+        inflight_behavior_end=ends(topics['behavior'])
+        assert inflight_behavior_end['1']==behavior_end['1']+1
+        spark_decision_worker(spark,args,root)
+        inflight_clean_end=ends(topics['clean'])
+        assert inflight_clean_end['1']==clean_end['1']+1
+        (OUTPUT/'inflight-kafka-boundaries.json').write_text(json.dumps({
+            'frozen_behavior_end':behavior_end,'frozen_clean_end':clean_end,
+            'after_inflight_behavior_end':inflight_behavior_end,'after_inflight_clean_end':inflight_clean_end,
+            'event_id':queued_purchase['event_id'],'partition':1,
+            'origin_offset':behavior_end['1'],'clean_offset':clean_end['1']},indent=2),encoding='utf-8')
         recovery=Args(run_id=run,refined_topic=topics['clean'],behavior_topic=topics['behavior'],
             boundary=json.dumps(clean_end),behavior_boundary=json.dumps(behavior_end),redis_url=redis_url,
             session_safety_ttl_seconds=600,batch_history=batch,replay_time=(START+timedelta(seconds=5)).isoformat(),
@@ -197,20 +275,28 @@ def main():
         except (ValueError,FileNotFoundError): pass
         else: raise AssertionError('Recovery must reject Delta before it catches up')
         assert snapshot(client,run)==expected and not recovery.recover_redis.exists()
+        delta_started=monotonic()
         delta_worker(spark,args,root)
-        assert ends(topics['clean'])==clean_end and ends(topics['behavior'])==behavior_end
+        report['delta_wait_seconds']=round(monotonic()-delta_started,3)
+        assert ends(topics['clean'])==inflight_clean_end and ends(topics['behavior'])==inflight_behavior_end
         phase('erase-db0-features-and-restore-twice')
-        # A screen action is held in the producer's durable local queue during
-        # the pause, and sent with the same event ID after the recovery boundary.
-        queued_purchase=web(3,browser,11,'purchase',user='web-42',product=222)
-        (OUTPUT/'paused-web-queue.json').write_text(json.dumps(queued_purchase),encoding='utf-8')
         # Delete feature state only in this disposable Redis DB; keep replay clock.
         for key in list(client.scan_iter()):
             if key.startswith(('rec:feat:',f'data06:{run}:')): client.delete(key)
+        assert not snapshot(client,run)
+        report['feature_keys_after_erase']=0
+        restore_seconds=[]
         for attempt in (1,2):
+            # Orphaned batch keys from a later snapshot must not survive restore.
+            client.hset('rec:feat:user:v1:stale-after-erase',mapping={'features':'{}'})
+            client.set(f'data06:{run}:batch:user:stale-after-erase','{}')
             recovery.recover_redis=OUTPUT/f'receipt-{attempt}.json'
+            restore_started=monotonic()
             restore(spark,recovery,root)
+            restore_seconds.append(round(monotonic()-restore_started,3))
             actual=snapshot(client,run)
+            (OUTPUT/f'redis-after-restore-{attempt}.json').write_text(json.dumps(actual,indent=2),encoding='utf-8')
+            assert asyncio.run(serving_probe('restore-'+str(attempt)))==expected_serving
             if actual != expected:
                 differing=[k for k in set(expected)|set(actual) if expected.get(k)!=actual.get(k)]
                 (OUTPUT/'mismatch.json').write_text(json.dumps({'keys':differing,'expected':expected,'actual':actual},indent=2))
@@ -218,18 +304,55 @@ def main():
         requests=[json.loads(r.value()) for r in read_snapshot(kafka,topics['prediction'], timeout=30)]
         first_requests=[r for r in requests if r['input_event_id']==r0['event_id']]
         assert len(first_requests)==3 and all(r['inputs']['sequence_actions']==3 for r in first_requests)
+        signature=lambda row:{key:value for key,value in row.items() if key!='produced_at'}
+        assert all(signature(row)==signature(first_requests[0]) for row in first_requests)
+        (OUTPUT/'prediction-requests.json').write_text(json.dumps(requests,indent=2),encoding='utf-8')
         receipt=json.loads(recovery.recover_redis.read_text())
         assert receipt['interest_snapshot_restored'] and receipt['batch_snapshot_pinned']
         assert client.hget('rec:feat:current_session:'+filtered,'session_id') is None
         phase('resume-direct-consumer-with-recovery-receipt')
-        log=start_writer('resumed-writer',recovery.recover_redis)
-        new_replay,new_purchase=wire(10,42,10),json.loads((OUTPUT/'paused-web-queue.json').read_text())
+        new_replay,new_purchase=wire(10,42,10),queued_purchase
         client.hset(f'rec:clock:{run}','replay_time_utc',(START+timedelta(seconds=15)).isoformat())
-        send([(0,new_replay),(1,new_purchase),(0,r0)])
+        send([(0,new_replay),(0,r0)])
         spark_decision_worker(spark,args,root)
-        final_end=ends(topics['clean']); wait_writer(final_end,receipt['generation']); stop_writer(); log.close()
+        final_end=ends(topics['clean'])
+        log=start_writer('failed-before-prediction',recovery.recover_redis,fail='prediction-before-publish')
+        try:code=child.wait(timeout=90)
+        finally:log.close()
+        assert code==92
+        failed_log=(OUTPUT/'failed-before-prediction.log').read_text(encoding='utf-8')
+        assert 'INJECTED_PREDICTION_BEFORE_PUBLISH' in failed_log and new_replay['event_id'] in failed_log
+        prior_requests=[json.loads(r.value()) for r in read_snapshot(kafka,topics['prediction'],timeout=30)]
+        assert not any(r['input_event_id']==new_replay['event_id'] for r in prior_requests)
+        position=expected_serving['42']['processed_position']
+        assert client.hget('rec:feat:current_session:42','processed_position')==f"{run}:{position['partition']}:{position['offset']}"
         delta_worker(spark,args,root)
+        recovery.boundary=json.dumps(final_end)
+        recovery.behavior_boundary=json.dumps(ends(topics['behavior']))
+        recovery.prediction_completed_offsets=json.dumps(clean_end)
+        recovery.replay_time=(START+timedelta(seconds=15)).isoformat()
+        recovery.recover_redis=OUTPUT/'receipt-failed-publish.json'
+        restore(spark,recovery,root)
+        final_before=snapshot(client,run)
+        recovery.recover_redis=OUTPUT/'receipt-failed-publish-retry.json'
+        restore(spark,recovery,root)
+        assert snapshot(client,run)==final_before
+        receipt=json.loads(recovery.recover_redis.read_text())
+        log=start_writer('resumed-writer',recovery.recover_redis)
+        wait_writer(final_end,receipt['generation']);stop_writer();log.close()
+        final_requests=[json.loads(r.value()) for r in read_snapshot(kafka,topics['prediction'],timeout=30)]
+        unique_ids={r['input_event_id'] for r in final_requests}
+        assert len(unique_ids)==5 and len(final_requests)==14
+        recovered_new=[r for r in final_requests if r['input_event_id']==new_replay['event_id']]
+        assert len(recovered_new)==2 and signature(recovered_new[0])==signature(recovered_new[1])
+        (OUTPUT/'prediction-requests-final.json').write_text(json.dumps(final_requests,indent=2),encoding='utf-8')
+        (OUTPUT/'prediction-failure-recovery.json').write_text(json.dumps({
+            'exit_code':code,'failed_input_event_id':new_replay['event_id'],
+            'requests_for_failed_event_before_restore':0,'requests_for_failed_event_after_two_restores':2,
+            'logical_requests':5,'physical_requests':14,'same_recovered_inputs':True,
+            'processed_position_did_not_advance':True,'final_repeated_restore_equal':True},indent=2),encoding='utf-8')
         final=snapshot(client,run)
+        (OUTPUT/'redis-after-resume.json').write_text(json.dumps(final,indent=2),encoding='utf-8')
         replay_history=final['rec:feat:session:2019-Oct.csv.gz:3:events']
         assert [r['event_id'] for r in replay_history]==['2019-Oct.csv.gz:3','2019-Oct.csv.gz:4',r0['event_id'],new_replay['event_id']]
         web_session=next(r for r in first_clean if r['event_id']==w0['event_id'])['session_id']
@@ -249,8 +372,18 @@ def main():
             redis_missing=0,redis_duplicate_applications=0,delta_missing=0,delta_duplicate_positions=0,
             consumer='confluent-kafka direct Redis; Spark decision and Delta retained',
             spark_initial_sessions_continued=True,interest_original_publication_restored=True,
-            original_batch_version_and_selection_restored=True,paused_web_queue_delivered=True)
+            original_batch_version_and_selection_restored=True,web_arrived_in_kafka_during_recovery=True,
+            prediction_before_publish_failure_recovered=True,logical_prediction_requests=5,
+            physical_prediction_requests=14,final_repeated_restore_equal=True)
+        report.update(complete=True,stage='complete',restore_seconds=restore_seconds,
+            total_seconds=round(monotonic()-started,3),previous_interest_generation_restored=True,
+            stale_batch_keys_removed=True,all_snapshot_values_equal=True,
+            kafka_replication_factor=replication,kafka_min_insync_replicas=int(minimum_isr),
+            serving_read_contract_restored=True,reflection_position_checks=True,explicit_purchase_flag_restored=True,
+            actual_web_api_called=False,actual_prediction_result_consumer_called=False,
+            scope='isolated Redis instance + real Kafka/Spark/Delta integration; small contract fixtures')
         (OUTPUT/'verification.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        (OUTPUT/'progress.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
         print('DATA06_RECOVERY_VERIFIED '+json.dumps(report),flush=True)
     finally:
         if child and child.poll() is None: child.terminate(); child.wait(timeout=20)
