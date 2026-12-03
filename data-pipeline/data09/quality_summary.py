@@ -1,5 +1,31 @@
 """Quality audit row construction and stable summaries without Spark dependencies."""
 import json
+import math
+from pathlib import Path
+
+
+DEFAULT_LIMITS = Path(__file__).with_name('local-limits.json')
+DISTRIBUTION_CHECKS = {
+    'category_id_null_rate', 'category_code_null_rate', 'brand_null_rate',
+    'price_null_rate', 'zero_price_rate', 'session_p99_seconds',
+}
+
+
+def load_distribution_limits(path=DEFAULT_LIMITS):
+    """Read the PM-confirmed defaults or a reviewed override; invalid configuration blocks startup."""
+    limits = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(limits, dict) or set(limits) != DISTRIBUTION_CHECKS:
+        raise ValueError('Configure exactly the six distribution checks')
+    for name, rule in limits.items():
+        if not isinstance(rule, dict) or set(rule) != {'max', 'severity'}:
+            raise ValueError('Every distribution check requires max and severity')
+        maximum = rule['max']
+        if (type(maximum) not in (int, float) or not math.isfinite(maximum) or maximum < 0
+                or name.endswith('_rate') and maximum > 1):
+            raise ValueError('Distribution maxima must be finite nonnegative numbers; rates <= 1')
+        if rule['severity'] not in {'block', 'warning'}:
+            raise ValueError('Distribution severity must be block or warning')
+    return limits
 
 
 def check_row(check_id, metrics, threshold, result, severity='block'):

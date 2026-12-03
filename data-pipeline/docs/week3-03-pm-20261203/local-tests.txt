@@ -1,0 +1,10 @@
+test_missing_replaced_and_invalid_rules_block_configuration (tests.test_quality_limits.QualityLimitsTests.test_missing_replaced_and_invalid_rules_block_configuration) ... ok
+test_pm_confirmed_limits_match_the_measured_profile (tests.test_quality_limits.QualityLimitsTests.test_pm_confirmed_limits_match_the_measured_profile) ... ok
+test_reviewed_override_accepts_block_level (tests.test_quality_limits.QualityLimitsTests.test_reviewed_override_accepts_block_level) ... ok
+test_multiple_missing_summary_is_independent_of_order (tests.test_quality_summary.QualitySummaryTests.test_multiple_missing_summary_is_independent_of_order) ... ok
+test_warning_only_passes_and_empty_scan_blocks (tests.test_quality_summary.QualitySummaryTests.test_warning_only_passes_and_empty_scan_blocks) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.161s
+
+OK

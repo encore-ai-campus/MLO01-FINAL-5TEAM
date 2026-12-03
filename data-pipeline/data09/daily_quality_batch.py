@@ -2,6 +2,7 @@
 import argparse
 import json
 from collections import Counter
+from hashlib import sha256
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,7 @@ import yaml
 from quality_gate import peak_process_tree
 from verify_tools import spark_session
 from event_schema import legacy_event_columns
-from quality_summary import check_row, summarize_checks
+from quality_summary import DEFAULT_LIMITS, check_row, summarize_checks, load_distribution_limits
 
 
 HERE = Path(__file__).parent
@@ -132,13 +133,18 @@ def main():
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--attempt', type=int, default=1)
     parser.add_argument('--contract', type=Path, default=HERE / 'events_contract.yaml')
-    parser.add_argument('--limits', type=Path, required=True)
+    parser.add_argument('--limits', type=Path, default=DEFAULT_LIMITS,
+                        help='PM-confirmed distribution warning limits (2026-12-03); override explicitly for a reviewed profile')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audit', type=Path)
     parser.add_argument('--snapshot-id')
     parser.add_argument('--publish-bucket')
     parser.add_argument('--publication-root')
     args = parser.parse_args()
+    try:
+        distribution_limits = load_distribution_limits(args.limits)
+    except (OSError, ValueError) as error:
+        parser.error(f'Invalid distribution limits: {error}')
     if any((args.snapshot_id, args.publish_bucket, args.publication_root)) and not (
         args.snapshot_id and args.publish_bucket and args.publication_root and args.delta_version is not None
     ):
@@ -162,7 +168,7 @@ def main():
         metrics = {}
         try:
             metrics = distribution(spark, data)
-            rows.extend(distribution_rows(metrics, json.loads(args.limits.read_text())))
+            rows.extend(distribution_rows(metrics, distribution_limits))
         except Exception as error:
             rows.append(check_row('distribution_execution', str(error), 'successful distribution scan', 'execution_error'))
         audit = args.audit or output / 'quality_check_results'
@@ -183,6 +189,10 @@ def main():
     report = {
         'run_id': args.run_id, 'attempt': args.attempt, 'utc_day': str(args.day), 'input': args.input,
         'delta_version': args.delta_version, 'elapsed_seconds': round(elapsed, 3),
+        'distribution_limits': distribution_limits,
+        'distribution_limits_sha256': sha256(json.dumps(distribution_limits, sort_keys=True,
+            separators=(',', ':')).encode('utf-8')).hexdigest(),
+        'distribution_limits_path': str(args.limits.resolve()),
         'peak_process_tree_rss_bytes': max(samples, default=0), 'metrics': metrics,
         'check_rows': [dict(zip(('check_id', 'measurement', 'failure_threshold', 'result', 'severity'),
                                (row[0], json.loads(row[1]), *row[2:]))) for row in rows],
