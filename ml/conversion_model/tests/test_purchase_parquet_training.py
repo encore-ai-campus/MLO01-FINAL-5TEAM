@@ -212,6 +212,9 @@ class PurchaseParquetTests(unittest.TestCase):
         write_json(self.root / 'report.json', report)
         receipt = {'sample_version': 'fixture', 'feature_version': report['input_version'],
                    'train_cutoff_time_utc': report['train_cutoff_at'], 'model_sha256': digest(model)}
+        training_commit = report['training_code'].get('git_commit')
+        if training_commit:
+            receipt['code_version'] = training_commit
         files, settings = training_files('conversion_model', self.root, receipt, None)
         self.assertEqual(set(files), {'purchase.json'})
         self.assertEqual(settings, {'input_version': 'sequence-input-v1', 'coupon': [.1, .3]})
