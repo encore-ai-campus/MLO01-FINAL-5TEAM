@@ -18,7 +18,7 @@ import pyarrow.parquet as pq
 
 from libs.features.purchase_sequence import FEATURE_NAMES, sequence_inputs
 from ml.conversion_model.data_prep.labels import CURRENT_LABEL_VERSION, Window, label_candidate
-from ml.conversion_model.data_prep.visits import INACTIVITY, Visit
+from reco.visit_outcomes import ordered_visits, visit_result
 from ml.rec_model.price_policy import PRICE_POLICY, PriceState, request_candidates
 from ml.rec_model.price_inputs.team_training import InterestBatch, reconstruct_prior_interest
 from ml.rec_model.inference import request_team_candidates
@@ -83,39 +83,6 @@ def actions(path):
             yield Action(row['event_id'], row['event_time'], row['event_type'], row['event_seq'],
                          str(row['user_id']), str(row['product_id']), row['price'], row['brand'],
                          None if category is None else str(category))
-
-
-def ordered_visits(events, start, complete_before):
-    current = []
-    previous_key = None
-    for event in events:
-        key = event.user_id, event.time, event.event_id.rsplit(':', 1)[0], event.sequence
-        # The input is sorted by numeric user ID; compare positions within each user.
-        if previous_key is not None and key[0] == previous_key[0] and key[1:] <= previous_key[1:]:
-            raise ValueError('Duplicate or nonmonotonic input position')
-        previous_key = key
-        if not start <= event.time < complete_before:
-            continue
-        if current and (current[-1].user_id != event.user_id or event.time - current[-1].time > INACTIVITY):
-            yield Visit(tuple(current))
-            current = []
-        current.append(event)
-    if current:
-        yield Visit(tuple(current))
-
-
-def visit_result(visit, run_id, complete_before):
-    confirmed_at = visit.deadline + timedelta(seconds=1)
-    closed = confirmed_at < complete_before
-    return {
-        'source': 'replay', 'replay_run_id': run_id, 'session_id': visit.visit_id,
-        'user_id': visit.events[0].user_id, 'started_at_utc': visit.start,
-        'last_event_at_utc': visit.events[-1].time, 'ended_at_utc': visit.deadline if closed else None,
-        'first_purchase_at_utc': visit.first_purchase if closed else None,
-        'confirmed_at_utc': confirmed_at if closed else None,
-        'complete_before_utc': complete_before, 'event_count': len(visit.events),
-        'purchased': visit.first_purchase is not None if closed else None,
-    }
 
 
 VISITS = pa.schema([

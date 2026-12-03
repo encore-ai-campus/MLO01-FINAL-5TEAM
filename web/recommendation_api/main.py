@@ -1,41 +1,346 @@
+import asyncio
+from contextlib import asynccontextmanager
+import json
 import logging
+import math
+import os
 from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from psycopg import Error as DatabaseError
+from psycopg_pool import PoolTimeout
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, ValidationError
+from redis.exceptions import RedisError
+from starlette.requests import ClientDisconnect
+
+from conversion_model import conversion_resources
+from conversion_predictions import router as conversion_router
+from relation_lookup import read_neighbors_async
+from request_bundle import BundleUnavailable
+from screen_state import router as screen_state_router
+from serving_runtime import serving_lifespan
+from serving_tasks import FallbackRefresh, PersonalizationSkipped, RankExecutor
 
 
-app = FastAPI(title="Internal recommendation API", openapi_url=None)
-logger = logging.getLogger("uvicorn.error")
+logger = logging.getLogger('uvicorn.error')
 bearer = HTTPBearer(auto_error=False)
-internal_token = Path("/run/secrets/recommendation_token").read_bytes().strip()
+internal_token = Path('/run/secrets/recommendation_token').read_bytes().strip()
 if not internal_token:
-    raise RuntimeError("The recommendation service token is empty")
+    raise RuntimeError('The recommendation service token is empty')
 
 
-class RecommendationResponse(BaseModel):
-    request_id: UUID
-    status: Literal["stub"] = "stub"
-    recommendations: list[str] = Field(default_factory=list)
+class ActionPosition(BaseModel):
+    run_id: str | None
+    partition: int = Field(ge=0, le=2**31 - 1, strict=True)
+    offset: int = Field(ge=0, le=2**63 - 1, strict=True)
 
 
-@app.post("/internal/recommendations")
-async def recommend(
+class RecommendationInput(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    popular_only: bool = Field(default=False, strict=True)
+    session_id: str | None = None
+    raw_session_id: str | None = Field(default=None, min_length=1, max_length=256)
+    user_id: str | None = Field(default=None, min_length=1, max_length=256)
+    pending: bool | None = Field(default=None, strict=True)
+    last_action_position: ActionPosition | None = None
+    page: str | None = None
+    category_key: str | None = None
+    current_product_id: PositiveInt | None = None
+    excluded_ids: list[PositiveInt] = Field(default_factory=list)
+    limit: int = Field(default=10, ge=1, le=10)
+    replay_status: str | None = None
+    replay_run_id: str | None = None
+    replay_at: AwareDatetime | None = Field(
+        default=None, validation_alias=AliasChoices('replay_at', 'replay_clock_at', 'replay_time_utc'),
+    )
+
+
+class RequestTiming:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        state = scope.setdefault('state', {})
+        state['started_at'] = asyncio.get_running_loop().time()
+        value = dict(scope['headers']).get(b'x-request-id')
+        try:
+            ident = UUID(value.decode('ascii')) if value else uuid4()
+        except (UnicodeError, ValueError):
+            ident = uuid4()
+            state['bad_request_id'] = True
+        state['request_id'] = str(ident)
+        status = 500
+
+        async def actual_send(message):
+            nonlocal status
+            if message['type'] == 'http.response.start':
+                status = message['status']
+                headers = list(message.get('headers', ()))
+                headers.append((b'x-request-id', state['request_id'].encode('ascii')))
+                message = {**message, 'headers': headers}
+            await send(message)
+        try:
+            await self.app(scope, receive, actual_send)
+        finally:
+            if scope['path'] == '/internal/conversion-predictions':
+                elapsed = (asyncio.get_running_loop().time() - state['started_at']) * 1000
+                logger.info('conversion request_id=%s status=%s elapsed_ms=%.3f', ident, status, elapsed)
+            else:
+                logger.info('recommendation request_id=%s status=%s result=%s reason=%s', ident, status,
+                            state.get('ranking_mode', 'none'), state.get('result_reason', 'none'))
+
+
+async def authenticate(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    x_request_id: Annotated[UUID | None, Header()] = None,
-) -> RecommendationResponse:
-    request_id = x_request_id or uuid4()
+):
     if credentials is None or not compare_digest(credentials.credentials.encode(), internal_token):
-        logger.warning("recommendation request_id=%s decision=deny status=401", request_id)
         raise HTTPException(
-            status_code=401,
-            detail="Internal service authentication required",
-            headers={"WWW-Authenticate": "Bearer", "X-Request-ID": str(request_id)},
+            401, 'Internal service authentication required', headers={'WWW-Authenticate': 'Bearer'},
         )
+    if getattr(request.state, 'bad_request_id', False):
+        raise HTTPException(422, 'Invalid X-Request-ID')
 
-    logger.info("recommendation request_id=%s decision=allow status=200", request_id)
-    return RecommendationResponse(request_id=request_id)
+
+async def _disconnect(request):
+    # Only this task reads receive after the request body has been fully consumed.
+    while (await request.receive())['type'] != 'http.disconnect':
+        pass
+
+
+async def _while_connected(request, work):
+    disconnected = asyncio.create_task(_disconnect(request))
+    job = asyncio.create_task(work)
+    try:
+        done, _ = await asyncio.wait((disconnected, job), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected in done:
+            disconnected.result()
+            raise ClientDisconnect()
+        return job.result()
+    finally:
+        for task in (job, disconnected):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(job, disconnected, return_exceptions=True)
+
+
+def _fallback_clock(payload, snapshot):
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    clock = payload if any(payload.get(k) for k in ('replay_status', 'replay_run_id', 'replay_at')) else snapshot
+    status = clock.get('replay_status')
+    if status == 'no_replay' and not clock.get('replay_run_id') and not snapshot.get('replay_run_id'):
+        return None, None, 'live'
+    run_id = clock.get('replay_run_id') or 'base'
+    replay_at = (clock.get('replay_at') or clock.get('replay_time_utc')) if run_id != 'base' else None
+    if snapshot.get('replay_run_id') and snapshot['replay_run_id'] != run_id:
+        return 'base', None, 'unknown'
+    if status in ('clock_unavailable', 'unavailable'):
+        return run_id, replay_at, 'retained'
+    if status not in (None, 'replaying', 'operator_paused', 'waiting_daily_batch'):
+        return 'base', None, 'unknown'
+    return run_id, replay_at, 'replay' if replay_at is not None else 'unknown'
+
+
+def _fallback_input(payload, snapshot=None):
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    run_id, replay_at, _ = _fallback_clock(payload, snapshot)
+    excluded = snapshot.get('excluded_ids') or ()
+    if isinstance(excluded, (int, str)):
+        excluded = (excluded,)
+    return dict(
+        category_key=payload.get('category_key') or snapshot.get('category_key'),
+        current_product_id=payload.get('current_product_id') or snapshot.get('current_product_id'),
+        excluded_ids=(*payload.get('excluded_ids', ()), *excluded),
+        limit=payload.get('limit', 10), replay_run_id=run_id, replay_at=replay_at,
+    )
+
+
+def _observe_clock(state, payload, snapshot=None):
+    if state.fallback_refresh.read_object is not None:
+        run_id, replay_at, mode = _fallback_clock(payload, snapshot)
+        state.fallback_refresh.observe(run_id, replay_at, mode)
+
+
+def _fallback(request, reason):
+    state = request.app.state
+    context = _fallback_input(request.state.payload, getattr(request.state, 'session_snapshot', None))
+    result = {
+        **state.fallback.recommend(request.state.request_id, **context),
+        'feature_read_at': None,
+        'interest_day_revisions': None,
+        'interest7d_as_of_at': None,
+    }
+    request.state.result_reason = reason
+    request.state.fallback_reason = reason
+    request.state.is_fallback = True
+    request.state.ranking_mode = 'fallback'
+    request.state.returned = len(result['recommendations'])
+    return result
+
+
+async def _personalized(request, bundle, payload, deadline, permit, *, read, interests, rank):
+    state = request.app.state
+    snapshot = await read(request, payload, bundle)
+    request.state.session_snapshot = snapshot
+    _observe_clock(state, payload, snapshot)
+    ids = interests(snapshot)
+    rows = await read_neighbors_async(state.relation_pool, bundle, ids, request.state.request_id)
+    enrich = getattr(state, 'read_candidate_inputs', None)
+    if enrich is not None:
+        await enrich(request, bundle, snapshot, rows)
+    ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
+    if asyncio.get_running_loop().time() >= deadline:
+        raise TimeoutError('Recommendation deadline elapsed')
+    # Internal callers can also hide specific products independently of purchase history.
+    if payload.get('excluded_ids'):
+        hidden = {str(product) for product in payload['excluded_ids']}
+        ranked = {**ranked, 'recommendations': [pid for pid in ranked['recommendations'] if str(pid) not in hidden]}
+        if 'items' in ranked:
+            visible = [item for item in ranked['items'] if str(item['item_id']) not in hidden]
+            ranked['items'] = [{**item, 'rank': index} for index, item in enumerate(visible, 1)]
+    if not ranked.get('recommendations'):
+        return _fallback(request, 'no_recommendations')
+    if 'limit' in payload:
+        limit = payload['limit']
+        ranked = {**ranked, 'recommendations': ranked['recommendations'][:limit]}
+        if 'items' in ranked:
+            ranked['items'] = ranked['items'][:limit]
+    request.state.candidate_count = ranked.get('candidate_count')
+    request.state.returned = len(ranked['recommendations'])
+    request.state.ranking_mode = ranked['ranking_mode']
+    if isinstance(snapshot, dict) and 'feature_record' in snapshot:
+        record = {"request_id": request.state.request_id, **snapshot['feature_record']}
+        logger.info("recommendation_features %s", json.dumps(record, separators=(",", ":")))
+    request.state.is_fallback = False
+    if payload.get('raw_session_id') and isinstance(snapshot, dict):
+        position = snapshot.get('processed_position')
+        sid = snapshot.get('session_id')
+        if isinstance(sid, str) and isinstance(position, dict) and isinstance(position.get('run_id'), str):
+            ranked = {**ranked, 'screen_session_id': sid, 'screen_writer_run_id': position['run_id']}
+    return {**ranked, 'request_id': request.state.request_id, 'status': 'ok', 'is_fallback': False}
+
+
+async def recommend(request: Request, _auth: Annotated[None, Depends(authenticate)]):
+    state = request.app.state
+    request.state.payload = {}
+    deadline = request.state.started_at + state.request_timeout
+    try:
+        async with asyncio.timeout_at(deadline):
+            # Pin at authenticated request entry. This is one in-memory reference, with no I/O.
+            registry = getattr(state, 'request_bundles', None)
+            try:
+                bundle = registry.pin() if registry is not None else None
+            except BundleUnavailable:
+                bundle = None
+            request.state.recommendation_bundle = bundle
+            raw = await request.body()
+            try:
+                payload = (
+                    RecommendationInput.model_validate_json(raw).model_dump(exclude_unset=True) if raw else {}
+                )
+            except ValidationError as exc:
+                raise HTTPException(422, 'Invalid recommendation request') from exc
+            request.state.payload = payload
+            _observe_clock(state, payload)
+            if payload.get('popular_only'):
+                return _fallback(request, 'screen_requested_popular')
+            if bundle is None:
+                return _fallback(request, 'bundle_unavailable')
+            read = getattr(state, 'read_session_inputs', None)
+            interests = getattr(state, 'interest_item_ids', None)
+            rank = getattr(state, 'rank_recommendations', None)
+            if read is None or interests is None or rank is None:
+                return _fallback(request, 'personalization_unavailable')
+            with state.rank_executor.admission() as permit:
+                work = _personalized(
+                    request, bundle, payload, deadline, permit, read=read, interests=interests, rank=rank
+                )
+                return await _while_connected(request, work)
+    except ClientDisconnect:
+        request.state.result_reason = 'client_disconnected'
+        return Response(status_code=499)
+    except PersonalizationSkipped as exc:
+        return _fallback(request, exc.reason)
+    except TimeoutError:
+        reason = 'deadline' if asyncio.get_running_loop().time() >= deadline else 'dependency_timeout'
+        return _fallback(request, reason)
+    except (BundleUnavailable, RedisError, DatabaseError, PoolTimeout, ConnectionError, OSError) as exc:
+        return _fallback(request, type(exc).__name__)
+
+
+
+async def model_version(name: str, request: Request, response: Response):
+    """Report only the snapshot currently loaded by this serving process."""
+    response.headers['Cache-Control'] = 'no-store'
+    state = request.app.state
+    if name == 'rec_model':
+        registry = getattr(state, 'request_bundles', None)
+        try:
+            if registry is None:
+                raise BundleUnavailable('No recommendation registry')
+            version = registry.pin().version
+        except BundleUnavailable as exc:
+            raise HTTPException(503, 'Recommendation model is not loaded') from exc
+        return {'rec_model_version': version.rec_model_version,
+                'bundle_sha256': version.bundle_sha256}
+    if name == 'conversion_model':
+        loader = getattr(state, 'conversion_models', None)
+        model = getattr(loader, 'current', None)
+        if model is None:
+            raise HTTPException(503, 'Conversion model is not loaded')
+        # Legacy receipt/logistic files verify the model, not a published bundle.
+        # Keep that distinction so deployment checks cannot falsely pass.
+        return {'conversion_model_version': model.version,
+                'model_sha256': model.scorer.artifact_sha256,
+                'bundle_sha256': getattr(model, 'bundle_sha256', None)}
+    raise HTTPException(404, 'Unknown model')
+
+
+def create_app(lifespan=serving_lifespan):
+    @asynccontextmanager
+    async def resources(app):
+        from fallback_popularity import FallbackPopularity
+
+        timeout = float(os.getenv('REC_REQUEST_TIMEOUT_S', '4.5'))
+        slots = int(os.getenv('REC_RANK_CONCURRENCY', '4'))
+        if not math.isfinite(timeout) or timeout <= 0 or slots < 1:
+            raise ValueError('Invalid recommendation deadline or ranking concurrency')
+        state = app.state
+        state.fallback = FallbackPopularity.from_image()
+        state.request_timeout = timeout
+        state.rank_executor = RankExecutor(
+            slots,
+            min_rank_budget=float(os.getenv('REC_MIN_RANK_BUDGET_S', '0')),
+            max_personalized_inflight=int(os.getenv('REC_MAX_PERSONALIZED_INFLIGHT', '0')),
+        )
+        try:
+            async with conversion_resources(app), lifespan(app):
+                state.fallback_refresh = FallbackRefresh(
+                    state.fallback, getattr(state, 'read_fallback_object', None),
+                    live_publisher=os.getenv('REC_FALLBACK_LIVE_RUN_ID'),
+                )
+                state.fallback_refresh.start()
+                try:
+                    yield
+                finally:
+                    await state.fallback_refresh.close()
+        finally:
+            await state.rank_executor.close()
+
+    app = FastAPI(title='Internal recommendation API', openapi_url=None, lifespan=resources)
+    app.add_middleware(RequestTiming)
+    app.include_router(conversion_router, dependencies=[Depends(authenticate)])
+    app.include_router(screen_state_router, dependencies=[Depends(authenticate)])
+    app.add_api_route('/internal/model-version/{name}', model_version, methods=['GET'],
+                      dependencies=[Depends(authenticate)])
+    app.add_api_route('/internal/recommendations', recommend, methods=['POST'])
+    return app
+
+
+app = create_app()

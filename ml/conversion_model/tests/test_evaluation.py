@@ -54,6 +54,21 @@ class PurchaseEvaluationTest(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 evaluate(rows, {'logistic': scores}, cart_rates_without_with=(0.1, 0.3))
 
+    def test_session_seq_resolves_ties_independently_of_row_order(self):
+        first = dict(prediction(0, 1, 0), seq=8)
+        later = dict(first, prediction_id='later', seq=10)
+        positive = prediction(1, 3, 1)
+        scores = {'0-1': 0.11, 'later': 0.29, '1-3': 0.2}
+        for rows in ([later, positive, first], [first, positive, later]):
+            report = evaluate(rows, {'model': scores}, cart_rates_without_with=(0.1, 0.3))
+            self.assertEqual(report['models']['model']['top_10pct_precision'], 1.0)
+        for extra in ({'seq': 8}, {'seq': None}, {'seq': True}, {'seq': 0}, {'seq': 7, 'sequence': 2}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                evaluate([first, dict(later, **extra)], {}, cart_rates_without_with=(0.1, 0.3))
+        del later['seq']
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            evaluate([first, later], {}, cart_rates_without_with=(0.1, 0.3))
+
     def test_empty_sample_never_reports_metrics(self):
         report = evaluate([], {'logistic': {}}, cart_rates_without_with=(0.1, 0.3))
         self.assertEqual(report['sessions'], 0)

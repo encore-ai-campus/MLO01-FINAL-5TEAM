@@ -1,0 +1,47 @@
+{
+  "run_id": "vm195s3-41c4601195",
+  "files": [
+    {
+      "path": "data-pipeline/data06/spark_decision.py",
+      "runtime_sha256": "da5f8cff830472254a6f01dd4e291ec2720263474161868919ad8e8f9fe7d222",
+      "git_lf_sha256": "c06ff9c82f24aaf2caa329ab6ad61b228ffcb66f7e43b2a79612a0c02bb05f3d",
+      "runtime_newlines": "crlf"
+    },
+    {
+      "path": "data-pipeline/data06/refined.py",
+      "runtime_sha256": "f281fe96b25ea8a89c93a56fde9ce46c389e0913df5cab44ca9fde4eec500ef6",
+      "git_lf_sha256": "c0d84f47cd5f233c717931ebf993120fb99643938c3e7224de6f0e3ac42bec70",
+      "runtime_newlines": "crlf"
+    },
+    {
+      "path": "data-pipeline/data06/redis_kafka.py",
+      "runtime_sha256": "4c60fe1bc4197d7691c1a07da541c5366c1c87f6666ee1ac9e1c77e82b95af14",
+      "git_lf_sha256": "8a33b70f3303634b977ae948a38137fb4943c1714634f8b247cc1afb00dd06ad",
+      "runtime_newlines": "crlf"
+    },
+    {
+      "path": "data-pipeline/data06/checkpoint_paths.py",
+      "runtime_sha256": "4d87c65031258a0f55804d0b97ca3b6bd863d02ea126b4b8a3612ec2447e62d2",
+      "git_lf_sha256": "1f70948bd0554e3f19adf2a8d062fd11595b215edf82c7be592320912947839c",
+      "runtime_newlines": "crlf"
+    },
+    {
+      "path": "data-pipeline/data06/stream.py",
+      "runtime_sha256": "1c17d2d0e358a4fc82c8c18d5eb9d3ac693ef356bbfc73bd75314130e0eb4440",
+      "git_lf_sha256": "8ac5322ff1608b451c72491ce401bd0b06416e756ecdfb133004eecd08a955ab",
+      "runtime_newlines": "crlf"
+    },
+    {
+      "path": "data-pipeline/data06/recovery_fixtures.py",
+      "runtime_sha256": "88a8d1999deb4a5396cad1841dfb5ee350d2fa20c73d9cbd9c374f91ace3b65f",
+      "git_lf_sha256": "88a8d1999deb4a5396cad1841dfb5ee350d2fa20c73d9cbd9c374f91ace3b65f",
+      "runtime_newlines": "lf"
+    },
+    {
+      "path": "data-pipeline/data06/verify_publish_restart.py",
+      "runtime_sha256": "f58b41ddfcba58a835ba397595422ccc42a94dd92f8a2734dc6d99815e3c0fda",
+      "git_lf_sha256": "f58b41ddfcba58a835ba397595422ccc42a94dd92f8a2734dc6d99815e3c0fda",
+      "runtime_newlines": "lf"
+    }
+  ]
+}
