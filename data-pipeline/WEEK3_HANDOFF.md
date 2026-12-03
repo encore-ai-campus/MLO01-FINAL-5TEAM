@@ -2,10 +2,12 @@
 
 기준은 팀 `dev`의 `8485e32`다. 아래 결과는 로컬 시험과 공유 산출물을 기준으로 기록했다. 팀 클러스터에서 확인할 조건은 각 카드에 남겼다.
 
+12/03 데이터-02 행만 최신 `dev` `c471dee`와 VM 재검증에 맞춰 보완했다. 다른 카드 행은 기존 기록을 유지했다.
+
 | Plane 카드 | 코드와 산출물 | 확인한 내용과 남은 검증 |
 | --- | --- | --- |
 | [데이터-01 #167](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-167/) | `data06/refined.py`, `data06/online_features/`, `data06/feature_history.py`, `reco/replay_status.py`, `data06/verify_session_write_failures.py`, `data06/compare_data03_day.py` | 재생 시계, 세션 처리 위치, 오늘 관심 중복 방지, 예측 요청 발행·Redis 쓰기 후 복구를 로컬에서 확인했다. 발행 후 장애 시 같은 요청이 Kafka에 한 번 재전송될 수 있다. 팀 예측 소비자의 중복 제거와 공식 지연·동기화 검증이 남았다. |
-| [데이터-02 #168](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-168/) | `experiments/week3_wbs_exports.py purchase`, `reco/training_tables.py` | 10월 구매 예측 입력 804,279행과 11월 방문 결과 216,830행을 생성했다. 팀 실시간 처리 완료 시각 및 ML 연결 확인이 남았다. |
+| [데이터-02 #168](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-168/) | `experiments/week3_wbs_exports.py purchase`, `reco/visit_outcomes.py`, `data06/session_outcomes.py`, `data06/completion_guard.py`, `tests/test_done_02510.py` | 10월 입력 804,279행(확정804,123·대기150·제외6). VM 재생 결과5,157행(구매1,022·미구매3,700·미종료435), 완료 경계·공통 코드 대조 완료. PM이12/03 데이터 기준 충족을 확인했고 ML이11:01 수신 확인했다. 10월 내보내기·재생 결과가 같은 `reco.visit_outcomes`를 사용하도록 연결했다. 기존 월간11월216,830행과 실제6시간5,157행을 구분한다. 학습표/정답 파일은 변경하지 않았다. |
 | [데이터-03 #169](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-169/) | `data09/daily_quality_batch.py`, `data09/quality_report_inputs.py`, `data09/required_event_checks.txt` | 11월 하루치 6,395,377행의 필수 검사 10건이 통과했다. 실패·SQL 오류·검사 누락은 차단하고 경고는 진행했다. 팀 Airflow와 알림 채널 검증이 남았다. |
 | [데이터-04 #170](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-170/) | `reco/core.py`, `experiments/week3_wbs_exports.py ranking`, `experiments/feature_parity.py` | 10월 8·15·22·25일 기준 관계표로 요청 26,000건, 후보 2,600,000행의 학습표를 생성했다. 추천 API 연결은 백엔드-04에서 확인한다. |
 | [데이터-05 #171](https://ohio-carlo-lip-associate.trycloudflare.com/team3/browse/MLO01T5R-171/) | `data06/feedback.py`, `data06/verify_feedback.py` | Kafka→Delta 고유 로그 16건을 대조했다. 재생 ID가 없는 화면 로그가 포함되며 누락·중복은 0건이다. 실제 API 발행과 팀 환경 지연 측정이 남았다. |
