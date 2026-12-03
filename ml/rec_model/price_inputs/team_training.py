@@ -60,6 +60,15 @@ def prepare_team_training_request(rows, event_id, config, neighbors, *, browser_
                 break
     if request is None:
         raise ValueError(f'Team training request was not found at the feature read time: {event_id}')
+    return prepare_team_training_context(state, history, request, neighbors,
+        browser_purchases=browser_purchases, interest_batches=interest_batches,
+        feature_read_at=feature_read_at)
+
+
+def prepare_team_training_context(state, history, request, neighbors, *, browser_purchases,
+                                  interest_batches, feature_read_at=None):
+    """Use the same candidate builder for streaming handoff and request reconstruction."""
+    config = state.c
     prior = reconstruct_prior_interest(history, request, interest_batches=interest_batches,
                                        feature_read_at=feature_read_at)
     current = [event for event in history if event.session == request.session]

@@ -1,0 +1,70 @@
+"""화면과 행동 접수가 한 요청에서 같은 실행과 시각을 사용하도록 한다."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from redis.exceptions import RedisError
+
+from .projection import redis_client
+
+
+CURRENT_CLOCK_KEY = "rec:clock:current"
+
+
+class ReplayClockUnavailable(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class ReplayClock:
+    status: str
+    run_id: str | None
+    at: datetime
+
+    @property
+    def behavior_topic(self) -> str:
+        if self.status == "waiting_daily_batch":
+            raise ReplayClockUnavailable("일 배치 대기 중에는 새 행동을 접수하지 않습니다.")
+        return "rec_behavior_live" if self.status == "no_replay" else "rec_behavior"
+
+    @property
+    def feedback_topic(self) -> str:
+        if self.status == "waiting_daily_batch":
+            raise ReplayClockUnavailable("일 배치 대기 중에는 노출·클릭 로그를 접수하지 않습니다.")
+        return "rec_feedback"
+
+
+def _read_current_clock(client) -> ReplayClock:
+    try:
+        store = client if client is not None else redis_client()
+        fields = store.hgetall(CURRENT_CLOCK_KEY)
+    except (RedisError, UnicodeError) as exc:
+        raise ReplayClockUnavailable("현재 재생 상태를 읽을 수 없습니다.") from exc
+
+    status = fields.get("status")
+    if not fields or status == "no_replay":
+        return ReplayClock("no_replay", None, datetime.now(timezone.utc))
+
+    run_id = fields.get("replay_run_id")
+    if status not in {"replaying", "operator_paused", "waiting_daily_batch"} or not run_id:
+        raise ReplayClockUnavailable("재생 상태 또는 실행 ID가 올바르지 않습니다.")
+    try:
+        at = datetime.fromisoformat(fields["replay_time_utc"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ReplayClockUnavailable("재생 시각을 해석할 수 없습니다.") from exc
+    if at.utcoffset() != timedelta(0):
+        raise ReplayClockUnavailable("재생 시각에 UTC 시간대가 필요합니다.")
+    return ReplayClock(status, run_id, at)
+
+
+def read_clock(request, *, client=None) -> ReplayClock:
+    """같은 요청의 모든 소비자에게 최초의 시계 값이나 읽기 실패를 돌려준다."""
+    if not hasattr(request, "_store_replay_clock"):
+        try:
+            request._store_replay_clock = _read_current_clock(client)
+        except ReplayClockUnavailable:
+            request._store_replay_clock = None
+            raise
+    if request._store_replay_clock is None:
+        raise ReplayClockUnavailable("이 요청에서 재생 상태를 읽을 수 없습니다.")
+    return request._store_replay_clock

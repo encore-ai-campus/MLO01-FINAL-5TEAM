@@ -5,64 +5,46 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>{% block title %}{% endblock %} · 데스크룸</title>
-  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=36d7f00999">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=199">
   {% block structured_data %}{% endblock %}
-  <script src="{% static 'cart_common.js' %}" defer></script>
-  <script src="{% static 'storefront.js' %}?v=db79700c9c" defer></script>
+  <script src="{% static 'cart_common.js' %}?v=183" defer></script>
+  <script src="{% static 'storefront.js' %}?v=181-cart-purchase" defer></script>
+  {% if screen == 'catalog' %}<script src="{% static 'catalog_filters.js' %}" defer></script>{% endif %}
+  <script src="{% static 'screen_recommendations.js' %}?v=183" defer></script>
+  <script src="{% static 'screen_flow.js' %}?v=183" defer></script>
 </head>
-<body class="store-page">
+<body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
+      data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
+      data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"
+      data-catalog-path="{% url 'store-catalog' %}" data-context="{{ recommendation_context }}"
+      data-reflection-url="{% url 'screen-reflection' %}" data-coupon-url="{% url 'screen-coupon' %}"
+      data-poll-interval-ms="{{ reflection_poll_interval_ms|default:'300' }}" data-poll-timeout-ms="{{ reflection_timeout_ms|default:'10000' }}">
   <header class="site-header">
     <div class="store-shell header-inner">
-      <a class="wordmark" href="{% url 'store-catalog' %}" aria-label="데스크룸 홈">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span>데스크룸</span>
+      <a class="wordmark" href="{% url 'store-home' %}{{ time_query }}" aria-label="데스크룸 홈">
+        <span class="brand-mark" aria-hidden="true"></span><span>데스크룸</span>
       </a>
       <nav class="store-nav" aria-label="상점 메뉴">
-        <a href="{% url 'store-catalog' %}">전체상품</a>
-        <a href="{% url 'store-cart' %}" class="cart-shortcut" aria-label="장바구니{% if not initial_cart.unavailable %}, 상품 {{ cart_quantity }}개{% endif %}">
-          <span class="bag-icon" aria-hidden="true"></span>
-          <span>장바구니</span>
-          <span id="store-nav-qty" class="nav-quantity">{% if initial_cart.unavailable %}—{% else %}{{ cart_quantity|intcomma }}{% endif %}</span>
+        <a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>
+        <a href="{% url 'store-cart' %}{{ time_query }}" class="cart-shortcut">
+          <span class="bag-icon" aria-hidden="true"></span><span>장바구니</span>
+          <span id="store-nav-qty" class="nav-quantity">{{ cart_quantity|intcomma }}</span>
         </a>
       </nav>
     </div>
   </header>
-
   <main class="store-shell store-main">
-    {% if catalog_unavailable %}
-      <p role="status">최신 상품 정보를 불러올 수 없어 저장된 상품 목록을 표시합니다.</p>
+    {% if screen == 'home' or screen == 'catalog' or screen == 'cart' %}
+    <aside id="coupon-banner" class="coupon-banner" hidden aria-label="쿠폰 안내">
+      <span data-coupon-message></span><button type="button" data-dismiss-coupon aria-label="쿠폰 안내 닫기">닫기</button>
+    </aside>
     {% endif %}
-    <p id="store-cart-unavailable" role="status"{% if not initial_cart.unavailable %} hidden{% endif %}>
-      장바구니를 잠시 불러올 수 없습니다. 저장된 수량과 금액을 보려면 잠시 후 <a href="">다시 불러오기</a>를 눌러 주세요.
-    </p>
+    {% if unavailable_message %}<p class="store-error" role="status">{{ unavailable_message }}</p>
+    {% elif cart_unavailable %}<p class="store-error" role="status">장바구니를 잠시 이용할 수 없습니다.</p>{% endif %}
     {% block content %}{% endblock %}
   </main>
-
-  <footer class="store-shell store-footer">
-    <p>데스크룸 공식 온라인 스토어 · 100,000원 이상 구매 시 무료배송</p>
-  </footer>
-
-  {% block sticky_thumb_zone %}
-  <aside id="store-sticky-bar" class="thumb-sticky-bar" aria-label="하단 장바구니 요약 바">
-    <div class="store-shell thumb-sticky-inner">
-      <div class="thumb-sticky-info" data-cart-totals{% if initial_cart.unavailable %} hidden{% endif %}>
-        <span class="thumb-pill">장바구니 <b id="store-sticky-qty">{{ cart_quantity|intcomma }}</b>개</span>
-        <strong id="store-sticky-total" class="thumb-total">{{ cart_total|intcomma }}원</strong>
-        <span id="store-sticky-shipping" class="thumb-shipping">
-          {% if shipping.is_free %}무료배송{% else %}{{ shipping.remaining|intcomma }}원 추가 시 무료배송{% endif %}
-        </span>
-      </div>
-      <div class="thumb-sticky-actions">
-        <button type="button" id="store-sheet-open" class="thumb-sheet-btn" aria-expanded="false" aria-controls="store-cart-sheet">
-          장바구니 열기 ▲
-        </button>
-        <a href="{% url 'store-cart' %}" class="thumb-checkout-link">장바구니 이동 →</a>
-      </div>
-    </div>
-  </aside>
-  {% endblock %}
-
-  <noscript><p class="noscript">장바구니 기능을 사용하려면 브라우저에서 자바스크립트를 켜 주세요.</p></noscript>
+  {% block sticky_thumb_zone %}{% endblock %}
+  <noscript><p class="noscript">추천을 확인하거나 장바구니를 사용하려면 자바스크립트를 켜 주세요.</p></noscript>
   <form hidden>{% csrf_token %}</form>
   {{ all_products|json_script:"store-products" }}
   {{ initial_cart|json_script:"store-initial-cart" }}

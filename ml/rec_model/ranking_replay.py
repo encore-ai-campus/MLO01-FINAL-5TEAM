@@ -12,6 +12,7 @@ from reco.team_replay import ROOT, data_receipt, load_policy, snapshot
 
 from .artifact_readiness import verify_readiness
 from .hybrid_replay import attach_context, load_initial_ranker, score_hybrid
+from .lineage import load_team_ranker  # Public loader for the team-input inference path.
 from .price_policy import prior_visit_limit, request_candidates
 from .price_policy import PriceState
 from functools import partial

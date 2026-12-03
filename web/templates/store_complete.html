@@ -1,0 +1,17 @@
+{% extends "store_base.html" %}{% load humanize %}
+{% block title %}구매 완료{% endblock %}
+{% block content %}
+<h1 class="page-heading">구매가 완료되었습니다</h1>
+<p>결제 없이 진행된 구매입니다.</p>
+<ul class="receipt-items" aria-label="구매한 상품">
+  {% for item in receipt.items %}
+  <li><strong>{% firstof item.brand_display item.brand item.product_id %}</strong>
+    <span>{% if item.price != None %}{{ item.price|intcomma }}{{ item.price_unit }}{% else %}가격 정보 없음{% endif %} · {{ item.quantity }}개</span>
+  </li>
+  {% endfor %}
+</ul>
+<nav class="category-links" aria-label="다음 화면">
+  <a href="{% url 'store-home' %}">홈으로</a>
+  <a href="{% url 'store-home' %}" data-continue-catalog>계속 둘러보기</a>
+</nav>
+{% endblock %}

@@ -1,0 +1,309 @@
+"""상품별 브로커 수신 위치를 확보한 뒤에만 구매 수량을 확정한다."""
+import json
+from contextlib import contextmanager
+from hashlib import sha256
+from uuid import uuid4
+
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import connection, transaction
+from django.db.models import Sum
+from django.http import JsonResponse
+from django.urls import reverse
+from django.utils import timezone
+
+from .catalog_history import cards_for_product_ids
+from .models import Cart, CartAction, CartLine
+from .projection import redis_client
+from .screen_events import (
+    RETRY_SECONDS, ScreenUnavailable, behavior_message, publish_one,
+    remaining_seconds, valid_uuid4, valid_view,
+)
+from .views import api_error
+
+
+PURCHASE_SECONDS = 30 * 60
+
+# KEYS are the checkout, the guest's active cart checkout and one key per event.
+# A single reservation prevents another tab/group from sending the same cart.
+RESERVE = """
+local signature = redis.call('HGET', KEYS[1], 'signature')
+if signature and signature ~= ARGV[1] then return {'changed'} end
+local done = redis.call('HGET', KEYS[1], 'completed')
+if done then return {'done', done} end
+if not signature and ARGV[2] == '' then return {'missing'} end
+local token = redis.call('HGET', KEYS[1], 'token') or ARGV[3]
+local first = ARGV[4] == 'cart' and 2 or 3
+for i = first, #KEYS do
+    local other = redis.call('GET', KEYS[i])
+    if other and other ~= token then return {'reserved'} end
+end
+if not signature then
+    redis.call('HSET', KEYS[1], 'signature', ARGV[1], 'bundle', ARGV[2], 'token', token)
+end
+for i = first, #KEYS do redis.call('SET', KEYS[i], token, 'EX', ARGV[5]) end
+redis.call('EXPIRE', KEYS[1], ARGV[5])
+return {'pending', token, redis.call('HGET', KEYS[1], 'bundle')}
+"""
+
+SAVE_ITEM_ACK = """
+if redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return false end
+redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
+return redis.call('HGET', KEYS[1], ARGV[2])
+"""
+
+FINISH = """
+if redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return false end
+local done = redis.call('HGET', KEYS[1], 'completed')
+if done then return done end
+redis.call('HSET', KEYS[1], 'completed', ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+redis.call('SET', KEYS[3], '1', 'EX', ARGV[3])
+if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
+return ARGV[2]
+"""
+
+
+class PurchaseError(Exception):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+def purchase_marker(raw_session_id):
+    return f"web:purchased:{raw_session_id}"
+
+
+def checkout_key(guest, raw_session_id, checkout_id):
+    return f"web:purchase:{{{guest}}}:{raw_session_id}:{checkout_id}"
+
+
+def valid_purchase(payload):
+    if not isinstance(payload, dict) or payload.keys() != {
+        "checkout_id", "raw_session_id", "mode", "cart_revision", "items",
+    }:
+        return False
+    raw = payload["raw_session_id"]
+    if (not valid_uuid4(payload["checkout_id"]) or not isinstance(raw, str)
+            or not raw.startswith("web-") or not valid_uuid4(raw[4:])):
+        return False
+    items, revision, mode = payload["items"], payload["cart_revision"], payload["mode"]
+    if not isinstance(items, list) or not 1 <= len(items) <= 200 or mode not in ("direct", "cart"):
+        return False
+    if mode == "direct" and (revision is not None or len(items) != 1):
+        return False
+    if mode == "cart" and (type(revision) is not int or revision < 0):
+        return False
+    products, events = set(), set()
+    previous = None
+    for item in items:
+        if not isinstance(item, dict) or item.keys() != {"event_id", "sequence", "product_id", "quantity"}:
+            return False
+        quantity = item["quantity"]
+        if type(quantity) is not int or quantity < 1 or (mode == "direct" and quantity != 1):
+            return False
+        if not valid_view(screen_event(item, raw)):
+            return False
+        if item["product_id"] in products or item["event_id"] in events:
+            return False
+        if previous is not None and item["sequence"] != previous + 1:
+            return False
+        previous = item["sequence"]
+        events.add(item["event_id"])
+        products.add(item["product_id"])
+    return True
+
+
+def screen_event(item, raw):
+    return {"raw_session_id": raw, "event_id": item["event_id"],
+            "sequence": item["sequence"], "product_id": item["product_id"]}
+
+
+@contextmanager
+def db_budget(deadline):
+    def bounded(execute, sql, params, many, context):
+        if sql.startswith(("SAVEPOINT ", "RELEASE SAVEPOINT ", "ROLLBACK TO SAVEPOINT ")):
+            return execute(sql, params, many, context)
+        millis = max(1, int(remaining_seconds(deadline) * 1000))
+        if connection.vendor == "postgresql":
+            execute("SELECT set_config('statement_timeout', %s, true)", [f"{millis}ms"], False, context)
+        return execute(sql, params, many, context)
+
+    with transaction.atomic(), connection.execute_wrapper(bounded):
+        yield
+
+
+def reserve(store, keys, signature, mode, bundle=""):
+    result = store.eval(
+        RESERVE, len(keys), *keys, signature, bundle, uuid4().hex, mode, RETRY_SECONDS,
+    )
+    if result[0] == "changed":
+        raise PurchaseError("다른 구매에 사용한 구매 번호입니다.", 409)
+    if result[0] == "reserved":
+        raise PurchaseError("같은 장바구니 또는 행동을 사용한 구매가 처리 중입니다.", 409)
+    return result
+
+
+def prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
+    items, mode = payload["items"], payload["mode"]
+    ids = [item["product_id"] for item in items]
+    with db_budget(deadline):
+        # Fetch all historical cards before taking the cart row lock.
+        cards = cards_for_product_ids(clock.at, ids)
+        if mode == "cart":
+            cart = Cart.objects.select_for_update().filter(pk=guest).first()
+        else:
+            cart, _ = Cart.objects.select_for_update().get_or_create(pk=guest)
+        # Another request for this exact checkout may have finished while we waited.
+        state = reserve(store, keys, signature, mode)
+        if state[0] != "missing":
+            return state
+        if cart is None or (mode == "cart" and cart.revision != payload["cart_revision"]):
+            raise PurchaseError("장바구니가 변경되었습니다. 다시 확인해 주세요.", 409)
+        lines = CartLine.objects.filter(cart=cart)
+        if mode == "direct":
+            lines = lines.filter(product_id=ids[0])
+        rows = {str(pid): (pk, count) for pid, pk, count in lines.values_list("product_id", "pk", "quantity")}
+        if mode == "cart" and ({pid: row[1] for pid, row in rows.items()}
+                               != {item["product_id"]: item["quantity"] for item in items}):
+            raise PurchaseError("현재 장바구니의 상품과 수량을 모두 확인해 주세요.", 409)
+
+        actions = CartAction.objects.filter(cart=cart)
+        if actions.filter(event_id__in=[item["event_id"][4:] for item in items]).exists():
+            raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
+        cursor = actions.order_by("-pk").values_list("pk", flat=True).first() or 0
+        frozen = []
+        for item in items:
+            pid = item["product_id"]
+            card = cards.get(pid)
+            if not card or not card["historical"]:
+                raise PurchaseError("해당 시점의 구매 가능한 상품이 없습니다.", 404)
+            if not card["category_id"] or card["source_price"] is None:
+                raise PurchaseError("구매 기록에 필요한 상품 정보가 없습니다.", 422)
+            event = screen_event(item, payload["raw_session_id"])
+            wire = json.dumps(behavior_message(user_id, event, clock, card, "purchase"),
+                              ensure_ascii=False, allow_nan=False)
+            pk, count = rows.get(pid, (None, 0))
+            frozen.append({"card": card, "line_id": pk, "start_quantity": count,
+                           "quantity": item["quantity"], "wire": wire})
+        remaining_seconds(deadline)
+        bundle = json.dumps({"cursor": cursor, "items": frozen}, cls=DjangoJSONEncoder,
+                            ensure_ascii=False, allow_nan=False)
+        return reserve(store, keys, signature, mode, bundle)
+
+
+def apply_purchase(guest, items, bundle, store, group, token, deadline):
+    with db_budget(deadline):
+        cart = Cart.objects.select_for_update().get(pk=guest)
+        if store.hget(group, "token") != token:
+            raise ScreenUnavailable
+        actions = CartAction.objects.filter(cart=cart)
+        ids = [item["event_id"][4:] for item in items]
+        previous = list(actions.filter(event_id__in=ids).values_list(
+            "event_id", "action_type", "product_id", "target_quantity",
+        ))
+        if previous:
+            expected = {(event_id, "purchase", int(item["product_id"]), item["quantity"])
+                        for event_id, item in zip(ids, items)}
+            stored = {(str(event_id), kind, pid, count) for event_id, kind, pid, count in previous}
+            if stored != expected:
+                raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
+            return
+
+        # New rows, later additions and intervening reductions belong to the live cart.
+        # Only units which still remain from the captured row may be subtracted.
+        product_ids = [int(item["product_id"]) for item in items]
+        decreases = dict(actions.filter(pk__gt=bundle["cursor"], product_id__in=product_ids, quantity_delta__lt=0)
+                         .values("product_id").annotate(total=Sum("quantity_delta")).values_list("product_id", "total"))
+        lines = {line.pk: line for line in CartLine.objects.filter(cart=cart, product_id__in=product_ids)}
+        remove, update, changes = [], [], []
+        eligible = timezone.now()
+        for item, snapshot in zip(items, bundle["items"]):
+            pid = int(item["product_id"])
+            line = lines.get(snapshot["line_id"])
+            count = 0
+            if line is not None:
+                original = max(0, snapshot["start_quantity"] + decreases.get(pid, 0))
+                count = min(original, line.quantity, item["quantity"])
+                if count:
+                    line.quantity -= count
+                    if line.quantity:
+                        update.append(line)
+                    else:
+                        remove.append(line.pk)
+            changes.append(CartAction(cart=cart, event_id=item["event_id"][4:], action_type="purchase",
+                                      product_id=pid, quantity_delta=-count, target_quantity=item["quantity"],
+                                      delivery_status="pending", eligible_at=eligible))
+        if remove:
+            CartLine.objects.filter(cart=cart, pk__in=remove).delete()
+        if update:
+            CartLine.objects.bulk_update(update, ["quantity"])
+        CartAction.objects.bulk_create(changes)
+        cart.revision += len(changes)
+        cart.save(update_fields=["revision", "updated_at"])
+
+
+def response_for(receipt):
+    return JsonResponse({field: receipt[field] for field in ("checkout_id", "receipts", "complete_url")})
+
+
+def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
+    checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
+    group = checkout_key(guest, raw, checkout_id)
+    prefix = f"web:purchase:{{{guest}}}"
+    keys = [group, f"{prefix}:active", *(f"{prefix}:event:{item['event_id']}" for item in items)]
+    signature = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    try:
+        remaining_seconds(deadline)
+        state = reserve(store, keys, signature, payload["mode"])
+        if state[0] == "missing":
+            state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline)
+        if state[0] == "done":
+            return response_for(json.loads(state[1]))
+        _, token, encoded_bundle = state
+        bundle = json.loads(encoded_bundle)
+        fields = [f"ack:{i}" for i in range(len(items))]
+        receipts = []
+        for item, snapshot, field, saved in zip(items, bundle["items"], fields, store.hmget(group, fields)):
+            if saved is None:
+                remaining_seconds(deadline)
+                response = publish_one(screen_event(item, raw), user_id, clock, topic, store, deadline,
+                                       "purchase", proposed_wire=snapshot["wire"])
+                if response.status_code != 200:
+                    return response
+                saved = store.eval(SAVE_ITEM_ACK, 1, group, token, field, response.content.decode())
+                if not saved:
+                    raise ScreenUnavailable
+            receipts.append(json.loads(saved))
+
+        receipt_items = []
+        for snapshot in bundle["items"]:
+            card = snapshot["card"]
+            receipt_items.append({"product_id": card["id"], "quantity": snapshot["quantity"],
+                                  "brand": card["brand"], "brand_display": card["brand_display"],
+                                  "price": card["price"], "price_unit": card["price_unit"]})
+        receipt = {"checkout_id": checkout_id, "items": receipt_items, "receipts": receipts,
+                   "complete_url": reverse("store-complete", args=[checkout_id])}
+        # Keep other screens from consuming a coupon if the cart commits but receipt finalization fails.
+        # An earlier completed purchase keeps its existing mark during this checkout.
+        marker = purchase_marker(raw)
+        with store.pipeline() as guard:
+            guard.set(marker, "pending", ex=PURCHASE_SECONDS, nx=True)
+            guard.expire(marker, PURCHASE_SECONDS)
+            guard.execute()
+        apply_purchase(guest, items, bundle, store, group, token, deadline)
+        # The marker and receipt become visible together after the cart commit.
+        done = store.eval(FINISH, 3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),
+                          PURCHASE_SECONDS)
+        if not done:
+            raise ScreenUnavailable
+        return response_for(json.loads(done))
+    except PurchaseError as exc:
+        return api_error(str(exc), exc.status)
+
+
+def load_receipt(guest, raw_session_id, checkout_id):
+    if (guest is None or not isinstance(raw_session_id, str) or not raw_session_id.startswith("web-")
+            or not valid_uuid4(raw_session_id[4:]) or not valid_uuid4(str(checkout_id))):
+        return None
+    value = redis_client().hget(checkout_key(guest, raw_session_id, checkout_id), "completed")
+    return json.loads(value) if value else None

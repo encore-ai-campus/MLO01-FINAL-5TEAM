@@ -1,0 +1,207 @@
+"""Serve verified popularity cards from memory when recommendation storage is unavailable.
+
+The image base uses the team's REES46_2pct_2019-Oct-Dec.zip October sample,
+unique purchasers from Oct 25–31 UTC, and the last product metadata before
+Nov 1 UTC (event_time, event_seq). Only the resulting product aggregates ship.
+"""
+
+import json
+import logging
+import math
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+from itertools import chain
+from pathlib import Path
+
+from request_bundle import BundleUnavailable
+
+
+logger = logging.getLogger("uvicorn.error")
+BASE_CUTOFF = "2019-11-01T00:00:00Z"
+PRODUCT_ID = re.compile(r"(?:0|[1-9][0-9]*)")
+
+
+def utc_time(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("An aware UTC instant is required")
+    return value.astimezone(timezone.utc)
+
+
+def published_time(record, field):
+    # The contract uses *_at and the DE publisher uses *_utc.
+    producer_key = "generated_at_utc" if field == "generated" else "data_cutoff_utc"
+    values = {record[key] for key in (field + "_at", producer_key) if key in record}
+    if len(values) != 1:
+        raise ValueError("Missing or conflicting " + field)
+    value = values.pop()
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value):
+        raise ValueError("Invalid UTC publication timestamp")
+    return value
+
+
+def version_order(version, cutoff):
+    timestamp = utc_time(cutoff)
+    if any((timestamp.hour, timestamp.minute, timestamp.second)):
+        raise ValueError("Expected UTC midnight cutoff")
+    match = re.fullmatch(rf"pop-{timestamp:%Y%m%dT%H%M%SZ}-r([1-9][0-9]*)", version)
+    if not match:
+        raise ValueError("Version does not match cutoff")
+    return timestamp, int(match[1])
+
+
+def check_ranks(rows, limit):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= limit:
+        raise ValueError("Invalid popularity ranking size")
+    seen = set()
+    for position, row in enumerate(rows, start=1):
+        product = row["product_id"]
+        if not isinstance(product, str) or not PRODUCT_ID.fullmatch(product) or product in seen:
+            raise ValueError("Invalid or duplicate popularity product")
+        seen.add(product)
+        if type(row["rank"]) is not int or row["rank"] != position:
+            raise ValueError("Invalid popularity ranking order")
+        if type(row["buyer_count"]) is not int or row["buyer_count"] < 1:
+            raise ValueError("Invalid buyer count")
+        category = row["category_id"]
+        if category is not None and (not isinstance(category, str) or not PRODUCT_ID.fullmatch(category)):
+            raise ValueError("Invalid category ID")
+        if any(row[key] is not None and not isinstance(row[key], str) for key in ("category_code", "brand")):
+            raise ValueError("Invalid product metadata")
+        price = row["price"]
+        if price is not None and (type(price) not in (int, float) or not math.isfinite(price) or price < 0):
+            raise ValueError("Invalid product price")
+
+
+@dataclass(frozen=True)
+class PopularitySnapshot:
+    run: str
+    version: str
+    cutoff: str
+    digest: str
+    overall: list
+    categories: dict
+
+    @classmethod
+    def load(cls, raw, checksum, run, version, cutoff):
+        if sha256(raw).hexdigest() != checksum:
+            raise ValueError("Popularity checksum mismatch")
+        data = json.loads(raw)
+        if (type(data["format_version"]) is not int or data["format_version"] != 2
+                or type(data["window_days"]) is not int or data["window_days"] != 7
+                or data["replay_run_id"] != run or data["list_version"] != version
+                or published_time(data, "data_cutoff") != cutoff
+                or not isinstance(data["publish_request_id"], str) or not data["publish_request_id"].strip()):
+            raise ValueError("Incompatible popularity list")
+        version_order(version, cutoff)
+        utc_time(published_time(data, "generated"))
+        # The producer reserves the November 1 boundary exclusively for "base".
+        if (run == "base") != (cutoff == BASE_CUTOFF):
+            raise ValueError("Invalid base cutoff")
+        categories = data["by_category"]
+        if not isinstance(categories, dict) or any(not key.strip() for key in categories):
+            raise ValueError("Invalid category ranks")
+        check_ranks(data["overall"], 200)
+        for rows in categories.values():
+            check_ranks(rows, 50)
+        return cls(run, version, cutoff, checksum, data["overall"], categories)
+
+
+class FallbackPopularity:
+    def __init__(self, base):
+        self._base = self._current = base
+
+    @classmethod
+    def from_image(cls):
+        path = Path(__file__).with_name("fallback_base.json")
+        raw = path.read_bytes()
+        checksum = path.with_suffix(".json.sha256").read_text("ascii").strip()
+        metadata = json.loads(raw)
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("list_version"), str):
+            raise ValueError("Missing base list version")
+        return cls(PopularitySnapshot.load(raw, checksum, "base", metadata["list_version"], BASE_CUTOFF))
+
+    def snapshot_for(self, run, replay_at):
+        current = self._current
+        if run is None and replay_at is None:
+            return current
+        if run is None or run != current.run or replay_at is None:
+            return self._base
+        try:
+            return current if utc_time(current.cutoff) <= utc_time(replay_at) else self._base
+        except (ValueError, TypeError):
+            return self._base
+
+    def refresh(self, read_object, replay_run_id, replay_at=None, *, live=False):
+        """Called by a single background poller. In live mode the run identifies the publisher.
+
+        When the clock cannot be read, the caller skips the poll to retain its
+        last good state. An explicit replay requires a valid as-of timestamp.
+        """
+        if not isinstance(replay_run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", replay_run_id):
+            return False
+        if not live:
+            self._current = self.snapshot_for(replay_run_id, replay_at)
+        try:
+            as_of = None if live else utc_time(replay_at)
+            root = f"fallback/{replay_run_id}"
+            manifest = json.loads(read_object(root + "/manifest.json"))
+            if manifest["replay_run_id"] != replay_run_id or not isinstance(manifest["versions"], list):
+                raise ValueError("Invalid popularity manifest")
+            selected = best_order = None
+            for entry in manifest["versions"]:
+                cutoff = published_time(entry, "data_cutoff")
+                order = version_order(entry["list_version"], cutoff)
+                if (as_of is None or order[0] <= as_of) and (best_order is None or order > best_order):
+                    selected, best_order = entry, order
+            if selected is None:
+                self._current = self._base
+                return True
+            version = selected["list_version"]
+            cutoff = published_time(selected, "data_cutoff")
+            key = f"{root}/{version}/popular.json"
+            checksum = selected["sha256"]
+            if selected["key"] != key or not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+                raise ValueError("Invalid popularity object identity")
+            current = self._current
+            if (current.run, current.version) == (replay_run_id, version):
+                if current.digest != checksum:
+                    raise ValueError("A published popularity version changed")
+                return True
+            if read_object(key + ".sha256").decode("ascii").strip() != checksum:
+                raise ValueError("Popularity manifest and checksum file disagree")
+            self._current = PopularitySnapshot.load(read_object(key), checksum, replay_run_id, version, cutoff)
+            return True
+        except (BundleUnavailable, OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+            logger.warning("fallback_refresh_failed error=%s", type(error).__name__)
+            return False
+
+    def recommend(self, request_id, *, category_key=None, current_product_id=None,
+                  excluded_ids=(), limit=10, replay_run_id=None, replay_at=None):
+        snapshot = self.snapshot_for(replay_run_id, replay_at)
+        if isinstance(excluded_ids, (str, int)):
+            excluded_ids = (excluded_ids,)
+        elif not isinstance(excluded_ids, (tuple, list, set, frozenset)):
+            excluded_ids = ()
+        excluded = {str(product_id) for product_id in excluded_ids if type(product_id) in (str, int)}
+        if type(current_product_id) in (str, int):
+            excluded.add(str(current_product_id))
+        if type(limit) is not int or limit < 1:
+            limit = 10
+        items = []
+        category_rows = snapshot.categories.get(category_key, ()) if isinstance(category_key, str) else ()
+        for row in chain(category_rows, snapshot.overall):
+            if len(items) >= limit:
+                break
+            product = row["product_id"]
+            if product not in excluded:
+                excluded.add(product)
+                items.append(dict(row, rank=len(items) + 1))
+        return {
+            "request_id": str(request_id), "status": "fallback", "is_fallback": True,
+            "rec_model_version": snapshot.version, "feature_as_of_at": snapshot.cutoff,
+            "recommendations": [item["product_id"] for item in items], "items": items,
+        }

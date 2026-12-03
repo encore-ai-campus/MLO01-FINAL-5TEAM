@@ -1,0 +1,40 @@
+{% load humanize %}
+<div id="catalog-results" aria-label="상품 검색 결과">
+  <form id="catalog-filter-form" class="catalog-filter-form" method="get" action="{% url 'store-catalog' %}">
+    {% if catalog_at %}<input type="hidden" name="at" value="{{ catalog_at }}">{% endif %}
+    <label>카테고리 <select name="category"><option value="">전체</option>
+      {% for key,label in category_options %}<option value="{{ key }}"{% if key == category %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <label>브랜드 <select name="brand"><option value="">전체</option>
+      {% for option in brand_options %}<option value="{{ option }}"{% if option == brand %} selected{% endif %}>{{ option }}</option>{% endfor %}
+    </select></label>
+    <label>최저 가격 <input type="number" name="min_price" min="0" step="any" inputmode="decimal" value="{{ min_price }}"></label>
+    <label>최고 가격 <input type="number" name="max_price" min="0" step="any" inputmode="decimal" value="{{ max_price }}"></label>
+    <label>정렬 <select name="sort">
+      <option value="default"{% if sort == 'default' %} selected{% endif %}>기본순</option>
+      <option value="price-asc"{% if sort == 'price-asc' %} selected{% endif %}>낮은 가격순</option>
+      <option value="price-desc"{% if sort == 'price-desc' %} selected{% endif %}>높은 가격순</option>
+    </select></label>
+    <button class="filter-submit" type="submit">적용</button>
+  </form>
+  <p id="catalog-filter-status" class="store-error" role="status" hidden></p>
+  <p class="product-count" aria-live="polite">{{ total_products|intcomma }}개 상품</p>
+  <ul class="product-grid" aria-label="상품">
+    {% for product in products %}
+    <li class="product-grid-item" data-product-id="{{ product.id }}">
+      <article class="product-card">
+        <div class="product-info">
+          <p class="product-meta">{{ product.brand_display }}</p>
+          <h2><a href="{% url 'store-product' product.id %}{{ time_query }}">{{ product.category_display }} <small>#{{ product.id }}</small></a></h2>
+          <p class="product-price">{% if product.price != None %}<strong>{{ product.price|intcomma }}</strong><span class="currency">{{ product.price_unit }}</span>{% else %}가격 정보 없음{% endif %}</p>
+        </div>
+      </article>
+    </li>
+    {% empty %}<li>조건에 맞는 상품이 없습니다.</li>{% endfor %}
+  </ul>
+  <nav class="catalog-pagination" aria-label="상품 페이지">
+    {% if page > 1 %}<a data-catalog-page href="{{ previous_url }}">이전</a>{% endif %}
+    <span>{{ page }} / {{ last_page }}</span>
+    {% if page < last_page %}<a data-catalog-page href="{{ next_url }}">다음</a>{% endif %}
+  </nav>
+</div>

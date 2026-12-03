@@ -28,6 +28,7 @@ services:
   web:
     image: team5-web:dev
     build: .
+    command: ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn cartsite.wsgi:application --bind 0.0.0.0:8000 --workers ${GUNICORN_WORKERS:-2} --threads ${GUNICORN_THREADS:-2} --timeout ${GUNICORN_TIMEOUT:-30} --keep-alive 5"]
     depends_on:
       db:
         condition: service_healthy
@@ -36,13 +37,14 @@ services:
     environment: &cart_environment
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
       REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
       POSTGRES_HOST: db
       POSTGRES_DB: local_cart
       POSTGRES_USER: cart_app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/cart/', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "import os; from urllib.request import Request, urlopen; hosts = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost').split(',') if h.strip()]; raw = hosts[0] if hosts else 'localhost'; host = 'localhost' if raw == '*' else ('check' + raw if raw.startswith('.') else raw); urlopen(Request('http://127.0.0.1:8000/api/cart/', headers={'Host': host}), timeout=3).close()"]
       interval: 10s
       timeout: 4s
       retries: 8

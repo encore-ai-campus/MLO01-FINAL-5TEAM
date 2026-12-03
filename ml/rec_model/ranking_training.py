@@ -137,11 +137,29 @@ def train(database, output, sample, sample_manifest=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--events', type=Path, required=True)
-    parser.add_argument('--sample', choices=('local', 'team'), required=True)
+    parser.add_argument('--events', type=Path)
+    parser.add_argument('--sample', choices=('local', 'team'))
     parser.add_argument('--sample-manifest', type=Path)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--handoff-zip', type=Path)
+    parser.add_argument('--sample-identity', type=Path)
+    parser.add_argument('--interest-batches', type=Path)
+    parser.add_argument('--check-only', action='store_true')
     args = parser.parse_args()
+    if args.handoff_zip is not None:
+        if args.sample != 'team' or args.sample_manifest is None or args.sample_identity is None:
+            parser.error('Handoff requires --sample team, --sample-manifest and --sample-identity')
+        if args.check_only == (args.output is not None):
+            parser.error('Use --check-only without --output, or provide --output for training')
+        from .handoff_training import run_handoff
+        manifest = run_handoff(args.handoff_zip, args.sample_manifest, args.sample_identity, args.output,
+            team_events=args.events, interest_batches=args.interest_batches)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return
+    if args.sample_identity is not None or args.interest_batches is not None or args.check_only:
+        parser.error('Handoff options require --handoff-zip')
+    if args.events is None or args.sample is None or args.output is None:
+        parser.error('--events, --sample and --output are required')
     if (args.sample == 'team') != (args.sample_manifest is not None):
         parser.error('--sample-manifest is required with --sample team only')
     manifest = train(args.events, args.output, args.sample, args.sample_manifest)
