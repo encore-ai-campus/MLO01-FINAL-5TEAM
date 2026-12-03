@@ -1,0 +1,35 @@
+{
+  "complete": true,
+  "replay_run_id": "vm6h-e6c181079555",
+  "snapshot_id": "fb0c8900f4bddb17e175ef9885b1b8f128692372b1eaafb75e26e77ab5ab9694",
+  "rows_processed": 4,
+  "output_delta": "/results/final/team-stored-labels",
+  "fixture_only": true,
+  "feedback_delta": "/team-feedback",
+  "feedback_delta_version": 1,
+  "source_delta_versions": {
+    "behavior_raw": 103,
+    "silver_behavior": 101,
+    "feature_history": 101
+  },
+  "complete_before_utc": "2019-11-17T18:00:00+00:00",
+  "status_counts": [
+    {
+      "status": "excluded",
+      "reason": "web",
+      "count": 1
+    },
+    {
+      "status": "excluded",
+      "reason": "loadtest",
+      "count": 1
+    },
+    {
+      "status": "pending",
+      "reason": "visit_not_found",
+      "count": 2
+    }
+  ],
+  "shared_classifier": "reco.prediction_labels.classify",
+  "sqlite_database_used": false
+}

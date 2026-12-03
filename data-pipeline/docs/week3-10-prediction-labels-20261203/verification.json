@@ -1,0 +1,206 @@
+{
+  "complete": true,
+  "fixture_only": true,
+  "actual_model_predictions": false,
+  "physical_input_rows": 16,
+  "unique_predictions": 15,
+  "verified_cases": 15,
+  "rows_after_reexecution": 15,
+  "reexecution_identical": true,
+  "request_id_null": true,
+  "log_id_equals_prediction_id": true,
+  "output_values_match_input": true,
+  "input_columns": [
+    "schema_version",
+    "log_id",
+    "log_type",
+    "request_id",
+    "source",
+    "replay_run_id",
+    "event_time_utc",
+    "replay_time_utc",
+    "produced_at_utc",
+    "user_id",
+    "raw_session_id",
+    "impression_id",
+    "prediction_id",
+    "product_id",
+    "position",
+    "rec_model_version",
+    "is_fallback",
+    "feature_revision",
+    "feature_as_of_utc",
+    "session_id",
+    "conversion_model_version",
+    "event_id",
+    "sequence",
+    "event_type",
+    "input_event_id",
+    "input_time_utc",
+    "input_version",
+    "inputs",
+    "status",
+    "reason",
+    "purchase_probability",
+    "coupon_eligible",
+    "model_format",
+    "model_artifact_sha256",
+    "model_bundle_sha256",
+    "coupon_rule_version",
+    "label_version",
+    "coupon_shown",
+    "coupon_shown_at_utc"
+  ],
+  "first_run": {
+    "complete": true,
+    "replay_run_id": "vm6h-e6c181079555",
+    "snapshot_id": "168c6a79379a6b5489cf64d990a473cdfc7c501b76dc2432324cee37e9608978",
+    "rows_processed": 15,
+    "output_delta": "/results/final/prediction_outcomes_test",
+    "fixture_only": true,
+    "feedback_delta": "/results/final/current-feedback",
+    "feedback_delta_version": 0,
+    "source_delta_versions": {
+      "behavior_raw": 103,
+      "silver_behavior": 101,
+      "feature_history": 101
+    },
+    "complete_before_utc": "2019-11-17T18:00:00+00:00",
+    "status_counts": [
+      {
+        "status": "excluded",
+        "reason": "web",
+        "count": 1
+      },
+      {
+        "status": "pending",
+        "reason": "completion_boundary_not_past_close",
+        "count": 2
+      },
+      {
+        "status": "excluded",
+        "reason": "late_event_in_visit",
+        "count": 1
+      },
+      {
+        "status": "excluded",
+        "reason": "loadtest",
+        "count": 1
+      },
+      {
+        "status": "final",
+        "reason": null,
+        "count": 3
+      },
+      {
+        "status": "excluded",
+        "reason": "user_mismatch",
+        "count": 1
+      },
+      {
+        "status": "pending",
+        "reason": "visit_open",
+        "count": 1
+      },
+      {
+        "status": "excluded",
+        "reason": "outside_observed_visit",
+        "count": 2
+      },
+      {
+        "status": "pending",
+        "reason": "visit_not_found",
+        "count": 2
+      },
+      {
+        "status": "excluded",
+        "reason": "purchase_at_prediction_time",
+        "count": 1
+      }
+    ],
+    "shared_classifier": "reco.prediction_labels.classify",
+    "sqlite_database_used": false
+  },
+  "second_run": {
+    "complete": true,
+    "replay_run_id": "vm6h-e6c181079555",
+    "snapshot_id": "168c6a79379a6b5489cf64d990a473cdfc7c501b76dc2432324cee37e9608978",
+    "rows_processed": 15,
+    "output_delta": "/results/final/prediction_outcomes_test",
+    "fixture_only": true,
+    "feedback_delta": "/results/final/current-feedback",
+    "feedback_delta_version": 0,
+    "source_delta_versions": {
+      "behavior_raw": 103,
+      "silver_behavior": 101,
+      "feature_history": 101
+    },
+    "complete_before_utc": "2019-11-17T18:00:00+00:00",
+    "status_counts": [
+      {
+        "status": "excluded",
+        "reason": "web",
+        "count": 1
+      },
+      {
+        "status": "pending",
+        "reason": "completion_boundary_not_past_close",
+        "count": 2
+      },
+      {
+        "status": "excluded",
+        "reason": "late_event_in_visit",
+        "count": 1
+      },
+      {
+        "status": "excluded",
+        "reason": "loadtest",
+        "count": 1
+      },
+      {
+        "status": "final",
+        "reason": null,
+        "count": 3
+      },
+      {
+        "status": "excluded",
+        "reason": "user_mismatch",
+        "count": 1
+      },
+      {
+        "status": "pending",
+        "reason": "visit_open",
+        "count": 1
+      },
+      {
+        "status": "excluded",
+        "reason": "outside_observed_visit",
+        "count": 2
+      },
+      {
+        "status": "pending",
+        "reason": "visit_not_found",
+        "count": 2
+      },
+      {
+        "status": "excluded",
+        "reason": "purchase_at_prediction_time",
+        "count": 1
+      }
+    ],
+    "shared_classifier": "reco.prediction_labels.classify",
+    "sqlite_database_used": false
+  },
+  "team_stored_predictions": 4,
+  "team_labels_unchanged": true,
+  "team_historical_id_rule": true,
+  "team_note": "Previously stored VM test feedback; not new live API/model requests",
+  "join_identity": [
+    "replay_run_id",
+    "prediction_id"
+  ],
+  "visit_join": [
+    "replay_run_id",
+    "session_id"
+  ]
+}
