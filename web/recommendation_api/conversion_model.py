@@ -136,7 +136,12 @@ async def conversion_resources(app):
             min_pool = min(int(os.getenv('CONVERSION_DB_POOL_MIN', '2')), max_pool)
             state.conversion_pool = AsyncConnectionPool(
                 dsn, min_size=min_pool, max_size=max_pool,
-                timeout=2, kwargs={'autocommit': True, 'connect_timeout': 2},
+                timeout=2, check=AsyncConnectionPool.check_connection,
+                max_idle=60, reconnect_timeout=10,
+                kwargs={'autocommit': True, 'connect_timeout': 2,
+                        'target_session_attrs': 'read-write',
+                        'keepalives': 1, 'keepalives_idle': 15,
+                        'keepalives_interval': 5, 'keepalives_count': 3},
                 open=False,
             )
             await state.conversion_pool.open(wait=False)

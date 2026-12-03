@@ -9,7 +9,7 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic
 from uuid import UUID, uuid4
 
-from django.db import InterfaceError, OperationalError, close_old_connections, connection, transaction
+from django.db import DatabaseError, close_old_connections, connection, transaction
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -21,7 +21,7 @@ from .catalog_history import cards_for_product_ids
 from .models import CartAction
 from .projection import redis_client
 from .replay_clock import ReplayClockUnavailable, read_clock
-from .views import api_error, guest_id
+from .views import api_error, cart_db_unavailable, guest_id
 
 
 SESSION_COOKIE = "web_session_id"
@@ -275,7 +275,9 @@ def record_behavior(request, kind="view"):
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
     try:
         return admit_behavior(request, payload, kind, guest)
-    except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, InterfaceError, OperationalError):
+    except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError) as error:
+        if isinstance(error, DatabaseError) and not cart_db_unavailable(error):
+            raise
         response = api_error("행동 전송을 확인하지 못했습니다. 같은 이벤트 ID로 다시 시도해 주세요.", 503)
         response["Retry-After"] = "1"
         return response

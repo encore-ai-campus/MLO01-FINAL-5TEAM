@@ -59,6 +59,15 @@
 
 - 실제 서빙 중인 버전은 공통 내부 Bearer 토큰으로 `GET /internal/model-version/rec_model` 또는 `/internal/model-version/conversion_model`을 조회한다. 모델 미로드는 503이며 저장소 포인터로 로드 상태를 대신 보고하지 않는다. 추천은 `rec_model_version`·`bundle_sha256`, 정식 예측은 `conversion_model_version`·`model_sha256`·`bundle_sha256`을 반환한다. 이전 receipt/logistic 모드만 묶음 해시가 null이며 묶음 배포 확인 통과로 취급하지 않는다. 재학습 `mlops/retraining_dag.py`는 `MODEL_VERSION_API`와 `MODEL_VERSION_TOKEN_FILE`(기본 `/run/secrets/recommendation_token`)을 사용해 같은 토큰을 전달하며 리다이렉트를 따라가지 않는다.
 
+### PostgreSQL 자동 전환 대응 (#204)
+
+- Django의 `POSTGRES_HOST`·`POSTGRES_PORT`, FastAPI의 `REC_RELATION_DSN`·`CONVERSION_DATABASE_DSN`에 인프라가 제공한 동일 HAProxy 쓰기 주소를 설정한다. 서버별 직접 주소 목록으로 바꾸지 않는다.
+- Django 연결 기본값은 `POSTGRES_CONNECT_TIMEOUT=3`초, `POSTGRES_TARGET_SESSION_ATTRS=read-write`, TCP keepalive `POSTGRES_KEEPALIVES_IDLE=15`·`POSTGRES_KEEPALIVES_INTERVAL=5`초·`POSTGRES_KEEPALIVES_COUNT=3`회다. 예측 풀은 DSN과 관계없이 `read-write`를 적용한다. 두 비동기 풀은 대여 전 연결 검사, `max_idle=60`, `reconnect_timeout=10`을 적용하고 일시 시작 장애 후에도 같은 풀로 다시 연결한다.
+- 장바구니 변경·구매 준비/확정·처리 작업, 예측 저장·발행 확인·쿠폰 확정은 트랜잭션 밖에서 최대 3회 추가 시도한다(대기 0.2·0.5·1초, 총 4회). 연결 오류와 SQLSTATE `25006`, `57P01`/`57P02`/`57P03`, `08xxx`만 재시도하며, 읽기 전용으로 바뀐 기존 연결도 폐기한다. 권한·문법·고유 제약 오류와 쿼리 시간 초과는 자동 반복하지 않는다.
+- Django 재시도/SQL 예산 `POSTGRES_RETRY_TIMEOUT_S`는 기본 5초이고 구매는 기존 요청의 남은 2초 예산을 공유한다. 예측 저장·발행 확인은 하나의 5초 예산, 쿠폰은 `REC_REQUEST_TIMEOUT_S` 예산을 공유한다. Django의 동기 연결·COMMIT 소켓 대기는 별도이며, 이 예산을 전체 네트워크 실행시간의 강제 상한으로 해석하지 않는다. 구매 HTTP 대기는 기존 작업 실행기에서 제한한다.
+- 같은 `event_id` 재시도는 기존 행동·예측 결과를 재사용한다. 커밋 후 응답 단절에도 장바구니 수량과 구매 차감은 한 번만 반영한다. 쿠폰은 한 번만 확정하며, 커밋 응답 유실 시 `prediction_id=null`일 수 있다. 소유권 키 없는 재노출로 계약을 바꾸지 않는다.
+- 격리 PostgreSQL 시험: 기존 마이그레이션을 적용한 두 임시 DB를 준비하고 `PG_FAILOVER_HOST_A/B`, Django DB 환경변수, 전용 `REDIS_URL`을 설정한 뒤 `web/`에서 `DJANGO_SETTINGS_MODULE=cartsite.settings python -m unittest -v store.test_pg_failover`를 실행한다. API는 `CONVERSION_TEST_DSN`과 같은 두 호스트를 설정하고 저장소 루트·`data-pipeline`·`web`·`web/recommendation_api`를 `PYTHONPATH`에 넣어 `python -m unittest -v test_conversion_pg_failover`를 실행한다. 두 DB의 프록시 절체 시험은 클라이언트 재접속 검증이며 데이터 복제·Patroni 승격 검증을 대신하지 않는다.
+
 ### 로컬 마무리와 인프라 배포 인계 (2026-12-02)
 
 - 웹 이미지는 PC3의 Django·장바구니 워커, API 이미지는 PC2의 추천·구매 확률 API에 사용한다. 인프라 담당이 실제 포트·네트워크·비밀 설정과 기동을 적용한다. 두 이미지의 내부 포트는 8000이며 웹은 Gunicorn, API는 Uvicorn을 기본 실행한다.

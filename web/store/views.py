@@ -14,6 +14,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .catalog_history import (
     CatalogClockUnavailable, cards_for_product_ids, catalog_time, history_order_columns, sample_card,
 )
+from .db_retry import is_transient, run_db_retry
 from .models import CART_QUANTITY_LIMIT, Cart, CartAction, CartLine, Product
 
 
@@ -92,9 +93,8 @@ def summarize_lines(rows, revision=0):
 def cart_db_unavailable(error):
     # Read-only transactions and missing table privileges are separate
     # PostgreSQL errors even when the database connection itself is healthy.
-    return isinstance(error, (OperationalError, InterfaceError)) or getattr(
-        error.__cause__, "sqlstate", None,
-    ) in {"25006", "42501"}
+    return (isinstance(error, (OperationalError, InterfaceError)) or is_transient(error)
+            or getattr(error.__cause__, "sqlstate", None) == "42501")
 
 
 def empty_cart_on_outage():
@@ -170,6 +170,10 @@ def resolve_catalog_id(key):
 
 
 def mutate_cart(request, kind):
+    return run_db_retry(lambda: _mutate_cart(request, kind))
+
+
+def _mutate_cart(request, kind):
     required = {"event_id"}
     if kind != "clear":
         required.add("product_id")

@@ -1,3 +1,4 @@
+from time import monotonic
 """Cart and checkout must agree on the catalog at the selected replay time."""
 
 from contextlib import nullcontext
@@ -87,7 +88,7 @@ class CartHistoryTests(SimpleTestCase):
                        "event_id": f"web:{uuid4()}", "sequence": 1}],
         }
         return prepare(payload, self.cart.pk, None, self.clock, object(),
-                       ["checkout", "active"], "signature", 10)
+                       ["checkout", "active"], "signature", monotonic() + 10)
 
     def post(self, name, **values):
         return self.client.post(

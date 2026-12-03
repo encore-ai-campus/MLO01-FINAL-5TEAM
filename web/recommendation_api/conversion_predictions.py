@@ -19,6 +19,8 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
+from pg_retry import database_connection, request_deadline, retry_database
+
 
 router = APIRouter()
 logger = logging.getLogger('uvicorn.error')
@@ -367,12 +369,37 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
     return publish
 
 
-async def save(request, fields, raw_inputs):
+async def save(request, fields, raw_inputs, *, deadline=None):
     state = request.app.state
     if state.conversion_pool is None:
         raise HTTPException(503, 'Conversion database unavailable')
+    if deadline is None:
+        deadline = request_deadline(request, 5)
+
+    async def save_once():
+        return await _save_prediction(request, fields, raw_inputs)
+
+    feedback_row = await retry_database(save_once, deadline=deadline)
+    if feedback_row['source'] != 'test' and feedback_row['published_at'] is None:
+        publish = getattr(state, 'publish_feedback', None)
+        if publish is None:
+            raise HTTPException(503, 'Prediction feedback publisher unavailable')
+        async with asyncio.timeout_at(deadline):
+            await publish('rec_feedback', feedback_key(feedback_row), feedback_message(feedback_row))
+
+        async def mark_published():
+            async with database_connection(state.conversion_pool) as conn, conn.cursor() as cur:
+                await cur.execute(_PUBLISHED, (feedback_row['prediction_id'],))
+
+        # Retrying the marker does not publish Kafka feedback again.
+        await retry_database(mark_published, deadline=deadline)
+    return {key: feedback_row[key] for key in RESPONSE}
+
+
+async def _save_prediction(request, fields, raw_inputs):
+    state = request.app.state
     feedback_row = None
-    async with state.conversion_pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+    async with database_connection(state.conversion_pool) as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         previous = await stored(cur, fields)
         if previous is None:
             if not valid_source_identity(fields):
@@ -409,14 +436,7 @@ async def save(request, fields, raw_inputs):
             # The stored row includes the original envelope and coupon state at
             # commit time. A retry must never rebuild them from its new body.
             feedback_row = previous
-    if feedback_row['source'] != 'test' and feedback_row['published_at'] is None:
-        publish = getattr(state, 'publish_feedback', None)
-        if publish is None:
-            raise HTTPException(503, 'Prediction feedback publisher unavailable')
-        await publish('rec_feedback', feedback_key(feedback_row), feedback_message(feedback_row))
-        async with state.conversion_pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute(_PUBLISHED, (feedback_row['prediction_id'],))
-    return {key: feedback_row[key] for key in RESPONSE}
+    return feedback_row
 
 
 async def recover_feedback(pool, publish, *, min_age_seconds=5, limit=20):
@@ -429,7 +449,7 @@ async def recover_feedback(pool, publish, *, min_age_seconds=5, limit=20):
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=min_age_seconds)
     recovered = 0
     for _ in range(limit):
-        async with pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        async with database_connection(pool) as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(_PENDING, (cutoff,))
             row = await cur.fetchone()
             if row is None:
@@ -460,8 +480,9 @@ async def predict_conversion(request: Request):
         raise HTTPException(422, 'Invalid prediction request envelope') from exc
     fields = request_fields(body, event)
     try:
-        async with asyncio.timeout(5):
-            return await save(request, fields, body.get('inputs'))
+        deadline = request_deadline(request, 5)
+        async with asyncio.timeout_at(deadline):
+            return await save(request, fields, body.get('inputs'), deadline=deadline)
     except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
         logger.warning('conversion storage unavailable reason=%s', type(exc).__name__)
         raise HTTPException(503, 'Prediction storage temporarily unavailable') from exc
