@@ -600,6 +600,52 @@ class OverloadProtectionTests(unittest.IsolatedAsyncioTestCase):
                 release_five.set()
                 await asyncio.gather(*inflight)
 
+    async def test_personalized_and_fallback_expose_feedback_feature_fields(self):
+        revisions = {"2019-11-03": {"run_id": "run-a", "revision": 4}}
+
+        async def read_inputs(_request, _payload, _bundle):
+            return {
+                "interests": [1001],
+                "session_id": "sess-1",
+                "processed_position": {"run_id": "run-a", "partition": 0, "offset": 4},
+                "excluded_ids": [],
+                "category_key": None,
+                "current_product_id": None,
+                "replay_status": "replaying",
+                "replay_run_id": "run-a",
+                "replay_at": "2019-11-03T14:20:11Z",
+            }
+
+        def fake_rank(_bundle, _snapshot, _rows):
+            return {
+                "items": [{"item_id": "1001", "rank": 1}],
+                "recommendations": ["1001"],
+                "ranking_mode": "hybrid",
+                "rec_model_version": "rec-F",
+                "feature_revision": "run-a:0:4",
+                "feature_as_of_at": "2019-11-03T00:00:00Z",
+                "feature_read_at": "2019-11-03T14:20:11.386000+00:00",
+                "interest_day_revisions": revisions,
+                "interest7d_as_of_at": "2019-11-03T00:00:00Z",
+            }
+
+        app, neighbors_mock, env = self.build_app(read_session=read_inputs, rank_fn=fake_rank)
+        with patch.dict(os.environ, env, clear=False), \
+             patch.object(rec_main, "read_neighbors_async", neighbors_mock):
+            async with app.router.lifespan_context(app):
+                st_ok, _, body_ok, _ = await call_asgi(app, {"raw_session_id": "web-1"})
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(body_ok["feature_read_at"], "2019-11-03T14:20:11.386000+00:00")
+                self.assertEqual(body_ok["interest_day_revisions"], revisions)
+                self.assertEqual(body_ok["interest7d_as_of_at"], "2019-11-03T00:00:00Z")
+
+                st_fb, _, body_fb, _ = await call_asgi(app, {"popular_only": True})
+                self.assertEqual(st_fb, 200)
+                self.assertIs(body_fb["is_fallback"], True)
+                self.assertIsNone(body_fb["feature_read_at"])
+                self.assertIsNone(body_fb["interest_day_revisions"])
+                self.assertIsNone(body_fb["interest7d_as_of_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

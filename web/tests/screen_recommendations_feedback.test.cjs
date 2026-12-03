@@ -200,6 +200,9 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
           rec_model_version: "rec-v1",
           feature_revision: "run1:0:5",
           feature_as_of_at: "2019-11-03T00:00:00Z",
+          feature_read_at: "2019-11-03T14:20:11.386000+00:00",
+          interest_day_revisions: { "2019-11-03": { run_id: "run1", revision: 5 } },
+          interest7d_as_of_at: "2019-11-03T00:00:00Z",
           session_scope: "s1",
           recommendations: recIds,
           items: recIds.map(id => ({ product_id: id, brand: "xiaomi" })),
@@ -241,6 +244,9 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
     assert.equal(imp.is_fallback, false);
     assert.equal(imp.feature_revision, "run1:0:5");
     assert.equal(imp.feature_as_of_at, "2019-11-03T00:00:00Z");
+    assert.equal(imp.feature_read_at, "2019-11-03T14:20:11.386000+00:00");
+    assert.deepEqual(imp.interest_day_revisions, { "2019-11-03": { run_id: "run1", revision: 5 } });
+    assert.equal(imp.interest7d_as_of_at, "2019-11-03T00:00:00Z");
   }
 
   // 2번째 카드 클릭

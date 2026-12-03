@@ -38,6 +38,9 @@ class ScreenFeedbackTests(SimpleTestCase):
             "is_fallback": False,
             "feature_revision": "run-nov:2:41",
             "feature_as_of_at": "2019-11-03T00:00:00Z",
+            "feature_read_at": "2019-11-03T14:20:11.386000+00:00",
+            "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": 2}},
+            "interest7d_as_of_at": "2019-11-03T00:00:00Z",
         }
         self.click_payload = {
             "log_id": str(uuid4()),
@@ -110,6 +113,9 @@ class ScreenFeedbackTests(SimpleTestCase):
                     "is_fallback": False,
                     "feature_revision": "run-nov:2:41",
                     "feature_as_of_at": "2019-11-03T00:00:00Z",
+                    "feature_read_at": "2019-11-03T14:20:11.386000+00:00",
+                    "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": 2}},
+                    "interest7d_as_of_at": "2019-11-03T00:00:00Z",
                 })
 
     def test_click_publishes_v2_record_with_null_impression_only_fields(self):
@@ -124,7 +130,16 @@ class ScreenFeedbackTests(SimpleTestCase):
         self.assertEqual(message["request_id"], self.impression_payload["request_id"])
         self.assertEqual(message["product_id"], "1005160")
         self.assertEqual(message["position"], 2)
-        for nullable in ("prediction_id", "rec_model_version", "is_fallback", "feature_revision", "feature_as_of_at"):
+        for nullable in (
+            "prediction_id",
+            "rec_model_version",
+            "is_fallback",
+            "feature_revision",
+            "feature_as_of_at",
+            "feature_read_at",
+            "interest_day_revisions",
+            "interest7d_as_of_at",
+        ):
             self.assertIsNone(message[nullable])
 
     def test_no_replay_uses_live_utc_on_rec_feedback(self):
@@ -165,6 +180,10 @@ class ScreenFeedbackTests(SimpleTestCase):
             {**self.impression_payload, "position": 11},
             {**self.impression_payload, "is_fallback": "false"},
             {**self.impression_payload, "product_id": "0123"},
+            {**self.impression_payload, "feature_read_at": ""},
+            {**self.impression_payload, "interest7d_as_of_at": 123},
+            {**self.impression_payload, "interest_day_revisions": "bad"},
+            {**self.impression_payload, "interest_day_revisions": {"2019-11-03": {"run_id": "run-nov", "revision": "2"}}},
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(self.post_json(self.impression_url, bad).status_code, 400)

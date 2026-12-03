@@ -39,6 +39,9 @@ _IMPRESSION_ALLOWED = _COMMON_REQUIRED | {
     "is_fallback",
     "feature_revision",
     "feature_as_of_at",
+    "feature_read_at",
+    "interest_day_revisions",
+    "interest7d_as_of_at",
 }
 _CLICK_ALLOWED = _COMMON_REQUIRED | {"prediction_id"}
 
@@ -47,6 +50,23 @@ def _optional_text(value, max_len):
     if value is None:
         return True
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
+
+
+def _valid_interest_day_revisions(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or len(value) > 7:
+        return False
+    for day, item in value.items():
+        if not isinstance(day, str) or not day.strip() or len(day) > 32:
+            return False
+        if not isinstance(item, dict) or item.keys() != {"run_id", "revision"}:
+            return False
+        if item["run_id"] is None or not _optional_text(item["run_id"], 255):
+            return False
+        if type(item["revision"]) is not int or not 0 <= item["revision"] < 2**63:
+            return False
+    return True
 
 
 def _valid_product_id(value):
@@ -89,6 +109,9 @@ def valid_feedback(payload, kind):
             and type(payload.get("is_fallback")) is bool
             and _optional_text(payload.get("feature_revision"), 255)
             and _optional_text(payload.get("feature_as_of_at"), 64)
+            and _optional_text(payload.get("feature_read_at"), 64)
+            and _valid_interest_day_revisions(payload.get("interest_day_revisions"))
+            and _optional_text(payload.get("interest7d_as_of_at"), 64)
         )
     return True
 
@@ -117,6 +140,9 @@ def feedback_message(user_id, payload, clock, kind):
         "is_fallback": payload["is_fallback"] if is_impression else None,
         "feature_revision": payload.get("feature_revision") if is_impression else None,
         "feature_as_of_at": payload.get("feature_as_of_at") if is_impression else None,
+        "feature_read_at": payload.get("feature_read_at") if is_impression else None,
+        "interest_day_revisions": payload.get("interest_day_revisions") if is_impression else None,
+        "interest7d_as_of_at": payload.get("interest7d_as_of_at") if is_impression else None,
     }
 
 

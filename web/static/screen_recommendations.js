@@ -146,6 +146,9 @@
           is_fallback: meta.is_fallback,
           feature_revision: meta.feature_revision,
           feature_as_of_at: meta.feature_as_of_at,
+          feature_read_at: meta.feature_read_at,
+          interest_day_revisions: meta.interest_day_revisions,
+          interest7d_as_of_at: meta.interest7d_as_of_at,
         }, visit);
       }
     }
@@ -232,6 +235,9 @@
       is_fallback: Boolean(result.is_fallback),
       feature_revision: result.feature_revision ?? null,
       feature_as_of_at: result.feature_as_of_at ?? null,
+      feature_read_at: result.feature_read_at ?? null,
+      interest_day_revisions: result.interest_day_revisions ?? null,
+      interest7d_as_of_at: result.interest7d_as_of_at ?? null,
     } : null;
     display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta);
     if (!detailPage && cards.length && scope && scope === result.session_scope) previousList(scope, cards);

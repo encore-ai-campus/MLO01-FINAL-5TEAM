@@ -187,11 +187,22 @@ def rank_recommendations(bundle, snapshot, rows):
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
         )
         items = [{**item, "item_id": str(item["item_id"])} for item in output["items"]]
+        today_interest = snapshot.get("today_interest")
+        interest_day_revisions = (
+            today_interest.get("revisions")
+            if isinstance(today_interest, dict) and today_interest.get("revisions")
+            else None
+        )
+        recent_interest = snapshot.get("recent_interest")
+        interest7d_as_of_at = recent_interest.get("as_of") if isinstance(recent_interest, dict) else None
         return {
             **output, "items": items, "recommendations": [item["item_id"] for item in items],
             "candidate_count": predictor.candidates, "feature_count": predictor.features,
             "feature_revision": snapshot["feature_revision"], "feature_as_of_at": snapshot["feature_as_of_at"],
-            "feature_read_at": snapshot["feature_read_at"], "occurred_at": snapshot["current_events"][-1]["event_time"],
+            "feature_read_at": snapshot["feature_read_at"],
+            "interest_day_revisions": interest_day_revisions,
+            "interest7d_as_of_at": interest7d_as_of_at,
+            "occurred_at": snapshot["current_events"][-1]["event_time"],
             "session": {"as_of": snapshot["as_of"], "available_at": snapshot["available_at"]},
         }
     except (KeyError, TypeError, ValueError, OverflowError) as exc:

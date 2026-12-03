@@ -170,7 +170,12 @@ def _observe_clock(state, payload, snapshot=None):
 def _fallback(request, reason):
     state = request.app.state
     context = _fallback_input(request.state.payload, getattr(request.state, 'session_snapshot', None))
-    result = state.fallback.recommend(request.state.request_id, **context)
+    result = {
+        **state.fallback.recommend(request.state.request_id, **context),
+        'feature_read_at': None,
+        'interest_day_revisions': None,
+        'interest7d_as_of_at': None,
+    }
     request.state.result_reason = reason
     request.state.fallback_reason = reason
     request.state.is_fallback = True
