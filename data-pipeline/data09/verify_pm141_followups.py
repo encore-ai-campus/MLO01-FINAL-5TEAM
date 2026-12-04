@@ -23,7 +23,7 @@ try:
   try:checked_versions(invalid)
   except ValueError:pass
   else:raise AssertionError(invalid)
- versions={'silver_behavior':0,'feature_history':7}
+ versions={'silver_behavior':0,'gold_session_feature':7}
  result=('pass',10,10,0,1.,1000,'')
  kwargs=dict(delta_versions=versions)
  put=s3.put_object
@@ -37,7 +37,7 @@ try:
  audit=load_audit(s3,'quality-local',request)
  mod.run_inputs(request,audit,mod.load_targets('/team/ml/retraining/targets.json'))
  rejected=0
- for bad in ({'silver_behavior':1,'feature_history':7},{'silver_behavior':0},{'silver_behavior':0,'feature_history':7,'extra':0},{'silver_behavior':True,'feature_history':7},{'silver_behavior':0.0,'feature_history':7}):
+ for bad in ({'silver_behavior':1,'gold_session_feature':7},{'silver_behavior':0},{'silver_behavior':0,'gold_session_feature':7,'extra':0},{'silver_behavior':True,'gold_session_feature':7},{'silver_behavior':0.0,'gold_session_feature':7}):
   try:load_audit(s3,'quality-local',{**request,'delta_versions':bad})
   except ValueError:rejected+=1
  assert rejected==5

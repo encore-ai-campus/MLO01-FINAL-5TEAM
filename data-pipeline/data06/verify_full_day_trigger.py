@@ -90,14 +90,14 @@ elif args.mode=='ready':
         assert metadata['spark.databricks.delta.maxSnapshotLineageLength']=='10'
         assert metadata['spark.sql.ui.retainedExecutions']=='20'
         write(case/'driver-metadata-profile.json',metadata)
-        target=case/'feature_history'
+        target=case/'gold_session_feature'
         spark.createDataFrame([],HISTORY_SCHEMA).write.format('delta').mode('errorifexists').save(str(target))
         assert spark.read.format('delta').load(str(target)).count()==0
         version=int(DeltaTable.forPath(spark,str(target)).history(1).first().version)
         manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
           'redis_server_run_id':client.info('server')['run_id'],
           'checkpoint':__import__('os').environ['DATA06_CHECKPOINT_ROOT'],
-          'delta_versions':{'feature_history':version},'behavior_boundary':{str(n):0 for n in range(6)},
+          'delta_versions':{'gold_session_feature':version},'behavior_boundary':{str(n):0 for n in range(6)},
           'batch_publication_manifest':str(case/'initial-batch.json'),'expected':{},
           'empty_snapshot_verified':True,'feature_history_rows':0}
         write(case/'initial-batch.json',{'path':str(target),'version':version})
@@ -135,7 +135,7 @@ elif args.mode=='verify':
     consumed,_=delta_rows(case/'raw')
     canonical,receipt_audit=canonical_receipts(consumed,measured['events']+warm['events'])
     original={(r['partition'],r['offset']):r for r in canonical}
-    raw,_=delta_rows(case/'bronze_behavior');silver,_=delta_rows(case/'silver_behavior');history,commits=delta_rows(case/'feature_history',True)
+    raw,_=delta_rows(case/'bronze_behavior');silver,_=delta_rows(case/'silver_behavior');history,commits=delta_rows(case/'gold_session_feature',True)
     compatibility,_=delta_rows(case/'refined')
     assert all(len(table)==total and {r['event_id'] for r in table}==all_ids for table in (raw,silver))
     passed_ids={row['event_id'] for row in silver if row['judge_result']=='passed'}

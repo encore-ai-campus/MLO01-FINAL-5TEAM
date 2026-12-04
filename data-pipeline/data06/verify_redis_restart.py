@@ -80,12 +80,12 @@ def main():
     def manifest(db,expected,identity,*,empty=False):
         return {'db':db,'run_id':run if db==0 else live_run,'replay_run_id':run if db==0 and not empty else '',
           'redis_server_run_id':identity,'writers_paused':True,'checkpoint':str(out/'checkpoint.json'),
-          'delta_versions':{'feature_history_empty':0} if empty else {'silver_behavior':0,'feature_history':0,'batch':0},
+          'delta_versions':{'gold_session_feature_empty':0} if empty else {'silver_behavior':0,'gold_session_feature':0,'batch':0},
           'behavior_boundary':{'0':0 if empty else 3},'batch_publication_manifest':str(out/'batch-publication.json'),
           'live_state_policy':'retain_saved_state' if db==1 else None,'live_snapshot_checked':db==1,
           'empty_snapshot_verified':empty,'feature_history_rows':0 if empty else 3,'expected':expected}
-    spark.createDataFrame([],HISTORY_SCHEMA).write.format('delta').save(str(out/'feature_history_empty'))
-    assert spark.read.format('delta').option('versionAsOf',0).load(str(out/'feature_history_empty')).count()==0
+    spark.createDataFrame([],HISTORY_SCHEMA).write.format('delta').save(str(out/'gold_session_feature_empty'))
+    assert spark.read.format('delta').option('versionAsOf',0).load(str(out/'gold_session_feature_empty')).count()==0
     initial=[]
     for db in (0,1):
         initial.append(manifest(db,{},clients[db].info('server')['run_id'],empty=True))
@@ -105,10 +105,10 @@ def main():
           'event_id':row.event_id,'event_time_utc':datetime.fromisoformat(row.event_time),'user_id':row.user_id,
           'product_id':row.product_id,'event_type':row.event_type,'sequence':row.sequence,'category_id':'9','price':10.0}
         state=advance(state,event,'1',{},60000,run);history.append(state)
-    spark.createDataFrame(history,HISTORY_SCHEMA).write.format('delta').save(str(out/'feature_history'))
+    spark.createDataFrame(history,HISTORY_SCHEMA).write.format('delta').save(str(out/'gold_session_feature'))
     spark.createDataFrame([('42','{"views":1}')],'user_id string,features string').write.format('delta').save(str(out/'batch'))
     rows=[Row(**r.asDict()) for r in spark.read.format('delta').option('versionAsOf',0).load(str(out/'silver_behavior')).orderBy('origin_offset').collect()]
-    snapshots=[r.asDict(recursive=True) for r in spark.read.format('delta').option('versionAsOf',0).load(str(out/'feature_history')).collect()]
+    snapshots=[r.asDict(recursive=True) for r in spark.read.format('delta').option('versionAsOf',0).load(str(out/'gold_session_feature')).collect()]
     latest=latest_sessions(snapshots,run_id=run,version='1',boundary={'0':3})['session-replay']
     expected=expected_state(run,rows,latest['feature_revision'])
     batch=spark.read.format('delta').option('versionAsOf',0).load(str(out/'batch')).first()

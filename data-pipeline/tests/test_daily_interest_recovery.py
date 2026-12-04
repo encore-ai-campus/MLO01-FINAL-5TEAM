@@ -22,7 +22,7 @@ class DailyRecoveryTests(unittest.TestCase):
         from redis_recovery_ready import verify_and_publish
         manifest={'db':0,'run_id':self.run,'replay_run_id':self.run,'writers_paused':True,
           'redis_server_run_id':self.client.info('server')['run_id'],'checkpoint':'/outside/checkpoint.json',
-          'delta_versions':{'feature_history':0},'behavior_boundary':{'0':0},'expected':{},
+          'delta_versions':{'gold_session_feature':0},'behavior_boundary':{'0':0},'expected':{},
           'empty_snapshot_verified':True,'feature_history_rows':0}
         return verify_and_publish(self.client,manifest)
 

@@ -34,7 +34,7 @@ def main():
     p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     if not a.run.startswith('vm194-'):raise ValueError('Fresh isolated data07 run required')
     root=Path('/state/split')/a.run;tables={}
-    for name in ('bronze_behavior','silver_behavior','feature_history'):
+    for name in ('bronze_behavior','silver_behavior','gold_session_feature'):
         version,rows=active_rows(root/name)
         ids=Counter(r['event_id'] for r in rows)
         if len(rows)!=576 or len(ids)!=576 or max(ids.values())!=1:

@@ -99,7 +99,7 @@ def observe(case):
  if adopted:
   running=set(subprocess.check_output(['docker','ps','--filter','label=team5.scope='+run,'--format','{{.Names}}'],text=True).splitlines())
   if not set(adopted)<=running:raise RuntimeError('An adopted streaming worker exited')
- values={name:count(case/name) for name in ('bronze_behavior','silver_behavior','feature_history')}
+ values={name:count(case/name) for name in ('bronze_behavior','silver_behavior','gold_session_feature')}
  report['live']={'case':case.name,'rows':values,'redis_acks':ack_count(case/'vm-logs/redis.log')}
  if time.monotonic()-last_sample>20:
   last_sample=time.monotonic()
@@ -120,7 +120,7 @@ def wait_rows(case,expected,timeout=1800):
    if line.startswith('DATA07_SPLIT '):
     point=json.loads(line.split(' ',1)[1]);committed=sum(point['end_offsets'].get(case.name+'-refined',{}).values())
   if (values['bronze_behavior']==expected and values['silver_behavior']==expected
-      and values['feature_history']==report['live']['redis_acks'] and committed>=expected
+      and values['gold_session_feature']==report['live']['redis_acks'] and committed>=expected
       and count(case/'raw')==expected and count(case/'refined')==expected):return
   time.sleep(2)
  raise TimeoutError('Drain exceeded bounded wait')
