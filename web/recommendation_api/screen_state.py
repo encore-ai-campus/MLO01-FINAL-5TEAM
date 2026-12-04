@@ -1,4 +1,5 @@
 """Read a screen's Kafka checkpoint and consume its pending coupon in the API database role."""
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Literal
@@ -10,7 +11,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 
 from feature_store import feature_clients
-from online_features import OnlineFeatureReadError, is_action_applied, read_current_session
+from online_features import (
+    OnlineFeatureReadError, RedisNotReadyError, check_redis_recovery_ready,
+    is_action_applied, read_current_session,
+)
 from pg_retry import database_connection, request_deadline, retry_database
 
 
@@ -57,7 +61,16 @@ def _result(status, session=None, writer=None, coupon=False):
     return {"status": status, "session_id": session, "writer_run_id": writer, "can_check_coupon": coupon}
 
 
-async def _state(request, query):
+async def _state(request, query, *, include_identity=False):
+    deadline = request_deadline(request, getattr(request.app.state, 'request_timeout', 4.5))
+    try:
+        async with asyncio.timeout_at(deadline):
+            return await _read_state(request, query, include_identity=include_identity)
+    except TimeoutError:
+        return _result('unavailable')
+
+
+async def _read_state(request, query, *, include_identity=False):
     live = query.replay_status == "no_replay"
     if (live and query.replay_run_id is not None) or (not live and not query.replay_run_id):
         return _result("unavailable")
@@ -65,12 +78,13 @@ async def _state(request, query):
     store = stores.get(1 if live else 0)
     if store is None:
         return _result("unavailable")
-    ack = query.last_action_position
-    if ack is None and not query.pending:
-        return _result("no_session")
-    if ack is not None and ack.run_id != query.replay_run_id:
-        return _result("pending")
     try:
+        identity = await check_redis_recovery_ready(store, replay_run_id=query.replay_run_id)
+        ack = query.last_action_position
+        if ack is None and not query.pending:
+            return _result("no_session")
+        if ack is not None and ack.run_id != query.replay_run_id:
+            return _result("pending")
         current = await read_current_session(store, query.raw_session_id, replay_run_id=query.replay_run_id)
         if not current or not current["processed_position"]:
             return _result("pending")
@@ -93,14 +107,19 @@ async def _state(request, query):
             return _result("no_session" if applied else "pending")
         if not applied:
             return _result("pending", sid, writer)
-        if current["purchased"]:
-            return _result("applied", sid, writer)
+        can_check = False
         # The DE reader decodes a missing purchased flag as false. Only an explicit 0
         # at the same session/position can authorize the SQL operation.
-        values = await store.hmget(f"rec:feat:current_session:{query.raw_session_id}",
-                                   "session_id", "processed_position", "purchased")
-        can_check = values == [sid, f"{writer}:{part}:{offset}", "0"]
-        return _result("applied", sid, writer, can_check)
+        if not current["purchased"]:
+            values = await store.hmget(f"rec:feat:current_session:{query.raw_session_id}",
+                                       "session_id", "processed_position", "purchased")
+            can_check = values == [sid, f"{writer}:{part}:{offset}", "0"]
+        if await check_redis_recovery_ready(store, replay_run_id=query.replay_run_id) != identity:
+            raise RedisNotReadyError('Redis restarted during the screen read')
+        result = _result("applied", sid, writer, can_check)
+        if include_identity:
+            result['redis_run_id'] = identity
+        return result
     except (OnlineFeatureReadError, RedisError, OSError, KeyError, ValueError, TypeError, OverflowError):
         return _result("unavailable")
 
@@ -126,24 +145,46 @@ async def screen_coupon(request: Request, query: CouponQuery):
 
 async def _claim_coupon(request, query):
     result = {"request_id": request.state.request_id, "prediction_id": None}
-    row = await _state(request, query)
+    row = await _state(request, query, include_identity=True)
+    if row['status'] == 'unavailable':
+        return {**result, 'status': 'unavailable'}
     if (row["status"] != "applied" or not row["can_check_coupon"]
             or row["session_id"] != query.expected_session_id or row["writer_run_id"] != query.expected_writer_run_id):
         return result
     pool = getattr(request.app.state, "conversion_pool", None)
     if pool is None:
         raise HTTPException(503, "Coupon database unavailable")
-    async with database_connection(pool) as db:
-        cursor = await db.execute(
-            """UPDATE conversion.prediction
-                  SET coupon_shown = TRUE, coupon_shown_at = clock_timestamp()
-                WHERE source = 'web' AND replay_run_id IS NOT DISTINCT FROM %s AND session_id = %s
-                  AND (raw_session_id IS NULL OR raw_session_id = %s) AND occurred_at <= %s
-                  AND coupon_claimed_at IS NOT NULL AND coupon_shown IS NULL
-                RETURNING prediction_id""",
-            (query.replay_run_id, row["session_id"], query.raw_session_id, query.replay_at),
-        )
-        claim = await cursor.fetchone()
+    identity = row.get('redis_run_id')
+    if not isinstance(identity, str) or not identity:
+        return {**result, 'status': 'unavailable'}
+
+    async def recheck():
+        current = await _state(request, query, include_identity=True)
+        if (current['status'] != 'applied' or not current['can_check_coupon']
+                or current['session_id'] != query.expected_session_id
+                or current['writer_run_id'] != query.expected_writer_run_id
+                or current.get('redis_run_id') != identity):
+            raise RedisNotReadyError('Coupon authorization changed while waiting for the database')
+
+    try:
+        async with database_connection(pool) as db:
+            # The production pool uses autocommit: the final check must precede a real commit.
+            async with db.transaction():
+                await recheck()
+                cursor = await db.execute(
+                    """UPDATE conversion.prediction
+                          SET coupon_shown = TRUE, coupon_shown_at = clock_timestamp()
+                        WHERE source = 'web' AND replay_run_id IS NOT DISTINCT FROM %s AND session_id = %s
+                          AND (raw_session_id IS NULL OR raw_session_id = %s) AND occurred_at <= %s
+                          AND coupon_claimed_at IS NOT NULL AND coupon_shown IS NULL
+                        RETURNING prediction_id""",
+                    (query.replay_run_id, row["session_id"], query.raw_session_id, query.replay_at),
+                )
+                claim = await cursor.fetchone()
+                await recheck()
+                # Redis and PostgreSQL have no shared transaction; this is the final pre-commit fence.
+    except RedisNotReadyError:
+        return {**result, 'status': 'unavailable'}
     if claim:
         result["prediction_id"] = claim[0]
     return result

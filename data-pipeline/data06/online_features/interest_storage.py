@@ -46,7 +46,10 @@ def decode_items(value):
         return value
     if not isinstance(value, dict) or value.get('encoding') != ENCODING:
         raise ValueError('Unsupported interest storage encoding')
-    payload = zlib.decompress(base64.b64decode(value['data'], validate=True))
+    try:
+        payload = zlib.decompress(base64.b64decode(value['data'], validate=True))
+    except zlib.error as exc:
+        raise ValueError('Invalid compressed interest payload') from exc
     items = json.loads(payload)
     if not isinstance(items, list):
         raise ValueError('Interest storage must contain a list')

@@ -1,5 +1,7 @@
 import json
 from datetime import datetime, timezone
+from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,7 +13,9 @@ from django.urls import reverse
 from kafka.errors import KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from .screen_events import SESSION_COOKIE
+from . import screen_feedback
+from .replay_clock import ReplayClock
+from .screen_events import PIN_MESSAGE, SAVE_ACK, SESSION_COOKIE
 
 
 class ScreenFeedbackTests(SimpleTestCase):
@@ -58,6 +62,11 @@ class ScreenFeedbackTests(SimpleTestCase):
         }
         self.redis = self.enterContext(patch("store.screen_feedback.redis_client")).return_value
         self.redis.hgetall.return_value = self.clock
+        self.redis.hmget.return_value = (None, None)
+        # Real Redis owns atomicity/expiry; these endpoint tests control its replies.
+        self.redis.eval.side_effect = (
+            lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else arg
+        )
         self.producer = self.enterContext(patch("store.screen_feedback.behavior_producer")).return_value
         self.delivery = self.producer.send.return_value
         self.delivery.get.return_value = SimpleNamespace(topic="rec_feedback", partition=1, offset=9)
@@ -167,6 +176,146 @@ class ScreenFeedbackTests(SimpleTestCase):
         self.redis.hgetall.return_value = self.clock
         self.delivery.get.side_effect = KafkaTimeoutError()
         self.assertEqual(self.post_json(self.impression_url, self.impression_payload).status_code, 503)
+
+    def test_retransmission_returns_saved_ack_without_a_second_kafka_send(self):
+        first = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(first.status_code, 200)
+        wire = self.redis.eval.call_args_list[0].args[3]
+        self.redis.hmget.return_value = (wire, json.dumps(first.json()))
+        self.redis.hgetall.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
+
+        retried = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json(), first.json())
+        self.producer.send.assert_called_once()
+        self.assertEqual(len(self.redis.eval.call_args_list), 2)
+
+    def test_retry_after_broker_failure_keeps_first_wire_and_same_log_id(self):
+        self.delivery.get.side_effect = KafkaTimeoutError()
+        failed = self.post_json(self.click_url, self.click_payload)
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(failed["Retry-After"], "1")
+        envelope = self.redis.eval.call_args_list[0].args[3]
+        first_message = self.producer.send.call_args.kwargs["value"]
+        self.redis.hmget.return_value = (envelope, None)
+        self.redis.hgetall.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
+        self.delivery.get.side_effect = None
+
+        retried = self.post_json(self.click_url, self.click_payload)
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["log_id"], self.click_payload["log_id"])
+        self.assertEqual(self.producer.send.call_args.kwargs["value"], first_message)
+        # The test cannot claim a failed broker ACK means the first send was uncommitted.
+        self.assertEqual(self.producer.send.call_count, 2)
+
+    def test_reused_log_id_rejects_changed_payload_kind_user_run_and_topic(self):
+        first = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(first.status_code, 200)
+        wire = self.redis.eval.call_args_list[0].args[3]
+        self.redis.hmget.return_value = (wire, json.dumps(first.json()))
+        for changes in ({"product_id": "1004741"}, {"position": 3}, {"is_fallback": True},
+                        {"request_id": "another-request"}, {"prediction_id": "another-prediction"}):
+            with self.subTest(changes=changes):
+                changed = self.post_json(self.impression_url, {**self.impression_payload, **changes})
+                self.assertEqual(changed.status_code, 409)
+        clicked = self.post_json(self.click_url, {**self.click_payload, "log_id": self.impression_id})
+        self.assertEqual(clicked.status_code, 409)
+
+        clock = ReplayClock("replaying", "run-nov", datetime.fromisoformat(self.clock["replay_time_utc"]))
+        for user_id, replay_run_id, topic in (
+            ("web-17", "run-nov", "rec_feedback"),
+            (None, "another-run", "rec_feedback"),
+            (None, "run-nov", "another_feedback"),
+        ):
+            with self.subTest(user_id=user_id, replay_run_id=replay_run_id, topic=topic):
+                result = screen_feedback._publish_in_worker(
+                    "impression", self.impression_payload, user_id,
+                    ReplayClock(clock.status, replay_run_id, clock.at), topic, self.redis, monotonic() + 2,
+                )
+                self.assertEqual(result.status_code, 409)
+        self.producer.send.assert_called_once()
+
+    def test_active_publisher_lease_returns_503_without_duplicate_send(self):
+        broker_waiting, release_broker = Event(), Event()
+
+        def wait_for_broker(timeout):
+            broker_waiting.set()
+            if not release_broker.wait(3):
+                raise RuntimeError("Test broker was not released")
+            return SimpleNamespace(topic="rec_feedback", partition=1, offset=10)
+
+        self.delivery.get.side_effect = wait_for_broker
+        clock = ReplayClock("replaying", "run-nov", datetime.fromisoformat(self.clock["replay_time_utc"]))
+        first = screen_feedback._workers.submit(
+            screen_feedback._publish_in_worker, "impression", self.impression_payload, None,
+            clock, "rec_feedback", self.redis, monotonic() + 2,
+        )
+        try:
+            self.assertTrue(broker_waiting.wait(2))
+            envelope = self.redis.eval.call_args_list[0].args[3]
+            self.redis.hmget.return_value = (envelope, None)
+            self.redis.eval.side_effect = (
+                lambda script, count, key, wire, arg: (wire, "busy") if script == PIN_MESSAGE else arg
+            )
+            competing = self.post_json(self.impression_url, self.impression_payload)
+            self.assertEqual(competing.status_code, 503)
+            self.assertEqual(competing["Retry-After"], "1")
+            self.producer.send.assert_called_once()
+        finally:
+            release_broker.set()
+            completed = first.result(timeout=3)
+        self.assertEqual(completed.status_code, 200)
+        self.redis.hmget.return_value = (envelope, completed.content.decode())
+        retried = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(retried.json(), json.loads(completed.content))
+        self.producer.send.assert_called_once()
+
+    def test_http_timeout_keeps_worker_alive_to_save_ack_for_retry(self):
+        broker_waiting, release_broker, ack_saved = Event(), Event(), Event()
+        saved = {}
+
+        def wait_for_broker(timeout):
+            broker_waiting.set()
+            if not release_broker.wait(3):
+                raise RuntimeError("Test broker was not released")
+            return SimpleNamespace(topic="rec_feedback", partition=1, offset=11)
+
+        def redis_reply(script, count, key, wire, arg):
+            if script == PIN_MESSAGE:
+                saved["wire"] = wire
+                return wire, None
+            self.assertEqual(script, SAVE_ACK)
+            saved["ack"] = arg
+            ack_saved.set()
+            return arg
+
+        self.delivery.get.side_effect = wait_for_broker
+        self.redis.eval.side_effect = redis_reply
+        try:
+            with patch.object(screen_feedback, "RESPONSE_SECONDS", .2):
+                response = self.post_json(self.click_url, self.click_payload)
+            self.assertTrue(broker_waiting.is_set())
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response["Retry-After"], "1")
+            self.assertFalse(ack_saved.is_set())
+        finally:
+            release_broker.set()
+            self.assertTrue(ack_saved.wait(3))
+        self.redis.hmget.return_value = (saved["wire"], saved["ack"])
+        retry = self.post_json(self.click_url, self.click_payload)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()["offset"], 11)
+        self.producer.send.assert_called_once()
+
+    def test_lost_receipt_write_does_not_report_success(self):
+        self.redis.eval.side_effect = (
+            lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else None
+        )
+        response = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Retry-After"], "1")
+        self.assertNotIn("offset", response.json())
+        self.producer.send.assert_called_once()
 
     def test_validation_content_type_and_session_checks(self):
         bad_mime = self.client.post(self.impression_url, "{}", content_type="text/plain", HTTP_X_CSRFTOKEN=self.token)

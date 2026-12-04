@@ -51,6 +51,10 @@ class _InMemoryRedisPipeline:
         self._ops.append(("hgetall", (key,)))
         return self
 
+    def info(self, section):
+        self._ops.append(("info", (section,)))
+        return self
+
     def lrange(self, key, start, stop):
         self._ops.append(("lrange", (key, start, stop)))
         return self
@@ -70,7 +74,9 @@ class _InMemoryRedisPipeline:
     async def execute(self):
         out = []
         for op, args in self._ops:
-            if op == "hgetall":
+            if op == "info":
+                out.append({"run_id": "redis-test"})
+            elif op == "hgetall":
                 out.append(await self._store.hgetall(args[0]))
             elif op == "lrange":
                 out.append(await self._store.lrange(args[0], args[1], args[2]))
@@ -372,6 +378,9 @@ class ReplayRequestGeneratorEndToEndTests(unittest.IsolatedAsyncioTestCase):
         server_box["listener"].close()
 
     def _seed_user_state(self, redis_store, *, run_id, user_id, offset, product_id, occurred_at, clock_at, day_rev):
+        redis_store.hashes["rec:redis:recovered"] = {
+            "redis_run_id": "redis-test", "checked_at": "2026-12-04T01:02:03Z", "replay_run_id": run_id,
+        }
         session_id = f"2019-Nov.csv.gz:{offset}"
         rev = f"{run_id}:0:{offset}"
         redis_store.hashes[f"rec:feat:current_session:{user_id}"] = {

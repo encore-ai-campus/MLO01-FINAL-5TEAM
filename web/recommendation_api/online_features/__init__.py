@@ -1,14 +1,24 @@
-"""Async Redis reads shared by recommendation and coupon serving."""
+"""Serving adapters and recovery gate around the shared data06 Redis reader."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 
-from redis.exceptions import RedisError
-from online_features.interest import split_interest
+from redis.exceptions import RedisError, ResponseError, TimeoutError as RedisTimeoutError
+from data06.online_features import (
+    OnlineFeatureReadError,
+    is_action_applied,
+    read_candidate_features,
+    read_current_session,
+    read_session_features,
+)
+from data06.redis_connection import feature_database
 
 __all__ = [
     'OnlineFeatureReadError',
     'OnlineFeatureValueError',
+    'RedisNotReadyError',
+    'check_redis_recovery_ready',
+    'is_redis_timeout',
     'ACTION_CODES',
     'read_current_session',
     'read_session_features',
@@ -23,12 +33,23 @@ __all__ = [
 ACTION_CODES = {'view': 0, 'cart': 1, 'purchase': 2}
 
 
-class OnlineFeatureReadError(RuntimeError):
-    """The store could not return a readable response."""
-
-
 class OnlineFeatureValueError(ValueError):
     """The stored session event list or feature payload failed validation."""
+
+
+class RedisNotReadyError(OnlineFeatureReadError):
+    """The current Redis process has not passed recovery verification."""
+
+
+def is_redis_timeout(error):
+    """Preserve socket timeout classification through the public reader's wrapper."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, RedisTimeoutError):
+            return True
+        error = error.__cause__
+    return False
 
 
 @dataclass(frozen=True)
@@ -73,21 +94,6 @@ def _utc_seconds(value):
 
 def _stamp(value):
     return value.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
-
-
-def _position(value):
-    if not value:
-        return None
-    run_id, partition, offset = value.rsplit(':', 2)
-    return {'run_id': run_id, 'partition': int(partition), 'offset': int(offset)}
-
-
-def is_action_applied(processed_position, last_action_position, *, pending=False):
-    if pending or processed_position is None or last_action_position is None:
-        return False
-    return (processed_position['run_id'] == last_action_position['run_id']
-            and processed_position['partition'] == last_action_position['partition']
-            and processed_position['offset'] >= last_action_position['offset'])
 
 
 def convert_session_event(raw_item, order):
@@ -218,20 +224,7 @@ def build_team_prior_interest(anchor_event, prior_interest_items, feature_read_a
     return TeamPriorInterest(anchor_event['event_id'], anchor_user, anchor_session, as_of, prior)
 
 
-# Redis read contract: data06 ad0e6962 (the model conversion helpers above are serving-local).
-def feature_database(replay_run_id):
-    if replay_run_id is not None and (not isinstance(replay_run_id, str) or not replay_run_id.strip()):
-        raise ValueError('Use a nonempty replay run ID, or None for live traffic')
-    return 0 if replay_run_id is not None else 1
-
-
-async def _execute(pipeline):
-    try:
-        return await pipeline.execute()
-    except RedisError as exc:
-        raise OnlineFeatureReadError('Online feature lookup failed') from exc
-
-
+# Recovery validation stays local to serving; feature reads use the shared package.
 def _client(redis, replay_run_id):
     db = feature_database(replay_run_id)
     client = redis[db] if isinstance(redis, dict) else redis
@@ -240,121 +233,38 @@ def _client(redis, replay_run_id):
     return client
 
 
-async def read_current_session(redis, message_key, *, replay_run_id):
-    """Read with a redis.asyncio client configured with decode_responses=True."""
+async def check_redis_recovery_ready(redis, *, replay_run_id):
+    """Validate contract 4.1 in the selected DB and return the Redis process ID.
+
+    Never cache this marker: an RDB can contain a previous process's approval.
+    MULTI/EXEC keeps the marker and INFO on one server execution.
+    """
     redis = _client(redis, replay_run_id)
     try:
-        row = await redis.hgetall(f'rec:feat:current_session:{message_key}')
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.info('server').hgetall('rec:redis:recovered')
+            info, marker = await pipe.execute()
+    except ResponseError as exc:
+        if 'WRONGTYPE' in str(exc):
+            raise RedisNotReadyError('Recovery marker must be a hash') from exc
+        raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
     except RedisError as exc:
-        raise OnlineFeatureReadError('Current session lookup failed') from exc
-    if not row:
-        return None
-    return {'session_id': row.get('session_id') or None,
-            'processed_position': _position(row.get('processed_position')),
-            'last_accepted_at': row.get('last_accepted_at') or None,
-            'purchased': row.get('purchased') == '1' if row.get('session_id') else None}
-
-
-def _batch(row, definition_version, replay_time=None):
-    if not row:
-        return None
-    available_at = row['available_at']
-    if replay_time is not None and _time(available_at) >= replay_time:
-        return None
-    return {'features': json.loads(row['features']), 'definition_version': str(definition_version),
-            'as_of': row['as_of'], 'available_at': available_at}
-
-
-def _purchase_history(row, replay_time):
-    if not row:
-        return None
-    cutoff = replay_time - timedelta(days=30)
-    return {'items': {item: at for item, at in json.loads(row['items']).items()
-                      if cutoff < _time(at) <= replay_time},
-            'last_positions': {int(partition): _position(position)
-                               for partition, position in json.loads(row['last_positions']).items()}}
-
-
-def _interest(values, definition_version, replay_time):
-    features, as_of, available_at, _ = values
-    row = {'features': features, 'as_of': as_of, 'available_at': available_at} if features else None
-    return _batch(row, definition_version, replay_time)
-
-
-async def read_session_features(redis, session_id, user_id, definition_version, replay_time, *,
-                                replay_run_id, raw_session_id=None):
-    redis = _client(redis, replay_run_id)
-    at = _time(replay_time)
-    session = f'rec:feat:session:{session_id}'
-    days = [(at.date() - timedelta(days=1)).isoformat(), at.date().isoformat()]
-    async with redis.pipeline(transaction=True) as pipe:
-        pipe.hgetall(session).lrange(session + ':recent', 0, 19)
-        pipe.lrange(session + ':events', 0, -1)
-        if raw_session_id is not None:
-            pipe.hgetall(f'rec:feat:browser:{raw_session_id}:purchased')
-        if user_id is not None:
-            interest_key = f'rec:feat:interest:v{definition_version}'
-            pipe.hgetall(f'rec:feat:user:{user_id}:purchased')
-            pipe.hmget(interest_key, str(user_id), '_as_of', '_available_at', '_generation')
-            pipe.hmget(interest_key + ':previous', str(user_id), '_as_of', '_available_at', '_generation')
-            pipe.get(f'rec:feat:user:{user_id}:interest7d')
-            pipe.hgetall(f'rec:feat:user:v{definition_version}:{user_id}')
-            for day in days:
-                pipe.hmget(f'rec:feat:user:{user_id}:interest_day:{day}', 'state', 'revision', 'run_id')
-        row, recent, current_events, *user_rows = await _execute(pipe)
-    browser = user_rows.pop(0) if raw_session_id is not None else None
-    snapshot = None if not row else {
-        'features': json.loads(row['features']), 'recent_viewed_products': recent,
-        'as_of': row.get('as_of'), 'available_at': row.get('available_at'),
-        'feature_revision': row.get('feature_revision'),
-    }
-    result = {'session': snapshot, 'purchase_history': None, 'recent_interest': None, 'user_batch': None,
-              'today_interest': None, 'interest_products': [],
-              'current_events': [json.loads(event) for event in current_events],
-              'browser_purchase_history': _purchase_history(browser, at),
-              'browser_purchases': list((_purchase_history(browser, at) or {}).get('items', {}))}
-    if user_id is not None:
-        bought, interest, previous_interest, user_interest, batch, *day_rows = user_rows
-        # A user absent from an already visible snapshot has dropped out of the window.
-        # Only an unpublished snapshot may fall back to the previous one.
-        if interest[2] and _time(interest[2]) >= at:
-            interest = previous_interest
-        if user_interest and interest[3]:
-            slots = json.loads(user_interest).get(str(definition_version), {})
-            if interest[3] in slots:
-                interest = (json.dumps(slots[interest[3]]), *interest[1:])
-        recent_interest = _interest(interest, definition_version, at)
-        cutoff_day = _time(interest[1]).date().isoformat() if interest[1] else days[0]
-        contributions, revisions = [], {}
-        for day, (state, revision, run_id) in zip(days, day_rows, strict=True):
-            if state and day >= cutoff_day and (not row or row.get('run_id') in (None, run_id)):
-                contributions.append(json.loads(state)['products'])
-                revisions[day] = {'run_id': run_id, 'revision': int(revision)}
-        batch_parts = {}
-        if recent_interest:
-            for item in recent_interest['features']:
-                portions = item.get('portions')
-                if portions is None:
-                    timestamp = _time(item['event_time_utc']).isoformat(timespec='microseconds')
-                    portions = {'': {**{k: v for k, v in item.items() if k != 'product_id'},
-                                     'views': item.get('views', 0), 'carted': item.get('carted', False),
-                                     'order': [timestamp, 0, '0']}}
-                batch_parts[item['product_id']] = portions
-        result.update(purchase_history=_purchase_history(bought, at), recent_interest=recent_interest,
-                      user_batch=_batch(batch, definition_version, at),
-                      today_interest={'products': split_interest(contributions, session_id),
-                                      'revisions': revisions} if revisions else None,
-                      interest_products=split_interest([batch_parts, *contributions], session_id))
-    return result
-
-
-async def read_candidate_features(redis, product_ids, definition_version, *, replay_run_id):
-    redis = _client(redis, replay_run_id)
-    product_ids = list(dict.fromkeys(map(str, product_ids)))
-    if not product_ids:
-        return {}
-    async with redis.pipeline(transaction=True) as pipe:
-        for product_id in product_ids:
-            pipe.hgetall(f'rec:feat:item:v{definition_version}:{product_id}')
-        rows = await _execute(pipe)
-    return {product_id: _batch(row, definition_version) for product_id, row in zip(product_ids, rows, strict=True)}
+        raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
+    fields = {'redis_run_id', 'checked_at', 'replay_run_id'}
+    if not isinstance(marker, dict) or marker.keys() != fields:
+        raise RedisNotReadyError('Recovery marker fields do not match contract 4.1')
+    try:
+        stamp = marker['checked_at']
+        if not isinstance(stamp, str) or 'T' not in stamp:
+            raise ValueError('Expected an ISO-8601 timestamp')
+        checked = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+        if checked.utcoffset() != timedelta(0):
+            raise ValueError('Expected a UTC timestamp')
+    except (ValueError, OverflowError) as exc:
+        raise RedisNotReadyError('Recovery timestamp is not valid UTC') from exc
+    identity = info.get('run_id') if isinstance(info, dict) else None
+    if not isinstance(identity, str) or not identity or marker['redis_run_id'] != identity:
+        raise RedisNotReadyError('Recovery marker belongs to another Redis process')
+    if marker['replay_run_id'] != (replay_run_id if replay_run_id is not None else ''):
+        raise RedisNotReadyError('Recovery marker belongs to another replay run')
+    return identity

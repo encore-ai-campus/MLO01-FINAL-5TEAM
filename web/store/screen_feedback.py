@@ -5,6 +5,7 @@ import json
 import os
 from threading import BoundedSemaphore
 from time import monotonic
+from uuid import uuid4
 
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
@@ -16,8 +17,10 @@ from .projection import redis_client
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .screen_events import (
     DELIVERY_SECONDS,
+    PIN_MESSAGE,
     PUBLISH_WORKERS,
     RESPONSE_SECONDS,
+    SAVE_ACK,
     SESSION_COOKIE,
     ScreenUnavailable,
     behavior_producer,
@@ -146,24 +149,60 @@ def feedback_message(user_id, payload, clock, kind):
     }
 
 
-def _publish_in_worker(kind, payload, user_id, clock, topic, deadline):
-    wire = json.dumps(
-        feedback_message(user_id, payload, clock, kind),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
+def _publish_in_worker(kind, payload, user_id, clock, topic, store, deadline):
+    # Reuse the behavior publisher's 10-minute receipt and ownership lease.
+    # Keep transport timestamps in the first wire; a retry must not re-date it.
+    key = f"rec:feedback:delivery:{payload['raw_session_id']}:{payload['log_id']}"
+    identity = {
+        "kind": kind, "payload": payload, "user_id": user_id,
+        "replay_run_id": clock.run_id, "topic": topic,
+    }
+    wire, ack = store.hmget(key, "wire", "ack")
+    if wire is None:
+        wire = json.dumps(
+            {"identity": identity, "message": feedback_message(user_id, payload, clock, kind)},
+            ensure_ascii=False, allow_nan=False,
+        )
+    owner = uuid4().hex
+    while True:
+        try:
+            pinned_message = json.loads(wire)
+            if pinned_message["identity"] != identity:
+                return api_error("다른 피드백에 사용한 로그 ID입니다.", 409)
+            message = pinned_message["message"]
+            if ack:
+                return JsonResponse(json.loads(ack))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ScreenUnavailable from exc
+        remaining_seconds(deadline)
+        pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
+        if result == "busy":
+            raise ScreenUnavailable
+        if pinned == wire and result is None:
+            break
+        # A competing worker may have pinned the same log before this request.
+        wire, ack = pinned, result
     producer = behavior_producer()
     remaining_seconds(deadline)
-    delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
+    delivery = producer.send(
+        topic, key=payload["raw_session_id"].encode(),
+        value=json.dumps(message, ensure_ascii=False, allow_nan=False).encode(),
+    )
     record = delivery.get(timeout=DELIVERY_SECONDS)
-    return JsonResponse({
+    receipt = {
         "log_id": payload["log_id"],
         "log_type": kind,
         "replay_run_id": clock.run_id,
         "topic": record.topic,
         "partition": record.partition,
         "offset": record.offset,
-    })
+    }
+    # The worker can record a late broker ACK after the HTTP response timed out.
+    # Redis loss between broker commit and this write still needs downstream deduplication.
+    acknowledged = store.eval(SAVE_ACK, 1, key, owner, json.dumps(receipt))
+    if not acknowledged:
+        raise ScreenUnavailable
+    return JsonResponse(json.loads(acknowledged))
 
 
 def admit_feedback(request, payload, kind):
@@ -178,7 +217,7 @@ def admit_feedback(request, payload, kind):
         user = getattr(request, "user", None)
         user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
         remaining_seconds(deadline)
-        job = _workers.submit(_publish_in_worker, kind, payload, user_id, clock, topic, deadline)
+        job = _workers.submit(_publish_in_worker, kind, payload, user_id, clock, topic, store, deadline)
         job.add_done_callback(lambda _: _slots.release())
         return job.result(timeout=remaining_seconds(deadline))
     finally:

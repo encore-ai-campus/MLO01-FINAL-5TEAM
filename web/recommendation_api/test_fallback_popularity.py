@@ -75,6 +75,22 @@ class FallbackPopularityTests(unittest.TestCase):
         self.assertTrue(self.refresh(None, live=True))
         self.assertEqual(self.cache.recommend("r")["rec_model_version"], newest)
 
+    def test_exhausted_publication_uses_image_base_without_restoring_excluded_products(self):
+        original = self.cache.recommend("image")
+        hidden_base_product = original["recommendations"][0]
+        self.publish(2, 1)
+        self.assertTrue(self.refresh("2019-11-02T12:00:00Z"))
+        response = self.cache.recommend(
+            "r", category_key="phones", current_product_id=1,
+            excluded_ids=[2, 3, 4, hidden_base_product], limit=3,
+            replay_run_id="run-a", replay_at="2019-11-02T14:00:00Z",
+        )
+        self.assertEqual(len(response["recommendations"]), 3)
+        self.assertFalse({"1", "2", "3", "4", hidden_base_product} & set(response["recommendations"]))
+        self.assertEqual(response["rec_model_version"], self.base_version)
+        self.assertEqual(response["feature_as_of_at"], original["feature_as_of_at"])
+        self.assertEqual([row["rank"] for row in response["items"]], [1, 2, 3])
+
     def test_bad_checksum_sidecar_or_body_preserves_last_eligible_version(self):
         first, _ = self.publish(2, 1)
         self.assertTrue(self.refresh("2019-11-02T00:00:00Z"))

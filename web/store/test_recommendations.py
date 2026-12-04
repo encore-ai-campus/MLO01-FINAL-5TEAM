@@ -2,12 +2,14 @@ import io
 import json
 import os
 from datetime import datetime, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 from django.test import SimpleTestCase, override_settings
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
-from .replay_clock import ReplayClock, ReplayClockUnavailable
+from .replay_clock import ReplayClock, ReplayClockUnavailable, read_clock
 
 
 @override_settings(RECOMMENDATION_API_HOST="recommendation-api:8000", REC_REQUEST_TIMEOUT_S=4.5)
@@ -78,6 +80,50 @@ class RecommendationProxyTests(SimpleTestCase):
                 response = self.client.get("/api/recommendations/")
                 self.assertEqual(response.status_code, 502)
                 self.assertNotIn(b"private upstream", response.content)
+
+    def test_only_redis_clock_timeout_is_forwarded_as_timeout_reason(self):
+        request_id = UUID("c1000000-0000-4000-8000-000000000003")
+        for error, expected_reason in (
+            (RedisTimeoutError("private connection details"), "redis_timeout"),
+            (RedisConnectionError("connection refused"), None),
+            (UnicodeError("unreadable clock"), None),
+        ):
+            with self.subTest(error=type(error).__name__):
+                store = Mock()
+                store.hgetall.side_effect = error
+                self.reply(200, {"request_id": str(request_id), "is_fallback": True})
+                with patch.dict(os.environ, {"REDIS_URL": "redis://clock"}), patch(
+                    "store.replay_clock.redis_client", return_value=store,
+                ), patch("store.recommendations.uuid4", return_value=request_id):
+                    response = self.client.get("/api/recommendations/")
+                self.assertEqual(response.status_code, 200)
+                sent = json.loads(self.client_socket.request.call_args.kwargs["body"])
+                expected = {"replay_status": "clock_unavailable"}
+                if expected_reason:
+                    expected["clock_failure_reason"] = expected_reason
+                self.assertEqual(sent, expected)
+                self.assertNotIn(b"private connection details", response.content)
+
+    def test_cached_clock_failure_preserves_timeout_reason_and_original_cause(self):
+        for original, reason in (
+            (RedisTimeoutError("stalled socket"), "redis_timeout"),
+            (RedisConnectionError("stopped Redis"), None),
+        ):
+            with self.subTest(error=type(original).__name__):
+                request = SimpleNamespace()
+                store = Mock()
+                store.hgetall.side_effect = original
+                with self.assertRaises(ReplayClockUnavailable) as first:
+                    read_clock(request, client=store)
+                with self.assertRaises(ReplayClockUnavailable) as second:
+                    read_clock(request, client=store)
+                self.assertEqual(str(first.exception), "현재 재생 상태를 읽을 수 없습니다.")
+                self.assertEqual(str(second.exception), "이 요청에서 재생 상태를 읽을 수 없습니다.")
+                self.assertEqual(first.exception.failure_reason, reason)
+                self.assertEqual(second.exception.failure_reason, reason)
+                self.assertIs(first.exception.__cause__, original)
+                self.assertIs(second.exception.__cause__, first.exception)
+                store.hgetall.assert_called_once()
 
     def test_mismatched_request_id_becomes_503(self):
         self.reply(200, {"request_id": "different"})

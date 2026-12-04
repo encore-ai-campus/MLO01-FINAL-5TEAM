@@ -3,8 +3,8 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from redis.exceptions import RedisError
-from online_features.interest import split_interest
-from online_features.interest_storage import decode_items
+from .interest import split_interest
+from .interest_storage import decode_items
 from redis_connection import feature_database
 
 __all__ = ['OnlineFeatureReadError', 'read_current_session', 'read_session_features',
