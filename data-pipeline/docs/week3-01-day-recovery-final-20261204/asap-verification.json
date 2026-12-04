@@ -1,0 +1,119 @@
+{
+  "run_id": "vm167day-582ef7cfc0-caseasap",
+  "complete": true,
+  "live_redis_verified": true,
+  "normal_comparison_qualified": false,
+  "measured_events": 119424,
+  "applied_measured_events": 119424,
+  "decision_counts": {
+    "passed": 119424
+  },
+  "receipt_audit": {
+    "callback_offset_missing": 0,
+    "callback_timestamp_differences": 0,
+    "authoritative_source": "Kafka metadata persisted by the raw stream, joined by unique event_id"
+  },
+  "excluded_event_types": {},
+  "latency_population": "passed measured events only; late/duplicate/schema_error counts reported separately",
+  "warmup_events": 20,
+  "freshness_within_3s": 0.0,
+  "input_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8",
+  "prediction_requests_enabled": true,
+  "replay_prediction_permille": 100,
+  "sqlite_progress_used": false,
+  "producer_partitioner": "murmur2_random (same as production replay user-key routing)",
+  "latency": {
+    "kafka_to_redis": {
+      "n": 119424,
+      "p50_ms": 7819.0,
+      "p95_ms": 10820.0,
+      "p99_ms": 11898.0,
+      "max_ms": 49551,
+      "negative_values": 0
+    },
+    "action_to_decision": {
+      "n": 119424,
+      "p50_ms": 7469.0,
+      "p95_ms": 10446.0,
+      "p99_ms": 11499.0,
+      "max_ms": 49142,
+      "negative_values": 0
+    },
+    "decision_to_clean": {
+      "n": 119424,
+      "p50_ms": 77.0,
+      "p95_ms": 154.0,
+      "p99_ms": 219.0,
+      "max_ms": 5044,
+      "negative_values": 0
+    },
+    "clean_to_redis": {
+      "n": 119424,
+      "p50_ms": 242.0,
+      "p95_ms": 552.0,
+      "p99_ms": 693.0,
+      "max_ms": 13624,
+      "negative_values": 348
+    },
+    "kafka_to_delta": {
+      "n": 119424,
+      "p50_ms": 35095.0,
+      "p95_ms": 50275.0,
+      "p99_ms": 157039.85,
+      "max_ms": 333319,
+      "negative_values": 0
+    },
+    "redis_to_delta": {
+      "n": 119424,
+      "p50_ms": 27309.0,
+      "p95_ms": 41387.85,
+      "p99_ms": 147377.93,
+      "max_ms": 323255,
+      "negative_values": 0,
+      "within_60_seconds": 116345,
+      "required": 119424
+    }
+  },
+  "targets": {
+    "T_LAT_02_p95_3s": false,
+    "p99_5s": false,
+    "T_SYNC_01_all_60s": false
+  },
+  "integrity": {
+    "redis_missing": 0,
+    "redis_duplicate_applications": 0,
+    "delta_missing": 0,
+    "delta_duplicate_positions": 0,
+    "intentionally_not_featured": 0,
+    "all_source_decisions_persisted": true,
+    "raw_rows": 119444,
+    "silver_rows": 119444,
+    "feature_history_rows": 119444,
+    "per_event_feature_differences": 0,
+    "public_samples_equal": 20,
+    "all_user_state_features_equal": true
+  },
+  "scope": "full day common 2% sample, 119424 events, sequential trigger comparison; not full-population/2000eps qualification",
+  "clock_note": "broker timestamps and ACK/Delta host clocks; skew not separately calibrated; negative segment counts shown",
+  "trigger": "0 seconds",
+  "automatic_restarts": [
+    {
+      "at_utc": "2026-12-03T15:17:24.042816+00:00",
+      "container": "vm167day-582ef7cfc0-caseasap-delta",
+      "exit_code": 1,
+      "attempt": 1
+    },
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-decision",
+      "cause": "supervisor adoption"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-delta",
+      "cause": "supervisor adoption"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-redis",
+      "cause": "supervisor adoption"
+    }
+  ]
+}

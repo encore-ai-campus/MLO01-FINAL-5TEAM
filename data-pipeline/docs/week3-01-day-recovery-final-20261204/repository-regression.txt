@@ -1,0 +1,13 @@
+test_all_deployed_tool_bytes_match_vm_manifest (tests.test_day_trial_recovery.FrozenEvidenceTests.test_all_deployed_tool_bytes_match_vm_manifest) ... ok
+test_completed_evidence_does_not_claim_latency_goal_pass (tests.test_day_trial_recovery.FrozenEvidenceTests.test_completed_evidence_does_not_claim_latency_goal_pass) ... ok
+test_actual_retransmission_keeps_both_kafka_positions (tests.test_day_trial_recovery.RecoveryAuditTests.test_actual_retransmission_keeps_both_kafka_positions) ... ok
+test_broker_timestamp_difference_is_reported (tests.test_day_trial_recovery.RecoveryAuditTests.test_broker_timestamp_difference_is_reported) ... ok
+test_missing_source_and_contradicting_callback_are_rejected (tests.test_day_trial_recovery.RecoveryAuditTests.test_missing_source_and_contradicting_callback_are_rejected) ... ok
+test_same_physical_location_cannot_be_stored_twice (tests.test_day_trial_recovery.RecoveryAuditTests.test_same_physical_location_cannot_be_stored_twice) ... ok
+test_source_projection_handles_out_of_order_duplicate_evidence (tests.test_day_trial_recovery.RecoveryAuditTests.test_source_projection_handles_out_of_order_duplicate_evidence) ... ok
+test_two_nonduplicate_decisions_for_one_id_are_not_hidden (tests.test_day_trial_recovery.RecoveryAuditTests.test_two_nonduplicate_decisions_for_one_id_are_not_hidden) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.199s
+
+OK

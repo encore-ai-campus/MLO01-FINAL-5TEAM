@@ -1,0 +1,31 @@
+{
+  "source_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8",
+  "producer_start_ms": 1796355435893,
+  "producer_end_ms": 1796355443387,
+  "speed": 10,
+  "receipt_origin": "fixed Kafka read_committed snapshot; not fabricated callback ACKs",
+  "producer_policy": {
+    "acks": "all",
+    "enable.idempotence": true,
+    "partitioner": "murmur2_random",
+    "linger.ms": 5,
+    "delivery.timeout.ms": 120000,
+    "request.timeout.ms": 30000,
+    "retry.backoff.ms": 200,
+    "allow.auto.create.topics": false
+  },
+  "recovered": true,
+  "missing_before": 14,
+  "delivery_callback_errors": [],
+  "physical_source_events": 119445,
+  "source_unique_events": 119444,
+  "source_duplicate_deliveries": 1,
+  "end_offsets": {
+    "0": 19470,
+    "1": 19682,
+    "2": 19972,
+    "3": 20764,
+    "4": 19474,
+    "5": 20083
+  }
+}
