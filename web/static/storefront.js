@@ -13,6 +13,11 @@
 
   const FREE_SHIPPING_THRESHOLD = 100000;
   const BASE_SHIPPING_FEE = 3000;
+  const catalogAt = document.body.dataset.catalogAt || "";
+
+  function cartRequestUrl(path) {
+    return catalogAt ? path + "?" + new URLSearchParams({ at: catalogAt }) : path;
+  }
 
   const byId = (id) => document.getElementById(id);
   const products = new Map(
@@ -182,18 +187,21 @@
 
   function cartLine(item) {
     const product = products.get(item.product_id);
-    const name = product ? product.label : item.product_id;
+    const detail = currentCart.line_details?.[item.product_id];
+    const name = detail?.label ?? product?.label ?? item.product_id;
+    const price = detail ? detail.price : product?.price;
+    const subtotal = detail ? detail.subtotal : (Number.isFinite(price) ? item.quantity * price : null);
     const row = element("li", "cart-item");
     const info = element("div", "cart-item-info");
     const top = element("div", "cart-item-top");
     const titleWrap = document.createElement("div");
     const link = element("a", "cart-item-name", name);
-    link.href = "/store/products/" + encodeURIComponent(item.product_id) + "/";
+    link.href = cartRequestUrl("/store/products/" + encodeURIComponent(item.product_id) + "/");
     titleWrap.append(link);
-    const hasPrice = Number.isFinite(product?.price);
-    const unit = product?.price_unit ?? "원";
+    const hasPrice = Number.isFinite(price);
+    const unit = detail?.price_unit ?? product?.price_unit ?? "원";
     titleWrap.append(element("span", "cart-unit-price",
-      hasPrice ? "개당 " + won.format(product.price) + unit : "가격 정보 없음"));
+      hasPrice ? "개당 " + won.format(price) + unit : "가격 정보 없음"));
 
     const remove = element("button", "remove-line-btn", "담기 취소");
     remove.type = "button";
@@ -221,7 +229,7 @@
     inc.setAttribute("aria-label", name + " 수량 1 늘리기");
     stepper.append(dec, input, inc);
 
-    const linePrice = hasPrice ? won.format(item.quantity * product.price) + unit : "가격 정보 없음";
+    const linePrice = Number.isFinite(subtotal) ? won.format(subtotal) + unit : "가격 정보 없음";
     controls.append(stepper, element("span", "cart-line-price", linePrice));
 
     info.append(top, controls);
@@ -304,7 +312,7 @@
   async function refreshCart(announceFailure = false, force = false) {
     const generation = cartGeneration;
     try {
-      const data = await requestJson("/api/cart/");
+      const data = await requestJson(cartRequestUrl("/api/cart/"));
       if (generation !== cartGeneration || cartMutating || inFlight.size > 0) return;
       acceptCart(data, { force: force || data.revision === 0 });
     } catch {
@@ -321,7 +329,7 @@
     try {
       const behavior = window.Deskroom.behavior;
       const result = behavior ? await behavior.addCart(event, products.get(event.product_id)?.historical !== false)
-        : await requestJson("/api/cart/add/", {
+        : await requestJson(cartRequestUrl("/api/cart/add/"), {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
         body: JSON.stringify(event),
@@ -420,7 +428,7 @@
       body.expected_revision = currentCart.revision;
     }
     try {
-      const result = await requestJson(url, {
+      const result = await requestJson(cartRequestUrl(url), {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
         body: JSON.stringify(body),
@@ -669,6 +677,7 @@
 
   restoreRequests();
   window.Deskroom.refreshCart = refreshCart;
+  window.Deskroom.cartRequestUrl = cartRequestUrl;
   window.Deskroom.pendingCartAdds = () =>
     awaitingRetry().filter(event => products.get(event.product_id)?.historical !== false);
   window.Deskroom.settleCartAdds = (events, cart) => {

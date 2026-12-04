@@ -151,7 +151,8 @@
 
   function commitCart(event) {
     if (cartWrites.has(event.event_id)) return cartWrites.get(event.event_id);
-    const request = post("/api/cart/add/", event).then(async result => {
+    const url = window.Deskroom.cartRequestUrl?.("/api/cart/add/") ?? "/api/cart/add/";
+    const request = post(url, event).then(async result => {
       if (result?.event_id !== event.event_id || typeof result.replayed !== "boolean" || !result.cart) {
         throw new Error("장바구니 저장 응답을 확인할 수 없습니다.");
       }
