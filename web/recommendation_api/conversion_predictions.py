@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from psycopg import Error as DatabaseError
 from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
@@ -370,6 +370,7 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
 
 
 async def save(request, fields, raw_inputs, *, deadline=None):
+    request.state.conversion_input_conflict = False
     state = request.app.state
     if state.conversion_pool is None:
         raise HTTPException(503, 'Conversion database unavailable')
@@ -430,6 +431,7 @@ async def _save_prediction(request, fields, raw_inputs):
             if json.dumps(previous['inputs'], sort_keys=True) != json.dumps(fields['inputs'], sort_keys=True):
                 changed.append('inputs')
             if changed:
+                request.state.conversion_input_conflict = True
                 state.conversion_conflicts_total += 1
                 logger.warning('conversion input_conflict request_id=%s fields=%s worker_total=%d',
                                request.state.request_id, ','.join(changed), state.conversion_conflicts_total)
@@ -472,7 +474,7 @@ async def feedback_recovery(pool, publish):
 
 
 @router.post('/internal/conversion-predictions')
-async def predict_conversion(request: Request):
+async def predict_conversion(request: Request, response: Response):
     try:
         body = normalize_message(await request.json())
         event = Event.model_validate(body)
@@ -482,7 +484,10 @@ async def predict_conversion(request: Request):
     try:
         deadline = request_deadline(request, 5)
         async with asyncio.timeout_at(deadline):
-            return await save(request, fields, body.get('inputs'), deadline=deadline)
+            result = await save(request, fields, body.get('inputs'), deadline=deadline)
+            response.headers['X-Conversion-Input-Conflict'] = (
+                'true' if request.state.conversion_input_conflict else 'false')
+            return result
     except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
         logger.warning('conversion storage unavailable reason=%s', type(exc).__name__)
         raise HTTPException(503, 'Prediction storage temporarily unavailable') from exc

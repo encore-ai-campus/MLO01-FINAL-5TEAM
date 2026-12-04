@@ -84,3 +84,38 @@
 - 로컬 신규 테스트 범위는 가격/시각 6개, 공유 조회 취소 3개, 학습·서빙 입력 비교 4개, 정식 모델 묶음 7개, 재학습 인증 4개다. 입력 비교는 고정 ML 코드와 합성 사례의 100×18 행렬 3개이며 전체 학습 데이터·팀 환경 결과로 확대하지 않는다.
 - 복원 변경은 PostgreSQL 18 별도 연결의 잠금 검증 5개와 Redis 8.2의 복원·EXEC 전 실패·응답 유실 검증 3개를 통과했다. 기존 모의 복원 시험 1개는 실제 DB/Redis 시험으로 옮겼다. 배포 때는 잠금이 없는 구버전 워커를 먼저 모두 종료한다.
 - 배포 후 팀 확인은 #181~#184의 실제 파이프라인·목록 연결과 기능, 12월 4일 혼합 부하·전체 경로, 12월 7일 VPN·오전 예측 API 측정이다. 추천 100ms 가안은 12월 9일 전에 확정한다.
+
+## 예측 요청 처리 작업 (#198)
+
+`recommendation_api/conversion_request_worker.py`는 `rec_conversion_request`를 읽어 내부 인증으로 구매 전환 예측 API를 호출하는 별도 프로세스다. Redis나 모델을 직접 읽지 않는다. 기본 동시 HTTP 요청은 8개, 전체 미완료·미커밋 기록은 256개, 파티션별 기록은 64개로 제한하며, 각 HTTP 작업 스레드는 Keep-Alive 연결을 재사용하고 끊어지면 1회 재연결한다. 한도가 차면 해당 소비를 일시정지하되 Kafka poll은 계속한다. 동시 요청 수·버퍼 상한·커밋 간격은 `CONVERSION_WORKER_CONCURRENCY`, `CONVERSION_WORKER_MAX_BUFFERED`, `CONVERSION_WORKER_MAX_PARTITION_BUFFERED`, `CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS`(그 외 토픽·그룹·API 타임아웃도 `CONVERSION_WORKER_*` 선택 환경변수 지원) 또는 CLI 인자로 API·DB 풀의 실제 처리량에 맞게 조정한다.
+
+```sh
+python conversion_request_worker.py --bootstrap-servers <Kafka 접속 주소> --api-url http://<API 주소>:8000/internal/conversion-predictions --token-file /run/secrets/recommendation_token
+```
+
+기존 Compose 실행에 `--profile conversion`을 지정하면 `conversion-request-worker` 서비스를 함께 기동한다. 기본 실행에는 포함하지 않는다. API 이미지에 같은 파일을 포함하되 별도 프로세스·컨테이너로 실행한다. 실제 인증 파일의 내용은 명령행·로그에 넣지 않는다. 입력/실패 토픽은 인프라가 미리 준비하고 소비/발행 권한을 제공한다. 작업은 토픽을 자동 생성하지 않는다.
+
+- 기본 토픽은 `rec_conversion_request`, 실패 토픽은 `rec_conversion_request_failed`, 소비 그룹은 `rec_conversion_request`다. `--topic`, `--failed-topic`, `--group-id`로 지정할 수 있다. 재시작 때 소비 그룹을 유지하고, 다른 재생을 처음부터 읽겠다는 이유로 운영 그룹의 위치를 초기화하지 않는다.
+- 자동 커밋·자동 위치 저장을 모두 끈다. API의 저장 성공 응답 또는 실패 토픽의 Kafka 쓰기 확인을 받은 요청만 완료한다. 파티션에서 앞 요청이 모두 완료된 위치의 다음 오프셋을 명시적으로 기록하고, 동기 커밋 결과의 파티션별 오류도 확인한다. 요청의 `feature_revision`은 해석·변경하지 않는다.
+- HTTP 200의 `ok`·`invalid_input`과 예측 ID를 확인한다. API는 `X-Conversion-Input-Conflict: true/false` 응답 헤더로 원래 저장 내용과의 충돌 여부를 알려 준다. 헤더가 없는 API 응답은 완료하지 않고 재시도하므로 API와 처리 작업을 같은 버전으로 배포한다. 같은 요청 재시도 때 본문 바이트·요청 추적 ID를 유지한다.
+- 잘못된 JSON과 예측 API가 본문·식별자 오류로 확정한 422만 실패 토픽으로 보낸다. 다른 422는 설정·계약 오류로 재시도한다. 실패 메시지 값은 원문 바이트, 키는 `원본 토픽:파티션:오프셋`이다. 원본 위치·메시지 키·실패 사유·HTTP 상태·실패 시각은 Kafka 헤더에 남긴다. 원본 값이 null이면 빈 바이트와 `source_value_is_null=true` 헤더로 보존한다. 실패 토픽 쓰기가 확인되지 않으면 원본 위치도 기록하지 않는다. ACK 후 위치 기록 전에 종료되면 같은 실패 기록이 다시 갈 수 있어 복구 도구는 이 키로 중복을 구분한다.
+- DB·VPN·API·모델 장애는 같은 원문으로 재시도한다. 재시도 간격은 기본 0.5초에서 최대 30초까지 늘린다. 인증·주소 오류(401/403/404/405)는 입력 오류로 버리지 않고 오류 로그·지표를 남긴다. 저장된 `invalid_input`은 완료이며, 모델 묶음 없음은 재시도다.
+- 종료 신호에는 새 소비를 멈추고 기본 10초 동안 진행 중인 처리를 마무리한다. 10초는 완료를 기다리는 처리 루프의 한도이며 실행 중 HTTP 소켓 작업의 종료 대기는 추가될 수 있다. HTTP 타임아웃은 소켓 유휴 제한이다. Compose는 30초 뒤 남은 프로세스를 강제 종료하며, 그 경우에도 미완료·미커밋 요청은 Kafka에서 다시 읽는다. 파티션을 반납할 때 완료 위치만 기록하고, 소유권을 이미 잃은 경우에는 기록하지 않는다. 이전 소유권에서 시작한 HTTP/실패 토픽 응답은 새 소유권의 완료 상태에 합치지 않는다.
+- 최초 그룹은 남아 있는 가장 이른 위치에서 시작한다. 기존 처리 위치가 Kafka 보관 범위 밖이면 자동으로 건너뛰지 않고 종료해 복구를 요구한다. 보관 시간과 파티션별 `retention.bytes`는 예상 장애 시간+밀림 해소 시간보다 넉넉해야 한다. 실패 토픽은 원문 보존을 위해 `cleanup.policy=delete`로 준비하고, 최대 메시지 크기는 입력 토픽의 최대 크기에 실패 헤더가 더해지는 크기를 수용해야 한다.
+
+### 처리 지표와 알림 연결
+
+기본 `127.0.0.1:9108/metrics`에서 Prometheus 텍스트를 제공한다. Compose에서는 컨테이너 내부 `0.0.0.0:9108`에만 열며 호스트 포트는 공개하지 않는다. 작업 인스턴스는 수집 대상의 레이블로 구분한다. 사용자·세션·행동 ID를 지표 레이블로 사용하지 않는다.
+
+| 지표 (`rec_conversion_request_` 접두사) | 뜻 |
+|---|---|
+| `lag{partition}` / `lag_available{partition}` | Kafka 끝 위치−기록한 다음 위치. 실행 중·재시도·완료했지만 앞 요청을 기다리는 기록을 포함한다. 조회 실패 시 available=0이며 기존 lag를 최신값으로 해석하지 않는다. |
+| `buffered{partition}` / `oldest_pending_seconds{partition}` / `in_flight` | 메모리의 미커밋 기록 수, 읽은 뒤 미완료인 가장 오래된 요청의 경과 시간, 실행 중 HTTP 수. oldest는 아직 읽지 않은 토픽 전체의 최고 대기 시간이 아니다. |
+| `stored_total` / `invalid_input_total` | 저장 확인한 전달 횟수와 그중 invalid_input. DB의 고유 예측 행 수와 구분한다. |
+| `retries_total` / `failed_publish_errors_total` / `commit_errors_total` | API 재시도·실패 토픽 발행 오류·처리 위치 기록 오류 횟수 |
+| `failed_total` / `input_conflicts_total` / `configuration_errors_total` | 실패 토픽 쓰기 확인·내용 충돌·인증/주소 설정 오류 횟수 |
+
+실패 요청·내용 충돌은 발생 즉시 오류 로그를 남긴다. 기존 누적 카운터와 함께 `rec_conversion_request_last_failure_timestamp_seconds`, `rec_conversion_request_last_input_conflict_timestamp_seconds`에 마지막 확인 시각(UTC Unix 초, 발생 전 0)을 노출한다. 실패 요청 시각은 실패 토픽의 쓰기 확인 뒤에, 내용 충돌 시각은 API의 저장 응답에서 충돌을 확인한 뒤에 갱신한다. 알림은 최근 5분의 시각 최댓값이 0보다 크고 현재 평가 시각과의 차이가 300초 미만일 때 발생한다. 첫 수집 전에 발생한 오류도 이 5분 안에 수집하면 감지하고, 이미 수집한 오류는 처리 작업이 재시작돼도 남은 시간 동안 유지한다. 새 오류 없이 5분이 지나면 자동 해제되며, 이는 원인 해결을 뜻하지는 않는다. 최초 수집 전에 프로세스가 종료되면 메모리 지표로 그 오류를 보존할 수 없다. 수집 이력을 보존하고 설정 오류 및 지속되는 소비 밀림도 함께 감시한다. 처리 작업 이미지와 알림 규칙은 함께 적용한다. 이 코드 변경이 공용 Prometheus/알림 설정을 자동 변경하지는 않는다.
+검증한 규칙 파일은 [monitoring/conversion-request-alerts.yml](monitoring/conversion-request-alerts.yml)이다. 배포 Prometheus의 `rule_files`에 이 파일을 추가하고, 위 처리 작업의 `/metrics`를 수집 대상으로 연결한다. 알림 전달 대상은 기존 환경의 Alertmanager 설정을 사용한다. 로컬 검증에서는 실제 Prometheus의 `/api/v2/alerts` 전달을 시험용 수신처에서 확인했으며, 공용 알림 수신처를 변경하거나 팀원에게 메시지를 보내지는 않았다.
+
+검증은 API 지연·중단 중 Redis 반영(T-LAT-02), 저장 후 응답 유실·재시작, 앞 요청 실패/뒤 성공, 실패 토픽 ACK 장애, DB/VPN 복구, 순간 약 470건/초 유입 뒤 누락과 밀림 해소를 분리해 기록한다. T-LAT-09는 예측 요청의 Kafka 브로커 기록 시각부터 해당 요청의 예측 API 호출 시작까지이며, API 응답 시간이나 밀림 해소 시간과 별도로 측정한다. HTTP 지연 격리는 Kafka 요청 토픽 자체의 장애까지 격리한다는 의미가 아니다.

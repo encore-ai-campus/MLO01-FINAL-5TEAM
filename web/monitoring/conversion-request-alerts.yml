@@ -1,0 +1,23 @@
+groups:
+  - name: rec_conversion_request
+    rules:
+      - alert: rec_conversion_request_failed
+        expr: >-
+          max_over_time(rec_conversion_request_last_failure_timestamp_seconds[5m]) > 0
+          and (time() - max_over_time(rec_conversion_request_last_failure_timestamp_seconds[5m])) < 300
+        labels:
+          severity: warning
+          issue: '198'
+        annotations:
+          summary: '필수 식별 값 또는 요청 형식 오류가 발생했습니다.'
+          description: '최근 5분 이내 실패 요청 토픽에 저장된 요청이 있습니다. 해당 처리 작업의 실패 사유를 확인하십시오.'
+      - alert: rec_conversion_input_conflict
+        expr: >-
+          max_over_time(rec_conversion_request_last_input_conflict_timestamp_seconds[5m]) > 0
+          and (time() - max_over_time(rec_conversion_request_last_input_conflict_timestamp_seconds[5m])) < 300
+        labels:
+          severity: warning
+          issue: '198'
+        annotations:
+          summary: '같은 예측 요청의 내용이 서로 다릅니다.'
+          description: '최근 5분간 같은 예측 요청의 내용 충돌이 발생했습니다. 저장된 예측을 유지합니다. 입력 생성 경로를 확인하십시오.'

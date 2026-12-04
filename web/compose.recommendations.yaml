@@ -22,6 +22,23 @@ services:
       - "${CONVERSION_MODEL_SOURCE:-conversion_models}:/models/conversion:ro"
     networks: [default, recommendation]
     secrets: [recommendation_token]
+  conversion-request-worker:
+    profiles: [conversion]
+    build: ./recommendation_api
+    command: [python, conversion_request_worker.py, --metrics-host, 0.0.0.0]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      CONVERSION_API_URL: http://recommendation-api:8000/internal/conversion-predictions
+      CONVERSION_WORKER_CONCURRENCY: ${CONVERSION_WORKER_CONCURRENCY:-8}
+      CONVERSION_WORKER_MAX_BUFFERED: ${CONVERSION_WORKER_MAX_BUFFERED:-256}
+      CONVERSION_WORKER_MAX_PARTITION_BUFFERED: ${CONVERSION_WORKER_MAX_PARTITION_BUFFERED:-64}
+      CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS: ${CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS:-0.5}
+    networks: [default, recommendation]
+    secrets: [recommendation_token]
+    depends_on: [recommendation-api]
+    expose: ["9108"]
+    restart: unless-stopped
+    stop_grace_period: 30s
   web:
     environment:
       RECOMMENDATION_API_HOST: recommendation-api:8000
