@@ -59,6 +59,12 @@
 
 - 실제 서빙 중인 버전은 공통 내부 Bearer 토큰으로 `GET /internal/model-version/rec_model` 또는 `/internal/model-version/conversion_model`을 조회한다. 모델 미로드는 503이며 저장소 포인터로 로드 상태를 대신 보고하지 않는다. 추천은 `rec_model_version`·`bundle_sha256`, 정식 예측은 `conversion_model_version`·`model_sha256`·`bundle_sha256`을 반환한다. 이전 receipt/logistic 모드만 묶음 해시가 null이며 묶음 배포 확인 통과로 취급하지 않는다. 재학습 `mlops/retraining_dag.py`는 `MODEL_VERSION_API`와 `MODEL_VERSION_TOKEN_FILE`(기본 `/run/secrets/recommendation_token`)을 사용해 같은 토큰을 전달하며 리다이렉트를 따라가지 않는다.
 
+### 장바구니 금액과 재생 종료 기준
+
+- 장바구니 응답은 기존 `items`와 함께 `line_details`에 상품별 단가·소계·가격 단위·표시명을 담는다. 화면은 총액과 같은 스냅샷의 행 금액을 사용하며 가격 0과 가격 미확인(`null`)을 구분한다. 명시적인 `?at=` 조회는 장바구니 갱신에도 유지하고, 일반 화면은 재생 시계의 현재 시각을 사용한다.
+- `replay_request_generator.py --stop-at-end`는 최초 파티션 배정에서 확인한 각 파티션의 끝 위치까지 읽고 종료한다. 잠깐 메시지가 없다는 이유로 완료하지 않으며, 이후 유입은 다음 실행에서 읽는다. 같은 파티션 집합의 재배정은 처리 위치를 이어 가고, 집합 변경이나 미완료 중단은 오류로 종료한다. 이 옵션이 없으면 기존 연속 소비 경로를 사용한다.
+- 재생 요청의 반영 확인에는 메시지 본문의 원본 행동 위치(`behavior_partition`·`behavior_offset`, 이전 형식은 `origin_partition`·`origin_offset`)를 사용한다. 정제 토픽의 소비 위치로 대신하지 않는다.
+
 ### PostgreSQL 자동 전환 대응 (#204)
 
 - Django의 `POSTGRES_HOST`·`POSTGRES_PORT`, FastAPI의 `REC_RELATION_DSN`·`CONVERSION_DATABASE_DSN`에 인프라가 제공한 동일 HAProxy 쓰기 주소를 설정한다. 서버별 직접 주소 목록으로 바꾸지 않는다.

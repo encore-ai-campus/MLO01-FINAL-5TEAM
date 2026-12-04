@@ -764,46 +764,86 @@ async def _run_from_kafka(
     group_id: str,
     stop_event: asyncio.Event,
     stop_at_end: bool,
-    idle_exit_s: float = 2.0,
 ) -> None:
-    from confluent_kafka import Consumer, KafkaError, OFFSET_BEGINNING
+    from confluent_kafka import Consumer, KafkaError, OFFSET_BEGINNING, TopicPartition
 
     consumer = Consumer({
         "bootstrap.servers": bootstrap_servers,
         "group.id": group_id,
         "enable.auto.commit": False,
         "auto.offset.reset": "earliest",
+        "enable.partition.eof": stop_at_end,
+        "partition.assignment.strategy": "range",
+        "group.protocol": "classic",
     })
+    snapshot_end: dict[int, int] = {}
+    next_offsets: dict[int, int] = {}
     assigned = False
+
+    def snapshot_complete() -> bool:
+        return bool(snapshot_end) and all(
+            next_offsets[number] >= end for number, end in snapshot_end.items()
+        )
 
     def on_assign(_consumer: Any, partitions: list[Any]) -> None:
         nonlocal assigned
-        assigned = True
+        if not stop_at_end:
+            for part in partitions:
+                if part.offset < 0:
+                    part.offset = OFFSET_BEGINNING
+            return
+        numbers = {part.partition for part in partitions}
+        if not numbers or (snapshot_end and numbers != set(snapshot_end)):
+            raise RuntimeError("Replay snapshot partition assignment changed; restart the complete snapshot")
         for part in partitions:
-            if part.offset < 0:
-                part.offset = OFFSET_BEGINNING
+            watermarks = _consumer.get_watermark_offsets(part, timeout=5)
+            if watermarks is None:
+                raise RuntimeError("Cannot establish the retained replay snapshot")
+            low, high = watermarks
+            if part.partition not in snapshot_end:
+                snapshot_end[part.partition] = high
+                next_offsets[part.partition] = low
+            elif not low <= next_offsets[part.partition] <= high:
+                raise RuntimeError("Unfinished replay snapshot is outside Kafka retention")
+            part.offset = next_offsets[part.partition]
+        # Reassignment resumes the consumed prefix without extending the snapshot.
+        _consumer.assign(partitions)
+        finished = [part for part in partitions if part.offset >= snapshot_end[part.partition]]
+        if finished:
+            _consumer.pause(finished)
+        assigned = True
 
-    consumer.subscribe([topic], on_assign=on_assign)
-    last_message_at = monotonic()
+    def on_revoke(_consumer: Any, _partitions: list[Any]) -> None:
+        nonlocal assigned
+        assigned = False
+
+    consumer.subscribe([topic], on_assign=on_assign, on_revoke=on_revoke, on_lost=on_revoke)
     try:
         while not stop_event.is_set():
             msg = await asyncio.to_thread(consumer.poll, 0.2)
-            if msg is None:
-                if stop_at_end and assigned and monotonic() - last_message_at >= idle_exit_s:
-                    break
-                continue
-            if msg.error():
-                if msg.error().code() == KafkaError._PARTITION_EOF:
-                    if stop_at_end and monotonic() - last_message_at >= idle_exit_s:
-                        break
-                    continue
-                raise RuntimeError(f"Kafka consume error: {msg.error()}")
-            last_message_at = monotonic()
-            payload = json.loads(msg.value().decode("utf-8"))
-            if isinstance(payload, dict):
-                payload.setdefault("behavior_partition", msg.partition())
-                payload.setdefault("behavior_offset", msg.offset())
-            await generator.submit(payload)
+            if msg is not None:
+                error = msg.error()
+                if error and error.code() != KafkaError._PARTITION_EOF:
+                    raise RuntimeError(f"Kafka consume error: {error}")
+                if stop_at_end:
+                    number = msg.partition()
+                    if not assigned or number not in snapshot_end:
+                        raise RuntimeError("Received a replay record without snapshot ownership")
+                    # EOF is a next position; ordinary messages carry their own offset.
+                    position = msg.offset() if error else msg.offset() + 1
+                    if not error and next_offsets[number] <= msg.offset() < snapshot_end[number]:
+                        await generator.submit(json.loads(msg.value().decode("utf-8")))
+                    was_finished = next_offsets[number] >= snapshot_end[number]
+                    next_offsets[number] = max(next_offsets[number], position)
+                    if not was_finished and next_offsets[number] >= snapshot_end[number]:
+                        consumer.pause([TopicPartition(topic, number)])
+                elif not error:
+                    # Only the envelope's behavior/origin position identifies Redis work.
+                    await generator.submit(json.loads(msg.value().decode("utf-8")))
+            if stop_at_end and assigned and snapshot_complete():
+                break
+        if stop_at_end and not snapshot_complete():
+            raise RuntimeError("Replay snapshot stopped before all starting end offsets were consumed")
     finally:
         consumer.close()
 

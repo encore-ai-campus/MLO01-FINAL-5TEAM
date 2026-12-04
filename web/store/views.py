@@ -67,6 +67,7 @@ def cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
         cards = {key: card for key, card in cards_for_product_ids(at, historical_ids).items()
                  if card["historical"]}
     priced_rows = []
+    line_details = {}
     for catalog_id, count in quantities.items():
         if catalog_id < 0 and catalog_id in sample_by_id:
             product_key, card = sample_by_id[catalog_id]
@@ -75,8 +76,17 @@ def cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
             card = cards.get(product_key)
         if resolved_cards is not None and card is not None:
             resolved_cards[product_key] = card
-        priced_rows.append((product_key, count, card["price"] if card else None))
-    return summarize_lines(priced_rows, revision=revision)
+        price = card["price"] if card else None
+        priced_rows.append((product_key, count, price))
+        # Return the values used for this total, including missing prices, so
+        # the browser never combines a new total with its initial catalog card.
+        line_details[product_key] = {
+            "price": float(price) if price is not None else None,
+            "subtotal": round(float(count * price), 6) if price is not None else None,
+            "price_unit": card.get("price_unit", "") if card else "",
+            "label": card.get("label", f"상품 #{product_key}") if card else f"상품 #{product_key}",
+        }
+    return {**summarize_lines(priced_rows, revision=revision), "line_details": line_details}
 
 
 def summarize_lines(rows, revision=0):
