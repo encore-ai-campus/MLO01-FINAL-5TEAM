@@ -11,7 +11,7 @@
 <text x="490" y="108" text-anchor="middle" font-size="12.5">쿠폰 띠</text>
 <rect x="380" y="270" width="220" height="84" rx="8" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
 <text x="490" y="298" text-anchor="middle" font-weight="700" font-size="15">상품 상세</text>
-<text x="490" y="320" text-anchor="middle" font-size="12.5">추천: 함께 본 상품</text>
+<text x="490" y="320" text-anchor="middle" font-size="12.5">추천: 다른 고객이 함께 본 상품</text>
 <text x="490" y="338" text-anchor="middle" font-size="12.5">담기 알림 · 바로 구매</text>
 <rect x="740" y="40" width="220" height="84" rx="8" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.4"/>
 <text x="850" y="68" text-anchor="middle" font-weight="700" font-size="15">장바구니</text>
@@ -34,7 +34,7 @@
 <line x1="850" y1="124" x2="850" y2="268" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
 <text x="890" y="200" text-anchor="middle" font-size="12.5" fill="#334155">구매하기</text>
 <path d="M450,354 C450,392 530,392 530,356" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#ah)"/>
-<text x="490" y="404" text-anchor="middle" font-size="12.5" fill="#334155">함께 본 상품 카드</text>
+<text x="490" y="404" text-anchor="middle" font-size="12.5" fill="#334155">다른 고객이 함께 본 상품 카드</text>
 <path d="M960,312 H1010 V418 H150 V246" fill="none" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ah)"/>
 <text x="1010" y="300" text-anchor="middle" font-size="12.5" fill="#334155">홈으로</text>
 <rect x="40" y="40" width="18" height="14" rx="3" fill="#DBEAFE" stroke="#2563EB"/>

@@ -17,8 +17,8 @@
 <line x1="396" y1="154" x2="156" y2="154" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#ah)"/>
 <circle cx="386" cy="154" r="9" fill="#1E3A8A"/>
 <text x="386" y="158" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">2</text>
-<rect x="175" y="177" width="242" height="18" fill="#FFFFFF" opacity="0.92"/>
-<text x="180" y="191" text-anchor="start" font-size="12.5">조회 기록 전송(화면은 기다리지 않음)</text>
+<rect x="175" y="177" width="214" height="18" fill="#FFFFFF" opacity="0.92"/>
+<text x="180" y="191" text-anchor="start" font-size="12.5">대기열에서 전송(화면은 안 기다림)</text>
 <line x1="154" y1="198" x2="394" y2="198" stroke="#475569" stroke-width="1.5" marker-end="url(#ah)"/>
 <circle cx="164" cy="198" r="9" fill="#1E3A8A"/>
 <text x="164" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">3</text>
