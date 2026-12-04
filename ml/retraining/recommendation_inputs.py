@@ -4,7 +4,7 @@ The manifest is ML run configuration, not a new data-pipeline table contract.
 Each request references its exact visible event prefix and provided purchase truth.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -73,9 +73,28 @@ class FrozenRecommendationInputs:
     def records(self, artifact):
         path = self.verified_path(artifact)
         if path.suffix == ".parquet":
+            import pyarrow as pa
             import pyarrow.parquet as pq
-            for batch in pq.ParquetFile(path).iter_batches(batch_size=8192):
-                yield from batch.to_pylist()
+            source = pq.ParquetFile(path)
+            # Spark exports UTC timestamp columns without an Arrow timezone.
+            # Interpret only explicitly named *_utc timestamp fields as UTC;
+            # retain their instant and never rewrite the supplied Parquet.
+            utc_columns = [field.name for field in source.schema_arrow
+                           if field.name.endswith("_utc") and pa.types.is_timestamp(field.type)]
+            for batch in source.iter_batches(batch_size=8192):
+                for row in batch.to_pylist():
+                    for name in utc_columns:
+                        value = row[name]
+                        if value is None:
+                            continue
+                        if getattr(value, "nanosecond", 0):
+                            raise ValueError("UTC Parquet timestamp has unsupported nanosecond precision")
+                        if value.tzinfo is None:
+                            value = value.replace(tzinfo=timezone.utc)
+                        if value.utcoffset() != timedelta(0):
+                            raise ValueError("Expected a UTC Parquet timestamp")
+                        row[name] = value.isoformat()
+                    yield row
         elif path.suffix == ".jsonl":
             with path.open(encoding="utf-8") as stream:
                 for line in stream:
