@@ -1,0 +1,19 @@
+{
+  "modules": [
+    "tests.test_session_safety_ttl",
+    "tests.test_session_lifecycle",
+    "tests.test_online_state_contract",
+    "tests.test_redis_worker_recovery",
+    "tests.test_recovery_seed_contract",
+    "tests.test_recovery_storage_contract",
+    "tests.test_redis_recovery_ready"
+  ],
+  "tests": 51,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 1,
+  "successful": true,
+  "duration_seconds": 4.054,
+  "six_minute_test": "separate prior actual 361.01-second run",
+  "spark_context_started": false
+}

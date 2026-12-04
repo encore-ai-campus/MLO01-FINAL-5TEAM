@@ -131,7 +131,7 @@ class OnlineStateContractTests(unittest.TestCase):
             (Path(destination) / 'full-session-example.json').write_text(
                 json.dumps(result, indent=2), encoding='utf-8')
 
-    def test_exact_boundary_keeps_history_and_next_session_deletes_old_list(self):
+    def test_exact_boundary_and_new_visit_keep_old_until_safe_cutoff(self):
         first = event(1, seconds=0)
         exact = event(2, seconds=1800)
         self.write([first, exact])
@@ -140,7 +140,7 @@ class OnlineStateContractTests(unittest.TestCase):
         self.write([next_visit])
         self.assertEqual(len(self.read(next_visit)['current_events']), 1)
         old, actions = session_keys(first.session_id)
-        self.assertFalse(self.client.exists(old, actions, old + ':events', old + ':recent'))
+        self.assertTrue(self.client.exists(old, actions, old + ':events', old + ':recent'))
 
     def test_failed_ack_cannot_advance_any_redis_state(self):
         first, second = event(1), event(2, 'cart')

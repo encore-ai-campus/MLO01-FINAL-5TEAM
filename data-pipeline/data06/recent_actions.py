@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import event_schema as fields
 from redis_contract import parse_time
+from session_lifecycle import session_safety_ttl
 
 
 ACTION_TYPES = ('view', 'cart')
@@ -16,7 +17,7 @@ SESSION_GAP_MS = 30 * 60 * 1000
 
 def serving_requests(args):
     return (ConversionRequests(args) if args.prediction_topic else
-            SimpleNamespace(ttl=args.session_safety_ttl_seconds or 3600, publish=lambda *args: False))
+            SimpleNamespace(ttl=session_safety_ttl(args), publish=lambda *args: False))
 
 
 def session_id_after(session_id, last_ms, event_id, event_ms):
@@ -79,7 +80,7 @@ def actions_from_history(history, session_id):
 
 def restore_session_lists(client, run_id, users, ttl):
     snapshots = []
-    for state in users.values():
+    for identity, state in users.items():
         session_id = state['features']['session_start_event_id']
         key, list_key = session_keys(session_id)
         if client.hget(key, 'run_id') not in (None, run_id):
@@ -90,7 +91,7 @@ def restore_session_lists(client, run_id, users, ttl):
         state['recent_action_seq'] = actions[-1]['seq'] if actions else 0
         partition, offset = state['origin_partition'], state['origin_offset']
         revision = f'{run_id}:{partition}:{offset}' if offset is not None else ''
-        snapshots.append((key, list_key, state, actions, revision))
+        snapshots.append((key, list_key, state, actions, revision, identity))
 
     # The recovery caller pauses the live writers and replaces the user namespace separately.
     previous = [key for key in client.scan_iter(match='rec:feat:session:*', _type='hash')
@@ -100,7 +101,7 @@ def restore_session_lists(client, run_id, users, ttl):
     with client.pipeline(transaction=True) as pipe:
         for key in previous:
             pipe.delete(key, key + ':actions', key + ':recent', key + ':events')
-        for key, list_key, state, actions, revision in snapshots:
+        for key, list_key, state, actions, revision, identity in snapshots:
             pipe.hset(key, mapping={'run_id': run_id, 'features': json.dumps(state['features']),
                                     'feature_revision': revision, 'origin_partition': str(state['origin_partition']),
                                     'origin_offset': str(state['origin_offset']),
@@ -141,7 +142,7 @@ class ConversionRequests:
         self.topic = args.prediction_topic
         self.version = args.prediction_input_version
         self.permille = args.replay_prediction_permille
-        self.ttl = args.session_safety_ttl_seconds
+        self.ttl = session_safety_ttl(args)
         self.fail_before_publish = getattr(args, 'fail', '') == 'prediction-before-publish'
 
     def publish(self, run_id, event, session_id, actions):

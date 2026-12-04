@@ -16,7 +16,7 @@ from recovery_fixtures import replay_event, replay_prefix, web_event
 from tool_kafka import acknowledged_producer, create_topics, read_snapshot, send_record
 
 p = argparse.ArgumentParser()
-p.add_argument('mode', choices=('prepare', 'suffix', 'tail', 'storage', 'decision', 'crash', 'capture-failed',
+p.add_argument('mode', choices=('prepare', 'initialize', 'suffix', 'tail', 'storage', 'decision', 'crash', 'capture-failed',
                                'capture-resumed', 'delta', 'final'))
 p.add_argument('--run', required=True)
 p.add_argument('--kafka', required=True)
@@ -109,7 +109,8 @@ def wait_redis():
 def redis_history():
     from redis import Redis
     with Redis.from_url(args.redis,decode_responses=True) as client:
-        states={key:json.loads(client.get(key)) for key in client.scan_iter(match=f'data06:{args.run}:user:*')}
+        from user_state_storage import load_user_state
+        states={key:load_user_state(client.get(key)) for key in client.scan_iter(match=f'data06:{args.run}:user:*')}
     actual=Counter(item['event_id'] for value in states.values() for item in value['history'])
     expected=Counter(row['event']['event_id'] for row in published() if row['expected']=='accepted')
     assert actual==expected and all(count==1 for count in actual.values()), (actual,expected)
@@ -188,7 +189,27 @@ else:
             os._exit(93)
         refined.publish_decisions=publish_then_exit
     try:
-        if args.mode == 'storage':
+        if args.mode == 'initialize':
+            from delta.tables import DeltaTable
+            from feature_history import HISTORY_SCHEMA
+            from redis_connection import connect_redis
+            from redis_recovery_ready import verify_and_publish
+            target = root / 'feature_history'
+            spark.createDataFrame([], HISTORY_SCHEMA).write.format('delta').mode('errorifexists').save(str(target))
+            table = spark.read.format('delta').load(str(target))
+            assert table.count() == 0
+            version = int(DeltaTable.forPath(spark, str(target)).history(1).first().version)
+            with connect_redis(args.redis, db=0) as client:
+                manifest = {'db': 0, 'run_id': args.run, 'replay_run_id': args.run, 'writers_paused': True,
+                    'redis_server_run_id': client.info('server')['run_id'],
+                    'checkpoint': os.getenv('DATA06_CHECKPOINT_ROOT', str(checkpoint)),
+                    'delta_versions': {'feature_history': version}, 'behavior_boundary': {'0': 0, '1': 0},
+                    'batch_publication_manifest': str(out / 'initial-batch.json'), 'expected': {},
+                    'empty_snapshot_verified': True, 'feature_history_rows': 0}
+                dump('initial-batch.json', {'feature_history': str(target), 'version': version})
+                dump('initial-manifest.json', manifest)
+                dump('initial-ready.json', verify_and_publish(client, manifest))
+        elif args.mode == 'storage':
             from checkpoint_paths import checkpoint_location, checkpoint_child, checkpoint_text
             location=checkpoint_location(root,'decision-spark-checkpoint')
             jvm=spark.sparkContext._jvm

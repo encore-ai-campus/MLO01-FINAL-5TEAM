@@ -10,6 +10,7 @@ from pathlib import Path
 from time import monotonic, time
 
 from pyspark.sql import SparkSession, functions as F
+from pyspark import SparkConf
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 
 from redis_connection import connect_redis
@@ -164,11 +165,17 @@ def spark_session(app_name, *, event_log_dir=None):
              .config('spark.sql.session.timeZone', 'UTC')
              .config('spark.sql.shuffle.partitions', '2')
              .config('spark.sql.adaptive.enabled', 'false'))
+    from spark_memory import LIMITS, memory_options
+    bounded = memory_options(explicit=dict(SparkConf().getAll()))
+    for key, value in bounded.items():
+        builder.config(key, value)
     if event_log_dir is not None:
         event_log_dir.mkdir(parents=True, exist_ok=True)
         builder.config('spark.eventLog.enabled', 'true').config('spark.eventLog.compress', 'false')
         builder.config('spark.eventLog.dir', event_log_dir.as_uri()).config('spark.eventLog.rolling.enabled', 'true')
     spark = builder.getOrCreate()
+    print('DATA06_DRIVER_METADATA_LIMITS ' + json.dumps({
+        key: spark.sparkContext.getConf().get(key) for key in LIMITS}), flush=True)
     spark.sparkContext.setLogLevel('WARN')
     return spark
 
