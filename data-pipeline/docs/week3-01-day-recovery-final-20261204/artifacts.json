@@ -1,0 +1,8 @@
+{
+  "run_id": "vm167day-582ef7cfc0",
+  "full_zip_filename": "01_세조건_장애복구_최종_20261204.zip",
+  "full_zip_bytes": 315099764,
+  "full_zip_sha256": "6ac851daff08809eb5138d3df74f1134a9fa59b04a0b4a0579aa44e449eb8cf0",
+  "vm_source_zip_sha256": "a283d7d1563e8c1e47d6c86b755ee9896b1c4c2be9aaf73d37f1ad4f09cd67cd",
+  "note": "Full ZIP stays outside Git; these are final reviewed projections, with fault qualification from the trial orchestrator."
+}
