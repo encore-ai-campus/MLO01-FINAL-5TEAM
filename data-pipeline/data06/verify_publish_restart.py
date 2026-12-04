@@ -194,7 +194,7 @@ else:
             from feature_history import HISTORY_SCHEMA
             from redis_connection import connect_redis
             from redis_recovery_ready import verify_and_publish
-            target = root / 'feature_history'
+            target = root / 'gold_session_feature'
             spark.createDataFrame([], HISTORY_SCHEMA).write.format('delta').mode('errorifexists').save(str(target))
             table = spark.read.format('delta').load(str(target))
             assert table.count() == 0
@@ -203,10 +203,10 @@ else:
                 manifest = {'db': 0, 'run_id': args.run, 'replay_run_id': args.run, 'writers_paused': True,
                     'redis_server_run_id': client.info('server')['run_id'],
                     'checkpoint': os.getenv('DATA06_CHECKPOINT_ROOT', str(checkpoint)),
-                    'delta_versions': {'feature_history': version}, 'behavior_boundary': {'0': 0, '1': 0},
+                    'delta_versions': {'gold_session_feature': version}, 'behavior_boundary': {'0': 0, '1': 0},
                     'batch_publication_manifest': str(out / 'initial-batch.json'), 'expected': {},
                     'empty_snapshot_verified': True, 'feature_history_rows': 0}
-                dump('initial-batch.json', {'feature_history': str(target), 'version': version})
+                dump('initial-batch.json', {'gold_session_feature': str(target), 'version': version})
                 dump('initial-manifest.json', manifest)
                 dump('initial-ready.json', verify_and_publish(client, manifest))
         elif args.mode == 'storage':
@@ -260,10 +260,10 @@ else:
                 assert all({k:v for k,v in row.items() if k!='decision_ms'}==
                            {k:v for k,v in copies[0].items() if k!='decision_ms'} for row in copies)
             counts={}
-            for name in ('bronze_behavior','silver_behavior','feature_history'):
+            for name in ('bronze_behavior','silver_behavior','gold_session_feature'):
                 frame=spark.read.format('delta').load(str(root/name));counts[name]=frame.count()
             silver=spark.read.format('delta').load(str(root/'silver_behavior'))
-            assert counts=={'bronze_behavior':16,'silver_behavior':16,'feature_history':10},counts
+            assert counts=={'bronze_behavior':16,'silver_behavior':16,'gold_session_feature':10},counts
             assert silver.select('behavior_partition','behavior_offset').distinct().count()==16
             dump('clean-physical-rows.json',rows)
             dump('redis-final.json',states)

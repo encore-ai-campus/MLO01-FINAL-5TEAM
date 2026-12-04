@@ -19,6 +19,7 @@ from pyspark.sql.types import LongType, StringType, StructField, StructType
 from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
 from delta_contract import RESULT, batch_replay_time, behavior_rows
 from feature_history import write_history
+from session_feature_tables import GOLD_TABLE, ensure_gold_ready
 from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
 from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
@@ -987,7 +988,7 @@ def write_action_contract(raw, clean_input, root, args):
     clean = clean.withColumn('_first', F.row_number().over(window)).where('_first = 1').drop('_first').persist()
     try:
         delta_merge(clean, action_table(root, clean_name), ('behavior_partition', 'behavior_offset'))
-        write_history(clean, action_table(root, 'feature_history'), run_id=args.run_id,
+        write_history(clean, action_table(root, GOLD_TABLE), run_id=args.run_id,
                       version=args.feature_version, price_bands=args.feature_price_bands,
                       dwell_cap_ms=args.feature_dwell_cap_ms, exists=delta_exists, merge=delta_merge)
     finally:
@@ -995,6 +996,7 @@ def write_action_contract(raw, clean_input, root, args):
 
 
 def delta_worker(spark, args, root):
+    ensure_gold_ready(lambda name: delta_exists(spark, action_table(root, name)))
     config = [args.feature_version, args.feature_price_bands, args.feature_dwell_cap_ms]
     if args.live_action_clock:
         config.append('actual-time-actions')

@@ -19,7 +19,7 @@
 
 `tests.test_session_lifecycle`은 저장된 배치 경계, 정확히30분, 월 경계, 같은 시각 반복, 열린 세션, 뒤처진 파티션, 이전 세션 삭제 시 새 포인터 보존을 검사한다. 관련 실제 Redis 회귀 시험과 이미지 import를 함께 실행한다.
 
-`verify_publish_restart.py initialize`는 실제 빈 Delta feature_history 버전0을 조회한 뒤, 전용 Redis에 최초 복구 완료 표시를 게시한다. 다른 VM의 드라이버가 같은 RustFS 체크포인트를 읽고 출력 직후·Spark 커밋 전 종료한 배치를 재실행하는 시험에서 사용한다.
+`verify_publish_restart.py initialize`는 실제 빈 Delta gold_session_feature 버전0을 조회한 뒤, 전용 Redis에 최초 복구 완료 표시를 게시한다. 다른 VM의 드라이버가 같은 RustFS 체크포인트를 읽고 출력 직후·Spark 커밋 전 종료한 배치를 재실행하는 시험에서 사용한다.
 
 팀 VM의 준비된 release에 `experiments/run_full_day_trigger_vm.py <release>`를 실행하면 같은119,424건·10배속을 가능한 한 빨리(0초),500ms,1초 순으로 재생한다. 전용 UUID 토픽/Redis/체크포인트만 쓰고 공용 서비스는 중단하지 않는다.
 

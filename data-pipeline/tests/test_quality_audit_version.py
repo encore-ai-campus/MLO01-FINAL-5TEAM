@@ -4,7 +4,7 @@ from unittest.mock import patch
 from mlops.quality_publication import load_audit,checked_versions
 class AuditVersionTest(unittest.TestCase):
  def test_complete_table_map_contract(self):
-  versions={'silver_behavior':7,'feature_history':12}
+  versions={'silver_behavior':7,'gold_session_feature':12}
   row={'run_id':'r','snapshot_id':'s','attempt':1,'delta_versions':versions}
   request={'run_id':'r','snapshot_id':'s','audit_attempt':1,'delta_versions':versions}
   with patch('mlops.quality_publication.object_bytes',return_value=(json.dumps(row).encode(),None)):

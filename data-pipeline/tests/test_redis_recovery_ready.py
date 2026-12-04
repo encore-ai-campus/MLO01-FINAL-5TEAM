@@ -12,7 +12,7 @@ from redis_connection import connect_redis
 def manifest(db=0):
     return {'db': db, 'writers_paused': True, 'run_id': 'ready-test', 'replay_run_id': 'ready-test' if db==0 else '',
             'checkpoint': '/outside/checkpoint', 'redis_server_run_id': 'unit-server',
-            'delta_versions': {'feature_history': 1},'live_state_policy':'retain_saved_state' if db==1 else None,
+            'delta_versions': {'gold_session_feature': 1},'live_state_policy':'retain_saved_state' if db==1 else None,
             'live_snapshot_checked':db==1,
             'behavior_boundary': {'0': 3}, 'batch_publication_manifest': '/outside/batch.json',
             'expected': {'rec:feat:session:sample': {'type': 'hash', 'subset': True,

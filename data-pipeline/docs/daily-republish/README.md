@@ -15,7 +15,7 @@ verify_daily_republish.py는 실제 daily_quality_batch.main을 호출한다. �
 - verification.json: S3 객체 키·SHA256·입력 규모·재게시 검증 결과
 - airflow-audit-fields.json: 정상 감사 원문에서 추출한 Airflow 대조용4필드. audit_attempt=감사 JSON의 attempt.
 
-이번 배치에서 실제 검사한 표는 silver_behavior 하나이며 delta_versions도 {"silver_behavior":0}만 담았다. feature_history를 검사했다고 게시하지 않는다. 이 버전은 이번 로컬에서 만든 고정 Delta의 실제 버전이며 팀 저장소 버전으로 간주하면 안 된다.
+이번 배치에서 실제 검사한 표는 silver_behavior 하나이며 delta_versions도 {"silver_behavior":0}만 담았다. gold_session_feature를 검사했다고 게시하지 않는다. 이 버전은 이번 로컬에서 만든 고정 Delta의 실제 버전이며 팀 저장소 버전으로 간주하면 안 된다.
 
 ## 재현
 mlo-data09-local:latest(Spark4.2/Delta4.4.1/Soda)에서 실제 검증 스크립트를 실행한다. /team=저장소, /samples=공용2%표본, /results=새 빈 결과 디렉터리, /sdk=boto3 런타임, /ivy=캐시. S3는 독립 adobe/s3mock:4.9.0이며 AWS_ENDPOINT_URL_S3=http://data0304-s3:9090, MODEL_BUCKET=daily-republish-local이다. 테스트용 자격증명만 쓰며 실제 AWS 자격증명을 사용하지 않는다. `python /team/data-pipeline/data09/verify_daily_republish.py`를 실행한다.

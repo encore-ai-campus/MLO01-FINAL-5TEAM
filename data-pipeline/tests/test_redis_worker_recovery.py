@@ -49,7 +49,7 @@ class WorkerRecoveryTests(unittest.TestCase):
             except BaseException as e:errors.append(repr(e))
         initial_manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
               'redis_server_run_id':client.info('server')['run_id'],'checkpoint':'/outside/kafka-boundary.json',
-              'delta_versions':{'feature_history':0},'behavior_boundary':{'0':0},
+              'delta_versions':{'gold_session_feature':0},'behavior_boundary':{'0':0},
               'batch_publication_manifest':'/outside/batch.json','expected':{},
               'empty_snapshot_verified':True,'feature_history_rows':0}
         if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
@@ -67,7 +67,7 @@ class WorkerRecoveryTests(unittest.TestCase):
                        'value':{'feature_revision':run+':0:0'}}} if failure_point=='record_session_positions' else {})
             manifest={'db':0,'run_id':run,'replay_run_id':run,'writers_paused':True,
               'redis_server_run_id':client.info('server')['run_id'],'checkpoint':'/outside/kafka-boundary.json',
-              'delta_versions':{'feature_history':0},'behavior_boundary':{'0':1 if expected else 0},
+              'delta_versions':{'gold_session_feature':0},'behavior_boundary':{'0':1 if expected else 0},
               'batch_publication_manifest':'/outside/batch.json','expected':expected,
               'empty_snapshot_verified':not expected,'feature_history_rows':1 if expected else 0}
             self.assertTrue(verify_and_publish(client,manifest)['ready'])
