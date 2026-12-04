@@ -275,10 +275,12 @@ def candidate_lock(bucket, registry_name, trial_id):
 
 
 def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, receipt, *, relation=None,
-                   relation_status=None, shared=False, report_bytes=None):
+                   relation_status=None, shared=False, report_bytes=None, experiment_name=None):
     """Publish a verified trial pointer and candidate under the selected registry ownership policy."""
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', trial_id):
         raise ValueError('Invalid trial ID')
+    if experiment_id is None and (not isinstance(experiment_name, str) or not experiment_name.strip()):
+        raise ValueError('An experiment ID or name is required')
     name = MODEL_KEYS.get(name, name)
     registry_name = REGISTRY_NAMES[name]
     tags = tags_for(name, receipt)
@@ -325,6 +327,15 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
     if candidate is not None and (version is None or candidate != str(version.version)):
         raise ValueError('A different candidate already awaits review')
     if version is None:
+        # Resolve the experiment only after immutable writes and candidate checks.
+        # A conflicting conditional S3 write must not leave an empty experiment.
+        if experiment_id is None:
+            try:
+                experiment_id = client.create_experiment(experiment_name)
+            except MlflowException as exc:
+                if exc.error_code != 'RESOURCE_ALREADY_EXISTS':
+                    raise
+                experiment_id = client.get_experiment_by_name(experiment_name).experiment_id
         run = client.create_run(experiment_id, tags={**tags, 'trial_id': trial_id})
         run_id = run.info.run_id
         try:
@@ -423,22 +434,16 @@ def main():
     training_files(args.model_name, args.training_folder, receipt, relation, report_bytes=report_bytes)
     import boto3
     import mlflow
-    from mlflow.exceptions import MlflowException
     uri = args.shared_tracking_uri or args.trial_tracking_uri
     mlflow.set_tracking_uri(uri)
     mlflow.set_registry_uri(uri)
     client = mlflow.MlflowClient(tracking_uri=uri, registry_uri=uri)
     experiment = 'bundle-verification-' + args.trial_id
-    try:
-        experiment_id = client.create_experiment(experiment)
-    except MlflowException as exc:
-        if exc.error_code != 'RESOURCE_ALREADY_EXISTS':
-            raise
-        experiment_id = client.get_experiment_by_name(experiment).experiment_id
-    result = register_trial(boto3.client('s3'), args.bucket, args.trial_id, client, experiment_id,
+    result = register_trial(boto3.client('s3'), args.bucket, args.trial_id, client, None,
                             args.model_name, args.training_folder, receipt,
                             relation=relation, relation_status=lambda expected: checked_relation() == expected,
-                            shared=bool(args.shared_tracking_uri), report_bytes=report_bytes)
+                            shared=bool(args.shared_tracking_uri), report_bytes=report_bytes,
+                            experiment_name=experiment)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
