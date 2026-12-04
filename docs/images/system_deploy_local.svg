@@ -71,7 +71,7 @@
     <text x="742" y="294" font-size="11" fill="#4B5563">동기 복제 · 장애 시 넘겨받음</text>
 
     <rect x="132" y="312" width="1220" height="30" rx="6" fill="#ECFDF5" stroke="#059669"/>
-    <text x="742" y="332" font-size="12.5"><tspan font-weight="600">Kafka 브로커 3대 · Redis 주·복제본 · Sentinel 3개</tspan> — 서로 다른 PC에 나눠 두며, PC 배치는 인프라 구조안에서 정함</text>
+    <text x="742" y="332" font-size="12.5"><tspan font-weight="600">Kafka 브로커 3대 · Redis 1대</tspan> — 서로 다른 PC에 나눠 두며, PC 배치는 인프라 구조안에서 정함</text>
 
     <rect x="888" y="256" width="212" height="48" rx="6" fill="#ECFDF5" stroke="#059669" stroke-dasharray="5 3"/>
     <text x="994" y="276" font-weight="600">PostgreSQL 주 서버</text>
@@ -131,7 +131,7 @@
     <text x="40" y="744">· 저장소(Kafka, Redis, PostgreSQL, 객체 저장소)는 Kubernetes 밖에서 가상 머신에 직접 설치하고 서비스 자동 시작으로 띄운다. Kubernetes가 멈춰도 저장소는 영향을 받지 않는다.</text>
     <text x="40" y="766">· PostgreSQL 주 1대와 대기 2대(점선 상자)는 Patroni로 자동 전환한다. 저장소를 PC마다 나눠 두어, PC 한 대가 꺼져도 저장소가 한꺼번에 멈추지 않는다.</text>
     <text x="40" y="788">· 진입 컨트롤러, 화면 서버, 추천·구매 전환 예측 API는 2개씩 서로 다른 PC에 둔다. 사용자는 두 진입 컨트롤러가 함께 갖는 가상 주소로 접속한다.</text>
-    <text x="40" y="810">· AWS를 켠 기간에는 AWS의 화면 서버·API가 VPN으로 이 저장소에 닿고, 노트북의 화면 서버·API는 개발·시험에만 쓴다. 실시간 갱신 작업의 위치는 구조안에서 정한다.</text>
+    <text x="40" y="810">· AWS를 켠 기간에는 AWS의 화면 서버·API가 VPN으로 이 저장소에 닿고, 노트북의 화면 서버·API는 개발·시험에만 쓴다. 실시간 Spark 작업은 노트북에 둔다.</text>
     <text x="40" y="832">· VPN 연결 지점은 AWS와 노트북 양쪽에 2개씩, 서로 다른 서버·PC에 두어 하나가 꺼져도 연결이 이어진다.</text>
   </g>
 
