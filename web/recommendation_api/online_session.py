@@ -1,5 +1,6 @@
 """Read one recommendation's online inputs from the DE feature store."""
 
+import asyncio
 import json
 import logging
 import math
@@ -10,14 +11,18 @@ from redis.exceptions import RedisError, WatchError
 from online_features import (
     OnlineFeatureReadError,
     OnlineFeatureValueError,
+    RedisNotReadyError,
     build_team_prior_interest,
+    check_redis_recovery_ready,
     compute_feature_read_at,
     is_action_applied,
+    is_redis_timeout,
     parse_session_events,
     read_current_session,
     read_session_features,
 )
 from serving_tasks import PersonalizationSkipped
+from pg_retry import request_deadline
 
 
 logger = logging.getLogger('uvicorn.error')
@@ -316,18 +321,29 @@ async def read_session_inputs(request, payload, bundle):
         user = payload.get('user_id') or None
         store = request.app.state.online_stores[db]
         definition = request.app.state.feature_definition_version
-        for attempt in range(2):
-            try:
-                rows = await _read_consistent(store, payload, key, user, run, at, definition)
-                return _build_snapshot(payload, *rows, user, run, at)
-            except WatchError:
-                if attempt:
-                    raise PersonalizationSkipped('session_changed') from None
+        deadline = request_deadline(request, getattr(request.app.state, 'request_timeout', 4.5))
+        async with asyncio.timeout_at(deadline):
+            identity = await check_redis_recovery_ready(store, replay_run_id=run)
+            for attempt in range(2):
+                try:
+                    rows = await _read_consistent(store, payload, key, user, run, at, definition)
+                    # A reconnect during the reads must not approve a mixed snapshot.
+                    if await check_redis_recovery_ready(store, replay_run_id=run) != identity:
+                        raise RedisNotReadyError('Redis restarted during the session read')
+                    return {**_build_snapshot(payload, *rows, user, run, at), 'redis_run_id': identity}
+                except WatchError:
+                    if attempt:
+                        raise PersonalizationSkipped('session_changed') from None
+    except RedisNotReadyError as exc:
+        raise PersonalizationSkipped('redis_not_ready') from exc
+    except TimeoutError:
+        raise
     except OnlineFeatureValueError as exc:
         logger.warning('online_feature_value_error error=%s', exc)
         raise PersonalizationSkipped('invalid_session_features') from exc
     except (OnlineFeatureReadError, RedisError, OSError) as exc:
-        raise PersonalizationSkipped('feature_store_unavailable') from exc
+        reason = 'redis_timeout' if is_redis_timeout(exc) else 'feature_store_unavailable'
+        raise PersonalizationSkipped(reason) from exc
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         logger.warning('invalid_session_features error=%s', type(exc).__name__)
         raise PersonalizationSkipped('invalid_session_features') from exc

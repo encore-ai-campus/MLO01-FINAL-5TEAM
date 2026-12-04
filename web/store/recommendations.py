@@ -134,8 +134,10 @@ def recommendations(request):
                     context["replay_run_id"] = clock.run_id
                 if clock.run_id is not None or "raw_session_id" in context:
                     context["replay_at"] = clock.at.isoformat()
-            except ReplayClockUnavailable:
+            except ReplayClockUnavailable as exc:
                 context["replay_status"] = "clock_unavailable"
+                if exc.failure_reason == "redis_timeout":
+                    context["clock_failure_reason"] = "redis_timeout"
         elif context:
             context["replay_status"] = "clock_unavailable"
         payload = internal_request("/internal/recommendations", request_id, context,

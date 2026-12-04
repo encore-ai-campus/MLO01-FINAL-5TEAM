@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 
 from .projection import redis_client
 
@@ -12,7 +12,9 @@ CURRENT_CLOCK_KEY = "rec:clock:current"
 
 
 class ReplayClockUnavailable(Exception):
-    pass
+    def __init__(self, *args, failure_reason=None):
+        super().__init__(*args)
+        self.failure_reason = failure_reason
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,8 @@ def _read_current_clock(client) -> ReplayClock:
         store = client if client is not None else redis_client()
         fields = store.hgetall(CURRENT_CLOCK_KEY)
     except (RedisError, UnicodeError) as exc:
-        raise ReplayClockUnavailable("현재 재생 상태를 읽을 수 없습니다.") from exc
+        reason = "redis_timeout" if isinstance(exc, RedisTimeoutError) else None
+        raise ReplayClockUnavailable("현재 재생 상태를 읽을 수 없습니다.", failure_reason=reason) from exc
 
     status = fields.get("status")
     if not fields or status == "no_replay":
@@ -62,9 +65,14 @@ def read_clock(request, *, client=None) -> ReplayClock:
     if not hasattr(request, "_store_replay_clock"):
         try:
             request._store_replay_clock = _read_current_clock(client)
-        except ReplayClockUnavailable:
+        except ReplayClockUnavailable as exc:
             request._store_replay_clock = None
+            request._store_replay_clock_failure = exc
             raise
     if request._store_replay_clock is None:
-        raise ReplayClockUnavailable("이 요청에서 재생 상태를 읽을 수 없습니다.")
+        original = getattr(request, "_store_replay_clock_failure", None)
+        raise ReplayClockUnavailable(
+            "이 요청에서 재생 상태를 읽을 수 없습니다.",
+            failure_reason=getattr(original, "failure_reason", None),
+        ) from original
     return request._store_replay_clock

@@ -284,7 +284,7 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
                  "replay_at": body["occurred_at"], "expected_session_id": body["session_id"],
                  "expected_writer_run_id": "verify204"}
         state = {"status": "applied", "can_check_coupon": True,
-                 "session_id": body["session_id"], "writer_run_id": "verify204"}
+                 "session_id": body["session_id"], "writer_run_id": "verify204", "redis_run_id": "redis-205"}
         return app, body, result, query, state
 
     async def test_coupon_read_only_retry_and_only_one_http_claim(self):
@@ -297,7 +297,7 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
             if "SET coupon_shown = TRUE" in sql:
                 attempts += 1
                 if attempts <= 2:
-                    await original(conn, "BEGIN READ ONLY")
+                    await original(conn, "SET TRANSACTION READ ONLY")
             return await original(conn, sql, *args, **kwargs)
 
         with patch.object(screen_state, "_state", AsyncMock(return_value=state)) as check_state:
@@ -308,11 +308,55 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["prediction_id"], prediction["prediction_id"])
         self.assertIsNone(repeated["prediction_id"])
         self.assertEqual(attempts, 3)
-        self.assertEqual(check_state.await_count, 4)
+        # Every attempt rechecks after acquiring the DB; successful claims also recheck before commit.
+        self.assertEqual(check_state.await_count, 10)
         stored = await self.rows(body)
         self.assertEqual(len(stored), 1)
         self.assertTrue(stored[0][3])
         self.assertIsNotNone(stored[0][4])
+
+    async def test_coupon_recovery_or_purchase_change_rolls_back_autocommit_update(self):
+        for changed in ({"status": "unavailable", "can_check_coupon": False},
+                        {"redis_run_id": "redis-after-restart"}, {"can_check_coupon": False}):
+            with self.subTest(changed=changed):
+                app, body, prediction, query, state = await self.coupon()
+                async with app.state.conversion_pool.connection() as conn:
+                    self.assertTrue(conn.autocommit)
+                checks = AsyncMock(side_effect=[state, state, {**state, **changed}])
+                with patch.object(screen_state, '_state', checks):
+                    status, result = await http_post(app, '/internal/screen/coupon', query)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['status'], 'unavailable')
+                self.assertIsNone(result['prediction_id'])
+                stored = (await self.rows(body))[0]
+                self.assertIsNone(stored[3])
+                self.assertIsNone(stored[4])
+                # A failed Redis fence must leave the original claim available after recovery.
+                with patch.object(screen_state, '_state', AsyncMock(return_value=state)):
+                    status, recovered = await http_post(app, '/internal/screen/coupon', query)
+                self.assertEqual(status, 200)
+                self.assertEqual(recovered['prediction_id'], prediction['prediction_id'])
+
+    async def test_coupon_deadline_during_final_redis_check_rolls_back_update(self):
+        app, body, _, query, state = await self.coupon()
+        # Allow the real pool check and SQL to finish before blocking the final Redis check.
+        app.state.request_timeout = 1
+        calls = 0
+
+        async def redis_check(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                await asyncio.Event().wait()
+            return state
+
+        with patch.object(screen_state, '_state', redis_check):
+            status, _ = await http_post(app, '/internal/screen/coupon', query)
+        self.assertEqual(status, 503)
+        self.assertEqual(calls, 3)
+        stored = (await self.rows(body))[0]
+        self.assertIsNone(stored[3])
+        self.assertIsNone(stored[4])
 
     async def test_coupon_commit_loss_does_not_issue_coupon_twice(self):
         app, body, _, query, state = await self.coupon()

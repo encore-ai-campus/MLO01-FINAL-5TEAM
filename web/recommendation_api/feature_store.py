@@ -1,5 +1,6 @@
 """Open worker-local async clients for replay (DB 0) and live features (DB 1)."""
 
+import math
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
@@ -11,6 +12,13 @@ from redis.asyncio.sentinel import Sentinel
 from redis.backoff import NoBackoff
 
 
+def _seconds(name, default):
+    value = float(os.getenv(name, default))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f'{name} must be finite and positive')
+    return value
+
+
 @asynccontextmanager
 async def feature_clients():
     address = os.environ.get("REC_FEATURE_REDIS_URL")
@@ -19,8 +27,14 @@ async def feature_clients():
         yield {}
         return
 
-    options = dict(decode_responses=True, socket_connect_timeout=1, socket_timeout=1,
-                   retry=Retry(NoBackoff(), 0))
+    options = dict(
+        decode_responses=True,
+        socket_connect_timeout=_seconds('REC_FEATURE_REDIS_CONNECT_TIMEOUT_S', '1'),
+        socket_timeout=_seconds('REC_FEATURE_REDIS_SOCKET_TIMEOUT_S', '1'),
+        socket_keepalive=True,
+        health_check_interval=_seconds('REC_FEATURE_REDIS_HEALTH_CHECK_INTERVAL_S', '15'),
+        retry=Retry(NoBackoff(), 0),
+    )
     async with AsyncExitStack() as resources:
         if endpoints:
             nodes = []

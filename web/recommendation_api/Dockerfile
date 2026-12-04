@@ -2,7 +2,7 @@ FROM scratch AS team_model
 ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#87246a591425513b41c2f8a2736f5d76d98ff163 /
 
 FROM python:3.12-slim
-ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline
+ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline:/opt/team/data-pipeline/data06
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 WEB_CONCURRENCY=2 REC_DB_POOL_MIN=2 REC_DB_POOL_MAX=4 REC_RANK_CONCURRENCY=4 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 WORKDIR /app
@@ -19,6 +19,8 @@ COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
 COPY --from=team_model /ml/rec_model/inference.py /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
 COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates
 COPY --from=team_model /ml/rec_model/data_prep/team_sessions.py /opt/team/ml/rec_model/data_prep/
+COPY --from=feature_reader /online_features/ /opt/team/data-pipeline/data06/online_features/
+COPY --from=feature_reader /redis_connection.py /opt/team/data-pipeline/data06/
 COPY online_features/ ./online_features/
 COPY feature_store.py online_session.py online_candidates.py online_ranking.py replay_request_generator.py ./
 COPY fallback_popularity.py fallback_base.json fallback_base.json.sha256 ./
