@@ -17,6 +17,7 @@ from online_features.daily_interest import daily_interest, read_events, publish_
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint, checkpoint_child, checkpoint_names, checkpoint_text
 from user_state_storage import load_user_state
+from session_lifecycle import session_safety_ttl
 
 
 def pinned_interest_rows(spark, manifest, run_id):
@@ -126,7 +127,7 @@ def restore_current_sessions(client, run_id, users, positions, ttl):
                              purchased=int(state['session_purchased']),
                              feature_revision=f"{run_id}:{state['origin_partition']}:{state['origin_offset']}")
             pipe.hset(prefix + key, mapping=value)
-            pipe.persist(prefix + key)
+            pipe.expire(prefix + key, ttl)
         pipe.execute()
 
 
@@ -221,7 +222,7 @@ def restore(spark, args, root):
 
     # Publishers and Redis workers must be paused for this local replacement.
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=10, db=0) as client:
-        ttl = args.session_safety_ttl_seconds or 3600
+        ttl = session_safety_ttl(args)
         if interest and parse_time(interest['available_at']) > parse_time(
                 client.hget(f'rec:clock:{args.run_id}', 'replay_time_utc') or args.replay_time):
             raise ValueError('Interest snapshot is not yet available at the restore time')
@@ -276,7 +277,8 @@ def main():
     cli.add_argument('--batch-manifest', type=Path, help='Original batch Delta version and selection time')
     cli.add_argument('--feature-definition-version', default='1')
     cli.add_argument('--replay-time')
-    cli.add_argument('--session-safety-ttl-seconds', type=int, help='Rebuild 19-2 lists when restoring Redis')
+    cli.add_argument('--session-safety-ttl-seconds', type=int, help='Wall-clock safety bound, at least 3600 seconds')
+    cli.add_argument('--replay-speed', type=float)
     cli.add_argument('--prediction-topic')
     cli.add_argument('--prediction-completed-offsets', help='Last completed Redis batch end offsets, exclusive')
     cli.add_argument('--prediction-input-calculator')
@@ -284,6 +286,10 @@ def main():
     cli.add_argument('--replay-prediction-permille', type=int, default=100)
     cli.add_argument('--kafka', default='kafka:9092')
     args = cli.parse_args()
+    try:
+        args.session_safety_ttl_seconds = session_safety_ttl(args)
+    except ValueError as error:
+        cli.error(str(error))
     if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.recover_redis.exists():
         cli.error('Use a lowercase run ID and a new recovery receipt file')
     if args.batch_history and not args.replay_time:

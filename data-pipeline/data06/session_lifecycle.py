@@ -1,13 +1,38 @@
 """Delete serving sessions only behind a fully applied decision-batch boundary.
 
 The cutoff comes from Spark's persisted *prior-batch* watermark minus allowed
-lateness. Wall-clock TTL must not close an open/paused replay session.
+lateness. A generous wall-clock TTL is only the final memory safety bound.
 """
 import json
+import math
+import os
 from datetime import datetime, timezone
 
 GAP_MS = 1_800_000
 DEFAULT_SAFETY_TTL_SECONDS = 3600
+
+
+def session_safety_ttl(args):
+    """Two replay days by default, with at least one wall-clock hour of grace.
+
+    Explicit seconds are wall-clock seconds. Bootstrap/recovery must use the
+    same speed and override as the writer. A pause beyond this bound requires
+    recovery; TTL never replaces the normal event-time cleanup boundary.
+    """
+    explicit = getattr(args, 'session_safety_ttl_seconds', None)
+    if explicit is not None:
+        if type(explicit) is not int or explicit < DEFAULT_SAFETY_TTL_SECONDS:
+            raise ValueError('Session safety TTL must be at least 3600 wall-clock seconds')
+        return explicit
+    speed = getattr(args, 'replay_speed', None)
+    if speed is None:
+        speed = os.getenv('DATA06_REPLAY_SPEED') or 1
+    if getattr(args, 'live_action_clock', False):
+        speed = 1
+    speed = float(speed)
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError('Replay speed must be finite and positive')
+    return max(DEFAULT_SAFETY_TTL_SECONDS, math.ceil(2 * 86400 / speed))
 
 
 def batch_boundary(spark, checkpoint, batch_id, topic, allowed_lateness_seconds):
@@ -35,10 +60,8 @@ def retain_sessions(client, run_id, events):
             member = json.dumps([session, redis_message_key(event)], separators=(',', ':'))
             last_ms = int(parse_time(event.event_time).timestamp() * 1000)
             pipe.zadd(f'data06:{run_id}:session_gc', {member: last_ms + GAP_MS}, gt=True)
-            key = 'rec:feat:session:' + session
-            for suffix in ('', ':actions', ':recent', ':events'):
-                pipe.persist(key + suffix)
-            pipe.persist('rec:feat:current_session:' + redis_message_key(event))
+            # The atomic state writer already extended the safety TTL. The GC
+            # index must not remove that TTL or refresh it on duplicate replay.
         pipe.execute()
 
 

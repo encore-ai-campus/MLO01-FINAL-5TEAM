@@ -69,12 +69,12 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertEqual(cleanup_sessions(self.client, RUN, {'cutoff_ms': cutoff, 'origin_end_offsets': {'0': 3}}), 1)
         self.assertEqual(self.client.hget('rec:feat:current_session:web-contract', 'session_id'), 'web:second')
 
-    def test_paused_open_session_does_not_expire_by_wall_clock(self):
+    def test_open_session_has_positive_safety_ttl_without_early_gc(self):
         row = event(1)
         key = self.retained(row)
-        self.assertEqual(self.client.ttl(key), -1)
-        self.assertEqual(self.client.ttl(key + ':events'), -1)
-        self.assertEqual(self.client.ttl('rec:feat:current_session:web-contract'), -1)
+        self.assertGreater(self.client.ttl(key), 0)
+        self.assertGreater(self.client.ttl(key + ':events'), 0)
+        self.assertGreater(self.client.ttl('rec:feat:current_session:web-contract'), 0)
         self.assertEqual(cleanup_sessions(self.client, RUN, None), 0)
 
     def test_month_boundary_exact_thirty_minutes_same_visit(self):

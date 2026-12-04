@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import event_schema as fields
 from redis_contract import parse_time
+from session_lifecycle import session_safety_ttl
 
 
 ACTION_TYPES = ('view', 'cart')
@@ -16,7 +17,7 @@ SESSION_GAP_MS = 30 * 60 * 1000
 
 def serving_requests(args):
     return (ConversionRequests(args) if args.prediction_topic else
-            SimpleNamespace(ttl=args.session_safety_ttl_seconds or 3600, publish=lambda *args: False))
+            SimpleNamespace(ttl=session_safety_ttl(args), publish=lambda *args: False))
 
 
 def session_id_after(session_id, last_ms, event_id, event_ms):
@@ -108,23 +109,23 @@ def restore_session_lists(client, run_id, users, ttl):
             available = state.get('available_at') or client.hget(f'rec:clock:{run_id}', 'replay_time_utc')
             if available:
                 pipe.hset(key, 'available_at', available)
-            pipe.persist(key)
+            pipe.pexpireat(key, expires_ms)
             pipe.delete(list_key)
             if actions:
                 pipe.rpush(list_key, *(json.dumps(action) for action in actions))
-                pipe.persist(list_key)
+                pipe.pexpireat(list_key, expires_ms)
             recent = list(dict.fromkeys(str(row['product_id']) for row in reversed(state['history'])
                                         if row['event_type'] == 'view'
                                         and row['session_start_event_id'] == state['features']['session_start_event_id']))[:20]
             pipe.delete(key + ':recent')
             if recent:
                 pipe.rpush(key + ':recent', *recent)
-                pipe.persist(key + ':recent')
+                pipe.pexpireat(key + ':recent', expires_ms)
             pipe.delete(key + ':events')
             history = session_events(state, state['features']['session_start_event_id'])
             if history:
                 pipe.rpush(key + ':events', *(json.dumps(row) for row in history))
-                pipe.persist(key + ':events')
+                pipe.pexpireat(key + ':events', expires_ms)
         pipe.execute()
 
 
@@ -141,7 +142,7 @@ class ConversionRequests:
         self.topic = args.prediction_topic
         self.version = args.prediction_input_version
         self.permille = args.replay_prediction_permille
-        self.ttl = args.session_safety_ttl_seconds
+        self.ttl = session_safety_ttl(args)
         self.fail_before_publish = getattr(args, 'fail', '') == 'prediction-before-publish'
 
     def publish(self, run_id, event, session_id, actions):

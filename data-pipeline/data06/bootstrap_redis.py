@@ -14,6 +14,7 @@ from refined import next_user_state
 from stream import spark_session
 from event_schema import legacy_event_columns
 from recent_actions import actions_from_history, restore_session_lists
+from session_lifecycle import session_safety_ttl
 from checkpoint_paths import checkpoint_location, checkpoint_child, checkpoint_exists
 from online_features.daily_interest import daily_interest, publish_for_recovery
 
@@ -75,7 +76,7 @@ def materialize_seed(client, run_id, users, at, ttl):
         client.hset(pointer, mapping={'session_id': state['features']['session_start_event_id'],
             'last_accepted_at': state['event_time'], 'purchased': int(state['session_purchased']),
             'feature_revision': ''})
-        client.persist(pointer)
+        client.expire(pointer, ttl)
     return len(active)
 
 
@@ -125,7 +126,7 @@ def bootstrap(spark, args, root):
             raise ValueError('Pause the replay clock at the bootstrap start')
         client.hset(f'rec:clock:{args.run_id}', 'replay_time_utc', replay_time)
         materialize_seed(client, args.run_id, users, args.start,
-                         getattr(args, 'session_safety_ttl_seconds', 3600))
+                         session_safety_ttl(args))
         values = {user_key(args.run_id, user): state for user, state in users.items()}
         batch_manifest = None
         if args.batch_history:
@@ -159,9 +160,14 @@ def main():
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--redis-url')
     parser.add_argument('--batch-history', type=Path)
-    parser.add_argument('--session-safety-ttl-seconds', type=int, default=3600)
+    parser.add_argument('--session-safety-ttl-seconds', type=int)
+    parser.add_argument('--replay-speed', type=float)
     parser.add_argument('--feature-definition-version', default='1')
     args = parser.parse_args()
+    try:
+        args.session_safety_ttl_seconds = session_safety_ttl(args)
+    except ValueError as error:
+        parser.error(str(error))
     if not re.fullmatch(r'[a-z0-9-]+', args.run_id) or args.start.utcoffset() is None:
         parser.error('Provide a lowercase run ID and a timezone-aware replay start')
     spark = spark_session('data-redis-bootstrap')

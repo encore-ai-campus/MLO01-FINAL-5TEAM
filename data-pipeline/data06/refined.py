@@ -584,18 +584,18 @@ if #KEYS > 1 then
     end
     redis.call('DEL', KEYS[3])
     for _, action in ipairs(actions) do redis.call('RPUSH', KEYS[3], action) end
-    redis.call('PERSIST', KEYS[2])
-    if #actions > 0 then redis.call('PERSIST', KEYS[3]) end
+    redis.call('PEXPIREAT', KEYS[2], expires)
+    if #actions > 0 then redis.call('PEXPIREAT', KEYS[3], expires) end
     redis.call('DEL', KEYS[6])
     for _, item in ipairs(recent) do redis.call('RPUSH', KEYS[6], item) end
-    if #recent > 0 then redis.call('PERSIST', KEYS[6]) end
+    if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
     redis.call('DEL', KEYS[12])
     for _, event in ipairs(cjson.decode(ARGV[21])) do redis.call('RPUSH', KEYS[12], event) end
-    redis.call('PERSIST', KEYS[12])
+    redis.call('PEXPIREAT', KEYS[12], expires)
     -- An older visit remains readable until the global late cutoff is safe.
     redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
                'feature_revision', ARGV[9], 'last_accepted_at', ARGV[11], 'purchased', ARGV[10])
-    redis.call('PERSIST', KEYS[4])
+    redis.call('PEXPIREAT', KEYS[4], expires)
     if day_notice then redis.log(redis.LOG_WARNING, 'interest_day: ' .. day_notice) end
 end
 redis.call('SET', KEYS[1], ARGV[4])
@@ -699,7 +699,7 @@ if ARGV[4] ~= '' then
     if session_changed or ARGV[6] == '1' then redis.call('HSET', KEYS[1], 'purchased', ARGV[6]) end
 end
 redis.call('HSET', KEYS[1], 'processed_position', ARGV[1] .. ARGV[2])
-redis.call('PERSIST', KEYS[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return 1
 """
 
@@ -1143,6 +1143,11 @@ def main():
     parser.add_argument('--fail', choices=('decision-after-publish', 'decision-partial-publish', 'redis-after-first', 'prediction-before-publish',
                                            'delta-before-write', 'delta-after-write'))
     args = parser.parse_args()
+    from session_lifecycle import session_safety_ttl
+    try:
+        args.session_safety_ttl_seconds = session_safety_ttl(args)
+    except ValueError as error:
+        parser.error(str(error))
     if any((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version)) and (
             not all((args.prediction_topic, args.prediction_input_calculator, args.prediction_input_version,
                      args.session_safety_ttl_seconds)) or args.session_safety_ttl_seconds < 1
@@ -1150,7 +1155,7 @@ def main():
             or args.trace_revisions):
         parser.error('19-2 requires a separate prediction topic, calculator, version and positive safety TTL on Redis')
     if args.session_safety_ttl_seconds is not None and args.session_safety_ttl_seconds < 1:
-        parser.error('Session safety TTL must be positive; default without prediction is 3600 seconds')
+        parser.error('Session safety TTL must be at least 3600 wall-clock seconds')
     if not 0 <= args.replay_prediction_permille <= 1000:
         parser.error('Replay prediction sampling must be between 0 and 1000 permille')
     if args.live_action_clock and args.decision_state_store != 'spark':
