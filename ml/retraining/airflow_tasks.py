@@ -4,7 +4,7 @@ import os
 
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
-    utc, validate_training_input,
+    replay_identity, utc, validate_training_input,
 )
 
 
@@ -29,11 +29,18 @@ def claim_training_cutoff(context, selected):
     frozen = {**context, "cutoff_utc": cutoff}
     if frozen.get("previous_cutoff_utc") is not None:
         frozen["previous_cutoff_utc"] = utc(frozen["previous_cutoff_utc"]).isoformat()
-    # Deliberately exclude run/snapshot/sample IDs from the key: changing them
-    # must not allow a second run at the same cutoff.
+    replay = replay_identity(context, selected)
+    # Keep the original key as an immutable format guard. A legacy claim blocks
+    # conversion to replay-scoped records; scoped records block legacy callers.
+    # Neither migration nor record deletion is performed by the worker.
     key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
-    put_once(boto3.client("s3"), bucket, key,
-             encode({"request": frozen, "selection": selected}))
+    client = boto3.client("s3")
+    if replay is not None:
+        put_once(client, bucket, key, encode({"format": "replay-scoped-v1"}))
+        key = f"{prefix}/{model}/training-cutoffs/replays/{replay}/{cutoff}.json"
+    # Changing the training run/snapshot/sample within one replay cannot bypass
+    # the immutable model/cutoff claim. The publishing prefix stays unchanged.
+    put_once(client, bucket, key, encode({"request": frozen, "selection": selected}))
 
 
 def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):

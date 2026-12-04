@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
 
 from ml.retraining.airflow_tasks import add_model_tasks, claim_training_cutoff
-from ml.retraining.steps import load_targets
+from ml.retraining.steps import load_targets, run_inputs, validate_training_input
 from ml.retraining.tests.test_steps import quality, request, selection
 
 
@@ -148,6 +148,169 @@ class CutoffClaimsTests(unittest.TestCase):
             worker.train.assert_not_called()
             worker.build_relations.assert_not_called()
         self.client.assert_not_called()
+
+    def replay_claim(self, replay, run_id, model="rec_model", **changes):
+        context = {**request(model), "run_id": run_id, "replay_run_id": replay,
+                   "previous_cutoff_utc": None, **changes}
+        selected = {**selection(context), "replay_run_id": replay}
+        validate_training_input(context, selected)
+        claim_training_cutoff(context, selected)
+        return context, selected
+
+    def test_replay_restart_preserves_previous_claim_for_both_models(self):
+        for model in ("rec_model", "conversion_model"):
+            self.replay_claim("rehearsal", "first", model)
+            before = dict(self.objects.objects)
+            self.replay_claim("demo", "second", model)
+            self.assertTrue(all(self.objects.objects[k] == v for k, v in before.items()))
+            with self.assertRaises(ValueError):
+                self.replay_claim("demo", "third", model)
+        self.assertEqual(len(self.objects.objects), 6)
+        self.assertTrue(all("/training-cutoffs/" in key for _, key in self.objects.objects))
+
+    def test_scoped_retry_reuses_claim_and_rejects_changed_input(self):
+        context, selected = self.replay_claim("demo", "first")
+        before = dict(self.objects.objects)
+        self.replay_claim("demo", "first", cutoff_utc="2019-11-15T00:00:00+00:00")
+        self.assertEqual(self.objects.objects, before)
+        for key, value in (("code_version", "b" * 40), ("snapshot_id", "changed"),
+                           ("sample_version", "changed"), ("current_version", "changed")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                claim_training_cutoff({**context, key: value}, selected)
+        with self.assertRaises(ValueError):
+            claim_training_cutoff(context, {**selected, "last_training_event_utc": "2019-11-13T00:00:00Z"})
+        self.assertEqual(self.objects.objects, before)
+
+    def test_missing_or_mismatched_replay_evidence_stops_before_write(self):
+        for requested, supplied in (("demo", None), (None, "demo"), ("demo", "other"),
+                                    ("../demo", "../demo"), ("", ""), (None, None)):
+            with self.subTest(requested=requested, supplied=supplied):
+                context = {**request("rec_model"), "replay_run_id": requested}
+                selected = {**selection(context), "replay_run_id": supplied}
+                with self.assertRaisesRegex(ValueError, "replay_run_id"):
+                    validate_training_input(context, selected)
+                with self.assertRaisesRegex(ValueError, "replay_run_id"):
+                    claim_training_cutoff(context, selected)
+        self.client.assert_not_called()
+
+    def test_legacy_claim_cannot_be_bypassed_by_adding_replay_identity(self):
+        self.prepare("rec_model", "legacy")
+        before = dict(self.objects.objects)
+        with self.assertRaises(ValueError):
+            self.replay_claim("new", "new")
+        self.assertEqual(self.objects.objects, before)
+
+    def test_scoped_claim_cannot_be_bypassed_by_omitting_replay_identity(self):
+        self.replay_claim("demo", "first")
+        before = dict(self.objects.objects)
+        with self.assertRaises(ValueError):
+            self.prepare("rec_model", "legacy")
+        self.assertEqual(self.objects.objects, before)
+
+    def test_same_replay_concurrent_runs_keep_one_owner(self):
+        def claim(n):
+            try:
+                self.replay_claim("demo", f"run-{n}")
+                return n
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            winners = [v for v in pool.map(claim, range(16)) if v is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(len(self.objects.objects), 2)
+
+    def test_scoped_claim_lost_response_is_retryable(self):
+        original = self.objects.put_object
+        def lose_response(**kwargs):
+            original(**kwargs)
+            if "/replays/" in kwargs["Key"]:
+                raise ConnectionError("lost response")
+        with patch.object(self.objects, "put_object", side_effect=lose_response):
+            with self.assertRaises(ConnectionError):
+                self.replay_claim("demo", "first")
+        self.replay_claim("demo", "first")
+        with self.assertRaises(ValueError):
+            self.replay_claim("demo", "another")
+
+    def test_restart_does_not_silently_clear_previous_cutoff(self):
+        spec = {**request("rec_model"), "replay_run_id": "demo",
+                "previous_cutoff_utc": "2019-11-15T00:00:00Z"}
+        with self.assertRaisesRegex(ValueError, "Duplicate or older"):
+            run_inputs(spec, quality(), load_targets())
+        context = run_inputs({**spec, "previous_cutoff_utc": None}, quality(), load_targets())
+        self.assertIsNone(context["previous_cutoff_utc"])
+
+    def test_guard_write_lost_response_does_not_allow_legacy_fallback(self):
+        original = self.objects.put_object
+        def lose_response(**kwargs):
+            original(**kwargs)
+            raise ConnectionError("lost guard response")
+        with patch.object(self.objects, "put_object", side_effect=lose_response):
+            with self.assertRaises(ConnectionError):
+                self.replay_claim("demo", "first")
+        with self.assertRaises(ValueError):
+            self.prepare("rec_model", "fallback")
+        self.replay_claim("demo", "first")
+
+    def test_gate_and_prepare_pass_verified_replay_without_training(self):
+        for model in ("rec_model", "conversion_model"):
+            functions, worker, sdk = self.graph(model)
+            worker.training_input.side_effect = lambda c: {**selection(c), "replay_run_id": c["replay_run_id"]}
+            for replay, run in (("rehearsal", "one"), ("demo", "two")):
+                spec = {**request(model), "run_id": run, "replay_run_id": replay,
+                        "previous_cutoff_utc": None,
+                        "evaluation_period_utc": ["2019-11-19T00:00:00Z", "2019-11-22T00:00:00Z"]}
+                with patch.dict(sys.modules, {"airflow.sdk": sdk}):
+                    context = functions["gate"](spec, {**quality(), "run_id": run}, load_targets())
+                selected = functions["prepare"](context)
+                self.assertEqual(selected["replay_run_id"], replay)
+            worker.train.assert_not_called()
+            worker.build_relations.assert_not_called()
+
+    def frozen_provider(self, replay):
+        from ml.retraining.tests.test_recommendation_inputs import FrozenInputTests
+
+        fixture = FrozenInputTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.spec["selection"]["replay_run_id"] = replay
+        return fixture, fixture.refresh()
+
+    def test_file_adapter_keeps_replay_identity_through_gate_prepare_and_retry(self):
+        fixture, provider = self.frozen_provider("rehearsal")
+        functions, worker, sdk = self.graph("rec_model")
+        worker.training_input.side_effect = provider.training_input
+        spec = {**fixture.context, "replay_run_id": "rehearsal", "previous_cutoff_utc": None}
+        with patch.dict(sys.modules, {"airflow.sdk": sdk}):
+            context = functions["gate"](spec, quality(), load_targets())
+        selected = functions["prepare"](context)
+        self.assertEqual(selected["replay_run_id"], "rehearsal")
+        self.assertEqual(selected["input_manifest_sha256"], provider.checksum)
+        before = dict(self.objects.objects)
+        self.assertEqual(functions["prepare"](context), selected)
+        self.assertEqual(self.objects.objects, before)
+        scoped = [json.loads(value) for (_, key), value in before.items() if "/replays/" in key]
+        self.assertEqual(len(scoped), 1)
+        self.assertEqual(scoped[0]["selection"], selected)
+        self.assertEqual(scoped[0]["request"]["replay_run_id"], "rehearsal")
+        worker.train.assert_not_called()
+        worker.build_relations.assert_not_called()
+
+    def test_file_adapter_wrong_or_missing_replay_stops_before_claim(self):
+        fixture, provider = self.frozen_provider("rehearsal")
+        functions, worker, sdk = self.graph("rec_model")
+        worker.training_input.side_effect = provider.training_input
+        for supplied in ({}, {"replay_run_id": "demo"}, {"replay_run_id": None}):
+            with self.subTest(request=supplied):
+                spec = {**fixture.context, **supplied}
+                with patch.dict(sys.modules, {"airflow.sdk": sdk}):
+                    context = functions["gate"](spec, quality(), load_targets())
+                with self.assertRaisesRegex(ValueError, "replay_run_id"):
+                    functions["prepare"](context)
+        self.client.assert_not_called()
+        self.assertEqual(self.objects.objects, {})
+        worker.train.assert_not_called()
+        worker.build_relations.assert_not_called()
 
 
 if __name__ == "__main__":

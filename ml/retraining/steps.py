@@ -89,6 +89,17 @@ def run_inputs(request, audit, targets):
     return {**request, "targets": targets}
 
 
+def replay_identity(context, evidence):
+    """Use a replay identity only when both the request and frozen input supply it."""
+    if "replay_run_id" not in context and "replay_run_id" not in evidence:
+        return None
+    replay = context.get("replay_run_id")
+    if (not isinstance(replay, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", replay)
+            or evidence.get("replay_run_id") != replay):
+        raise ValueError("Matching replay_run_id required in the request and training input")
+    return replay
+
+
 def validate_training_input(context, evidence):
     """Check the actual training selection before fitting; validation data is a separate selection."""
     if (delta_versions(evidence) != context["delta_versions"]
@@ -96,6 +107,7 @@ def validate_training_input(context, evidence):
             or not context.get("sample_version") or evidence.get("sample_version") != context["sample_version"]
             or type(evidence.get("sample_bps")) is not int or evidence["sample_bps"] != 200):
         raise ValueError("Training input differs from the frozen 2% snapshot")
+    replay_identity(context, evidence)
     cutoff = utc(context["cutoff_utc"])
     development_window(utc("2019-01-01T00:00:00Z"), cutoff)
     if utc(evidence["last_training_event_utc"]) >= cutoff:

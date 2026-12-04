@@ -129,6 +129,57 @@ class FrozenInputTests(unittest.TestCase):
         feature = q["features"][q["items"].index(10), q["feature_names"].index("price_missing")]
         self.assertEqual(feature, 1.)
 
+    def test_spark_parquet_utc_events_and_requests_match_jsonl_candidates_and_features(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        baseline = self.inputs.fit_queries(self.context, self.inputs.training_input(self.context))
+        for key, rows in (("events", self.events), ("requests", self.requests)):
+            converted = [{name: datetime.fromisoformat(value).replace(tzinfo=None)
+                          if name.endswith("_utc") and isinstance(value, str) else value
+                          for name, value in row.items()} for row in rows]
+            table = pa.Table.from_pylist(converted)
+            for index, field in enumerate(table.schema):
+                if field.name.endswith("_utc") and pa.types.is_timestamp(field.type):
+                    table = table.set_column(index, field.name, table[field.name].cast(pa.timestamp("ns")))
+            name = key + ".parquet"
+            pq.write_table(table, self.root / name)
+            self.spec[key] = self.artifact(name)
+        source = self.refresh()
+        self.assertEqual(list(source.records(self.spec["events"])), self.events)
+        self.assertEqual(source.requests(), self.requests)
+        actual = source.fit_queries(self.context, source.training_input(self.context))
+        for expected_rows, actual_rows in zip(baseline[:2], actual[:2]):
+            self.assertEqual(len(expected_rows), len(actual_rows))
+            for expected, received in zip(expected_rows, actual_rows):
+                self.assertEqual(expected["items"], received["items"])
+                self.assertEqual(expected["sources"], received["sources"])
+                np.testing.assert_array_equal(expected["features"], received["features"])
+                np.testing.assert_array_equal(expected["extra_features"], received["extra_features"])
+
+    def test_parquet_utc_rejects_non_utc_and_nanoseconds_without_rounding(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        for kind, value, expected in ((pa.timestamp("ns", tz="Asia/Seoul"), 1574000000000000000, "UTC Parquet"),
+                                      (pa.timestamp("ns"), 1574000000000000001, "nanosecond")):
+            with self.subTest(kind=kind):
+                pq.write_table(pa.table({"event_time_utc": pa.array([value], type=kind)}), self.root / "bad.parquet")
+                with self.assertRaisesRegex(ValueError, expected):
+                    list(self.inputs.records(self.artifact("bad.parquet")))
+
+    def test_parquet_does_not_invent_timezone_for_other_fields_or_relax_jsonl(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from ml.retraining.recommendation_inputs import instant
+        value = datetime(2019, 11, 17, 12)
+        pq.write_table(pa.table({"event_time": [value], "event_time_utc": pa.array([None], type=pa.timestamp("ns"))}),
+                       self.root / "other.parquet")
+        row, = list(self.inputs.records(self.artifact("other.parquet")))
+        self.assertEqual(row["event_time"], value)
+        self.assertIsNone(row["event_time_utc"])
+        for unqualified in (value, value.isoformat()):
+            with self.assertRaisesRegex(ValueError, "explicit UTC"):
+                instant(unqualified)
+
     def test_snapshot_sample_and_artifact_mutation_fail(self):
         for key, value in (("snapshot_id", "other"), ("delta_versions", {"silver_behavior": 42}),
                            ("sample_version", "other")):
