@@ -164,6 +164,40 @@ kubectl get hpa frontend backend -w
 
 `infra/`에서 `kubectl apply -f srcs/kubernetes/redis-consumer/`로 배포합니다. 재시작 후 같은 그룹의 Kafka 오프셋을 이어받으려면 같은 재생 ID를 유지합니다. 초기 복제 수는 1개이며 최대 배속 시험에서 소비 지연과 CPU·메모리를 측정해 조정합니다.
 
+### Kafka → Delta 적재
+
+같은 재생의 원본·정제 Kafka 토픽을 읽어 내부 RustFS 버킷 `team5-shop-test`에 저장합니다. `dev` 커밋 `0331c73`의 `stream.py --stage delta --continuous`와 기존 Delta 병합 로직을 사용합니다. Kubernetes 이미지에서는 테이블 이름에 따라 아래 세 경로를 선택합니다. [dev 적재 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py#L998) · [저장 경로 설정](srcs/kubernetes/delta/storage.yaml)
+
+| 버킷 안의 경로 | 이 작업이 저장하는 테이블 |
+|---|---|
+| `bronze/shop_events/<실행ID>/` | 원본 행동 `bronze_behavior`, 기존 도구용 `raw` |
+| `silver/shop_events/<실행ID>/` | 정제 행동 `silver_behavior`, 호환용 `refined`, 거부 기록 `rejected` |
+| `gold/session_features/<실행ID>/` | 학습용 세션 피처 `gold_session_feature` |
+| `checkpoints/data08-crossvm/layered-delta-v1/split/<실행ID>/delta-checkpoint/` | 두 Kafka 토픽의 처리 위치와 Spark 커밋 기록 |
+
+**배포 준비**
+
+1. `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 체크아웃 경로로 지정합니다. 아래 명령은 현재 인프라 브랜치의 `infra/`에서 실행합니다. 최종 이미지는 파드가 배치될 모든 워커의 containerd에 로드하거나 접근 가능한 레지스트리에 게시한 뒤 Deployment의 이미지 주소를 맞춥니다.
+
+   ```sh
+   docker build -t team5/data06-dev:0331c73 -f "$DEV_ROOT/data-pipeline/data06/Dockerfile" "$DEV_ROOT"
+   docker build -t team5/data06-delta:0331c73-medallion srcs/kubernetes/delta
+   ```
+
+2. RustFS의 `team5-spark-delta` 계정에는 기존 Silver·체크포인트 정책과 **Bronze·Gold 경로 정책**이 필요합니다. 추가 정책 파일을 이 계정에 연결하고 드라이버와 실행기가 `192.168.0.83:9000`에 접근할 수 있게 합니다. 이 정책은 RustFS에서 관리합니다. [추가 권한](srcs/support/rustfs/delta-layer-access.json) · [기존 Spark 계정 정책](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/data-pipeline/docs/week3-08-rustfs-crossvm-20261203/rustfs-policy-after.json)
+3. 배포할 네임스페이스에 `redis-consumer-run` ConfigMap의 `RUN_ID`, `ACTION_TOPIC`, `REFINED_TOPIC`을 준비합니다. `delta-state`는 드라이버·실행기가 함께 마운트할 수 있는 ReadWriteMany PVC입니다. 이미지 사용자 UID 185가 `/state/split/<실행ID>`에 피처 정의와 체크포인트 위치 확인 파일을 기록할 수 있어야 합니다. `delta-rustfs-credentials` Secret에는 팀 Spark 계정의 JCEKS를 `rustfs-spark.jceks` 키로 넣습니다. 파일의 자격 증명 별칭은 `fs.s3a.access.key`, `fs.s3a.secret.key`입니다.
+
+**실행과 확인** — 배포 네임스페이스를 `NS`로 지정한 뒤 다음을 실행합니다. 드라이버 1개가 실행기 2개를 생성합니다. 요청량은 드라이버 1.5 vCPU·3 GiB, 실행기당 2 vCPU·4 GiB입니다. 트리거는 30초, 한 번에 읽는 두 토픽의 오프셋은 합산 최대 4,000개입니다.
+
+```sh
+kubectl -n "$NS" apply -f srcs/kubernetes/spark/resources.yaml
+kubectl -n "$NS" apply -f srcs/kubernetes/delta/storage.yaml
+kubectl -n "$NS" apply -f srcs/kubernetes/delta/deployment.yaml
+kubectl -n "$NS" logs -f deployment/delta-loader
+```
+
+새 실행은 그 실행의 원본·정제 토픽으로 시작합니다. 첫 데이터가 들어오면 로그의 `DATA06_CHECKPOINT`와 `DATA06_S3_MERGE`를 확인하고, 각 테이블 경로의 `_delta_log/`에 커밋이 생겼는지 확인합니다. 재시작할 때는 실행 ID·토픽·테이블 경로·체크포인트·PVC를 함께 유지합니다. 기존 단일 경로의 테이블을 옮길 때는 새 실행으로 처음부터 적재하거나, 기존 테이블과 체크포인트를 함께 이관합니다. 복구·후속 배치가 테이블을 읽을 때도 위 표의 실행별 경로를 사용합니다.
+
 ### 워커 파드 사용량 기록
 
 [Prometheus](srcs/kubernetes/prometheus/components.yaml)는 워커를 자동으로 찾아 각 kubelet의 HTTPS `/metrics/resource`에서 15초마다 CPU·메모리 지표를 읽습니다. 예를 들어 첫 워커의 기본 주소는 `https://192.168.0.229:10250/metrics/resource`입니다. 각 워커의 kubelet 인증서는 클러스터 CA로 검증하며 인증서 SAN에 해당 내부 IP가 있어야 합니다. 데이터 PVC는 기본 StorageClass 또는 호환되는 5Gi 이상 PV가 필요합니다. AWS에서 gp3를 사용할 때는 gp3 StorageClass를 기본으로 지정하거나 PVC에 해당 이름을 지정합니다.
