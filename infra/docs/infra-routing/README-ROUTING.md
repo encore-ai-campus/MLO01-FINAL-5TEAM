@@ -12,6 +12,7 @@
 | 장바구니 워커 | [deployment.yaml](../../srcs/kubernetes/cart-worker/deployment.yaml) | [실행 명령과 자원](kubernetes/cart-worker/deployment.yaml.md) |
 | FastAPI 백엔드 Service | [service.yaml](../../srcs/kubernetes/backend/service.yaml) | [Django 연결 주소와 파드 선택 라벨](kubernetes/backend/service.yaml.md) |
 | FastAPI 백엔드 Deployment | [deployment.yaml](../../srcs/kubernetes/backend/deployment.yaml) | [자원·인증·모델 경로](kubernetes/backend/deployment.yaml.md) |
+| 구매 전환 모델 공유 볼륨 요청 | [conversion-models-pvc.yaml](../../srcs/kubernetes/onprem/conversion-models-pvc.yaml) | [On-Premises PV 연결과 확인](../kubernetes/serving.md#fastapi-백엔드-배포) |
 | FastAPI CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/backend/hpa.yaml) | [대상과 확장 범위](kubernetes/backend/hpa.yaml.md) |
 | 공용 Metrics Server | [components.yaml](../../srcs/kubernetes/metrics-server/components.yaml) | [수집 경로와 할당량](kubernetes/metrics-server/components.yaml.md) |
 | Prometheus | [components.yaml](../../srcs/kubernetes/prometheus/components.yaml) | [워커 파드 CPU·메모리 수집](kubernetes/prometheus/components.yaml.md) |

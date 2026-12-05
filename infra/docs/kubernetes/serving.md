@@ -38,7 +38,16 @@ FastAPI는 `web/recommendation_api`에서 빌드한 `seonghyeonjo2/final-project
 
 - `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django의 연결 주소는 Deployment에서 `backend:80`으로 설정합니다.
 - `backend-env` Secret에 실제 `REC_FEATURE_REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `CONVERSION_DATABASE_DSN`을 설정합니다. 추천 모델 묶음을 사용할 때는 `REC_BUNDLE_BUCKET`, `REC_CURRENT_KEY`, `REC_RELATION_DSN`을 함께 설정하고 객체 저장소 접근 권한을 제공합니다.
-- 구매 전환 모델 파일을 담은 `conversion-models` PVC를 준비합니다. 파드가 `/models/conversion`으로 읽기 전용 마운트합니다. 여러 워커로 확장하려면 해당 워커들이 같은 모델을 읽을 수 있는 볼륨을 사용합니다.
+- FastAPI는 구매 전환 모델을 `conversion-models` PVC에서 읽습니다. 파드 안의 경로는 `/models/conversion`이며 읽기 전용입니다.
+
+On-Premises에서는 모델 파일을 담은 공유 볼륨을 먼저 준비합니다. [PVC 매니페스트](../../srcs/kubernetes/onprem/conversion-models-pvc.yaml)는 `default` 네임스페이스에서 StorageClass가 없는 기존 PV `onprem-conversion-models`를 지정합니다. PV는 `ReadOnlyMany`와 64Mi 이상의 용량을 제공해야 합니다. 백엔드를 다른 네임스페이스에 배포할 때는 PVC의 `metadata.namespace`도 같은 값으로 맞춥니다.
+
+`default`에 배포할 때는 `infra/`에서 다음 명령을 실행하고 PVC 상태가 `Bound`인지 확인합니다.
+
+```sh
+kubectl apply -f srcs/kubernetes/onprem/conversion-models-pvc.yaml
+kubectl -n default get pvc conversion-models
+```
 
 `infra/`에서 `kubectl -n "$NS" apply -f srcs/kubernetes/backend/`를 실행합니다. `kubectl -n "$NS" rollout status deployment/backend`로 파드가 준비되었는지 확인합니다. 백엔드의 준비 검사는 TCP 8000 포트 연결을 확인합니다. 추천·모델 로딩 결과는 실제 쇼핑몰 요청으로 확인합니다.
 
