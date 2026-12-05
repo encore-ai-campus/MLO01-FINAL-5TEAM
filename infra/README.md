@@ -119,11 +119,23 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 
 [프론트 Deployment](srcs/kubernetes/frontend/deployment.yaml)는 `dev` 브랜치의 `web/Dockerfile`에서 빌드한 `team5-web:dev`를 사용합니다. 워커마다 containerd의 `k8s.io` 네임스페이스에 이미지를 로드하거나, Deployment의 두 이미지 참조를 같은 레지스트리 빌드로 지정합니다.
 
-같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `POSTGRES_HOST`에는 쓰기 가능한 DB 주소를, `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트·추천 기능에는 실제 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `RECOMMENDATION_API_HOST`를 지정합니다.
+같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `POSTGRES_HOST`에는 쓰기 가능한 DB 주소를, `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트에 사용할 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`를 지정합니다.
 
 앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl apply -f srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl rollout restart deployment/frontend`로 다시 읽힙니다.
 
 [프론트 HPA](srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 1~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
+
+### FastAPI 백엔드 배포
+
+`web/recommendation_api`를 빌드 컨텍스트로 사용해 `team5-recommendation-api:dev` 이미지를 만들고 워커의 containerd에 로드하거나, [Deployment](srcs/kubernetes/backend/deployment.yaml)의 이미지 주소를 레지스트리에 맞춥니다.
+
+프론트와 같은 네임스페이스에 다음 입력을 준비합니다.
+
+- `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django의 연결 주소는 Deployment에서 `backend:80`으로 설정합니다.
+- `backend-env` Secret에 실제 `REC_FEATURE_REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `CONVERSION_DATABASE_DSN`을 설정합니다. 추천 모델 묶음을 사용할 때는 `REC_BUNDLE_BUCKET`, `REC_CURRENT_KEY`, `REC_RELATION_DSN`을 함께 설정하고 객체 저장소 접근 권한을 제공합니다.
+- 구매 전환 모델 파일을 담은 `conversion-models` PVC를 준비합니다. 파드가 `/models/conversion`으로 읽기 전용 마운트합니다. 여러 워커로 확장하려면 해당 워커들이 같은 모델을 읽을 수 있는 볼륨을 사용합니다.
+
+`infra/`에서 `kubectl apply -f srcs/kubernetes/backend/`를 실행하고 변경된 프론트 Deployment도 적용합니다.
 
 ## 폴더 구조
 

@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: fastapi
+          image: team5-recommendation-api:dev
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: backend-env
+          env:
+            - name: CONVERSION_MODEL_DIR
+              value: /models/conversion
+          resources:
+            requests:
+              cpu: 1400m
+              memory: 1.6Gi
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: recommendation-token
+              mountPath: /run/secrets
+              readOnly: true
+            - name: conversion-models
+              mountPath: /models/conversion
+              readOnly: true
+      volumes:
+        - name: recommendation-token
+          secret:
+            secretName: recommendation-token
+            items:
+              - key: recommendation_token
+                path: recommendation_token
+        - name: conversion-models
+          persistentVolumeClaim:
+            claimName: conversion-models
+            readOnly: true

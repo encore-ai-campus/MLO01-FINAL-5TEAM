@@ -47,6 +47,13 @@ spec:
           envFrom:
             - secretRef:
                 name: frontend-env
+          env:
+            - name: RECOMMENDATION_API_HOST
+              value: backend:80
+          volumeMounts:
+            - name: recommendation-token
+              mountPath: /run/secrets
+              readOnly: true
           resources:
             requests:
               cpu: 250m
@@ -59,6 +66,13 @@ spec:
                 - name: Host
                   value: localhost
       volumes:
+        - name: recommendation-token
+          secret:
+            secretName: recommendation-token
+            optional: true
+            items:
+              - key: recommendation_token
+                path: recommendation_token
         - name: nginx-config
           configMap:
             name: frontend-nginx
