@@ -153,7 +153,7 @@ print(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": auth}}}))
 
 ### 쇼핑몰 시연용 Quick Tunnel
 
-[Quick Tunnel Deployment](srcs/kubernetes/cloudflared/deployment.yaml)와 [프론트 Service](srcs/kubernetes/frontend/service.yaml)는 같은 네임스페이스에 적용합니다. 터널은 `frontend:80`에 연결하며, Service는 `app: frontend` 파드의 Nginx 포트 `8080`으로 전달합니다. `kubectl logs -f deployment/cloudflared`로 현재 임시 주소를 확인합니다.
+[프론트 Service](srcs/kubernetes/frontend/service.yaml)를 먼저 만들고 같은 네임스페이스에 [Quick Tunnel Deployment](srcs/kubernetes/cloudflared/deployment.yaml)를 적용합니다. 터널 파드는 외부 DNS로 Cloudflare 주소를 조회하고, Kubernetes가 환경변수로 전달한 `frontend` Service의 IP와 포트로 쇼핑몰 요청을 보냅니다. Service는 요청을 프론트 파드의 Nginx 포트 `8080`으로 전달합니다. `kubectl logs -f deployment/cloudflared`로 현재 임시 주소를 확인합니다.
 
 ### 쇼핑몰 프론트 배포
 

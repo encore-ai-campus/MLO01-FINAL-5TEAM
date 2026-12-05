@@ -14,6 +14,10 @@ spec:
       labels:
         app: cloudflared
     spec:
+      enableServiceLinks: true
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: ["1.1.1.1", "8.8.8.8"]
       containers:
         - name: cloudflared
           image: cloudflare/cloudflared:2026.11.2
@@ -21,4 +25,4 @@ spec:
             - tunnel
             - --no-autoupdate
             - --url
-            - http://frontend:80
+            - http://$(FRONTEND_SERVICE_HOST):$(FRONTEND_SERVICE_PORT)
