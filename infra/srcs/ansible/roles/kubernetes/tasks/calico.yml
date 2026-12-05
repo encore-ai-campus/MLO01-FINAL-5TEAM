@@ -68,11 +68,46 @@
       register: calico_namespace
       changed_when: false
 
+    - name: Check who owns the mutations in each pinned Calico admission policy
+      ansible.builtin.command:
+        argv: [kubectl, get, mutatingadmissionpolicy, "{{ item }}", --ignore-not-found, --show-managed-fields, -o, 'jsonpath={.metadata.managedFields[?(@.manager=="operator")].fieldsV1.f:spec.f:mutations}']
+      loop:
+        - ippool.policy.projectcalico.org
+        - policytypes.policy.projectcalico.org
+        - tierlabel.policy.projectcalico.org
+      register: calico_operator_mutations
+      changed_when: false
+
+    - name: Preserve operator-owned mutations when reconciling the pinned manifests
+      ansible.builtin.copy:
+        dest: "{{ calico_dir }}/kustomization.yaml"
+        mode: '0644'
+        content: |
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - v3_projectcalico_org.yaml
+            - tigera-operator.yaml
+          {% set owned = calico_operator_mutations.results | selectattr('stdout') | map(attribute='item') | list %}
+          {% if owned %}
+          patches:
+          {% for policy in owned %}
+            - target:
+                group: admissionregistration.k8s.io
+                version: v1
+                kind: MutatingAdmissionPolicy
+                name: '{{ policy | regex_escape }}'
+              patch: |-
+                - op: remove
+                  path: /spec/mutations
+          {% endfor %}
+          {% endif %}
+
     - name: Compare the upstream CRDs and operator to the running cluster
       when: calico_namespace.stdout | length > 0
       ansible.builtin.shell: >-
         kubectl diff --server-side --field-manager=team5-ansible
-        -f {{ calico_dir | quote }}/v3_projectcalico_org.yaml -f {{ calico_dir | quote }}/tigera-operator.yaml >/dev/null
+        -k {{ calico_dir | quote }} >/dev/null
       register: calico_upstream_diff
       changed_when: false
       failed_when: calico_upstream_diff.rc not in [0, 1]
@@ -80,7 +115,7 @@
     - name: Apply the upstream CRDs and operator
       when: calico_namespace.stdout | length == 0 or calico_upstream_diff.rc == 1
       ansible.builtin.command:
-        argv: [kubectl, apply, --server-side, --field-manager=team5-ansible, -f, "{{ calico_dir }}/v3_projectcalico_org.yaml", -f, "{{ calico_dir }}/tigera-operator.yaml"]
+        argv: [kubectl, apply, --server-side, --field-manager=team5-ansible, -k, "{{ calico_dir }}"]
 
     - name: Wait until the Calico Installation API accepts requests
       ansible.builtin.command:
@@ -88,6 +123,17 @@
       changed_when: false
 
     - name: Render the Calico network configuration
+      vars:
+        calico_live_spec: "{{ (calico_existing.stdout | default('{}', true) | from_json).get('spec', {}) }}"
+        calico_live_pools: "{{ calico_live_spec.get('calicoNetwork', {}).get('ipPools', []) or [] }}"
+        calico_live_pool: "{{ calico_live_pools | selectattr('name', 'defined') | selectattr('name', 'equalto', 'default-ipv4-ippool') | first | default({}) }}"
+        calico_desired_pool:
+          name: default-ipv4-ippool
+          cidr: "{{ k8s_pod_cidr }}"
+          blockSize: 26
+          encapsulation: VXLAN
+          natOutgoing: Enabled
+          nodeSelector: all()
       ansible.builtin.template:
         src: calico-installation.yml.j2
         dest: "{{ calico_dir }}/installation.yml"

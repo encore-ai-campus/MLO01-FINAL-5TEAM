@@ -26,7 +26,6 @@
     name: [openjdk-21-jre-headless, ca-certificates, tar, gzip, util-linux]
     state: present
     update_cache: true
-    cache_valid_time: 86400
 
 - name: Kafka 시스템 그룹 생성
   ansible.builtin.group:
@@ -88,6 +87,7 @@
 
 - name: KRaft 데이터 식별자 확인 및 빈 디렉터리 최초 포맷
   ansible.builtin.command:
+    chdir: "{{ kafka_data_dir }}"
     argv:
       - runuser
       - -u

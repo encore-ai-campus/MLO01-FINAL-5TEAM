@@ -26,7 +26,7 @@
 
 - name: Record the Kubernetes node name
   ansible.builtin.set_fact:
-    k8s_node_name: "{{ expected_hostname | default(inventory_hostname) }}"
+    k8s_node_name: "{{ k8s_node_name | default(expected_hostname | default(inventory_hostname)) }}"
 
 - name: Require unique Kubernetes node names
   vars:

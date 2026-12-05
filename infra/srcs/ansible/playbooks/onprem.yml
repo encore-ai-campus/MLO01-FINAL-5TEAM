@@ -1,0 +1,20 @@
+---
+- name: Prepare Redis credentials for the On-Premises deployment
+  hosts: redis_servers
+  gather_facts: false
+  any_errors_fatal: true
+  vars_prompt:
+    - name: redis_password
+      prompt: "Redis password"
+      private: true
+  tasks:
+    - name: Keep the Redis password available to the Redis play
+      ansible.builtin.set_fact:
+        redis_password: "{{ redis_password | mandatory }}"
+      no_log: true
+
+- ansible.builtin.import_playbook: preflight.yml
+- ansible.builtin.import_playbook: postgresql/onprem.yml
+- ansible.builtin.import_playbook: kafka.yml
+- ansible.builtin.import_playbook: redis.yml
+- ansible.builtin.import_playbook: kubernetes.yml

@@ -50,7 +50,21 @@ Ansible 실행 환경에서 각 서버의 사설 주소로 SSH 접속할 수 있
 
 서비스별 플레이북으로 필요한 작업을 선택합니다. 예를 들어 `ansible 'onprem:&kafka' -i inventories/onprem/hosts.yml --list-hosts`로 On-Premises Kafka 브로커 3대를 확인합니다. PostgreSQL 클러스터를 구성할 때는 `postgresql.yml`에서 PostgreSQL·Patroni·etcd·HAProxy 대상 전체를 함께 지정합니다.
 
-PostgreSQL 배포 진입점은 [`playbooks/postgresql/postgresql.yml`](srcs/ansible/playbooks/postgresql/postgresql.yml)입니다. On-Premises에서는 PostgreSQL VM 3대가 Patroni의 `etcd`도 실행합니다. DB 배포 전에는 `haproxy` 대상과 접속·클러스터 변수를 지정해야 합니다.
+PostgreSQL 배포 진입점은 [`playbooks/postgresql/postgresql.yml`](srcs/ansible/playbooks/postgresql/postgresql.yml)입니다. On-Premises의 `postgresql-01`, `postgresql-02`, `postgresql-03`은 각각 PostgreSQL·Patroni·etcd와 HAProxy를 실행합니다. 각 HAProxy는 쓰기 포트 `5000`에 들어온 연결을 Patroni의 `/primary` 검사에 통과한 DB로 전달합니다. 배포 전 SSH 접속 정보와 DB 관리자·복제 계정의 비밀번호를 준비합니다.
+
+### On-Premises 전체 배포
+
+[`playbooks/onprem.yml`](srcs/ansible/playbooks/onprem.yml)은 VM 12대의 사양과 sudo 권한을 먼저 확인한 뒤 PostgreSQL·Patroni·etcd·HAProxy 3대, Kafka 3대, Redis 1대, Kubernetes 5대를 순서대로 구성합니다. 이미 개별 배포한 서비스에도 기존 플레이북을 다시 적용하므로 같은 DB·Redis 비밀번호를 사용합니다.
+
+관리 WSL에서 배포 키가 12대의 VM 계정에 등록돼 있어야 합니다. 아래 명령은 DB 3대의 전용 SSH 호스트 키 파일과 WSL의 기본 `known_hosts`를 함께 읽습니다. 나머지 9대의 지문도 기본 파일에 확인해 둡니다. `infra/srcs/ansible/`에서 실행합니다.
+
+```bash
+ANSIBLE_CONFIG=./ansible.cfg ansible-playbook -i inventories/onprem/hosts.yml playbooks/onprem.yml \
+  --private-key ~/.ssh/wsl-deploy-id_ed25519 \
+  --ssh-common-args='-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=~/.ssh/team5-onprem-postgresql.known_hosts ~/.ssh/known_hosts"' -K
+```
+
+`-K`는 sudo 비밀번호를 한 번 묻습니다. 플레이북은 Redis 비밀번호와 PostgreSQL 관리자·복제 비밀번호를 화면에 표시하지 않고 입력받습니다. Kubernetes 단계는 컨트롤 플레인·Calico·워커 가입과 노드 Ready 확인까지 수행합니다. 쇼핑몰 파드는 별도로 배포합니다.
 
 ### Kafka와 Redis 설치
 
@@ -145,7 +159,17 @@ print(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": auth}}}))
 
 `dev`의 `web/Dockerfile`로 빌드한 `seonghyeonjo2/final-project:web-v1`을 Django, 정적 파일 초기화 컨테이너, 장바구니 워커가 함께 사용합니다. [프론트 Deployment](srcs/kubernetes/frontend/deployment.yaml)
 
-같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `POSTGRES_HOST`에는 쓰기 가능한 DB 주소를, `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트에 사용할 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`를 지정합니다.
+같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트에 사용할 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`를 지정합니다.
+
+On-Premises에서는 Django와 장바구니 워커가 공유하는 `frontend-env`에 다음 세 값을 설정합니다.
+
+```dotenv
+POSTGRES_HOST=192.168.0.234,192.168.0.235,192.168.0.236
+POSTGRES_PORT=5000
+POSTGRES_TARGET_SESSION_ATTRS=read-write
+```
+
+새 DB 연결에서 첫 주소에 접속할 수 없으면 PostgreSQL 드라이버가 다음 주소를 시도합니다. 기존 배포의 Secret을 변경했다면 같은 네임스페이스에서 `kubectl rollout restart deployment/frontend deployment/cart-worker`로 두 앱의 환경변수를 갱신합니다. 장애 전환 후에는 새 장바구니 쓰기가 성공하는지 확인합니다. 끊긴 연결에서 이미 실행 중이던 요청은 실패할 수 있습니다.
 
 앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl apply -f srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl rollout restart deployment/frontend`로 다시 읽힙니다.
 

@@ -37,6 +37,10 @@
   ansible.builtin.command: systemctl list-unit-files --type=swap --state=enabled,enabled-runtime,generated,static,linked,linked-runtime,indirect --no-legend --no-pager
   register: k8s_swap_units
   changed_when: false
+  # systemctl returns 1 with no output when no unit files match.
+  failed_when: >-
+    k8s_swap_units.rc != 0 and not
+    (k8s_swap_units.rc == 1 and k8s_swap_units.stdout == '' and k8s_swap_units.stderr == '')
 
 - name: Identify local swap definitions that must be preserved
   ansible.builtin.stat:

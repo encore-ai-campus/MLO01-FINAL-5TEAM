@@ -13,10 +13,5 @@ spec:
     bgp: Disabled
     nodeAddressAutodetectionV4:
       kubernetes: NodeInternalIP
-    ipPools:
-      - name: default-ipv4-ippool
-        cidr: "{{ k8s_pod_cidr }}"
-        blockSize: 26
-        encapsulation: VXLAN
-        natOutgoing: Enabled
-        nodeSelector: all()
+    # Kubernetes treats ipPools as one field. Preserve defaults added by Tigera.
+    ipPools: {{ [calico_live_pool | combine(calico_desired_pool)] | to_json }}

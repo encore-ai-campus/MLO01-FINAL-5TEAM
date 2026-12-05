@@ -51,7 +51,10 @@
     set -e
     for directory in /etc/kubernetes /var/lib/kubelet /var/lib/etcd /var/lib/rancher/k3s /var/lib/rancher/rke2 /var/lib/minikube /var/snap/microk8s/current/var/kubernetes; do
       if [ -d "$directory" ]; then
-        find "$directory" -mindepth 1 ! -type d -print -quit
+        # kubelet.deb installs these two empty placeholders before kubeadm join.
+        find "$directory" -mindepth 1 ! -type d \
+          ! \( -type f -size 0c \( -path /etc/kubernetes/manifests/.kubelet-keep -o -path /var/lib/kubelet/.kubelet-keep \) \) \
+          -print -quit
       fi
     done
   register: k8s_old_files

@@ -31,6 +31,7 @@
 - name: 고정 의존성과 런타임 식별값 준비
   ansible.builtin.set_fact:
     patroni_runtime_requirements: "{{ lookup('ansible.builtin.file', role_path ~ '/files/requirements.txt', rstrip=False) }}"
+    patroni_runtime_requirements_path: "{{ patroni_env_dir }}.ansible-requirements.txt"
     patroni_runtime_stats: {}
     patroni_runtime_record: {}
 
@@ -55,7 +56,7 @@
     - {key: record, path: "{{ patroni_env_dir }}.ansible.json"}
     - {key: miniforge, path: "{{ patroni_miniforge_dir }}"}
     - {key: env, path: "{{ patroni_env_dir }}"}
-    - {key: requirements, path: "{{ patroni_env_dir }}/requirements.txt"}
+    - {key: requirements, path: "{{ patroni_runtime_requirements_path }}"}
     - {key: mamba, path: "{{ patroni_miniforge_dir }}/bin/mamba"}
     - {key: python, path: "{{ patroni_env_dir }}/bin/python"}
   loop_control:
@@ -221,14 +222,14 @@
       ansible.builtin.copy:
         # 제어 PC의 CRLF 유무와 관계없이 해시에 사용한 같은 텍스트를 기록한다.
         content: "{{ patroni_runtime_requirements }}"
-        dest: "{{ patroni_env_dir }}/requirements.txt"
+        dest: "{{ patroni_runtime_requirements_path }}"
         owner: root
         group: root
         mode: "0644"
 
     - name: 전용 환경에 Patroni 고정 의존성 설치
       ansible.builtin.command:
-        argv: ["{{ patroni_env_dir }}/bin/python", -m, pip, install, --disable-pip-version-check, --requirement, "{{ patroni_env_dir }}/requirements.txt"]
+        argv: ["{{ patroni_env_dir }}/bin/python", -m, pip, install, --disable-pip-version-check, --requirement, "{{ patroni_runtime_requirements_path }}"]
       environment:
         PYTHONNOUSERSITE: "1"
         PIP_CONFIG_FILE: /dev/null
@@ -240,16 +241,19 @@
           - -c
           - |
             import importlib.metadata as metadata
-            import pathlib, platform, re, sys
+            import hashlib, pathlib, platform, re, sys
             assert platform.python_version() == sys.argv[1], platform.python_version()
-            requirements = pathlib.Path(sys.argv[3]).read_text()
+            contents = pathlib.Path(sys.argv[3]).read_bytes()
+            assert hashlib.sha256(contents).hexdigest() == sys.argv[4], sys.argv[3]
+            requirements = contents.decode("utf-8")
             for name, expected in re.findall(r'^([\w.-]+)(?:\[[^\]]+\])?==([^\s#]+)\s*$', requirements, re.M):
                 assert metadata.version(name) == expected, name
             assert metadata.version('patroni') == sys.argv[2]
             import patroni.dcs.etcd3, psycopg2
           - "{{ patroni_python_version }}"
           - "{{ patroni_version }}"
-          - "{{ patroni_env_dir }}/requirements.txt"
+          - "{{ patroni_runtime_requirements_path }}"
+          - "{{ patroni_runtime_identity.requirements_sha256 }}"
       environment:
         PYTHONNOUSERSITE: "1"
       changed_when: false
