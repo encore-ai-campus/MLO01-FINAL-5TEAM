@@ -11,6 +11,8 @@ Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` �
 
 서버 요청량은 이전 VM 측정에 맞춘 초깃값입니다. 이번 서버의 세 프로세스가 함께 뜨는 시점의 피크는 배포 후 확인합니다. 태스크 공통 템플릿은 추천·구매 전환 중 큰 쪽의 시험 요청량인 7 GiB를 사용합니다. [측정 근거](../architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md) · [태스크 파드 템플릿과 권한](../../srcs/kubernetes/airflow/executor.yaml)
 
+하이브리드 설계에서는 내부 Airflow가 필요할 때 AWS 학습 EC2와 배스천을 기동하고, 결과를 내부 MLflow·RustFS에 기록한 뒤 두 인스턴스를 중지합니다. 이 문서의 매니페스트는 On-Premises KubernetesExecutor 구성이며, EC2 기동·중지 작업은 현재 DAG에 포함되어 있지 않습니다. [환경별 설계 안내](../../README.md)
+
 ## 이미지와 저장소 준비
 
 현재 인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 위 커밋을 체크아웃한 팀 저장소의 절대 경로입니다. 서버와 태스크 파드가 함께 사용하는 `seonghyeonjo2/final-project:airflow-v1`에는 공통 DAG 코드, 추천 워커, Kubernetes 공급자 10.25.0이 들어갑니다.
@@ -21,7 +23,7 @@ docker build -t team5/airflow-dev:0331c73 -f "$DEV_ROOT/mlops/deploy/airflow/Doc
 docker build -t seonghyeonjo2/final-project:airflow-v1 srcs/kubernetes/airflow
 ```
 
-배포할 네임스페이스에 다음 항목을 준비합니다. Airflow 전용 PostgreSQL DB와 계정은 사전에 만들고, 그 계정에 **해당 DB의 Airflow 테이블을 생성·변경할 권한**을 부여합니다. 서버 파드의 `migrate` 초기화 컨테이너가 `airflow db migrate`를 실행합니다.
+직접 빌드한 경우 해당 이미지 태그를 팀 Docker Hub에 게시합니다. 서버와 태스크 파드는 모두 배포 네임스페이스의 [이미지 다운로드 Secret](../kubernetes/serving.md#비공개-docker-hub-이미지-인증)을 참조합니다. 같은 네임스페이스에 다음 항목을 준비합니다. Airflow 전용 PostgreSQL DB와 계정은 사전에 만들고, 그 계정에 **해당 DB의 Airflow 테이블을 생성·변경할 권한**을 부여합니다. 서버 파드의 `migrate` 초기화 컨테이너가 `airflow db migrate`를 실행합니다.
 
 | 항목 | 내용 |
 |---|---|

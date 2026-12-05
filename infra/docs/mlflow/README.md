@@ -7,6 +7,8 @@ Airflow 학습 파드가 같은 네임스페이스의 `http://mlflow:5000`으로
 | 실험, 실행 기록, 모델 버전·별칭 | 클러스터 외부 PostgreSQL의 `mlflow` DB | 쓰기 가능한 DSN과 해당 DB에서 테이블을 생성·갱신할 수 있는 계정 |
 | 학습 파드가 MLflow를 통해 업로드한 모델 파일 | RustFS `http://192.168.0.83:9000`의 `s3://team5-shop-test/rec/` | 해당 경로에 접근할 수 있는 S3 키와 네트워크 연결 |
 
+매니페스트의 기본 상태는 복제본 1개 상시 기동입니다. 하이브리드 설계에서도 MLflow 메타데이터와 모델 파일은 내부에 보관합니다. AWS 학습 EC2에서 접근할 때에는 내부 MLflow로 도달하는 주소와 연결 경로가 필요합니다. 별도 호스트명을 사용한다면 매니페스트의 `MLFLOW_SERVER_ALLOWED_HOSTS`에도 해당 호스트와 포트를 반영합니다. 아래의 `http://mlflow:5000`은 같은 Kubernetes 네임스페이스에서 사용하는 주소입니다. [환경별 설계 안내](../../README.md)
+
 두 저장소를 유지하면 파드를 교체해도 같은 실험과 모델을 다시 조회할 수 있습니다. 기존 실험을 이어갈 때는 원래 DB와 버킷을 사용하고 실험의 아티팩트 URI도 확인합니다. `mlflow-artifacts:/`로 시작하는 실험은 서버를 통해 파일을 전송합니다.
 
 ## 이미지와 Secret 준비
@@ -17,7 +19,7 @@ Airflow 학습 파드가 같은 네임스페이스의 `http://mlflow:5000`으로
 docker build -t seonghyeonjo2/final-project:mlflow-v1 "$DEV_ROOT/mlops/deploy/mlflow"
 ```
 
-`NS`는 Airflow와 같은 네임스페이스입니다. `MLFLOW_ENV_FILE`은 아래 세 키를 `이름=값` 형식으로 담은 로컬 비공개 파일의 경로입니다. 값 양끝에 따옴표를 붙이지 않습니다.
+직접 빌드한 경우 해당 이미지 태그를 팀 Docker Hub에 게시합니다. `NS`는 Airflow와 같은 네임스페이스이며 [이미지 다운로드 Secret](../kubernetes/serving.md#비공개-docker-hub-이미지-인증)이 있어야 합니다. `MLFLOW_ENV_FILE`은 아래 세 키를 `이름=값` 형식으로 담은 로컬 비공개 파일의 경로입니다. 값 양끝에 따옴표를 붙이지 않습니다.
 
 | Secret 키 | 값 |
 |---|---|
@@ -40,4 +42,4 @@ kubectl -n "$NS" port-forward service/mlflow 5000:5000
 kubectl -n "$NS" patch configmap airflow-training --type=merge -p '{"data":{"MLFLOW_TRACKING_URI":"http://mlflow:5000"}}'
 ```
 
-학습 때만 서버를 켜기로 정한 경우, 학습 시작 전에 `kubectl -n "$NS" scale deployment/mlflow --replicas=1`을 실행하고 준비 상태를 확인합니다. 모델 등록·게시·조회가 끝나면 `--replicas=0`으로 내릴 수 있습니다. 서버가 내려간 동안에는 MLflow API와 화면도 중지됩니다.
+Airflow 학습 전에 MLflow의 `/health` 응답과 실험 ID를 확인합니다. Airflow DAG는 MLflow Deployment의 복제 수를 변경하지 않습니다.

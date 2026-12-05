@@ -1,8 +1,11 @@
-# 인프라 라우팅
+# 인프라 소스 파일별 안내
+
+설치 순서는 [배포와 운영](../../README.md#배포와-운영)에서 확인합니다. 아래 표는 변경할 매니페스트나 플레이북을 찾을 때 사용합니다.
 
 | 구성 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|---|
 | On-Premises Inventory | [hosts.yml](../../srcs/ansible/inventories/onprem/hosts.yml) | [호스트와 서비스 그룹](ansible/inventories/onprem/hosts.yml.md) |
+| On-Premises 통합 배포 | [onprem.yml](../../srcs/ansible/playbooks/onprem.yml) | [실행 순서와 입력](ansible/playbooks/onprem.yml.md) |
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
 | 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
@@ -56,6 +59,8 @@
 
 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|
+| [DB 전용 배포 진입점](../../srcs/ansible/playbooks/postgresql/onprem.yml) | [자격 증명 입력과 클러스터 구성](ansible/playbooks/postgresql/onprem.yml.md) |
+| [선택형 백업 플레이북](../../srcs/ansible/playbooks/postgresql/backup.yml) · [환경 변수 예시](../../srcs/ansible/inventories/onprem/backup-vars.example.yml) | [pgBackRest 구성과 첫 백업](ansible/playbooks/postgresql/backup.yml.md) |
 | [ansible/.gitattributes](../../srcs/ansible/.gitattributes) | [경로와 역할](ansible/.gitattributes.md) |
 | [ansible/ansible.cfg](../../srcs/ansible/ansible.cfg) | [경로와 역할](ansible/ansible.cfg.md) |
 | [ansible/playbooks/postgresql/postgresql-preflight.yml](../../srcs/ansible/playbooks/postgresql/postgresql-preflight.yml) | [경로와 역할](ansible/playbooks/postgresql/postgresql-preflight.yml.md) |
@@ -110,6 +115,15 @@
 | [ansible/roles/postgresql/tasks/install.yml](../../srcs/ansible/roles/postgresql/tasks/install.yml) | [경로와 역할](ansible/roles/postgresql/tasks/install.yml.md) |
 | [ansible/roles/postgresql/tasks/main.yml](../../srcs/ansible/roles/postgresql/tasks/main.yml) | [경로와 역할](ansible/roles/postgresql/tasks/main.yml.md) |
 | [ansible/roles/postgresql/tasks/validate.yml](../../srcs/ansible/roles/postgresql/tasks/validate.yml) | [경로와 역할](ansible/roles/postgresql/tasks/validate.yml.md) |
+
+### PostgreSQL 백업과 RustFS
+
+| 작업 | 소스 파일 |
+|---|---|
+| 백업 패키지 설치와 저장소 설정 | [설치](../../srcs/ansible/roles/postgresql_backup/tasks/main.yml) · [pgBackRest 설정](../../srcs/ansible/roles/postgresql_backup/templates/pgbackrest.conf.j2) |
+| 주 DB에서 WAL 아카이브와 초기 백업 확인 | [활성화 태스크](../../srcs/ansible/roles/postgresql_backup/tasks/activate.yml) |
+| 자정에 주 DB에서 예약 백업 실행 | [타이머](../../srcs/ansible/roles/postgresql_backup/files/team5-pg-backup.timer) · [서비스](../../srcs/ansible/roles/postgresql_backup/files/team5-pg-backup.service) · [일요일 전체·그 외 증분 백업](../../srcs/ansible/roles/postgresql_backup/templates/run-backup.sh.j2) |
+| RustFS와 백업 전용 HTTPS 엔드포인트 기동 | [기본 Compose](../../srcs/support/rustfs/compose.yaml) · [TLS 추가 설정](../../srcs/support/rustfs/compose.backup-tls.yaml) · [Nginx 설정](../../srcs/support/rustfs/backup-s3.conf) · [저장소 운영 안내](../support/rustfs/README.md) |
 
 ## Kafka와 Redis VM 배포
 

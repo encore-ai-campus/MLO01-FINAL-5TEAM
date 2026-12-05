@@ -1,12 +1,14 @@
 # Nextcloud 기반 팀 공용 파일 저장소
 
-## 1. 개요
+팀원은 사내망에서 [팀 공유 폴더](http://192.168.0.101:8080/apps/files/files/83?dir=/share)를 엽니다. 이 브랜치에서 배포할 수 있는 파일은 SSD 표시 앱, 수집 일정, 환경변수 예시입니다. 쇼핑몰용 Cloudflare Tunnel과 On-Premises VM 통합 플레이북은 Nextcloud와 별도로 운영합니다.
+
+## 1. 기존 서버 구성 기록
 
 ### 1.1 목적
 
 팀원 간 프로젝트 참고 자료 및 테스트 파일을 공유하기 위해 Nextcloud 기반 공용 파일 저장소를 구축한다.
 
-Windows 10의 WSL2에서 Docker Compose로 Nextcloud와 MariaDB를 실행한다. 팀원은 같은 사내망에서 브라우저로 [Nextcloud](http://192.168.0.152:8080)에 로그인하고 **파일 → share**를 연다.
+아래 Windows·WSL2, 네트워크 및 Compose 설명은 2026년 11월 설치 당시의 운영 기록이다. 당시 웹 주소는 `192.168.0.152:8080`이었다.
 
 팀원별 계정 및 폴더 접근 권한을 적용하여 파일 공유 범위를 관리한다.
 
@@ -98,41 +100,15 @@ Nextcloud는 공식 Apache 이미지를 사용하므로 Caddy와 별도 Nginx �
 
 ---
 
-## 3. 프로젝트 디렉터리 구조
+## 3. 저장소에 있는 운영 파일
 
-```text
-infra/
-├── docs/
-│   └── support/
-│       └── nextcloud/
-│           └── README.md
-│
-└── srcs/
-    └── support/
-        └── nextcloud/
-            ├── .env.example
-            ├── compose.yaml
-            │
-            ├── configs/
-            │
-            ├── scripts/
-            │
-            └── secrets/
-```
-
-| 구성 요소 | 역할 |
+| 파일 | 역할 |
 |---|---|
-| `README.md` | 서버 아키텍처 및 관리 방법 |
-| [`.env.example`](../../../srcs/support/nextcloud/.env.example) | 이미지 태그와 초기 관리자 계정명 예제 |
-| `compose.yaml` | 컨테이너·볼륨·네트워크 설정 |
-| `configs/` | 서비스 관련 설정 |
-| `scripts/` | 실행 및 운영 자동화 |
-| `secrets/` | 인증 정보 관리 (Git 제외) |
+| [`.env.example`](../../../srcs/support/nextcloud/.env.example) | 웹·DB 이미지 태그와 초기 관리자 계정명 예시 |
+| [`teamstorage/`](../../../srcs/support/nextcloud/teamstorage/) | 파일 화면에 공용 SSD 사용량을 표시하는 Nextcloud 앱 |
+| [`teamstorage.cron`](../../../srcs/support/nextcloud/teamstorage.cron) | WSL 호스트에서 10분마다 용량을 읽어 앱에 전달하는 일정 |
 
-서버 초기 설정 시 `.env.example`을 같은 디렉터리의 `.env`로 복사하고 이미지 태그와 초기 관리자 계정명을 지정한다.
-비밀번호는 `secrets/` 아래의 별도 파일에 저장한다. `.env`와 `secrets/`는 [저장소의 `.gitignore`](../../../../.gitignore)로 Git 추적에서 제외한다.
-
----
+전체 서비스의 Compose 파일은 운영 서버에서 관리한다. 실제 암호 파일과 `.env`를 보관하는 경로에는 [Git 제외 규칙](../../../../.gitignore)이 적용된다.
 
 ## 4. 포트 관리 정책
 
@@ -171,7 +147,7 @@ infra/
 
 ### 5.2 Compose 구성
 
-배포용 `compose.yaml`(현재 작업 트리에서 삭제됨)은 `.env`에서 이미지 태그와 초기 관리자 계정명을 읽고, `secrets/`의 파일을 컨테이너에 전달한다.
+11월 설치에 사용한 서버의 `compose.yaml`은 `.env`에서 이미지 태그와 초기 관리자 계정명을 읽고, `secrets/`의 파일을 컨테이너에 전달한다.
 
 MariaDB가 연결을 받을 수 있고 InnoDB 초기화가 끝나면 Nextcloud 웹을 시작한다. 웹의 `/status.php`에서 설치 완료와 정상 상태가 확인되면 Cron을 시작한다.
 
@@ -414,14 +390,12 @@ Nextcloud의 백그라운드 작업 방식을 Cron으로 설정한다.
 
 ### 12.1 작업 경로
 
-```bash
-cd infra/srcs/support/nextcloud
-```
+다음 명령은 운영 서버에서 해당 Nextcloud 배포의 `compose.yaml`과 인증 파일이 있는 디렉터리로 이동한 뒤 실행한다. 저장소의 `srcs/support/nextcloud/`만으로는 전체 서비스를 기동할 수 없다.
 
 ### 12.2 구성 검사
 
 ```bash
-docker compose config
+docker compose config --quiet
 ```
 
 ### 12.3 컨테이너 실행
