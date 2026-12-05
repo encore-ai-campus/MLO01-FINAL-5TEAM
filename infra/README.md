@@ -111,6 +111,32 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 
 마지막 단계에서 Calico와 CoreDNS의 준비 상태, 인벤토리 노드 5대의 `Ready`·내부 IP·역할·containerd 사용 여부를 확인합니다. 워커마다 표시하는 `allocatable_cpu`와 `allocatable_memory`는 Kubernetes가 파드에 할당할 수 있는 총량입니다. 재실행할 때는 기존 클러스터의 이름·주소·버전·네트워크 대역을 확인한 뒤 이미 가입한 노드를 건너뜁니다. [플레이북](srcs/ansible/playbooks/kubernetes.yml)
 
+### 비공개 Docker Hub 이미지 인증
+
+팀 이미지 `seonghyeonjo2/final-project`를 사용하는 파드는 같은 네임스페이스의 `team5-dockerhub` Secret을 참조합니다. Docker 계정의 **Account settings → Personal access tokens → Generate new token**에서 비공개 저장소를 읽을 수 있는 **Repo Read-only** 권한을 선택합니다. [Docker 토큰 권한](https://docs.docker.com/security/access-tokens/reference/) · [Kubernetes 비공개 레지스트리 인증](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/)
+
+클러스터에 연결된 Linux/WSL 터미널에서 `NS`를 실제 배포 네임스페이스로 지정하고 다음을 실행합니다. 토큰은 입력 프롬프트에 붙여넣습니다. 같은 명령으로 만료된 토큰을 교체할 수 있습니다.
+
+```bash
+(
+  set -euo pipefail
+  : "${NS:?NS에 배포 네임스페이스를 지정하세요}"
+  python3 -c '
+import base64, getpass, json
+token = getpass.getpass("Docker Hub Repo Read-only token: ")
+if not token:
+    raise SystemExit("Token is empty")
+auth = base64.b64encode(("seonghyeonjo2:" + token).encode()).decode()
+print(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": auth}}}))
+' | kubectl -n "$NS" create secret generic team5-dockerhub \
+      --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin \
+      --dry-run=client -o yaml | kubectl -n "$NS" apply --server-side -f -
+  kubectl -n "$NS" get secret team5-dockerhub -o jsonpath='{.type}{"\n"}'
+)
+```
+
+마지막 출력은 `kubernetes.io/dockerconfigjson`입니다. 이 Secret은 파드의 초기화·앱 컨테이너와 Airflow 태스크, Spark 판정·Delta 실행기가 이미지를 받을 때 사용합니다.
+
 ### 쇼핑몰 시연용 Quick Tunnel
 
 [Quick Tunnel Deployment](srcs/kubernetes/cloudflared/deployment.yaml)와 [프론트 Service](srcs/kubernetes/frontend/service.yaml)는 같은 네임스페이스에 적용합니다. 터널은 `frontend:80`에 연결하며, Service는 `app: frontend` 파드의 Nginx 포트 `8080`으로 전달합니다. `kubectl logs -f deployment/cloudflared`로 현재 임시 주소를 확인합니다.

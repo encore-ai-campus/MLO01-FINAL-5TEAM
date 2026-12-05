@@ -11,6 +11,8 @@ spec:
       labels:
         app: frontend
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       initContainers:
         - name: copy-static
           image: seonghyeonjo2/final-project:web-v1

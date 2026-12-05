@@ -11,6 +11,8 @@ spec:
       labels:
         app: backend
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       containers:
         - name: fastapi
           image: seonghyeonjo2/final-project:api-v1

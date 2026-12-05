@@ -56,6 +56,8 @@ spec:
       labels:
         app: delta-loader
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       serviceAccountName: delta-driver
       terminationGracePeriodSeconds: 60
       containers:
@@ -76,6 +78,8 @@ spec:
             - spark.kubernetes.driver.pod.name=$(POD_NAME)
             - --conf
             - spark.kubernetes.container.image=$(DELTA_IMAGE)
+            - --conf
+            - spark.kubernetes.container.image.pullSecrets=team5-dockerhub
             - --conf
             - spark.driver.host=delta-driver
             - --conf

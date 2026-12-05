@@ -75,6 +75,8 @@ spec:
       labels:
         app: airflow-control
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       serviceAccountName: airflow-scheduler
       automountServiceAccountToken: false
       securityContext:

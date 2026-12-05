@@ -14,6 +14,8 @@ spec:
       labels:
         app: redis-consumer
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       containers:
         - name: redis-consumer
           image: seonghyeonjo2/final-project:data06-v1

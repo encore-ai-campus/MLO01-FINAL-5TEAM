@@ -19,6 +19,8 @@ spec:
         day-close.team5.io/revision: "1"
     spec:
       restartPolicy: Never
+      imagePullSecrets:
+        - name: team5-dockerhub
       automountServiceAccountToken: false
       initContainers:
         - name: quality

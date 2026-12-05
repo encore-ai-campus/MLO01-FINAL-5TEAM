@@ -10,6 +10,8 @@ spec:
       labels:
         app: event-replay
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       automountServiceAccountToken: false
       restartPolicy: Never
       containers:

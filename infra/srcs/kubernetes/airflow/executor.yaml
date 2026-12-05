@@ -41,6 +41,8 @@ data:
         app: airflow-task
     spec:
       restartPolicy: Never
+      imagePullSecrets:
+        - name: team5-dockerhub
       automountServiceAccountToken: false
       containers:
         - name: base

@@ -14,6 +14,8 @@ spec:
       labels:
         app: cart-worker
     spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
       containers:
         - name: cart-worker
           image: seonghyeonjo2/final-project:web-v1
