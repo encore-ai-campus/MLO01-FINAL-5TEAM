@@ -2,7 +2,7 @@
 
 홈서버에서 시작해 하이브리드(홈서버 + AWS), AWS 클라우드로 확장합니다. 세 환경은 Ubuntu 24.04 LTS를 기준으로 하며, VM 생성·AWS 자원 생성·서비스 설치 중 필요한 작업만 선택하도록 설계합니다.
 
-쇼핑·추천 서비스의 웹 요청은 Django와 FastAPI가 처리합니다. 사용자 행동 이벤트는 Kafka가 수집하고 Spark가 처리해 Redis에 최신 상태를 반영하고 Delta Lake에 이력을 저장합니다.
+쇼핑·추천 서비스의 웹 요청은 Django와 FastAPI가 처리합니다. Spark가 Kafka의 행동 이벤트를 판정해 정제 토픽에 발행합니다. Redis 컨슈머는 정제 토픽에서 최신 상태를 반영하고, Delta 적재 작업은 원본·정제 토픽에서 이력을 저장합니다.
 
 ## #137 실측 기반 배치와 비용
 
@@ -155,6 +155,21 @@ kubectl get hpa frontend backend -w
 ```
 
 마지막 두 명령은 앱이 배포된 네임스페이스에서 실행합니다. 실제 CPU 값이 두 HPA의 `TARGETS`에 표시되는지 확인합니다.
+
+### Spark 행동 판정
+
+`spark-decision`은 `dev`의 `stream.py --stage decision --continuous`로 원본 Kafka 토픽을 읽고 상태·거부 사유·원본 오프셋을 정제 토픽의 같은 파티션 번호에 발행합니다. `dev`의 기본 설정은 Spark 상태 저장, Kafka 트랜잭션 발행, 1초 트리거, 트리거당 최대 1,000개 오프셋입니다. 드라이버는 1.5 vCPU·3 GiB, 실행기 2개는 각각 2 vCPU·4 GiB를 요청합니다. 판정 작업 한 벌의 합계는 **5.5 vCPU·11 GiB**입니다. [판정 YAML](srcs/kubernetes/spark/decision.yaml) · [공통 Spark 자원](srcs/kubernetes/spark/resources.yaml) · [dev 판정 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py)
+
+1. 아래 Delta 적재 절의 `team5/data06-delta:0331c73-medallion` 이미지, `delta-state` 공유 PVC, `delta-rustfs-credentials` Secret을 준비합니다. 드라이버·실행기가 같은 PVC의 `/state`와 RustFS에 접근해야 합니다. [이미지와 저장소 준비](#kafka--delta-적재)
+2. 같은 네임스페이스의 `redis-consumer-run` ConfigMap에 `RUN_ID`, `ACTION_TOPIC`, `REFINED_TOPIC`, `DATA06_REPLAY_SPEED`를 지정합니다. 실행 ID는 영문 소문자·숫자·하이픈으로 구성하고, 서로 다른 두 토픽을 같은 파티션 수로 미리 만듭니다. 하나의 정제 토픽에는 판정 드라이버를 하나만 실행합니다.
+3. `NS`를 Redis 컨슈머와 같은 네임스페이스로 지정하고 `infra/`에서 아래 명령을 실행합니다. 실행기 2개가 뜨고 원본 이벤트가 들어온 뒤, 정제 토픽을 `read_committed`로 읽어 `run_id`, `status`, `origin_partition`, `origin_offset`을 확인합니다.
+
+```sh
+kubectl -n "$NS" apply -f srcs/kubernetes/spark/resources.yaml -f srcs/kubernetes/delta/storage.yaml -f srcs/kubernetes/spark/decision.yaml
+kubectl -n "$NS" logs -f deployment/spark-decision
+```
+
+실행기는 `kubectl -n "$NS" get pods -l app=spark-decision-executor`로 확인합니다. 처리 위치와 판정 상태는 `s3a://team5-shop-test/checkpoints/data08-crossvm/split/<RUN_ID>/decision-spark-checkpoint/`에, 판정 규칙과 체크포인트 위치를 기록한 파일은 PVC의 `/state/split/<RUN_ID>/`에 보관합니다. 재시작할 때는 같은 실행 ID·토픽·저장 경로·판정 규칙을 사용합니다. 이전 환경에서 이어갈 때는 해당 실행의 체크포인트와 PVC 상태 파일을 함께 준비합니다. [dev 드라이버 재시작 기록](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/docs/week3-08-rustfs-crossvm-20261203/driver-restart.json)
 
 ### Kafka → Redis 피처 컨슈머
 
