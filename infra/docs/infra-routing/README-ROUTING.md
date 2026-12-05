@@ -19,6 +19,9 @@
 | Kafka → Delta 적재 | [deployment.yaml](../../srcs/kubernetes/delta/deployment.yaml) | [드라이버·실행기와 입력 토픽](kubernetes/delta/deployment.yaml.md) |
 | Delta 저장 경로 | [storage.yaml](../../srcs/kubernetes/delta/storage.yaml) | [RustFS 버킷과 S3A 설정](kubernetes/delta/storage.yaml.md) |
 | Delta 이미지 | [Dockerfile](../../srcs/kubernetes/delta/Dockerfile) | [Spark Kubernetes 실행 환경](kubernetes/delta/Dockerfile.md) |
+| 재생 하루 마감 | [job.yaml](../../srcs/kubernetes/day-close/job.yaml) | [실행 입력과 단계별 자원](kubernetes/day-close/job.yaml.md) |
+| 일 마감 실행 | [실행 파일](../../srcs/kubernetes/day-close/run.py) | [품질 검사·집계·게시 호출](kubernetes/day-close/run.py.md) |
+| 일 마감 이미지 | [Dockerfile](../../srcs/kubernetes/day-close/Dockerfile) | [data09 코드와 Spark 의존성](kubernetes/day-close/Dockerfile.md) |
 | Delta 테이블 분류 | [table-paths.patch](../../srcs/kubernetes/delta/table-paths.patch) | [테이블별 저장 위치 선택](kubernetes/delta/table-paths.patch.md) |
 | RustFS Delta 권한 | [delta-layer-access.json](../../srcs/support/rustfs/delta-layer-access.json) | [Bronze·Gold 접두 경로](support/rustfs/delta-layer-access.json.md) |
 | 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |

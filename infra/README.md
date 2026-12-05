@@ -198,6 +198,36 @@ kubectl -n "$NS" logs -f deployment/delta-loader
 
 새 실행은 그 실행의 원본·정제 토픽으로 시작합니다. 첫 데이터가 들어오면 로그의 `DATA06_CHECKPOINT`와 `DATA06_S3_MERGE`를 확인하고, 각 테이블 경로의 `_delta_log/`에 커밋이 생겼는지 확인합니다. 재시작할 때는 실행 ID·토픽·테이블 경로·체크포인트·PVC를 함께 유지합니다. 기존 단일 경로의 테이블을 옮길 때는 새 실행으로 처음부터 적재하거나, 기존 테이블과 체크포인트를 함께 이관합니다. 복구·후속 배치가 테이블을 읽을 때도 위 표의 실행별 경로를 사용합니다.
 
+### 재생 하루 마감
+
+UTC 하루치 재생이 끝나고 Kafka에서 Delta까지 처리된 시점에 [일 마감 Job](srcs/kubernetes/day-close/job.yaml)을 한 번 생성합니다. 품질 검사 → 대체 인기 목록 집계 → RustFS 게시 순서입니다. 입력은 앞의 Delta 적재 작업이 쓴 `silver/shop_events/<실행ID>/silver_behavior`입니다. 품질 검사와 집계는 완료 기록에 명시된 같은 Delta 버전을 읽습니다. [dev 품질 검사](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/data-pipeline/data09/daily_quality_batch.py) · [dev 목록 생성·게시 규칙](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/data-pipeline/data09/FALLBACK_POPULARITY.md)
+
+| 단계 | 파드 안에서 수행하는 작업 | CPU·메모리 요청량 |
+|---|---|---|
+| `quality` | UTC 하루의 필수 검사 10개와 분포 검사 6개를 수행해 공유 볼륨에 감사 결과를 기록합니다. 차단 항목이 있으면 Job이 실패하고, 경고만 있으면 집계로 진행합니다. | 2 vCPU / 5 GiB |
+| `rank` | 10월 Parquet와 고정 버전 Silver에서 최근 7일의 고유 구매자 수로 전체·카테고리별 상품 순위를 구합니다. 이 기간 중 11월 데이터는 같은 재생 실행의 Silver에 누적돼 있어야 합니다. 게시할 JSON과 SHA-256을 함께 보관합니다. | 2 vCPU / 4 GiB |
+| `publish` | `team5-shop-test/fallback/<실행ID>/`에 목록과 체크섬을 올린 뒤 `manifest.json`을 갱신합니다. | 100m / 256Mi (초기 제안값) |
+
+세 단계는 한 파드에서 순차 실행합니다. Spark는 `local[2]`로 실행하므로 이 Job을 위해 예약하는 최대 요청량은 **2 vCPU / 5 GiB**입니다. 품질 검사 기준은 하루치 6,395,377행에서 기록한 최대 RSS 4.29 GiB입니다. [자원 산정 근거](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md)
+
+**이미지 준비.** 앞 절의 Delta 이미지를 먼저 빌드합니다. `infra/`에서 `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 경로로 지정한 뒤 실행합니다. 최종 이미지를 워커의 containerd에 로드하거나 워커가 접근할 수 있는 레지스트리에 게시하고 Job의 이미지 주소를 맞춥니다.
+
+```sh
+docker buildx build --load --build-context "team-dev=$DEV_ROOT" -t team5/day-close:0331c73 srcs/kubernetes/day-close
+```
+
+**실행 입력.** Job을 Delta 적재와 같은 네임스페이스에 생성합니다. 기존 `delta-state` RWX PVC, `delta-storage` ConfigMap, `delta-rustfs-credentials` Secret을 사용합니다. PVC에서 UID 185가 읽고 쓸 수 있어야 하며 파일 잠금과 같은 파일시스템 안의 원자적 이름 변경을 지원해야 합니다. 게시 컨테이너에는 별도의 `fallback-publisher` Secret으로 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`를 제공합니다. 이 계정에는 `fallback/<실행ID>/` 객체의 조회·조건부 쓰기 및 없는 객체를 판별할 수 있는 목록 권한이 필요합니다.
+
+`job.yaml`을 작업용 파일에 복사한 뒤 `spec.template.metadata.annotations`의 첫 네 값을 채웁니다. `run-id`는 Delta 적재 실행 ID, `utc-day`는 마감할 데이터 날짜(`YYYY-MM-DD`), `completion-file`은 공유 볼륨의 검증된 `/state/.../processing-complete.json`, `october-parquet`은 기존 10월 기준 Parquet의 `/state/...` 또는 Spark 계정이 읽을 수 있는 `s3a://...` 경로입니다. 완료 기록은 해당 실행의 원본·정제 오프셋 범위와 Silver 버전을 담고, `complete_before_utc`가 마감일 다음 날 00:00 UTC 이상이어야 합니다. [dev 완료 기록 생성 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/data-pipeline/data06/session_outcomes.py#L131)
+
+```sh
+job=$(kubectl -n "$NS" create -f "$DAY_CLOSE_YAML" -o name)
+kubectl -n "$NS" get "$job"
+kubectl -n "$NS" logs "$job" -c quality
+```
+
+결과는 `/state/day-close/<실행ID>/<UTC날짜>/r<revision>/` 아래에 보관합니다. `quality/attempt-<attempt>/verification.json`에서 차단 원인을 확인하고, 원본 또는 적재 결과를 바로잡은 뒤 새 완료 기록과 증가시킨 `attempt`로 다시 제출합니다. 게시만 실패했으면 같은 입력·시도·수정 번호로 제출해 `staged/popular.json`과 체크섬을 재사용합니다. 이미 준비하거나 게시한 목록을 다른 입력으로 정정할 때는 `revision`을 올립니다. Job의 범위는 일 마감과 대체 목록 게시까지입니다. 원본 수정·재적재와 모델 학습 요청은 별도 작업입니다.
+
 ### 워커 파드 사용량 기록
 
 [Prometheus](srcs/kubernetes/prometheus/components.yaml)는 워커를 자동으로 찾아 각 kubelet의 HTTPS `/metrics/resource`에서 15초마다 CPU·메모리 지표를 읽습니다. 예를 들어 첫 워커의 기본 주소는 `https://192.168.0.229:10250/metrics/resource`입니다. 각 워커의 kubelet 인증서는 클러스터 CA로 검증하며 인증서 SAN에 해당 내부 IP가 있어야 합니다. 데이터 PVC는 기본 StorageClass 또는 호환되는 5Gi 이상 PV가 필요합니다. AWS에서 gp3를 사용할 때는 gp3 StorageClass를 기본으로 지정하거나 PVC에 해당 이름을 지정합니다.

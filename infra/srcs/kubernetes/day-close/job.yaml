@@ -1,0 +1,111 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: day-close-
+spec:
+  # A failed quality gate requires a decision about its input before resubmission.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: day-close
+      annotations:
+        # Set these four inputs on the Job's pod template before kubectl create.
+        day-close.team5.io/run-id: ""
+        day-close.team5.io/utc-day: ""
+        day-close.team5.io/completion-file: ""
+        day-close.team5.io/october-parquet: ""
+        day-close.team5.io/attempt: "1"
+        day-close.team5.io/revision: "1"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      initContainers:
+        - name: quality
+          image: &image team5/day-close:0331c73
+          imagePullPolicy: IfNotPresent
+          args: ["python3", "/opt/data09/run.py", "quality"]
+          env: &inputs
+            - name: RUN_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/run-id']
+            - name: UTC_DAY
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/utc-day']
+            - name: COMPLETION_FILE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/completion-file']
+            - name: OCTOBER_PARQUET
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/october-parquet']
+            - name: ATTEMPT
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/attempt']
+            - name: REVISION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['day-close.team5.io/revision']
+            - name: DATA06_SILVER_DELTA_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: delta-storage
+                  key: DATA06_SILVER_DELTA_URI
+            - name: HADOOP_CONF_DIR
+              value: /etc/hadoop/conf
+            - name: SPARK_LOCAL_IP
+              value: "127.0.0.1"
+            - name: FALLBACK_BUCKET
+              value: team5-shop-test
+            - name: FALLBACK_ENDPOINT_URL
+              value: http://192.168.0.83:9000
+            - name: AWS_DEFAULT_REGION
+              value: us-east-1
+          resources:
+            requests: {cpu: "2", memory: 5Gi}
+            limits: {memory: 5Gi}
+          volumeMounts: &sparkMounts
+            - &state {name: state, mountPath: /state}
+            - {name: hadoop, mountPath: /etc/hadoop/conf, readOnly: true}
+            - {name: spark-credentials, mountPath: /etc/delta-credentials, readOnly: true}
+        - name: rank
+          image: *image
+          imagePullPolicy: IfNotPresent
+          args: ["python3", "/opt/data09/run.py", "rank"]
+          env: *inputs
+          resources:
+            requests: {cpu: "2", memory: 4Gi}
+            limits: {memory: 4Gi}
+          volumeMounts: *sparkMounts
+      containers:
+        - name: publish
+          image: *image
+          imagePullPolicy: IfNotPresent
+          args: ["python3", "/opt/data09/run.py", "publish"]
+          env: *inputs
+          envFrom:
+            - secretRef:
+                name: fallback-publisher
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - *state
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: delta-state
+        - name: hadoop
+          configMap:
+            name: delta-storage
+            items:
+              - {key: core-site.xml, path: core-site.xml}
+        - name: spark-credentials
+          secret:
+            secretName: delta-rustfs-credentials
+            items:
+              - {key: rustfs-spark.jceks, path: rustfs-spark.jceks}
