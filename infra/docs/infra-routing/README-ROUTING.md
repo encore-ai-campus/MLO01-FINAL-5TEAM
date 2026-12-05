@@ -11,6 +11,9 @@
 | FastAPI 백엔드 Deployment | [deployment.yaml](../../srcs/kubernetes/backend/deployment.yaml) | [자원·인증·모델 경로](kubernetes/backend/deployment.yaml.md) |
 | FastAPI CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/backend/hpa.yaml) | [대상과 확장 범위](kubernetes/backend/hpa.yaml.md) |
 | 공용 Metrics Server | [components.yaml](../../srcs/kubernetes/metrics-server/components.yaml) | [수집 경로와 할당량](kubernetes/metrics-server/components.yaml.md) |
+| Prometheus | [components.yaml](../../srcs/kubernetes/prometheus/components.yaml) | [워커 파드 CPU·메모리 수집](kubernetes/prometheus/components.yaml.md) |
+| Process Exporter | [components.yaml](../../srcs/kubernetes/process-exporter/components.yaml) | [워커별 프로세스 CPU·RSS](kubernetes/process-exporter/components.yaml.md) |
+| Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) | [기본 데이터 소스와 대시보드 저장소](kubernetes/grafana/components.yaml.md) |
 | 실시간 Spark 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
 | Kafka → Redis 컨슈머 | [deployment.yaml](../../srcs/kubernetes/redis-consumer/deployment.yaml) | [재생 피처 반영과 오프셋](kubernetes/redis-consumer/deployment.yaml.md) |
 | 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |
