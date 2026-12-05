@@ -1,0 +1,5 @@
+---
+- name: 임시 복제 토픽으로 메시지 송수신 후 삭제
+  ansible.builtin.script:
+    cmd: "verify-messaging.sh {{ kafka_home | quote }} {{ (ansible_host ~ ':9092') | quote }}"
+    executable: /bin/bash

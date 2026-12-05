@@ -1,0 +1,6 @@
+---
+- name: Install and verify standalone Redis
+  hosts: redis_servers
+  become: true
+  roles:
+    - redis

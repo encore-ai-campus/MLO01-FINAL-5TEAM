@@ -44,13 +44,49 @@ PC별 자원 산정, 카나리 배포 여유분, AWS가 웹 요청을 받는 팀
 
 ## 운영 Ansible 구성 계획
 
-홈서버와 AWS의 서비스 설치·설정에는 공통 Ansible 역할과 `production` 인벤토리 하나를 사용합니다. 홈서버 단독, 하이브리드, AWS 전체 배포는 위의 배치안이며, 인벤토리에서 `homeserver`·`aws` 위치 그룹과 `postgresql`·`kafka`·`spark` 같은 서비스 그룹을 조합해 실행 범위를 정합니다.
+[On-Premises Inventory](srcs/ansible/inventories/onprem/hosts.yml)의 `onprem` 그룹에 VM 12대를 등록했습니다. `controlplane` 1대, `workers` 4대, `redis_servers` 1대, `postgresql` 3대, `kafka` 3대입니다. `infra/srcs/ansible/`에서 `ansible-inventory -i inventories/onprem/hosts.yml --graph onprem`으로 대상 목록을 확인합니다. 하이브리드와 전체 AWS 배포는 별도 인벤토리에서 같은 플레이북을 사용할 계획입니다.
 
-Ansible 실행 환경에서 각 서버의 사설 주소로 SSH 접속할 수 있어야 합니다. 홈서버와 AWS를 함께 배포할 때는 VPN을 통해 양쪽 주소에 접근합니다. 접속 IP와 SSH 포트는 각각 `ansible_host`, `ansible_port`에 지정하고, 서비스의 수신 포트는 해당 역할의 설정으로 관리합니다. 위치별 접속 설정과 서비스별 공통 설정은 `group_vars/`에 둡니다.
+Ansible 실행 환경에서 각 서버의 사설 주소로 SSH 접속할 수 있어야 합니다. On-Premises와 AWS를 함께 배포할 때는 VPN을 통해 양쪽 주소에 접근합니다. 접속 IP와 SSH 포트는 각각 `ansible_host`, `ansible_port`에 지정하고, 서비스의 수신 포트는 해당 역할의 설정으로 관리합니다. 위치별 접속 설정과 서비스별 공통 설정은 `group_vars/`에 둡니다.
 
-서비스별 플레이북으로 필요한 작업을 선택합니다. 예를 들어 Kafka를 홈서버에만 배포할 때는 `kafka.yml`에 `--limit 'homeserver:&kafka'`를 지정하고, 적용 전에 `--list-hosts`로 대상 목록을 확인합니다. PostgreSQL 클러스터를 구성할 때는 `postgresql.yml`에서 PostgreSQL·Patroni·etcd·HAProxy 대상 전체를 함께 지정합니다.
+서비스별 플레이북으로 필요한 작업을 선택합니다. 예를 들어 `ansible 'onprem:&kafka' -i inventories/onprem/hosts.yml --list-hosts`로 On-Premises Kafka 브로커 3대를 확인합니다. PostgreSQL 클러스터를 구성할 때는 `postgresql.yml`에서 PostgreSQL·Patroni·etcd·HAProxy 대상 전체를 함께 지정합니다.
 
-PostgreSQL 배포 진입점은 [`playbooks/postgresql/postgresql.yml`](srcs/ansible/playbooks/postgresql/postgresql.yml)입니다. 배포 전에 운영 인벤토리에 서버 주소, SSH 계정, PostgreSQL·etcd·HAProxy 그룹과 클러스터별 설정을 지정합니다. `production` 인벤토리와 Kafka·Spark·모니터링 플레이북은 추가할 구성입니다.
+PostgreSQL 배포 진입점은 [`playbooks/postgresql/postgresql.yml`](srcs/ansible/playbooks/postgresql/postgresql.yml)입니다. On-Premises에서는 PostgreSQL VM 3대가 Patroni의 `etcd`도 실행합니다. DB 배포 전에는 `haproxy` 대상과 접속·클러스터 변수를 지정해야 합니다.
+
+### Kafka와 Redis 설치
+
+`infra/srcs/ansible/`에서 필요한 서비스의 플레이북을 선택합니다. Kafka와 Redis는 각 VM의 운영체제 서비스로 실행합니다.
+
+| 서비스 | On-Premises 대상 | 실행 방법 |
+|---|---|---|
+| Kafka | `kafka-01`~`kafka-03` (`.237`~`.239`) | [Kafka 플레이북](srcs/ansible/playbooks/kafka.yml)을 실행해 세 KRaft 멤버를 구성합니다. 각 노드는 브로커와 컨트롤러를 겸하며, 사설 주소의 9092는 클라이언트·브로커 통신에, 9093은 컨트롤러 통신에 사용합니다. |
+| Redis | `redis` (`.233`) | [Redis 플레이북](srcs/ansible/playbooks/redis.yml)을 실행해 인증과 AOF 영속화를 사용하는 단일 서버를 구성합니다. 클라이언트는 사설 주소의 6379로 접속합니다. |
+
+```bash
+export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kafka.yml
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/redis.yml --ask-vault-pass -e "@$HOME/.config/team5/redis.vault.yml"
+```
+
+Kafka 설치 후 발행과 소비를 확인하려면 다음 명령을 실행합니다. 임시 토픽의 세 파티션마다 동기 복제본 3개가 준비되기를 기다리고, 보낸 메시지와 읽은 메시지를 대조한 뒤 토픽을 삭제합니다.
+
+```bash
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/verify-kafka.yml
+```
+
+Redis VM은 Ubuntu 24.04를 기준으로 구성합니다. Redis 명령의 Vault 파일에는 문자열 변수 `redis_password`를 지정합니다. Spark와 FastAPI에도 같은 인증 정보를 전달합니다. Redis 피처의 압축 여부는 데이터를 쓰는 파이프라인에서 설정합니다.
+
+Kafka의 `kafka_node_id`와 `kafka_cluster_id`는 데이터 디렉터리의 식별 정보입니다. 기존 클러스터를 재실행할 때 같은 값을 사용하고, 독립 AWS 클러스터를 만들 때는 별도의 클러스터 ID와 사설 주소를 지정합니다. 포트 9092·9093의 평문 통신 범위는 신뢰된 내부망으로 제한합니다. 토픽 자동 생성은 꺼져 있으므로 앱을 연결하기 전에 업무용 토픽을 생성합니다.
+
+### VM 접속·사양 점검
+
+Linux 또는 WSL의 `infra/srcs/ansible/`에서 [공통 점검 플레이북](srcs/ansible/playbooks/preflight.yml)을 실행합니다. SSH 계정은 `-u`, sudo 비밀번호 입력이 필요한 경우 `-K`를 사용합니다.
+
+```bash
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/preflight.yml
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/preflight.yml --limit workers
+```
+
+호스트별로 게스트가 인식한 호스트명·vCPU·RAM, 루트 디스크 전체·사용 가능 용량을 출력하고 sudo의 UID가 0인지 확인합니다. 호스트명과 vCPU는 정확히 일치해야 하며, RAM은 기본적으로 기대 용량의 95~100%를 허용합니다. 운영체제가 예약한 메모리를 고려한 값으로, 환경별로 `preflight_memory_tolerance_pct`를 조정할 수 있습니다.
 
 ## 폴더 구조
 
@@ -72,15 +108,17 @@ infra/
     ├── ansible/               # 대상 서버에 선택한 서비스 설치
     │   ├── ansible.cfg        # 공통 실행 설정
     │   ├── inventories/
-    │   │   └── production/
-    │   │       ├── hosts.yml  # 홈서버·AWS 호스트와 서비스 그룹
-    │   │       └── group_vars/ # 위치별 접속 설정과 서비스별 변수
+    │   │   └── onprem/
+    │   │       ├── hosts.yml  # 내부망 VM 12대와 서비스 그룹
+    │   │       └── group_vars/ # 위치별·서비스별 변수 (추가 예정)
     │   ├── playbooks/         # 서비스별 실행 절차
     │   │   ├── postgresql/
     │   │   │   ├── postgresql.yml # PostgreSQL·Patroni·etcd·HAProxy 배포
     │   │   │   ├── postgresql-preflight.yml # 배포 전 검사
     │   │   │   └── verify-postgresql.yml    # 조회 전용 검증
     │   │   ├── kafka.yml
+    │   │   ├── verify-kafka.yml
+    │   │   ├── redis.yml
     │   │   ├── spark.yml
     │   │   └── monitoring.yml
     │   └── roles/             # 홈서버와 AWS에서 공유하는 설치·설정 작업

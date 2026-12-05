@@ -2,6 +2,8 @@
 
 | 구성 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|---|
+| On-Premises Inventory | [hosts.yml](../../srcs/ansible/inventories/onprem/hosts.yml) | [호스트와 서비스 그룹](ansible/inventories/onprem/hosts.yml.md) |
+| VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
 | SSD 용량 수집 일정 | [`teamstorage.cron`](../../srcs/support/nextcloud/teamstorage.cron) | [경로와 역할](support/nextcloud/teamstorage.cron.md) |
 | SSD 표시 앱 정보 | [`teamstorage/appinfo/info.xml`](../../srcs/support/nextcloud/teamstorage/appinfo/info.xml) | [경로와 역할](support/nextcloud/teamstorage/appinfo/info.xml.md) |
 | 파일 화면에 SSD 표시 등록 | [`teamstorage/lib/AppInfo/Application.php`](../../srcs/support/nextcloud/teamstorage/lib/AppInfo/Application.php) | [경로와 역할](support/nextcloud/teamstorage/lib/AppInfo/Application.php.md) |
@@ -78,3 +80,23 @@
 | [ansible/roles/postgresql/tasks/install.yml](../../srcs/ansible/roles/postgresql/tasks/install.yml) | [경로와 역할](ansible/roles/postgresql/tasks/install.yml.md) |
 | [ansible/roles/postgresql/tasks/main.yml](../../srcs/ansible/roles/postgresql/tasks/main.yml) | [경로와 역할](ansible/roles/postgresql/tasks/main.yml.md) |
 | [ansible/roles/postgresql/tasks/validate.yml](../../srcs/ansible/roles/postgresql/tasks/validate.yml) | [경로와 역할](ansible/roles/postgresql/tasks/validate.yml.md) |
+
+## Kafka와 Redis VM 배포
+
+| 소스 | 문서 |
+|---|---|
+| [ansible/playbooks/kafka.yml](../../srcs/ansible/playbooks/kafka.yml) | [Kafka 클러스터 배포](ansible/playbooks/kafka.yml.md) |
+| [ansible/playbooks/redis.yml](../../srcs/ansible/playbooks/redis.yml) | [단일 Redis 배포](ansible/playbooks/redis.yml.md) |
+| [ansible/playbooks/verify-kafka.yml](../../srcs/ansible/playbooks/verify-kafka.yml) | [Kafka 발행·소비 검증](ansible/playbooks/verify-kafka.yml.md) |
+| [ansible/roles/kafka/defaults/main.yml](../../srcs/ansible/roles/kafka/defaults/main.yml) | [Kafka 배포판](ansible/roles/kafka/defaults/main.yml.md) |
+| [ansible/roles/kafka/files/format-storage.sh](../../srcs/ansible/roles/kafka/files/format-storage.sh) | [Kafka 저장소 초기화](ansible/roles/kafka/files/format-storage.sh.md) |
+| [ansible/roles/kafka/files/verify-messaging.sh](../../srcs/ansible/roles/kafka/files/verify-messaging.sh) | [Kafka 메시지 왕복 검증](ansible/roles/kafka/files/verify-messaging.sh.md) |
+| [ansible/roles/kafka/tasks/health.yml](../../srcs/ansible/roles/kafka/tasks/health.yml) | [Kafka 브로커 상태 확인](ansible/roles/kafka/tasks/health.yml.md) |
+| [ansible/roles/kafka/tasks/main.yml](../../srcs/ansible/roles/kafka/tasks/main.yml) | [Kafka 설치 태스크](ansible/roles/kafka/tasks/main.yml.md) |
+| [ansible/roles/kafka/tasks/refresh.yml](../../srcs/ansible/roles/kafka/tasks/refresh.yml) | [Kafka 순차 재시작](ansible/roles/kafka/tasks/refresh.yml.md) |
+| [ansible/roles/kafka/tasks/smoke.yml](../../srcs/ansible/roles/kafka/tasks/smoke.yml) | [Kafka 메시지 검증 태스크](ansible/roles/kafka/tasks/smoke.yml.md) |
+| [ansible/roles/kafka/templates/kafka.service.j2](../../srcs/ansible/roles/kafka/templates/kafka.service.j2) | [Kafka systemd 서비스](ansible/roles/kafka/templates/kafka.service.j2.md) |
+| [ansible/roles/kafka/templates/server.properties.j2](../../srcs/ansible/roles/kafka/templates/server.properties.j2) | [Kafka 브로커 설정](ansible/roles/kafka/templates/server.properties.j2.md) |
+| [ansible/roles/redis/defaults/main.yml](../../srcs/ansible/roles/redis/defaults/main.yml) | [Redis 기본 설치 변수](ansible/roles/redis/defaults/main.yml.md) |
+| [ansible/roles/redis/tasks/main.yml](../../srcs/ansible/roles/redis/tasks/main.yml) | [Redis 설치 태스크](ansible/roles/redis/tasks/main.yml.md) |
+| [ansible/roles/redis/templates/redis.conf.j2](../../srcs/ansible/roles/redis/templates/redis.conf.j2) | [단일 Redis 서버 설정](ansible/roles/redis/templates/redis.conf.j2.md) |

@@ -1,0 +1,64 @@
+---
+- name: VM 접속·호스트명·할당 사양 점검
+  hosts: all
+  gather_facts: false
+  become: false
+  vars:
+    target_hostname: "{{ expected_hostname | default(inventory_hostname) }}"
+    target_memory_mib: "{{ (expected_memory_gib | float) * 1024 }}"
+    tolerance_pct: "{{ preflight_memory_tolerance_pct | default(5) | float(-1) }}"
+  tasks:
+    - name: SSH 접속과 게스트 OS가 인식한 사양 확인
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', platform, hardware]
+        filter:
+          - ansible_hostname
+          - ansible_processor_vcpus
+          - ansible_memtotal_mb
+
+    - name: 기대 사양과 메모리 허용 오차 확인
+      ansible.builtin.assert:
+        that:
+          - expected_vcpus is defined and (expected_vcpus | string) is match('^[1-9][0-9]*$')
+          - expected_memory_gib is defined and (expected_memory_gib | float(-1)) > 0
+          - 0 <= (tolerance_pct | float) < 100
+        fail_msg: 인벤토리에 양수인 expected_vcpus와 expected_memory_gib를 지정하고 허용 오차는 0 이상 100 미만으로 설정하세요.
+
+    - name: 루트 파일시스템의 전체·사용 가능 바이트 조회
+      ansible.builtin.command:
+        argv: [df, -B1, '--output=size,avail', /]
+      register: root_disk
+      changed_when: false
+      check_mode: false
+
+    - name: 호스트별 실제 값과 기대값 출력
+      ansible.builtin.debug:
+        msg:
+          hostname: "{{ ansible_facts['hostname'] }} (expected {{ target_hostname }})"
+          vcpus: "{{ ansible_facts['processor_vcpus'] }} (expected {{ expected_vcpus }})"
+          memory_mib: "{{ ansible_facts['memtotal_mb'] }} (expected {{ target_memory_mib | int }} MiB, -{{ tolerance_pct }}%)"
+          root_total_gib: "{{ ((root_disk.stdout_lines[-1].split()[0] | int) / (1024 ** 3)) | round(2) }}"
+          root_available_gib: "{{ ((root_disk.stdout_lines[-1].split()[1] | int) / (1024 ** 3)) | round(2) }}"
+
+    - name: sudo로 실행한 id -u 결과 확인
+      ansible.builtin.command: id -u
+      become: true
+      become_method: sudo
+      become_user: root
+      register: root_identity
+      changed_when: false
+      check_mode: false
+
+    - name: 권한 상승 결과가 root인지 확인
+      ansible.builtin.assert:
+        that: root_identity.stdout == '0'
+        fail_msg: "sudo id -u가 UID {{ root_identity.stdout }}를 반환했습니다."
+
+    - name: 호스트명과 vCPU 및 메모리 비교
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['hostname'] == target_hostname
+          - (ansible_facts['processor_vcpus'] | int) == (expected_vcpus | int)
+          - (ansible_facts['memtotal_mb'] | int) >= (target_memory_mib | float) * (1 - (tolerance_pct | float) / 100)
+          - (ansible_facts['memtotal_mb'] | int) <= (target_memory_mib | float)
+        fail_msg: 기대 사양과 다릅니다. 위에 출력된 해당 호스트의 실제 값과 인벤토리 설정을 확인하세요.
