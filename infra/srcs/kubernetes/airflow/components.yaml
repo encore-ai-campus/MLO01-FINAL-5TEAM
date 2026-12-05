@@ -26,7 +26,7 @@ data:
   ML_RECOMMENDATION_INPUT_MANIFEST: ""
   ML_RECOMMENDATION_INPUT_SHA256: ""
   MODEL_PREFIX: ""
-  MLFLOW_TRACKING_URI: ""
+  MLFLOW_TRACKING_URI: "http://mlflow:5000"
   MLFLOW_EXPERIMENT_ID: ""
   # Set module:function once the purchase conversion adapter is available in the image.
   ML_CONVERSION_WORKER_FACTORY: ""

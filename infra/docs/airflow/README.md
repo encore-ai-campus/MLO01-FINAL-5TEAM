@@ -48,7 +48,7 @@ kubectl -n "$NS" port-forward service/airflow 8080:8080
 
 ## 학습 실행
 
-1. [components.yaml](../../srcs/kubernetes/airflow/components.yaml)의 `airflow-training` ConfigMap에 실제 `MLFLOW_TRACKING_URI`, `MLFLOW_EXPERIMENT_ID`, 서빙과 일치하는 `MODEL_PREFIX`, 추천 입력 명세 경로 `ML_RECOMMENDATION_INPUT_MANIFEST`와 `ML_RECOMMENDATION_INPUT_SHA256`을 지정합니다. 한 DAG 실행이 끝날 때까지 워커의 설정과 입력 파일을 유지합니다.
+1. 같은 네임스페이스의 MLflow Service 주소 `http://mlflow:5000`이 학습 워커의 기본 `MLFLOW_TRACKING_URI`입니다. `airflow-training` ConfigMap에 MLflow에서 확인한 `MLFLOW_EXPERIMENT_ID`, 서빙과 일치하는 `MODEL_PREFIX`, 추천 입력 명세 경로 `ML_RECOMMENDATION_INPUT_MANIFEST`와 `ML_RECOMMENDATION_INPUT_SHA256`을 지정합니다. 한 DAG 실행이 끝날 때까지 워커의 설정과 입력 파일을 유지합니다. [학습 설정](../../srcs/kubernetes/airflow/components.yaml) · [MLflow 준비와 연결 확인](../mlflow/README.md)
 2. **구매 전환 워커 경로는 미정입니다.** 구현과 의존성이 포함된 이미지를 준비한 뒤 `ML_CONVERSION_WORKER_FACTORY`에 실제 `모듈:함수`를 지정합니다. 현재 빈 설정에서도 DAG가 등록되며, 두 모델의 학습을 모두 완료하려면 이 설정이 필요합니다. [dev 워커 연결 계약](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/ml/retraining/README.md)
 3. 일 마감 Job은 PVC에 검사별 Delta 감사와 `verification.json`을 남깁니다. 공통 DAG의 `quality`는 RustFS의 `quality/<run_id>/<snapshot_id>/<audit_attempt>.json`을 읽습니다. 실행 전에 데이터 생산자가 같은 스냅샷의 **실제 검사 결과**를 dev의 `publish_audit`로 게시해야 합니다. 승인된 요청의 `delta_versions`가 그 감사의 전체 버전 맵과 일치해야 합니다. [품질 감사 게시·조회 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/mlops/quality_publication.py)
 4. 두 모델의 현재 버전·추천 코드 커밋·구매 평가 구간과 공통 `run_id`, `snapshot_id`, `audit_attempt`, `sample_version`, `delta_versions`, `mode`, `cutoff_utc`가 들어 있는 승인된 요청 JSON을 사용합니다. 재생 시각 기준 운영 168시간·시연 6시간의 기동 신호는 호출 측에서 보냅니다. DAG는 `schedule=None`입니다.

@@ -232,6 +232,10 @@ kubectl -n "$NS" logs "$job" -c quality
 
 Airflow 서버 한 파드가 `common_model_retraining`을 등록하고 KubernetesExecutor가 실행할 태스크마다 워커 파드를 하나씩 생성합니다. 재생 시각과 품질 감사가 고정된 요청으로 실행합니다. [배포 준비·DAG 실행 방법](docs/airflow/README.md) · [Kubernetes 매니페스트](srcs/kubernetes/airflow/components.yaml)
 
+### MLflow 추적 서버
+
+학습 파드는 같은 네임스페이스의 `http://mlflow:5000`으로 실험과 모델 버전을 기록합니다. MLflow는 추적 정보를 외부 PostgreSQL에, 모델 파일을 RustFS의 `s3://team5-shop-test/rec/`에 저장합니다. [이미지·Secret 준비와 배포 방법](docs/mlflow/README.md) · [Kubernetes 매니페스트](srcs/kubernetes/mlflow/components.yaml)
+
 ### 워커 파드 사용량 기록
 
 [Prometheus](srcs/kubernetes/prometheus/components.yaml)는 워커를 자동으로 찾아 각 kubelet의 HTTPS `/metrics/resource`에서 15초마다 CPU·메모리 지표를 읽습니다. 예를 들어 첫 워커의 기본 주소는 `https://192.168.0.229:10250/metrics/resource`입니다. 각 워커의 kubelet 인증서는 클러스터 CA로 검증하며 인증서 SAN에 해당 내부 IP가 있어야 합니다. 데이터 PVC는 기본 StorageClass 또는 호환되는 5Gi 이상 PV가 필요합니다. AWS에서 gp3를 사용할 때는 gp3 StorageClass를 기본으로 지정하거나 PVC에 해당 이름을 지정합니다.
