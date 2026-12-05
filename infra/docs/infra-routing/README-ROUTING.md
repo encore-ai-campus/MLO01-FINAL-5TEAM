@@ -22,6 +22,10 @@
 | 재생 하루 마감 | [job.yaml](../../srcs/kubernetes/day-close/job.yaml) | [실행 입력과 단계별 자원](kubernetes/day-close/job.yaml.md) |
 | 일 마감 실행 | [실행 파일](../../srcs/kubernetes/day-close/run.py) | [품질 검사·집계·게시 호출](kubernetes/day-close/run.py.md) |
 | 일 마감 이미지 | [Dockerfile](../../srcs/kubernetes/day-close/Dockerfile) | [data09 코드와 Spark 의존성](kubernetes/day-close/Dockerfile.md) |
+| Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
+| 재학습 DAG 등록 | [dag.yaml](../../srcs/kubernetes/airflow/dag.yaml) | [공통 DAG와 워커 팩토리](kubernetes/airflow/dag.yaml.md) |
+| Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
+| Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
 | Delta 테이블 분류 | [table-paths.patch](../../srcs/kubernetes/delta/table-paths.patch) | [테이블별 저장 위치 선택](kubernetes/delta/table-paths.patch.md) |
 | RustFS Delta 권한 | [delta-layer-access.json](../../srcs/support/rustfs/delta-layer-access.json) | [Bronze·Gold 접두 경로](support/rustfs/delta-layer-access.json.md) |
 | 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |

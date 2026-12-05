@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: airflow-scheduler
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-scheduler
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: airflow-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: airflow-scheduler
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-executor
+data:
+  pod_template_file.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: airflow-task-template
+      labels:
+        app: airflow-task
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: base
+          image: team5/airflow:0331c73
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: airflow-config
+            - configMapRef:
+                name: airflow-training
+            - secretRef:
+                name: airflow-model-access
+          resources:
+            requests:
+              cpu: 1500m
+              memory: 7Gi
+          volumeMounts:
+            - name: dags
+              mountPath: /opt/team-dags
+              readOnly: true
+            - name: shared
+              mountPath: /opt/airflow/shared
+            - name: recommendation-token
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: dags
+          configMap:
+            name: airflow-dag
+            items:
+              - key: common_model_retraining.py
+                path: common_model_retraining.py
+        - name: shared
+          persistentVolumeClaim:
+            claimName: airflow-shared
+        - name: recommendation-token
+          secret:
+            secretName: recommendation-token
+            items:
+              - key: recommendation_token
+                path: recommendation_token

@@ -1,0 +1,194 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-config
+data:
+  AIRFLOW__CORE__DAGS_FOLDER: /opt/team-dags
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow:8080/execution/
+  AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/shared/logs
+  MLO_TRAINING_WORKER: ml.retraining.recommendation_worker:create_worker
+  ML_RECOMMENDATION_INPUT_FACTORY: ml.retraining.recommendation_inputs:create_inputs
+  ML_RETRAINING_OUTPUT_ROOT: /opt/airflow/shared/retraining
+  ML_TRAINING_GIT_COMMIT: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-training
+data:
+  MODEL_BUCKET: team5-shop-test
+  AWS_ENDPOINT_URL_S3: http://192.168.0.83:9000
+  AWS_DEFAULT_REGION: us-east-1
+  MODEL_VERSION_API: http://backend
+  MODEL_VERSION_TOKEN_FILE: /run/secrets/recommendation_token
+  # Fill these from the approved training input and the running MLflow/serving deployment.
+  ML_RECOMMENDATION_INPUT_MANIFEST: ""
+  ML_RECOMMENDATION_INPUT_SHA256: ""
+  MODEL_PREFIX: ""
+  MLFLOW_TRACKING_URI: ""
+  MLFLOW_EXPERIMENT_ID: ""
+  # Set module:function once the purchase conversion adapter is available in the image.
+  ML_CONVERSION_WORKER_FACTORY: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-control-config
+data:
+  AIRFLOW__CORE__EXECUTOR: KubernetesExecutor
+  AIRFLOW__CORE__PARALLELISM: "1"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+  AIRFLOW__API__WORKERS: "1"
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/passwords.json
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+  AIRFLOW__KUBERNETES_EXECUTOR__IN_CLUSTER: "true"
+  AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE: /opt/airflow/executor/pod_template_file.yaml
+  AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow
+spec:
+  type: ClusterIP
+  selector:
+    app: airflow-control
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: airflow-control
+  template:
+    metadata:
+      labels:
+        app: airflow-control
+    spec:
+      serviceAccountName: airflow-scheduler
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      initContainers:
+        - name: migrate
+          image: &image team5/airflow:0331c73
+          imagePullPolicy: IfNotPresent
+          args:
+            - sh
+            - -ec
+            - |
+              : "${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:?missing metadata DB URI}"
+              : "${AIRFLOW__CORE__FERNET_KEY:?missing Fernet key}"
+              : "${AIRFLOW__API_AUTH__JWT_SECRET:?missing JWT secret}"
+              : "${AIRFLOW__API__SECRET_KEY:?missing API secret key}"
+              case "$AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" in
+                postgresql://*|postgresql+*://*) ;;
+                *) echo "Expected a PostgreSQL metadata DB URI" >&2; exit 1 ;;
+              esac
+              install -m 600 /run/airflow-auth/passwords.json /opt/airflow/auth/passwords.json
+              python -c 'import json; p=json.load(open("/opt/airflow/auth/passwords.json")).get("admin"); assert isinstance(p,str) and p, "Missing admin password"'
+              exec airflow db migrate
+          envFrom: &serverEnv
+            - configMapRef: {name: airflow-config}
+            - configMapRef: {name: airflow-control-config}
+            - configMapRef: {name: airflow-training}
+            - secretRef: {name: airflow-metadata}
+          resources:
+            requests: {cpu: 150m, memory: 512Mi}
+          volumeMounts:
+            - {name: login-source, mountPath: /run/airflow-auth, readOnly: true}
+            - &auth {name: login, mountPath: /opt/airflow/auth}
+            - &shared {name: shared, mountPath: /opt/airflow/shared}
+      containers:
+        - name: api
+          image: *image
+          imagePullPolicy: IfNotPresent
+          args: ["airflow", "api-server", "--host", "0.0.0.0", "--port", "8080"]
+          envFrom: *serverEnv
+          ports:
+            - {name: http, containerPort: 8080}
+          startupProbe:
+            httpGet: {path: /api/v2/version, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/v2/version, port: http}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 60m, memory: 512Mi}
+          volumeMounts:
+            - *auth
+            - *shared
+            - &dags {name: dags, mountPath: /opt/team-dags, readOnly: true}
+        - name: scheduler
+          image: *image
+          imagePullPolicy: IfNotPresent
+          args: ["airflow", "scheduler"]
+          envFrom: *serverEnv
+          env:
+            - name: AIRFLOW__KUBERNETES_EXECUTOR__NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+          ports:
+            - {name: sched-health, containerPort: 8974}
+          startupProbe:
+            httpGet: {path: /health, port: sched-health}
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: sched-health}
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 55m, memory: 384Mi}
+          volumeMounts:
+            - *shared
+            - *dags
+            - {name: executor, mountPath: /opt/airflow/executor, readOnly: true}
+            - {name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+        - name: dag-processor
+          image: *image
+          imagePullPolicy: IfNotPresent
+          args: ["airflow", "dag-processor"]
+          envFrom: *serverEnv
+          resources:
+            requests: {cpu: 35m, memory: 333Mi}
+          volumeMounts:
+            - *dags
+            - *shared
+      volumes:
+        - name: dags
+          configMap: {name: airflow-dag}
+        - name: executor
+          configMap: {name: airflow-executor}
+        - name: shared
+          persistentVolumeClaim: {claimName: airflow-shared}
+        - name: login-source
+          secret:
+            secretName: airflow-login
+            items: [{key: passwords.json, path: passwords.json}]
+        - name: login
+          emptyDir: {medium: Memory}
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef: {fieldPath: metadata.namespace}
