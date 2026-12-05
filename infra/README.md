@@ -125,6 +125,10 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 
 [프론트 HPA](srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 1~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
+### 장바구니 워커 배포
+
+[장바구니 워커](srcs/kubernetes/cart-worker/deployment.yaml)는 프론트와 같은 Django 이미지와 `frontend-env` Secret을 사용합니다. DB 마이그레이션을 마친 뒤 프론트와 같은 네임스페이스에서 `infra/` 기준으로 `kubectl apply -f srcs/kubernetes/cart-worker/`를 실행합니다. 워커는 PostgreSQL에 커밋된 장바구니 행동을 Redis에 반영하며 프론트 복제 수와 독립적으로 실행됩니다.
+
 ### FastAPI 백엔드 배포
 
 `web/recommendation_api`를 빌드 컨텍스트로 사용해 `team5-recommendation-api:dev` 이미지를 만들고 워커의 containerd에 로드하거나, [Deployment](srcs/kubernetes/backend/deployment.yaml)의 이미지 주소를 레지스트리에 맞춥니다.
@@ -136,6 +140,29 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 - 구매 전환 모델 파일을 담은 `conversion-models` PVC를 준비합니다. 파드가 `/models/conversion`으로 읽기 전용 마운트합니다. 여러 워커로 확장하려면 해당 워커들이 같은 모델을 읽을 수 있는 볼륨을 사용합니다.
 
 `infra/`에서 `kubectl apply -f srcs/kubernetes/backend/`를 실행하고 변경된 프론트 Deployment도 적용합니다.
+
+[백엔드 HPA](srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 1~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `1400m`의 60%인 `840m`입니다. 배포한 네임스페이스에서 `kubectl get hpa backend -w`로 사용률과 복제 수를 확인합니다.
+
+### 프론트·백엔드 HPA 공용 Metrics Server
+
+`infra/`에서 클러스터당 한 번 적용합니다. [Metrics Server v0.9.1 공식 배포본](https://github.com/kubernetes-sigs/metrics-server/releases/tag/v0.9.1)을 사용하며, kubelet 서버 인증서는 클러스터 CA로 검증합니다. kubeadm 기본 자체 서명 인증서를 쓰는 노드는 먼저 클러스터 CA가 서명하고 해당 노드 InternalIP가 SAN에 포함된 kubelet 서버 인증서를 준비합니다. kubeadm의 `serverTLSBootstrap` 방식을 사용할 경우 노드 신원과 요청 주소를 확인한 뒤 kubelet-serving CSR을 승인합니다.
+
+```sh
+kubectl apply -f srcs/kubernetes/metrics-server/components.yaml
+kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=120s
+kubectl top pods
+kubectl get hpa frontend backend -w
+```
+
+마지막 두 명령은 앱이 배포된 네임스페이스에서 실행합니다. 실제 CPU 값이 두 HPA의 `TARGETS`에 표시되는지 확인합니다.
+
+### Kafka → Redis 피처 컨슈머
+
+[컨슈머 Deployment](srcs/kubernetes/redis-consumer/deployment.yaml)는 재생용 정제 토픽을 읽어 단일 Redis VM의 DB0에 기록합니다. `dev`의 저장소 루트를 빌드 컨텍스트로 `data-pipeline/data06/Dockerfile`을 빌드하고 워커에서 해당 이미지에 접근할 수 있게 합니다. 같은 네임스페이스의 `frontend-env` Secret에서 인증 정보가 포함된 Redis 접속 주소(`REDIS_URL`, 대상 `192.168.0.233:6379`)만 읽습니다.
+
+배포 전에 같은 네임스페이스에 `redis-consumer-run` ConfigMap을 준비합니다. `RUN_ID`는 판정 작업과 같은 재생 ID, `ACTION_TOPIC`과 `REFINED_TOPIC`은 해당 실행에 사용할 원본·정제 토픽입니다. `DATA06_REPLAY_SPEED`는 재생·복구 작업과 같은 배속을 지정합니다. Redis 복구 완료 표시를 확인한 뒤 피처 쓰기를 시작합니다. 컨슈머 교체 시 기존 writer의 처리를 종료하고, 기존 오프셋 저장 방식이 SQLite라면 Kafka 그룹의 재시작 위치를 먼저 맞춥니다.
+
+`infra/`에서 `kubectl apply -f srcs/kubernetes/redis-consumer/`로 배포합니다. 재시작 후 같은 그룹의 Kafka 오프셋을 이어받으려면 같은 재생 ID를 유지합니다. 초기 복제 수는 1개이며 최대 배속 시험에서 소비 지연과 CPU·메모리를 측정해 조정합니다.
 
 ## 폴더 구조
 

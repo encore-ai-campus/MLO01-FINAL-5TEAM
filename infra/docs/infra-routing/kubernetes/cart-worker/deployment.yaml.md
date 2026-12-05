@@ -1,0 +1,9 @@
+# 장바구니 워커 Deployment
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [deployment.yaml](../../../../srcs/kubernetes/cart-worker/deployment.yaml) |
+| 시그니처 | `apps/v1 Deployment` · `cart-worker` |
+| 파라미터 | 파드 1개, `Recreate`, CPU `250m`, 메모리 `100Mi`, Secret `frontend-env` |
+| 호출 | Django 이미지에서 `python manage.py run_cart_worker` 실행 |
+| 기능 | PostgreSQL에 커밋된 장바구니 행동을 읽어 Redis에 반영한다. |
