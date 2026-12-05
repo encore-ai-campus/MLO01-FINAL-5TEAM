@@ -15,6 +15,7 @@
 | Process Exporter | [components.yaml](../../srcs/kubernetes/process-exporter/components.yaml) | [워커별 프로세스 CPU·RSS](kubernetes/process-exporter/components.yaml.md) |
 | Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) | [기본 데이터 소스와 대시보드 저장소](kubernetes/grafana/components.yaml.md) |
 | 실시간 Spark 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
+| 수동 이벤트 재생 | [job.yaml](../../srcs/kubernetes/replay/job.yaml) | [Parquet 입력과 Kafka 원본 토픽 발행](kubernetes/replay/job.yaml.md) |
 | Spark 행동 판정 | [decision.yaml](../../srcs/kubernetes/spark/decision.yaml) | [원본 Kafka 토픽 판정과 정제 토픽 발행](kubernetes/spark/decision.yaml.md) |
 | Kafka → Redis 컨슈머 | [deployment.yaml](../../srcs/kubernetes/redis-consumer/deployment.yaml) | [재생 피처 반영과 오프셋](kubernetes/redis-consumer/deployment.yaml.md) |
 | Kafka → Delta 적재 | [deployment.yaml](../../srcs/kubernetes/delta/deployment.yaml) | [드라이버·실행기와 입력 토픽](kubernetes/delta/deployment.yaml.md) |

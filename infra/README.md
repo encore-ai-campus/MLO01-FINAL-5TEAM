@@ -156,6 +156,22 @@ kubectl get hpa frontend backend -w
 
 마지막 두 명령은 앱이 배포된 네임스페이스에서 실행합니다. 실제 CPU 값이 두 HPA의 `TARGETS`에 표시되는지 확인합니다.
 
+### 이벤트 재생 수동 실행
+
+`event-replay` Job을 생성하면 기존 이미지의 `reco.replay_parquet`가 Parquet 한 파일을 끝까지 읽어 원본 Kafka 토픽에 발행하고 종료합니다. Kafka 키는 Spark 행동 판정과 같은 사용자 ID입니다. Job은 CPU 1 vCPU와 메모리 256Mi를 요청합니다. [Job YAML](srcs/kubernetes/replay/job.yaml) · [dev 재생기](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/reco/replay_parquet.py)
+
+1. Spark 판정과 같은 네임스페이스를 `NS`로 지정합니다. `redis-consumer-run`의 `RUN_ID`, `ACTION_TOPIC`, `DATA06_REPLAY_SPEED`가 실행할 재생과 일치하는지 확인하고 해당 원본 토픽을 준비합니다. 독립된 새 재생에는 새 실행 ID와 토픽을 사용합니다. 실행 중인 판정·Redis 컨슈머·Delta 파드는 시작할 때 ConfigMap을 읽으므로, 설정을 바꿨다면 새 설정으로 기동한 뒤 재생합니다.
+2. `delta-state` PVC의 `releases/<RUN_ID>/workload.parquet`에 입력 파일을 준비합니다. 이 파일 한 개를 파드의 `/input/events.parquet`로 읽습니다. 다른 위치의 파일을 쓰려면 Job 사본의 `subPathExpr`에 PVC 기준 상대 경로를 적습니다. 입력은 이벤트 시각·원본 파일명·원본 행 번호 순으로 정렬한 Parquet이어야 합니다. 하루치만 발행하려면 사본의 `args` 끝에 `--start`, 시작 UTC 시각, `--end`, 종료 UTC 시각을 각각 인자로 추가합니다. 시작은 포함하고 종료는 제외합니다.
+3. `infra/`에서 다음 명령으로 한 번 실행합니다. 마지막 `kafka_acknowledged` 로그의 `emitted`를 예상 건수와 대조하고, Job이 `Complete`인지 확인합니다. 일 마감은 Spark 판정과 Delta 적재가 해당 범위의 오프셋까지 처리한 뒤 진행합니다.
+
+```sh
+kubectl -n "$NS" create -f srcs/kubernetes/replay/job.yaml
+kubectl -n "$NS" logs -f job/event-replay
+kubectl -n "$NS" get job event-replay
+```
+
+Job 이름은 네임스페이스마다 `event-replay`로 고정합니다. 다음 입력을 재생할 때는 이전 Job의 종료 상태와 로그를 확인한 뒤 `kubectl -n "$NS" delete job event-replay`로 정리하고 새 Job을 생성합니다. 중간에 실패하면 이미 발행된 이벤트가 남을 수 있습니다. 재생기에는 파일 내 발행 위치를 복원하는 체크포인트가 없으므로 원본 토픽의 발행 범위를 확인하고 다음 입력 범위를 정합니다. 웹의 공용 Redis 재생 시계와 날짜 경계에서의 일시정지는 `dev` 재생기의 별도 대화형 모드에서 제공합니다.
+
 ### Spark 행동 판정
 
 `spark-decision`은 `dev`의 `stream.py --stage decision --continuous`로 원본 Kafka 토픽을 읽고 상태·거부 사유·원본 오프셋을 정제 토픽의 같은 파티션 번호에 발행합니다. `dev`의 기본 설정은 Spark 상태 저장, Kafka 트랜잭션 발행, 1초 트리거, 트리거당 최대 1,000개 오프셋입니다. 드라이버는 1.5 vCPU·3 GiB, 실행기 2개는 각각 2 vCPU·4 GiB를 요청합니다. 판정 작업 한 벌의 합계는 **5.5 vCPU·11 GiB**입니다. [판정 YAML](srcs/kubernetes/spark/decision.yaml) · [공통 Spark 자원](srcs/kubernetes/spark/resources.yaml) · [dev 판정 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py)
