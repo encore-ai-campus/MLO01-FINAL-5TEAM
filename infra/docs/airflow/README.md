@@ -13,12 +13,12 @@ Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` �
 
 ## 이미지와 저장소 준비
 
-현재 인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 위 커밋을 체크아웃한 팀 저장소의 절대 경로입니다. 최종 이미지에는 공통 DAG 코드, 추천 워커, Kubernetes 공급자 10.25.0이 들어갑니다. 워커가 접근하는 레지스트리 주소를 사용한다면 서버와 태스크 템플릿의 이미지 이름을 함께 바꿉니다.
+현재 인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 위 커밋을 체크아웃한 팀 저장소의 절대 경로입니다. 서버와 태스크 파드가 함께 사용하는 `seonghyeonjo2/final-project:airflow-v1`에는 공통 DAG 코드, 추천 워커, Kubernetes 공급자 10.25.0이 들어갑니다.
 
 ```sh
 docker build --target airflow -t final-project/airflow:3.4.0-ubuntu24.04 srcs/support/compatibility
 docker build -t team5/airflow-dev:0331c73 -f "$DEV_ROOT/mlops/deploy/airflow/Dockerfile" "$DEV_ROOT"
-docker build -t team5/airflow:0331c73 srcs/kubernetes/airflow
+docker build -t seonghyeonjo2/final-project:airflow-v1 srcs/kubernetes/airflow
 ```
 
 배포할 네임스페이스에 다음 항목을 준비합니다. Airflow 전용 PostgreSQL DB와 계정은 사전에 만들고, 그 계정에 **해당 DB의 Airflow 테이블을 생성·변경할 권한**을 부여합니다. 서버 파드의 `migrate` 초기화 컨테이너가 `airflow db migrate`를 실행합니다.

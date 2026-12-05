@@ -83,7 +83,7 @@ spec:
         runAsGroup: 1000
       initContainers:
         - name: migrate
-          image: &image team5/airflow:0331c73
+          image: &image seonghyeonjo2/final-project:airflow-v1
           imagePullPolicy: IfNotPresent
           args:
             - sh

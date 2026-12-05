@@ -11,10 +11,10 @@ Airflow 학습 파드가 같은 네임스페이스의 `http://mlflow:5000`으로
 
 ## 이미지와 Secret 준비
 
-인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 원본 커밋 `0331c73`을 체크아웃한 저장소 경로입니다. 각 워커의 containerd에 이 태그의 이미지를 적재하거나 워커에서 받아올 수 있는 레지스트리에 게시한 뒤 Deployment의 이미지 참조를 맞춥니다.
+인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 원본 커밋 `0331c73`을 체크아웃한 저장소 경로입니다. Deployment는 `seonghyeonjo2/final-project:mlflow-v1`을 사용합니다.
 
 ```sh
-docker build -t rec-mlflow:3.18.0 "$DEV_ROOT/mlops/deploy/mlflow"
+docker build -t seonghyeonjo2/final-project:mlflow-v1 "$DEV_ROOT/mlops/deploy/mlflow"
 ```
 
 `NS`는 Airflow와 같은 네임스페이스입니다. `MLFLOW_ENV_FILE`은 아래 세 키를 `이름=값` 형식으로 담은 로컬 비공개 파일의 경로입니다. 값 양끝에 따옴표를 붙이지 않습니다.

@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: redis-consumer
-          image: mlo-data06-split-spark:4.2.0
+          image: seonghyeonjo2/final-project:data06-v1
           command: ["python3", "-u", "/opt/data06/stream.py"]
           args:
             - --stage

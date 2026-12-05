@@ -22,7 +22,7 @@ spec:
       automountServiceAccountToken: false
       initContainers:
         - name: quality
-          image: &image team5/day-close:0331c73
+          image: &image seonghyeonjo2/final-project:daily-batch-v1
           imagePullPolicy: IfNotPresent
           args: ["python3", "/opt/data09/run.py", "quality"]
           env: &inputs

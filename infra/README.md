@@ -117,7 +117,7 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 
 ### 쇼핑몰 프론트 배포
 
-[프론트 Deployment](srcs/kubernetes/frontend/deployment.yaml)는 `dev` 브랜치의 `web/Dockerfile`에서 빌드한 `team5-web:dev`를 사용합니다. 워커마다 containerd의 `k8s.io` 네임스페이스에 이미지를 로드하거나, Deployment의 두 이미지 참조를 같은 레지스트리 빌드로 지정합니다.
+`dev`의 `web/Dockerfile`로 빌드한 `seonghyeonjo2/final-project:web-v1`을 Django, 정적 파일 초기화 컨테이너, 장바구니 워커가 함께 사용합니다. [프론트 Deployment](srcs/kubernetes/frontend/deployment.yaml)
 
 같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `POSTGRES_HOST`에는 쓰기 가능한 DB 주소를, `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트에 사용할 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`를 지정합니다.
 
@@ -131,7 +131,7 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
 
 ### FastAPI 백엔드 배포
 
-`web/recommendation_api`를 빌드 컨텍스트로 사용해 `team5-recommendation-api:dev` 이미지를 만들고 워커의 containerd에 로드하거나, [Deployment](srcs/kubernetes/backend/deployment.yaml)의 이미지 주소를 레지스트리에 맞춥니다.
+FastAPI는 `web/recommendation_api`에서 빌드한 `seonghyeonjo2/final-project:api-v1`을 사용합니다. [백엔드 Deployment](srcs/kubernetes/backend/deployment.yaml)
 
 프론트와 같은 네임스페이스에 다음 입력을 준비합니다.
 
@@ -176,7 +176,7 @@ Job 이름은 네임스페이스마다 `event-replay`로 고정합니다. 다음
 
 `spark-decision`은 `dev`의 `stream.py --stage decision --continuous`로 원본 Kafka 토픽을 읽고 상태·거부 사유·원본 오프셋을 정제 토픽의 같은 파티션 번호에 발행합니다. `dev`의 기본 설정은 Spark 상태 저장, Kafka 트랜잭션 발행, 1초 트리거, 트리거당 최대 1,000개 오프셋입니다. 드라이버는 1.5 vCPU·3 GiB, 실행기 2개는 각각 2 vCPU·4 GiB를 요청합니다. 판정 작업 한 벌의 합계는 **5.5 vCPU·11 GiB**입니다. [판정 YAML](srcs/kubernetes/spark/decision.yaml) · [공통 Spark 자원](srcs/kubernetes/spark/resources.yaml) · [dev 판정 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py)
 
-1. 아래 Delta 적재 절의 `team5/data06-delta:0331c73-medallion` 이미지, `delta-state` 공유 PVC, `delta-rustfs-credentials` Secret을 준비합니다. 드라이버·실행기가 같은 PVC의 `/state`와 RustFS에 접근해야 합니다. [이미지와 저장소 준비](#kafka--delta-적재)
+1. 아래 Delta 적재 절의 `seonghyeonjo2/final-project:spark-stream-v1` 이미지, `delta-state` 공유 PVC, `delta-rustfs-credentials` Secret을 준비합니다. 드라이버·실행기가 같은 PVC의 `/state`와 RustFS에 접근해야 합니다. [이미지와 저장소 준비](#kafka--delta-적재)
 2. 같은 네임스페이스의 `redis-consumer-run` ConfigMap에 `RUN_ID`, `ACTION_TOPIC`, `REFINED_TOPIC`, `DATA06_REPLAY_SPEED`를 지정합니다. 실행 ID는 영문 소문자·숫자·하이픈으로 구성하고, 서로 다른 두 토픽을 같은 파티션 수로 미리 만듭니다. 하나의 정제 토픽에는 판정 드라이버를 하나만 실행합니다.
 3. `NS`를 Redis 컨슈머와 같은 네임스페이스로 지정하고 `infra/`에서 아래 명령을 실행합니다. 실행기 2개가 뜨고 원본 이벤트가 들어온 뒤, 정제 토픽을 `read_committed`로 읽어 `run_id`, `status`, `origin_partition`, `origin_offset`을 확인합니다.
 
@@ -189,7 +189,7 @@ kubectl -n "$NS" logs -f deployment/spark-decision
 
 ### Kafka → Redis 피처 컨슈머
 
-[컨슈머 Deployment](srcs/kubernetes/redis-consumer/deployment.yaml)는 재생용 정제 토픽을 읽어 단일 Redis VM의 DB0에 기록합니다. `dev`의 저장소 루트를 빌드 컨텍스트로 `data-pipeline/data06/Dockerfile`을 빌드하고 워커에서 해당 이미지에 접근할 수 있게 합니다. 같은 네임스페이스의 `frontend-env` Secret에서 인증 정보가 포함된 Redis 접속 주소(`REDIS_URL`, 대상 `192.168.0.233:6379`)만 읽습니다.
+[컨슈머 Deployment](srcs/kubernetes/redis-consumer/deployment.yaml)는 재생용 정제 토픽을 읽어 단일 Redis VM의 DB0에 기록합니다. 이미지는 `dev`의 `data-pipeline/data06/Dockerfile`에서 빌드한 `seonghyeonjo2/final-project:data06-v1`입니다. 같은 네임스페이스의 `frontend-env` Secret에서 인증 정보가 포함된 Redis 접속 주소(`REDIS_URL`, 대상 `192.168.0.233:6379`)만 읽습니다.
 
 배포 전에 같은 네임스페이스에 `redis-consumer-run` ConfigMap을 준비합니다. `RUN_ID`는 판정 작업과 같은 재생 ID, `ACTION_TOPIC`과 `REFINED_TOPIC`은 해당 실행에 사용할 원본·정제 토픽입니다. `DATA06_REPLAY_SPEED`는 재생·복구 작업과 같은 배속을 지정합니다. Redis 복구 완료 표시를 확인한 뒤 피처 쓰기를 시작합니다. 컨슈머 교체 시 기존 writer의 처리를 종료하고, 기존 오프셋 저장 방식이 SQLite라면 Kafka 그룹의 재시작 위치를 먼저 맞춥니다.
 
@@ -208,11 +208,11 @@ kubectl -n "$NS" logs -f deployment/spark-decision
 
 **배포 준비**
 
-1. `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 체크아웃 경로로 지정합니다. 아래 명령은 현재 인프라 브랜치의 `infra/`에서 실행합니다. 최종 이미지는 파드가 배치될 모든 워커의 containerd에 로드하거나 접근 가능한 레지스트리에 게시한 뒤 Deployment의 이미지 주소를 맞춥니다.
+1. `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 체크아웃 경로로 지정합니다. 아래 명령은 현재 인프라 브랜치의 `infra/`에서 실행합니다. 판정·Delta 적재·재생기는 `seonghyeonjo2/final-project:spark-stream-v1`을 공유합니다. 로컬 태그 `team5/data06-delta:0331c73-medallion`은 일 마감 이미지의 빌드에 사용합니다.
 
    ```sh
-   docker build -t team5/data06-dev:0331c73 -f "$DEV_ROOT/data-pipeline/data06/Dockerfile" "$DEV_ROOT"
-   docker build -t team5/data06-delta:0331c73-medallion srcs/kubernetes/delta
+   docker build -t team5/data06-dev:0331c73 -t seonghyeonjo2/final-project:data06-v1 -f "$DEV_ROOT/data-pipeline/data06/Dockerfile" "$DEV_ROOT"
+   docker build -t team5/data06-delta:0331c73-medallion -t seonghyeonjo2/final-project:spark-stream-v1 srcs/kubernetes/delta
    ```
 
 2. RustFS의 `team5-spark-delta` 계정에는 기존 Silver·체크포인트 정책과 **Bronze·Gold 경로 정책**이 필요합니다. 추가 정책 파일을 이 계정에 연결하고 드라이버와 실행기가 `192.168.0.83:9000`에 접근할 수 있게 합니다. 이 정책은 RustFS에서 관리합니다. [추가 권한](srcs/support/rustfs/delta-layer-access.json) · [기존 Spark 계정 정책](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/data-pipeline/docs/week3-08-rustfs-crossvm-20261203/rustfs-policy-after.json)
@@ -241,10 +241,10 @@ UTC 하루치 재생이 끝나고 Kafka에서 Delta까지 처리된 시점에 [�
 
 세 단계는 한 파드에서 순차 실행합니다. Spark는 `local[2]`로 실행하므로 이 Job을 위해 예약하는 최대 요청량은 **2 vCPU / 5 GiB**입니다. 품질 검사 기준은 하루치 6,395,377행에서 기록한 최대 RSS 4.29 GiB입니다. [자원 산정 근거](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md)
 
-**이미지 준비.** 앞 절의 Delta 이미지를 먼저 빌드합니다. `infra/`에서 `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 경로로 지정한 뒤 실행합니다. 최종 이미지를 워커의 containerd에 로드하거나 워커가 접근할 수 있는 레지스트리에 게시하고 Job의 이미지 주소를 맞춥니다.
+**이미지 준비.** 앞 절의 Delta 이미지를 먼저 빌드합니다. `infra/`에서 `DEV_ROOT`를 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 팀 저장소 경로로 지정한 뒤 실행합니다. 일 마감 Job은 `seonghyeonjo2/final-project:daily-batch-v1`을 사용합니다.
 
 ```sh
-docker buildx build --load --build-context "team-dev=$DEV_ROOT" -t team5/day-close:0331c73 srcs/kubernetes/day-close
+docker buildx build --load --build-context "team-dev=$DEV_ROOT" -t seonghyeonjo2/final-project:daily-batch-v1 srcs/kubernetes/day-close
 ```
 
 **실행 입력.** Job을 Delta 적재와 같은 네임스페이스에 생성합니다. 기존 `delta-state` RWX PVC, `delta-storage` ConfigMap, `delta-rustfs-credentials` Secret을 사용합니다. PVC에서 UID 185가 읽고 쓸 수 있어야 하며 파일 잠금과 같은 파일시스템 안의 원자적 이름 변경을 지원해야 합니다. 게시 컨테이너에는 별도의 `fallback-publisher` Secret으로 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`를 제공합니다. 이 계정에는 `fallback/<실행ID>/` 객체의 조회·조건부 쓰기 및 없는 객체를 판별할 수 있는 목록 권한이 필요합니다.

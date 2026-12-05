@@ -13,7 +13,7 @@ spec:
     spec:
       initContainers:
         - name: copy-static
-          image: team5-web:dev
+          image: seonghyeonjo2/final-project:web-v1
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -40,7 +40,7 @@ spec:
               mountPath: /srv/static
               readOnly: true
         - name: django
-          image: team5-web:dev
+          image: seonghyeonjo2/final-project:web-v1
           ports:
             - name: gunicorn
               containerPort: 8000

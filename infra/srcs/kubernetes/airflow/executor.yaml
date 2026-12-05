@@ -44,7 +44,7 @@ data:
       automountServiceAccountToken: false
       containers:
         - name: base
-          image: team5/airflow:0331c73
+          image: seonghyeonjo2/final-project:airflow-v1
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:

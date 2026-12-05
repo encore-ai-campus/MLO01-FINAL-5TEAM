@@ -17,7 +17,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: mlflow
-          image: rec-mlflow:3.18.0
+          image: seonghyeonjo2/final-project:mlflow-v1
           imagePullPolicy: IfNotPresent
           args:
             - --host=0.0.0.0

@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: cart-worker
-          image: team5-web:dev
+          image: seonghyeonjo2/final-project:web-v1
           command: ["python", "manage.py", "run_cart_worker"]
           envFrom:
             - secretRef:
