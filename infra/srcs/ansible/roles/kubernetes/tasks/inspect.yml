@@ -1,0 +1,143 @@
+---
+- name: Inspect kubeadm identity and data files before changing node software
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - /etc/kubernetes/kubelet.conf
+    - /etc/kubernetes/admin.conf
+    - /etc/kubernetes/manifests/kube-apiserver.yaml
+    - /etc/kubernetes/manifests/kube-controller-manager.yaml
+    - /etc/kubernetes/manifests/kube-scheduler.yaml
+    - /etc/kubernetes/manifests/etcd.yaml
+    - /etc/kubernetes/pki/ca.crt
+    - /etc/kubernetes/bootstrap-kubelet.conf
+    - /var/lib/kubelet/config.yaml
+    - /var/lib/etcd/member
+  register: k8s_state_files
+
+- name: Record existing node state and the inventory API endpoint
+  ansible.builtin.set_fact:
+    k8s_present_paths: "{{ k8s_state_files.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+    k8s_api_endpoint: "{{ hostvars[groups['controlplane'][0]].ansible_host }}:6443"
+    k8s_existing_member: "{{ k8s_state_files.results[0].stat.exists }}"
+
+- name: Require an empty node or a complete membership for the requested role
+  vars:
+    controlplane_files:
+      - /etc/kubernetes/admin.conf
+      - /etc/kubernetes/manifests/kube-apiserver.yaml
+      - /etc/kubernetes/manifests/kube-controller-manager.yaml
+      - /etc/kubernetes/manifests/kube-scheduler.yaml
+      - /etc/kubernetes/manifests/etcd.yaml
+      - /var/lib/etcd/member
+  ansible.builtin.assert:
+    that:
+      - k8s_existing_member or k8s_present_paths | length == 0
+      - not k8s_existing_member or '/var/lib/kubelet/config.yaml' in k8s_present_paths
+      - >-
+        not k8s_existing_member or
+        ((controlplane_files | difference(k8s_present_paths) | length == 0)
+          if inventory_hostname in groups['controlplane']
+          else (controlplane_files | intersect(k8s_present_paths) | length == 0))
+      - not k8s_existing_member or hostvars[groups['controlplane'][0]].k8s_existing_member
+    fail_msg: >-
+      {{ inventory_hostname }} has partial or conflicting cluster state: {{ k8s_present_paths }}.
+      Check the original cluster and its data before retrying.
+
+- name: Detect existing cluster files on a node awaiting initialization or enrollment
+  when: not k8s_existing_member
+  ansible.builtin.shell: |
+    set -e
+    for directory in /etc/kubernetes /var/lib/kubelet /var/lib/etcd /var/lib/rancher/k3s /var/lib/rancher/rke2 /var/lib/minikube /var/snap/microk8s/current/var/kubernetes; do
+      if [ -d "$directory" ]; then
+        find "$directory" -mindepth 1 ! -type d -print -quit
+      fi
+    done
+  register: k8s_old_files
+  changed_when: false
+  failed_when: k8s_old_files.rc != 0 or k8s_old_files.stdout | length > 0
+
+- name: Check active CNI configuration files before installing Calico
+  ansible.builtin.shell: |
+    for file in /etc/cni/net.d/*.conf /etc/cni/net.d/*.conflist /etc/cni/net.d/*.json; do
+      if [ -e "$file" ]; then basename "$file"; fi
+    done
+  vars:
+    allowed_cni: "{{ ['99-loopback.conf', '10-calico.conflist'] if k8s_existing_member else ['99-loopback.conf'] }}"
+  register: k8s_cni_files
+  changed_when: false
+  failed_when: k8s_cni_files.rc != 0 or k8s_cni_files.stdout_lines | difference(allowed_cni) | length > 0
+
+- name: Verify existing kubeconfigs point to this inventory's API before using them
+  when: k8s_existing_member
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - "--kubeconfig={{ item }}"
+      - config
+      - view
+      - --minify
+      - -o
+      - jsonpath={.clusters[0].cluster.server}
+  loop: "{{ ['/etc/kubernetes/kubelet.conf', '/etc/kubernetes/admin.conf'] if inventory_hostname in groups['controlplane'] else ['/etc/kubernetes/kubelet.conf'] }}"
+  register: k8s_config_endpoint
+  changed_when: false
+  failed_when: k8s_config_endpoint.rc != 0 or k8s_config_endpoint.stdout != 'https://' ~ k8s_api_endpoint
+
+- name: Read the running control plane's kubeadm configuration
+  when: inventory_hostname in groups['controlplane'] and k8s_existing_member
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, --request-timeout=20s, -n, kube-system, get, configmap, kubeadm-config, -o, 'jsonpath={.data.ClusterConfiguration}']
+  register: k8s_running_config
+  changed_when: false
+  until: k8s_running_config.rc == 0
+  retries: 5
+  delay: 3
+
+- name: Check the existing Kubernetes version and address ranges
+  when: inventory_hostname in groups['controlplane'] and k8s_existing_member
+  vars:
+    cluster: "{{ k8s_running_config.stdout | from_yaml }}"
+  ansible.builtin.assert:
+    that:
+      - cluster.kubernetesVersion == k8s_version
+      - cluster.networking.podSubnet == k8s_pod_cidr
+      - cluster.networking.serviceSubnet == k8s_service_cidr
+    fail_msg: Existing kubeadm version or network ranges differ from the requested cluster. Check the settings before retrying.
+
+- name: Read registered nodes from the existing control plane
+  when: inventory_hostname in groups['controlplane'] and k8s_existing_member
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, --request-timeout=20s, get, nodes, -o, json]
+  register: k8s_node_list
+  changed_when: false
+
+- name: Match each local node identity to the API registration
+  when: hostvars[groups['controlplane'][0]].k8s_existing_member
+  vars:
+    nodes: "{{ (hostvars[groups['controlplane'][0]].k8s_node_list.stdout | from_json)['items'] }}"
+    registrations: "{{ nodes | selectattr('metadata.name', 'equalto', k8s_node_name) | list }}"
+    expected_names: "{{ (groups['controlplane'] + groups['workers']) | map('extract', hostvars, 'k8s_node_name') | list }}"
+  ansible.builtin.assert:
+    that:
+      - nodes | map(attribute='metadata.name') | difference(expected_names) | length == 0
+      - registrations | length == (1 if k8s_existing_member else 0)
+      - >-
+        not k8s_existing_member or ansible_host in
+        (registrations[0].status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address') | list)
+      - >-
+        not k8s_existing_member or
+        (('node-role.kubernetes.io/control-plane' in registrations[0].metadata.labels) == (inventory_hostname in groups['controlplane']))
+    fail_msg: API registration, internal IP or node role differs from the local state of {{ inventory_hostname }}.
+
+- name: Verify the local kubelet credentials authorize the same registered node
+  when: k8s_existing_member
+  vars:
+    nodes: "{{ (hostvars[groups['controlplane'][0]].k8s_node_list.stdout | from_json)['items'] }}"
+    registration: "{{ nodes | selectattr('metadata.name', 'equalto', k8s_node_name) | first }}"
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig=/etc/kubernetes/kubelet.conf, --request-timeout=20s, get, node, "{{ k8s_node_name }}", -o, 'jsonpath={.metadata.uid}']
+  register: k8s_node_uid
+  changed_when: false
+  failed_when: k8s_node_uid.rc != 0 or k8s_node_uid.stdout != registration.metadata.uid

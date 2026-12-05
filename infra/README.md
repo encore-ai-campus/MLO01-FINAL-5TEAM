@@ -88,6 +88,43 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/preflight.yml --limit
 
 호스트별로 게스트가 인식한 호스트명·vCPU·RAM, 루트 디스크 전체·사용 가능 용량을 출력하고 sudo의 UID가 0인지 확인합니다. 호스트명과 vCPU는 정확히 일치해야 하며, RAM은 기본적으로 기대 용량의 95~100%를 허용합니다. 운영체제가 예약한 메모리를 고려한 값으로, 환경별로 `preflight_memory_tolerance_pct`를 조정할 수 있습니다.
 
+### Kubernetes 5대와 컨트롤 플레인의 Docker
+
+| 대상 | 구성 |
+|---|---|
+| `control-plane` · `192.168.0.228` | Kubernetes 컨트롤 플레인, containerd, Docker Engine·CLI. 로컬 Docker 데몬 연결을 `sudo docker version`으로 확인합니다. |
+| `k8s-01`~`k8s-04` · `192.168.0.229`~`.232` | containerd와 kubelet을 설치하고 컨트롤 플레인에 합류합니다. |
+
+Ubuntu 24.04에서 Kubernetes `v1.36.7`과 Calico `v3.33.1`을 사용합니다. 다섯 노드의 kubelet은 `/run/containerd/containerd.sock`으로 파드를 실행합니다. Docker에서 만든 이미지를 워커에서 사용할 때는 워커가 접근하는 레지스트리에 게시합니다. 다섯 노드의 swap을 끄고 `/etc/fstab` 항목과 systemd swap 유닛의 재활성화를 막습니다. 기존 swap 파일은 보존합니다.
+
+Linux 또는 WSL에서 `infra/srcs/ansible/`로 이동한 뒤 아래 순서로 실행합니다. 인벤토리의 SSH 계정·포트는 관리 PC의 접속 설정과 맞춰야 합니다. 게스트의 실제 호스트명이 `k8s-master`라면 `hosts.yml`의 `control-plane` 호스트 변수에 `expected_hostname: k8s-master`를 지정합니다.
+
+```bash
+export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/preflight.yml --limit 'controlplane:workers'
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml
+```
+
+기본 파드 대역은 `10.244.0.0/16`, Service 대역은 `10.96.0.0/12`입니다. 처음 실행하기 전에 LAN·VPN·연결 예정인 AWS VPC 대역과 대조합니다. `k8s_pod_cidr`, `k8s_service_cidr`로 기본값을 바꿀 수 있고, VM 인터페이스에 나타나지 않는 원격 대역은 `k8s_reserved_cidrs` 목록에 넣어 중복 검사에 포함합니다. Calico는 노드의 Kubernetes InternalIP를 사용하고 IPv4 VXLAN으로 연결합니다.
+
+설치 중에는 APT 저장소, Calico 배포 파일과 컨테이너 레지스트리에 접근할 수 있어야 합니다. 설치용 NAT를 제거한 뒤 새 워커나 파드가 이미지를 내려받으려면 내부 레지스트리 또는 별도의 외부 접속 경로가 필요합니다. 이 플레이북은 방화벽 규칙을 배포하지 않습니다. 운영 시에는 Kubernetes API·kubelet과 Calico 노드 간 VXLAN(`UDP 4789`) 등 실제로 사용하는 경로를 허용합니다. [Kubernetes 포트](https://kubernetes.io/docs/reference/networking/ports-and-protocols/) · [Calico 네트워크 요구사항](https://docs.tigera.io/calico/latest/getting-started/kubernetes/requirements)
+
+마지막 단계에서 Calico와 CoreDNS의 준비 상태, 인벤토리 노드 5대의 `Ready`·내부 IP·역할·containerd 사용 여부를 확인합니다. 워커마다 표시하는 `allocatable_cpu`와 `allocatable_memory`는 Kubernetes가 파드에 할당할 수 있는 총량입니다. 재실행할 때는 기존 클러스터의 이름·주소·버전·네트워크 대역을 확인한 뒤 이미 가입한 노드를 건너뜁니다. [플레이북](srcs/ansible/playbooks/kubernetes.yml)
+
+### 쇼핑몰 시연용 Quick Tunnel
+
+[Quick Tunnel Deployment](srcs/kubernetes/cloudflared/deployment.yaml)와 [프론트 Service](srcs/kubernetes/frontend/service.yaml)는 같은 네임스페이스에 적용합니다. 터널은 `frontend:80`에 연결하며, Service는 `app: frontend` 파드의 Nginx 포트 `8080`으로 전달합니다. `kubectl logs -f deployment/cloudflared`로 현재 임시 주소를 확인합니다.
+
+### 쇼핑몰 프론트 배포
+
+[프론트 Deployment](srcs/kubernetes/frontend/deployment.yaml)는 `dev` 브랜치의 `web/Dockerfile`에서 빌드한 `team5-web:dev`를 사용합니다. 워커마다 containerd의 `k8s.io` 네임스페이스에 이미지를 로드하거나, Deployment의 두 이미지 참조를 같은 레지스트리 빌드로 지정합니다.
+
+같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `POSTGRES_HOST`에는 쓰기 가능한 DB 주소를, `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트·추천 기능에는 실제 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `RECOMMENDATION_API_HOST`를 지정합니다.
+
+앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl apply -f srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl rollout restart deployment/frontend`로 다시 읽힙니다.
+
+[프론트 HPA](srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 1~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
+
 ## 폴더 구조
 
 ```text
@@ -118,6 +155,7 @@ infra/
     │   │   │   └── verify-postgresql.yml    # 조회 전용 검증
     │   │   ├── kafka.yml
     │   │   ├── verify-kafka.yml
+    │   │   ├── kubernetes.yml
     │   │   ├── redis.yml
     │   │   ├── spark.yml
     │   │   └── monitoring.yml

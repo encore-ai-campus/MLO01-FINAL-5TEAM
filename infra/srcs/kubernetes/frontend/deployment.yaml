@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      initContainers:
+        - name: copy-static
+          image: team5-web:dev
+          command: ["cp", "-R", "/app/static/.", "/shared-static/"]
+          volumeMounts:
+            - name: static
+              mountPath: /shared-static
+      containers:
+        - name: nginx
+          image: nginx:stable-alpine
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          readinessProbe:
+            httpGet:
+              path: /static/storefront.css
+              port: http
+          volumeMounts:
+            - name: nginx-config
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            - name: static
+              mountPath: /srv/static
+              readOnly: true
+        - name: django
+          image: team5-web:dev
+          ports:
+            - name: gunicorn
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: frontend-env
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /static/storefront.css
+              port: gunicorn
+              httpHeaders:
+                - name: Host
+                  value: localhost
+      volumes:
+        - name: nginx-config
+          configMap:
+            name: frontend-nginx
+        - name: static
+          emptyDir: {}

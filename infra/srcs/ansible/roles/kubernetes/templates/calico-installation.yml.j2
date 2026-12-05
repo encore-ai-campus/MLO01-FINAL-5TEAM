@@ -1,0 +1,22 @@
+apiVersion: operator.tigera.io/v1
+kind: Installation
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/managed-by: team5-ansible
+spec:
+  variant: Calico
+  cni:
+    type: Calico
+  calicoNetwork:
+    linuxDataplane: Iptables
+    bgp: Disabled
+    nodeAddressAutodetectionV4:
+      kubernetes: NodeInternalIP
+    ipPools:
+      - name: default-ipv4-ippool
+        cidr: "{{ k8s_pod_cidr }}"
+        blockSize: 26
+        encapsulation: VXLAN
+        natOutgoing: Enabled
+        nodeSelector: all()

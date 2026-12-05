@@ -1,0 +1,106 @@
+---
+- name: Install Calico 3.33.1 through the Tigera Operator
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  vars:
+    calico_dir: /etc/kubernetes/calico
+    # Commit referenced by the official annotated v3.33.1 tag.
+    calico_source: https://raw.githubusercontent.com/projectcalico/calico/d95e175f6be5a0e8ed29645ac8faedf08bd800e7/manifests
+    calico_artifacts:
+      - name: v3_projectcalico_org.yaml
+        sha256: 1a9327071c6e7e4f3945ec65b7cc519bfff6e4fec5bbbebce3eb21e5073b5917
+      - name: tigera-operator.yaml
+        sha256: 45b60c303e2f00c94bf742fe198a83c435157cd7be3e064cae153afae6d54694
+  block:
+    - name: Check for a legacy manifest installation
+      ansible.builtin.command:
+        argv: [kubectl, get, daemonset, calico-node, -n, kube-system, --ignore-not-found, -o, name]
+      register: calico_legacy
+      changed_when: false
+      failed_when: calico_legacy.rc != 0 or calico_legacy.stdout | length > 0
+
+    - name: Inspect the operator binary already installed on the cluster
+      ansible.builtin.command:
+        argv: [kubectl, get, deployment, tigera-operator, -n, tigera-operator, --ignore-not-found, -o, 'jsonpath={.spec.template.spec.containers[?(@.name=="tigera-operator")].image}']
+      register: calico_operator_image
+      changed_when: false
+      failed_when: calico_operator_image.rc != 0 or calico_operator_image.stdout not in ['', 'quay.io/tigera/operator:v1.44.1']
+
+    - name: Detect a previous Calico Installation API
+      ansible.builtin.command:
+        argv: [kubectl, get, crd, installations.operator.tigera.io, --ignore-not-found, -o, name]
+      register: calico_installation_crd
+      changed_when: false
+
+    - name: Check ownership before updating an existing installation
+      when: calico_installation_crd.stdout | length > 0
+      ansible.builtin.command:
+        argv: [kubectl, get, installations.operator.tigera.io, default, --ignore-not-found, -o, json]
+      register: calico_existing
+      changed_when: false
+      failed_when: >-
+        calico_existing.rc != 0 or
+        (calico_existing.stdout | length > 0 and
+        ((calico_existing.stdout | from_json).metadata.labels | default({})).get('app.kubernetes.io/managed-by') != 'team5-ansible')
+
+    - name: Prepare the Calico manifest directory
+      ansible.builtin.file:
+        path: "{{ calico_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Fetch and verify the Calico CRDs and operator
+      ansible.builtin.get_url:
+        url: "{{ calico_source }}/{{ item.name }}"
+        dest: "{{ calico_dir }}/{{ item.name }}"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: '0644'
+      loop: "{{ calico_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # kubectl diff uses dry-run: namespaced resources require an existing namespace.
+    - name: Detect the operator namespace
+      ansible.builtin.command:
+        argv: [kubectl, get, namespace, tigera-operator, --ignore-not-found, -o, name]
+      register: calico_namespace
+      changed_when: false
+
+    - name: Compare the upstream CRDs and operator to the running cluster
+      when: calico_namespace.stdout | length > 0
+      ansible.builtin.shell: >-
+        kubectl diff --server-side --field-manager=team5-ansible
+        -f {{ calico_dir | quote }}/v3_projectcalico_org.yaml -f {{ calico_dir | quote }}/tigera-operator.yaml >/dev/null
+      register: calico_upstream_diff
+      changed_when: false
+      failed_when: calico_upstream_diff.rc not in [0, 1]
+
+    - name: Apply the upstream CRDs and operator
+      when: calico_namespace.stdout | length == 0 or calico_upstream_diff.rc == 1
+      ansible.builtin.command:
+        argv: [kubectl, apply, --server-side, --field-manager=team5-ansible, -f, "{{ calico_dir }}/v3_projectcalico_org.yaml", -f, "{{ calico_dir }}/tigera-operator.yaml"]
+
+    - name: Wait until the Calico Installation API accepts requests
+      ansible.builtin.command:
+        argv: [kubectl, wait, --for=condition=Established, crd/installations.operator.tigera.io, --timeout=120s]
+      changed_when: false
+
+    - name: Render the Calico network configuration
+      ansible.builtin.template:
+        src: calico-installation.yml.j2
+        dest: "{{ calico_dir }}/installation.yml"
+        mode: '0644'
+
+    - name: Compare the network configuration to the running cluster
+      ansible.builtin.command:
+        argv: [kubectl, diff, --server-side, --field-manager=team5-ansible, -f, "{{ calico_dir }}/installation.yml"]
+      register: calico_network_diff
+      changed_when: false
+      failed_when: calico_network_diff.rc not in [0, 1]
+
+    - name: Apply IPv4 VXLAN networking
+      when: calico_network_diff.rc == 1
+      ansible.builtin.command:
+        argv: [kubectl, apply, --server-side, --field-manager=team5-ansible, -f, "{{ calico_dir }}/installation.yml"]
