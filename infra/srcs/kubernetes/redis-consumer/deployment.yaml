@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-consumer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: redis-consumer
+  template:
+    metadata:
+      labels:
+        app: redis-consumer
+    spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: redis-consumer
+          image: seonghyeonjo2/final-project:data06-v1
+          command: ["python3", "-u", "/opt/data06/stream.py"]
+          args:
+            - --stage
+            - redis
+            - --continuous
+            - --redis-direct
+            - --redis-direct-offsets
+            - kafka
+            - --kafka
+            - $(KAFKA_BOOTSTRAP_SERVERS)
+            - --run-id
+            - $(RUN_ID)
+            - --topic
+            - $(ACTION_TOPIC)
+            - --refined-topic
+            - $(REFINED_TOPIC)
+          envFrom:
+            - configMapRef:
+                name: redis-consumer-run
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+            - name: DATA06_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: frontend-env
+                  key: REDIS_URL
+            - name: DATA06_INTEREST_STORAGE_FORMAT
+              value: compressed
+            - name: DATA06_USER_STATE_STORAGE_FORMAT
+              value: compressed
+          volumeMounts:
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: state
+          emptyDir: {}

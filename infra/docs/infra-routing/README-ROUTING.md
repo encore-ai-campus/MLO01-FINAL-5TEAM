@@ -1,7 +1,44 @@
-# 인프라 라우팅
+# 인프라 소스 파일별 안내
+
+설치 순서는 [배포와 운영](../../README.md#배포와-운영)에서 확인합니다. 아래 표는 변경할 매니페스트나 플레이북을 찾을 때 사용합니다.
 
 | 구성 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|---|
+| On-Premises Inventory | [hosts.yml](../../srcs/ansible/inventories/onprem/hosts.yml) | [호스트와 서비스 그룹](ansible/inventories/onprem/hosts.yml.md) |
+| On-Premises 통합 배포 | [onprem.yml](../../srcs/ansible/playbooks/onprem.yml) | [실행 순서와 입력](ansible/playbooks/onprem.yml.md) |
+| VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
+| 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
+| 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
+| 장바구니 워커 | [deployment.yaml](../../srcs/kubernetes/cart-worker/deployment.yaml) | [실행 명령과 자원](kubernetes/cart-worker/deployment.yaml.md) |
+| FastAPI 백엔드 Service | [service.yaml](../../srcs/kubernetes/backend/service.yaml) | [Django 연결 주소와 파드 선택 라벨](kubernetes/backend/service.yaml.md) |
+| FastAPI 백엔드 Deployment | [deployment.yaml](../../srcs/kubernetes/backend/deployment.yaml) | [자원·인증·모델 경로](kubernetes/backend/deployment.yaml.md) |
+| 구매 전환 모델 공유 볼륨 요청 | [conversion-models-pvc.yaml](../../srcs/kubernetes/onprem/conversion-models-pvc.yaml) | [On-Premises PV 연결과 확인](../kubernetes/serving.md#fastapi-백엔드-배포) |
+| FastAPI CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/backend/hpa.yaml) | [대상과 확장 범위](kubernetes/backend/hpa.yaml.md) |
+| 공용 Metrics Server | [components.yaml](../../srcs/kubernetes/metrics-server/components.yaml) | [수집 경로와 할당량](kubernetes/metrics-server/components.yaml.md) |
+| Prometheus | [components.yaml](../../srcs/kubernetes/prometheus/components.yaml) | [워커 파드 CPU·메모리 수집](kubernetes/prometheus/components.yaml.md) |
+| Process Exporter | [components.yaml](../../srcs/kubernetes/process-exporter/components.yaml) | [워커별 프로세스 CPU·RSS](kubernetes/process-exporter/components.yaml.md) |
+| Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) · [대시보드 JSON](../../srcs/kubernetes/grafana/dashboards/) | [데이터 소스와 대시보드 배포](kubernetes/grafana/components.yaml.md) |
+| Kubernetes 파드 라벨 | [kube-state-metrics.yaml](../../srcs/kubernetes/prometheus/kube-state-metrics.yaml) | [파드 지표와 메타데이터 연결](../kubernetes/monitoring.md#워커-파드-사용량-기록) |
+| 실시간 Spark 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
+| 수동 이벤트 재생 | [job.yaml](../../srcs/kubernetes/replay/job.yaml) | [Parquet 입력과 Kafka 원본 토픽 발행](kubernetes/replay/job.yaml.md) |
+| Spark 행동 판정 | [decision.yaml](../../srcs/kubernetes/spark/decision.yaml) | [원본 Kafka 토픽 판정과 정제 토픽 발행](kubernetes/spark/decision.yaml.md) |
+| Kafka → Redis 컨슈머 | [deployment.yaml](../../srcs/kubernetes/redis-consumer/deployment.yaml) | [재생 피처 반영과 오프셋](kubernetes/redis-consumer/deployment.yaml.md) |
+| Kafka → Delta 적재 | [deployment.yaml](../../srcs/kubernetes/delta/deployment.yaml) | [드라이버·실행기와 입력 토픽](kubernetes/delta/deployment.yaml.md) |
+| Delta 저장 경로 | [storage.yaml](../../srcs/kubernetes/delta/storage.yaml) | [RustFS 버킷과 S3A 설정](kubernetes/delta/storage.yaml.md) |
+| Delta 이미지 | [Dockerfile](../../srcs/kubernetes/delta/Dockerfile) | [Spark Kubernetes 실행 환경](kubernetes/delta/Dockerfile.md) |
+| 재생 하루 마감 | [job.yaml](../../srcs/kubernetes/day-close/job.yaml) | [실행 입력과 단계별 자원](kubernetes/day-close/job.yaml.md) |
+| 일 마감 실행 | [실행 파일](../../srcs/kubernetes/day-close/run.py) | [품질 검사·집계·게시 호출](kubernetes/day-close/run.py.md) |
+| 일 마감 이미지 | [Dockerfile](../../srcs/kubernetes/day-close/Dockerfile) | [data09 코드와 Spark 의존성](kubernetes/day-close/Dockerfile.md) |
+| Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
+| 재학습 DAG 등록 | [dag.yaml](../../srcs/kubernetes/airflow/dag.yaml) | [공통 DAG와 워커 팩토리](kubernetes/airflow/dag.yaml.md) |
+| Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
+| Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
+| MLflow 추적 서버 | [components.yaml](../../srcs/kubernetes/mlflow/components.yaml) | [내부 Service·PostgreSQL·RustFS 연결](kubernetes/mlflow/components.yaml.md) |
+| Delta 테이블 분류 | [table-paths.patch](../../srcs/kubernetes/delta/table-paths.patch) | [테이블별 저장 위치 선택](kubernetes/delta/table-paths.patch.md) |
+| RustFS Delta 권한 | [delta-layer-access.json](../../srcs/support/rustfs/delta-layer-access.json) | [Bronze·Gold 접두 경로](support/rustfs/delta-layer-access.json.md) |
+| 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |
+| 프론트 CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/frontend/hpa.yaml) | [대상과 확장 범위](kubernetes/frontend/hpa.yaml.md) |
+| 프론트 Nginx 설정 | [nginx-config.yaml](../../srcs/kubernetes/frontend/nginx-config.yaml) | [정적 파일과 Django 경로](kubernetes/frontend/nginx-config.yaml.md) |
 | SSD 용량 수집 일정 | [`teamstorage.cron`](../../srcs/support/nextcloud/teamstorage.cron) | [경로와 역할](support/nextcloud/teamstorage.cron.md) |
 | SSD 표시 앱 정보 | [`teamstorage/appinfo/info.xml`](../../srcs/support/nextcloud/teamstorage/appinfo/info.xml) | [경로와 역할](support/nextcloud/teamstorage/appinfo/info.xml.md) |
 | 파일 화면에 SSD 표시 등록 | [`teamstorage/lib/AppInfo/Application.php`](../../srcs/support/nextcloud/teamstorage/lib/AppInfo/Application.php) | [경로와 역할](support/nextcloud/teamstorage/lib/AppInfo/Application.php.md) |
@@ -24,6 +61,8 @@
 
 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|
+| [DB 전용 배포 진입점](../../srcs/ansible/playbooks/postgresql/onprem.yml) | [자격 증명 입력과 클러스터 구성](ansible/playbooks/postgresql/onprem.yml.md) |
+| [선택형 백업 플레이북](../../srcs/ansible/playbooks/postgresql/backup.yml) · [환경 변수 예시](../../srcs/ansible/inventories/onprem/backup-vars.example.yml) | [pgBackRest 구성과 첫 백업](ansible/playbooks/postgresql/backup.yml.md) |
 | [ansible/.gitattributes](../../srcs/ansible/.gitattributes) | [경로와 역할](ansible/.gitattributes.md) |
 | [ansible/ansible.cfg](../../srcs/ansible/ansible.cfg) | [경로와 역할](ansible/ansible.cfg.md) |
 | [ansible/playbooks/postgresql/postgresql-preflight.yml](../../srcs/ansible/playbooks/postgresql/postgresql-preflight.yml) | [경로와 역할](ansible/playbooks/postgresql/postgresql-preflight.yml.md) |
@@ -78,3 +117,49 @@
 | [ansible/roles/postgresql/tasks/install.yml](../../srcs/ansible/roles/postgresql/tasks/install.yml) | [경로와 역할](ansible/roles/postgresql/tasks/install.yml.md) |
 | [ansible/roles/postgresql/tasks/main.yml](../../srcs/ansible/roles/postgresql/tasks/main.yml) | [경로와 역할](ansible/roles/postgresql/tasks/main.yml.md) |
 | [ansible/roles/postgresql/tasks/validate.yml](../../srcs/ansible/roles/postgresql/tasks/validate.yml) | [경로와 역할](ansible/roles/postgresql/tasks/validate.yml.md) |
+
+### PostgreSQL 백업과 RustFS
+
+| 작업 | 소스 파일 |
+|---|---|
+| 백업 패키지 설치와 저장소 설정 | [설치](../../srcs/ansible/roles/postgresql_backup/tasks/main.yml) · [pgBackRest 설정](../../srcs/ansible/roles/postgresql_backup/templates/pgbackrest.conf.j2) |
+| 주 DB에서 WAL 아카이브와 초기 백업 확인 | [활성화 태스크](../../srcs/ansible/roles/postgresql_backup/tasks/activate.yml) |
+| 자정에 주 DB에서 예약 백업 실행 | [타이머](../../srcs/ansible/roles/postgresql_backup/files/team5-pg-backup.timer) · [서비스](../../srcs/ansible/roles/postgresql_backup/files/team5-pg-backup.service) · [일요일 전체·그 외 증분 백업](../../srcs/ansible/roles/postgresql_backup/templates/run-backup.sh.j2) |
+| RustFS와 백업 전용 HTTPS 엔드포인트 기동 | [기본 Compose](../../srcs/support/rustfs/compose.yaml) · [TLS 추가 설정](../../srcs/support/rustfs/compose.backup-tls.yaml) · [Nginx 설정](../../srcs/support/rustfs/backup-s3.conf) · [저장소 운영 안내](../support/rustfs/README.md) |
+
+## Kafka와 Redis VM 배포
+
+| 소스 | 문서 |
+|---|---|
+| [ansible/playbooks/kafka.yml](../../srcs/ansible/playbooks/kafka.yml) | [Kafka 클러스터 배포](ansible/playbooks/kafka.yml.md) |
+| [ansible/playbooks/redis.yml](../../srcs/ansible/playbooks/redis.yml) | [단일 Redis 배포](ansible/playbooks/redis.yml.md) |
+| [ansible/playbooks/verify-kafka.yml](../../srcs/ansible/playbooks/verify-kafka.yml) | [Kafka 발행·소비 검증](ansible/playbooks/verify-kafka.yml.md) |
+| [ansible/roles/kafka/defaults/main.yml](../../srcs/ansible/roles/kafka/defaults/main.yml) | [Kafka 배포판](ansible/roles/kafka/defaults/main.yml.md) |
+| [ansible/roles/kafka/files/format-storage.sh](../../srcs/ansible/roles/kafka/files/format-storage.sh) | [Kafka 저장소 초기화](ansible/roles/kafka/files/format-storage.sh.md) |
+| [ansible/roles/kafka/files/verify-messaging.sh](../../srcs/ansible/roles/kafka/files/verify-messaging.sh) | [Kafka 메시지 왕복 검증](ansible/roles/kafka/files/verify-messaging.sh.md) |
+| [ansible/roles/kafka/tasks/health.yml](../../srcs/ansible/roles/kafka/tasks/health.yml) | [Kafka 브로커 상태 확인](ansible/roles/kafka/tasks/health.yml.md) |
+| [ansible/roles/kafka/tasks/main.yml](../../srcs/ansible/roles/kafka/tasks/main.yml) | [Kafka 설치 태스크](ansible/roles/kafka/tasks/main.yml.md) |
+| [ansible/roles/kafka/tasks/refresh.yml](../../srcs/ansible/roles/kafka/tasks/refresh.yml) | [Kafka 순차 재시작](ansible/roles/kafka/tasks/refresh.yml.md) |
+| [ansible/roles/kafka/tasks/smoke.yml](../../srcs/ansible/roles/kafka/tasks/smoke.yml) | [Kafka 메시지 검증 태스크](ansible/roles/kafka/tasks/smoke.yml.md) |
+| [ansible/roles/kafka/templates/kafka.service.j2](../../srcs/ansible/roles/kafka/templates/kafka.service.j2) | [Kafka systemd 서비스](ansible/roles/kafka/templates/kafka.service.j2.md) |
+| [ansible/roles/kafka/templates/server.properties.j2](../../srcs/ansible/roles/kafka/templates/server.properties.j2) | [Kafka 브로커 설정](ansible/roles/kafka/templates/server.properties.j2.md) |
+| [ansible/roles/redis/defaults/main.yml](../../srcs/ansible/roles/redis/defaults/main.yml) | [Redis 기본 설치 변수](ansible/roles/redis/defaults/main.yml.md) |
+| [ansible/roles/redis/tasks/main.yml](../../srcs/ansible/roles/redis/tasks/main.yml) | [Redis 설치 태스크](ansible/roles/redis/tasks/main.yml.md) |
+| [ansible/roles/redis/templates/redis.conf.j2](../../srcs/ansible/roles/redis/templates/redis.conf.j2) | [단일 Redis 서버 설정](ansible/roles/redis/templates/redis.conf.j2.md) |
+
+## Kubernetes 클러스터와 컨트롤 플레인 Docker
+
+| 소스 | 문서 |
+|---|---|
+| [ansible/playbooks/kubernetes.yml](../../srcs/ansible/playbooks/kubernetes.yml) | [Kubernetes 클러스터 배포](ansible/playbooks/kubernetes.yml.md) |
+| [ansible/roles/kubernetes/defaults/main.yml](../../srcs/ansible/roles/kubernetes/defaults/main.yml) | [Kubernetes 기본 버전과 네트워크 대역](ansible/roles/kubernetes/defaults/main.yml.md) |
+| [ansible/roles/kubernetes/tasks/validate.yml](../../srcs/ansible/roles/kubernetes/tasks/validate.yml) | [대상 노드와 네트워크 대역 검사](ansible/roles/kubernetes/tasks/validate.yml.md) |
+| [ansible/roles/kubernetes/tasks/inspect.yml](../../srcs/ansible/roles/kubernetes/tasks/inspect.yml) | [기존 클러스터 식별](ansible/roles/kubernetes/tasks/inspect.yml.md) |
+| [ansible/roles/kubernetes/tasks/prepare.yml](../../srcs/ansible/roles/kubernetes/tasks/prepare.yml) | [Ubuntu 노드 공통 준비](ansible/roles/kubernetes/tasks/prepare.yml.md) |
+| [ansible/roles/kubernetes/tasks/docker.yml](../../srcs/ansible/roles/kubernetes/tasks/docker.yml) | [컨트롤 플레인의 Docker Engine](ansible/roles/kubernetes/tasks/docker.yml.md) |
+| [ansible/roles/kubernetes/templates/containerd.toml.j2](../../srcs/ansible/roles/kubernetes/templates/containerd.toml.j2) | [Kubernetes용 containerd 설정](ansible/roles/kubernetes/templates/containerd.toml.j2.md) |
+| [ansible/roles/kubernetes/tasks/controlplane.yml](../../srcs/ansible/roles/kubernetes/tasks/controlplane.yml) | [kubeadm 컨트롤 플레인 초기화](ansible/roles/kubernetes/tasks/controlplane.yml.md) |
+| [ansible/roles/kubernetes/tasks/calico.yml](../../srcs/ansible/roles/kubernetes/tasks/calico.yml) | [Calico 설치](ansible/roles/kubernetes/tasks/calico.yml.md) |
+| [ansible/roles/kubernetes/templates/calico-installation.yml.j2](../../srcs/ansible/roles/kubernetes/templates/calico-installation.yml.j2) | [Calico 네트워크 설정](ansible/roles/kubernetes/templates/calico-installation.yml.j2.md) |
+| [ansible/roles/kubernetes/tasks/workers.yml](../../srcs/ansible/roles/kubernetes/tasks/workers.yml) | [워커 가입](ansible/roles/kubernetes/tasks/workers.yml.md) |
+| [ansible/roles/kubernetes/tasks/verify.yml](../../srcs/ansible/roles/kubernetes/tasks/verify.yml) | [노드 Ready와 워커 할당량 확인](ansible/roles/kubernetes/tasks/verify.yml.md) |

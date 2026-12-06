@@ -1,6 +1,6 @@
 # Spark 일 배치 데이터 품질 검사
 
-최종 프로젝트의 `dev` 브랜치에서 확인한 검사 코드 안내다. 하단에 원본 대조 함수와 Soda 검사 규칙을 실었다. 코드 기준 커밋은 `86d0c6ba4220`이다.
+이 문서는 초기 `dev` 커밋 `86d0c6ba4220`의 품질 검사 규칙과 출력 예시를 보관한다. #185에서는 하루 데이터 처리 완료 후 Kubernetes 일 마감 Job이 품질 검사, 인기 목록 집계, 게시를 한 파드에서 순차 실행한다. 가장 큰 단계인 품질 검사의 요청량은 2 vCPU·5 GiB다. [현재 일 마감 Job](../../srcs/kubernetes/day-close/job.yaml) · [실행과 결과 확인](../kubernetes/data-pipeline.md#재생-하루-마감)
 
 ## 팀 원문
 
@@ -20,7 +20,7 @@
 
 로컬 검증 프로그램은 입력과 기존 Kafka·Delta 결과 경로, 새 출력 경로를 받아 실행한다. 출력에는 `count_report.csv`(건수 대조), `verification.json`(종합 결과), `quality_audit/`(시도별 기록), `alerts/`(실패 상세)가 있다. [실행 인자](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/86d0c6ba42200cae1064f7998e82585ae3cdb3ed/data-pipeline/data09/daily_quality.py#L174-L187)
 
-`quality_audit`의 `elapsed_seconds`는 개별 검사 시도의 측정값이다. 하이브리드 비용을 실측할 때는 배치·재처리·학습을 위해 EC2를 시작한 시각부터 중지한 시각까지를 합산한다.
+`quality_audit`의 `elapsed_seconds`는 개별 검사 시도의 측정값이다. #84의 AWS 일 마감안은 배치 EC2의 실제 가동 시간까지 견적에 반영하는 방식이었다. 현재 하이브리드 설계에서는 일 마감을 내부에서 실행하며 AWS 가동 시간은 재학습용 EC2와 배스천을 대상으로 측정한다. [비용 적용 범위](cost/AWS·홈서버_Kubernetes_비용_계산.md#현재-구성과-견적의-적용-범위)
 
 ## 원본 대조 함수
 

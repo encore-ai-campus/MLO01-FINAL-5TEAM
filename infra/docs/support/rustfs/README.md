@@ -1,6 +1,6 @@
 # 팀 공용 RustFS 사용법
 
-RustFS는 팀 개발 환경에서 Spark·Delta가 S3 API로 파일을 읽고 쓰는 데 사용하는 저장소입니다. 83번 공용 서버를 이용하는 팀원은 1번, 서버를 관리하는 사람은 2번, 자기 PC에 별도 저장소를 띄우려는 사람은 3번을 참고하세요.
+RustFS는 팀 개발 환경에서 Delta 이력·체크포인트와 학습 산출물을 S3 API로 읽고 쓰는 객체 저장소입니다. On-Premises의 Delta·일 마감·Airflow·MLflow 설정은 내부 API `192.168.0.83:9000`을 사용합니다. 83번 공용 서버를 이용하는 팀원은 1번, 서버를 관리하는 사람은 2번, 자기 PC에 별도 저장소를 띄우려는 사람은 3번을 참고하세요.
 
 ## 1. 83번 서버 접속
 
@@ -56,3 +56,10 @@ curl -i http://localhost:9000/health/ready
 ```
 
 응답이 `200 OK`이면 새 PC의 브라우저에서 `http://localhost:9001`을 열고 `.env`에 적은 값으로 로그인합니다. 새 설치의 데이터는 그 PC의 `rustfs-data` 볼륨에 저장됩니다. 83번의 버킷과 파일은 공용 서버 주소로 접속해야 볼 수 있습니다.
+
+
+## 서비스별 저장소 권한
+
+- Spark의 Delta 적재에서는 기존 Silver·체크포인트 권한과 Bronze·Gold 추가 권한을 함께 씁니다. [Delta 추가 정책](../../../srcs/support/rustfs/delta-layer-access.json) · [적재 절차](../../kubernetes/data-pipeline.md)
+- MLflow는 추적 메타데이터를 PostgreSQL에 기록하고 모델 파일은 RustFS 버킷에 저장합니다. [MLflow 배포](../../mlflow/README.md)
+- PostgreSQL의 선택형 pgBackRest 백업은 별도 버킷과 HTTPS 엔드포인트를 사용합니다. 기본 Compose에 백업용 설정을 함께 적용하면 Nginx가 9443에서 TLS를 종료하고 RustFS에 전달합니다. `BACKUP_TLS_CERT`와 `BACKUP_TLS_KEY`에는 인증서 체인과 개인키의 서버 로컬 경로를 지정합니다. 사설 CA를 쓰면 DB VM에도 해당 CA가 필요합니다. [Compose 추가 설정](../../../srcs/support/rustfs/compose.backup-tls.yaml) · [프록시 설정](../../../srcs/support/rustfs/backup-s3.conf) · [DB 백업 변수 예시](../../../srcs/ansible/inventories/onprem/backup-vars.example.yml)

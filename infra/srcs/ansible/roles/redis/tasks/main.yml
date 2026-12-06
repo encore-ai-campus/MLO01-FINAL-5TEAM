@@ -1,0 +1,165 @@
+---
+- name: Check Ubuntu release, bind address and port
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_release'] == 'noble'
+      - redis_bind_address in ansible_facts['all_ipv4_addresses']
+      - (redis_port | string) is match('^[0-9]+$') and 0 < (redis_port | int) < 65536
+      - redis_package_version is match('^6:8[.]2[.][0-9]+-[A-Za-z0-9.+~]+$')
+    fail_msg: Use an Ubuntu 24.04 VM, an address assigned to this VM, and a Redis 8.2 package version.
+
+- name: Check that Redis has an authentication secret
+  ansible.builtin.assert:
+    that:
+      - redis_password is defined and redis_password is string and redis_password | length > 0
+      - redis_password is not search('[\x00]')
+    fail_msg: Supply redis_password through Ansible Vault or a protected variables file.
+  no_log: true
+
+- name: Inspect the current Redis configuration
+  ansible.builtin.stat:
+    path: /etc/redis/redis.conf
+    checksum_algorithm: md5  # dpkg records conffile signatures in MD5.
+  register: redis_existing_conf
+
+- name: Identify an installation already managed by this role
+  ansible.builtin.command:
+    argv: [grep, -Fxq, '# Managed by Ansible: team5 standalone Redis', /etc/redis/redis.conf]
+  register: redis_managed
+  changed_when: false
+  failed_when: redis_managed.rc not in [0, 1]
+  when: redis_existing_conf.stat.exists
+
+- name: Protect pre-existing Redis settings and data on first installation
+  when: (redis_managed.rc | default(1)) != 0
+  block:
+    - name: Check that an unmanaged Redis service is not running
+      ansible.builtin.command: systemctl is-active redis-server.service
+      register: redis_old_service
+      changed_when: false
+      failed_when: redis_old_service.stdout not in ['inactive', 'unknown', 'failed']
+
+    - name: Check whether an existing configuration is the pristine package conffile
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, '-f=${Conffiles}', redis-server]
+        expand_argument_vars: false
+      register: redis_package_conffiles
+      changed_when: false
+      failed_when: >-
+        redis_package_conffiles.rc != 0 or
+        ('/etc/redis/redis.conf ' ~ redis_existing_conf.stat.checksum) not in redis_package_conffiles.stdout
+      when: redis_existing_conf.stat.exists
+
+    - name: Locate any previous Redis data directory
+      ansible.builtin.stat:
+        path: /var/lib/redis
+      register: redis_existing_data
+
+    - name: Refuse to replace or reinterpret an unmanaged dataset
+      ansible.builtin.command: find /var/lib/redis -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit
+      register: redis_old_data
+      changed_when: false
+      failed_when: redis_old_data.rc != 0 or redis_old_data.stdout | length > 0
+      when: redis_existing_data.stat.exists
+
+- name: Install the Redis repository signing key
+  ansible.builtin.get_url:
+    url: https://packages.redis.io/gpg
+    dest: /usr/share/keyrings/team5-redis.asc
+    checksum: sha256:817b5a78358d00ed6b71884d70ad5d2eab9934badca1a34299fdc6a2e4a8ad20
+    mode: '0644'
+
+- name: Configure the signed Redis repository for Ubuntu Noble
+  ansible.builtin.apt_repository:
+    repo: deb [signed-by=/usr/share/keyrings/team5-redis.asc] https://packages.redis.io/deb noble main
+    filename: team5-redis
+    update_cache: true
+
+- name: Install the pinned server and CLI before allowing the service to start
+  ansible.builtin.apt:
+    name:
+      - "redis-server={{ redis_package_version }}"
+      - "redis-tools={{ redis_package_version }}"
+    policy_rc_d: 101
+    install_recommends: false
+  register: redis_packages
+
+- name: Configure authenticated service and AOF persistence
+  ansible.builtin.template:
+    src: redis.conf.j2
+    dest: /etc/redis/redis.conf
+    owner: root
+    group: redis
+    mode: '0640'
+  register: redis_config
+  no_log: true
+  diff: false
+
+- name: Check whether a previously interrupted configuration has taken effect
+  ansible.builtin.command:
+    argv: [redis-cli, -e, --raw, -h, "{{ redis_bind_address }}", -p, "{{ redis_port }}", CONFIG, GET, appendonly]
+  environment:
+    REDISCLI_AUTH: "{{ redis_password }}"
+  register: redis_live_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Start Redis and apply pending changes
+  ansible.builtin.systemd_service:
+    name: redis-server
+    enabled: true
+    state: >-
+      {{ 'restarted' if redis_packages.changed or redis_config.changed or
+         redis_live_config.rc != 0 or redis_live_config.stdout_lines != ['appendonly', 'yes']
+         else 'started' }}
+
+- name: Confirm the advertised address requires authentication
+  ansible.builtin.command:
+    argv: [redis-cli, --raw, -h, "{{ redis_bind_address }}", -p, "{{ redis_port }}", PING]
+  environment:
+    REDISCLI_AUTH: ""
+  register: redis_anonymous_ping
+  changed_when: false
+  failed_when: "'NOAUTH' not in (redis_anonymous_ping.stdout ~ redis_anonymous_ping.stderr)"
+  until: redis_anonymous_ping is succeeded
+  retries: 5
+  delay: 1
+
+- name: Verify authenticated write and read without replacing an existing key
+  ansible.builtin.command:
+    argv:
+      - redis-cli
+      - -e
+      - --raw
+      - -h
+      - "{{ redis_bind_address }}"
+      - -p
+      - "{{ redis_port }}"
+      - EVAL
+      - >-
+        if not redis.call('SET', KEYS[1], 'ok', 'NX', 'EX', 30) then
+          return redis.error_reply('probe key already exists')
+        end
+        local value = redis.call('GET', KEYS[1])
+        redis.call('DEL', KEYS[1])
+        return value
+      - '1'
+      - "__team5_ansible_probe__:{{ inventory_hostname }}"
+  environment:
+    REDISCLI_AUTH: "{{ redis_password }}"
+  register: redis_write_probe
+  changed_when: false
+  failed_when: redis_write_probe.rc != 0 or redis_write_probe.stdout != 'ok'
+  no_log: true
+
+- name: Verify AOF is enabled after startup
+  ansible.builtin.command:
+    argv: [redis-cli, -e, --raw, -h, "{{ redis_bind_address }}", -p, "{{ redis_port }}", CONFIG, GET, appendonly]
+  environment:
+    REDISCLI_AUTH: "{{ redis_password }}"
+  register: redis_aof_check
+  changed_when: false
+  failed_when: redis_aof_check.rc != 0 or redis_aof_check.stdout_lines != ['appendonly', 'yes']
+  no_log: true

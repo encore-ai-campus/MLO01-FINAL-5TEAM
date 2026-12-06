@@ -1,9 +1,12 @@
-# 인프라 작업별 선택 실행 설계
+# 환경별 인프라 작업 선택
 
-VM 생성, AWS 자원 생성, 서비스 설치를 각각 선택할 수 있도록 설계한다. 현재 저장소에는 자동화를 위한 폴더를 마련했다. [전체 폴더 구조](../README.md#폴더-구조)
+이 브랜치로 바로 배포할 수 있는 대상은 On-Premises VM 12대입니다. 관리 WSL에서 VM에 SSH로 접속해 Ansible을 실행하고, 클러스터가 준비되면 Kubernetes 매니페스트를 적용합니다. [배포 순서와 아키텍처 원본](../README.md)
 
-| 수행하려는 작업 | 선택할 도구와 대상 | 실행 범위 |
+| 작업 | 실행 위치와 범위 | 진입점 |
 |---|---|---|
-| 홈서버에 VM 한 대 생성 | VMware의 공통 Ubuntu 템플릿과 대상 VM 설정 | 지정한 VM의 CPU·메모리·디스크를 적용한다. [VMware 구축 절차](vm/README.md) |
-| 하이브리드용 AWS 워커 생성 | Terraform의 워커 스택과 사용할 VPC·서브넷 | 독립적으로 생성·삭제할 자원 묶음마다 루트 스택과 상태를 나누고 공통 모듈은 공유한다. [환경별 자원 배치 계획](architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md) |
-| 기존 VM 또는 EC2에 Kafka 설치 | Ansible 환경 인벤토리, 대상 호스트, Kafka 플레이북 | 홈서버·하이브리드·클라우드 중 환경을 고르고 서비스 역할과 의존성만 적용한다. [설치 환경 설계](ansible/environment/README.md) |
+| On-Premises VM 준비 | 물리 PC의 VMware에서 VM을 준비합니다. 기동 후 호스트명·IP·자원을 인벤토리와 대조합니다. | [VM 준비](vm/README.md) · [운영 인벤토리](../srcs/ansible/inventories/onprem/hosts.yml) |
+| VM 전체 또는 서비스별 설치 | 관리 WSL에서 통합 플레이북을 실행하거나 PostgreSQL·Kafka·Redis·Kubernetes 플레이북을 선택합니다. | [전체 배포와 개별 실행](ansible/onprem.md) |
+| Kubernetes 앱 배포 | 준비된 클러스터에 앱 Secret, 저장소와 매니페스트를 적용합니다. | [쇼핑몰](kubernetes/serving.md) · [데이터 처리](kubernetes/data-pipeline.md) · [모니터링](kubernetes/monitoring.md) |
+| 하이브리드·전체 AWS 구성 | 하이브리드는 재학습 때 학습 EC2와 배스천을 기동하는 설계입니다. 전체 AWS는 별도 배치안입니다. | [설계·비용 안내](../README.md#배치-근거와-비용) |
+
+`srcs/vm/`과 `srcs/terraform/`에는 자리 표시 파일만 있습니다. [인벤토리](../srcs/ansible/inventories/)의 `hybrid/`와 `cloud/`도 대상 호스트가 비어 있습니다. VM 생성이나 AWS 프로비저닝은 현재 Ansible 통합 플레이북의 실행 범위 밖입니다.

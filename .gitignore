@@ -19,3 +19,13 @@
 /infra/srcs/ansible/**/vault-password*
 /infra/srcs/ansible/**/team5.conf
 /infra/srcs/ansible/inventories/**/backup-vars.local.y*ml
+/infra/srcs/ansible/**/*.retry
+
+# Local deployment credentials
+.docker/config.json
+wsl-deploy-id_ed25519
+/infra/srcs/**/admin.conf
+/infra/srcs/kubernetes/.secrets/
+/infra/srcs/kubernetes/frontend/.env
+/infra/srcs/kubernetes/**/frontend-env.secret.yaml
+/infra/srcs/kubernetes/**/team5-dockerhub.yaml

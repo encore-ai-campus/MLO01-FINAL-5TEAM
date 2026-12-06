@@ -1,6 +1,6 @@
 # Ubuntu 24.04 데이터 스택 사전 검증
 
-Ubuntu 24.04 VM에 설치할 라이브러리 조합을 Docker에서 먼저 시험한다. Spark는 컨테이너 안에서 `local[1]`로 실행한다. 통합 검사에서는 Kafka 브로커 한 대를 함께 실행한다.
+2026년 11월 26일에 사용한 Docker 호환성 검사 구성과 실행 결과다. 현재 서비스 배포는 [On-Premises 플레이북](../../ansible/onprem.md)과 [Kubernetes 데이터 처리 절차](../../kubernetes/data-pipeline.md)를 따른다. Spark는 컨테이너 안에서 `local[1]`로 실행한다. 통합 검사에서는 Kafka 브로커 한 대를 함께 실행한다.
 
 | 구성 요소 | 역할과 관계 |
 |---|---|

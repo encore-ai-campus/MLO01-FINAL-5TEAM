@@ -1,0 +1,51 @@
+---
+- name: Check the selected cluster and prepare its nodes
+  hosts: controlplane:workers
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Check the inventory and the host networks before installation
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: validate
+    - name: Check for existing cluster membership on all nodes
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: inspect
+    - name: Prepare the runtime, Kubernetes packages and control-plane Docker engine
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: prepare
+
+- name: Initialize the control plane and install Calico
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: controlplane
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: calico
+
+- name: Join workers to the control plane
+  hosts: workers
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: workers
+
+- name: Verify node readiness and show worker capacity
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: verify
