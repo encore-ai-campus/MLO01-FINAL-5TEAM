@@ -1,0 +1,318 @@
+{
+  "uid": "team5-infra-vm-detail",
+  "title": "인프라 · 서버 상세",
+  "tags": [
+    "team5",
+    "on-premises"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "${host}",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(up{job=\"${job}\",host=\"${host}\"}) or vector(-1)",
+          "legendFormat": "상태",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "expr": "max((clamp(100 * (1 - avg by(job, service, host) (rate(node_cpu_seconds_total{job=\"${job}\",host=\"${host}\",mode=\"idle\"}[5m]))), 0, 100) and on (job, service, host) (up{job=\"${job}\",host=\"${host}\"} == 1))) or vector(-1)",
+          "legendFormat": "CPU",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "C",
+          "expr": "max((clamp(100 * (1 - node_memory_MemAvailable_bytes{job=\"${job}\",host=\"${host}\"} / node_memory_MemTotal_bytes{job=\"${job}\",host=\"${host}\"}), 0, 100) and on (job, service, host) (up{job=\"${job}\",host=\"${host}\"} == 1))) or vector(-1)",
+          "legendFormat": "메모리",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "noValue": "수집 없음",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 40
+              },
+              {
+                "color": "red",
+                "value": 60
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "수집 없음",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "상태"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "수집 실패",
+                        "color": "red"
+                      },
+                      "1": {
+                        "text": "UP",
+                        "color": "green"
+                      },
+                      "-1": {
+                        "text": "미등록",
+                        "color": "gray"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 24
+        }
+      },
+      "id": 1
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU 사용률",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(clamp(100 * (1 - avg by(job, service, host) (rate(node_cpu_seconds_total{job=\"${job}\",host=\"${host}\",mode=\"idle\"}[5m]))), 0, 100) and on (job, service, host) (up{job=\"${job}\",host=\"${host}\"} == 1))",
+          "legendFormat": "{{host}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "id": 2
+    },
+    {
+      "type": "timeseries",
+      "title": "메모리 사용률",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(clamp(100 * (1 - node_memory_MemAvailable_bytes{job=\"${job}\",host=\"${host}\"} / node_memory_MemTotal_bytes{job=\"${job}\",host=\"${host}\"}), 0, 100) and on (job, service, host) (up{job=\"${job}\",host=\"${host}\"} == 1))",
+          "legendFormat": "{{host}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "id": 3
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "custom",
+        "name": "job",
+        "label": "환경",
+        "query": "On-Premises : onprem-vm,AWS : aws-vm",
+        "current": {
+          "text": "On-Premises",
+          "value": "onprem-vm"
+        },
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "host",
+        "label": "서버",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(up{job=\"${job}\"}, host)",
+        "definition": "label_values(up{job=\"${job}\"}, host)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "On-Premises 그룹",
+      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
+      "type": "link"
+    },
+    {
+      "title": "AWS 서버",
+      "url": "/d/team5-infra-aws?from=now-30m&to=now&refresh=10s",
+      "type": "link"
+    },
+    {
+      "title": "인프라 개요",
+      "url": "/d/team5-infra-overview?from=now-30m&to=now&refresh=10s",
+      "type": "link"
+    }
+  ]
+}

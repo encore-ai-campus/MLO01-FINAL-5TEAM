@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-streaming-resources
+data:
+  spark-resources.conf: |
+    spark.kubernetes.driver.request.cores 1500m
+    spark.driver.memory 2g
+    spark.driver.memoryOverhead 1g
+    spark.dynamicAllocation.enabled false
+    spark.executor.instances 2
+    spark.executor.cores 2
+    spark.kubernetes.executor.request.cores 2000m
+    spark.executor.memory 3g
+    spark.executor.memoryOverhead 1g

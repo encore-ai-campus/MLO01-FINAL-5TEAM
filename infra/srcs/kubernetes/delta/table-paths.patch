@@ -1,0 +1,39 @@
+--- a/data-pipeline/data06/refined.py
++++ b/data-pipeline/data06/refined.py
+@@ -19,7 +19,7 @@
+ from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
+ from delta_contract import RESULT, batch_replay_time, behavior_rows
+ from feature_history import write_history
+-from session_feature_tables import GOLD_TABLE, ensure_gold_ready
++from session_feature_tables import GOLD_TABLE, LEGACY_TABLE, ensure_gold_ready
+ from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
+ from redis_connection import connect_redis
+ from redis_contract import parse_time, user_key, utc_string
+@@ -940,3 +940,26 @@
++ACTION_TABLE_LAYERS = {
++    'bronze_behavior': 'bronze',
++    'bronze_behavior_live': 'bronze',
++    'raw': 'bronze',
++    'silver_behavior': 'silver',
++    'silver_behavior_live': 'silver',
++    'refined': 'silver',
++    'rejected': 'silver',
++    GOLD_TABLE: 'gold',
++    LEGACY_TABLE: 'gold',
++}
++
++
+ def action_table(root, name):
+-    location = os.getenv('DATA06_ACTION_DELTA_URI')
++    layer_roots = {layer: os.getenv(f'DATA06_{layer.upper()}_DELTA_URI')
++                   for layer in ('bronze', 'silver', 'gold')}
++    if any(uri is not None for uri in layer_roots.values()):
++        for layer, uri in layer_roots.items():
++            if not uri or not uri.strip():
++                raise ValueError(f'Missing DATA06_{layer.upper()}_DELTA_URI in tiered Delta configuration')
++        if name not in ACTION_TABLE_LAYERS:
++            raise ValueError(f'Unknown Delta action table: {name!r}')
++        location = layer_roots[ACTION_TABLE_LAYERS[name]].strip()
++    else:
++        location = os.getenv('DATA06_ACTION_DELTA_URI')
+     return f'{location.rstrip("/")}/{root.name}/{name}' if location else root / name

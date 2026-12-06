@@ -1,6 +1,6 @@
-# 개발 환경 표준화 및 설치 자동화
+# 초기 개발 VM 환경 표준화 설계 기록
 
-> 초기 VM용 Bash 설치 설계 기록입니다. 아래 스크립트와 버전은 당시 계획이며, 현재 환경별 설치는 공통 Ansible 역할로 구성할 예정입니다. [현행 구성](../../../README.md) · [검증한 버전](../../support/compatibility/README.md)
+초기 단일 VM을 위한 Bash 설치 계획을 보관합니다. 아래 버전·디렉터리·명령은 당시 제안입니다. 현재 On-Premises는 12대의 VM을 대상으로 공통 Ansible 역할을 실행합니다. [현행 VM 사양](../../vm/README.md) · [현재 배포 절차](../onprem.md) · [호환성 시험 기록](../../support/compatibility/README.md)
 
 ## 1. 개요
 

@@ -1,0 +1,20 @@
+---
+- name: Initialize the new control plane on its inventory address
+  when: not k8s_existing_member
+  ansible.builtin.command:
+    argv:
+      - flock
+      - --nonblock
+      - /run/lock/team5-kubeadm.lock
+      - kubeadm
+      - init
+      - "--node-name={{ k8s_node_name }}"
+      - "--control-plane-endpoint={{ k8s_api_endpoint }}"
+      - "--apiserver-advertise-address={{ ansible_host }}"
+      - "--kubernetes-version={{ k8s_version }}"
+      - "--pod-network-cidr={{ k8s_pod_cidr }}"
+      - "--service-cidr={{ k8s_service_cidr }}"
+      - --cri-socket=unix:///run/containerd/containerd.sock
+      - --token-ttl=10m
+      - --skip-token-print
+    creates: /etc/kubernetes/admin.conf

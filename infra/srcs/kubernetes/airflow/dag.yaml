@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-dag
+data:
+  common_model_retraining.py: |
+    import os
+
+    from airflow.sdk import DAG
+    from mlops.retraining_dag import configured_dag
+
+    common_model_retraining: DAG = configured_dag(os.environ["MLO_TRAINING_WORKER"])

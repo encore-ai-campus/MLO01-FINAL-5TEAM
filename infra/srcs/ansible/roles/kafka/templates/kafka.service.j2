@@ -1,0 +1,22 @@
+[Unit]
+Description=Apache Kafka KRaft broker and controller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=kafka
+Group=kafka
+RuntimeDirectory=kafka
+LogsDirectory=kafka
+Environment="JAVA_HOME=/usr/lib/jvm/java-21-openjdk-{{ 'amd64' if ansible_facts.architecture == 'x86_64' else 'arm64' }}"
+Environment="KAFKA_HEAP_OPTS=-Xms256m -Xmx512m"
+Environment="LOG_DIR=/var/log/kafka"
+ExecStartPre=/bin/sh -c '/usr/bin/sha256sum /etc/kafka/server.properties /etc/systemd/system/kafka.service > /run/kafka/config.sha256'
+ExecStart={{ kafka_home }}/bin/kafka-server-start.sh /etc/kafka/server.properties
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

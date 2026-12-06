@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cart-worker
+  template:
+    metadata:
+      labels:
+        app: cart-worker
+    spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: cart-worker
+          image: seonghyeonjo2/final-project:web-v1
+          command: ["python", "manage.py", "run_cart_worker"]
+          envFrom:
+            - secretRef:
+                name: frontend-env
+          resources:
+            requests:
+              cpu: 250m
+              memory: 100Mi

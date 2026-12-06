@@ -55,6 +55,9 @@
     - ansible.builtin.import_role:
         name: postgresql
         tasks_from: install
+    - ansible.builtin.include_role:
+        name: postgresql_backup
+      when: postgresql_backup_enabled | default(false) | bool
     - ansible.builtin.import_role:
         name: patroni
         tasks_from: install
@@ -149,3 +152,14 @@
         tasks_from: service
 
 - ansible.builtin.import_playbook: verify-postgresql.yml
+
+- name: Initialize physical backups and enable scheduled runs
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_role:
+        name: postgresql_backup
+        tasks_from: activate
+      when: postgresql_backup_enabled | default(false) | bool

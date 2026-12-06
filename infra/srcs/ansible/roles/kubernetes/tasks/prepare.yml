@@ -1,0 +1,266 @@
+---
+- name: Inspect installed packages before selecting runtimes
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Require the Ubuntu containerd package and compatible Kubernetes versions
+  ansible.builtin.assert:
+    that:
+      - k8s_version is match('^v1[.][0-9]+[.][0-9]+$')
+      - "'containerd.io' not in ansible_facts.packages"
+      - item not in ansible_facts.packages or ansible_facts.packages[item][0].version.split('-')[0] == k8s_version[1:]
+    fail_msg: Check the node OS, IP and existing runtime/Kubernetes versions. This playbook does not migrate running installations.
+  loop: [kubeadm, kubelet, kubectl]
+
+- name: Find active swap devices
+  ansible.builtin.command: swapon --noheadings --show=NAME
+  register: k8s_swap
+  changed_when: false
+
+- name: Release active swap on the Kubernetes node
+  ansible.builtin.command: swapoff --all
+  when: k8s_swap.stdout | trim | length > 0
+
+- name: Disable fstab swap entries across reboots and retain the backing devices
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([ \t]*[^#\s]\S*[ \t]+\S+[ \t]+swap[ \t]+.*)$'
+    replace: '# Kubernetes swap disabled: \1'
+  register: k8s_fstab
+
+- name: Refresh systemd units after fstab changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: k8s_fstab.changed
+
+- name: Find additional swap units that may reactivate at boot
+  ansible.builtin.command: systemctl list-unit-files --type=swap --state=enabled,enabled-runtime,generated,static,linked,linked-runtime,indirect --no-legend --no-pager
+  register: k8s_swap_units
+  changed_when: false
+  # systemctl returns 1 with no output when no unit files match.
+  failed_when: >-
+    k8s_swap_units.rc != 0 and not
+    (k8s_swap_units.rc == 1 and k8s_swap_units.stdout == '' and k8s_swap_units.stderr == '')
+
+- name: Identify local swap definitions that must be preserved
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+    get_checksum: false
+  loop: "{{ k8s_swap_units.stdout_lines | map('split') | map('first') | list }}"
+  register: k8s_local_swap_units
+
+- name: Mask vendor and generated swap units by name
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    masked: true
+  loop: "{{ k8s_local_swap_units.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+
+- name: Create drop-in directories for locally defined swap units
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item.item }}.d"
+    state: directory
+    mode: '0755'
+  loop: "{{ k8s_local_swap_units.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
+- name: Inhibit local swap units without replacing their unit files
+  ansible.builtin.blockinfile:
+    path: "/etc/systemd/system/{{ item.item }}.d/99-team5-disable-swap.conf"
+    create: true
+    mode: '0644'
+    marker: "# {mark} team5 Kubernetes swap policy"
+    block: |
+      [Unit]
+      ConditionPathExists=!/
+  loop: "{{ k8s_local_swap_units.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+  register: k8s_swap_dropins
+
+- name: Load local swap unit conditions
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: k8s_swap_dropins.changed
+
+- name: Verify the kernel has no active swap
+  ansible.builtin.command: swapon --noheadings --show=NAME
+  register: k8s_remaining_swap
+  changed_when: false
+  failed_when: k8s_remaining_swap.rc != 0 or k8s_remaining_swap.stdout | trim | length > 0
+
+- name: Load the required modules at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/team5-kubernetes.conf
+    mode: '0644'
+    content: |
+      overlay
+      br_netfilter
+
+- name: Load the required modules now
+  ansible.builtin.command: "modprobe {{ item }}"
+  args:
+    creates: "/sys/module/{{ item }}"
+  loop: [overlay, br_netfilter]
+
+- name: Persist IPv4 forwarding and bridge filtering before starting Docker
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-team5-kubernetes.conf
+    mode: '0644'
+    content: |
+      net.ipv4.ip_forward = 1
+      net.bridge.bridge-nf-call-iptables = 1
+
+- name: Enable Kubernetes networking on the running node
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/99-team5-kubernetes.conf
+  changed_when: false
+
+- name: Install the Kubernetes minor release's ASCII-armored signing key
+  ansible.builtin.get_url:
+    url: "https://pkgs.k8s.io/core:/stable:/{{ k8s_version.rsplit('.', 1)[0] }}/deb/Release.key"
+    dest: /usr/share/keyrings/team5-kubernetes.asc
+    mode: '0644'
+
+- name: Enable the signed Kubernetes repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/usr/share/keyrings/team5-kubernetes.asc] https://pkgs.k8s.io/core:/stable:/{{ k8s_version.rsplit('.', 1)[0] }}/deb/ /"
+    filename: team5-kubernetes
+    state: present
+
+- name: Inspect existing containerd configuration and running service
+  ansible.builtin.stat:
+    path: /etc/containerd/config.toml
+    checksum_algorithm: md5  # dpkg records stock conffiles with this algorithm.
+  register: k8s_runtime_conf
+
+- name: Identify an unmodified distro config on a previously provisioned node
+  when: k8s_runtime_conf.stat.exists and 'containerd' in ansible_facts.packages
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, '-f=${Conffiles}', containerd]
+    expand_argument_vars: false
+  register: k8s_stock_conffiles
+  changed_when: false
+
+- name: Check whether containerd is already serving local clients
+  ansible.builtin.command: systemctl is-active containerd.service
+  changed_when: false
+  register: k8s_runtime_state
+  failed_when: k8s_runtime_state.stdout not in ['active', 'inactive', 'unknown', 'failed']
+
+- name: Install the distro runtime, CNI binaries and matching Kubernetes patch
+  ansible.builtin.apt:
+    name:
+      - containerd
+      - cri-tools
+      - kubernetes-cni
+      - "kubeadm={{ k8s_version[1:] }}-*"
+      - "kubelet={{ k8s_version[1:] }}-*"
+      - "kubectl={{ k8s_version[1:] }}-*"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+    fail_on_autoremove: true
+    policy_rc_d: 101
+
+- name: Hold Kubernetes package versions between coordinated upgrades
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: [kubeadm, kubelet, kubectl]
+
+- name: Read containerd config schema version
+  ansible.builtin.command: containerd --version
+  changed_when: false
+  register: k8s_containerd_version
+  failed_when: k8s_containerd_version.rc != 0 or k8s_containerd_version.stdout is not search(' v?[12][.][0-9]+[.]')
+
+- name: Configure a new or still unconfigured runtime
+  when:
+    - k8s_runtime_state.stdout != 'active' and not k8s_existing_member
+    - >-
+      not k8s_runtime_conf.stat.exists or
+      ('/etc/containerd/config.toml ' ~ k8s_runtime_conf.stat.checksum) in (k8s_stock_conffiles.stdout | default(''))
+  block:
+    - name: Prepare containerd configuration directory
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: '0755'
+
+    - name: Set systemd cgroups and Kubernetes CNI paths
+      ansible.builtin.template:
+        src: containerd.toml.j2
+        dest: /etc/containerd/config.toml
+        mode: '0644'
+        validate: 'containerd --config %s config dump'
+
+- name: Ensure the runtime is running without restarting existing workloads
+  ansible.builtin.systemd_service:
+    name: containerd
+    enabled: true
+    state: started
+
+- name: Verify CRI on the endpoint kubeadm will use
+  ansible.builtin.command: crictl --runtime-endpoint unix:///run/containerd/containerd.sock info
+  register: k8s_cri
+  changed_when: false
+  until: k8s_cri.rc == 0
+  retries: 8
+  delay: 2
+
+- name: Require a ready runtime with the systemd cgroup driver
+  vars:
+    cri: "{{ k8s_cri.stdout | from_json }}"
+    runtime: "{{ cri.config.containerd }}"
+  ansible.builtin.assert:
+    that:
+      - cri.status.conditions | selectattr('type', 'equalto', 'RuntimeReady') | selectattr('status') | list | length == 1
+      - runtime.runtimes[runtime.defaultRuntimeName].options.SystemdCgroup | default(false) | bool
+      - "'/opt/cni/bin' in cri.cniconfig.PluginDirs and cri.cniconfig.PluginConfDir == '/etc/cni/net.d'"
+    fail_msg: Verify the existing containerd CRI, systemd cgroups and /opt/cni/bin path before joining this node.
+
+- name: Bind a new kubelet to the inventory address
+  when: not k8s_existing_member
+  block:
+    - name: Read the current kubelet extra flags
+      ansible.builtin.command: "grep -E '^[[:space:]]*KUBELET_EXTRA_ARGS=' /etc/default/kubelet"
+      changed_when: false
+      register: k8s_kubelet_flags
+      failed_when: k8s_kubelet_flags.rc not in [0, 1, 2] or k8s_kubelet_flags.stdout_lines | length > 1
+
+    - name: Refuse a conflicting explicit node IP
+      ansible.builtin.assert:
+        that:
+          - "'--node-ip' not in k8s_kubelet_flags.stdout or k8s_kubelet_flags.stdout is search('--node-ip=' ~ (ansible_host | regex_escape) ~ '(?![0-9.,])')"
+        fail_msg: Reconcile the existing --node-ip with this host's inventory address before joining.
+
+    - name: Preserve existing kubelet options and prepend the node IP
+      ansible.builtin.replace:
+        path: /etc/default/kubelet
+        regexp: '^([ \t]*KUBELET_EXTRA_ARGS=[ \t]*["'']?)'
+        replace: '\g<1>--node-ip={{ ansible_host }} '
+      when: k8s_kubelet_flags.rc == 0 and '--node-ip' not in k8s_kubelet_flags.stdout
+
+    - name: Set the node IP when there is no existing assignment
+      ansible.builtin.lineinfile:
+        path: /etc/default/kubelet
+        line: 'KUBELET_EXTRA_ARGS="--node-ip={{ ansible_host }}"'
+        create: true
+        mode: '0644'
+      when: k8s_kubelet_flags.rc != 0
+
+- name: Enable kubelet for kubeadm bootstrap and subsequent boots
+  ansible.builtin.systemd_service:
+    name: kubelet
+    enabled: true
+    state: started
+
+- name: Install the additional Docker Engine on the control plane
+  ansible.builtin.include_tasks: docker.yml
+  when: inventory_hostname in groups['controlplane']
