@@ -1,6 +1,6 @@
 # 추천 결과 비교
 
-후보 모델과 비교 기준이 같은 요청에서 낸 추천 결과를 채점하고 비교한다. 요청별 추천 목록과 구매 정답을 파일로 읽는다. 실행에는 데이터 파이프라인 소스, DB 연결, 모델 학습이 필요 없다.
+후보 모델과 비교 기준이 같은 요청에서 낸 추천 결과를 채점하고 비교한다. 요청별 추천 목록과 구매 정답을 파일로 읽는다. 아래 기본 `comparison` 명령은 데이터 파이프라인 소스, DB 연결, 모델 학습 없이 실행한다. 220번 순위 생성은 이 문서의 「220번 같은 후보의 규칙순·모델 결합순 비교」에 적힌 기존 추천 실행환경과 고정 입력 자료를 사용한다.
 
 ## 입력과 실행
 
@@ -36,3 +36,37 @@ python -B -m ml.rec_model.evaluation.comparison --candidate cumulative-request-m
 ~~~
 
 새로 채점할 때는 ML 실행에서 만든 후보·추천 순서에 확정 구매 정답을 연결해 기본 형식의 JSONL을 준비한다. 팀 실행을 전환할 때는 동일 표본의 기존 보고서와 새 결과를 먼저 대조한다.
+
+## 220번 같은 후보의 규칙순·모델 결합순 비교
+
+177번의 팀 입력 경로로 학습한 추천 모델이 준비된 뒤 같은 요청·후보·입력 18개에서 두 순위 방식을 비교한다. 원본 입력과 정답을 새로 만들거나 공용 표본을 다시 뽑지 않는다. 실제 학습·등록·배포와 팀 API 검증은 이 명령의 범위가 아니다.
+
+선행 자료는 완료된 177번 모델 묶음, 고정 요청 `requests.jsonl`과 `manifest.json`, 그 명세에 연결된 공식 이벤트 사본, 고정 상품 관계 테이블 JSON, 실제 배치 사용 가능 시각 JSON이다. 기존 51,756건 고정본은 공식 2% 안에서 별도로 정한 개발 평가 요청이며 새 사용자 명단이 아니다. 이 요청·정답의 체크섬과 표본 근거를 유지한다.
+
+### 두 순위 파일 생성
+
+배포용 소스 최상위에서 기존 ML 실행환경과 `scripts/`를 사용하고, 공식 학습과 같은 팀 `data-pipeline/`을 Python 검색 경로에 추가한다. 순위 생성은 177번 공식 모델의 `team-candidate-inputs-v1` 계산 경로를 사용한다. 미제출 native 리팩터링의 입력 버전을 공식 모델에 덧씌우지 않는다. 계산 함수는 기존 팀 코드를 읽고 호출하며 다른 담당자의 소스는 수정하지 않는다.
+
+```text
+python -B -m ml.rec_model.evaluation.generate_rankings --frozen frozen220 --model-folder completed177 --events events.sqlite --relations neighbors.json --interest-batches interest-batches.json --output rankings220
+```
+
+이 명령은 고정된 요청 ID·사용자·세션·시각과 이벤트 사본을 대조한다. 177번의 `prepare_team_training_context`로 요청별 후보를 한 번만 만들고, 같은 행렬을 규칙순과 LightGBM 결합순에 사용한다. 가격 0 결측, 현재 세션 제외, 전날 목록 선정·실시간 보충 기준도 같은 함수를 따른다. 구매 정답은 고정 요청 파일에서 받아 결과에 연결하며 후보 계산에 넣지 않는다.
+
+결과 폴더에는 `rules.jsonl`, `hybrid.jsonl`, `comparison-evidence.json`을 쓴다. 상품 ID는 문자열이며 두 파일에서 후보 ID 순서·입력 행렬 해시(`input_sha256`)가 같아야 한다. 순위는 최대 10개이고 후보가 10개 미만이면 모두 기록한다. 실제 사용한 모델·정책·학습 요청 목록·고정 요청·상품 관계 테이블·이벤트 사본·배치 시각과 순위 생성 코드의 SHA-256을 함께 남긴다. 이미 있는 결과 폴더는 덮어쓰지 않는다.
+
+### 채점과 판정
+
+```text
+python -B -m ml.rec_model.evaluation.ranking_modes --frozen frozen220 --rules rankings220/rules.jsonl --hybrid rankings220/hybrid.jsonl --evidence rankings220/comparison-evidence.json --model-folder completed177 --repeats 1000 --seed 20261116 --output ranking-comparison.json
+```
+
+`ranking_modes`는 기존 공통 채점 함수와 사용자 단위 재표집을 재사용한다. 후보·요청·사용자·세션·시각·정답·입력 해시가 다르거나, 누락·중복 요청, 모델·상품 관계 테이블·입력 코드의 불일치가 있으면 실패한다. 177번 `lineage.validate_bundle_lineage`를 사용하므로 기존 오프라인 모델의 버전 표기를 바꿔 대신 사용하지 않는다. 입력 표본은 학습 모델과 같은 공식 명단 버전·해시여야 한다.
+
+출력은 NDCG@10·Recall@10과 결합순에서 규칙순을 뺀 차이, 사용자 단위 95% 신뢰구간, 요청·사용자 수, 증빙 해시와 T-RET-05 판정이다. 고정 명세의 기준은 `ml/retraining/targets.json`과 같아야 한다. NDCG 차이 구간 하한이 0보다 크고 Recall 하락이 1%p 이내면 `recommend_hybrid`, 그렇지 않거나 정답 보유 사용자가 2명 미만이면 `keep_rules`이다. 판정 결과로 서비스 설정을 바꾸지 않는다.
+
+로컬 과거 재생은 별도 브라우저 구매 입력이 없어 빈 목록을 가정한다. 실제 팀 API와 당시 모델·상품 관계 테이블 준비 시각은 `unverified`로 남긴다. 새 177번 모델이 아직 없으면 생성·T-RET-05 판정은 미확인이다. MLflow 실제 등록은 이 로컬 비교의 선행 조건이 아니다.
+
+```text
+python -B -m unittest ml.rec_model.evaluation.tests.test_ranking_modes ml.rec_model.evaluation.tests.test_generate_rankings
+```
