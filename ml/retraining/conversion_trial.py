@@ -3,11 +3,14 @@
 import argparse
 import json
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import gettempdir
 
 from threadpoolctl import threadpool_limits
 
 from ml.conversion_model.data_prep.labels import CURRENT_LABEL_VERSION
+from ml.conversion_model.data_prep.import_prediction_truth import VISIT_CLOSE_BASES, import_truth
 from ml.conversion_model.data_prep.team_data import TeamSnapshot, load_samples
 from ml.conversion_model.evaluation.candidate_decision import decision_record
 from ml.conversion_model.evaluation.paired import paired_intervals
@@ -19,14 +22,14 @@ from ml.conversion_model.models.logistic.model import MODEL_FORMAT, LogisticMode
 from ml.conversion_model.models.logistic.training.fit import fit_logistic
 from ml.conversion_model.storage import digest, read_json, rows_hash, staging_directory, write_json
 from ml.conversion_model.workflows.train_october import DEFAULT_CONFIG, SNAPSHOT_FILES, verify_scores
-from ml.retraining.steps import conversion_run_decision, delta_versions, development_window, load_targets, run_inputs, utc, validate_training_input
+from ml.retraining.steps import conversion_run_decision, delta_versions, development_window, load_targets, run_inputs, training_commit, utc, validate_training_input
 
 
 def snapshot_hashes(folder):
     return {name: digest(folder / name) for name in SNAPSHOT_FILES}
 
 
-def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visits_per_label=100):
+def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visits_per_label=100, model_versions=None):
     parsed = []
     for row in rows:
         prediction = row["event_id"]
@@ -69,7 +72,7 @@ def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visi
              "models": {k: {"average_precision": v["session_weighted_ap"], "brier_score": v["session_weighted_brier"]}
                         for k, v in scores["models"].items()}}
     decision = decision_record(group, interval, current_key="current", candidate_key="candidate",
-                               model_versions={"current": current.artifact_sha256, "candidate": digest(candidate_path)},
+                               model_versions=model_versions or {"current": current.artifact_sha256, "candidate": digest(candidate_path)},
                                evaluation_period_utc=window, thresholds=policy,
                                minimum_visits_per_label=minimum_visits_per_label)
     decision["evaluation_days_with_data"] = len({(utc(r["event_time_utc"]) - utc(window[0])).days for r in parsed})
@@ -78,17 +81,47 @@ def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visi
             "evaluation": {"all": group, "session_scores": scores}}
 
 
-def execute(spec, snapshot, samples, output, targets):
-    if output.exists():
-        raise FileExistsError(output)
+@dataclass
+class TrialInputs:
+    spec: dict
+    context: dict
+    snapshot: Path
+    samples: Path
+    fingerprints: dict
+    source: TeamSnapshot
+    sample: object
+    training: list
+    validation: list
+    evaluation: list
+    evidence: dict
+    counts: dict
+
+
+def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations=None, visit_close_basis='deadline'):
+    """Validate the existing frozen export and prediction truth without fitting or scoring."""
     context = run_inputs(spec["request"], spec["quality_audit"], targets)
     if context["model"] != "conversion_model":
         raise ValueError("Expected a conversion_model run")
     fingerprints = snapshot_hashes(snapshot)
     if spec["export_sha256"] != fingerprints:
         raise ValueError("Team export differs from pinned snapshot")
-    if context.get("replay_run_id") is not None:
-        raise ValueError("A replay_run_id requires verified team prediction labels")
+    replay_run = context.get("replay_run_id")
+    if ((replay_run is None) != (team_labels is None)
+            or (confirmations is not None and team_labels is None)):
+        raise ValueError("The team labels Parquet and request.replay_run_id must be supplied together")
+    truth_import = None
+    scope = None
+    snapshot_data = TeamSnapshot.load(snapshot)
+    if team_labels is not None:
+        if not isinstance(replay_run, str) or not replay_run.strip():
+            raise ValueError("Expected a nonempty replay_run_id for team labels")
+        with staging_directory(gettempdir()) as temporary:
+            truth_import = import_truth(team_labels, replay_run, temporary / "truth.jsonl", confirmations,
+                                        visits=snapshot_data.visits, visit_close_basis=visit_close_basis,
+                                        expected_snapshot_id=context["snapshot_id"])
+        if truth_import["truth_sha256"] != fingerprints["truth.jsonl"]:
+            raise ValueError("Team prediction labels differ from the frozen truth.jsonl")
+        scope = ("replay", replay_run)
     training = spec["training"]
     if training["training_bps"] != {"logistic": 200} or training["validation_bps"] != 200:
         raise ValueError("Train the 2% logistic candidate with the same validation sample")
@@ -100,9 +133,10 @@ def execute(spec, snapshot, samples, output, targets):
         raise ValueError("Purchase spec differs from the pinned evaluation period")
     if not start < end <= valid_start < valid_end <= utc(context["cutoff_utc"]) <= eval_start < eval_end:
         raise ValueError("Training or model selection reads beyond the frozen cutoff")
-    snapshot_data = TeamSnapshot.load(snapshot)
     sample = load_samples(samples)[200]
     metadata = read_json(snapshot / "snapshot.json")
+    if scope is not None and not {"snapshot_id", "delta_versions"} <= metadata.keys():
+        raise ValueError("Team prediction labels require a snapshot ID and pinned Delta versions in the export")
     if ("snapshot_id" in metadata and metadata["snapshot_id"] != context["snapshot_id"]
             or "delta_versions" in metadata and delta_versions(metadata) != context["delta_versions"]):
         raise ValueError("Team export refers to a different snapshot or Delta version")
@@ -110,11 +144,11 @@ def execute(spec, snapshot, samples, output, targets):
             or ("sample" in metadata and metadata["sample"] != sample.identity())
             or eval_end > snapshot_data.complete_before):
         raise ValueError("Wrong input or label version, sample, or incomplete evaluation")
-    rows, _ = snapshot_data.rows(sample, start, end)
+    rows, training_counts = snapshot_data.rows(sample, start, end, scope=scope)
     eligible = [row for row in rows if row["logistic_valid"]]
-    validation, _ = snapshot_data.rows(sample, valid_start, valid_end)
+    validation, validation_counts = snapshot_data.rows(sample, valid_start, valid_end, scope=scope)
     validation = [row for row in validation if row["logistic_valid"]]
-    evaluated, _ = snapshot_data.rows(sample, eval_start, eval_end)
+    evaluated, evaluation_counts = snapshot_data.rows(sample, eval_start, eval_end, scope=scope)
     evaluated = [row for row in evaluated if row["logistic_valid"] and row["lightgbm_valid"]]
     if any({r["label"] for r in split} != {0, 1} for split in (eligible, validation)):
         raise ValueError("Both labels required for fitting and model selection")
@@ -122,11 +156,36 @@ def execute(spec, snapshot, samples, output, targets):
     if sessions[0] & sessions[1] or sessions[0] & sessions[2] or sessions[1] & sessions[2]:
         raise ValueError("Train, validation and evaluation share a session")
     evidence = validate_training_input(context, {
+        **({'replay_run_id': replay_run} if replay_run is not None else {}),
         "snapshot_id": context["snapshot_id"], "delta_versions": context["delta_versions"],
         "sample_bps": sample.basis_points, "sample_version": sample.version,
         "last_training_event_utc": max(utc(r["event_time_utc"]) for r in eligible).isoformat(),
         "last_label_confirmed_at_utc": max(utc(r["label_available_at_utc"]) for r in eligible).isoformat(),
     })
+    if truth_import is not None:
+        evidence["prediction_truth_import"] = truth_import
+    prepared = TrialInputs(spec, context, snapshot, samples, fingerprints, snapshot_data, sample,
+                           eligible, validation, evaluated, evidence,
+                           {"training": training_counts["status_counts"], "validation": validation_counts["status_counts"],
+                            "evaluation": evaluation_counts["status_counts"]})
+    verify_inputs(prepared)
+    return prepared
+
+
+def input_summary(prepared):
+    return {"run_id": prepared.context["run_id"], "training_input": prepared.evidence, "sample": prepared.sample.identity(),
+            "usable_rows": {"training": len(prepared.training), "validation": len(prepared.validation),
+                            "evaluation": len(prepared.evaluation)},
+            "label_status_counts": prepared.counts, "trained": False, "published": False}
+
+
+def verify_inputs(prepared):
+    if (snapshot_hashes(prepared.snapshot) != prepared.fingerprints
+            or load_samples(prepared.samples)[200].identity() != prepared.sample.identity()):
+        raise ValueError("Pinned inputs changed during execution")
+
+
+def baseline_models(spec):
     fixed = spec["baseline_models"]
     if (set(fixed) != {"current", "lightgbm", "cart"} or set(fixed["lightgbm"]) != {"model", "preprocessor"}
             or set(fixed["cart"]) != {"rates"} or set(fixed["current"]) not in ({"model"}, {"model", "calibration"})):
@@ -135,34 +194,60 @@ def execute(spec, snapshot, samples, output, targets):
                        for key, entry in fixed.items()}
     if baseline_hashes != spec["baseline_sha256"]:
         raise ValueError("Baseline differs from the submitted files")
+    return fixed, baseline_hashes
+
+
+def train_candidate(prepared, models):
+    """Fit only the candidate; held-out evaluation is a separate callback."""
+    commit = training_commit(prepared.context) if prepared.context.get("code_version") is not None else None
+    verify_inputs(prepared)
+    models.mkdir(parents=True)
+    path = models / "logistic.json"
+    valid_x = matrix(prepared.validation)
+    c = read_json(DEFAULT_CONFIG)["logistic_c"]
+    with threadpool_limits(limits=2):
+        fitted = fit_logistic(matrix(prepared.training), [r["label"] for r in prepared.training], valid_x,
+                              [r["label"] for r in prepared.validation], path, regularization=(c,))
+    LogisticModel.load(path)
+    reloaded = verify_scores(score_logistic(fitted, valid_x), score_logistic(read_json(path), valid_x), "candidate")
+    training = prepared.spec["training"]
+    report = {"training_period_utc": training["training_period_utc"], "validation_period_utc": training["validation_period_utc"],
+              "snapshot_sha256": prepared.fingerprints, "input_version": prepared.source.input_version,
+              "label_version": prepared.source.label_version, "training_input": prepared.evidence,
+              "sample": prepared.sample.identity(), "train_cutoff_at": prepared.evidence["last_training_event_utc"],
+              "models": {"logistic": {"sha256": digest(path), "sample": prepared.sample.identity(), "selected_c": c,
+                                      "train_rows": len(prepared.training), "validation_rows": len(prepared.validation),
+                                      "validation_predictions": reloaded}}}
+    if commit is not None:
+        report["training_code"] = {"git_commit": commit}
+    verify_inputs(prepared)
+    write_json(models / "report.json", report)
+    return report
+
+
+def execute(spec, snapshot, samples, output, targets, *, team_labels=None, confirmations=None, check_only=False,
+            visit_close_basis='deadline'):
+    if not check_only and output.exists():
+        raise FileExistsError(output)
+    prepared = prepare(spec, snapshot, samples, targets, team_labels=team_labels, confirmations=confirmations,
+                       visit_close_basis=visit_close_basis)
+    if check_only:
+        return input_summary(prepared)
+    context, evidence = prepared.context, prepared.evidence
+    fixed, baseline_hashes = baseline_models(spec)
     with staging_directory(output.parent) as staging, threadpool_limits(limits=2):
         result = staging / "result"
         models = result / "candidate"
-        models.mkdir(parents=True)
         path = models / "logistic.json"
-        valid_x = matrix(validation)
-        c = read_json(DEFAULT_CONFIG)["logistic_c"]
-        fitted = fit_logistic(matrix(eligible), [r["label"] for r in eligible], valid_x,
-                              [r["label"] for r in validation], path, regularization=(c,))
-        LogisticModel.load(path)
-        reloaded = verify_scores(score_logistic(fitted, valid_x), score_logistic(read_json(path), valid_x), "candidate")
-        report = {"training_period_utc": training["training_period_utc"], "validation_period_utc": training["validation_period_utc"],
-                  "snapshot_sha256": fingerprints, "input_version": snapshot_data.input_version,
-                  "label_version": snapshot_data.label_version, "training_input": evidence,
-                  "models": {"logistic": {"sha256": digest(path), "sample": sample.identity(), "selected_c": c,
-                                          "train_rows": len(eligible), "validation_rows": len(validation),
-                                          "validation_predictions": reloaded}}}
-        write_json(models / "report.json", report)
-        compared = compare(evaluated, snapshot_data, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"],
+        report = train_candidate(prepared, models)
+        compared = compare(prepared.evaluation, prepared.source, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"],
                            minimum_visits_per_label=targets["T-RET-02"]["conversion_sessions_per_label"])
         (result / "evaluation").mkdir()
         write_json(result / "evaluation" / "report.json", compared)
-        if (snapshot_hashes(snapshot) != fingerprints or load_samples(samples)[200].identity() != sample.identity()
-                or any(digest(Path(file)) != baseline_hashes[key][role]
-                       for key, entry in fixed.items() for role, file in entry.items())):
-            raise ValueError("Pinned inputs changed during execution")
+        verify_inputs(prepared)
+        baseline_models(spec)
         final = {"run_id": context["run_id"], "snapshot_id": context["snapshot_id"],
-                 "cutoff_utc": context["cutoff_utc"], "training_input": evidence, "sample": sample.identity(),
+                 "cutoff_utc": context["cutoff_utc"], "training_input": evidence, "sample": prepared.sample.identity(),
                  "current_version": context["current_version"], "baseline_sha256": baseline_hashes,
                  "candidate_sha256": report["models"]["logistic"]["sha256"],
                  "decision": conversion_run_decision(
@@ -177,12 +262,20 @@ def execute(spec, snapshot, samples, output, targets):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    for parameter in ("spec", "snapshot", "samples", "output"):
+    for parameter in ("spec", "snapshot", "samples"):
         cli.add_argument("--" + parameter, type=Path, required=True)
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path)
+    mode.add_argument("--check-inputs", action="store_true", help="Check data inputs and exit before fitting")
+    cli.add_argument("--team-labels", type=Path, help="Verify the frozen truth against a team prediction-label Parquet")
+    cli.add_argument("--confirmations", type=Path, help="Optional replay label availability times")
+    cli.add_argument("--visit-close-basis", choices=VISIT_CLOSE_BASES, default="deadline")
     cli.add_argument("--targets", type=Path)
     args = cli.parse_args()
     print(json.dumps(execute(read_json(args.spec), args.snapshot, args.samples, args.output,
-                             load_targets(args.targets)), ensure_ascii=False, indent=2))
+                             load_targets(args.targets), team_labels=args.team_labels,
+                             confirmations=args.confirmations, check_only=args.check_inputs,
+                             visit_close_basis=args.visit_close_basis), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
