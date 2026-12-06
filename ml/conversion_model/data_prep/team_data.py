@@ -94,6 +94,21 @@ def truth_user_matches(truth, observed):
     return truth is None or 'user_id' not in truth or truth['user_id'] == observed['user_id']
 
 
+def pending_unknown_session(truth, observed):
+    if not truth or truth.get('reason') != 'visit_not_found':
+        return False
+    user = truth.get('user_id')
+    if (truth.get('status') != 'pending' or 'label' not in truth or truth['label'] is not None
+            or truth.get('confirmed_at_utc') is not None or 'session_id' not in truth
+            or truth.get('source') != 'replay' or not truth.get('replay_run_id')
+            or not isinstance(user, str) or not user.strip()):
+        raise ValueError('Invalid pending visit_not_found record')
+    if observed is not None and (record_scope(observed) != record_scope(truth)
+                                 or observed['visit_id'] != truth['session_id'] or observed['user_id'] != user):
+        raise ValueError('Pending visit_not_found identity differs from the prediction')
+    return True
+
+
 @dataclass
 class TeamSnapshot:
     complete_before: datetime
@@ -135,7 +150,8 @@ class TeamSnapshot:
                 raise ValueError('Duplicate visit across legacy and team records in the same scope')
         for prediction_id, row in truth.items():
             visit_id = row['visit_id']
-            if visit_id not in session_ids:
+            missing_session = pending_unknown_session(row, observations.get(prediction_id))
+            if visit_id not in session_ids and not missing_session:
                 raise ValueError(f'Unknown truth visit for {prediction_id}')
             if row.get('reason') == 'late_event':
                 observed = observations.get(prediction_id)
@@ -198,6 +214,10 @@ class TeamSnapshot:
                     continue
             visit = find_visit(self.visits, observed)
             truth = self.truth.get(prediction_id)
+            if (visit is None or record_scope(visit) != observed_scope) and pending_unknown_session(truth, observed):
+                statuses['visit_not_found'] += 1
+                pending_visits.add(visit_group_id(truth))
+                continue
             if visit is None or record_scope(visit) != observed_scope or (truth is not None and record_scope(truth) != observed_scope):
                 statuses['source_or_run_mismatch'] += 1
                 continue
@@ -231,10 +251,14 @@ class TeamSnapshot:
             except (KeyError, ValueError, TypeError, OverflowError, InvalidOperation):
                 tabular = None
                 issues['lightgbm:invalid_comparison_inputs'] += 1
-            rows.append({**(tabular or {}), **(inputs or {}), 'event_id': prediction_id, 'visit_id': group_id,
+            # The shared input validator checks that the largest seq identifies this request.
+            session_order = {}
+            if inputs is not None and 'seq' in actions[0]:
+                session_order['seq'] = max(action['seq'] for action in actions)
+            rows.append({**session_order, **(tabular or {}), **(inputs or {}), 'event_id': prediction_id, 'visit_id': group_id,
                          **({'session_id': visit_id} if 'session_id' in visit else {}),
                          'user_id': user_id, 'event_time_utc': event_time.isoformat(timespec='microseconds'),
-                         'source_record': observed['sequence'] if inputs is not None else 0, 'label': label,
+                         'source_record': observed['sequence'] if type(observed.get('sequence')) is int and observed['sequence'] >= 0 else 0, 'label': label,
                          'label_status': 'confirmed', 'logistic_valid': inputs is not None,
                          'lightgbm_valid': tabular is not None, 'label_available_at_utc': truth['confirmed_at_utc']})
         return rows, {
@@ -300,6 +324,10 @@ class TeamSnapshot:
                 continue
             truth = self.truth.get(prediction_id)
             visit = find_visit(self.visits, observed)
+            if (visit is None or record_scope(visit) != observed_scope) and pending_unknown_session(truth, observed):
+                if self.observation_start <= utc_datetime(observed['event_time_utc']) < self.complete_before:
+                    unknown.add(visit_group_id(truth))
+                continue
             if visit is None or (scope is not None and record_scope(visit) != observed_scope):
                 continue
             if scope is not None and truth is not None and record_scope(truth) != observed_scope:

@@ -190,3 +190,55 @@ python -B -m unittest discover -s ml/retraining/tests -p "test_*.py"
 공용 자료를 사용한 두 모델의 학습·평가는 177번, 팀 DAG의 실제 스케줄·감사 행 연결은 188번, 구매 정답표 대조는 203번에서 확인한다.
 
 시험은 가상 요청으로 실제 소규모 관계표·LightGBM을 생성하고 재로딩하며 DB와 MLflow·S3 호출은 모의한다. 중단·동시 실행, 관계 내용은 같고 입력 시각은 다른 경우, 두 브라우저·자정·구매 직후 요청과 기존 계산의 일치를 검사한다. 팀 데이터로 재학습하거나 팀 등록·배포를 수행하는 시험은 아니다. 실제 워커의 전체 처리 시간·최대 메모리와 36분 목표 달성 여부는 팀 입력 연결 후 확인한다.
+
+### 203번 구매 ML 처리 작업
+
+공통 `ConfiguredWorker`는 구매 태스크에서 `ML_CONVERSION_WORKER_FACTORY`를 처음 호출한다. `conversion_worker.py`는 기존 `conversion_trial.prepare`의 입력 검사를 재사용하고, `train_candidate`로 학습만 수행한 뒤 별도 `compare` 단계에서 기존 구매 평가기를 호출한다. 실행 명세의 `request`·품질 감사와 공통 DAG의 context가 같아야 하며, 전체 Git 커밋을 요청의 `code_version` 또는 처리 작업 이미지의 `ML_TRAINING_GIT_COMMIT`으로 제공한다. 두 값이 있으면 같아야 한다. 학습 보고서·등록 명세에 이 값을 그대로 남기므로 실제 이미지 빌드 커밋을 설정해야 한다.
+
+| 환경변수 | 고정할 입력 |
+|---|---|
+| `ML_CONVERSION_WORKER_FACTORY` | `ml.retraining.conversion_worker:create_worker`. 공통 처리 작업이 구매 태스크에서 호출할 ML 생성 함수다. |
+| `ML_CONVERSION_RUN_SPEC`, `ML_CONVERSION_SPEC_SHA256` | 위 `run.json`과 파일 SHA-256. `request.evaluation_period_utc`도 같은 구간을 담고, `publication.deploy_version`·`publication.feature_version`에 새 구매 배포 번호·실제 입력 정의를 적는다. |
+| `ML_CONVERSION_SNAPSHOT`, `ML_CONVERSION_SAMPLES` | 같은 실행의 스냅샷 폴더와 공용 2% 표본 명세. |
+| `ML_CONVERSION_TEAM_LABELS`, `ML_CONVERSION_CONFIRMATIONS` | 원본 예측별 정답 Parquet와 별도 정답 사용 가능 시각 기록. Parquet에 확정 시각이 있으면 뒤 항목은 생략한다. |
+| `ML_CONVERSION_VISIT_CLOSE_BASIS` | 기본 `first_closed_second`. 원본이 30분 경계 자체를 기록하면 `deadline`을 명시한다. |
+| `ML_RETRAINING_OUTPUT_ROOT` | 공통 태스크가 읽는 절대 경로. `run_id/conversion_model/`에 입력 검사·후보·비교·등록 명세를 저장한다. |
+| `ML_CONVERSION_VALIDATION_FACTORY` | 실제 구매 피처 정의와 후보별 서비스 검수 결과를 반환하는 ML 확인 어댑터. `live_feature_version(context)`, `serving_validation_passed(context, candidate, registration)`을 제공한다. 없거나 미확인이면 교체를 보류한다. |
+
+`training_input`은 정답 원본과 확정 시각, 스냅샷·Delta 버전·공용 표본 해시를 대조하고 `trained=false`, `published=false`인 입력 검사 기록을 남긴다. 준비 이후 입력·현재 모델·코드·후보 파일이 바뀌면 중단한다. 후보 모델·보고서·파일 명세는 같은 폴더로 한 번에 공개하고, 비교 보고서와 내용 해시는 단일 JSON으로 원자 공개한다. 저장 직후 응답을 잃어도 완료된 동일 실행의 재시도는 파일을 검수해 학습·비교를 재사용한다. 저장 완료 전 중단된 학습의 이어 학습은 제공하지 않으며, 손상된 공개 결과를 자동으로 덮어쓰지 않는다.
+
+평가 보고서의 현재·후보 번호는 실제 비교 파일 해시와 구분한 배포 버전으로 176번 계약에 연결한다. 판정이 `candidate`일 때만 기존 `register_trial(shared=True)`을 호출하며 `production`이 바뀌지 않았는지 확인한다. 현재 서비스 버전과 피처 정의는 기존 인프라 게시기를 통해 읽는다. S3 현재 버전 게시·공유 잠금·복구는 인프라가 맡는다.
+
+`python -B -m unittest ml.retraining.tests.test_conversion_worker ml.retraining.tests.test_conversion_truth_input`은 합성 자료와 저장된 가상 모델을 사용하며 학습·외부 등록은 모의한다. 201번 인계 14행(확정 5·미확정 4·제외 5)은 로컬 경계 시험 자료이고 실제 DAG 한 주기의 정답표가 아니다. 실제 201번 정답·스냅샷 대조와 188번 DAG의 정상·품질 실패 실행은 남아 있다. 실제 재학습·등록은 별도 승인 후 수행한다.
+
+203번 제출은 구매 처리 작업·정답 Parquet 입력 변환·공통 학습 단계 분리·미확정 세션 처리와 해당 시험·이 문서의 8파일이다. 177번의 구매 학습·평가 소스가 선행 기준이다. 다른 담당자의 DAG·정답 생성·게시 구현은 수정하지 않는다.
+
+### 예측별 정답표로 구매 학습 입력 확인
+
+203번에서 팀 정답표의 Parquet 내보내기를 받으면 구매 스냅샷의 `truth.jsonl`을 다음 명령으로 만든다. 같은 실행의 `snapshot.json`, `observations.jsonl`, `visits.jsonl`을 준비하고 `snapshot.json`에는 실제 스냅샷 ID와 입력 Delta 버전을 기록한다.
+
+```sh
+python -m ml.conversion_model.data_prep.import_prediction_truth --labels labels.parquet --run-id REPLAY_ID --snapshot-id SNAPSHOT_ID --confirmations times.jsonl --visit-close-basis first_closed_second --out team-export/truth.jsonl
+python -m ml.retraining.conversion_trial --spec run.json --snapshot team-export --samples sample/manifest.json --team-labels labels.parquet --confirmations times.jsonl --visit-close-basis first_closed_second --check-inputs
+```
+
+`request.run_id`는 학습 작업 번호이고 `request.replay_run_id`에는 정답표의 `REPLAY_ID`를 넣는다. `export_sha256`은 변환 완료 후 스냅샷 4개 파일로 고정한다. Parquet에 실제 정답 확정 시각 `confirmed_at_utc`가 있으면 두 명령에서 `--confirmations`를 생략한다. 세션 종료 시각만 있는 `final` 행은 별도 확정 기록이 도착할 때까지 대기 상태로 집계한다.
+
+두 명령에서 원본 작성기가 기록한 종료 시각 기준을 동일하게 지정한다. 팀의 초 단위 재생 작성기(`session_gap_boundary=over`)는 마지막 행동이 10:00:00이면 `visit_closed_at=10:30:01`을 기록한다. 두 번째 명령의 `--check-inputs` 단계에서는 `first_closed_second`를 지정했을 때 같은 출처·실행·세션·사용자의 `visits.jsonl.ended_at_utc`가 정확히 10:30:00인지 검사한다. 첫 변환 명령은 세션표를 읽지 않으므로 이 대조를 대신하지 않는다. 별도의 정답 확정 시각은 10:30:01부터 유효하다. 원본이 마지막 행동+30분을 기록하는 형식이면 기본값 `deadline`을 쓴다. 이때 두 표의 종료 시각이 정확히 같아야 하고 정답은 이 시각보다 뒤에 확정되어야 한다. `verified_final_visit_closes`는 종료 시각을 대조한 원본 `final` 행 수다.
+
+`--check-inputs`는 원본에서 변환한 정답의 SHA-256을 고정한 스냅샷과 대조하고 같은 재생 실행 안에서 학습·검증·평가에 사용할 행 수와 정답 상태별 건수를 출력한다. 출력의 `trained`와 `published`는 모두 `false`다. 학습 단계에 이 입력을 이어 쓸 때는 동일한 인자에서 `--check-inputs`를 `--output run-output`으로 바꾼다. 201번의 실제 정답표와 188번 공통 DAG의 태스크 실행은 팀 환경에서 별도로 확인한다.
+
+
+학습 전 검사는 정답 Parquet에 snapshot_id·fixture_only 열을 필수로 요구한다. 대상 replay_run_id 행 모두가 요청의 snapshot_id와 같고 fixture_only가 JSON 불리언 false에 해당해야 한다. 누락·NULL·다른 스냅샷·시험 전용 true는 학습 전에 중단한다. 다른 재생 실행의 행은 대상에서 제외한다. 변환 중 거부되면 truth.jsonl 일부를 게시하지 않는다.
+
+현재 데이터 출력의 complete_before_utc는 처리 완료 경계이며 정답이 실제 사용 가능해진 시각을 대신하지 않는다. confirmed_at_utc 또는 같은 실행·예측·세션·사용자의 검증된 confirmations가 없으면 final도 pending으로 남긴다. 사용 가능한 두 정답 집합이 부족하면 학습을 중단하며 임의 시각을 생성하지 않는다. ML_CONVERSION_CONFIRMATIONS에는 확보한 실제 기록만 지정한다.
+
+### 203번 성능 비교와 마감 판정
+
+구매 비교는 같은 평가 행·정답에서 현재 로지스틱 모델·새 로지스틱 후보·저장된 비교용 LightGBM·장바구니 기준을 평가한다. 세션별 같은 가중치의 AP·브라이어와 첫 쿠폰 대상 결과를 보고한다. LightGBM·장바구니는 비교 보고 대상이고 후보 교체는 현재 서비스 로지스틱 대비 판정한다. 특정 고정 입력의 구매 확률 하나로 성능을 판단하지 않는다.
+
+판정은 실행에 고정한 targets의 T-RET-02·T-RET-04를 읽는다. 저장된 현재 임시 기본값은 구매·미구매 각각 100세션 이상, AP 최소 0.01 개선, 브라이어 증가 허용 0이다. AP 차이의 사용자 재표집 95% 신뢰구간 하한도 0보다 커야 한다. 평가 구간은 정확히 3일이고 세 날짜 모두 자료가 있어야 한다. 이 기준을 새로 확정한 것이 아니며 최종 교체 기준 합의는 221번이다.
+
+성능 미달은 keep, 자료·평가 날짜·불확실성 조건 미달은 defer로 처리한다. 두 경우에는 후보 등록을 호출하지 않고 현재 모델을 유지한다. candidate 판정도 실제 서비스 검수와 기존 인프라 게시 절차를 거쳐야 하며 즉시 배포 승인이 아니다. 현재 소스의 단위 시험으로 이 분기를 검증했으며 실제 팀 성능·공통 DAG 완료를 증명한 것은 아니다.
+
+203번의 실제 완료에는 같은 실행의 실제 예측별 정답표를 읽고 공통 DAG에서 통과·탈락 두 사례를 끝까지 실행한 로그가 필요하다. 이 코드 제출은 그 경로의 준비이며 성능 향상이나 서비스 교체 완료를 보고하는 제출이 아니다.
