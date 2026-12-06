@@ -16,6 +16,18 @@ data:
         editable: false
         jsonData:
           timeInterval: 15s
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: team5-infra
+        orgId: 1
+        folder: 인프라
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        updateIntervalSeconds: 10
+        options:
+          path: /etc/grafana/dashboards
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -61,6 +73,8 @@ spec:
               cpu: 250m
               memory: 1536Mi
           env:
+            - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+              value: /etc/grafana/dashboards/overview.json
             - name: GF_SECURITY_ADMIN_PASSWORD__FILE
               value: /run/secrets/grafana/admin-password
           readinessProbe:
@@ -71,6 +85,12 @@ spec:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources
               readOnly: true
+            - name: dashboard-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboards
+              mountPath: /etc/grafana/dashboards
+              readOnly: true
             - name: admin
               mountPath: /run/secrets/grafana
               readOnly: true
@@ -80,6 +100,18 @@ spec:
         - name: datasources
           configMap:
             name: grafana-datasources
+            items:
+              - key: prometheus.yaml
+                path: prometheus.yaml
+        - name: dashboard-provider
+          configMap:
+            name: grafana-datasources
+            items:
+              - key: dashboards.yaml
+                path: dashboards.yaml
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
         - name: admin
           secret:
             secretName: grafana-admin

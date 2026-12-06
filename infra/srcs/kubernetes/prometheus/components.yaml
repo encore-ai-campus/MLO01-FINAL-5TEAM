@@ -62,7 +62,44 @@ data:
   prometheus.yml: |
     global:
       scrape_interval: 15s
+    rule_files:
+      - /etc/prometheus/workload-rules.yml
     scrape_configs:
+      - job_name: onprem-vm
+        params:
+          collect[]: [cpu, meminfo]
+        static_configs:
+          - targets: ['192.168.0.228:9100']
+            labels: {service: kubernetes-nodes, host: control-plane}
+          - targets: ['192.168.0.229:9100']
+            labels: {service: kubernetes-nodes, host: k8s-01}
+          - targets: ['192.168.0.230:9100']
+            labels: {service: kubernetes-nodes, host: k8s-02}
+          - targets: ['192.168.0.231:9100']
+            labels: {service: kubernetes-nodes, host: k8s-03}
+          - targets: ['192.168.0.232:9100']
+            labels: {service: kubernetes-nodes, host: k8s-04}
+          - targets: ['192.168.0.233:9100']
+            labels: {service: redis, host: redis}
+          - targets: ['192.168.0.234:9100']
+            labels: {service: postgresql, host: postgresql-01}
+          - targets: ['192.168.0.235:9100']
+            labels: {service: postgresql, host: postgresql-02}
+          - targets: ['192.168.0.236:9100']
+            labels: {service: postgresql, host: postgresql-03}
+          - targets: ['192.168.0.237:9100']
+            labels: {service: kafka, host: kafka-01}
+          - targets: ['192.168.0.238:9100']
+            labels: {service: kafka, host: kafka-02}
+          - targets: ['192.168.0.239:9100']
+            labels: {service: kafka, host: kafka-03}
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: 'node_cpu_seconds_total|node_memory_(MemTotal|MemAvailable)_bytes'
+            action: keep
+      - job_name: pod-metadata
+        static_configs:
+          - targets: ['kube-state-metrics.kube-system.svc:8080']
       - job_name: worker-resource
         scheme: https
         metrics_path: /metrics/resource
@@ -103,6 +140,36 @@ data:
           - source_labels: [__name__, memtype]
             regex: 'namedprocess_namegroup_(cpu_seconds_total|num_procs);|namedprocess_namegroup_memory_bytes;resident'
             action: keep
+  workload-rules.yml: |
+    groups:
+      - name: onprem-monitoring
+        interval: 15s
+        rules:
+          - record: team5:pod_workload:info
+            expr: |
+              max by (namespace, pod, workload) (
+                label_replace(kube_pod_labels{job="pod-metadata",label_app_kubernetes_io_name!=""}, "workload", "$1", "label_app_kubernetes_io_name", "(.+)")
+                or on (namespace, pod)
+                label_replace(kube_pod_labels{job="pod-metadata",label_app!=""}, "workload", "$1", "label_app", "(.+)")
+                or on (namespace, pod)
+                label_replace(kube_pod_info{job="pod-metadata"}, "workload", "unlabeled", "pod", ".+")
+              )
+          - record: team5:pod_container_cpu:cores
+            expr: |
+              rate(container_cpu_usage_seconds_total{job="worker-resource"}[2m])
+              * on (namespace, pod) group_left(workload) team5:pod_workload:info
+          - record: team5:pod_container_memory:bytes
+            expr: |
+              container_memory_working_set_bytes{job="worker-resource"}
+              * on (namespace, pod) group_left(workload) team5:pod_workload:info
+          - record: team5:vm_cpu:cores
+            expr: |
+              sum by (service, host) (1 - rate(node_cpu_seconds_total{job="onprem-vm",mode="idle"}[2m]))
+              and on (service, host) (up{job="onprem-vm"} == 1)
+          - record: team5:vm_memory:bytes
+            expr: |
+              sum by (service, host) (node_memory_MemTotal_bytes{job="onprem-vm"} - node_memory_MemAvailable_bytes{job="onprem-vm"})
+              and on (service, host) (up{job="onprem-vm"} == 1)
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

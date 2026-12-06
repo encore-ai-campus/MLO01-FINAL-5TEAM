@@ -21,6 +21,8 @@ Metrics Server는 kubelet에서 컨테이너의 최근 CPU·메모리를 조회�
 
 `infra/`에서 `kubectl apply -f srcs/kubernetes/prometheus/`로 배포합니다. `kubectl -n kube-system get pvc prometheus-data`에서 Bound를 확인하고, `kubectl -n kube-system port-forward svc/prometheus 9090:9090`으로 조회합니다. 수집 설정을 수정한 뒤에는 `kubectl -n kube-system rollout restart deployment/prometheus`로 반영합니다.
 
+이 폴더를 적용하면 kube-state-metrics도 기동합니다. Kubernetes API에서 파드의 이름·단계·앱 라벨을 조회합니다. Prometheus가 네임스페이스와 파드 이름으로 kubelet 사용량에 이 정보를 연결합니다. 요청량은 CPU `50m`, 메모리 `64Mi`입니다.
+
 Prometheus에서 아래 식을 조회합니다. 현재 구성에서 첫 식은 정상 수집된 워커 4대를 보여야 합니다.
 
 ```promql
@@ -61,9 +63,35 @@ namedprocess_namegroup_memory_bytes{job="worker-process",memtype="resident"} / 1
 
 ```sh
 kubectl -n kube-system create secret generic grafana-admin --from-file=admin-password=/path/to/password-file
-kubectl apply -f srcs/kubernetes/grafana/
+kubectl apply -k srcs/kubernetes/grafana/
 kubectl -n kube-system rollout status deployment/grafana
 kubectl -n kube-system port-forward svc/grafana 3000:3000
 ```
 
-브라우저에서 `http://localhost:3000`을 열고 `admin`으로 로그인합니다. **Explore → Prometheus**에서 `up{job="worker-resource"}`를 실행하면 정상 수집 중인 워커마다 1이 표시됩니다. 위의 CPU·메모리 식도 같은 화면에서 조회할 수 있습니다.
+브라우저에서 `http://localhost:3000`을 열고 Grafana 계정으로 로그인합니다. **인프라 한눈에 보기 → On-Premises → PostgreSQL 또는 Kafka**에서 서버별 상태·CPU·메모리 카드를 확인합니다. 카드의 값을 누르면 해당 서버의 사용률 그래프로 이동합니다. VM 사용률은 40% 미만 초록, 40~60% 미만 노랑, 60% 이상 빨강으로 표시합니다.
+
+**On-Premises** 화면의 **쇼핑몰**, **모니터링**, **클러스터 기반** 카드는 각각 그룹의 파드 수와 CPU·메모리 합계를 표시합니다. 그룹 카드의 값을 누르면 그 그룹에 속한 앱 라벨 카드가 열립니다. 앱 카드에서 파드 목록으로 들어간 뒤 네임스페이스와 파드를 선택해 컨테이너별 사용량을 확인할 수 있습니다.
+
+그룹은 `app.kubernetes.io/name`이나 `app` 라벨로 지정합니다. 둘 다 비어 있는 파드는 **미분류 파드**로, 다른 라벨은 **전체 앱 라벨**에서도 확인할 수 있습니다. **AWS** 화면은 `aws-vm` 수집 작업에서 `host` 라벨이 붙은 EC2를 표시합니다. 현재 On-Premises 설정에서 AWS 수집 대상은 비어 있습니다.
+
+Grafana는 ConfigMap으로 읽기 전용 마운트한 JSON을 파일로 프로비저닝합니다. JSON을 바꾼 뒤 같은 `kubectl apply -k` 명령으로 반영합니다. 화면은 10초마다 새로고침하고 Prometheus는 15초마다 수집합니다. [대시보드 JSON](../../srcs/kubernetes/grafana/dashboards/)
+
+**PostgreSQL**, **Kafka**, **Redis**, **Kubernetes 노드** 카드에서 On-Premises VM 12대의 전체 CPU·메모리를 확인할 수 있습니다. Prometheus가 각 VM의 내부 IP와 TCP `9100`으로 접근할 수 있어야 합니다. Ubuntu VM에서는 기존 Node Exporter를 사용하거나 `prometheus-node-exporter` 패키지를 설치해 실행합니다. Prometheus의 **Targets**에서 `onprem-vm` 대상 12대를 확인합니다. 수집이 끊긴 VM은 그룹 평균에서 빠지고 상세에 수집 실패가 표시됩니다. VM 전체 사용량은 쇼핑몰 등 앱 카드에 표시되는 파드 사용량과 집계 범위가 다릅니다.
+
+운영 중인 VM 12대에는 부팅 시 시작하는 `team5-node-exporter.service`를 적용했습니다. 각 VM에서 `systemctl is-enabled team5-node-exporter`와 `systemctl is-active team5-node-exporter`로 자동 시작과 실행 상태를 확인합니다. 컨트롤 플레인의 `team5-grafana-port-forward.service`는 Kubernetes에서 Grafana가 다시 준비되면 내부망 주소의 연결을 재시도합니다. [내부망 Grafana](http://192.168.0.228:3000/d/team5-infra-onprem)
+
+Kubernetes 데이터는 **Explore → Prometheus**에서 `up{job="worker-resource"}`로 워커 수집 상태를, `up{job="pod-metadata"}`로 파드 메타데이터 수집 상태를 확인합니다. VM 카드와 그래프의 CPU는 최근 5분 평균 사용률입니다. Kubernetes의 파드·컨테이너 CPU는 최근 2분 평균을 코어 단위로 표시합니다.
+
+## Discord 이벤트 알림
+
+알림 작업은 파드 생성·삭제, 컨테이너 오류와 종료 사유, HPA 목표 복제 수 변경을 Discord에 보냅니다. `default` 네임스페이스의 `cloudflared` 로그에서 Quick Tunnel 주소가 바뀌면 `/store/`의 정상 응답을 확인한 뒤 새 주소를 알립니다. 설치 시 이미 존재하는 파드는 생성 알림에서 제외합니다. 관측한 이벤트와 전송 대기 메시지는 `team5-discord-notifier-state` ConfigMap에 기록합니다.
+
+운영 웹훅 주소는 관리자가 접근할 수 있는 로컬 파일로 준비합니다. `infra/`에서 실행합니다.
+
+```sh
+kubectl -n kube-system create secret generic team5-discord-webhook --from-file=url=/path/to/webhook-file
+kubectl apply -k srcs/kubernetes/discord-notifier/
+kubectl -n kube-system logs deployment/team5-discord-notifier
+```
+
+Discord 웹훅은 외부 HTTPS 연결을 사용합니다. 이 배포는 이벤트와 터널 주소를 보내며, CPU·메모리 임계값 경보는 Grafana Alerting에서 별도로 관리합니다.

@@ -17,7 +17,8 @@
 | 공용 Metrics Server | [components.yaml](../../srcs/kubernetes/metrics-server/components.yaml) | [수집 경로와 할당량](kubernetes/metrics-server/components.yaml.md) |
 | Prometheus | [components.yaml](../../srcs/kubernetes/prometheus/components.yaml) | [워커 파드 CPU·메모리 수집](kubernetes/prometheus/components.yaml.md) |
 | Process Exporter | [components.yaml](../../srcs/kubernetes/process-exporter/components.yaml) | [워커별 프로세스 CPU·RSS](kubernetes/process-exporter/components.yaml.md) |
-| Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) | [기본 데이터 소스와 대시보드 저장소](kubernetes/grafana/components.yaml.md) |
+| Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) · [대시보드 JSON](../../srcs/kubernetes/grafana/dashboards/) | [데이터 소스와 대시보드 배포](kubernetes/grafana/components.yaml.md) |
+| Kubernetes 파드 라벨 | [kube-state-metrics.yaml](../../srcs/kubernetes/prometheus/kube-state-metrics.yaml) | [파드 지표와 메타데이터 연결](../kubernetes/monitoring.md#워커-파드-사용량-기록) |
 | 실시간 Spark 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
 | 수동 이벤트 재생 | [job.yaml](../../srcs/kubernetes/replay/job.yaml) | [Parquet 입력과 Kafka 원본 토픽 발행](kubernetes/replay/job.yaml.md) |
 | Spark 행동 판정 | [decision.yaml](../../srcs/kubernetes/spark/decision.yaml) | [원본 Kafka 토픽 판정과 정제 토픽 발행](kubernetes/spark/decision.yaml.md) |
