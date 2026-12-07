@@ -69,11 +69,22 @@ class RequestBundle:
 class RequestBundles:
     """Publish verified snapshots on one event loop. Requests keep their reference."""
 
-    def __init__(self, current_key, read_object, load_assets, *, verify_ready=None):
+    def __init__(
+        self,
+        current_key,
+        read_object,
+        load_assets,
+        *,
+        verify_ready=None,
+        parse_version=BundleVersion.from_current,
+        version_label=lambda version: version.rec_model_version,
+    ):
         self.current_key = current_key
         self.read_object = read_object
         self.load_assets = load_assets
         self.verify_ready = verify_ready
+        self.parse_version = parse_version
+        self.version_label = version_label
         self._current = None
         self._executor = None
         self._refresh_lock = None
@@ -85,7 +96,7 @@ class RequestBundles:
         return bundle
 
     def _read_candidate(self, previous):
-        version = BundleVersion.from_current(self.read_object(self.current_key))
+        version = self.parse_version(self.read_object(self.current_key))
         if previous is not None and previous.version == version:
             return previous
         manifest = self.read_object(version.bundle_key)
@@ -111,8 +122,9 @@ class RequestBundles:
                     self._current = candidate
             except Exception as error:
                 # Keep serving fallback or the last verified model and retry the source.
+                retained_version = self.version_label(previous.version) if previous else None
                 logger.warning("bundle_refresh_failed error=%s retained_version=%s",
-                               type(error).__name__, previous.version.rec_model_version if previous else None)
+                               type(error).__name__, retained_version)
                 return False
             return True
 
