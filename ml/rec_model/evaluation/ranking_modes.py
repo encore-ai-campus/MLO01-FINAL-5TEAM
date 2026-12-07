@@ -82,7 +82,7 @@ def read_frozen(folder):
     return manifest, frozen
 
 
-def check_evidence(frozen, manifest, rules, hybrid, evidence_path, model_folder):
+def check_evidence(frozen, manifest, rules, hybrid, evidence_path, model_folder, *, events, relations, interest_batches):
     from ml.rec_model.lineage import validate_bundle_lineage
 
     evidence = read(evidence_path)
@@ -91,11 +91,15 @@ def check_evidence(frozen, manifest, rules, hybrid, evidence_path, model_folder)
     paths = {'frozen_manifest_sha256': frozen / 'manifest.json', 'rules_sha256': rules,
              'hybrid_sha256': hybrid, 'training_report_sha256': report_path,
              'model_sha256': model_folder / 'ranker.txt', 'policy_sha256': model_folder / 'policy.json',
-             'training_requests_sha256': model_folder / 'request-samples.json'}
+             'training_requests_sha256': model_folder / 'request-samples.json',
+             'event_db_sha256': events, 'event_manifest_sha256': events.with_suffix('.manifest.json'),
+             'relation_sha256': relations, 'interest_batches_sha256': interest_batches}
     hashes = {key: digest(path) for key, path in paths.items()}
     require(all(evidence.get(key) == value for key, value in hashes.items()), 'Comparison evidence checksum mismatch')
     require(evidence.get('requests_sha256') == manifest['requests_sha256'], 'Evidence uses different frozen requests')
     require(evidence.get('relations') == manifest['relations'], 'Evidence uses a different relation snapshot')
+    require(hashes['event_db_sha256'] == manifest['sources']['index_sha256'], 'Frozen event index differs')
+    require(hashes['relation_sha256'] == manifest['relations']['source_json_sha256'], 'Frozen relation source differs')
     validate_bundle_lineage(report)
     require(report.get('bundle_scope') == 'team_candidate'
             and report.get('serving_loader_accepts_input_version') is True,
@@ -141,30 +145,39 @@ def check_pair(frozen_rows, manifest, rules, hybrid):
     return baseline, candidate
 
 
-def decision(ndcg, recall, thresholds):
+def decision(ndcg, recall, thresholds, *, purchase_requests, minimum_requests):
     floor, drop = thresholds['ndcg_ci_floor_exclusive'], thresholds['maximum_recall_drop']
     require(all(type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1
                 for value in (floor, drop)), 'Invalid T-RET-05 thresholds')
+    require(type(purchase_requests) is int and purchase_requests >= 0
+            and type(minimum_requests) is int and minimum_requests >= 1, 'Invalid minimum sample count')
+    enough_samples = purchase_requests >= minimum_requests
     lower, delta = ndcg['ci95'][0], recall['mean_delta']
     known = lower is not None and delta is not None
     ndcg_pass = known and lower > floor
     recall_pass = known and (delta >= -drop or math.isclose(delta, -drop, rel_tol=0, abs_tol=1e-12))
-    return {'decision': 'recommend_hybrid' if ndcg_pass and recall_pass else 'keep_rules',
-            'reason': 'criteria_passed' if ndcg_pass and recall_pass else 'criteria_not_met' if known else 'insufficient_users',
-            'criteria': [{'metric': 'NDCG@10 delta CI95 lower', 'value': lower, 'operator': '>', 'threshold': floor,
+    passed = enough_samples and ndcg_pass and recall_pass
+    reason = ('insufficient_requests' if not enough_samples else 'insufficient_users' if not known
+              else 'criteria_passed' if passed else 'criteria_not_met')
+    return {'decision': 'recommend_hybrid' if passed else 'keep_rules', 'reason': reason,
+            'criteria': [{'metric': 'purchase-labelled requests', 'value': purchase_requests,
+                          'operator': '>=', 'threshold': minimum_requests, 'passed': enough_samples},
+                         {'metric': 'NDCG@10 delta CI95 lower', 'value': lower, 'operator': '>', 'threshold': floor,
                           'passed': bool(ndcg_pass)},
                          {'metric': 'Recall@10 delta', 'value': delta, 'operator': '>=', 'threshold': -drop,
                           'passed': bool(recall_pass)}], 'deployment_changed': False}
 
 
-def compare(frozen, rules, hybrid, evidence_path, model_folder, repeats, seed):
+def compare(frozen, rules, hybrid, evidence_path, model_folder, repeats, seed, *, events, relations, interest_batches):
     require(type(repeats) is int and repeats >= 2, 'At least two user bootstrap resamples are required')
     require(type(seed) is int and seed >= 0, 'Expected a nonnegative bootstrap seed')
     manifest, frozen_rows = read_frozen(frozen)
     targets_path = Path(__file__).resolve().parents[2] / 'retraining/targets.json'
     targets_sha256 = digest(targets_path)
-    require(manifest['thresholds'] == read(targets_path)['T-RET-05'], 'Frozen thresholds differ from current T-RET-05')
-    evidence, paths = check_evidence(frozen, manifest, rules, hybrid, evidence_path, model_folder)
+    targets = read(targets_path)
+    require(manifest['thresholds'] == targets['T-RET-05'], 'Frozen thresholds differ from current T-RET-05')
+    evidence, paths = check_evidence(frozen, manifest, rules, hybrid, evidence_path, model_folder,
+                                   events=events, relations=relations, interest_batches=interest_batches)
     proof_hash = digest(evidence_path)
     baseline, candidate = check_pair(frozen_rows, manifest, rules, hybrid)
     intervals, table = {}, []
@@ -182,14 +195,15 @@ def compare(frozen, rules, hybrid, evidence_path, model_folder, repeats, seed):
     return {'scope': 'offline_development_ranking_comparison', 'period_utc': manifest['period_utc'],
             'counts': manifest['counts'], 'ranking_modes': {'rules': RULES, 'hybrid': HYBRID},
             'bootstrap': {'unit': 'user', 'repeats': repeats, 'seed': seed}, 'metrics': table,
-            'comparisons': intervals, 'T-RET-05': decision(intervals['ndcg'], intervals['recall'], manifest['thresholds']),
+            'comparisons': intervals, 'T-RET-05': decision(intervals['ndcg'], intervals['recall'], manifest['thresholds'],
+                purchase_requests=manifest['counts']['with_truth'], minimum_requests=targets['T-RET-02']['rec_purchase_requests']),
             'evidence': {**evidence, 'comparison_evidence_sha256': proof_hash, 'targets_sha256': targets_sha256},
             'team_api_validation': 'unverified', 'historical_model_and_relation_availability': 'unverified'}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('frozen', 'rules', 'hybrid', 'evidence', 'model-folder', 'output'):
+    for name in ('frozen', 'rules', 'hybrid', 'evidence', 'model-folder', 'events', 'relations', 'interest-batches', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--repeats', type=int, default=1000)
     parser.add_argument('--seed', type=int, default=20261116)
@@ -197,7 +211,8 @@ def main():
     try:
         if args.output.exists():
             raise FileExistsError(args.output)
-        result = compare(args.frozen, args.rules, args.hybrid, args.evidence, args.model_folder, args.repeats, args.seed)
+        result = compare(args.frozen, args.rules, args.hybrid, args.evidence, args.model_folder, args.repeats, args.seed,
+                         events=args.events, relations=args.relations, interest_batches=args.interest_batches)
         with args.output.open('x', encoding='utf-8', newline='\n') as destination:
             destination.write(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
     except (OSError, ValueError, KeyError, TypeError) as error:
