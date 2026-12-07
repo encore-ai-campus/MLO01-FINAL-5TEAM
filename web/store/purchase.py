@@ -5,11 +5,13 @@ from hashlib import sha256
 from uuid import uuid4
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Sum
 from django.http import JsonResponse
 from django.urls import reverse
 from django.utils import timezone
+from kafka.errors import KafkaError
+from redis.exceptions import RedisError
 
 from .catalog_history import cards_for_product_ids
 from .db_retry import run_db_retry
@@ -19,7 +21,7 @@ from .screen_events import (
     RETRY_SECONDS, ScreenUnavailable, behavior_message, publish_one,
     remaining_seconds, valid_uuid4, valid_view,
 )
-from .views import api_error
+from .views import api_error, cart_db_unavailable
 
 
 PURCHASE_SECONDS = 30 * 60
@@ -256,12 +258,26 @@ def response_for(receipt):
     return JsonResponse({field: receipt[field] for field in ("checkout_id", "receipts", "complete_url")})
 
 
+def purchase_unavailable(payload, acknowledged=None):
+    """A broker ACK count is progress, not a committed order or cart mutation."""
+    total = len(payload["items"])
+    partial = acknowledged is not None and 0 < acknowledged < total
+    response = JsonResponse({
+        "error": "구매 전송을 확인하지 못했습니다. 같은 구매 번호로 다시 시도해 주세요.",
+        "code": "purchase_partial" if partial else "purchase_unknown",
+        "checkout_id": payload["checkout_id"], "acknowledged": acknowledged, "total": total,
+    }, status=503)
+    response["Retry-After"] = "1"
+    return response
+
+
 def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
     group = checkout_key(guest, raw, checkout_id)
     prefix = f"web:purchase:{{{guest}}}"
     keys = [group, f"{prefix}:active", *(f"{prefix}:event:{item['event_id']}" for item in items)]
     signature = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    acknowledged = None
     try:
         remaining_seconds(deadline)
         state = reserve(store, keys, signature, payload["mode"])
@@ -273,13 +289,16 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         bundle = json.loads(encoded_bundle)
         fields = [f"ack:{i}" for i in range(len(items))]
         receipts = []
-        for item, snapshot, field, saved in zip(items, bundle["items"], fields, store.hmget(group, fields)):
+        saved_acks = store.hmget(group, fields)
+        acknowledged = sum(saved is not None for saved in saved_acks)
+        for item, snapshot, field, saved in zip(items, bundle["items"], fields, saved_acks):
             if saved is None:
                 remaining_seconds(deadline)
                 response = publish_one(screen_event(item, raw), user_id, clock, topic, store, deadline,
                                        "purchase", proposed_wire=snapshot["wire"])
                 if response.status_code != 200:
-                    return response
+                    return purchase_unavailable(payload, acknowledged) if response.status_code >= 500 else response
+                acknowledged += 1
                 saved = store.eval(SAVE_ITEM_ACK, 1, group, token, field, response.content.decode())
                 if not saved:
                     raise ScreenUnavailable
@@ -309,6 +328,10 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         return response_for(json.loads(done))
     except PurchaseError as exc:
         return api_error(str(exc), exc.status)
+    except (ScreenUnavailable, RedisError, KafkaError, DatabaseError) as exc:
+        if isinstance(exc, DatabaseError) and not cart_db_unavailable(exc):
+            raise
+        return purchase_unavailable(payload, acknowledged)
 
 
 def load_receipt(guest, raw_session_id, checkout_id):

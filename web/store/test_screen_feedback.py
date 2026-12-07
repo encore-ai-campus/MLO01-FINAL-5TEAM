@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -14,7 +14,7 @@ from kafka.errors import KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from . import screen_feedback
-from .replay_clock import ReplayClock
+from .replay_clock import CURRENT_CLOCK_KEY, READ_CLOCK, ReplayClock
 from .screen_events import PIN_MESSAGE, SAVE_ACK, SESSION_COOKIE
 
 
@@ -61,15 +61,27 @@ class ScreenFeedbackTests(SimpleTestCase):
             "updated_at_utc": "2026-12-01T05:20:11.000Z",
         }
         self.redis = self.enterContext(patch("store.screen_feedback.redis_client")).return_value
-        self.redis.hgetall.return_value = self.clock
+        self.clock_read = Mock(return_value=self.clock)
+        self.observed_at = datetime(2026, 12, 7, 9, 0, 0, 123456, tzinfo=timezone.utc)
         self.redis.hmget.return_value = (None, None)
         # Real Redis owns atomicity/expiry; these endpoint tests control its replies.
-        self.redis.eval.side_effect = (
+        self.publish_reply = (
             lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else arg
         )
+        self.redis.eval.side_effect = self.redis_reply
         self.producer = self.enterContext(patch("store.screen_feedback.behavior_producer")).return_value
         self.delivery = self.producer.send.return_value
         self.delivery.get.return_value = SimpleNamespace(topic="rec_feedback", partition=1, offset=9)
+
+    def redis_reply(self, script, count, key, *args):
+        if script == READ_CLOCK:
+            fields = self.clock_read()
+            return [[str(int(self.observed_at.timestamp())), str(self.observed_at.microsecond)],
+                    [value for pair in fields.items() for value in pair]]
+        return self.publish_reply(script, count, key, *args)
+
+    def pinned_envelope(self):
+        return next(call.args[3] for call in self.redis.eval.call_args_list if call.args[0] == PIN_MESSAGE)
 
     def post_json(self, url, payload):
         return self.client.post(
@@ -82,7 +94,8 @@ class ScreenFeedbackTests(SimpleTestCase):
     def test_impression_publishes_v2_record_under_replaying_and_paused_clocks(self):
         for status in ("replaying", "operator_paused"):
             with self.subTest(status=status):
-                self.redis.hgetall.return_value = {**self.clock, "status": status}
+                self.clock_read.return_value = {**self.clock, "status": status}
+                self.redis.eval.reset_mock()
                 before = datetime.now(timezone.utc)
                 response = self.post_json(self.impression_url, self.impression_payload)
                 after = datetime.now(timezone.utc)
@@ -95,6 +108,10 @@ class ScreenFeedbackTests(SimpleTestCase):
                     "partition": 1,
                     "offset": 9,
                 })
+                clock_calls = [call.args for call in self.redis.eval.call_args_list if call.args[0] == READ_CLOCK]
+                self.assertEqual(clock_calls, [(READ_CLOCK, 1, CURRENT_CLOCK_KEY)])
+                self.redis.hgetall.assert_not_called()
+                self.redis.time.assert_not_called()
                 topic, = self.producer.send.call_args.args
                 kwargs = self.producer.send.call_args.kwargs
                 self.assertEqual(topic, "rec_feedback")
@@ -152,7 +169,7 @@ class ScreenFeedbackTests(SimpleTestCase):
             self.assertIsNone(message[nullable])
 
     def test_no_replay_uses_live_utc_on_rec_feedback(self):
-        self.redis.hgetall.return_value = {"status": "no_replay", "updated_at_utc": self.clock["updated_at_utc"]}
+        self.clock_read.return_value = {"status": "no_replay", "updated_at_utc": self.clock["updated_at_utc"]}
         before = datetime.now(timezone.utc).replace(microsecond=0)
         response = self.post_json(self.click_url, self.click_payload)
         self.assertEqual(response.status_code, 200)
@@ -163,42 +180,43 @@ class ScreenFeedbackTests(SimpleTestCase):
         self.assertLessEqual(before, datetime.fromisoformat(message["occurred_at"]))
 
     def test_daily_batch_redis_or_kafka_failure_returns_503(self):
-        self.redis.hgetall.return_value = {**self.clock, "status": "waiting_daily_batch"}
+        self.clock_read.return_value = {**self.clock, "status": "waiting_daily_batch"}
         res_batch = self.post_json(self.impression_url, self.impression_payload)
         self.assertEqual(res_batch.status_code, 503)
         self.assertEqual(res_batch["Retry-After"], "1")
 
-        self.redis.hgetall.side_effect = RedisConnectionError()
+        self.clock_read.side_effect = RedisConnectionError()
         self.assertEqual(self.post_json(self.click_url, self.click_payload).status_code, 503)
         self.producer.send.assert_not_called()
 
-        self.redis.hgetall.side_effect = None
-        self.redis.hgetall.return_value = self.clock
+        self.clock_read.side_effect = None
+        self.clock_read.return_value = self.clock
         self.delivery.get.side_effect = KafkaTimeoutError()
         self.assertEqual(self.post_json(self.impression_url, self.impression_payload).status_code, 503)
 
     def test_retransmission_returns_saved_ack_without_a_second_kafka_send(self):
         first = self.post_json(self.impression_url, self.impression_payload)
         self.assertEqual(first.status_code, 200)
-        wire = self.redis.eval.call_args_list[0].args[3]
+        wire = self.pinned_envelope()
         self.redis.hmget.return_value = (wire, json.dumps(first.json()))
-        self.redis.hgetall.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
+        self.clock_read.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
 
         retried = self.post_json(self.impression_url, self.impression_payload)
         self.assertEqual(retried.status_code, 200)
         self.assertEqual(retried.json(), first.json())
         self.producer.send.assert_called_once()
-        self.assertEqual(len(self.redis.eval.call_args_list), 2)
+        writes = [call for call in self.redis.eval.call_args_list if call.args[0] != READ_CLOCK]
+        self.assertEqual(len(writes), 2)
 
     def test_retry_after_broker_failure_keeps_first_wire_and_same_log_id(self):
         self.delivery.get.side_effect = KafkaTimeoutError()
         failed = self.post_json(self.click_url, self.click_payload)
         self.assertEqual(failed.status_code, 503)
         self.assertEqual(failed["Retry-After"], "1")
-        envelope = self.redis.eval.call_args_list[0].args[3]
+        envelope = self.pinned_envelope()
         first_message = self.producer.send.call_args.kwargs["value"]
         self.redis.hmget.return_value = (envelope, None)
-        self.redis.hgetall.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
+        self.clock_read.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:25:00Z"}
         self.delivery.get.side_effect = None
 
         retried = self.post_json(self.click_url, self.click_payload)
@@ -211,7 +229,7 @@ class ScreenFeedbackTests(SimpleTestCase):
     def test_reused_log_id_rejects_changed_payload_kind_user_run_and_topic(self):
         first = self.post_json(self.impression_url, self.impression_payload)
         self.assertEqual(first.status_code, 200)
-        wire = self.redis.eval.call_args_list[0].args[3]
+        wire = self.pinned_envelope()
         self.redis.hmget.return_value = (wire, json.dumps(first.json()))
         for changes in ({"product_id": "1004741"}, {"position": 3}, {"is_fallback": True},
                         {"request_id": "another-request"}, {"prediction_id": "another-prediction"}):
@@ -252,9 +270,9 @@ class ScreenFeedbackTests(SimpleTestCase):
         )
         try:
             self.assertTrue(broker_waiting.wait(2))
-            envelope = self.redis.eval.call_args_list[0].args[3]
+            envelope = self.pinned_envelope()
             self.redis.hmget.return_value = (envelope, None)
-            self.redis.eval.side_effect = (
+            self.publish_reply = (
                 lambda script, count, key, wire, arg: (wire, "busy") if script == PIN_MESSAGE else arg
             )
             competing = self.post_json(self.impression_url, self.impression_payload)
@@ -290,7 +308,7 @@ class ScreenFeedbackTests(SimpleTestCase):
             return arg
 
         self.delivery.get.side_effect = wait_for_broker
-        self.redis.eval.side_effect = redis_reply
+        self.publish_reply = redis_reply
         try:
             with patch.object(screen_feedback, "RESPONSE_SECONDS", .2):
                 response = self.post_json(self.click_url, self.click_payload)
@@ -308,7 +326,7 @@ class ScreenFeedbackTests(SimpleTestCase):
         self.producer.send.assert_called_once()
 
     def test_lost_receipt_write_does_not_report_success(self):
-        self.redis.eval.side_effect = (
+        self.publish_reply = (
             lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else None
         )
         response = self.post_json(self.impression_url, self.impression_payload)

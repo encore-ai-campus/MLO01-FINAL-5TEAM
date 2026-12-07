@@ -61,6 +61,9 @@ if not math.isfinite(REC_REQUEST_TIMEOUT_S) or REC_REQUEST_TIMEOUT_S <= 0:
     raise ValueError("REC_REQUEST_TIMEOUT_S must be a positive finite number")
 REFLECTION_POLL_INTERVAL_MS = int(os.environ.get("REFLECTION_POLL_INTERVAL_MS", "300"))
 REFLECTION_TIMEOUT_MS = int(os.environ.get("REFLECTION_TIMEOUT_MS", "10000"))
+PURCHASE_TIMEOUT_MS = int(os.environ.get("PURCHASE_TIMEOUT_MS", "12000"))
+if not 0 < PURCHASE_TIMEOUT_MS <= 2**31 - 1:
+    raise ValueError("PURCHASE_TIMEOUT_MS must fit in a positive browser timer")
 if not 0 < REFLECTION_POLL_INTERVAL_MS <= REFLECTION_TIMEOUT_MS:
     raise ValueError("The reflection poll interval must fit in the screen wait limit")
 LOGGING = {

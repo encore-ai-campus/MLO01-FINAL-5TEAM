@@ -9,9 +9,16 @@ const vm = require("node:vm");
 const scripts = ["cart_common.js", "screen_recommendations.js"].map(name =>
   readFileSync(join(__dirname, "..", "static", name), "utf8"));
 
+let scopeObservation = 0;
+function nextScopeObservation() {
+  return "2026-12-07T12:00:00." + String(++scopeObservation).padStart(6, "0") + "Z";
+}
+
 function storage() {
   const data = new Map();
   return {
+    get length() { return data.size; },
+    key: index => [...data.keys()][index] ?? null,
     getItem: key => data.get(key) ?? null,
     setItem: (key, value) => data.set(key, value),
     removeItem: key => data.delete(key),
@@ -52,7 +59,7 @@ async function until(condition) {
 }
 
 function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage = storage(),
-  sessionStorage = storage(), now = Date.now() } = {}) {
+  sessionStorage = storage(), now = Date.now(), scope = {} } = {}) {
   const timers = new Map();
   let timerId = 0;
   const docListeners = new Map();
@@ -124,6 +131,8 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
         clickUrl: "/api/feedback/click/",
         pollIntervalMs: "300",
         pollTimeoutMs: "10000",
+        scopeObservedAt: scope.replayStatus === "clock_unavailable" ? "" : nextScopeObservation(),
+        ...scope,
       },
     },
     getElementById(id) {
@@ -171,6 +180,9 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     timers,
     shelfItems,
     observers,
+    // Startup also resumes feedback after the shared scope lock is ready.
+    ready: windowObj.Deskroom.queueScopeReady.then(() => setImmediate()),
+    scopeCurrent: () => windowObj.Deskroom.queueScopeCurrent(),
     advance: ms => { wallTime += ms; },
     changeSession: session => { document.cookie = "web_session_id=" + session.slice(4); },
     dispatch: (type, event = {}) => {
@@ -439,6 +451,7 @@ test("503 중 노출·클릭은 영속 저장되고 새로고침 후 같은 ID�
     received.push({ url, body });
     return { ok: true, async json() { return { log_id: body.log_id }; } };
   }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
+  await second.ready;
   await until(() => received.length === 2 && second.feedbackState().pending === 0);
   assert.deepEqual(received.map(item => item.body), saved.pending.map(item => item.body));
   assert.equal(received[1].body.impression_id, received[0].body.log_id);
@@ -578,12 +591,13 @@ test("페이지 종료 뒤 늦은 ACK는 저장 대기열을 지우지 않고 �
     received.push(body);
     return { ok: true, async json() { return { log_id: body.log_id }; } };
   }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
-  await until(() => second.feedbackState().pending === 0);
+  await second.ready;
+  await until(() => received.length === 1 && second.feedbackState().pending === 0);
   assert.equal(received.length, 1);
   assert.deepEqual(received[0], firstBody);
 });
 
-test("다른 세션 쿠키로 바뀌면 보관 중인 이전 세션의 피드백을 보내지 않는다", async () => {
+test("다른 세션 쿠키로 바뀌면 이전 피드백을 정리하고 재시도·뒤로가기에서 되살리지 않는다", async () => {
   let attempts = 0;
   const app = setupScreen(async (url, opts) => {
     const response = screenResponse(url);
@@ -597,9 +611,287 @@ test("다른 세션 쿠키로 바뀌면 보관 중인 이전 세션의 피드백
   app.changeSession("web-" + randomUUID());
   app.dispatch("online");
   app.runTimers(1000);
+  app.dispatch("pagehide", { persisted: true });
+  app.dispatch("pageshow", { persisted: true });
+  app.dispatch("online");
   await setImmediate();
   assert.equal(attempts, 1);
-  assert.equal(app.feedbackState().pending, 1);
+  assert.equal(app.feedbackState().pending, 0);
+  assert.equal(app.sessionStorage.getItem("deskroom.feedback.v1." + app.session), null);
+  assert.equal([...app.timers.values()].some(timer => timer.delay === 1000), false);
+});
+
+test("세션이 바뀐 뒤 늦게 도착한 ACK와 옛 카드 클릭은 정리한 피드백을 다시 저장하지 않는다", async () => {
+  let acknowledge;
+  const attempted = [];
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    attempted.push(body);
+    await new Promise(resolve => { acknowledge = resolve; });
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  });
+  await app.open(checkpoint);
+  const card = app.shelfItems.children[0];
+  card.children[0].dispatchEvent("click");
+  await until(() => !!acknowledge);
+  assert.equal(app.feedbackState().pending, 2);
+  app.changeSession("web-" + randomUUID());
+  app.dispatch("online");
+  acknowledge();
+  await setImmediate();
+  card.children[0].dispatchEvent("click");
+  app.dispatch("pagehide", { persisted: true });
+  app.dispatch("pageshow", { persisted: true });
+  app.runTimers();
+  await setImmediate();
+  assert.equal(app.feedbackState().pending, 0);
+  assert.equal(app.sessionStorage.getItem("deskroom.feedback.v1." + app.session), null);
+  assert.equal(attempted.length, 1);
+});
+
+test("로그아웃·확정된 실행 변경은 피드백과 추천 캐시를 정리하고 늦은 ACK·복원도 차단한다", async t => {
+  const original = { authState: "auth", replayStatus: "replaying", replayRunId: "old-run" };
+  for (const [name, scope] of [
+    ["로그아웃", { ...original, authState: "anon" }],
+    ["다른 실행", { ...original, replayRunId: "new-run" }],
+    ["재생 종료", { ...original, replayStatus: "no_replay", replayRunId: "" }],
+  ]) await t.test(name, async () => {
+    let acknowledge;
+    const attempted = [];
+    const first = setupScreen(async (url, opts) => {
+      const response = screenResponse(url);
+      if (response) return response;
+      const body = JSON.parse(opts.body);
+      attempted.push(body);
+      await new Promise(resolve => { acknowledge = resolve; });
+      return { ok: true, async json() { return { log_id: body.log_id }; } };
+    }, { scope: original });
+    await first.open(checkpoint);
+    first.shelfItems.children[0].children[0].dispatchEvent("click");
+    await until(() => !!acknowledge);
+    assert.equal(first.feedbackState().pending, 2);
+    const feedbackKey = "deskroom.feedback.v1." + first.session;
+    const cacheKey = "deskroom.recommendations.v1." + first.session;
+    for (const area of [first.localStorage, first.sessionStorage]) {
+      area.setItem(cacheKey, JSON.stringify({ scope: "old", cards: [{ id: "2001", brand: "apple" }] }));
+      area.setItem("unrelated-data", "keep");
+    }
+    const oldGeneration = JSON.parse(first.localStorage.getItem("deskroom.scope.v1")).generation;
+    first.dispatch("pagehide", { persisted: true });
+    const nextAttempts = [];
+    const second = setupScreen(async (url, opts) => {
+      nextAttempts.push({ url, body: opts?.body });
+      throw new Error("An old-scope feedback request must not be retried");
+    }, { session: first.session, localStorage: first.localStorage,
+      sessionStorage: first.sessionStorage, scope });
+    await second.ready;
+    const nextScope = JSON.parse(second.localStorage.getItem("deskroom.scope.v1"));
+    assert.notEqual(nextScope.generation, oldGeneration);
+    assert.equal(nextScope.auth_state, scope.authState);
+    assert.equal(nextScope.replay_run_id, scope.replayStatus === "no_replay" ? null : scope.replayRunId);
+    assert.equal(second.feedbackState().pending, 0);
+    for (const area of [second.localStorage, second.sessionStorage]) {
+      assert.equal(area.getItem(cacheKey), null);
+      assert.equal(area.getItem("unrelated-data"), "keep");
+    }
+    acknowledge();
+    await setImmediate();
+    first.dispatch("pageshow", { persisted: true });
+    first.dispatch("online");
+    first.runTimers();
+    await setImmediate();
+    assert.equal(first.feedbackState().pending, 0);
+    assert.equal(JSON.parse(second.sessionStorage.getItem(feedbackKey))?.pending.length ?? 0, 0);
+    assert.equal(attempted.length, 1);
+    assert.deepEqual(nextAttempts, []);
+  });
+});
+
+test("비로그인→로그인·시계 조회 장애·속성 누락은 같은 ID의 피드백을 유지하고 복구 전송한다", async t => {
+  const original = { authState: "anon", replayStatus: "replaying", replayRunId: "same-run" };
+  for (const [name, scope] of [
+    ["비로그인→로그인", { ...original, authState: "auth" }],
+    ["시계 조회 장애", { ...original, replayStatus: "clock_unavailable", replayRunId: "" }],
+    ["시계 속성 누락", { authState: "anon" }],
+    ["같은 실행의 일시정지", { ...original, replayStatus: "operator_paused" }],
+  ]) await t.test(name, async () => {
+    const first = setupScreen(async url => {
+      const response = screenResponse(url);
+      if (response) return response;
+      return { ok: false, status: 503, async json() { return {}; } };
+    }, { scope: original });
+    await first.open(checkpoint);
+    first.shelfItems.children[0].children[0].dispatchEvent("click");
+    await until(() => [...first.timers.values()].some(timer => timer.delay === 1000));
+    const key = "deskroom.feedback.v1." + first.session;
+    const saved = JSON.parse(first.sessionStorage.getItem(key));
+    const previousScope = JSON.parse(first.localStorage.getItem("deskroom.scope.v1"));
+    assert.equal(saved.pending.length, 2);
+    first.dispatch("pagehide", { persisted: true });
+    let available = false;
+    const received = [];
+    const second = setupScreen(async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      if (!available) return { ok: false, status: 503, async json() { return {}; } };
+      received.push(body);
+      return { ok: true, async json() { return { log_id: body.log_id }; } };
+    }, { session: first.session, localStorage: first.localStorage,
+      sessionStorage: first.sessionStorage, scope });
+    await second.ready;
+    await until(() => [...second.timers.values()].some(timer => timer.delay === 1000));
+    const currentScope = JSON.parse(second.localStorage.getItem("deskroom.scope.v1"));
+    assert.equal(currentScope.generation, previousScope.generation);
+    assert.equal(currentScope.replay_run_id, "same-run");
+    assert.equal(currentScope.replay_status, scope.replayStatus === "operator_paused" ? "operator_paused" : "replaying");
+    assert.equal(second.feedbackState().pending, 2);
+    assert.deepEqual(JSON.parse(second.sessionStorage.getItem(key)).pending, saved.pending);
+    available = true;
+    second.runTimers(1000);
+    await until(() => second.feedbackState().pending === 0);
+    assert.deepEqual(received, saved.pending.map(item => item.body));
+  });
+});
+
+test("옛 실행의 bfcache 화면은 새 실행이 저장한 피드백·추천 캐시를 지우지 않는다", async () => {
+  let oldAttempts = 0;
+  const first = setupScreen(async url => {
+    const response = screenResponse(url);
+    if (response) return response;
+    oldAttempts++;
+    return { ok: false, status: 503, async json() { return {}; } };
+  }, { scope: { authState: "anon", replayStatus: "replaying", replayRunId: "old-run" } });
+  await first.open(checkpoint);
+  first.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => [...first.timers.values()].some(timer => timer.delay === 1000));
+  const feedbackKey = "deskroom.feedback.v1." + first.session;
+  const cacheKey = "deskroom.recommendations.v1." + first.session;
+  const oldIds = JSON.parse(first.sessionStorage.getItem(feedbackKey)).pending.map(item => item.body.log_id);
+  first.dispatch("pagehide", { persisted: true });
+
+  let available = false;
+  const received = [];
+  const second = setupScreen(async (url, opts) => {
+    if (url === "/api/screen/reflection/") {
+      return { ok: true, async json() { return { status: "applied", session_scope: "new-scope" }; } };
+    }
+    if (url === "/api/recommendations/") {
+      return { ok: true, async json() { return {
+        request_id: "new-request", session_scope: "new-scope", is_fallback: false,
+        recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung" }],
+      }; } };
+    }
+    const body = JSON.parse(opts.body);
+    if (!available) return { ok: false, status: 503, async json() { return {}; } };
+    received.push(body);
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { session: first.session, localStorage: first.localStorage, sessionStorage: first.sessionStorage,
+    scope: { authState: "anon", replayStatus: "replaying", replayRunId: "new-run" } });
+  await second.ready;
+  await second.open({ pending: false, last_action_position: { run_id: "new-run", partition: 0, offset: 1 } });
+  second.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => [...second.timers.values()].some(timer => timer.delay === 1000));
+  const saved = second.sessionStorage.getItem(feedbackKey);
+  const current = JSON.parse(saved);
+  const cache = second.localStorage.getItem(cacheKey);
+  assert.equal(current.pending.length, 2);
+  assert.ok(current.pending.every(item => !oldIds.includes(item.body.log_id)));
+  assert.equal(current.scope_generation, JSON.parse(cache).scope_generation);
+  // A cache from the tab-storage fallback carries the same generation tag.
+  second.sessionStorage.setItem(cacheKey, cache);
+  second.dispatch("pagehide", { persisted: true });
+
+  first.dispatch("pageshow", { persisted: true });
+  first.dispatch("online");
+  first.runTimers();
+  await setImmediate();
+  assert.equal(first.feedbackState().pending, 0);
+  assert.equal(oldAttempts, 1);
+  assert.equal(second.sessionStorage.getItem(feedbackKey), saved);
+  assert.equal(second.localStorage.getItem(cacheKey), cache);
+  assert.equal(second.sessionStorage.getItem(cacheKey), cache);
+
+  available = true;
+  second.dispatch("pageshow", { persisted: true });
+  await until(() => second.feedbackState().pending === 0);
+  assert.deepEqual(received, current.pending.map(item => item.body));
+});
+
+test("늦게 도착한 옛 HTML은 새 피드백·캐시를 보존하고 로그아웃 정리나 POST를 시작하지 않는다", async t => {
+  for (const run of ["old-run", "new-run"]) await t.test(run, async () => {
+    const olderAt = nextScopeObservation();
+    const newerAt = nextScopeObservation();
+    assert.equal(Date.parse(olderAt), Date.parse(newerAt));
+    let available = false;
+    const received = [];
+    const current = setupScreen(async (url, opts) => {
+      if (url === "/api/screen/reflection/") {
+        return { ok: true, async json() { return { status: "applied", session_scope: "current-scope" }; } };
+      }
+      if (url === "/api/recommendations/") {
+        return { ok: true, async json() { return {
+          request_id: "current-request", session_scope: "current-scope", is_fallback: false,
+          recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung" }],
+        }; } };
+      }
+      const body = JSON.parse(opts.body);
+      if (!available) return { ok: false, status: 503, async json() { return {}; } };
+      received.push(body);
+      return { ok: true, async json() { return { log_id: body.log_id }; } };
+    }, { scope: { authState: "auth", replayStatus: "replaying", replayRunId: "new-run", scopeObservedAt: newerAt } });
+    await current.open({ pending: false, last_action_position: { run_id: "new-run", partition: 0, offset: 1 } });
+    current.shelfItems.children[0].children[0].dispatchEvent("click");
+    await until(() => [...current.timers.values()].some(timer => timer.delay === 1000));
+    const scopeKey = "deskroom.scope.v1";
+    const feedbackKey = "deskroom.feedback.v1." + current.session;
+    const cacheKey = "deskroom.recommendations.v1." + current.session;
+    const cartKey = "deskroom.cart.requests.v1";
+    const savedScope = current.localStorage.getItem(scopeKey);
+    const generation = JSON.parse(savedScope).generation;
+    const savedFeedback = current.sessionStorage.getItem(feedbackKey);
+    const savedCache = current.localStorage.getItem(cacheKey);
+    const savedCart = JSON.stringify({ pending: { [randomUUID()]: "3001" }, scope_generation: generation });
+    assert.equal(JSON.parse(savedFeedback).pending.length, 2);
+    assert.equal(JSON.parse(savedCache).scope_generation, generation);
+    for (const area of [current.localStorage, current.sessionStorage]) {
+      area.setItem(feedbackKey, savedFeedback);
+      area.setItem(cacheKey, savedCache);
+      area.setItem(cartKey, savedCart);
+    }
+
+    const staleCalls = [];
+    const stale = setupScreen(async (url, opts) => {
+      staleCalls.push({ url, method: opts?.method });
+      throw new Error("An older rendered page must not start a request");
+    }, { session: current.session, localStorage: current.localStorage, sessionStorage: current.sessionStorage,
+      scope: { authState: "anon", replayStatus: "replaying", replayRunId: run, scopeObservedAt: olderAt } });
+    await stale.ready;
+    await stale.open(checkpoint);
+    stale.dispatch("online");
+    stale.dispatch("pageshow", { persisted: true });
+    stale.runTimers();
+    await setImmediate();
+
+    assert.equal(stale.scopeCurrent(), false);
+    assert.deepEqual(staleCalls, []);
+    assert.equal(stale.shelfItems.children.length, 0);
+    assert.equal(current.scopeCurrent(), true);
+    assert.equal(current.feedbackState().pending, 2);
+    assert.equal(current.localStorage.getItem(scopeKey), savedScope);
+    for (const area of [current.localStorage, current.sessionStorage]) {
+      assert.equal(area.getItem(feedbackKey), savedFeedback);
+      assert.equal(area.getItem(cacheKey), savedCache);
+      assert.equal(area.getItem(cartKey), savedCart);
+    }
+
+    available = true;
+    current.runTimers(1000);
+    await until(() => received.length === 2 && current.feedbackState().pending === 0);
+    assert.deepEqual(received, JSON.parse(savedFeedback).pending.map(item => item.body));
+    current.close();
+    stale.close();
+  });
 });
 
 test("저장 공간이 가득 차도 현재 페이지의 대기열은 메모리에서 복구 전송한다", async () => {
@@ -652,7 +944,8 @@ test("다음 페이지가 ACK한 대기열은 뒤로가기 bfcache 복원에서 
     received.push(body);
     return { ok: true, async json() { return { log_id: body.log_id }; } };
   }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
-  await until(() => second.feedbackState().pending === 0);
+  await second.ready;
+  await until(() => received.length === 2 && second.feedbackState().pending === 0);
   assert.equal(received.length, 2);
   second.dispatch("pagehide", { persisted: true });
 
@@ -697,13 +990,15 @@ test("bfcache 복원은 quota 실패로 메모리에만 남은 클릭을 보존�
     received.push(body);
     return { ok: true, async json() { return { log_id: body.log_id }; } };
   }, { session: first.session, sessionStorage: quotaStorage, localStorage: first.localStorage });
-  await until(() => second.feedbackState().pending === 0);
+  await second.ready;
+  await until(() => received.length === 1 && second.feedbackState().pending === 0);
   assert.equal(received.length, 1);
   assert.equal(received[0].log_id, firstAttempts[0].body.log_id);
   second.dispatch("pagehide", { persisted: true });
 
   available = true;
   first.dispatch("pageshow", { persisted: true });
+  await setImmediate();
   await until(() => first.feedbackState().pending === 0);
   assert.equal(firstAttempts.length, 2);
   assert.equal(firstAttempts[1].url, "/api/feedback/click/");

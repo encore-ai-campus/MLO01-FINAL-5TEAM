@@ -8,10 +8,9 @@
   const key = "deskroom.views.v1." + session;
   const maxAge = 10 * 60 * 1000;
   const maxPending = 200;
-  const rejectedStatuses = new Set([400, 404, 409, 415, 422]);
-  const { newEvent, requestJson, getCsrfToken } = window.Deskroom;
+  const { newEvent, requestJson, getCsrfToken, purchasePolicy, queueScopeCurrent, queueReplayMatches } = window.Deskroom;
   const cartWrites = new Map();
-  const purchaseFailure = "구매하지 못했습니다. 다시 눌러 주세요.";
+  const purchaseFailure = purchasePolicy.failure;
 
   function usableStorage(name) {
     try {
@@ -41,6 +40,7 @@
   let opening;
   let visit = 0;
   let pageOpened = false;
+  let initialScopeChecked = false;
   const shelf = document.getElementById("recommendation-shelf");
 
   function cookieSession() {
@@ -58,12 +58,17 @@
   }
 
   function lock(name, work) {
-    return sharedStorage ? locks.request(key + "." + name, work) : Promise.resolve().then(work);
+    return window.Deskroom.queueScopeReady.then(() => {
+      if (!sharedStorage) return work();
+      if (name === "state") return window.Deskroom.withQueueScope(() => locks.request(key + ".state", work));
+      return locks.request(key + "." + name, work);
+    });
   }
 
   function load() {
     const saved = storage && storage.getItem(key);
-    const state = saved ? JSON.parse(saved) : memory;
+    const parsed = saved ? JSON.parse(saved) : memory;
+    const state = parsed.scope_generation && parsed.scope_generation !== window.Deskroom.queueScopeGeneration() ? memory : parsed;
     // Older clients stored only an aggregate; retain it without inventing its cause.
     if (state.dropped_overflow === undefined && state.dropped_expired === undefined) {
       state.dropped_legacy ??= state.dropped ?? 0;
@@ -76,6 +81,8 @@
   }
 
   function save(state) {
+    if (!queueScopeCurrent()) return;
+    state.scope_generation = window.Deskroom.queueScopeGeneration();
     state.dropped = state.dropped_overflow + state.dropped_expired;
     if (storage) storage.setItem(key, JSON.stringify(state));
     else memory = state;
@@ -90,9 +97,9 @@
     return item.kind === "purchase" ? item.body.items[0].sequence : item.body.sequence;
   }
 
-  function preservePurchase(state, body, completeUrl = null) {
+  function preservePurchase(state, body, completeUrl = null, outcome = "unknown") {
     state.purchases ??= [];
-    state.purchases.push({ body, completeUrl, savedAt: Date.now() });
+    state.purchases.push({ body, completeUrl, outcome, savedAt: Date.now() });
   }
 
   function preserveCart(state, item, settled) {
@@ -133,7 +140,8 @@
       const prior = history.state?.deskroomView;
       const article = screen === "detail" && document.querySelector("article.detail-layout");
       if (!article || article.dataset?.historical === "false" || !validProduct(productId) || recorded ||
-          (prior?.session === session && prior.productId === productId)) {
+          (prior?.session === session && prior.productId === productId &&
+            (!prior.scope_generation || prior.scope_generation === window.Deskroom.queueScopeGeneration()))) {
         if (changed || expired) save(state);
         return state.sequence;
       }
@@ -149,7 +157,8 @@
       }
       save(state);
       recorded = true;
-      history.replaceState({ ...history.state, deskroomView: { session, productId } }, "");
+      history.replaceState({ ...history.state, deskroomView: { session, productId,
+        scope_generation: window.Deskroom.queueScopeGeneration() } }, "");
       return sequence;
     });
     if (settled.length) window.Deskroom.settleCartAdds?.(settled);
@@ -170,6 +179,7 @@
         throw new Error("장바구니 저장 응답을 확인할 수 없습니다.");
       }
       await lock("state", () => {
+        if (!queueScopeCurrent()) return;
         const state = load();
         const item = state.pending.find(row => row.kind === "cart" && row.body.event_id === "web:" + event.event_id);
         if (item && !item.committed) {
@@ -177,7 +187,7 @@
           save(state);
         }
       }).catch(() => {}); // DB가 커밋한 응답은 브라우저 저장 실패와 독립적으로 돌려준다.
-      window.Deskroom.settleCartAdds?.([event], result.cart);
+      if (queueScopeCurrent()) window.Deskroom.settleCartAdds?.([event], result.cart);
       return result;
     }).finally(() => cartWrites.delete(event.event_id));
     cartWrites.set(event.event_id, request);
@@ -210,9 +220,10 @@
   }
 
   async function rememberCarts(events) {
-    if (!cartBehaviorUrl || cookieSession() !== session || !events.length) return;
+    if (!cartBehaviorUrl || !queueScopeCurrent() || cookieSession() !== session || !events.length) return;
     const settled = [];
     await lock("state", () => {
+      if (!queueScopeCurrent()) return;
       const state = load();
       const expired = expire(state);
       if (queueCartAdds(state, events, settled) || expired) save(state);
@@ -222,6 +233,7 @@
 
   async function addCart(event, historical) {
     await opening;
+    if (!queueScopeCurrent()) throw new Error("화면을 새로고침해 주세요.");
     if (historical) await rememberCarts([event]).catch(() => {});
     const result = commitCart(event);
     void sendPending();
@@ -281,13 +293,14 @@
 
   async function drain() {
     // 네트워크를 기다리는 동안에도 다른 탭은 state 잠금으로 다음 행동을 적재할 수 있다.
-    while (active && cookieSession() === session) {
+    while (active && queueScopeCurrent() && cookieSession() === session) {
       const head = await lock("state", () => {
+        if (!queueScopeCurrent()) return null;
         const state = load();
         if (expire(state)) save(state);
         return state.pending[0];
       });
-      if (!head || !active || cookieSession() !== session) return;
+      if (!head || !active || !queueScopeCurrent() || cookieSession() !== session) return;
       let receipts;
       let failure;
       try {
@@ -295,15 +308,28 @@
       } catch (error) {
         failure = error;
       }
-      const retry = failure && !rejectedStatuses.has(failure.status);
+      if (!queueScopeCurrent()) return;
+      if (receipts?.some(ack => !queueReplayMatches(ack.replay_run_id))) {
+        // A stale page must not mix this ACK with actions from another replay run.
+        await window.Deskroom.clearQueues();
+        return;
+      }
+      const rejected = failure?.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status);
+      const retry = failure && !rejected;
       // 과거 구매의 명시 재시도가 진행 중인 요청 앞에 들어갔을 수도 있다.
       await lock("state", () => {
+        if (!queueScopeCurrent()) return;
         const state = load();
-        const index = state.pending.findIndex(item => firstSequence(item) === firstSequence(head));
+        const index = state.pending.findIndex(item => firstSequence(item) === firstSequence(head) &&
+          (head.kind === "purchase" ? item.body.checkout_id === head.body.checkout_id : item.body.event_id === head.body.event_id));
         if (index < 0) return;
         if (retry) {
           if (head.kind === "purchase") {
             state.pending[index].failures = (state.pending[index].failures ?? 0) + 1;
+            state.pending[index].outcome = failure.code === "purchase_partial" &&
+              failure.checkoutId === head.body.checkout_id && failure.total === head.body.items.length &&
+              Number.isSafeInteger(failure.acknowledged) && failure.acknowledged > 0 && failure.acknowledged < failure.total
+              ? "partial" : "unknown";
             save(state);
           }
           return;
@@ -312,7 +338,7 @@
         if (receipts) recordAcks(state, receipts);
         else state.rejected = (state.rejected ?? 0) + size(head);
         if (head.kind === "purchase") {
-          preservePurchase(state, head.body, receipts ? receiptUrl(head.body.checkout_id) : null);
+          preservePurchase(state, head.body, receipts ? receiptUrl(head.body.checkout_id) : null, "failure");
         }
         if (head.kind === "cart") preserveCart(state, finished, true);
         save(state);
@@ -328,14 +354,14 @@
   }
 
   async function sendPending() {
-    if (!active || cookieSession() !== session) return;
+    if (!active || !queueScopeCurrent() || cookieSession() !== session) return;
     if (sending) { sendAgain = true; return; }
     window.clearTimeout(retryTimer);
     sending = true;
     try {
       await lock("sender", drain);
     } catch {
-      if (active && cookieSession() === session) {
+      if (active && queueScopeCurrent() && cookieSession() === session) {
         retryTimer = window.setTimeout(sendPending, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30000);
       }
@@ -346,7 +372,18 @@
   }
 
   function pagePurchase() {
-    const body = history.state?.deskroomPurchase;
+    if (!queueScopeCurrent()) return null;
+    let body = history.state?.deskroomPurchase;
+    const generation = history.state?.deskroomPurchaseScopeGeneration;
+    if (generation !== undefined && generation !== window.Deskroom.queueScopeGeneration()) return null;
+    if (body && generation === undefined) {
+      // Older history has no generation. Trust only the body still owned by the current queue/archive.
+      const state = load();
+      const stored = [...state.pending, ...(state.purchases ?? [])].find(item =>
+        item.body?.checkout_id === body.checkout_id && item.body.raw_session_id === session);
+      if (!stored) return null;
+      body = stored.body;
+    }
     return body?.raw_session_id === session && ((screen === "cart" && body.mode === "cart") ||
       (screen === "detail" && body.mode === "direct" && body.items?.[0]?.product_id === productId)) ? body : null;
   }
@@ -358,6 +395,7 @@
   }
 
   function reservePurchase(mode, revision, lines, restore) {
+    if (!queueScopeCurrent()) throw new Error(purchaseFailure);
     const state = load();
     expire(state);
     const prior = pagePurchase();
@@ -407,20 +445,20 @@
   function waitForPurchase(group) {
     if (group.completeUrl) return Promise.resolve(group.completeUrl);
     return new Promise((resolve, reject) => {
-      function finish(url) {
+      function finish(url, outcome = "unknown") {
         window.clearTimeout(timer);
         purchaseWait = null;
         if (url) resolve(url);
-        else reject(new Error(purchaseFailure));
+        else reject(new Error(purchasePolicy[outcome] ?? purchaseFailure));
       }
-      // 기존 requestJson의 12초 한도를 앞 행동의 대기도 포함해 적용한다.
-      const timer = window.setTimeout(() => finish(), 12000);
+      // 앞 행동 대기와 구매 HTTP 요청을 포함한 전체 한도다. 시간 초과는 구매 취소가 아니다.
+      const timer = window.setTimeout(() => finish(), purchasePolicy.timeoutMs);
       const id = group.body.checkout_id;
       purchaseWait = { cancel: () => finish(), check(state) {
         const done = state.purchases?.find(item => item.body.checkout_id === id);
-        if (done) { finish(done.completeUrl); return; }
+        if (done) { finish(done.completeUrl, done.outcome ?? "failure"); return; }
         const queued = state.pending.find(item => item.body.checkout_id === id);
-        if (!queued || (queued.failures ?? 0) > group.failures) finish();
+        if (!queued || (queued.failures ?? 0) > group.failures) finish(null, queued?.outcome);
       } };
       purchaseWait.check(load());
       void sendPending();
@@ -429,9 +467,10 @@
 
   async function purchase(mode, revision, lines, restore = false) {
     await opening;
-    if (!active || cookieSession() !== session || !purchaseUrl || purchaseWait) throw new Error(purchaseFailure);
+    if (!active || !queueScopeCurrent() || cookieSession() !== session || !purchaseUrl || purchaseWait) throw new Error(purchaseFailure);
     const group = await lock("state", () => reservePurchase(mode, revision, lines, restore));
-    history.replaceState({ ...history.state, deskroomPurchase: group.body }, "");
+    history.replaceState({ ...history.state, deskroomPurchase: group.body,
+      deskroomPurchaseScopeGeneration: window.Deskroom.queueScopeGeneration() }, "");
     const url = await waitForPurchase(group);
     if (!active || cookieSession() !== session || pagePurchase()?.checkout_id !== group.body.checkout_id ||
         url !== receiptUrl(group.body.checkout_id)) throw new Error(purchaseFailure);
@@ -442,11 +481,13 @@
   function leavePurchase() {
     const state = { ...history.state };
     delete state.deskroomPurchase;
+    delete state.deskroomPurchaseScopeGeneration;
     history.replaceState(state, "");
   }
 
   function queueState() {
     return lock("state", () => {
+      if (!queueScopeCurrent()) return { pending: 0, dropped_overflow: 0, dropped_expired: 0, dropped: 0, dropped_legacy: 0, rejected: 0 };
       const state = load();
       if (expire(state)) save(state);
       return { pending: state.pending.reduce((total, item) => total + size(item), 0),
@@ -457,11 +498,30 @@
 
   window.Deskroom.behavior = { addCart, purchase, pagePurchase, leavePurchase, queueState };
   window.addEventListener("storage", event => {
-    if (event.key === key && purchaseWait) purchaseWait.check(load());
+    if (event.key !== key || !active || !queueScopeCurrent() || cookieSession() !== session) return;
+    const state = load();
+    purchaseWait?.check(state);
+    // Failure counters alone must not let peers bypass the retry backoff indefinitely.
+    let previous;
+    try { previous = JSON.parse(event.oldValue); } catch { /* A new queue should wake idle peers. */ }
+    const ids = value => value?.pending?.map(item => item.body.checkout_id ?? item.body.event_id).join(",");
+    if (state.pending.length && (!previous || ids(previous) !== ids(state))) void sendPending();
+  });
+  window.Deskroom.subscribeSync(message => {
+    if (message.type === "behavior:wake" && message.session === session && queueScopeCurrent()) void sendPending();
+  });
+  window.Deskroom.onQueuesCleared(() => {
+    active = false;
+    visit++;
+    sendAgain = false;
+    window.clearTimeout(retryTimer);
+    purchaseWait?.cancel();
+    memory = { sequence: 0, pending: [], lastAck: null, dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 };
+    leavePurchase();
   });
 
   function sameVisit(version) {
-    return active && visit === version && cookieSession() === session;
+    return active && visit === version && queueScopeCurrent() && cookieSession() === session;
   }
 
   function checkpointAt(cutoff) {
@@ -485,6 +545,17 @@
   }
 
   async function openPage(version, restored) {
+    await window.Deskroom.queueScopeReady;
+    if (!initialScopeChecked) {
+      initialScopeChecked = true;
+      if (window.Deskroom.queueScopeWasReset()) {
+        const state = { ...history.state };
+        delete state.deskroomPurchase;
+        delete state.deskroomPurchaseScopeGeneration;
+        delete state.deskroomView;
+        history.replaceState(state, "");
+      }
+    }
     if (!cookieSession()) {
       if (shelf) {
         shelf.querySelector("[data-shelf-items]").replaceChildren();
@@ -507,6 +578,7 @@
       }
       return;
     }
+    if (!queueScopeCurrent()) return;
     const previous = window.Deskroom.pendingCartAdds?.() ?? [];
     const entry = entrySequence(previous, version).catch(() => null);
     const readCheckpoint = () => entry.then(checkpointAt);
@@ -517,6 +589,9 @@
   }
 
   window.addEventListener("pagehide", () => {
+    if (queueScopeCurrent() && load().pending.length) {
+      window.Deskroom.publishSync({ type: "behavior:wake", session });
+    }
     active = false;
     pageOpened = false;
     window.Deskroom.screenRecommendations?.close();

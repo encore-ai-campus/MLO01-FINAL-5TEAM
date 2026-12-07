@@ -47,9 +47,11 @@
   const checkoutStatus = byId("store-checkout-status");
 
   function rememberRequests() {
+    if (window.Deskroom.queueScopeCurrent?.() === false) return;
     try {
-      sessionStorage.setItem(requestKey, JSON.stringify({
+      window.sessionStorage.setItem(requestKey, JSON.stringify({
         pending: Object.fromEntries(pending),
+        scope_generation: window.Deskroom.queueScopeGeneration?.(),
       }));
     } catch {
       // The active tab keeps request IDs in memory when storage is disabled.
@@ -84,8 +86,10 @@
   }
 
   function restoreRequests() {
+    if (window.Deskroom.queueScopeCurrent?.() === false) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(requestKey)) || {};
+      const saved = JSON.parse(window.sessionStorage.getItem(requestKey)) || {};
+      if (saved.scope_generation && saved.scope_generation !== window.Deskroom.queueScopeGeneration?.()) return;
       for (const [id, productId] of Object.entries(saved.pending || {})) {
         if (typeof productId === "string" && productId && uuidPattern.test(id)) pending.set(id, productId);
       }
@@ -626,7 +630,7 @@
       if (!prior && lines.some(row => products.get(row.product_id)?.historical === false)) {
         throw new Error("시연 구매는 실제 카탈로그 상품에서 이용할 수 있습니다.");
       }
-      if (!behavior) throw new Error("구매하지 못했습니다. 다시 눌러 주세요.");
+      if (!behavior) throw new Error(window.Deskroom.purchasePolicy.failure);
       if (checkoutStatus) {
         checkoutStatus.hidden = false;
         checkoutStatus.textContent = "구매를 확인하고 있습니다.";
@@ -638,7 +642,7 @@
       }
     } catch (error) {
       if (pageActive) {
-        const message = error.message || "구매하지 못했습니다. 다시 눌러 주세요.";
+        const message = error.message || window.Deskroom.purchasePolicy.failure;
         if (checkoutStatus) { checkoutStatus.hidden = false; checkoutStatus.textContent = message; }
         notify(message);
         if (mode === "cart") void refreshCart();
@@ -715,12 +719,19 @@
     void Promise.resolve().then(() => buy(document.querySelector("[data-buy-product], [data-buy-cart]"), true));
   });
 
-  restoreRequests();
+  void window.Deskroom.queueScopeReady.then(() => { restoreRequests(); renderControls(); });
+  window.Deskroom.onQueuesCleared?.(() => {
+    pending.clear();
+    inFlight.clear();
+    cartGeneration++;
+    pageActive = false;
+  });
   window.Deskroom.refreshCart = refreshCart;
   window.Deskroom.cartRequestUrl = cartRequestUrl;
-  window.Deskroom.pendingCartAdds = () =>
+  window.Deskroom.pendingCartAdds = () => window.Deskroom.queueScopeCurrent?.() === false ? [] :
     awaitingRetry().filter(event => products.get(event.product_id)?.historical !== false);
   window.Deskroom.settleCartAdds = (events, cart) => {
+    if (window.Deskroom.queueScopeCurrent?.() === false) return;
     const recovered = events.filter(event => !inFlight.has(event.event_id) && pending.get(event.event_id) === event.product_id);
     if (!recovered.length) return;
     if (cart) acceptCart(cart);
