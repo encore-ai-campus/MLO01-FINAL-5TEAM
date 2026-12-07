@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-consumer-run
+  namespace: default
+data:
+  RUN_ID: nov-sample-01
+  ACTION_TOPIC: nov-sample-01-actions
+  REFINED_TOPIC: nov-sample-01-refined
+  DATA06_REPLAY_SPEED: "10"
