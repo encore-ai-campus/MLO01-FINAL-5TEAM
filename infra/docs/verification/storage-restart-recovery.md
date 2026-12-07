@@ -153,6 +153,44 @@ PostgreSQL 사전 확인에서는 Primary `postgresql-02`(PC 3, `.235`), 동기 
 
 새 파드가 Cloudflare에 연결된 직후 관리 PC 기본 DNS는 새 호스트명을 해석하지 못했습니다. 기본 DNS에서 접속 가능한 시점까지 재시도해 위 복구 시간을 기록했습니다. HTTP 상태 재확인에는 공개 DNS `1.1.1.1`이 반환한 IP를 사용하고 TLS 호스트명 검증을 유지했습니다. 측정 로그는 관리 PC의 `outputs/rst146/cloudflare-retest.jsonl`에 보관했습니다. 이 시험은 공개 경로와 대체 추천 응답을 확인했습니다.
 
+### 208 구매 전환 예측 검증 · 2026-12-07 20:57 KST
+
+**완료 기준 1의 구매 전환 경로를 확인했습니다.** 공개 쇼핑몰 상품 목록에서 상품 `60500007`의 상세를 한 번 열었습니다. 브라우저가 보낸 조회 행동과 같은 이벤트 ID가 Kafka 원본·정제·예측 요청 토픽과 PostgreSQL의 예측 한 행에서 일치했습니다.
+
+- 실행 ID는 `rehearsal-20261209`입니다. 웹 재생 시계는 `operator_paused`이고 재생 기준 시각은 `2019-11-01T00:00:00Z`였습니다. 아래 시각은 실제 처리 시각입니다.
+- `redis-consumer`는 `--prediction-topic rec_conversion_request --prediction-input-calculator libs.features.redis_purchase_inputs:calculate --prediction-input-version sequence-input-v1`로 실행 중이었습니다.
+- `default/conversion-request-worker`는 기존 이미지와 Kafka 소비 그룹을 유지하고, [dev 커밋 fadbf6d의 워커](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/fadbf6d7cac3d2b1ee09ba4bc103a3f69b1e66be/web/recommendation_api/conversion_request_worker.py)를 읽기 전용 ConfigMap `conversion-request-worker-dev-fadbf6d`에서 실행했습니다. 파드 안 파일과 Git 원본의 SHA-256은 모두 `f09d6fa7ab752681f06c93e7bd060497d379312f368a18747434ee6f7f87b285`였습니다.
+
+| 확인 위치 | 이번 행동에서 확인한 값 |
+| --- | --- |
+| 워커 | `conversion-request-worker-5cbcc96b7-wvg4s` Ready 1/1, 재시작 0회. 20:56:41 KST에 파티션 0~5 할당 |
+| 프론트 Nginx | 20:57:29 KST `GET /store/products/60500007/` 200, `POST /api/behavior/view/` 200 |
+| Kafka | 같은 이벤트 `web:d84f3539-3f41-46f5-9b6c-8fe371772934`가 `rec_behavior` 파티션 1·오프셋 0 → `rec_behavior_clean` 1·0 → `rec_conversion_request` 4·0 순으로 확인됨 |
+| 구매 전환 API | 워커가 예측 토픽·파티션·오프셋으로 생성한 요청 ID `2fcc2859-b7fd-55ec-ac14-31aa7c8cc434`가 `POST /internal/conversion-predictions`의 FastAPI 성공 로그와 일치 |
+| PostgreSQL | `team5_shop.conversion.prediction`에서 해당 실행 ID·이벤트 ID·`source=web`에 해당하는 행 1개. `prediction_id=5ad4bc6f-c942-4687-afe0-e19d3c494b0f`, `status=ok`, 저장 시각 20:57:34.448 KST |
+| 예측값 | 구매 확률 7.4607%, 모델 `conversion-2026.12.03-1`, 묶음 SHA-256 `e6d348dc36da8ee6cadac998034378025c4f2efc5ee816fc6dd36220bc9aacc3` |
+
+FastAPI 로그 한 줄과 새 워커의 처리 카운터를 함께 기록했습니다. 로그의 `Z`는 UTC입니다.
+
+```text
+2026-12-07T11:57:34.476607391Z INFO:     conversion request_id=2fcc2859-b7fd-55ec-ac14-31aa7c8cc434 status=200 elapsed_ms=35.846
+rec_conversion_request_received_total 1
+rec_conversion_request_stored_total 1
+rec_conversion_request_committed_offset{partition="4"} 1
+```
+
+같은 기록을 다시 확인하려면 `team5_shop`에서 조회합니다.
+
+```sql
+SELECT prediction_id, status, created_at, purchase_probability, conversion_model_version
+FROM conversion.prediction
+WHERE source = 'web'
+  AND replay_run_id = 'rehearsal-20261209'
+  AND event_id = 'web:d84f3539-3f41-46f5-9b6c-8fe371772934';
+```
+
+쿠폰의 실제 화면 노출은 4주-PM-03에서 별도로 판정합니다.
+
 ### 객체 저장소의 현재 모델 버전 전환 검증
 
 4주-백엔드-06에서 FastAPI가 RustFS의 현재 모델 버전 포인터를 읽고, 4주-인프라-04에서 API 배포의 모델 PVC 마운트를 제거하고 객체 저장소 설정을 연결합니다. 두 작업 완료 후 모델 전환 증빙을 이 문서에 추가합니다. Redis는 추천에 쓰는 온라인 피처 저장소이며, 이 검증의 모델 버전 비교는 RustFS 포인터와 FastAPI 응답에서 수행합니다.
