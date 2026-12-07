@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -11,6 +11,7 @@ from django.urls import reverse
 from kafka.errors import KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from .replay_clock import CURRENT_CLOCK_KEY, READ_CLOCK
 from .screen_events import PIN_MESSAGE, SESSION_COOKIE
 
 
@@ -33,13 +34,12 @@ class ScreenViewTests(SimpleTestCase):
             "updated_at_utc": "2026-12-01T05:20:11.000Z",
         }
         self.redis = self.enterContext(patch("store.screen_events.redis_client")).return_value
-        self.redis.hgetall.return_value = self.clock
+        self.clock_read = Mock(return_value=self.clock)
+        self.observed_at = datetime(2026, 12, 7, 9, 0, 0, 123456, tzinfo=timezone.utc)
         self.redis.hmget.return_value = (None, None)
         # The external store echoes the first message and the broker's receipt.
         # Atomic writes, TTL, and races are exercised against Redis in integration.
-        self.redis.eval.side_effect = (
-            lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else arg
-        )
+        self.redis.eval.side_effect = self.redis_reply
         self.catalog = self.enterContext(patch("store.screen_events.cards_for_product_ids"))
         self.card = {
             "id": "1005160", "category_id": "2053013555631882655",
@@ -51,6 +51,14 @@ class ScreenViewTests(SimpleTestCase):
         self.delivery = self.producer.send.return_value
         self.delivery.get.return_value = SimpleNamespace(topic="rec_behavior", partition=2, offset=41)
 
+    def redis_reply(self, script, count, key, *args):
+        if script == READ_CLOCK:
+            fields = self.clock_read()
+            return [[str(int(self.observed_at.timestamp())), str(self.observed_at.microsecond)],
+                    [value for pair in fields.items() for value in pair]]
+        wire, arg = args
+        return (wire, None) if script == PIN_MESSAGE else arg
+
     def post_event(self, **changes):
         return self.client.post(
             self.url, data={**self.payload, **changes}, content_type="application/json",
@@ -60,8 +68,9 @@ class ScreenViewTests(SimpleTestCase):
     def test_replay_and_operator_pause_use_pinned_time_source_values_and_broker_position(self):
         for status in ("replaying", "operator_paused"):
             with self.subTest(status=status):
-                self.redis.hgetall.reset_mock()
-                self.redis.hgetall.return_value = {**self.clock, "status": status}
+                self.clock_read.reset_mock()
+                self.clock_read.return_value = {**self.clock, "status": status}
+                self.redis.eval.reset_mock()
                 before = datetime.now(timezone.utc)
                 response = self.post_event()
                 after = datetime.now(timezone.utc)
@@ -70,7 +79,11 @@ class ScreenViewTests(SimpleTestCase):
                     "event_id": self.payload["event_id"], "sequence": 1, "topic": "rec_behavior",
                     "replay_run_id": "run-nov", "partition": 2, "offset": 41,
                 })
-                self.redis.hgetall.assert_called_once_with("rec:clock:current")
+                self.clock_read.assert_called_once_with()
+                clock_calls = [call.args for call in self.redis.eval.call_args_list if call.args[0] == READ_CLOCK]
+                self.assertEqual(clock_calls, [(READ_CLOCK, 1, CURRENT_CLOCK_KEY)])
+                self.redis.hgetall.assert_not_called()
+                self.redis.time.assert_not_called()
                 at = datetime.fromisoformat(self.clock["replay_time_utc"])
                 self.catalog.assert_called_with(at, ["1005160"])
                 topic, = self.producer.send.call_args.args
@@ -90,7 +103,7 @@ class ScreenViewTests(SimpleTestCase):
                 })
 
     def test_no_replay_uses_live_topic_and_current_utc(self):
-        self.redis.hgetall.return_value = {"status": "no_replay", "updated_at_utc": self.clock["updated_at_utc"]}
+        self.clock_read.return_value = {"status": "no_replay", "updated_at_utc": self.clock["updated_at_utc"]}
         self.delivery.get.return_value = SimpleNamespace(topic="rec_behavior_live", partition=1, offset=0)
         before = datetime.now(timezone.utc).replace(microsecond=0)
         response = self.post_event()
@@ -115,9 +128,9 @@ class ScreenViewTests(SimpleTestCase):
         )
         for fields in invalid:
             with self.subTest(fields=fields):
-                self.redis.hgetall.return_value = fields
+                self.clock_read.return_value = fields
                 self.assertEqual(self.post_event().status_code, 503)
-        self.redis.hgetall.side_effect = RedisConnectionError()
+        self.clock_read.side_effect = RedisConnectionError()
         self.assertEqual(self.post_event().status_code, 503)
         self.producer.send.assert_not_called()
         self.catalog.assert_not_called()
@@ -128,7 +141,7 @@ class ScreenViewTests(SimpleTestCase):
         self.assertEqual(without_csrf.status_code, 403)
         del self.client.cookies[SESSION_COOKIE]
         self.assertEqual(self.post_event().status_code, 403)
-        self.redis.hgetall.assert_not_called()
+        self.redis.eval.assert_not_called()
         self.producer.send.assert_not_called()
 
     def test_invalid_requests_do_not_read_clock_or_publish(self):
@@ -141,7 +154,7 @@ class ScreenViewTests(SimpleTestCase):
                       {"product_id": str(2**63)}, {"event_id": "not-a-web-event"}, {"price": 999}):
             with self.subTest(field=field):
                 self.assertEqual(self.post_event(**field).status_code, 400)
-        self.redis.hgetall.assert_not_called()
+        self.redis.eval.assert_not_called()
         self.producer.send.assert_not_called()
 
     def test_unknown_product_or_incomplete_catalog_data_does_not_publish(self):
@@ -160,7 +173,7 @@ class ScreenViewTests(SimpleTestCase):
         self.assertNotIn("offset", failed.json())
         first_wire = self.producer.send.call_args.kwargs["value"]
         self.redis.hmget.return_value = (first_wire.decode(), None)
-        self.redis.hgetall.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:20:50Z"}
+        self.clock_read.return_value = {**self.clock, "replay_time_utc": "2019-11-03T14:20:50Z"}
         self.delivery.get.side_effect = None
         retried = self.post_event()
         self.assertEqual(retried.status_code, 200)

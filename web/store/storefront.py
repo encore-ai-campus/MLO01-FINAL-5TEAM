@@ -62,6 +62,10 @@ def safe_json_ld(data):
 def base_context(request, screen, product=None):
     guest = establish_guest(request)
     explicit_at = request.GET.get("at", "")
+    # catalog_time already read this request's clock, including a cached failure.
+    # Receipt pages without a catalog read leave the scope unknown rather than issuing another Redis read.
+    clock = getattr(request, "_store_replay_clock", None)
+    user = getattr(request, "user", None)
     return {
         "screen": screen, "raw_session_id": f"web-{request.web_session_id}", "guest": guest,
         "catalog_at": explicit_at, "time_query": "?" + urlencode({"at": explicit_at}) if explicit_at else "",
@@ -71,6 +75,11 @@ def base_context(request, screen, product=None):
         "recommendation_context": recommendation_screen_token(request, guest, screen, product),
         "reflection_poll_interval_ms": settings.REFLECTION_POLL_INTERVAL_MS,
         "reflection_timeout_ms": settings.REFLECTION_TIMEOUT_MS,
+        "replay_status": clock.status if clock is not None else "clock_unavailable",
+        "replay_run_id": clock.run_id if clock is not None else None,
+        "scope_observed_at": getattr(clock, "scope_observed_at", None),
+        "auth_state": "auth" if user is not None and user.is_authenticated else "anon",
+        "purchase_timeout_ms": settings.PURCHASE_TIMEOUT_MS,
     }
 
 

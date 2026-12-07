@@ -9,6 +9,10 @@ from .projection import redis_client
 
 
 CURRENT_CLOCK_KEY = "rec:clock:current"
+READ_CLOCK = """
+local observed_at = redis.call('TIME')
+return {observed_at, redis.call('HGETALL', KEYS[1])}
+"""
 
 
 class ReplayClockUnavailable(Exception):
@@ -22,6 +26,13 @@ class ReplayClock:
     status: str
     run_id: str | None
     at: datetime
+    observed_at: datetime | None = None
+
+    @property
+    def scope_observed_at(self) -> str | None:
+        if self.observed_at is None:
+            return None
+        return self.observed_at.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
     @property
     def behavior_topic(self) -> str:
@@ -39,14 +50,27 @@ class ReplayClock:
 def _read_current_clock(client) -> ReplayClock:
     try:
         store = client if client is not None else redis_client()
-        fields = store.hgetall(CURRENT_CLOCK_KEY)
-    except (RedisError, UnicodeError) as exc:
+        # One read-only command orders the snapshot at Redis, including an empty/no-replay clock.
+        # Web-server clocks and the replayer's simulated time cannot order delayed HTML responses.
+        snapshot = store.eval(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+        if not isinstance(snapshot, (list, tuple)) or len(snapshot) != 2:
+            raise ValueError("Invalid replay clock snapshot")
+        stamp, values = snapshot
+        if (not isinstance(stamp, (list, tuple)) or len(stamp) != 2
+                or not isinstance(values, (list, tuple)) or len(values) % 2):
+            raise ValueError("Invalid replay clock snapshot")
+        micros = int(stamp[1])
+        if not 0 <= micros < 1_000_000:
+            raise ValueError("Invalid replay clock observation time")
+        observed_at = datetime.fromtimestamp(int(stamp[0]), timezone.utc).replace(microsecond=micros)
+        fields = dict(zip(values[::2], values[1::2]))
+    except (RedisError, UnicodeError, ValueError, TypeError, OverflowError, OSError) as exc:
         reason = "redis_timeout" if isinstance(exc, RedisTimeoutError) else None
         raise ReplayClockUnavailable("현재 재생 상태를 읽을 수 없습니다.", failure_reason=reason) from exc
 
     status = fields.get("status")
     if not fields or status == "no_replay":
-        return ReplayClock("no_replay", None, datetime.now(timezone.utc))
+        return ReplayClock("no_replay", None, datetime.now(timezone.utc), observed_at)
 
     run_id = fields.get("replay_run_id")
     if status not in {"replaying", "operator_paused", "waiting_daily_batch"} or not run_id:
@@ -57,7 +81,7 @@ def _read_current_clock(client) -> ReplayClock:
         raise ReplayClockUnavailable("재생 시각을 해석할 수 없습니다.") from exc
     if at.utcoffset() != timedelta(0):
         raise ReplayClockUnavailable("재생 시각에 UTC 시간대가 필요합니다.")
-    return ReplayClock(status, run_id, at)
+    return ReplayClock(status, run_id, at, observed_at)
 
 
 def read_clock(request, *, client=None) -> ReplayClock:

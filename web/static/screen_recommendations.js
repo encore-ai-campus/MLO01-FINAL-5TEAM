@@ -65,15 +65,17 @@
 
   // Only store display data. A browser cookie can span multiple judged sessions and replay runs.
   function previousList(scope, cards) {
-    if (!scope) return null;
+    if (!scope || window.Deskroom.queueScopeCurrent?.() === false) return null;
     for (const name of ["localStorage", "sessionStorage"]) {
       try {
         const area = window[name];
         if (cards) {
-          area.setItem(cacheKey, JSON.stringify({ scope, cards }));
+          area.setItem(cacheKey, JSON.stringify({ scope, cards,
+            scope_generation: window.Deskroom.queueScopeGeneration?.() }));
           return;
         }
         const saved = JSON.parse(area.getItem(cacheKey));
+        if (saved?.scope_generation && saved.scope_generation !== window.Deskroom.queueScopeGeneration?.()) continue;
         if (saved?.scope !== scope || !Array.isArray(saved.cards)) continue;
         const valid = saved.cards.slice(0, 10).filter(card => card && productId.test(card.id) &&
           typeof card.id === "string" && typeof card.brand === "string");
@@ -130,6 +132,7 @@
   }
 
   function sameFeedbackSession() {
+    if (window.Deskroom.queueScopeCurrent?.() === false) return false;
     const cookie = document.cookie.match(/(?:^|;\s*)web_session_id=([^;]+)/);
     return cookie && "web-" + cookie[1] === data.session;
   }
@@ -149,7 +152,7 @@
       const saved = raw === null
         ? { pending: [], dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 }
         : JSON.parse(raw);
-      if (saved && Array.isArray(saved.pending) &&
+      if (saved && (!saved.scope_generation || saved.scope_generation === window.Deskroom.queueScopeGeneration?.()) && Array.isArray(saved.pending) &&
           ["dropped_overflow", "dropped_expired", "rejected"].every(name =>
             Number.isSafeInteger(saved[name]) && saved[name] >= 0) &&
           saved.pending.every(item => item && ["impression", "click"].includes(item.kind) &&
@@ -183,6 +186,8 @@
   }
 
   function saveFeedback(state) {
+    if (window.Deskroom.queueScopeCurrent?.() === false) return;
+    state.scope_generation = window.Deskroom.queueScopeGeneration?.();
     state.dropped = state.dropped_overflow + state.dropped_expired;
     feedbackMemory = state;
     feedbackDirty = true;
@@ -287,7 +292,9 @@
     feedbackController?.abort();
   }
 
-  function startFeedback() {
+  async function startFeedback() {
+    await window.Deskroom.queueScopeReady;
+    if (!sameFeedbackSession()) return;
     // Another page in this tab may have drained the persisted queue while this one was frozen.
     loadFeedback(true);
     feedbackActive = true;
@@ -491,6 +498,8 @@
   }
 
   async function open(readCheckpoint, isCurrent, restored) {
+    await window.Deskroom.queueScopeReady;
+    if (window.Deskroom.queueScopeCurrent?.() === false) return;
     if (restored && detailPage && detailLoaded) { startFeedback(); return; }
     close();
     startFeedback();
@@ -542,6 +551,14 @@
   }
 
   window.Deskroom.screenRecommendations = { open, close, feedbackState };
+  window.Deskroom.onQueuesCleared?.(() => {
+    close();
+    feedbackMemory = { pending: [], dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 };
+    feedbackLoaded = true;
+    feedbackDirty = false;
+    feedbackBaseline = feedbackSnapshot(feedbackMemory);
+    detailLoaded = false;
+  });
   window.addEventListener("pagehide", stopFeedback);
   window.addEventListener("pageshow", startFeedback);
   window.addEventListener("online", startFeedback);

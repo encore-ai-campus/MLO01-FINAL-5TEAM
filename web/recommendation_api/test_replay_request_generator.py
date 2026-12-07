@@ -12,7 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import uvicorn
 
@@ -315,6 +315,158 @@ class ReplayRequestGeneratorUnitTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][0], "rec_replay_recommendations")
         self.assertEqual(sent[0][1], b"5")
+
+
+class _SnapshotConsumer:
+    """Script broker callbacks and records without hiding duplicate submissions."""
+
+    def __init__(self, steps, watermarks):
+        self.steps = iter(steps)
+        self.watermarks = watermarks
+        self.poll_count = 0
+        self.assignments = []
+        self.paused = []
+        self.watermark_reads = []
+        self.closed = False
+
+    def subscribe(self, topics, *, on_assign, on_revoke, on_lost):
+        self.topics = topics
+        self.on_assign = on_assign
+        self.on_revoke = on_revoke
+        self.on_lost = on_lost
+
+    def assign_numbers(self, numbers):
+        self.on_assign(self, [SimpleNamespace(
+            topic="rec_behavior_clean", partition=number, offset=-1001,
+        ) for number in numbers])
+
+    def revoke(self):
+        self.on_revoke(self, [])
+
+    def get_watermark_offsets(self, partition, *, timeout):
+        self.watermark_reads.append((partition.partition, timeout))
+        return self.watermarks[partition.partition]
+
+    def assign(self, partitions):
+        # Callback objects are mutable, so retain their values at assignment time.
+        self.assignments.append([(part.partition, part.offset) for part in partitions])
+
+    def pause(self, partitions):
+        self.paused.append([part.partition for part in partitions])
+
+    def poll(self, _timeout):
+        self.poll_count += 1
+        try:
+            step = next(self.steps)
+        except StopIteration:
+            raise AssertionError("Replay snapshot did not stop at its expected end") from None
+        return step(self) if callable(step) else step
+
+    def close(self):
+        self.closed = True
+
+
+class ReplayKafkaSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def record(partition, offset, event_id=None):
+        raw = {"event_id": event_id or f"snapshot:{partition}:{offset}"}
+        return SimpleNamespace(
+            error=lambda: None, partition=lambda: partition, offset=lambda: offset,
+            value=lambda: json.dumps(raw).encode("utf-8"),
+        )
+
+    async def run_snapshot(self, consumer):
+        generator = SimpleNamespace(submit=AsyncMock())
+        self.generator = generator
+
+        def create_consumer(config):
+            self.assertFalse(config["enable.auto.commit"])
+            self.assertTrue(config["enable.partition.eof"])
+            return consumer
+
+        kafka = SimpleNamespace(
+            Consumer=create_consumer, KafkaError=SimpleNamespace(_PARTITION_EOF=-191),
+            OFFSET_BEGINNING=-2,
+            TopicPartition=lambda topic, number: SimpleNamespace(topic=topic, partition=number),
+        )
+        with patch.dict("sys.modules", {"confluent_kafka": kafka}):
+            await asyncio.wait_for(gen._run_from_kafka(
+                generator, bootstrap_servers="unused:9092", topic="rec_behavior_clean",
+                group_id="snapshot-test", stop_event=asyncio.Event(), stop_at_end=True,
+            ), timeout=5)
+        self.assertEqual(consumer.topics, ["rec_behavior_clean"])
+        return [args.args[0]["event_id"] for args in generator.submit.await_args_list]
+
+    async def test_late_assignment_waits_through_empty_polls_and_reads_all_starting_records(self):
+        consumer = _SnapshotConsumer([
+            None, None, None, lambda client: client.assign_numbers([0, 1]),
+            self.record(0, 3), self.record(1, 7), self.record(0, 4),
+        ], {0: (3, 5), 1: (7, 8)})
+
+        submitted = await self.run_snapshot(consumer)
+
+        self.assertEqual(submitted, ["snapshot:0:3", "snapshot:1:7", "snapshot:0:4"])
+        self.assertEqual(consumer.poll_count, 7)
+        self.assertEqual(consumer.assignments, [[(0, 3), (1, 7)]])
+        self.assertEqual(consumer.paused, [[1], [0]])
+        self.assertTrue(consumer.closed)
+
+    async def test_empty_partitions_pause_immediately_and_exit_without_submitting(self):
+        consumer = _SnapshotConsumer([
+            lambda client: client.assign_numbers([0, 1]),
+        ], {0: (0, 0), 1: (9, 9)})
+
+        submitted = await self.run_snapshot(consumer)
+
+        self.assertEqual(submitted, [])
+        self.generator.submit.assert_not_awaited()
+        self.assertEqual(consumer.poll_count, 1)
+        self.assertEqual(consumer.assignments, [[(0, 0), (1, 9)]])
+        self.assertEqual(consumer.paused, [[0, 1]])
+        self.assertTrue(consumer.closed)
+
+    async def test_same_partition_reassignment_resumes_offsets_without_extending_snapshot(self):
+        def reassign(client):
+            client.watermarks = {0: (2, 8), 1: (10, 15)}
+            client.assign_numbers([1, 0])
+
+        consumer = _SnapshotConsumer([
+            lambda client: client.assign_numbers([0, 1]),
+            self.record(0, 2), self.record(1, 10),
+            lambda client: client.revoke(), None, reassign,
+            self.record(0, 2),  # A buffered duplicate must not be submitted again.
+            self.record(0, 3), self.record(1, 11),
+            self.record(1, 12, "appended-after-snapshot"),
+            self.record(0, 4),
+        ], {0: (2, 5), 1: (10, 12)})
+
+        submitted = await self.run_snapshot(consumer)
+
+        self.assertEqual(submitted, [
+            "snapshot:0:2", "snapshot:1:10", "snapshot:0:3", "snapshot:1:11", "snapshot:0:4",
+        ])
+        self.assertEqual(len(submitted), len(set(submitted)))
+        self.assertEqual(consumer.assignments, [[(0, 2), (1, 10)], [(1, 11), (0, 3)]])
+        self.assertEqual(consumer.watermark_reads, [(0, 5), (1, 5), (1, 5), (0, 5)])
+        self.assertEqual(consumer.paused, [[1], [0]])
+        self.assertEqual(consumer.poll_count, 11)
+        self.assertTrue(consumer.closed)
+
+    async def test_changed_partition_set_raises_and_closes_consumer(self):
+        consumer = _SnapshotConsumer([
+            lambda client: client.assign_numbers([0, 1]), self.record(0, 0),
+            lambda client: client.revoke(), lambda client: client.assign_numbers([0, 2]),
+        ], {0: (0, 2), 1: (0, 2), 2: (0, 2)})
+
+        with self.assertRaisesRegex(RuntimeError, "snapshot partition assignment changed"):
+            await self.run_snapshot(consumer)
+
+        self.assertEqual(self.generator.submit.await_count, 1)
+        self.assertEqual(self.generator.submit.await_args.args[0]["event_id"], "snapshot:0:0")
+        self.assertEqual(consumer.assignments, [[(0, 0), (1, 0)]])
+        self.assertEqual(consumer.watermark_reads, [(0, 5), (1, 5)])
+        self.assertEqual(consumer.poll_count, 4)
+        self.assertTrue(consumer.closed)
 
 
 class ReplayRequestGeneratorEndToEndTests(unittest.IsolatedAsyncioTestCase):

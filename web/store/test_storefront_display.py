@@ -1,13 +1,16 @@
-"""Check initial storefront HTML without a database or browser JavaScript."""
-from datetime import datetime, timezone
+"""Check storefront HTML and cart prices from the selected catalog snapshot."""
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 import re
+from unittest import skipUnless
 from unittest.mock import patch
 
+from django.db import connection
 from django.template.loader import render_to_string
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 
-from . import storefront
+from . import catalog_history, storefront
+from .models import Cart, CartLine, Product
 
 
 class _Markup(HTMLParser):
@@ -171,3 +174,105 @@ class StorefrontDisplayTests(SimpleTestCase):
         self.assertEqual(form.get("method", "").lower(), "get")
         fields = {attrs.get("name") for tag, attrs in markup.tags if tag in ("input", "select")}
         self.assertTrue({"category", "brand", "min_price", "max_price", "sort"} <= fields)
+
+
+@skipUnless(connection.vendor == "postgresql", "Catalog history queries require PostgreSQL")
+class CartPriceSnapshotTests(TestCase):
+    """Run the PR #191 price cases through real catalog SQL, cart rows and HTML."""
+
+    @classmethod
+    def setUpTestData(cls):
+        # Django's isolated test DB owns this fixture. TestCase rolls the table
+        # and schema creation back after the class, leaving no catalog fixture.
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE SCHEMA IF NOT EXISTS catalog")
+            cursor.execute("""
+                CREATE TABLE catalog.product_history (
+                    product_id bigint NOT NULL, observed_at timestamptz NOT NULL,
+                    source text NOT NULL, event_seq bigint NOT NULL,
+                    category_code text, category_id bigint, brand text, price numeric
+                )
+            """)
+
+    def setUp(self):
+        self.at = datetime(2019, 11, 3, 12, 0, tzinfo=timezone.utc)
+        self.enterContext(patch.object(catalog_history, "CATALOG_CACHE_TTL_S", 0))
+        self.cart = Cart.objects.create(revision=7)
+
+    def history(self, identifier, price, *, at=None):
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO catalog.product_history
+                    (product_id, observed_at, source, event_seq,
+                     category_code, category_id, brand, price)
+                VALUES (%s, %s, '2019-Nov.csv', 1,
+                        'electronics.smartphone', 2053013555631882655, 'sample', %s)
+            """, [int(identifier), at or self.at - timedelta(seconds=1), price])
+
+    def render_cart(self):
+        request = RequestFactory().get("/store/cart/", {"at": self.at.isoformat()})
+        request.session = {"guest_id": str(self.cart.pk)}
+        request.web_session_id = "bb5b657a-e091-4fbd-b1c4-e63710017f0c"
+        context = storefront.store_context(request, "cart", self.at)
+        return context, render_to_string("store_cart.html", context, request=request)
+
+    def priced_companion(self):
+        self.history("1004739", 73.5)
+        CartLine.objects.create(cart=self.cart, product_id=1004739, quantity=2)
+
+    def assert_missing_price(self, context, html, identifier):
+        detail = context["initial_cart"]["line_details"][identifier]
+        self.assertIsNone(detail["price"])
+        self.assertIsNone(detail["subtotal"])
+        self.assertEqual(context["initial_cart"]["total"], 147.0)
+        self.assertEqual(context["cart_total"], 147.0)
+        self.assertTrue(context["missing_prices"])
+        self.assertEqual(html.count("가격 정보 없음"), 2)
+        self.assertNotIn("개당 0", html)
+
+    def test_zero_historical_price_stays_unknown_and_is_excluded_from_total(self):
+        self.history("1003461", 0)
+        CartLine.objects.create(cart=self.cart, product_id=1003461, quantity=3)
+        self.priced_companion()
+
+        context, html = self.render_cart()
+
+        self.assert_missing_price(context, html, "1003461")
+        zero_card = next(card for card in context["all_products"] if card["id"] == "1003461")
+        self.assertEqual(zero_card["source_price"], 0.0)
+        self.assertIsNone(zero_card["price"])
+        self.assertEqual(context["initial_cart"]["quantity"], 5)
+
+    def test_missing_or_future_only_history_never_uses_a_sample_price(self):
+        # A stale display product must not fill a gap in the historical catalog.
+        Product.objects.create(id="1003461", catalog_id=1003461, name="미확인 상품",
+                               category="sample", price=99_000, art=90, description="fixture")
+        CartLine.objects.create(cart=self.cart, product_id=1003461, quantity=3)
+        self.priced_companion()
+
+        for future_only in (False, True):
+            with self.subTest(future_only=future_only):
+                if future_only:
+                    self.history("1003461", 99_000, at=self.at + timedelta(seconds=1))
+                context, html = self.render_cart()
+                self.assert_missing_price(context, html, "1003461")
+                self.assertNotIn("99,000", html)
+
+    def test_example_product_uses_won_and_matching_unit_and_line_amounts(self):
+        sample = Product.objects.create(
+            id="price-fixture-sample", catalog_id=-1000, name="예시 상품",
+            category="sample", price=39_000, art=99, description="fixture",
+        )
+        CartLine.objects.create(cart=self.cart, product_id=sample.catalog_id, quantity=2)
+
+        context, html = self.render_cart()
+
+        detail = context["initial_cart"]["line_details"][sample.pk]
+        self.assertEqual(detail["price"], 39_000.0)
+        self.assertEqual(detail["subtotal"], 78_000.0)
+        self.assertEqual(detail["price_unit"], "원")
+        self.assertEqual(context["initial_cart"]["total"], 78_000.0)
+        self.assertFalse(context["all_products"][0]["historical"])
+        self.assertIn("개당 39,000원", html)
+        self.assertIn('class="cart-line-price">78,000원', html)
+        self.assertFalse(context["missing_prices"])

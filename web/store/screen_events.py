@@ -278,6 +278,10 @@ def record_behavior(request, kind="view"):
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError) as error:
         if isinstance(error, DatabaseError) and not cart_db_unavailable(error):
             raise
+        if kind == "purchase":
+            from .purchase import purchase_unavailable
+            # Admission/deadline failures cannot safely inspect the still-running job's progress.
+            return purchase_unavailable(payload)
         response = api_error("행동 전송을 확인하지 못했습니다. 같은 이벤트 ID로 다시 시도해 주세요.", 503)
         response["Retry-After"] = "1"
         return response
