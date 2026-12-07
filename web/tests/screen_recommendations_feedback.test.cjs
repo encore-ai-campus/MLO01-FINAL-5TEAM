@@ -51,13 +51,12 @@ async function until(condition) {
   }
 }
 
-function setupScreen(fetchImpl) {
-  const session = "web-" + randomUUID();
-  const localStorage = storage();
-  const sessionStorage = storage();
+function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage = storage(),
+  sessionStorage = storage(), now = Date.now() } = {}) {
   const timers = new Map();
   let timerId = 0;
   const docListeners = new Map();
+  const windowListeners = new Map();
   const observers = [];
   const shelfTitle = makeElement("h2");
   const shelfStatus = makeElement("p");
@@ -100,6 +99,10 @@ function setupScreen(fetchImpl) {
     localStorage,
     sessionStorage,
     IntersectionObserver: FakeIntersectionObserver,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
     setTimeout(fn, delay) {
       const id = ++timerId;
       timers.set(id, { fn, delay });
@@ -146,6 +149,8 @@ function setupScreen(fetchImpl) {
   };
 
   let nowMs = 100;
+  let wallTime = now;
+  class FakeDate extends Date { static now() { return wallTime; } }
   const performance = { now: () => ++nowMs, measure() {} };
   const ctx = vm.createContext({
     window: windowObj,
@@ -155,15 +160,23 @@ function setupScreen(fetchImpl) {
     fetch: fetchImpl,
     performance,
     crypto: webcrypto,
+    Date: FakeDate,
   });
   for (const script of scripts) vm.runInContext(script, ctx);
 
   return {
     session,
     localStorage,
+    sessionStorage,
     timers,
     shelfItems,
     observers,
+    advance: ms => { wallTime += ms; },
+    changeSession: session => { document.cookie = "web_session_id=" + session.slice(4); },
+    dispatch: (type, event = {}) => {
+      for (const listener of windowListeners.get(type) || []) listener({ type, ...event });
+    },
+    feedbackState: () => windowObj.Deskroom.screenRecommendations.feedbackState(),
     open: (checkpoint, isCurrent = () => true, restored = false) =>
       windowObj.Deskroom.screenRecommendations.open(async () => checkpoint, isCurrent, restored),
     close: () => windowObj.Deskroom.screenRecommendations.close(),
@@ -260,7 +273,7 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
   assert.equal(clicks[0].body.position, 2);
 });
 
-test("피드백 전송 503 실패 시 같은 log_id로 재시도하고 close() 호출 시 중단한다", async () => {
+test("피드백 전송 503 실패 시 같은 log_id로 재시도하고 close() 호출 시 대기열을 보존한다", async () => {
   const attempts = [];
   let failAll = false;
   const app = setupScreen(async (url, opts) => {
@@ -293,9 +306,9 @@ test("피드백 전송 503 실패 시 같은 log_id로 재시도하고 close() �
   await app.open({ pending: false, last_action_position: null });
   const feedbackObs = app.observers.at(-1);
   feedbackObs.trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
-  await until(() => attempts.length === 1 && [...app.timers.values()].some(t => t.delay === 300));
-  app.runTimers(300);
-  await until(() => attempts.length === 2);
+  await until(() => attempts.length === 1 && [...app.timers.values()].some(t => t.delay === 1000));
+  app.runTimers(1000);
+  await until(() => attempts.length === 2 && app.feedbackState().pending === 0);
   assert.equal(attempts[0].log_id, attempts[1].log_id);
   assert.equal(attempts[0].is_fallback, true);
 
@@ -304,11 +317,12 @@ test("피드백 전송 503 실패 시 같은 log_id로 재시도하고 close() �
   failAll = true;
   await app.open({ pending: false, last_action_position: null });
   app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
-  await until(() => attempts.length === 1 && [...app.timers.values()].some(t => t.delay === 300));
+  await until(() => attempts.length === 1 && [...app.timers.values()].some(t => t.delay === 1000));
   app.close();
-  app.runTimers(300);
+  app.runTimers(1000);
   await setImmediate();
   assert.equal(attempts.length, 1);
+  assert.equal(app.feedbackState().pending, 1);
 });
 
 test("반영 대기 시간 초과로 직전 보관 목록을 표시하면 노출·클릭 로그를 보내지 않는다", async () => {
@@ -379,4 +393,352 @@ test("대체 추천 카드가 응답 메타데이터로 카테고리·브랜드�
   assert.equal(first.children[1].textContent, "199.50");
   assert.equal(second.children[0].textContent, "xiaomi · electronics.audio · 상품 #1002");
   assert.equal(second.children[1].textContent, "가격 정보 없음");
+});
+
+function screenResponse(url) {
+  if (url === "/api/screen/reflection/") {
+    return { ok: true, async json() { return { status: "no_session" }; } };
+  }
+  if (url === "/api/recommendations/") {
+    return { ok: true, async json() { return {
+      request_id: "request-persistent", is_fallback: true, recommendations: ["2001"],
+      items: [{ product_id: "2001", brand: "apple" }],
+    }; } };
+  }
+  return null;
+}
+
+const checkpoint = { pending: false, last_action_position: null };
+
+test("503 중 노출·클릭은 영속 저장되고 새로고침 후 같은 ID와 순서로 한 번씩 수신된다", async () => {
+  const attempted = [];
+  const first = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    attempted.push(JSON.parse(opts.body));
+    return { ok: false, status: 503, async json() { return { error: "VPN unavailable" }; } };
+  });
+  await first.open(checkpoint);
+  const card = first.shelfItems.children[0];
+  first.observers.at(-1).trigger([{ target: card, isIntersecting: true }]);
+  card.children[0].dispatchEvent("click");
+  await until(() => attempted.length === 1 && [...first.timers.values()].some(t => t.delay === 1000));
+  assert.equal(first.feedbackState().pending, 2);
+  const saved = JSON.parse(first.sessionStorage.getItem("deskroom.feedback.v1." + first.session));
+  assert.deepEqual(saved.pending.map(item => item.kind), ["impression", "click"]);
+  first.dispatch("pagehide");
+  first.runTimers(1000);
+  await setImmediate();
+  assert.equal(attempted.length, 1);
+
+  const received = [];
+  const second = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    received.push({ url, body });
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
+  await until(() => received.length === 2 && second.feedbackState().pending === 0);
+  assert.deepEqual(received.map(item => item.body), saved.pending.map(item => item.body));
+  assert.equal(received[1].body.impression_id, received[0].body.log_id);
+  assert.ok(received.every(item => item.body.raw_session_id === first.session));
+  second.dispatch("online");
+  await setImmediate();
+  assert.equal(received.length, 2);
+});
+
+test("노출 콜백보다 먼저 클릭해도 노출 ACK 뒤에 클릭을 전송한다", async () => {
+  const received = [];
+  let acknowledge;
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    received.push({ url, body });
+    if (url.endsWith("/impression/")) await new Promise(resolve => { acknowledge = resolve; });
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  });
+  await app.open(checkpoint);
+  const card = app.shelfItems.children[0];
+  card.children[0].dispatchEvent("click");
+  await until(() => received.length === 1);
+  assert.equal(received[0].url, "/api/feedback/impression/");
+  assert.equal(app.feedbackState().pending, 2);
+  acknowledge();
+  await until(() => received.length === 2 && app.feedbackState().pending === 0);
+  assert.equal(received[1].body.impression_id, received[0].body.log_id);
+  app.observers.at(-1).trigger([{ target: card, isIntersecting: true }]);
+  await setImmediate();
+  assert.equal(received.length, 2);
+});
+
+test("피드백 201번째는 상한 초과, 정확히 10분 뒤 남은 200건은 만료로 따로 집계된다", async () => {
+  const attempted = [];
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    attempted.push(JSON.parse(opts.body));
+    return { ok: false, status: 503, async json() { return { error: "offline" }; } };
+  });
+  await app.open(checkpoint);
+  const card = app.shelfItems.children[0];
+  app.observers.at(-1).trigger([{ target: card, isIntersecting: true }]);
+  for (let i = 0; i < 200; i++) card.children[0].dispatchEvent("click");
+  await until(() => attempted.length === 1 && [...app.timers.values()].some(t => t.delay === 1000));
+  let counts = app.feedbackState();
+  assert.equal(counts.pending, 200);
+  assert.equal(counts.dropped_overflow, 1);
+  assert.equal(counts.dropped_expired, 0);
+  app.advance(599999);
+  assert.equal(app.feedbackState().pending, 200);
+  app.advance(1);
+  app.runTimers(1000);
+  await setImmediate();
+  counts = app.feedbackState();
+  assert.equal(counts.pending, 0);
+  assert.equal(counts.dropped_overflow, 1);
+  assert.equal(counts.dropped_expired, 200);
+  assert.equal(counts.dropped, 201);
+  assert.equal(attempted.length, 1);
+  const persisted = JSON.parse(app.sessionStorage.getItem("deskroom.feedback.v1." + app.session));
+  assert.equal(persisted.dropped, persisted.dropped_overflow + persisted.dropped_expired);
+});
+
+test("네트워크 실패·503은 1초·2초로 재시도하고 신규 클릭은 백오프를 우회하지 않는다", async () => {
+  const attempts = [];
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    attempts.push(body);
+    if (attempts.length === 1) throw new TypeError("Network failed");
+    if (attempts.length === 2) return { ok: false, status: 503, async json() { return {}; } };
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  });
+  await app.open(checkpoint);
+  const card = app.shelfItems.children[0];
+  app.observers.at(-1).trigger([{ target: card, isIntersecting: true }]);
+  await until(() => [...app.timers.values()].some(t => t.delay === 1000));
+  app.runTimers(1000);
+  await until(() => [...app.timers.values()].some(t => t.delay === 2000));
+  card.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(attempts.length, 2);
+  app.runTimers(2000);
+  await until(() => app.feedbackState().pending === 0);
+  assert.equal(attempts.length, 4);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.deepEqual(attempts[0], attempts[2]);
+  assert.equal(attempts[3].impression_id, attempts[0].log_id);
+});
+
+test("거절된 노출과 그 클릭은 rejected에 집계하고 다음 항목을 막지 않는다", async () => {
+  let attempts = 0;
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    attempts++;
+    if (attempts === 1) return { ok: false, status: 422, async json() { return { error: "invalid feedback" }; } };
+    return { ok: true, async json() { return { log_id: JSON.parse(opts.body).log_id }; } };
+  });
+  await app.open(checkpoint);
+  app.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => app.feedbackState().rejected === 2);
+  assert.equal(app.feedbackState().pending, 0);
+  assert.equal(app.feedbackState().dropped, 0);
+  assert.equal(attempts, 1);
+  assert.equal([...app.timers.values()].some(t => t.delay === 1000), false);
+  await app.open(checkpoint);
+  app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => attempts === 2 && app.feedbackState().pending === 0);
+  assert.equal(app.feedbackState().rejected, 2);
+});
+
+test("페이지 종료 뒤 늦은 ACK는 저장 대기열을 지우지 않고 다음 페이지가 같은 ID를 이어 보낸다", async () => {
+  let finish;
+  let firstBody;
+  const first = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    firstBody = JSON.parse(opts.body);
+    await new Promise(resolve => { finish = resolve; });
+    return { ok: true, async json() { return { log_id: firstBody.log_id }; } };
+  });
+  await first.open(checkpoint);
+  first.observers.at(-1).trigger([{ target: first.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => !!finish);
+  first.close();
+  finish();
+  await setImmediate();
+  assert.equal(first.feedbackState().pending, 1);
+  const received = [];
+  const second = setupScreen(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    received.push(body);
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
+  await until(() => second.feedbackState().pending === 0);
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0], firstBody);
+});
+
+test("다른 세션 쿠키로 바뀌면 보관 중인 이전 세션의 피드백을 보내지 않는다", async () => {
+  let attempts = 0;
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    attempts++;
+    return { ok: false, status: 503, async json() { return {}; } };
+  });
+  await app.open(checkpoint);
+  app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => [...app.timers.values()].some(t => t.delay === 1000));
+  app.changeSession("web-" + randomUUID());
+  app.dispatch("online");
+  app.runTimers(1000);
+  await setImmediate();
+  assert.equal(attempts, 1);
+  assert.equal(app.feedbackState().pending, 1);
+});
+
+test("저장 공간이 가득 차도 현재 페이지의 대기열은 메모리에서 복구 전송한다", async () => {
+  const backing = storage();
+  let full = false;
+  const quotaStorage = { getItem: backing.getItem, removeItem: backing.removeItem,
+    setItem(key, value) { if (full) throw new Error("QuotaExceededError"); backing.setItem(key, value); } };
+  let available = false;
+  const attempts = [];
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    attempts.push(body);
+    if (!available) throw new TypeError("Network error");
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { sessionStorage: quotaStorage });
+  await app.open(checkpoint);
+  full = true;
+  app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => [...app.timers.values()].some(t => t.delay === 1000));
+  assert.equal(app.feedbackState().pending, 1);
+  available = true;
+  app.runTimers(1000);
+  await until(() => app.feedbackState().pending === 0);
+  assert.deepEqual(attempts[0], attempts[1]);
+});
+
+test("다음 페이지가 ACK한 대기열은 뒤로가기 bfcache 복원에서 되살아나지 않는다", async () => {
+  let available = false;
+  const firstAttempts = [];
+  const first = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    firstAttempts.push(body);
+    return available
+      ? { ok: true, async json() { return { log_id: body.log_id }; } }
+      : { ok: false, status: 503, async json() { return {}; } };
+  });
+  await first.open(checkpoint);
+  first.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => [...first.timers.values()].some(timer => timer.delay === 1000));
+  assert.equal(first.feedbackState().pending, 2);
+  first.dispatch("pagehide", { persisted: true });
+
+  const received = [];
+  const second = setupScreen(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    received.push(body);
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { session: first.session, sessionStorage: first.sessionStorage, localStorage: first.localStorage });
+  await until(() => second.feedbackState().pending === 0);
+  assert.equal(received.length, 2);
+  second.dispatch("pagehide", { persisted: true });
+
+  available = true;
+  first.dispatch("pageshow", { persisted: true });
+  await setImmediate();
+  assert.equal(first.feedbackState().pending, 0);
+  assert.equal(firstAttempts.length, 1);
+  const persisted = JSON.parse(first.sessionStorage.getItem("deskroom.feedback.v1." + first.session));
+  assert.equal(persisted.pending.length, 0);
+});
+
+test("bfcache 복원은 quota 실패로 메모리에만 남은 클릭을 보존하고 이미 ACK된 노출은 제외한다", async () => {
+  const backing = storage();
+  let full = false;
+  const quotaStorage = { getItem: backing.getItem, removeItem: backing.removeItem,
+    setItem(key, value) { if (full) throw new Error("QuotaExceededError"); backing.setItem(key, value); } };
+  let available = false;
+  const firstAttempts = [];
+  const first = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    firstAttempts.push({ url, body });
+    return available
+      ? { ok: true, async json() { return { log_id: body.log_id }; } }
+      : { ok: false, status: 503, async json() { return {}; } };
+  }, { sessionStorage: quotaStorage });
+  await first.open(checkpoint);
+  const card = first.shelfItems.children[0];
+  first.observers.at(-1).trigger([{ target: card, isIntersecting: true }]);
+  await until(() => [...first.timers.values()].some(timer => timer.delay === 1000));
+  full = true;
+  card.children[0].dispatchEvent("click");
+  assert.equal(first.feedbackState().pending, 2);
+  first.dispatch("pagehide", { persisted: true });
+  full = false;
+
+  const received = [];
+  const second = setupScreen(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    received.push(body);
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { session: first.session, sessionStorage: quotaStorage, localStorage: first.localStorage });
+  await until(() => second.feedbackState().pending === 0);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].log_id, firstAttempts[0].body.log_id);
+  second.dispatch("pagehide", { persisted: true });
+
+  available = true;
+  first.dispatch("pageshow", { persisted: true });
+  await until(() => first.feedbackState().pending === 0);
+  assert.equal(firstAttempts.length, 2);
+  assert.equal(firstAttempts[1].url, "/api/feedback/click/");
+  assert.equal(firstAttempts[1].body.impression_id, received[0].log_id);
+  assert.notEqual(firstAttempts[1].body.log_id, received[0].log_id);
+});
+
+test("ACK 뒤 대기열 삭제 저장이 실패해도 같은 페이지 복원은 수신된 로그를 재전송하지 않는다", async () => {
+  const backing = storage();
+  let full = false;
+  const quotaStorage = { getItem: backing.getItem, removeItem: backing.removeItem,
+    setItem(key, value) { if (full) throw new Error("QuotaExceededError"); backing.setItem(key, value); } };
+  const attempts = [];
+  let acknowledge;
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    attempts.push(body);
+    await new Promise(resolve => { acknowledge = resolve; });
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  }, { sessionStorage: quotaStorage });
+  await app.open(checkpoint);
+  app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => !!acknowledge);
+  full = true;
+  acknowledge();
+  await until(() => app.feedbackState().pending === 0);
+  const key = "deskroom.feedback.v1." + app.session;
+  assert.equal(JSON.parse(backing.getItem(key)).pending.length, 1);
+  app.dispatch("pagehide", { persisted: true });
+  full = false;
+  app.dispatch("pageshow", { persisted: true });
+  await setImmediate();
+  assert.equal(app.feedbackState().pending, 0);
+  assert.equal(attempts.length, 1);
+  assert.equal(JSON.parse(backing.getItem(key)).pending.length, 0);
 });

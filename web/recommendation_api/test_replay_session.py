@@ -121,6 +121,11 @@ async def _call_asgi(app, payload, *, token="fixture-token"):
 
 
 class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(
+            online_session, "check_redis_recovery_ready", AsyncMock(return_value="redis-test"),
+        ))
+
     def _replay_store(self, *, user_id="512345949", anchor_user="512345949", pos_offset=10, rev_offset=10,
                       day_offset="10", ack_offset=None):
         at = "2019-11-05T12:00:00Z"
@@ -194,7 +199,7 @@ class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
             "last_accepted_at": at,
             "purchased": "0",
         })
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(
             online_stores={0: store},
             feature_definition_version="1",
         )))
@@ -261,7 +266,7 @@ class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exc_user.exception.reason, "session_changed")
 
     async def test_web_request_still_requires_raw_session_pending_and_last_action_position(self):
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(
             online_stores={0: MagicMock()}, feature_definition_version="1",
         )))
         base = {
@@ -410,7 +415,7 @@ class ReplayRecommendationRouteTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(status_fb, 200)
         self.assertIs(body_fb["is_fallback"], True)
-        self.assertNotIn("fallback_reason", body_fb)
+        self.assertEqual(body_fb["fallback_reason"], "bundle_unavailable")
         self.assertNotIn("feature_record", body_fb)
 
         self.app.state.request_bundles = SimpleNamespace(pin=lambda: bundle)

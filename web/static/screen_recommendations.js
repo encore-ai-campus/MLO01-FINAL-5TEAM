@@ -4,12 +4,14 @@
   const data = document.body.dataset;
   const shelf = document.getElementById("recommendation-shelf");
   const banner = document.getElementById("coupon-banner");
-  if (!shelf && !banner) return;
 
   const { getCsrfToken, newEvent, requestJson } = window.Deskroom;
   const intervalMs = Number(data.pollIntervalMs) || 300;
   const timeoutMs = Number(data.pollTimeoutMs) || 10000;
-  const feedbackRetryMs = 300;
+  const feedbackRetryMs = 1000;
+  const feedbackKey = "deskroom.feedback.v1." + data.session;
+  const maxFeedbackAge = 10 * 60 * 1000;
+  const maxFeedbackPending = 200;
   const cacheKey = "deskroom.recommendations.v1." + data.session;
   const unknown = { pending: true, last_action_position: null };
   const detailPage = data.screen === "detail";
@@ -18,6 +20,18 @@
   let observer;
   let feedbackObserver;
   let detailLoaded = false;
+  let feedbackActive = true;
+  let feedbackSending = false;
+  let feedbackAgain = false;
+  let feedbackTimer;
+  let feedbackController;
+  let feedbackRetryDelay = feedbackRetryMs;
+  let feedbackMemory = { pending: [], dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 };
+  let feedbackLoaded = false;
+  let feedbackDirty = false;
+  let feedbackBaseline = feedbackSnapshot(feedbackMemory);
+  // Tab-scoped storage survives navigation/reload without requiring a cross-tab sender election.
+  const feedbackStorage = feedbackStorageArea();
 
   const uuid = () => newEvent().event_id;
 
@@ -34,6 +48,7 @@
   }
 
   function close() {
+    stopFeedback();
     currentVisit?.abort();
     observer?.disconnect();
     feedbackObserver?.disconnect();
@@ -100,24 +115,199 @@
     for (const node of nodes) observer.observe(node);
   }
 
-  async function sendFeedback(url, payload, visit, extraOptions = {}) {
-    if (!url || !data.session || !visit.current()) return;
-    const body = JSON.stringify(payload);
-    while (visit.current()) {
+  function feedbackStorageArea() {
+    for (const name of ["sessionStorage", "localStorage"]) {
       try {
-        await requestJson(url, {
-          method: "POST",
-          signal: visit.signal,
-          headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
-          body,
-          ...extraOptions,
-        });
-        return;
-      } catch (error) {
-        if (!visit.current() || (error.status && error.status < 500)) return;
-        await waitOrAbort(feedbackRetryMs, visit.signal);
+        const area = window[name];
+        area.setItem(feedbackKey + ".probe", "1");
+        area.removeItem(feedbackKey + ".probe");
+        return area;
+      } catch {
+        // A restricted storage area must not prevent the page from rendering.
       }
     }
+    return null;
+  }
+
+  function sameFeedbackSession() {
+    const cookie = document.cookie.match(/(?:^|;\s*)web_session_id=([^;]+)/);
+    return cookie && "web-" + cookie[1] === data.session;
+  }
+
+  function feedbackSnapshot(state) {
+    return { ids: new Set(state.pending.map(item => item.body.log_id)),
+      dropped_overflow: state.dropped_overflow, dropped_expired: state.dropped_expired,
+      rejected: state.rejected };
+  }
+
+  function loadFeedback(refresh = false) {
+    if (feedbackLoaded && !refresh) return feedbackMemory;
+    feedbackLoaded = true;
+    try {
+      if (!feedbackStorage) return feedbackMemory;
+      const raw = feedbackStorage.getItem(feedbackKey);
+      const saved = raw === null
+        ? { pending: [], dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 }
+        : JSON.parse(raw);
+      if (saved && Array.isArray(saved.pending) &&
+          ["dropped_overflow", "dropped_expired", "rejected"].every(name =>
+            Number.isSafeInteger(saved[name]) && saved[name] >= 0) &&
+          saved.pending.every(item => item && ["impression", "click"].includes(item.kind) &&
+            Number.isFinite(item.queuedAt) && item.body?.raw_session_id === data.session &&
+            typeof item.body.log_id === "string")) {
+        const baseline = feedbackSnapshot(saved);
+        if (feedbackDirty) {
+          // A bfcache page can retain unsaved additions/removals after a quota error.
+          // Merge only those changes; never resurrect its previously persisted ACKed logs.
+          const localIds = new Set(feedbackMemory.pending.map(item => item.body.log_id));
+          const pending = saved.pending.filter(item =>
+            !feedbackBaseline.ids.has(item.body.log_id) || localIds.has(item.body.log_id));
+          const savedIds = new Set(pending.map(item => item.body.log_id));
+          pending.push(...feedbackMemory.pending.filter(item =>
+            !feedbackBaseline.ids.has(item.body.log_id) && !savedIds.has(item.body.log_id)));
+          pending.sort((left, right) => left.queuedAt - right.queuedAt);
+          for (const name of ["dropped_overflow", "dropped_expired", "rejected"]) {
+            saved[name] += Math.max(0, feedbackMemory[name] - feedbackBaseline[name]);
+          }
+          saved.dropped_overflow += Math.max(0, pending.length - maxFeedbackPending);
+          saved.pending = pending.slice(0, maxFeedbackPending);
+          saved.dropped = saved.dropped_overflow + saved.dropped_expired;
+        }
+        feedbackMemory = saved;
+        feedbackBaseline = baseline;
+      }
+    } catch {
+      // Keep this page's last readable state if storage becomes unavailable.
+    }
+    return feedbackMemory;
+  }
+
+  function saveFeedback(state) {
+    state.dropped = state.dropped_overflow + state.dropped_expired;
+    feedbackMemory = state;
+    feedbackDirty = true;
+    try {
+      if (feedbackStorage) {
+        feedbackStorage.setItem(feedbackKey, JSON.stringify(state));
+        feedbackBaseline = feedbackSnapshot(state);
+        feedbackDirty = false;
+      }
+    } catch {
+      // The active page can still retry if browser storage is full.
+    }
+  }
+
+  function expireFeedback(state) {
+    const cutoff = Date.now() - maxFeedbackAge;
+    const expired = state.pending.filter(item => item.queuedAt <= cutoff);
+    const impressions = new Set(expired.filter(item => item.kind === "impression").map(item => item.body.log_id));
+    const remaining = state.pending.filter(item => item.queuedAt > cutoff &&
+      !(item.kind === "click" && impressions.has(item.body.impression_id)));
+    state.dropped_expired += state.pending.length - remaining.length;
+    state.pending = remaining;
+    saveFeedback(state);
+  }
+
+  function feedbackState() {
+    const state = loadFeedback();
+    expireFeedback(state);
+    return { pending: state.pending.length, dropped_overflow: state.dropped_overflow,
+      dropped_expired: state.dropped_expired, dropped: state.dropped, rejected: state.rejected };
+  }
+
+  function sendFeedback(url, payload, visit, extraOptions = {}) {
+    if (!url || !visit.current() || !sameFeedbackSession()) return false;
+    const state = loadFeedback();
+    expireFeedback(state);
+    if (state.pending.some(item => item.body.log_id === payload.log_id)) return true;
+    if (state.pending.length >= maxFeedbackPending) {
+      state.dropped_overflow += 1;
+      saveFeedback(state);
+      return false;
+    }
+    state.pending.push({ kind: url === data.impressionUrl ? "impression" : "click",
+      body: payload, queuedAt: Date.now(), keepalive: extraOptions.keepalive === true });
+    saveFeedback(state);
+    void drainFeedback();
+    return true;
+  }
+
+  async function drainFeedback() {
+    if (!feedbackActive || !sameFeedbackSession() || feedbackTimer !== undefined) return;
+    if (feedbackSending) { feedbackAgain = true; return; }
+    feedbackSending = true;
+    const controller = feedbackController = new AbortController();
+    try {
+      while (feedbackActive && sameFeedbackSession() && !controller.signal.aborted) {
+        let state = loadFeedback();
+        expireFeedback(state);
+        const head = state.pending[0];
+        if (!head) return;
+        const url = head.kind === "impression" ? data.impressionUrl : data.clickUrl;
+        if (!url) return;
+        let failure;
+        try {
+          const ack = await requestJson(url, { method: "POST", signal: controller.signal,
+            headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
+            body: JSON.stringify(head.body), keepalive: head.keepalive }, 6000);
+          if (ack?.log_id !== head.body.log_id) throw new Error("피드백 로그 응답을 확인할 수 없습니다.");
+        } catch (error) {
+          failure = error;
+        }
+        if (!feedbackActive || !sameFeedbackSession() || controller.signal.aborted) return;
+        const rejected = failure?.status >= 400 && failure.status < 500 &&
+          ![408, 429].includes(failure.status);
+        if (failure && !rejected) {
+          feedbackTimer = window.setTimeout(() => {
+            feedbackTimer = undefined;
+            void drainFeedback();
+          }, feedbackRetryDelay);
+          feedbackRetryDelay = Math.min(feedbackRetryDelay * 2, 30000);
+          return;
+        }
+        state = loadFeedback();
+        const remaining = state.pending.filter(item => item.body.log_id !== head.body.log_id &&
+          !(rejected && head.kind === "impression" && item.kind === "click" &&
+            item.body.impression_id === head.body.log_id));
+        if (rejected) state.rejected += state.pending.length - remaining.length;
+        state.pending = remaining;
+        saveFeedback(state);
+        feedbackRetryDelay = feedbackRetryMs;
+      }
+    } finally {
+      feedbackSending = false;
+      if (feedbackAgain) { feedbackAgain = false; void drainFeedback(); }
+    }
+  }
+
+  function stopFeedback() {
+    feedbackActive = false;
+    window.clearTimeout(feedbackTimer);
+    feedbackTimer = undefined;
+    feedbackController?.abort();
+  }
+
+  function startFeedback() {
+    // Another page in this tab may have drained the persisted queue while this one was frozen.
+    loadFeedback(true);
+    feedbackActive = true;
+    window.clearTimeout(feedbackTimer);
+    feedbackTimer = undefined;
+    void drainFeedback();
+  }
+
+  function recordImpression(visit, card, meta) {
+    if (card.reported) return true;
+    card.reported = sendFeedback(data.impressionUrl, {
+      log_id: card.impressionId, impression_id: card.impressionId,
+      request_id: meta.request_id, raw_session_id: data.session,
+      prediction_id: visit.predictionId, product_id: card.productId, position: card.position,
+      rec_model_version: meta.rec_model_version, is_fallback: meta.is_fallback,
+      feature_revision: meta.feature_revision, feature_as_of_at: meta.feature_as_of_at,
+      feature_read_at: meta.feature_read_at, interest_day_revisions: meta.interest_day_revisions,
+      interest7d_as_of_at: meta.interest7d_as_of_at,
+    }, visit);
+    return card.reported;
   }
 
   function observeCardFeedback(visit, cardNodes, meta) {
@@ -134,22 +324,7 @@
         feedbackObserver.unobserve(node);
         const card = metaByNode.get(node);
         if (!card || !data.impressionUrl) continue;
-        void sendFeedback(data.impressionUrl, {
-          log_id: card.impressionId,
-          impression_id: card.impressionId,
-          request_id: meta.request_id,
-          raw_session_id: data.session,
-          prediction_id: visit.predictionId,
-          product_id: card.productId,
-          position: card.position,
-          rec_model_version: meta.rec_model_version,
-          is_fallback: meta.is_fallback,
-          feature_revision: meta.feature_revision,
-          feature_as_of_at: meta.feature_as_of_at,
-          feature_read_at: meta.feature_read_at,
-          interest_day_revisions: meta.interest_day_revisions,
-          interest7d_as_of_at: meta.interest7d_as_of_at,
-        }, visit);
+        recordImpression(visit, card, meta);
       }
     }
 
@@ -176,6 +351,7 @@
     const nodes = cards.map(({ id, brand, category, price }, index) => {
       const position = index + 1;
       const impressionId = meta && meta.request_id ? uuid() : null;
+      const card = { productId: id, position, impressionId, reported: false };
       const link = document.createElement("a");
       link.href = shelf.dataset.productUrl.replace("RECOMMENDED_PRODUCT", id);
       const parts = [];
@@ -186,6 +362,8 @@
       if (impressionId && data.clickUrl) {
         link.addEventListener("click", () => {
           if (!visit.current()) return;
+          // A click can precede the observer callback; persist its impression first.
+          if (!recordImpression(visit, card, meta)) return;
           void sendFeedback(data.clickUrl, {
             log_id: uuid(),
             impression_id: impressionId,
@@ -201,7 +379,7 @@
       priceEl.textContent = formatPrice(price);
       const li = document.createElement("li");
       li.append(link, priceEl);
-      if (impressionId) cardNodes.push({ node: li, productId: id, position, impressionId });
+      if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
     if (!detailPage) {
@@ -263,20 +441,6 @@
 
   const delay = ms => new Promise(resolve => window.setTimeout(resolve, ms));
 
-  function waitOrAbort(ms, signal) {
-    if (signal?.aborted) return Promise.resolve();
-    return new Promise(resolve => {
-      let timer;
-      const done = () => {
-        window.clearTimeout(timer);
-        signal?.removeEventListener("abort", done);
-        resolve();
-      };
-      timer = window.setTimeout(done, ms);
-      signal?.addEventListener("abort", done, { once: true });
-    });
-  }
-
   async function reflect(visit, readCheckpoint) {
     const polling = new AbortController();
     const deadline = performance.now() + timeoutMs;
@@ -327,8 +491,10 @@
   }
 
   async function open(readCheckpoint, isCurrent, restored) {
-    if (restored && detailPage && detailLoaded) return;
+    if (restored && detailPage && detailLoaded) { startFeedback(); return; }
     close();
+    startFeedback();
+    if (!shelf && !banner) return;
     currentVisit = new AbortController();
     const signal = currentVisit.signal;
     const visit = {
@@ -375,5 +541,9 @@
     }
   }
 
-  window.Deskroom.screenRecommendations = { open, close };
+  window.Deskroom.screenRecommendations = { open, close, feedbackState };
+  window.addEventListener("pagehide", stopFeedback);
+  window.addEventListener("pageshow", startFeedback);
+  window.addEventListener("online", startFeedback);
+  startFeedback();
 })();

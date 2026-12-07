@@ -75,6 +75,66 @@ class FallbackPopularityTests(unittest.TestCase):
         self.assertTrue(self.refresh(None, live=True))
         self.assertEqual(self.cache.recommend("r")["rec_model_version"], newest)
 
+    def test_exhausted_publication_uses_image_base_without_restoring_excluded_products(self):
+        original = self.cache.recommend("image")
+        hidden_base_product = original["recommendations"][0]
+        self.publish(2, 1)
+        self.assertTrue(self.refresh("2019-11-02T12:00:00Z"))
+        response = self.cache.recommend(
+            "r", category_key="phones", current_product_id=1,
+            excluded_ids=[2, 3, 4, hidden_base_product], limit=3,
+            replay_run_id="run-a", replay_at="2019-11-02T14:00:00Z",
+        )
+        self.assertEqual(len(response["recommendations"]), 3)
+        self.assertFalse({"1", "2", "3", "4", hidden_base_product} & set(response["recommendations"]))
+        self.assertEqual(response["rec_model_version"], self.base_version)
+        self.assertEqual(response["feature_as_of_at"], original["feature_as_of_at"])
+        self.assertEqual([row["rank"] for row in response["items"]], [1, 2, 3])
+
+    def test_all_base_products_excluded_returns_one_verified_card_without_changing_cache(self):
+        original = self.cache.recommend("original", limit=200)
+        excluded = original["recommendations"]
+        for limit in (1, 10):
+            with self.subTest(limit=limit):
+                response = self.cache.recommend("all-excluded", excluded_ids=excluded, limit=limit)
+                self.assertEqual(response["recommendations"], [original["recommendations"][0]])
+                self.assertEqual(response["items"], [dict(original["items"][0], rank=1)])
+                self.assertTrue(response["is_fallback"])
+                self.assertEqual(response["rec_model_version"], original["rec_model_version"])
+                self.assertEqual(response["feature_as_of_at"], original["feature_as_of_at"])
+        self.assertEqual(self.cache.recommend("original", limit=200), original)
+
+    def test_exhausted_publication_and_base_keep_one_base_card_away_from_current_product(self):
+        original = self.cache.recommend("original", limit=200)
+        self.publish(2, 1)
+        self.assertTrue(self.refresh("2019-11-02T12:00:00Z"))
+        response = self.cache.recommend(
+            "all-excluded", category_key="phones", current_product_id=original["recommendations"][0],
+            excluded_ids=[1, 2, 3, 4, *map(int, original["recommendations"])], limit=10,
+            replay_run_id="run-a", replay_at="2019-11-02T14:00:00Z",
+        )
+        self.assertEqual(response["recommendations"], [original["recommendations"][1]])
+        self.assertEqual(response["items"], [dict(original["items"][1], rank=1)])
+        self.assertEqual(response["rec_model_version"], self.base_version)
+        self.assertEqual(response["feature_as_of_at"], original["feature_as_of_at"])
+
+    def test_single_product_base_still_returns_one_card_when_current_product_is_excluded(self):
+        from pathlib import Path
+        from fallback_popularity import PopularitySnapshot, BASE_CUTOFF
+
+        document = json.loads(Path(__file__).with_name("fallback_base.json").read_bytes())
+        document["overall"] = document["overall"][:1]
+        document["by_category"] = {}
+        raw = json.dumps(document).encode()
+        snapshot = PopularitySnapshot.load(raw, sha256(raw).hexdigest(), "base",
+                                           document["list_version"], BASE_CUTOFF)
+        cache = FallbackPopularity(snapshot)
+        product = document["overall"][0]["product_id"]
+        response = cache.recommend("only-product", current_product_id=product,
+                                   excluded_ids=[product], limit=1)
+        self.assertEqual(response["recommendations"], [product])
+        self.assertEqual(response["items"], document["overall"])
+
     def test_bad_checksum_sidecar_or_body_preserves_last_eligible_version(self):
         first, _ = self.publish(2, 1)
         self.assertTrue(self.refresh("2019-11-02T00:00:00Z"))

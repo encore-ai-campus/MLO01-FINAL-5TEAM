@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from psycopg import Error as DatabaseError
 from psycopg.errors import UniqueViolation
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 import conversion_predictions as cp
 import screen_state
@@ -25,6 +26,11 @@ class _FakeCouponViolation(UniqueViolation):
 
 
 class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(
+            screen_state, "check_redis_recovery_ready", AsyncMock(return_value="redis-test"),
+        ))
+
     def _query(self, *, pending=False, offset=5, replay_status="replaying", run_id="run-183", replay_at="2019-11-03T14:20:00Z"):
         return screen_state.ScreenQuery(
             raw_session_id="web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47",
@@ -128,6 +134,10 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         cur.fetchone = AsyncMock(side_effect=[("pred-uuid-1",), None])
         db = AsyncMock()
         db.execute = AsyncMock(return_value=cur)
+        transaction = MagicMock()
+        transaction.__aenter__ = AsyncMock()
+        transaction.__aexit__ = AsyncMock(return_value=False)
+        db.transaction = MagicMock(return_value=transaction)
 
         @asynccontextmanager
         async def fake_conn():
@@ -135,7 +145,8 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
 
         pool = SimpleNamespace(connection=fake_conn)
         req = self._request(AsyncMock(), pool=pool)
-        authorized = {"status": "applied", "session_id": "web:s1", "writer_run_id": "run-183", "can_check_coupon": True}
+        authorized = {"status": "applied", "session_id": "web:s1", "writer_run_id": "run-183",
+                      "can_check_coupon": True, "redis_run_id": "redis-test"}
 
         with patch.object(screen_state, "_state", AsyncMock(return_value=authorized)):
             first = await screen_state.screen_coupon(req, cquery)
@@ -162,6 +173,93 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as exc:
                 await screen_state.screen_coupon(req_fail, cquery)
         self.assertEqual(exc.exception.status_code, 503)
+
+    def _coupon_recovery_fixture(self, *, when, change):
+        status = {"identity": "redis-before", "error": None, "purchased": False,
+                  "shown": False, "commits": 0, "rollbacks": 0}
+        query = screen_state.CouponQuery(**self._query().model_dump(),
+                                        expected_session_id="web:s1", expected_writer_run_id="run-183")
+        store = AsyncMock()
+        store.hmget = AsyncMock(side_effect=lambda *args: ["web:s1", "run-183:0:5",
+                                                          "1" if status['purchased'] else "0"])
+
+        async def recovery(*args, **kwargs):
+            if status['error'] is not None:
+                raise status['error']
+            return status['identity']
+
+        self.enterContext(patch.object(screen_state, 'check_redis_recovery_ready', recovery))
+        self.enterContext(patch.object(screen_state, 'read_current_session', AsyncMock(side_effect=lambda *a, **k: {
+            "session_id": "web:s1", "processed_position": {"run_id": "run-183", "partition": 0, "offset": 5},
+            "last_accepted_at": "2019-11-03T14:15:00Z", "purchased": status['purchased'],
+        })))
+
+        @asynccontextmanager
+        async def transaction():
+            before = status['shown']
+            try:
+                yield
+            except BaseException:
+                status['shown'] = before
+                status['rollbacks'] += 1
+                raise
+            else:
+                status['commits'] += 1
+
+        async def update(*args):
+            status['shown'] = True
+            if when == 'sql':
+                change(status)
+            return SimpleNamespace(fetchone=AsyncMock(return_value=('prediction-205',)))
+
+        db = SimpleNamespace(transaction=transaction, execute=AsyncMock(side_effect=update))
+
+        @asynccontextmanager
+        async def connection():
+            if when == 'pool':
+                change(status)
+            yield db
+
+        request = self._request(store, pool=SimpleNamespace(connection=connection))
+        return request, query, db, status
+
+    async def test_coupon_rechecks_recovery_after_waiting_for_database_connection(self):
+        request, query, db, status = self._coupon_recovery_fixture(
+            when='pool', change=lambda state: state.update(error=screen_state.RedisNotReadyError('marker missing')),
+        )
+        result = await screen_state.screen_coupon(request, query)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertIsNone(result['prediction_id'])
+        db.execute.assert_not_awaited()
+        self.assertFalse(status['shown'])
+        self.assertEqual(status['commits'], 0)
+
+    async def test_coupon_rolls_back_if_redis_marker_transport_or_identity_changes_during_sql(self):
+        changes = [
+            lambda state: state.update(error=screen_state.RedisNotReadyError('marker missing')),
+            lambda state: state.update(error=RedisConnectionError('disconnected')),
+            lambda state: state.update(error=RedisTimeoutError('read timed out')),
+            lambda state: state.update(identity='redis-after'),
+        ]
+        for change in changes:
+            with self.subTest(change=change):
+                request, query, db, status = self._coupon_recovery_fixture(when='sql', change=change)
+                result = await screen_state.screen_coupon(request, query)
+                self.assertEqual(result['status'], 'unavailable')
+                self.assertIsNone(result['prediction_id'])
+                db.execute.assert_awaited_once()
+                self.assertFalse(status['shown'])
+                self.assertEqual((status['commits'], status['rollbacks']), (0, 1))
+
+    async def test_coupon_rolls_back_if_a_purchase_is_observed_during_sql(self):
+        request, query, db, status = self._coupon_recovery_fixture(
+            when='sql', change=lambda state: state.update(purchased=True),
+        )
+        result = await screen_state.screen_coupon(request, query)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertIsNone(result['prediction_id'])
+        self.assertFalse(status['shown'])
+        self.assertEqual((status['commits'], status['rollbacks']), (0, 1))
 
     async def test_conversion_save_reuses_duplicate_counts_conflict_and_keeps_row_on_coupon_constraint(self):
         event_id = f"web:{uuid4()}"

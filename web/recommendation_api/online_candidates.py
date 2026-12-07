@@ -8,7 +8,8 @@ import random
 from time import monotonic
 from types import MappingProxyType
 
-from online_features import OnlineFeatureReadError, read_candidate_features
+from online_features import OnlineFeatureReadError, is_redis_timeout, read_candidate_features
+from pg_retry import request_deadline
 from serving_tasks import PersonalizationSkipped
 
 
@@ -141,6 +142,12 @@ class CandidateInputs:
                     inflight.pop(key, None)
 
     async def __call__(self, request, bundle, snapshot, rows):
+        deadline = request_deadline(request, getattr(request.app.state, 'request_timeout', 4.5))
+        # Each waiter owns its deadline; shared work remains valid for other waiters.
+        async with asyncio.timeout_at(deadline):
+            return await self._read(request, bundle, snapshot, rows)
+
+    async def _read(self, request, bundle, snapshot, rows):
         state = request.app.state
         read_at = snapshot["feature_read_at"]
         excluded = list(snapshot["excluded_ids"])
@@ -213,6 +220,8 @@ class CandidateInputs:
 
         feat_key = (
             1 if live else 0,
+            snapshot['replay_run_id'],
+            snapshot.get('redis_run_id'),
             state.feature_definition_version,
             read_at_key,
             catalog_keys,
@@ -230,7 +239,8 @@ class CandidateInputs:
                     )
                     parsed = _candidate_publications(batches, read_at)
                 except (OnlineFeatureReadError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-                    raise PersonalizationSkipped("candidate_features_unavailable") from exc
+                    reason = 'redis_timeout' if is_redis_timeout(exc) else 'candidate_features_unavailable'
+                    raise PersonalizationSkipped(reason) from exc
                 frozen_batches = tuple(dict(item) for item in parsed)
                 self._lru_put(self._cand_feat_cache, self._cand_feat_cache_max, feat_key, frozen_batches)
                 return frozen_batches

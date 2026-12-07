@@ -1,6 +1,9 @@
 services:
   recommendation-api:
-    build: ./recommendation_api
+    build:
+      context: ./recommendation_api
+      additional_contexts:
+        feature_reader: ../data-pipeline/data06
     environment:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       REC_REQUEST_TIMEOUT_S: ${REC_REQUEST_TIMEOUT_S:-4.5}
@@ -12,6 +15,9 @@ services:
       CONVERSION_MODEL_DIR: /models/conversion
       REC_S3_ENDPOINT_URL: ${REC_S3_ENDPOINT_URL:-}
       REC_FEATURE_REDIS_URL: ${REC_FEATURE_REDIS_URL:-redis://redis:6379/0}
+      REC_FEATURE_REDIS_CONNECT_TIMEOUT_S: ${REC_FEATURE_REDIS_CONNECT_TIMEOUT_S:-1}
+      REC_FEATURE_REDIS_SOCKET_TIMEOUT_S: ${REC_FEATURE_REDIS_SOCKET_TIMEOUT_S:-1}
+      REC_FEATURE_REDIS_HEALTH_CHECK_INTERVAL_S: ${REC_FEATURE_REDIS_HEALTH_CHECK_INTERVAL_S:-15}
       REC_FEATURE_SENTINELS: ${REC_FEATURE_SENTINELS:-}
       REC_FEATURE_MASTER_NAME: ${REC_FEATURE_MASTER_NAME:-}
       REC_FEATURE_SENTINEL_PASSWORD: ${REC_FEATURE_SENTINEL_PASSWORD:-}

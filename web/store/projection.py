@@ -1,4 +1,5 @@
 """로컬 워커가 DB에 커밋된 담기를 Redis에 반영한다."""
+import math
 import os
 from datetime import datetime, timezone as dt_timezone
 from functools import lru_cache
@@ -58,10 +59,20 @@ return stamp
 
 @lru_cache(maxsize=1)
 def redis_client():
+    options = {}
+    for option, name, default in (
+        ('socket_connect_timeout', 'REDIS_CONNECT_TIMEOUT_S', '1'),
+        ('socket_timeout', 'REDIS_SOCKET_TIMEOUT_S', '1'),
+        ('health_check_interval', 'REDIS_HEALTH_CHECK_INTERVAL_S', '15'),
+    ):
+        value = float(os.getenv(name, default))
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f'{name} must be finite and positive')
+        options[option] = value
     return Redis.from_url(
         os.environ.get("REDIS_URL", "redis://redis:6379/0"),
-        decode_responses=True, socket_connect_timeout=1, socket_timeout=1,
-        retry=Retry(NoBackoff(), 0),
+        decode_responses=True, socket_keepalive=True,
+        retry=Retry(NoBackoff(), 0), **options,
     )
 
 

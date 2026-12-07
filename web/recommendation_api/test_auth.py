@@ -121,3 +121,28 @@ class RecommendationAuthTests(unittest.TestCase):
         self.assert_fallback(request_id, *reply)
         self.assertEqual(len(reply[2]["recommendations"]), 2)
         self.assertNotIn(initial, reply[2]["recommendations"])
+
+    def test_all_base_products_excluded_still_returns_one_card_after_redis_failure(self):
+        class WarmRegistry:
+            def pin(self):
+                return object()
+
+        async def redis_unavailable(request, payload, bundle):
+            raise RedisConnectionError("fixture")
+
+        original = self.app.state.fallback.recommend("all-products", limit=200)
+        excluded = list(map(int, original["recommendations"]))
+        with patch.multiple(self.app.state, create=True, request_bundles=WarmRegistry(),
+                            read_session_inputs=redis_unavailable, interest_item_ids=lambda _: [],
+                            rank_recommendations=lambda *_: self.fail("Redis failed before ranking")):
+            for limit in (1, 10):
+                with self.subTest(limit=limit):
+                    request_id = str(uuid4())
+                    payload = json.dumps({"excluded_ids": excluded, "current_product_id": excluded[0],
+                                          "limit": limit}).encode()
+                    reply = self.post("Bearer unit-token", request_id, payload)
+                    self.assert_fallback(request_id, *reply)
+                    self.assertEqual(reply[2]["recommendations"], [original["recommendations"][1]])
+                    self.assertEqual(reply[2]["items"], [dict(original["items"][1], rank=1)])
+                    self.assertEqual(reply[2]["rec_model_version"], original["rec_model_version"])
+                    self.assertEqual(reply[2]["feature_as_of_at"], original["feature_as_of_at"])

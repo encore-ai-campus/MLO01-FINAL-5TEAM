@@ -200,6 +200,23 @@ class FallbackPopularity:
             if product not in excluded:
                 excluded.add(product)
                 items.append(dict(row, rank=len(items) + 1))
+        if not items and snapshot is not self._base:
+            # An eligible publication can still contain only excluded products.
+            # Retry the verified image base while preserving every exclusion.
+            return self.recommend(
+                request_id, category_key=category_key, current_product_id=current_product_id,
+                excluded_ids=excluded, limit=limit, replay_run_id='base',
+            )
+        if not items:
+            # T-FB-01 requires a nonempty response even when the entire verified
+            # base is excluded. Relax exclusions only here, for one card, and
+            # still avoid the current product whenever the base has another.
+            current = str(current_product_id)
+            row = next((row for row in snapshot.overall if row["product_id"] != current),
+                       snapshot.overall[0])
+            items.append(dict(row, rank=1))
+            logger.warning("fallback_exclusions_relaxed request_id=%s excluded_count=%d",
+                           request_id, len(excluded))
         return {
             "request_id": str(request_id), "status": "fallback", "is_fallback": True,
             "rec_model_version": snapshot.version, "feature_as_of_at": snapshot.cutoff,

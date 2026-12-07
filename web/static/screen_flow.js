@@ -29,7 +29,8 @@
   const locks = window.isSecureContext === false ? null : navigator.locks;
   const sharedStorage = typeof locks?.request === "function" ? usableStorage("localStorage") : null;
   const storage = sharedStorage ?? usableStorage("sessionStorage");
-  let memory = { sequence: 0, pending: [], lastAck: null, dropped: 0, rejected: 0 };
+  let memory = { sequence: 0, pending: [], lastAck: null,
+    dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 };
   let recorded = false;
   let sending = false;
   let sendAgain = false;
@@ -62,10 +63,20 @@
 
   function load() {
     const saved = storage && storage.getItem(key);
-    return saved ? JSON.parse(saved) : memory;
+    const state = saved ? JSON.parse(saved) : memory;
+    // Older clients stored only an aggregate; retain it without inventing its cause.
+    if (state.dropped_overflow === undefined && state.dropped_expired === undefined) {
+      state.dropped_legacy ??= state.dropped ?? 0;
+    }
+    state.dropped_overflow ??= 0;
+    state.dropped_expired ??= 0;
+    state.dropped = state.dropped_overflow + state.dropped_expired;
+    state.rejected ??= 0;
+    return state;
   }
 
   function save(state) {
+    state.dropped = state.dropped_overflow + state.dropped_expired;
     if (storage) storage.setItem(key, JSON.stringify(state));
     else memory = state;
     purchaseWait?.check(state);
@@ -95,7 +106,7 @@
     if (state.purchases) state.purchases = state.purchases.filter(item => item.savedAt > cutoff);
     if (state.carts) state.carts = state.carts.filter(item => item.savedAt > cutoff);
     for (const item of expired) {
-      state.dropped += size(item);
+      state.dropped_expired += size(item);
       if (item.kind === "purchase") preservePurchase(state, item.body);
       if (item.kind === "cart") preserveCart(state, item, false);
     }
@@ -131,8 +142,10 @@
       if (roomFor(state, 1) && Number.isSafeInteger(state.sequence + 1)) {
         state.pending.push({ queuedAt: Date.now(), body: eventBody(state, newEvent(productId)) });
         sequence = state.sequence;
+      } else if (!roomFor(state, 1)) {
+        state.dropped_overflow += 1;
       } else {
-        state.dropped += 1;
+        state.rejected += 1;
       }
       save(state);
       recorded = true;
@@ -186,8 +199,10 @@
       }
       if (roomFor(state, 1) && Number.isSafeInteger(state.sequence + 1)) {
         state.pending.push({ kind: "cart", body: eventBody(state, event), queuedAt: Date.now() });
+      } else if (!roomFor(state, 1)) {
+        state.dropped_overflow += 1;
       } else {
-        state.dropped += 1;
+        state.rejected += 1;
       }
       changed = true;
     }
@@ -371,7 +386,8 @@
     }
     const count = body ? body.items.length : lines.length;
     if (!roomFor(state, count) || (!body && !Number.isSafeInteger(state.sequence + count))) {
-      state.dropped += count;
+      if (!roomFor(state, count)) state.dropped_overflow += count;
+      else state.rejected += count;
       save(state);
       throw new Error(purchaseFailure);
     }
@@ -429,7 +445,17 @@
     history.replaceState(state, "");
   }
 
-  window.Deskroom.behavior = { addCart, purchase, pagePurchase, leavePurchase };
+  function queueState() {
+    return lock("state", () => {
+      const state = load();
+      if (expire(state)) save(state);
+      return { pending: state.pending.reduce((total, item) => total + size(item), 0),
+        dropped_overflow: state.dropped_overflow, dropped_expired: state.dropped_expired,
+        dropped: state.dropped, dropped_legacy: state.dropped_legacy ?? 0, rejected: state.rejected };
+    });
+  }
+
+  window.Deskroom.behavior = { addCart, purchase, pagePurchase, leavePurchase, queueState };
   window.addEventListener("storage", event => {
     if (event.key === key && purchaseWait) purchaseWait.check(load());
   });
