@@ -599,14 +599,14 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertFalse(any("rec:feat:user:" in str(command) for command in actual_user.commands))
 
-    def test_interest_module_uses_shared_libs_module(self):
+    def test_common_interest_reader_uses_shared_libs_module(self):
         import libs.features.recommendation_interest as shared_interest
-        import online_features.interest as web_interest
+        import data06.online_features as common
+        import data06.online_features.interest as common_interest
 
-        self.assertIs(web_interest.merge_interest, shared_interest.merge_interest)
-        self.assertIs(web_interest.split_interest, shared_interest.split_interest)
-        interest_source = (Path(__file__).resolve().parent / "online_features" / "interest.py").read_text(encoding="utf-8")
-        self.assertRegex(interest_source, r"(?m)^from libs\.features\.recommendation_interest import\b")
+        self.assertIs(common_interest.merge_interest, shared_interest.merge_interest)
+        self.assertIs(common_interest.split_interest, shared_interest.split_interest)
+        self.assertIs(common.split_interest, shared_interest.split_interest)
 
     def test_web_reexports_common_public_readers_and_their_exception(self):
         import data06.online_features as common
