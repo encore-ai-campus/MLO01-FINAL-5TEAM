@@ -12,10 +12,12 @@
       </div>
     </div>
 
-    <div class="shipping-progress-card" aria-live="polite">
+    <div id="store-shipping-progress" class="shipping-progress-card" aria-live="polite"{% if not shipping.apply_krw_shipping %} hidden{% endif %}>
       <div class="shipping-progress-head">
         <p id="store-shipping-text" class="shipping-progress-text">
-          {% if shipping.is_free %}
+          {% if not shipping.apply_krw_shipping %}
+          배송비를 적용하지 않습니다.
+          {% elif shipping.is_free %}
           <strong>무료배송 혜택이 적용되었습니다 ✓</strong>
           {% else %}
           <strong>{{ shipping.remaining|intcomma }}원</strong> 추가 시 <b>무료배송</b> (100,000원 이상 무료)
@@ -71,15 +73,15 @@
     <div class="cart-summary-breakdown">
       <div class="summary-row">
         <span>총 상품금액</span>
-        <strong><span id="store-cart-total">{{ cart_total|intcomma }}</span><span class="currency">원</span></strong>
+        <strong><span id="store-cart-total">{{ cart_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
       </div>
-      <div class="summary-row">
+      <div id="store-shipping-row" class="summary-row"{% if not shipping.apply_krw_shipping %} hidden{% endif %}>
         <span>총 배송비</span>
-        <strong id="store-shipping-fee">{% if shipping.shipping_fee == 0 %}무료 (0원){% else %}+{{ shipping.shipping_fee|intcomma }}원{% endif %}</strong>
+        <strong id="store-shipping-fee">{% if not shipping.apply_krw_shipping %}적용 안 함{% elif shipping.shipping_fee == 0 %}무료 (0원){% else %}+{{ shipping.shipping_fee|intcomma }}원{% endif %}</strong>
       </div>
       <div class="cart-total">
         <span>총 결제예정금액</span>
-        <strong><span id="store-final-total">{{ shipping.final_total|intcomma }}</span><span class="currency">원</span></strong>
+        <strong><span id="store-final-total">{{ shipping.final_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
       </div>
     </div>
 
