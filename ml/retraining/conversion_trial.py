@@ -164,6 +164,11 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     })
     if truth_import is not None:
         evidence["prediction_truth_import"] = truth_import
+    evidence["model_input_issues"] = {
+        "training": training_counts["model_input_issues"],
+        "validation": validation_counts["model_input_issues"],
+        "evaluation": evaluation_counts["model_input_issues"],
+    }
     prepared = TrialInputs(spec, context, snapshot, samples, fingerprints, snapshot_data, sample,
                            eligible, validation, evaluated, evidence,
                            {"training": training_counts["status_counts"], "validation": validation_counts["status_counts"],

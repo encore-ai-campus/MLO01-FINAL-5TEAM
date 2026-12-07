@@ -89,6 +89,41 @@ class ImportTruthTest(unittest.TestCase):
         self.assertEqual(result['states'], {'pending':1})
         self.assertNotIn('confirmed_at_utc', json.loads(self.output.read_text(encoding='utf-8')))
 
+    def test_confirmation_rows_require_the_actual_requested_snapshot(self):
+        snapshot = 'snapshot-r1'
+        self.labels(dict(self.row, fixture_only=False, snapshot_id=snapshot))
+        valid = dict(self.confirm, fixture_only=False, snapshot_id=snapshot)
+        changes = [{'fixture_only': value} for value in (True, None, 0, 'false')]
+        changes += [{'snapshot_id': value} for value in ('other', None, '')]
+        for change in changes:
+            self.extra.write_text(json.dumps(dict(valid, **change)), encoding='utf-8')
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'fixture_only|snapshot_id'):
+                import_truth(self.path, 'r1', self.output, self.extra, expected_snapshot_id=snapshot)
+            self.assertFalse(self.output.exists())
+        for field in ('fixture_only', 'snapshot_id'):
+            row = {key: value for key, value in valid.items() if key != field}
+            self.extra.write_text(json.dumps(row), encoding='utf-8')
+            with self.subTest(missing=field), self.assertRaisesRegex(ValueError, 'fixture_only|snapshot_id'):
+                import_truth(self.path, 'r1', self.output, self.extra, expected_snapshot_id=snapshot)
+            self.assertFalse(self.output.exists())
+        # Other replay runs are not consumed, just as in the labels Parquet.
+        foreign = dict(valid, replay_run_id='other', snapshot_id='other', fixture_only=True)
+        self.extra.write_text('\n'.join(map(json.dumps, (foreign, valid))) + '\n', encoding='utf-8')
+        result = import_truth(self.path, 'r1', self.output, self.extra, expected_snapshot_id=snapshot)
+        self.assertEqual(result['states'], {'confirmed': 1})
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['confirmed_at_utc'],
+                         valid['confirmed_at_utc'])
+
+    def test_later_invalid_confirmation_never_publishes_partial_truth(self):
+        self.labels(dict(self.row, fixture_only=False, snapshot_id='snapshot-r1'),
+                    dict(self.row, prediction_id='p2', fixture_only=False, snapshot_id='snapshot-r1'))
+        valid = dict(self.confirm, fixture_only=False, snapshot_id='snapshot-r1')
+        invalid = dict(valid, prediction_id='p2', fixture_only=True)
+        self.extra.write_text('\n'.join(map(json.dumps, (valid, invalid))) + '\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'fixture_only'):
+            import_truth(self.path, 'r1', self.output, self.extra, expected_snapshot_id='snapshot-r1')
+        self.assertFalse(self.output.exists())
+
     def test_imported_unresolved_visit_does_not_block_other_predictions(self):
         from ml.conversion_model.data_prep.team_data import TeamSnapshot, load_samples
         from ml.conversion_model.tests.test_october_training import fixture
