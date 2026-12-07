@@ -1,0 +1,94 @@
+{
+  "host": "192.168.0.83",
+  "computer": "DESKTOP-VOE0TP7",
+  "boot_before_kst": "2026-12-07T13:02:55.5000000+09:00",
+  "model_before": {
+    "object_key": "trials/official-202-177-evaluation-20261203/conversion_model/bundles/conversion-2026.12.03-1/purchase.json",
+    "bytes": 8947,
+    "sha256": "e6d348dc36da8ee6cadac998034378025c4f2efc5ee816fc6dd36220bc9aacc3",
+    "http": 200,
+    "checked_utc": "2026-12-07T08:18:36.490129+00:00"
+  },
+  "status": "passed",
+  "reboot_requested_utc": "2026-12-07 08:18:58 UTC",
+  "boot_after_kst": "2026-12-07T17:19:09.5000000+09:00",
+  "console_user_after": null,
+  "first_ready_kst": "2026-12-07T17:19:43.3073950+09:00",
+  "readiness_samples": [
+    {
+      "Time": "2026-12-07T17:19:19.9003387+09:00",
+      "HTTP": "000"
+    },
+    {
+      "Time": "2026-12-07T17:19:23.9675686+09:00",
+      "HTTP": "000"
+    },
+    {
+      "Time": "2026-12-07T17:19:28.0084807+09:00",
+      "HTTP": "000"
+    },
+    {
+      "Time": "2026-12-07T17:19:32.0547587+09:00",
+      "HTTP": "000"
+    },
+    {
+      "Time": "2026-12-07T17:19:37.0991264+09:00",
+      "HTTP": "000"
+    },
+    {
+      "Time": "2026-12-07T17:19:40.2452747+09:00",
+      "HTTP": "503"
+    },
+    {
+      "Time": "2026-12-07T17:19:43.3073950+09:00",
+      "HTTP": "200"
+    },
+    {
+      "Time": "2026-12-07T17:19:46.3466667+09:00",
+      "HTTP": "200"
+    },
+    {
+      "Time": "2026-12-07T17:19:49.4077538+09:00",
+      "HTTP": "200"
+    },
+    {
+      "Time": "2026-12-07T17:19:52.4505395+09:00",
+      "HTTP": "200"
+    },
+    {
+      "Time": "2026-12-07T17:19:55.4990320+09:00",
+      "HTTP": "200"
+    },
+    {
+      "Time": "2026-12-07T17:19:58.5472304+09:00",
+      "HTTP": "200"
+    }
+  ],
+  "model_after": {
+    "object_key": "trials/official-202-177-evaluation-20261203/conversion_model/bundles/conversion-2026.12.03-1/purchase.json",
+    "bytes": 8947,
+    "sha256": "e6d348dc36da8ee6cadac998034378025c4f2efc5ee816fc6dd36220bc9aacc3",
+    "http": 200,
+    "checked_utc": "2026-12-07T08:20:23.934076+00:00"
+  },
+  "model_hash_match": true,
+  "manual_start_before_first_ready": false,
+  "configuration_changes": [],
+  "existing_configuration": {
+    "windows_wsl_task": {
+      "user": "Playdata",
+      "logon_type": "S4U",
+      "boot_trigger": true,
+      "keepalive": "/bin/sleep infinity",
+      "execution_time_limit": "PT0S",
+      "last_result": 2147946720,
+      "state": "Running"
+    },
+    "docker_enabled": true,
+    "rustfs_restart_policy": "unless-stopped",
+    "lan_task": {
+      "name": "RustFS LAN startup",
+      "last_result": 0
+    }
+  }
+}
