@@ -130,12 +130,28 @@ PostgreSQL 사전 확인에서는 Primary `postgresql-02`(PC 3, `.235`), 동기 
 
 | 항목 | 관측 결과 | 판정 |
 | --- | --- | --- |
-| 1. Cloudflare 공개 추천 API | `/api/recommendations/`에 HTTP 503과 “추천 API를 호출할 수 없습니다” 응답. 요청 ID `fb704002-ceda-4667-8053-978d6af6a20d`. `backend` Service의 EndpointSlice는 비어 있고 FastAPI Deployment는 없었습니다. `/store/`는 재시도에서 HTTP 200(2.278초)이었습니다. | 쇼핑몰 공개 경로 응답 확인, 추천 미통과 |
+| 1. Cloudflare 공개 추천 API | 최초 시험에서는 FastAPI Deployment가 없어 `/api/recommendations/`가 HTTP 503이었습니다. FastAPI가 Ready인 상태에서 재시험한 결과, 새 공개 주소에서 `/store/`와 `/api/recommendations/` 모두 HTTP 200이었고 추천은 대체 목록 10건을 반환했습니다. | 공개 API 응답과 대체 목록 확인. 개인화 추천은 미검증. |
 | 2. 화면 서버·API 재시작 후 데이터와 모델 유지 | 12:25:56에 `frontend` 롤링 재시작을 요청하고 12:26:13에 완료를 확인했습니다. 교체된 Django 파드에서 같은 DB의 `Product` 테이블 4행 및 상품 ID `1004767`, `1004856`, `1005115`, `4804056`가 일치했습니다. 화면 서버가 사용하는 상품 이력 전체와 FastAPI의 모델 버전은 미검증입니다. | 화면 서버의 시험 테이블 조회 확인, API 재시작 검증 대기 |
 | 4. 시연 날짜 구간 적재·재생 시작 및 준비 시간 | 기존 샘플 `nov-sample-01`은 10:52:47에 Job 시작, 10:53:42에 완료했습니다. 10배속으로 재생해 Kafka가 21건을 확인했습니다. 별도 `pct2-6h-dbd25e4b-start` 초기화 Job은 12:24:59~12:25:03에 완료했고 예정 행 수 50,754건을 기록했습니다. | 샘플 재생 55초와 별도 초기화 Job 4초 확인. 시연 대상 구간의 적재 및 전체 준비 시간은 미측정 |
 | 5. 시연 환경 가동 | 12:26:44에 `frontend`와 `cloudflared`가 각각 1/1 Ready였습니다. 같은 점검 구간에서 Kubernetes 노드 5/5 Ready를 확인했습니다. `spark-decision`, `delta-loader`, `redis-consumer`의 설정 복제 수는 0이었습니다. | 화면·터널 가동 기록 확보, 전체 시연 가동 판정 보류 |
 
 화면 재시작 로그는 관리 PC의 `outputs/rst146/demo-frontend-restart.log`에 보관했습니다. 시연 대상 구간의 준비 시간은 확정 구간 입력의 적재 시작부터 해당 재생의 첫 Kafka 발행 확인까지 같은 클라이언트에서 측정합니다. 시연 시작·종료 시각, 시작 시점의 파드 Ready 상태, 종료 시점의 Job 상태와 공개 응답을 가동 기록에 남깁니다.
+
+### Cloudflare Tunnel 재시작 검증
+
+2026-12-07에 `cloudflared` Deployment만 롤링 재시작했습니다. 재시작 전 FastAPI는 1/1 Ready였고, 기존 공개 주소로 요청한 추천 API는 대체 목록 10건을 반환했습니다.
+
+| 증빙 항목 | 결과 |
+| --- | --- |
+| 재시작 전 Quick Tunnel 주소 | `garden-obtained-affairs-unavailable.trycloudflare.com` |
+| 재시작 요청 | 14:06:21.490 KST |
+| 새 파드와 Cloudflare 연결 등록 | `cloudflared-7448dc7885-qsltr`, 14:06:33 KST |
+| 재시작 후 Quick Tunnel 주소 | `weekends-invest-differences-trading.trycloudflare.com` |
+| 관리 PC 기본 DNS 기준 공개 접속 복구 | 14:07:39.813 KST, 재시작 요청 후 **78.323초**에 쇼핑몰 HTTP 200 및 추천 응답 수신 |
+| 공개 DNS로 HTTP 상태 재확인 | 14:07:44.069 KST `/store/` HTTP 200, 14:07:45.192 KST `/api/recommendations/` HTTP 200 |
+| 공개 추천 응답 | `is_fallback=true`, 목록 10건, 버전 `pop-20191101T000000Z-r2`, 요청 ID `64f26571-073b-4c10-931f-7fd9738ba79c` |
+
+새 파드가 Cloudflare에 연결된 직후 관리 PC 기본 DNS는 새 호스트명을 해석하지 못했습니다. 기본 DNS에서 접속 가능한 시점까지 재시도해 위 복구 시간을 기록했습니다. HTTP 상태 재확인에는 공개 DNS `1.1.1.1`이 반환한 IP를 사용하고 TLS 호스트명 검증을 유지했습니다. 측정 로그는 관리 PC의 `outputs/rst146/cloudflare-retest.jsonl`에 보관했습니다. 이 시험은 공개 경로와 대체 추천 응답을 확인했습니다.
 
 ### 객체 저장소의 현재 모델 버전 전환 검증
 
