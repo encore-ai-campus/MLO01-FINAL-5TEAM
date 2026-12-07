@@ -5,18 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>{% block title %}{% endblock %} · 데스크룸</title>
-  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=199">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=cart-display-20261207">
   {% block structured_data %}{% endblock %}
   <script src="{% static 'cart_common.js' %}?v=183" defer></script>
-  <script src="{% static 'storefront.js' %}?v=cart-price-snapshot" defer></script>
-  {% if screen == 'catalog' %}<script src="{% static 'catalog_filters.js' %}" defer></script>{% endif %}
+  <script src="{% static 'storefront.js' %}?v=cart-display-20261207" defer></script>
   <script src="{% static 'screen_recommendations.js' %}?v=183" defer></script>
   <script src="{% static 'screen_flow.js' %}?v=cart-price-snapshot" defer></script>
 </head>
 <body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
       data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"
-      data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
+      data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
       data-reflection-url="{% url 'screen-reflection' %}" data-coupon-url="{% url 'screen-coupon' %}"
       data-poll-interval-ms="{{ reflection_poll_interval_ms|default:'300' }}" data-poll-timeout-ms="{{ reflection_timeout_ms|default:'10000' }}">
   <header class="site-header">

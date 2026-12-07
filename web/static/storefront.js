@@ -14,6 +14,7 @@
   const FREE_SHIPPING_THRESHOLD = 100000;
   const BASE_SHIPPING_FEE = 3000;
   const catalogAt = document.body.dataset.catalogAt || "";
+  const historicalCatalog = document.body.dataset.historicalCatalog === "true";
 
   function cartRequestUrl(path) {
     return catalogAt ? path + "?" + new URLSearchParams({ at: catalogAt }) : path;
@@ -144,16 +145,30 @@
   }
 
   function updateShippingAndSticky(total, quantity) {
-    const remaining = Math.max(0, FREE_SHIPPING_THRESHOLD - total);
-    const pct = Math.min(100, Math.round((total / FREE_SHIPPING_THRESHOLD) * 100));
-    const isFree = total >= FREE_SHIPPING_THRESHOLD;
-    const shippingFee = (total === 0 || isFree) ? 0 : BASE_SHIPPING_FEE;
+    const applyKrwShipping = !historicalCatalog && currentCart.items.every(item =>
+      (currentCart.line_details?.[item.product_id]?.price_unit
+        ?? products.get(item.product_id)?.price_unit ?? "") === "원"
+    );
+    const summaryUnit = applyKrwShipping ? "원" : "";
+    const remaining = applyKrwShipping ? Math.max(0, FREE_SHIPPING_THRESHOLD - total) : 0;
+    const pct = applyKrwShipping ? Math.min(100, Math.round((total / FREE_SHIPPING_THRESHOLD) * 100)) : 0;
+    const isFree = applyKrwShipping && total >= FREE_SHIPPING_THRESHOLD;
+    const shippingFee = (!applyKrwShipping || total === 0 || isFree) ? 0 : BASE_SHIPPING_FEE;
     const finalTotal = total + shippingFee;
 
+    for (const node of document.querySelectorAll("[data-cart-summary-unit]")) {
+      node.textContent = summaryUnit;
+    }
+    for (const id of ["store-shipping-progress", "store-shipping-row"]) {
+      const node = byId(id);
+      if (node) node.hidden = !applyKrwShipping;
+    }
     const shipText = byId("store-shipping-text");
     if (shipText) {
       shipText.replaceChildren();
-      if (isFree) {
+      if (!applyKrwShipping) {
+        shipText.textContent = "배송비를 적용하지 않습니다.";
+      } else if (isFree) {
         shipText.append(element("strong", "", "무료배송 혜택이 적용되었습니다 ✓"));
       } else {
         const strong = element("strong", "", won.format(remaining) + "원");
@@ -170,7 +185,8 @@
 
     const shipFeeNode = byId("store-shipping-fee");
     if (shipFeeNode) {
-      shipFeeNode.textContent = shippingFee === 0 ? "무료 (0원)" : "+" + won.format(shippingFee) + "원";
+      shipFeeNode.textContent = !applyKrwShipping ? "적용 안 함"
+        : shippingFee === 0 ? "무료 (0원)" : "+" + won.format(shippingFee) + "원";
     }
     const finalTotalNode = byId("store-final-total");
     if (finalTotalNode) finalTotalNode.textContent = won.format(finalTotal);
@@ -178,10 +194,12 @@
     const stickyQty = byId("store-sticky-qty");
     if (stickyQty) stickyQty.textContent = won.format(quantity);
     const stickyTotal = byId("store-sticky-total");
-    if (stickyTotal) stickyTotal.textContent = won.format(total) + "원";
+    if (stickyTotal) stickyTotal.textContent = won.format(total) + summaryUnit;
     const stickyShip = byId("store-sticky-shipping");
     if (stickyShip) {
-      stickyShip.textContent = isFree ? "무료배송" : won.format(remaining) + "원 추가 시 무료배송";
+      stickyShip.hidden = !applyKrwShipping;
+      stickyShip.textContent = !applyKrwShipping ? ""
+        : isFree ? "무료배송" : won.format(remaining) + "원 추가 시 무료배송";
     }
   }
 
@@ -199,7 +217,7 @@
     link.href = cartRequestUrl("/store/products/" + encodeURIComponent(item.product_id) + "/");
     titleWrap.append(link);
     const hasPrice = Number.isFinite(price);
-    const unit = detail?.price_unit ?? product?.price_unit ?? "원";
+    const unit = detail?.price_unit ?? product?.price_unit ?? "";
     titleWrap.append(element("span", "cart-unit-price",
       hasPrice ? "개당 " + won.format(price) + unit : "가격 정보 없음"));
 
@@ -237,6 +255,22 @@
     return row;
   }
 
+  function cartFocus() {
+    const active = document.activeElement;
+    if (!active || !cartItems?.contains(active)) return null;
+    const attr = ["data-dec", "data-inc", "data-qty-input", "data-remove"]
+      .find(name => active.hasAttribute(name));
+    return attr ? { attr, productId: active.getAttribute(attr) } : null;
+  }
+
+  function restoreCartFocus(focus) {
+    if (!focus) return;
+    const target = cartItems.querySelector(`[${focus.attr}="${CSS.escape(focus.productId)}"]`)
+      || cartItems.querySelector("[data-dec], [data-inc], [data-qty-input], [data-remove]")
+      || byId("store-cart-panel");
+    target?.focus({ preventScroll: true });
+  }
+
   function acceptCart(cart, options = {}) {
     if (!cart || !Number.isSafeInteger(cart.revision) || !Number.isSafeInteger(cart.quantity)
         || !Number.isFinite(cart.total) || cart.total < 0 || !Array.isArray(cart.items)) {
@@ -255,12 +289,15 @@
       byId("store-cart-quantity").textContent = quantityText + "개";
       byId("store-clear-cart").hidden = cart.items.length === 0;
       byId("store-cart-total").textContent = won.format(cart.total);
+      const focus = cartFocus()
+        || (document.activeElement === document.body ? options.focusTarget : null);
       cartItems.replaceChildren(...cart.items.map(cartLine));
       cartItems.hidden = cart.items.length === 0;
       byId("store-cart-placeholder").hidden = !cartItems.hidden;
       byId("store-placeholder-title").textContent = "장바구니가 비어 있습니다.";
       byId("store-placeholder-help").textContent = "원하시는 상품을 장바구니에 담아 보세요.";
       byId("store-reload-cart").hidden = true;
+      restoreCartFocus(focus);
     }
 
     updateShippingAndSticky(cart.total, cart.quantity);
@@ -419,6 +456,7 @@
       }
       return;
     }
+    const focusTarget = cartFocus();
     cartMutating = true;
     setCartMutationBusy(true);
     cartGeneration++;
@@ -434,7 +472,7 @@
         body: JSON.stringify(body),
       });
       if (result.event_id !== eventId) throw new Error("요청 결과를 확인할 수 없습니다.");
-      acceptCart(result.cart);
+      acceptCart(result.cart, { focusTarget });
       if (addStatus && (!payload.product_id || detailState?.dataset.detailProduct === payload.product_id)) {
         addStatus.textContent = message;
       }
@@ -454,6 +492,7 @@
     } finally {
       cartMutating = false;
       setCartMutationBusy(false);
+      if (document.activeElement === document.body) restoreCartFocus(focusTarget);
     }
   }
 
@@ -498,12 +537,13 @@
     const productId = input.dataset.qtyInput;
     const item = currentCart?.items.find((row) => row.product_id === productId);
     const name = products.get(productId)?.label || productId;
-    let next = Number.parseInt(input.value, 10);
-    if (!Number.isFinite(next)) {
+    const raw = String(input.value ?? "").trim();
+    const next = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(next) || next < 0 || next > 99) {
       input.value = String(item ? item.quantity : 1);
+      notify("수량은 0에서 99 사이의 정수로 입력해 주세요.");
       return;
     }
-    next = Math.max(0, Math.min(99, next));
     input.value = String(next);
     if (item && next === item.quantity) return;
     if (next === 0) {

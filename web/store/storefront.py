@@ -13,7 +13,7 @@ from django.views.decorators.http import require_GET
 from redis.exceptions import RedisError
 
 from .catalog_history import (
-    CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time,
+    CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time, history_order_columns,
 )
 from .recommendations import recommendation_screen_token
 from .views import cart_db_unavailable, cart_snapshot, establish_guest, guest_id, summarize_lines
@@ -24,10 +24,18 @@ FREE_SHIPPING_THRESHOLD = 100_000
 BASE_SHIPPING_FEE = 3_000
 
 
-def shipping_summary(total):
+def shipping_summary(total, *, price_units=(), historical_catalog=False):
+    apply_krw_shipping = not historical_catalog and all(unit == "원" for unit in price_units)
+    if not apply_krw_shipping:
+        return {
+            "summary_unit": "", "apply_krw_shipping": False,
+            "remaining": 0, "progress_pct": 0, "is_free": False,
+            "shipping_fee": 0, "final_total": total,
+        }
     remaining = max(0, FREE_SHIPPING_THRESHOLD - total)
     fee = 0 if total == 0 or remaining == 0 else BASE_SHIPPING_FEE
     return {
+        "summary_unit": "원", "apply_krw_shipping": True,
         "remaining": remaining, "progress_pct": min(100, round(total * 100 / FREE_SHIPPING_THRESHOLD)),
         "is_free": remaining == 0, "shipping_fee": fee, "final_total": total + fee,
     }
@@ -58,7 +66,8 @@ def base_context(request, screen, product=None):
         "screen": screen, "raw_session_id": f"web-{request.web_session_id}", "guest": guest,
         "catalog_at": explicit_at, "time_query": "?" + urlencode({"at": explicit_at}) if explicit_at else "",
         "initial_cart": summarize_lines([]), "cart_quantity": 0, "cart_total": 0,
-        "all_products": [], "cart_lines": [], "shipping": shipping_summary(0),
+        "all_products": [], "cart_lines": [], "historical_catalog": True,
+        "shipping": shipping_summary(0, historical_catalog=True),
         "recommendation_context": recommendation_screen_token(request, guest, screen, product),
         "reflection_poll_interval_ms": settings.REFLECTION_POLL_INTERVAL_MS,
         "reflection_timeout_ms": settings.REFLECTION_TIMEOUT_MS,
@@ -71,6 +80,9 @@ def store_context(request, screen, at, visible_products=()):
     card_map = {card["id"]: card for card in visible_products}
     try:
         snapshot = cart_snapshot(context["guest"], at=at, resolved_cards=card_map)
+        historical_catalog = bool(history_order_columns()) or any(
+            card.get("historical", False) for card in visible_products
+        )
     except DatabaseError as error:
         if not cart_db_unavailable(error):
             raise
@@ -90,7 +102,11 @@ def store_context(request, screen, at, visible_products=()):
     snapshot["total"] = total
     context.update(
         initial_cart=snapshot, cart_quantity=snapshot["quantity"], cart_total=total,
-        all_products=list(card_map.values()), cart_lines=lines, shipping=shipping_summary(total),
+        all_products=list(card_map.values()), cart_lines=lines, historical_catalog=historical_catalog,
+        shipping=shipping_summary(
+            total, price_units=(line["product"].get("price_unit", "") for line in lines),
+            historical_catalog=historical_catalog,
+        ),
         missing_prices=any(line["subtotal"] is None for line in lines),
     )
     return context
