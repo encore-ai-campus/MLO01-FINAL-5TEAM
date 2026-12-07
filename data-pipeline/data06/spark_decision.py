@@ -21,8 +21,11 @@ EVENT_OWNER_BUCKETS = 1024
 class EventOwners(StatefulProcessor):
     """Keep one session-group owner for each valid event ID within its retention window."""
 
-    def __init__(self, retention_ms):
+    def __init__(self, retention_ms, inline_metadata=False, run_id=None, live=False):
         self.retention_ms = retention_ms
+        self.inline_metadata = inline_metadata
+        self.run_id = run_id
+        self.live = live
 
     def init(self, handle):
         self.owners = handle.getMapState('event_owners', 'event_id string',
@@ -34,6 +37,11 @@ class EventOwners(StatefulProcessor):
         saved = self.clock.get()
         clock = saved[0] if saved else 0
         for row in sorted(rows, key=lambda item: (item.broker_ms, item.partition, item.offset)):
+            if self.inline_metadata:
+                group, valid_ms, reason = decision_metadata(row.event, row.event_ms, row.key,
+                    self.run_id, row.partition, row.offset, row.wire_fields, self.live)
+                row = Row(**{**row.asDict(), "decision_group": group,
+                             "valid_time_ms": valid_ms, "input_rejection": reason})
             if row.input_rejection is not None:
                 yield row
                 continue
@@ -165,7 +173,7 @@ class ActionDecisions(StatefulProcessor):
 
 
 def decision_metadata(event, event_ms, key, run_id, partition, offset, wire_fields, live):
-    payload = event.asDict() if event is not None else {}
+    payload = (event.asDict() if hasattr(event, "asDict") else dict(event or {}))
     reason = rejection_reason(payload, event_ms, key, run_id,
                               wire_fields=set(wire_fields or ()), live=live)
     group = ('invalid', partition, offset) if reason else decision_group(payload, key, run_id)
@@ -174,7 +182,7 @@ def decision_metadata(event, event_ms, key, run_id, partition, offset, wire_fiel
 
 def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_ms=DEFAULT_RETENTION_SECONDS * 1000,
               trim_shuffle_payload=False, cache_last_order=False, initial_sessions=None,
-              owner_buckets=EVENT_OWNER_BUCKETS):
+              owner_buckets=EVENT_OWNER_BUCKETS, inline_metadata=False):
     if type(owner_buckets) is not int or not 1 <= owner_buckets <= EVENT_OWNER_BUCKETS:
         raise ValueError('Event owner buckets must be an integer between 1 and 1024')
     # Only valid events advance the clock. ProcessingTime keeps late inputs visible.
@@ -182,21 +190,29 @@ def decisions(frame, allowed_lateness_ms, run_id, live=False, *, seen_retention_
         StructField('group', StringType()), StructField('valid_time_ms', LongType()),
         StructField('rejection_reason', StringType()),
     ]))
-    timed = frame.withColumn('metadata', metadata('event', 'event_ms', 'key', F.lit(run_id), 'partition', 'offset',
-                                                    F.json_object_keys('value'), F.lit(live)))
-    timed = (timed.withColumn('clock_time', F.timestamp_millis('metadata.valid_time_ms'))
-             .withColumn('decision_group', F.col('metadata.group'))
-             .withColumn('input_rejection', F.col('metadata.rejection_reason')).drop('metadata')
-             .withColumn('cross_key_duplicate', F.lit(False))
+    if inline_metadata:
+        timed = (frame.withColumn('wire_fields', F.json_object_keys('value'))
+                 .withColumn('valid_time_ms', F.lit(None).cast('long'))
+                 .withColumn('decision_group', F.lit(None).cast('string'))
+                 .withColumn('input_rejection', F.lit(None).cast('string')))
+    else:
+        timed = frame.withColumn('metadata', metadata('event', 'event_ms', 'key', F.lit(run_id),
+                    'partition', 'offset', F.json_object_keys('value'), F.lit(live)))
+        timed = (timed.withColumn('valid_time_ms', F.col('metadata.valid_time_ms'))
+                 .withColumn('decision_group', F.col('metadata.group'))
+                 .withColumn('input_rejection', F.col('metadata.rejection_reason')).drop('metadata'))
+    timed = (timed.withColumn('cross_key_duplicate', F.lit(False))
              .withColumn('owner_bucket', F.pmod(F.xxhash64(F.col(f'event.{fields.EVENT_ID}')),
                                                 F.lit(owner_buckets))))
     if trim_shuffle_payload:
         timed = timed.select('partition', 'offset', 'broker_ms', 'key', 'event', 'event_ms',
-                             'clock_time', 'decision_group', 'input_rejection', 'cross_key_duplicate', 'owner_bucket')
+                             'valid_time_ms', 'decision_group', 'input_rejection', 'cross_key_duplicate', 'owner_bucket',
+                             *(['wire_fields'] if inline_metadata else []))
     timed = timed.groupBy('owner_bucket').transformWithState(
-        EventOwners(seen_retention_ms), timed.schema, 'append', 'None')
+        EventOwners(seen_retention_ms, inline_metadata, run_id, live), timed.schema, 'append', 'None')
     if trim_shuffle_payload:
         timed = timed.drop('owner_bucket')
+    timed = timed.withColumn('clock_time', F.timestamp_millis('valid_time_ms')).drop('valid_time_ms', 'wire_fields')
     timed = timed.withColumn('clock_time', F.when(~F.col('cross_key_duplicate'), F.col('clock_time')))
     return timed.withWatermark('clock_time', '0 seconds').groupBy('decision_group').transformWithState(
         ActionDecisions(allowed_lateness_ms, seen_retention_ms, cache_last_order),
