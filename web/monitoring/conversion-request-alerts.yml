@@ -21,3 +21,32 @@ groups:
         annotations:
           summary: '같은 예측 요청의 내용이 서로 다릅니다.'
           description: '최근 5분간 같은 예측 요청의 내용 충돌이 발생했습니다. 저장된 예측을 유지합니다. 입력 생성 경로를 확인하십시오.'
+      - alert: rec_conversion_request_lag_high
+        expr: sum(rec_conversion_request_lag) > 100
+        for: 2m
+        labels:
+          severity: warning
+          issue: '225'
+        annotations:
+          summary: '예측 요청 처리 작업의 소비 밀림이 누적되고 있습니다.'
+          description: '전체 파티션의 소비 밀림 합계가 2분 이상 100건을 넘었습니다. 예측 요청 처리 작업과 구매 전환 예측 API의 처리 속도를 확인하십시오.'
+      - alert: rec_conversion_request_lag_unavailable
+        expr: min(rec_conversion_request_lag_available) == 0
+        for: 2m
+        labels:
+          severity: warning
+          issue: '225'
+        annotations:
+          summary: '예측 요청 처리 작업의 소비 밀림을 측정할 수 없습니다.'
+          description: '최소 한 개 파티션의 Kafka 끝 위치 조회가 2분 이상 실패했습니다. 브로커 연결 상태와 예측 요청 처리 작업 로그를 확인하십시오.'
+      - alert: rec_conversion_request_partition_stalled
+        expr: >-
+          (rec_conversion_request_oldest_pending_seconds > 60)
+          or (rec_conversion_request_lag > 0 and changes(rec_conversion_request_committed_offset[3m]) == 0)
+        for: 1m
+        labels:
+          severity: warning
+          issue: '225'
+        annotations:
+          summary: '예측 요청 처리 작업의 한 파티션이 멈춰 있습니다.'
+          description: '특정 파티션의 가장 오래된 대기 요청이 60초를 넘었거나 소비 밀림이 남은 상태에서 완료 위치가 3분 동안 변하지 않았습니다. 재시도 중인 앞 요청과 파티션 상태를 확인하십시오.'

@@ -479,6 +479,7 @@ class ConversionRequestWorker:
             raise RuntimeError('Kafka request positions are not increasing')
         request_id = str(uuid5(NAMESPACE_URL, f'{message.topic()}:{message.partition()}:{offset}'))
         state.pending[offset] = Pending(message, request_id)
+        state.high = max(state.high, offset + 1)
         self.metrics.increment('received_total')
 
     def update_metrics(self):
@@ -489,14 +490,16 @@ class ConversionRequestWorker:
         if states and now >= self.next_watermark:
             state = states[self.watermark_cursor % len(states)]
             self.watermark_cursor += 1
-            self.next_watermark = now + max(0.2, 5 / len(states))
+            self.next_watermark = now + max(0.2, 1.0 / len(states))
             try:
                 values = self.consumer.get_watermark_offsets(
                     TopicPartition(self.args.topic, state.number), timeout=0.1)
                 if values is None:
                     state.lag_available = 0
                 else:
-                    low, state.high = values
+                    low, high = values
+                    floor = max(state.committed, (next(reversed(state.pending)) + 1) if state.pending else 0)
+                    state.high = max(high, floor)
                     state.lag_available = 1
                     if state.committed < low:
                         raise RuntimeError('Unfinished requests expired from Kafka retention')
@@ -508,6 +511,7 @@ class ConversionRequestWorker:
         self.metrics.snapshot({
             'lag': {state.number: max(0, state.high - state.committed) for state in states},
             'lag_available': {state.number: state.lag_available for state in states},
+            'committed_offset': {state.number: state.committed for state in states},
             'buffered': {state.number: len(state.pending) for state in states},
             'oldest_pending_seconds': {state.number: max((now - r.received_at for r in state.pending.values()
                                                          if not r.complete), default=0) for state in states},
