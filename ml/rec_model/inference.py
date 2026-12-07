@@ -95,6 +95,7 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
         'rec_model_version': rec_model_version, 'retriever_version': relations.version,
         'ranker_version': ranker_version if mode == 'hybrid' else None,
         'ranking_mode': ranking_mode,
+        'candidate_count': len(query['items']), 'feature_count': query['features'].shape[1],
         'items': [{'item_id': item, 'rank': rank, 'reason': item_reason(query['sources'][item])}
                   for rank, item in enumerate(items, 1)],
     }
