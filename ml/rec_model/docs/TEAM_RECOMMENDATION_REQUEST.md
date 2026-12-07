@@ -25,6 +25,28 @@
 
 규칙순과 LightGBM 결합순 모두 위에서 처음 일치하는 문구 한 개를 반환한다. 인식할 수 있는 출처가 하나도 없으면 오류로 처리한다.
 
+## 220번 평가 결과를 서비스 순위에 연결하기
+
+검수된 비교 결과는 [서비스 선택 함수](../serving_selection.py)의 `prepare_selection`에 보고서 SHA-256과 실제 모델 폴더를 전달해 서비스 순위 선택 자료로 만든다. 같은 모델·학습 정책·학습 코드·입력 버전·기준값을 대조하고 T-RET-05를 재판정한다. `keep_rules`는 `mode=rules`, `recommend_hybrid`는 `mode=hybrid`다. 학습한 `policy.json`의 `demo_ranking_mode`나 저장 모델·학습 보고서 체크섬은 바꾸지 않는다.
+
+호출자는 검수한 선택 파일을 `read_selection(path, expected_sha256)`으로 읽고, 요청에 고정한 모델·정책 SHA-256과 관계표 버전을 `rank_selected_team_request`에 전달한다. 이 함수는 기존 `rank_team_request`의 규칙순 또는 결합순을 선택한다. 다른 모델·정책·관계표용 선택 자료와 호출자가 덮어쓴 `mode`는 후보 조회 전에 거부한다. 선택 자료가 없거나 잘못되면 결합순을 임의 선택하지 않고 오류를 반환하므로 API의 기존 대체 응답 절차를 사용한다.
+
+```python
+from ml.rec_model.serving_selection import read_selection, rank_selected_team_request
+
+selection = read_selection(selection_path, reviewed_selection_sha256)
+result = rank_selected_team_request(
+    selection, state, event, relations,
+    model_sha256=pinned_model_sha256, policy_sha256=pinned_policy_sha256,
+    rec_model_version=pinned_rec_version, ranker_version=pinned_ranker_version,
+    booster=loaded_ranker, **request_inputs,
+)
+```
+
+`keep_rules`는 LightGBM 점수를 호출하지 않는다. 응답의 `ranking_mode`는 `cart_recent_purchase_popularity`, `ranker_version`은 `None`이며 추천 목록·이유·묶음 버전·관계표 버전은 실제 사용한 값이다. `candidate_count`와 `feature_count`는 순위 방식과 관계없이 실제 후보 행렬에서 계산한다. 후보가 10개 미만이면 그만큼, 10개를 넘으면 상위 10개를 반환한다.
+
+**팀 API 연결은 미확인이다.** 이 보완 기준 dev의 `web/recommendation_api/online_ranking.py`는 `mode="hybrid"`를 명시하고 후보·입력 수를 예측기 호출에서 센다. 이 호출을 위 선택 경로에 연결하고 응답·기록에 실제 `ranking_mode`와 후보·입력 수를 사용해야 한다. 학습 정책의 LightGBM 표기는 그대로 유효하므로 이를 규칙순으로 고쳐 로더 검사를 우회하지 않는다. 이번 소스 변경은 ML 범위이며 API 소스·공용 배포 설정을 변경하지 않는다. ML 함수 시험 통과를 실제 팀 API 반영·로그 확인 완료로 표시하지 않는다.
+
 ## 재구성과 검증
 
 모델의 `items[].item_id`는 정수이고 `rank`는 1부터 시작한다. 팀 API 경계에서 상품 ID를 문자열로 직렬화한다. 화면에서 실제로 보인 상품만 노출 로그의 `product_id`·`position`과 대조한다.
