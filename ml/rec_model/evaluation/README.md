@@ -58,12 +58,14 @@ python -B -m ml.rec_model.evaluation.generate_rankings --frozen frozen220 --mode
 ### 채점과 판정
 
 ```text
-python -B -m ml.rec_model.evaluation.ranking_modes --frozen frozen220 --rules rankings220/rules.jsonl --hybrid rankings220/hybrid.jsonl --evidence rankings220/comparison-evidence.json --model-folder completed177 --repeats 1000 --seed 20261116 --output ranking-comparison.json
+python -B -m ml.rec_model.evaluation.ranking_modes --frozen frozen220 --rules rankings220/rules.jsonl --hybrid rankings220/hybrid.jsonl --evidence rankings220/comparison-evidence.json --model-folder completed177 --events events.sqlite --relations neighbors.json --interest-batches interest-batches.json --repeats 1000 --seed 20261116 --output ranking-comparison.json
 ```
 
 `ranking_modes`는 기존 공통 채점 함수와 사용자 단위 재표집을 재사용한다. 후보·요청·사용자·세션·시각·정답·입력 해시가 다르거나, 누락·중복 요청, 모델·상품 관계 테이블·입력 코드의 불일치가 있으면 실패한다. 177번 `lineage.validate_bundle_lineage`를 사용하므로 기존 오프라인 모델의 버전 표기를 바꿔 대신 사용하지 않는다. 입력 표본은 학습 모델과 같은 공식 명단 버전·해시여야 한다.
 
-출력은 NDCG@10·Recall@10과 결합순에서 규칙순을 뺀 차이, 사용자 단위 95% 신뢰구간, 요청·사용자 수, 증빙 해시와 T-RET-05 판정이다. 고정 명세의 기준은 `ml/retraining/targets.json`과 같아야 한다. NDCG 차이 구간 하한이 0보다 크고 Recall 하락이 1%p 이내면 `recommend_hybrid`, 그렇지 않거나 정답 보유 사용자가 2명 미만이면 `keep_rules`이다. 판정 결과로 서비스 설정을 바꾸지 않는다.
+비교 명령에도 순위 생성 때 읽은 `--events`, `--relations`, `--interest-batches`를 필수로 전달한다. 행동 자료와 연결된 `.manifest.json`, 상품 관계 테이블, 관심 목록의 실제 SHA-256을 생성 증빙의 `event_db_sha256`·`event_manifest_sha256`·`relation_sha256`·`interest_batches_sha256`과 대조한다. 행동 자료와 관계표는 고정 요청 명세의 `sources.index_sha256`·`relations.source_json_sha256`과도 같아야 한다. 누락·불일치 또는 채점 중 변경이 있으면 실패하고 결과 파일을 만들지 않는다. 원본 파일이나 기존 생성 증빙의 해시를 새 값으로 덮어써 맞추지 않는다.
+
+출력은 NDCG@10·Recall@10과 결합순에서 규칙순을 뺀 차이, 사용자 단위 95% 신뢰구간, 요청·사용자 수, 증빙 해시와 T-RET-05 판정이다. 고정 명세의 기준은 `ml/retraining/targets.json`과 같아야 한다. 최소 표본은 같은 설정의 `T-RET-02.rec_purchase_requests`를 읽는다. 현재 값은 **구매 정답이 있는 요청 100건 이상**이며 전체 요청 수가 아니다. 100건 미만이면 지표가 좋아도 `keep_rules`, 사유는 `insufficient_requests`(표본 부족)다. 최소 건수 이상이고 정답 보유 사용자 2명 이상에서 NDCG 차이 구간 하한이 0보다 크며 Recall 하락이 1%p 이내일 때만 `recommend_hybrid`다. 나머지는 `keep_rules`이며, 최소 건수·실제 건수·통과 여부도 `T-RET-05.criteria`에 남긴다. 판정 결과로 서비스 설정을 바꾸지 않는다.
 
 로컬 과거 재생은 별도 브라우저 구매 입력이 없어 빈 목록을 가정한다. 실제 팀 API와 당시 모델·상품 관계 테이블 준비 시각은 `unverified`로 남긴다. 새 177번 모델이 아직 없으면 생성·T-RET-05 판정은 미확인이다. MLflow 실제 등록은 이 로컬 비교의 선행 조건이 아니다.
 

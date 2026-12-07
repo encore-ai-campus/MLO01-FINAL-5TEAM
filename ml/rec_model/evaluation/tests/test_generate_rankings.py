@@ -95,8 +95,9 @@ class GenerateRankingsTests(unittest.TestCase):
         self.assertEqual(proof['team_api_validation'],'unverified')
         self.assertEqual(before,{p:generator.digest(p) for p in before})
         result=ranking_modes.compare(self.frozen,self.output/'rules.jsonl',self.output/'hybrid.jsonl',
-                                     self.output/'comparison-evidence.json',self.model,10,42)
-        self.assertEqual(result['T-RET-05']['reason'],'insufficient_users')
+                                     self.output/'comparison-evidence.json',self.model,10,42,
+                                     events=self.database,relations=self.relations,interest_batches=self.batches)
+        self.assertEqual(result['T-RET-05']['reason'],'insufficient_requests')
         with self.assertRaises(FileExistsError):self.generate()
 
     def test_identical_candidates_can_have_distinct_rankings_without_feature_changes(self):
