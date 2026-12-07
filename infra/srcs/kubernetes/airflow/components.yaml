@@ -133,7 +133,8 @@ spec:
           volumeMounts:
             - *auth
             - *shared
-            - &dags {name: dags, mountPath: /opt/team-dags, readOnly: true}
+            - &dags {name: dags, mountPath: /opt/team-dags/common_model_retraining.py, subPath: common_model_retraining.py, readOnly: true}
+            - &backupDag {name: dags, mountPath: /opt/team-dags/rustfs_d_backup_daily.py, subPath: rustfs_d_backup_daily.py, readOnly: true}
         - name: scheduler
           image: *image
           imagePullPolicy: IfNotPresent
@@ -158,6 +159,7 @@ spec:
           volumeMounts:
             - *shared
             - *dags
+            - *backupDag
             - {name: executor, mountPath: /opt/airflow/executor, readOnly: true}
             - {name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
         - name: dag-processor
@@ -169,8 +171,14 @@ spec:
             requests: {cpu: 35m, memory: 333Mi}
           volumeMounts:
             - *dags
+            - *backupDag
             - *shared
+            - {name: backup-discord, mountPath: /run/backup-discord, readOnly: true}
       volumes:
+        - name: backup-discord
+          secret:
+            secretName: airflow-backup-discord
+            items: [{key: url, path: url}]
         - name: dags
           configMap: {name: airflow-dag}
         - name: executor

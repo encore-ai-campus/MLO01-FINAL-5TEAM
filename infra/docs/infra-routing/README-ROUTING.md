@@ -12,6 +12,9 @@
 | Docker 이미지 빌드 | [`Dockerfile`](../../srcs/support/compatibility/Dockerfile) | [경로와 역할](support/compatibility/Dockerfile.md) |
 | Spark 패키지 목록 | [`requirements.txt`](../../srcs/support/compatibility/requirements.txt) | [경로와 역할](support/compatibility/requirements.txt.md) |
 | Airflow 패키지 목록 | [`airflow/requirements.txt`](../../srcs/support/compatibility/airflow/requirements.txt) | [경로와 역할](support/compatibility/airflow/requirements.txt.md) |
+| 백업·재학습 DAG | [dag.yaml](../../srcs/kubernetes/airflow/dag.yaml) | [경로와 역할](kubernetes/airflow/dag.yaml.md) |
+| 백업 태스크 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/backup/Dockerfile) | [경로와 역할](kubernetes/airflow/backup/Dockerfile.md) |
+| 백업 PC 실행기 | [run-backup.ps1](../../srcs/kubernetes/airflow/backup/run-backup.ps1) | [경로와 역할](kubernetes/airflow/backup/run-backup.ps1.md) |
 | 개발 서비스 정의 | [`compose.yaml`](../../srcs/support/compatibility/compose.yaml) | [경로와 역할](support/compatibility/compose.yaml.md) |
 | 통합 검사 서비스 | [`compose.integration.yaml`](../../srcs/support/compatibility/compose.integration.yaml) | [경로와 역할](support/compatibility/compose.integration.yaml.md) |
 | pgvector 초기화 | [`init-vector.sql`](../../srcs/support/compatibility/init-vector.sql) | [경로와 역할](support/compatibility/init-vector.sql.md) |

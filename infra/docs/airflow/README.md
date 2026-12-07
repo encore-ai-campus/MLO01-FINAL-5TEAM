@@ -1,4 +1,26 @@
-# Airflow 재학습 DAG
+# Airflow 재학습·D드라이브 백업 DAG
+
+## D드라이브 일일 백업
+
+`rustfs_d_backup_daily`는 서울 시각 00:00에 백업 PC `DESKTOP-TTAAHQ4`를 호출한다. 최초 활성화 때 가장 최근 자정 회차를 한 번 실행하고 이후 하루 한 번 실행한다. 동시 실행은 한 건이며 실패 후 자동 재시도는 없다.
+
+1. `default/airflow`가 [DAG 설정](../../srcs/kubernetes/airflow/dag.yaml)을 읽는다. `backup_and_verify`만 Docker Hub의 `seonghyeonjo2/final-project:airflow-backup-ssh-v1` 이미지를 digest로 고정해 사용한다. [백업 이미지 정의](../../srcs/kubernetes/airflow/backup/Dockerfile)
+2. 작업 파드는 `default/airflow-backup-ssh`의 전용 키와 `known_hosts`로 `Playdata@192.168.0.240`에 접속한다. Windows OpenSSH에서 이 공개키의 고정 명령을 `C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoLogo -NoProfile -NonInteractive -File C:/ProgramData/ssh/airflow-d-backup.ps1`로 지정한다. 공개키에는 `restrict`를 적용한다. 실행기가 다시 컨트롤 플레인에 표준입력을 보낼 때는 해당 프로세스에서만 Git for Windows의 SSH를 사용한다. [Windows 실행기 원본](../../srcs/kubernetes/airflow/backup/run-backup.ps1)
+3. 데이터팀의 실행 디렉터리는 백업 PC의 `C:\Users\Playdata\Documents\ChatGPT\final_project`다. `rustfs-d-backup/run_once.py`가 D드라이브에 사본을 만들고 별도 복원본을 검증한다. 종료 코드 0, 이번 실행에서 갱신된 `rustfs-d-backup/scripts/verification.json`의 `passed=true` 및 `snapshot_id`를 확인해야 태스크가 성공한다. Airflow 태스크 로그에서 `backup_exit=0`, 백업 경로와 스냅샷 ID를 확인한다.
+4. 실패 시 DAG 프로세서가 `default/airflow-backup-discord`의 `url`을 읽어 팀 Discord에 알린다. 원본 수신처는 `kube-system/team5-discord-webhook`이며 수신처 교체 시 두 Secret을 함께 갱신한다. 수동 트리거 설정 `{"alert_test":true}`는 Windows에서 백업 시작 전에 코드 42로 종료하여 실제 실패 콜백을 시험한다. Discord 메시지 ID는 DAG 프로세서 로그의 `backup_failure_discord_message_id`에서 찾는다.
+
+이미지 변경 시 새 태그를 push하고 [dag.yaml](../../srcs/kubernetes/airflow/dag.yaml)의 `IMAGE` 태그·digest를 함께 변경한다. ConfigMap은 두 DAG 키를 함께 적용한다. 서버는 파일 단위 `subPath`를 사용한다. [components.yaml](../../srcs/kubernetes/airflow/components.yaml) 적용으로 새 파드가 이미 뜬 경우 두 DAG 파일의 내용을 확인한다. ConfigMap만 변경한 경우에는 활성 태스크가 끝난 후 `kubectl rollout restart deployment/airflow`로 마운트를 갱신하고 `kubectl rollout status deployment/airflow`를 확인한다.
+
+### 12월 7일 운영 검증
+
+| 항목 | 확인 결과 (KST) |
+|---|---|
+| 정기 호출 | `scheduled__2026-12-06T15:00:00+00:00`은 12월 7일 자정 회차다. 최초 활성화 후 첫 시도에서 Windows 기본 SSH의 표준입력 대기로 실패했다. 실행기에 Git SSH를 지정하고 같은 회차의 두 번째 시도가 21:40:26~21:45:21에 성공했다. |
+| 백업·복원 | 태스크 로그 `backup_exit=0`, PC 보고서 `passed=true`, 검사 항목 8개, 별도 복원 경로 존재를 대조했다. 스냅샷은 `D:\team5-backup\snapshots\971edd624f742ab20188f24c7d7fca723e82f6a85457cc8d9091b120009b5894`에 있다. |
+| 실패 알림 | `manual__backup_alert_check_20261207T2134`에서 고정 명령이 42로 종료했다. DAG가 실패했고 Discord가 시험 메시지 ID `1579476416888836158`을 반환했다. |
+| 다음 실행 | 검증 시 스케줄러에 저장된 다음 실행 시각은 12월 8일 00:00이었다. Airflow 화면에서 DAG 이름 `rustfs_d_backup_daily`와 위 실행 ID로 찾을 수 있다. |
+
+## 재학습
 
 Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 공통 팩토리로 등록합니다. 추천과 구매 전환 모델이 같은 스냅샷·품질 감사·재생 마감 시각을 사용합니다. DAG 실행은 한 번에 1개, 전체 17개 태스크 중 실행 가능한 태스크도 한 번에 1개입니다. 두 모델 사이의 고정 선후 순서는 지정하지 않습니다. [DAG 원본](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/mlops/retraining_dag.py) · [모델 태스크](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/ml/retraining/airflow_tasks.py)
 
