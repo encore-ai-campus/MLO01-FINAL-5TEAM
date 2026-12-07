@@ -31,7 +31,7 @@ def identity(row):
     return ids
 
 
-def read_confirmations(path, run_id):
+def read_confirmations(path, run_id, *, expected_snapshot_id=None):
     confirmations = {}
     if path is None:
         return confirmations
@@ -40,6 +40,11 @@ def read_confirmations(path, run_id):
             row = json.loads(line)
             if (row['source'], row['replay_run_id']) != ('replay', run_id):
                 continue
+            if ((expected_snapshot_id is not None or 'fixture_only' in row)
+                    and row.get('fixture_only') is not False):
+                raise ValueError('Confirmation fixture_only must be false for actual training truth')
+            if expected_snapshot_id is not None and row.get('snapshot_id') != expected_snapshot_id:
+                raise ValueError('Confirmation snapshot_id differs from the requested snapshot')
             prediction, session, user = identity(row)
             if prediction in confirmations:
                 raise ValueError('Duplicate confirmation for the same prediction')
@@ -61,7 +66,7 @@ def import_truth(labels, run_id, output, confirmations=None, *, visits=None, vis
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     inputs = {path: digest(path) for path in (labels, confirmations) if path is not None}
-    extra = read_confirmations(confirmations, run_id)
+    extra = read_confirmations(confirmations, run_id, expected_snapshot_id=expected_snapshot_id)
     seen, statuses = set(), Counter()
     checked_closes = 0
     with staging_directory(output.parent) as stage, pq.ParquetFile(labels) as parquet:

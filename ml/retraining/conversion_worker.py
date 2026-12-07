@@ -113,6 +113,8 @@ class ConversionWorker:
     def compare(self, context, candidate):
         root, prepared, _, fixed = self.prepared(context)
         self.identity(context, candidate)
+        comparison_inputs = {'evaluation_rows_sha256': trial.rows_hash(prepared.evaluation),
+                             'candidate_model_sha256': digest(root / 'candidate/logistic.json')}
         path = root / "comparison.json"
         if path.exists():
             record = read_json(path)
@@ -120,6 +122,8 @@ class ConversionWorker:
             expected_text = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False)+"\n"
             if record["report_sha256"] != digest_json(report) or path.read_text(encoding="utf-8") != expected_text:
                 raise ValueError("Comparison file changed")
+            if any(record.get(key) != value for key, value in comparison_inputs.items()):
+                raise ValueError("Comparison inputs differ from the current evaluation or candidate")
         else:
             report = trial.compare(prepared.evaluation, prepared.source, fixed, root / "candidate/logistic.json",
                 context["evaluation_period_utc"], context["targets"]["T-RET-04"],
@@ -130,7 +134,7 @@ class ConversionWorker:
             trial.verify_inputs(prepared)
             trial.baseline_models(prepared.spec)
             self.identity(context, candidate)
-            pin(path, {"report": report, "report_sha256": digest_json(report)})
+            pin(path, {"report": report, "report_sha256": digest_json(report), **comparison_inputs})
         self.decision(context, candidate, report)
         return report
 

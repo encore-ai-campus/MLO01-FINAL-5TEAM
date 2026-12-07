@@ -40,7 +40,8 @@ class ConversionWorkerTest(unittest.TestCase):
         truth = [json.loads(line) for line in (self.snapshot/'truth.jsonl').read_text().splitlines()]
         visits = {r['session_id']:r for r in [json.loads(line) for line in (self.snapshot/'visits.jsonl').read_text().splitlines()]}
         self.labels, self.confirmations = self.root/'labels.parquet', self.root/'times.jsonl'
-        shutil.copyfile(self.snapshot/'truth.jsonl', self.confirmations)
+        self.confirmations.write_text(''.join(json.dumps({**row, 'fixture_only': False,
+            'snapshot_id': self.request['snapshot_id']}) + '\n' for row in truth), encoding='utf-8')
         pq.write_table(pa.Table.from_pylist([
             {**{key:r[key] for key in ('source','replay_run_id','user_id','prediction_id','label')},
              'visit_id':r['session_id'], 'visit_closed_at':visits[r['session_id']]['ended_at_utc'],
@@ -139,6 +140,58 @@ class ConversionWorkerTest(unittest.TestCase):
         self.assertEqual(self.fit.call_count,1)
         root, _ = self.worker.identity(self.context,candidate)
         self.assertTrue((root/'candidate/files.json').is_file())
+
+    def test_comparison_retry_binds_current_evaluation_and_candidate_hashes(self):
+        candidate = self.trained()
+        self.worker.compare(self.context, candidate)
+        root, prepared, _, _ = self.worker.prepared(self.context)
+        path = root/'comparison.json'
+        original = read_json(path)
+        self.assertEqual(original['evaluation_rows_sha256'], trial.rows_hash(prepared.evaluation))
+        self.assertEqual(original['candidate_model_sha256'], digest(root/'candidate/logistic.json'))
+        for field in ('evaluation_rows_sha256', 'candidate_model_sha256'):
+            for value in ('0'*64, None):
+                changed = deepcopy(original)
+                if value is None:
+                    changed.pop(field)
+                else:
+                    changed[field] = value
+                write_json(path, changed)
+                with self.subTest(field=field, value=value), patch.object(trial, 'compare') as scoring:
+                    with self.assertRaisesRegex(ValueError, 'Comparison inputs'):
+                        self.worker.compare(self.context, candidate)
+                    scoring.assert_not_called()
+        write_json(path, original)
+        self.assertEqual(self.worker.compare(self.context, candidate), original['report'])
+
+    def test_comparison_retry_rejects_current_evaluation_values_changed_in_memory(self):
+        candidate = self.trained()
+        self.worker.compare(self.context, candidate)
+        original_prepared = self.worker.prepared
+        def changed_input(context):
+            root, prepared, selected, fixed = original_prepared(context)
+            prepared.evaluation = deepcopy(prepared.evaluation)
+            prepared.evaluation[0]['price'] += 1
+            return root, prepared, selected, fixed
+        with patch.object(self.worker, 'prepared', side_effect=changed_input), \
+                patch.object(trial, 'compare') as scoring:
+            with self.assertRaisesRegex(ValueError, 'Comparison inputs'):
+                self.worker.compare(self.context, candidate)
+            scoring.assert_not_called()
+
+    def test_comparison_retry_rejects_changed_candidate_even_with_a_saved_report(self):
+        candidate = self.trained()
+        self.worker.compare(self.context, candidate)
+        root, _ = self.worker.identity(self.context, candidate)
+        path = root/'candidate/logistic.json'
+        original = path.read_bytes()
+        path.write_bytes(original + b'\n')
+        with patch.object(trial, 'compare') as scoring:
+            with self.assertRaisesRegex(ValueError, 'Candidate files'):
+                self.worker.compare(self.context, candidate)
+            scoring.assert_not_called()
+        path.write_bytes(original)
+        self.worker.compare(self.context, candidate)
 
     def test_completed_comparison_publication_survives_response_loss_without_rescoring(self):
         candidate = self.trained()

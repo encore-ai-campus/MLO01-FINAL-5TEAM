@@ -205,13 +205,13 @@ python -B -m unittest discover -s ml/retraining/tests -p "test_*.py"
 | `ML_RETRAINING_OUTPUT_ROOT` | 공통 태스크가 읽는 절대 경로. `run_id/conversion_model/`에 입력 검사·후보·비교·등록 명세를 저장한다. |
 | `ML_CONVERSION_VALIDATION_FACTORY` | 실제 구매 피처 정의와 후보별 서비스 검수 결과를 반환하는 ML 확인 어댑터. `live_feature_version(context)`, `serving_validation_passed(context, candidate, registration)`을 제공한다. 없거나 미확인이면 교체를 보류한다. |
 
-`training_input`은 정답 원본과 확정 시각, 스냅샷·Delta 버전·공용 표본 해시를 대조하고 `trained=false`, `published=false`인 입력 검사 기록을 남긴다. 준비 이후 입력·현재 모델·코드·후보 파일이 바뀌면 중단한다. 후보 모델·보고서·파일 명세는 같은 폴더로 한 번에 공개하고, 비교 보고서와 내용 해시는 단일 JSON으로 원자 공개한다. 저장 직후 응답을 잃어도 완료된 동일 실행의 재시도는 파일을 검수해 학습·비교를 재사용한다. 저장 완료 전 중단된 학습의 이어 학습은 제공하지 않으며, 손상된 공개 결과를 자동으로 덮어쓰지 않는다.
+`training_input`은 정답 원본과 확정 시각, 스냅샷·Delta 버전·공용 표본 해시를 대조하고 `trained=false`, `published=false`인 입력 검사 기록을 남긴다. 준비 이후 입력·현재 모델·커밋 값·후보 파일이 바뀌면 중단한다. 소스 파일 내용을 직접 검사하는 것은 아니므로 실행 이미지의 실제 커밋 값을 제공해야 한다. 후보 모델·보고서·파일 명세는 같은 폴더로 한 번에 공개하고, 비교 보고서와 내용 해시는 단일 JSON으로 원자 공개한다. 저장 직후 응답을 잃어도 완료된 동일 실행의 재시도는 파일을 검수해 학습·비교를 재사용한다. `comparison.json`의 `evaluation_rows_sha256`과 `candidate_model_sha256`은 현재 평가 행과 후보 파일 해시가 같아야 한다. 누락·불일치하는 과거 비교 결과는 덮어쓰거나 재사용하지 않는다. 저장 완료 전 중단된 학습의 이어 학습은 제공하지 않으며, 손상된 공개 결과를 자동으로 덮어쓰지 않는다.
 
 평가 보고서의 현재·후보 번호는 실제 비교 파일 해시와 구분한 배포 버전으로 176번 계약에 연결한다. 판정이 `candidate`일 때만 기존 `register_trial(shared=True)`을 호출하며 `production`이 바뀌지 않았는지 확인한다. 현재 서비스 버전과 피처 정의는 기존 인프라 게시기를 통해 읽는다. S3 현재 버전 게시·공유 잠금·복구는 인프라가 맡는다.
 
 `python -B -m unittest ml.retraining.tests.test_conversion_worker ml.retraining.tests.test_conversion_truth_input`은 합성 자료와 저장된 가상 모델을 사용하며 학습·외부 등록은 모의한다. 201번 인계 14행(확정 5·미확정 4·제외 5)은 로컬 경계 시험 자료이고 실제 DAG 한 주기의 정답표가 아니다. 실제 201번 정답·스냅샷 대조와 188번 DAG의 정상·품질 실패 실행은 남아 있다. 실제 재학습·등록은 별도 승인 후 수행한다.
 
-203번 제출은 구매 처리 작업·정답 Parquet 입력 변환·공통 학습 단계 분리·미확정 세션 처리와 해당 시험·이 문서의 8파일이다. 177번의 구매 학습·평가 소스가 선행 기준이다. 다른 담당자의 DAG·정답 생성·게시 구현은 수정하지 않는다.
+203번 ML 수정 범위는 구매 처리 작업·정답 Parquet 입력 변환·공통 학습 단계 분리·미확정 세션 처리와 해당 시험·문서다. 177번의 구매 학습·평가 소스가 선행 기준이다. 다른 담당자의 DAG·정답 생성·게시 구현은 수정하지 않는다.
 
 ### 예측별 정답표로 구매 학습 입력 확인
 
@@ -231,7 +231,9 @@ python -m ml.retraining.conversion_trial --spec run.json --snapshot team-export 
 
 학습 전 검사는 정답 Parquet에 snapshot_id·fixture_only 열을 필수로 요구한다. 대상 replay_run_id 행 모두가 요청의 snapshot_id와 같고 fixture_only가 JSON 불리언 false에 해당해야 한다. 누락·NULL·다른 스냅샷·시험 전용 true는 학습 전에 중단한다. 다른 재생 실행의 행은 대상에서 제외한다. 변환 중 거부되면 truth.jsonl 일부를 게시하지 않는다.
 
-현재 데이터 출력의 complete_before_utc는 처리 완료 경계이며 정답이 실제 사용 가능해진 시각을 대신하지 않는다. confirmed_at_utc 또는 같은 실행·예측·세션·사용자의 검증된 confirmations가 없으면 final도 pending으로 남긴다. 사용 가능한 두 정답 집합이 부족하면 학습을 중단하며 임의 시각을 생성하지 않는다. ML_CONVERSION_CONFIRMATIONS에는 확보한 실제 기록만 지정한다.
+현재 데이터 출력의 complete_before_utc는 처리 완료 경계이며 정답이 실제 사용 가능해진 시각을 대신하지 않는다. confirmed_at_utc 또는 같은 실행·예측·세션·사용자의 검증된 confirmations가 없으면 final도 pending으로 남긴다. 별도 `times.jsonl`의 대상 재생 실행 행도 `fixture_only=false`와 요청한 `snapshot_id`가 필수다. `false`는 JSON 불리언이며 숫자 `0`·문자열·누락·NULL은 허용하지 않는다. 다른 재생 실행 행은 정답 Parquet와 동일하게 제외한다. 잘못된 행이 하나라도 있으면 정답 일부를 게시하지 않고 중단한다. 사용 가능한 두 정답 집합이 부족하면 학습을 중단하며 임의 시각을 생성하지 않는다. ML_CONVERSION_CONFIRMATIONS에는 확보한 실제 기록만 지정한다.
+
+최근 행동 중 일부에만 세션 순번 `seq`가 있으면 기존 공용 입력 검증기가 해당 예측 행의 로지스틱 입력을 잘못된 값으로 집계한다. 정상 행 처리는 계속하고, 이 행은 로지스틱 학습·검증과 모든 모델의 공통 비교에서 제외한다. `training_input.model_input_issues`에 학습·검증·평가 구간별 `logistic:invalid_actions` 등 실제 입력 오류 건수를 남긴다. 정상 순번의 첫 예측·첫 쿠폰 대상 선택 규칙은 유지한다.
 
 ### 203번 성능 비교와 마감 판정
 

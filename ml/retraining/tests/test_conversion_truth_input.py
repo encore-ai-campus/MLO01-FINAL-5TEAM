@@ -38,7 +38,9 @@ class ConversionTruthInputTest(unittest.TestCase):
         write_json(self.metadata, {**read_json(self.metadata), "snapshot_id": self.spec["request"]["snapshot_id"],
                                    "delta_versions": self.spec["request"]["delta_versions"]})
         self.truth = self.folder / "truth.jsonl"
-        self.times.write_bytes(self.truth.read_bytes())
+        self.times.write_text(''.join(json.dumps({**row, 'fixture_only': False,
+            'snapshot_id': self.spec['request']['snapshot_id']}) + '\n' for row in self.read_lines('truth')),
+            encoding='utf-8')
         visits = {row["session_id"]: row for row in self.read_lines("visits")}
         self.parquet_rows = []
         for truth in self.read_lines("truth"):
@@ -162,6 +164,49 @@ class ConversionTruthInputTest(unittest.TestCase):
         self.assertFalse(result['trained'] or result['published'])
         for forbidden in (fit, tree, score, registry, network):
             forbidden.assert_not_called()
+
+    def test_invalid_confirmation_scope_stops_before_fitting(self):
+        original = self.times.read_bytes()
+        rows = [json.loads(line) for line in original.splitlines()]
+        for field, value in (('fixture_only', True), ('fixture_only', 0),
+                             ('snapshot_id', 'another-snapshot'), ('snapshot_id', None)):
+            changed = [dict(row) for row in rows]
+            changed[-1][field] = value
+            self.times.write_text(''.join(json.dumps(row) + '\n' for row in changed), encoding='utf-8')
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'fixture_only|snapshot_id'):
+                self.check()
+        self.times.write_bytes(original)
+        self.assertEqual(self.check()['usable_rows']['training'], 321)
+
+    def test_partial_action_seq_is_counted_and_valid_rows_continue(self):
+        from copy import deepcopy
+        baseline = self.check()
+        observations = self.read_lines('observations')
+        cases = [('training', next(row for row in observations if row['prediction_id'] == 'p-1'))]
+        cases += [(split, next(row for row in observations if row['event_time_utc'].startswith(day)))
+                  for split, day in [('validation', '2019-10-21'), ('evaluation', '2019-10-27')]]
+        for split, source in cases:
+            original = deepcopy(source['actions'])
+            for missing in (0, 1):
+                source['actions'] = deepcopy(original)
+                for seq, action in enumerate(source['actions'], 1):
+                    action.update(seq=seq, event_id=source['event_id'] if seq == 2 else 'previous-action')
+                del source['actions'][missing]['seq']
+                (self.folder/'observations.jsonl').write_text(''.join(json.dumps(row) + '\n'
+                    for row in observations), encoding='utf-8')
+                self.spec['export_sha256'] = snapshot_hashes(self.folder)
+                with self.subTest(split=split, missing_action=missing):
+                    result = self.check()
+                    self.assertEqual(result['usable_rows'], {**baseline['usable_rows'],
+                                                            split: baseline['usable_rows'][split] - 1})
+                    self.assertEqual(result['training_input']['model_input_issues'][split]['logistic:invalid_actions'], 1)
+                    self.assertEqual(result['label_status_counts'], baseline['label_status_counts'])
+                    self.assertFalse(result['trained'] or result['published'])
+            source['actions'] = original
+        (self.folder/'observations.jsonl').write_text(''.join(json.dumps(row) + '\n'
+            for row in observations), encoding='utf-8')
+        self.spec['export_sha256'] = snapshot_hashes(self.folder)
+        self.assertEqual(self.check()['usable_rows'], baseline['usable_rows'])
 
 
 class SnapshotEvaluationOrderTest(unittest.TestCase):
