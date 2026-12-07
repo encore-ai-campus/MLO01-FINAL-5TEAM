@@ -1,0 +1,90 @@
+{
+  "release": {
+    "release": "pipeline-pm-20261207-ffef256d",
+    "runtime_sha256": {
+      "refined.py": "993559dc796c0592a3a4351bb678f82848f0ac4fcc7ee92bbe29e193e2dfc780",
+      "spark_decision.py": "4110bb61020018f65db369db8568cd01e82aea65bd0e43ac3b8c72d642475099"
+    },
+    "base_dev": "f5b3e080076bd4afe6df3dfdc7f2b13d92638ad3",
+    "preserve_run_id": "nov-sample-01",
+    "inline_enabled_for_existing_run": false,
+    "buffer_included": false
+  },
+  "pipeline_deployment": "spark-decision",
+  "runtime_status": {
+    "app_id": "spark-e9580a7b1e444e0f89c1bf8f36e8f83b",
+    "executors_active": 2,
+    "query_present": true,
+    "runtime_sha256": {
+      "refined.py": "993559dc796c0592a3a4351bb678f82848f0ac4fcc7ee92bbe29e193e2dfc780",
+      "spark_decision.py": "4110bb61020018f65db369db8568cd01e82aea65bd0e43ac3b8c72d642475099"
+    },
+    "config": {
+      "spark.hadoop.spark.sql.streaming.checkpointFileManagerClass": "org.apache.spark.sql.execution.streaming.checkpointing.FileSystemBasedCheckpointFileManager",
+      "spark.sql.streaming.checkpointFileManagerClass": "org.apache.spark.sql.execution.streaming.checkpointing.FileSystemBasedCheckpointFileManager"
+    },
+    "ready": {
+      "spark-decision": 1,
+      "delta-loader": 1,
+      "redis-consumer": 1
+    },
+    "other_deployments_unchanged": true,
+    "performance_test_started": false,
+    "full_november_started": false,
+    "release": "pipeline-pm-20261207-ffef256d"
+  },
+  "executors": {
+    "executor_code_matches_driver": true,
+    "executors": {
+      "data-06-decision-a19a33a24f451cb7-exec-1": {
+        "refined.py": "993559dc796c0592a3a4351bb678f82848f0ac4fcc7ee92bbe29e193e2dfc780",
+        "spark_decision.py": "4110bb61020018f65db369db8568cd01e82aea65bd0e43ac3b8c72d642475099"
+      },
+      "data-06-decision-a19a33a24f451cb7-exec-2": {
+        "refined.py": "993559dc796c0592a3a4351bb678f82848f0ac4fcc7ee92bbe29e193e2dfc780",
+        "spark_decision.py": "4110bb61020018f65db369db8568cd01e82aea65bd0e43ac3b8c72d642475099"
+      }
+    }
+  },
+  "verification": {
+    "unit": {
+      "test_passed": true,
+      "checks": {
+        "checks": {
+          "valid": true,
+          "web_v1": true,
+          "web_v2": true,
+          "loadtest": true,
+          "bad_id": true,
+          "missing_product": true,
+          "wrong_run": true,
+          "cross_key_duplicate": true,
+          "same_key_duplicate": true,
+          "exact_30_minutes": true,
+          "over_30_minutes": true,
+          "late": true
+        },
+        "passed": true,
+        "spark_jvm_started": false
+      }
+    },
+    "startup_errors": [],
+    "after_kafka_offsets": {
+      "nov-sample-01-actions": {
+        "0": 13,
+        "1": 8,
+        "2": 0
+      },
+      "nov-sample-01-refined": {
+        "0": 20,
+        "1": 14,
+        "2": 0
+      }
+    },
+    "performance_test_started": false
+  },
+  "other_pipeline_deployments_changed": false,
+  "kafka_positions_unchanged": true,
+  "performance_retest_started": false,
+  "full_november_started": false
+}

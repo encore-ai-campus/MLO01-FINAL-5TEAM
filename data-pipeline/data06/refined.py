@@ -358,6 +358,8 @@ def spark_decision_worker(spark, args, root):
         contract.append('trim-shuffle-payload')
     if getattr(args, 'decision_owner_buckets', 1024) != 1024:
         contract.append({'event_owner_buckets': args.decision_owner_buckets})
+    if getattr(args, 'decision_inline_metadata', False):
+        contract.append('inline-metadata-v1')
     initial_sessions = None
     if not args.live_action_clock and (root / 'bootstrap_history').exists():
         from bootstrap_redis import assigned_seed_events
@@ -387,6 +389,7 @@ def spark_decision_worker(spark, args, root):
                            getattr(args, 'live_action_clock', False),
                            seen_retention_ms=args.decision_id_retention_seconds * 1000,
                            owner_buckets=getattr(args, 'decision_owner_buckets', 1024),
+                           inline_metadata=getattr(args, 'decision_inline_metadata', False),
                            trim_shuffle_payload=args.decision_trim_shuffle_payload,
                            cache_last_order=args.decision_cache_last_order, initial_sessions=initial_sessions)
     producer = decision_producer(args)
@@ -419,6 +422,7 @@ def spark_decision_worker(spark, args, root):
                 'batch': batch_id, 'collect_started_ms': collect_started, 'collected_ms': collected,
                 'publish_started_ms': publish_started, 'acked_ms': now_ms(),
                 'rows': [[row.broker_ms, row.classified_ms, row.classify_us] for row in rows],
+                'origin_rows': [[row.partition, row.offset, row.broker_ms, row.classified_ms, row.classify_us] for row in rows],
             }), flush=True)
         if args.fail == 'decision-after-publish' and batch_id >= args.fail_decision_after_batch:
             raise RuntimeError('INJECTED_DECISION_AFTER_PUBLISH')
@@ -1130,6 +1134,8 @@ def main():
     parser.add_argument('--decision-state-partitions', type=int,
                         help='Set shuffle partitions for a fresh Spark decision checkpoint')
     parser.add_argument('--profile-decision-state', action='store_true')
+    parser.add_argument('--decision-inline-metadata', action='store_true',
+                        help='Validate inside event-owner processing before any state mutation')
     parser.add_argument('--decision-owner-buckets', type=int, default=1024,
                         help='Experimental event-owner grouping; changing it requires a new checkpoint')
     parser.add_argument('--decision-trim-shuffle-payload', action='store_true',
