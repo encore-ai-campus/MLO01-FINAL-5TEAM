@@ -25,6 +25,7 @@ from online_features import (
 from relation_lookup import read_neighbors_async
 from request_bundle import BundleUnavailable
 from screen_state import router as screen_state_router
+from serving_metrics import ServingMetrics
 from serving_runtime import serving_lifespan
 from serving_tasks import FallbackRefresh, PersonalizationSkipped, RankExecutor
 
@@ -65,8 +66,9 @@ class RecommendationInput(BaseModel):
 
 
 class RequestTiming:
-    def __init__(self, app):
+    def __init__(self, app, metrics=None):
         self.app = app
+        self.metrics = metrics
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
@@ -93,10 +95,13 @@ class RequestTiming:
         try:
             await self.app(scope, receive, actual_send)
         finally:
+            elapsed_seconds = asyncio.get_running_loop().time() - state['started_at']
+            if self.metrics is not None:
+                self.metrics.observe_request(scope['path'], status, elapsed_seconds, state)
             if scope['path'] == '/internal/conversion-predictions':
-                elapsed = (asyncio.get_running_loop().time() - state['started_at']) * 1000
+                elapsed = elapsed_seconds * 1000
                 logger.info('conversion request_id=%s status=%s elapsed_ms=%.3f', ident, status, elapsed)
-            else:
+            elif scope['path'] != '/metrics':
                 logger.info('recommendation request_id=%s status=%s result=%s reason=%s', ident, status,
                             state.get('ranking_mode', 'none'), state.get('result_reason', 'none'))
 
@@ -350,7 +355,15 @@ async def model_version(name: str, request: Request, response: Response):
     raise HTTPException(404, 'Unknown model')
 
 
+async def metrics_endpoint(request: Request):
+    """Expose Prometheus text metrics for internal scraping."""
+    body, content_type = request.app.state.serving_metrics.render()
+    return Response(content=body, media_type=content_type)
+
+
 def create_app(lifespan=serving_lifespan):
+    metrics = ServingMetrics()
+
     @asynccontextmanager
     async def resources(app):
         from fallback_popularity import FallbackPopularity
@@ -382,15 +395,20 @@ def create_app(lifespan=serving_lifespan):
                 finally:
                     await state.fallback_refresh.close()
         finally:
-            await state.rank_executor.close()
+            try:
+                await state.rank_executor.close()
+            finally:
+                metrics.mark_process_dead()
 
     app = FastAPI(title='Internal recommendation API', openapi_url=None, lifespan=resources)
-    app.add_middleware(RequestTiming)
+    app.state.serving_metrics = metrics
+    app.add_middleware(RequestTiming, metrics=metrics)
     app.include_router(conversion_router, dependencies=[Depends(authenticate)])
     app.include_router(screen_state_router, dependencies=[Depends(authenticate)])
     app.add_api_route('/internal/model-version/{name}', model_version, methods=['GET'],
                       dependencies=[Depends(authenticate)])
     app.add_api_route('/internal/recommendations', recommend, methods=['POST'])
+    app.add_api_route('/metrics', metrics_endpoint, methods=['GET'])
     return app
 
 
