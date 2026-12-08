@@ -2,7 +2,15 @@
 
 import os
 
+# prometheus_client selects MultiProcessValue at import time if the env key exists at all,
+# even when set to an empty string; clear empty/blank values before importing it.
+for _env_name in ('PROMETHEUS_MULTIPROC_DIR', 'prometheus_multiproc_dir'):
+    if _env_name in os.environ and not os.environ[_env_name].strip():
+        os.environ.pop(_env_name, None)
+
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Histogram, generate_latest, multiprocess
+
+from serving_tasks import FALLBACK_REASONS
 
 
 DURATION_BUCKETS = (0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5, 5.0)
@@ -11,22 +19,11 @@ TRACKED_ENDPOINTS = {
     '/internal/conversion-predictions': 'conversion_predictions',
 }
 VALID_SOURCES = frozenset({'web', 'replay', 'loadtest'})
-FALLBACK_REASONS = frozenset({
-    'screen_requested_popular',
-    'bundle_unavailable',
-    'personalization_unavailable',
-    'clock_unavailable',
-    'redis_not_ready',
-    'redis_timeout',
-    'feature_store_unavailable',
-    'invalid_session_features',
-    'session_changed',
-    'action_not_applied',
-    'session_features_unavailable',
-    'no_recommendations',
-    'deadline',
-    'dependency_timeout',
-})
+
+
+def _multiproc_dir():
+    """Return the configured multiprocess directory when non-empty, else an empty string."""
+    return (os.environ.get('PROMETHEUS_MULTIPROC_DIR') or os.environ.get('prometheus_multiproc_dir') or '').strip()
 
 
 def endpoint_label(path):
@@ -67,7 +64,7 @@ class ServingMetrics:
     """Own and render Prometheus metrics for recommendation and conversion serving."""
 
     def __init__(self):
-        multiproc_dir = os.environ.get('PROMETHEUS_MULTIPROC_DIR')
+        multiproc_dir = _multiproc_dir()
         if multiproc_dir:
             os.makedirs(multiproc_dir, exist_ok=True)
         self.registry = CollectorRegistry()
@@ -113,7 +110,7 @@ class ServingMetrics:
 
     def render(self):
         """Render metrics in Prometheus text exposition format."""
-        if os.environ.get('PROMETHEUS_MULTIPROC_DIR'):
+        if _multiproc_dir():
             registry = CollectorRegistry()
             multiprocess.MultiProcessCollector(registry)
             return generate_latest(registry), CONTENT_TYPE_LATEST
@@ -121,5 +118,5 @@ class ServingMetrics:
 
     def mark_process_dead(self):
         """Notify prometheus_client multiprocess storage when a worker process exits."""
-        if os.environ.get('PROMETHEUS_MULTIPROC_DIR'):
+        if _multiproc_dir():
             multiprocess.mark_process_dead(os.getpid())

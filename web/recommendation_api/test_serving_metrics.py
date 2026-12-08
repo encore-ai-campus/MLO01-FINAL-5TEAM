@@ -1,5 +1,6 @@
 """Verify Prometheus /metrics exposure, labels, exclusions, and multiprocess aggregation."""
 
+import ast
 import importlib.util
 import json
 import os
@@ -361,6 +362,213 @@ class ServingMetricsMultiprocessTests(unittest.TestCase):
                      frozenset({("endpoint", "conversion_predictions"), ("status_class", "2xx")}))],
             1.0,
         )
+
+
+def _audit_fallback_reasons_in_source(source, filename, allowed_reasons, fallback_reason_cls):
+    tree = ast.parse(source, filename=filename)
+    discovered = set()
+
+    def _is_passthrough_fallback_arg(node):
+        if isinstance(node, ast.Attribute) and node.attr == "reason":
+            return True
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == "__name__"
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "type"
+        )
+
+    def _resolve_expr(node, local_values):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "FallbackReason"
+        ):
+            if not hasattr(fallback_reason_cls, node.attr):
+                raise AssertionError(f"Unknown FallbackReason.{node.attr} in {filename}:{node.lineno}")
+            value = getattr(fallback_reason_cls, node.attr)
+            if not isinstance(value, str):
+                raise AssertionError(f"Non-string FallbackReason.{node.attr} in {filename}:{node.lineno}")
+            return {value}
+        if isinstance(node, ast.IfExp):
+            return _resolve_expr(node.body, local_values) | _resolve_expr(node.orelse, local_values)
+        if isinstance(node, ast.Name) and node.id in local_values:
+            resolved = set()
+            for assigned in local_values[node.id]:
+                resolved |= _resolve_expr(assigned, local_values)
+            return resolved
+        raise AssertionError(f"Unresolvable fallback reason {ast.dump(node)} in {filename}:{node.lineno}")
+
+    def _collect_local_values(scope_node):
+        values = {}
+        for child in ast.walk(scope_node):
+            if child is not scope_node and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(child, ast.Assign):
+                for target in child.targets:
+                    if isinstance(target, ast.Name):
+                        values.setdefault(target.id, []).append(child.value)
+            elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name) and child.value is not None:
+                values.setdefault(child.target.id, []).append(child.value)
+        return values
+
+    def _scan_scope(scope_node):
+        nonlocal discovered
+        local_values = _collect_local_values(scope_node)
+        for child in ast.walk(scope_node):
+            if child is not scope_node and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _scan_scope(child)
+                continue
+            if not isinstance(child, ast.Call) or not isinstance(child.func, ast.Name):
+                continue
+            reason_node = None
+            if child.func.id == "PersonalizationSkipped":
+                reason_node = child.args[0] if child.args else next(
+                    (kw.value for kw in child.keywords if kw.arg == "reason"), None
+                )
+            elif child.func.id == "_fallback":
+                reason_node = child.args[1] if len(child.args) > 1 else next(
+                    (kw.value for kw in child.keywords if kw.arg == "reason"), None
+                )
+                if reason_node is not None and _is_passthrough_fallback_arg(reason_node):
+                    continue
+            if reason_node is None:
+                continue
+            reasons = _resolve_expr(reason_node, local_values)
+            unlisted = reasons - allowed_reasons
+            if unlisted:
+                raise AssertionError(
+                    f"Unregistered fallback reason(s) {sorted(unlisted)} in {filename}:{child.lineno}"
+                )
+            discovered |= reasons
+
+    _scan_scope(tree)
+    return discovered
+
+
+class FallbackReasonRegistryTests(unittest.TestCase):
+    def test_all_production_fallback_reasons_are_registered(self):
+        import serving_metrics
+        import serving_tasks
+
+        self.assertIs(serving_metrics.FALLBACK_REASONS, serving_tasks.FALLBACK_REASONS)
+        api_dir = Path(__file__).resolve().parent
+        discovered = set()
+        for path in sorted(api_dir.rglob("*.py")):
+            if path.name.startswith("test_"):
+                continue
+            source = path.read_text(encoding="utf-8")
+            discovered |= _audit_fallback_reasons_in_source(
+                source,
+                str(path.relative_to(api_dir)),
+                serving_metrics.FALLBACK_REASONS,
+                serving_tasks.FallbackReason,
+            )
+        self.assertEqual(discovered, serving_metrics.FALLBACK_REASONS)
+
+    def test_fallback_reason_audit_fails_on_unregistered_reason(self):
+        import serving_metrics
+        import serving_tasks
+
+        bad_snippets = (
+            "def f():\n    raise PersonalizationSkipped('unregistered_reason')\n",
+            "def f(request):\n    return _fallback(request, 'unregistered_reason')\n",
+            "def f():\n    raise PersonalizationSkipped(FallbackReason.MISSING_ATTR)\n",
+        )
+        for snippet in bad_snippets:
+            with self.subTest(snippet=snippet), self.assertRaises(AssertionError):
+                _audit_fallback_reasons_in_source(
+                    snippet,
+                    "<snippet>",
+                    serving_metrics.FALLBACK_REASONS,
+                    serving_tasks.FallbackReason,
+                )
+
+    def test_every_allowed_fallback_reason_is_labeled_without_other(self):
+        import serving_metrics
+
+        metrics = serving_metrics.ServingMetrics()
+        before_body, _ = metrics.render()
+        before = _parse_metrics(before_body.decode("utf-8"))
+        for reason in sorted(serving_metrics.FALLBACK_REASONS):
+            metrics.observe_request(
+                "/internal/recommendations",
+                200,
+                0.01,
+                {"is_fallback": True, "fallback_reason": reason, "payload": {"source": "web"}},
+            )
+        body, _ = metrics.render()
+        samples = _parse_metrics(body.decode("utf-8"))
+        for reason in serving_metrics.FALLBACK_REASONS:
+            key = ("rec_api_recommendation_fallbacks_total", frozenset({("reason", reason)}))
+            self.assertEqual(
+                samples.get(key, 0.0) - before.get(key, 0.0),
+                1.0,
+                f"Expected fallback reason {reason!r} to be exported individually",
+            )
+        other_key = ("rec_api_recommendation_fallbacks_total", frozenset({("reason", "other")}))
+        self.assertEqual(samples.get(other_key, 0.0) - before.get(other_key, 0.0), 0.0)
+
+        metrics.observe_request(
+            "/internal/recommendations",
+            200,
+            0.01,
+            {"is_fallback": True, "fallback_reason": "OperationalError", "payload": {"source": "web"}},
+        )
+        after_body, _ = metrics.render()
+        after_samples = _parse_metrics(after_body.decode("utf-8"))
+        self.assertEqual(
+            after_samples.get(other_key, 0.0) - samples.get(other_key, 0.0),
+            1.0,
+        )
+
+
+class ServingMetricsEnvGuardTests(unittest.TestCase):
+    def test_empty_multiproc_dir_env_uses_single_process_mode(self):
+        repo_dir = str(Path(__file__).resolve().parent)
+        cases = (
+            {"PROMETHEUS_MULTIPROC_DIR": ""},
+            {"PROMETHEUS_MULTIPROC_DIR": "   "},
+            {"prometheus_multiproc_dir": ""},
+        )
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {repo_dir!r})\n"
+            "from serving_metrics import ServingMetrics\n"
+            "m = ServingMetrics()\n"
+            "m.observe_request('/internal/recommendations', 200, 0.02, "
+            "{'is_fallback': True, 'fallback_reason': 'overloaded', 'payload': {'source': 'web'}})\n"
+            "m.observe_request('/internal/conversion-predictions', 200, 0.01, {})\n"
+            "body, _ = m.render()\n"
+            "m.mark_process_dead()\n"
+            "print(body.decode('utf-8'), end='')\n"
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as tmpdir:
+                env = {k: v for k, v in os.environ.items() if k.lower() != "prometheus_multiproc_dir"}
+                env.update(overrides)
+                rendered = subprocess.run(
+                    [sys.executable, "-c", script],
+                    cwd=tmpdir,
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertEqual(list(Path(tmpdir).iterdir()), [])
+                samples = _parse_metrics(rendered)
+                self.assertEqual(
+                    samples[("rec_api_recommendation_fallbacks_total", frozenset({("reason", "overloaded")}))],
+                    1.0,
+                )
+                self.assertEqual(
+                    samples[("rec_api_request_duration_seconds_count",
+                             frozenset({("endpoint", "conversion_predictions"), ("status_class", "2xx")}))],
+                    1.0,
+                )
 
 
 if __name__ == "__main__":

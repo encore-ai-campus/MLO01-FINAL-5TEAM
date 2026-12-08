@@ -27,8 +27,8 @@
 
   // Web Locks와 동일 출처의 저장소를 함께 쓸 때만 탭 간 순번을 공유한다.
   const locks = window.isSecureContext === false ? null : navigator.locks;
-  const sharedStorage = typeof locks?.request === "function" ? usableStorage("localStorage") : null;
-  const storage = sharedStorage ?? usableStorage("sessionStorage");
+  let sharedStorage = typeof locks?.request === "function" ? usableStorage("localStorage") : null;
+  let storage = sharedStorage ?? usableStorage("sessionStorage");
   let memory = { sequence: 0, pending: [], lastAck: null,
     dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0 };
   let recorded = false;
@@ -66,9 +66,23 @@
     });
   }
 
+  function useMemoryQueue() {
+    // A failed shared write can no longer coordinate sequences with other tabs.
+    // Keep this tab's queue and IDs, using the same tab-local fallback as denied storage at startup.
+    storage = null;
+    sharedStorage = null;
+  }
+
   function load() {
-    const saved = storage && storage.getItem(key);
-    const parsed = saved ? JSON.parse(saved) : memory;
+    let parsed = memory;
+    if (storage) {
+      try {
+        const saved = storage.getItem(key);
+        if (saved) parsed = JSON.parse(saved);
+      } catch {
+        useMemoryQueue();
+      }
+    }
     const state = parsed.scope_generation && parsed.scope_generation !== window.Deskroom.queueScopeGeneration() ? memory : parsed;
     // Older clients stored only an aggregate; retain it without inventing its cause.
     if (state.dropped_overflow === undefined && state.dropped_expired === undefined) {
@@ -78,6 +92,7 @@
     state.dropped_expired ??= 0;
     state.dropped = state.dropped_overflow + state.dropped_expired;
     state.rejected ??= 0;
+    memory = state;
     return state;
   }
 
@@ -85,8 +100,11 @@
     if (!queueScopeCurrent()) return;
     state.scope_generation = window.Deskroom.queueScopeGeneration();
     state.dropped = state.dropped_overflow + state.dropped_expired;
-    if (storage) storage.setItem(key, JSON.stringify(state));
-    else memory = state;
+    memory = state;
+    if (storage) {
+      try { storage.setItem(key, JSON.stringify(state)); }
+      catch { useMemoryQueue(); }
+    }
     purchaseWait?.check(state);
   }
 
@@ -96,6 +114,14 @@
 
   function firstSequence(item) {
     return item.kind === "purchase" ? item.body.items[0].sequence : item.body.sequence;
+  }
+
+  function recordDiscarded(state, item) {
+    // Keep the exact retired checkpoints; a later completion cannot prove an older missing ACK.
+    const sequences = new Set(state.discardedSequences ?? []);
+    const first = firstSequence(item);
+    for (let index = 0; index < size(item); index++) sequences.add(first + index);
+    state.discardedSequences = [...sequences].slice(-maxPending);
   }
 
   function preservePurchase(state, body, completeUrl = null, outcome = "unknown") {
@@ -114,6 +140,7 @@
     if (state.purchases) state.purchases = state.purchases.filter(item => item.savedAt > cutoff);
     if (state.carts) state.carts = state.carts.filter(item => item.savedAt > cutoff);
     for (const item of expired) {
+      recordDiscarded(state, item);
       state.dropped_expired += size(item);
       if (item.kind === "purchase") preservePurchase(state, item.body);
       if (item.kind === "cart") preserveCart(state, item, false);
@@ -257,6 +284,10 @@
     if (state.lastAck && !recent.some(item => item.event_id === state.lastAck.event_id)) recent.push(state.lastAck);
     // 구매 안의 각 순번도 보존한다. 옛 구매를 재시도해도 마지막 행동 순번은 뒤로 가지 않는다.
     state.recentAcks = recent.concat(receipts).slice(-maxPending);
+    if (state.discardedSequences?.length) {
+      const acknowledged = new Set(receipts.map(item => item.sequence));
+      state.discardedSequences = state.discardedSequences.filter(sequence => !acknowledged.has(sequence));
+    }
     const newest = receipts[receipts.length - 1];
     if (!state.lastAck || newest.sequence >= state.lastAck.sequence) state.lastAck = newest;
   }
@@ -337,7 +368,10 @@
         }
         const [finished] = state.pending.splice(index, 1);
         if (receipts) recordAcks(state, receipts);
-        else state.rejected = (state.rejected ?? 0) + size(head);
+        else {
+          recordDiscarded(state, finished);
+          state.rejected = (state.rejected ?? 0) + size(head);
+        }
         if (head.kind === "purchase") {
           preservePurchase(state, head.body, receipts ? receiptUrl(head.body.checkout_id) : null, "failure");
         }
@@ -535,6 +569,8 @@
       const eligible = [...(state.recentAcks ?? []), state.lastAck].filter(ack =>
         validPosition(ack) && Number.isSafeInteger(ack.sequence) && ack.sequence > 0 && ack.sequence <= cutoff);
       const last = eligible.reduce((best, ack) => !best || ack.sequence > best.sequence ? ack : best, null);
+      if (pending && !last) return unknown;
+      if (cutoff && !pending && last?.sequence !== cutoff && !state.discardedSequences?.includes(cutoff)) return unknown;
       // 늦게 재전송한 작은 순번이 같은 Kafka 파티션에서 더 큰 위치를 받을 수 있다.
       const position = last ? eligible.reduce((best, ack) =>
         ack.topic === last.topic && ack.replay_run_id === last.replay_run_id &&

@@ -613,14 +613,21 @@
     }
   }
 
+  function showPurchaseScopeChanged(button) {
+    const message = "화면의 세션 또는 재생 실행이 바뀌었습니다. 새로고침해 구매 결과를 확인해 주세요.";
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "false");
+    }
+    if (checkoutStatus) {
+      checkoutStatus.hidden = false;
+      checkoutStatus.textContent = message;
+    }
+    notify(message);
+  }
+
   async function buy(button, restore = false) {
     if (!button || buying || (!restore && button.disabled)) return;
-    const behavior = window.Deskroom.behavior;
-    if (restore) {
-      await window.Deskroom.queueScopeReady;
-      if (!pageActive || buying) return;
-      if (!behavior?.pagePurchase()) return;
-    }
     const productId = button.dataset.buyProduct;
     const mode = productId ? "direct" : "cart";
     const wasDisabled = button.disabled;
@@ -628,10 +635,13 @@
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
-      if (!restore) {
-        await window.Deskroom.queueScopeReady;
-        if (!pageActive) return;
+      await window.Deskroom.queueScopeReady;
+      if (!pageActive) return;
+      if (window.Deskroom.queueScopeCurrent?.() === false) {
+        showPurchaseScopeChanged(button);
+        return;
       }
+      const behavior = window.Deskroom.behavior;
       const prior = behavior?.pagePurchase();
       if (restore && !prior) return;
       const lines = productId ? [{ product_id: productId, quantity: 1 }] : (currentCart?.items ?? []);
@@ -645,20 +655,23 @@
         checkoutStatus.textContent = "구매를 확인하고 있습니다.";
       }
       const url = await behavior.purchase(mode, productId ? null : currentCart?.revision, lines, restore);
-      if (pageActive) {
+      if (pageActive && window.Deskroom.queueScopeCurrent?.() !== false) {
         behavior.leavePurchase();
         window.location.assign(url);
       }
     } catch (error) {
       if (pageActive) {
-        const message = error.message || window.Deskroom.purchasePolicy.failure;
-        if (checkoutStatus) { checkoutStatus.hidden = false; checkoutStatus.textContent = message; }
-        notify(message);
-        if (mode === "cart") void refreshCart();
+        if (window.Deskroom.queueScopeCurrent?.() === false) showPurchaseScopeChanged(button);
+        else {
+          const message = error.message || window.Deskroom.purchasePolicy.failure;
+          if (checkoutStatus) { checkoutStatus.hidden = false; checkoutStatus.textContent = message; }
+          notify(message);
+          if (mode === "cart") void refreshCart();
+        }
       }
     } finally {
       buying = false;
-      button.disabled = wasDisabled;
+      button.disabled = wasDisabled || window.Deskroom.queueScopeCurrent?.() === false;
       button.setAttribute("aria-busy", "false");
     }
   }
@@ -734,6 +747,10 @@
     inFlight.clear();
     cartGeneration++;
     renderControls();
+    if (pageActive && window.Deskroom.queueScopeCurrent?.() === false) {
+      const button = document.querySelector("[data-buy-product], [data-buy-cart]");
+      if (button) showPurchaseScopeChanged(button);
+    }
   });
   window.Deskroom.refreshCart = refreshCart;
   window.Deskroom.cartRequestUrl = cartRequestUrl;

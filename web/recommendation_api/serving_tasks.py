@@ -13,6 +13,46 @@ from time import monotonic, perf_counter_ns
 logger = logging.getLogger('uvicorn.error')
 
 
+class FallbackReason:
+    """Single source of truth for bounded fallback reason labels and responses."""
+
+    SCREEN_REQUESTED_POPULAR = 'screen_requested_popular'
+    BUNDLE_UNAVAILABLE = 'bundle_unavailable'
+    PERSONALIZATION_UNAVAILABLE = 'personalization_unavailable'
+    CLOCK_UNAVAILABLE = 'clock_unavailable'
+    NO_SESSION = 'no_session'
+    ACTION_PENDING = 'action_pending'
+    ACTION_NOT_APPLIED = 'action_not_applied'
+    OVERLOADED = 'overloaded'
+    RANK_BUDGET = 'rank_budget'
+    REDIS_NOT_READY = 'redis_not_ready'
+    REDIS_TIMEOUT = 'redis_timeout'
+    FEATURE_STORE_UNAVAILABLE = 'feature_store_unavailable'
+    INVALID_SESSION_FEATURES = 'invalid_session_features'
+    SESSION_CHANGED = 'session_changed'
+    EMPTY_SESSION_EVENTS = 'empty_session_events'
+    INCOMPLETE_SESSION_HISTORY = 'incomplete_session_history'
+    SESSION_FEATURES_UNAVAILABLE = 'session_features_unavailable'
+    CANDIDATE_BATCH_CHANGED = 'candidate_batch_changed'
+    CATALOG_UNAVAILABLE = 'catalog_unavailable'
+    ANCHOR_PRODUCT_UNAVAILABLE = 'anchor_product_unavailable'
+    CANDIDATE_FEATURES_UNAVAILABLE = 'candidate_features_unavailable'
+    POPULARITY_BATCH_MISMATCH = 'popularity_batch_mismatch'
+    DETAIL_CONTEXT_MISMATCH = 'detail_context_mismatch'
+    RANKING_INPUTS_UNAVAILABLE = 'ranking_inputs_unavailable'
+    RANKING_UNAVAILABLE = 'ranking_unavailable'
+    NO_RECOMMENDATIONS = 'no_recommendations'
+    DEADLINE = 'deadline'
+    DEPENDENCY_TIMEOUT = 'dependency_timeout'
+
+
+FALLBACK_REASONS = frozenset(
+    value
+    for name, value in vars(FallbackReason).items()
+    if not name.startswith('_') and isinstance(value, str)
+)
+
+
 class PersonalizationSkipped(Exception):
     def __init__(self, reason):
         super().__init__(reason)
@@ -38,7 +78,7 @@ class RankExecutor:
             yield None
             return
         if self._admitted >= self.max_personalized_inflight:
-            raise PersonalizationSkipped('overloaded')
+            raise PersonalizationSkipped(FallbackReason.OVERLOADED)
         with ExitStack() as permit:
             self._admitted += 1
             permit.callback(self._release_admission)
@@ -56,12 +96,12 @@ class RankExecutor:
         if now >= deadline:
             raise TimeoutError('Ranking deadline elapsed')
         if now > latest_start:
-            raise PersonalizationSkipped('rank_budget')
+            raise PersonalizationSkipped(FallbackReason.RANK_BUDGET)
         try:
             async with asyncio.timeout_at(latest_start):
                 await self.slots.acquire()
         except TimeoutError:
-            raise PersonalizationSkipped('rank_budget') from None
+            raise PersonalizationSkipped(FallbackReason.RANK_BUDGET) from None
 
     async def run(self, request, deadline, rank, bundle, snapshot, rows, *, admission=None):
         state = request.state
@@ -81,7 +121,7 @@ class RankExecutor:
                 raise TimeoutError('Ranking deadline elapsed')
             # A start exactly at the minimum remaining budget is eligible.
             if now > latest_start:
-                raise PersonalizationSkipped('rank_budget')
+                raise PersonalizationSkipped(FallbackReason.RANK_BUDGET)
             state.rank_start_ns = perf_counter_ns()
             try:
                 return rank(bundle, snapshot, rows)

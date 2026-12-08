@@ -651,7 +651,15 @@ test("만료된 구매는 상품 수만큼 집계하고 명시 재시도 때 원
   assert.deepEqual(app.calls[0].body, body);
   assert.equal(app.state().dropped_expired, 2);
   assert.equal(app.state().lastAck.sequence, 2);
-  tab.close();
+  const screen = await checkpointPage(app);
+  assert.equal((await screen.read()).last_action_position.offset, 22);
+  // After this old ACK ages out of the retained history, a successful retry is not a discarded action.
+  const state = app.state();
+  const later = ack({event_id: "web:" + randomUUID(), sequence: 202}, 202);
+  state.sequence = 202; state.lastAck = later; state.recentAcks = [later];
+  app.localStorage.setItem(app.key, JSON.stringify(state));
+  assert.equal((await screen.read()).pending, true);
+  tab.close(); screen.page.close();
 });
 
 test("다른 탭이 먼저 실행을 바꿨더라도 새 문서는 태그 유무와 관계없이 옛 구매 이력을 재사용하지 않는다", async t => {
@@ -769,7 +777,7 @@ test("실행 전환 관측은 미세초를 보존하고 오래됨·동률에서 
       assert.deepEqual(app.scope(), scope);
       assert.deepEqual(app.state(), prior);
     } else {
-      assert.equal(next.window.Deskroom.queueScopeCurrent(), false);
+      assert.equal(next.window.Deskroom.queueScopeCurrent(), nextRun === scope.replay_run_id);
       assert.deepEqual(app.scope(), scope);
       assert.deepEqual(app.state(), prior);
     }
@@ -1264,4 +1272,154 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
     });
     assert.equal(home.shelfItems.children.length, 1);
   });
+});
+
+async function checkpointPage(app, options = {}) {
+  let read;
+  const page = app.page({screen: "catalog", ...options});
+  page.window.Deskroom.screenRecommendations = {open(checkpoint) {read = checkpoint;}, close() {}};
+  await page.window.Deskroom.queueScopeReady;
+  await until(() => Boolean(read));
+  return {page, read};
+}
+
+test("같은 실행·인증의 늦은 상세 HTML은 공유 메타데이터를 되돌리지 않고 조회를 보낸다", async () => {
+  const app = sharedBrowser(ack);
+  const current = app.page({dataset: {scopeObservedAt: "2026-12-08T09:00:00.000002Z"}});
+  await current.window.Deskroom.queueScopeReady;
+  const scope = app.scope();
+  const delayed = app.page({screen: "detail", dataset: {scopeObservedAt: "2026-12-08T09:00:00.000001Z"}});
+  await until(() => app.state()?.lastAck?.sequence === 1);
+  assert.equal(delayed.window.Deskroom.queueScopeCurrent(), true);
+  assert.deepEqual(app.scope(), scope);
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls[0].body.product_id, "1003461");
+  current.close(); delayed.close();
+});
+
+test("저장소가 실행 중 실패해도 기존 행동·담기 ID와 순번을 보존해 탭 메모리에서 재전송한다", async t => {
+  for (const operation of ["setItem", "getItem"]) await t.test(operation, async () => {
+    let finishView;
+    let cartAttempts = 0;
+    const app = sharedBrowser((body, _attempt, url) => {
+      if (url === "/api/cart/add/") return {event_id: body.event_id, replayed: false, cart: {revision: 2, quantity: 1, items: [{product_id: body.product_id, quantity: 1}]}};
+      if (url === "/api/behavior/view/") return new Promise(resolve => {finishView = () => resolve(ack(body, 21));});
+      if (url === "/api/behavior/cart/") return ++cartAttempts === 1 ? failedResponse(503) : ack(body, 22 + cartAttempts);
+      throw Error("Unexpected route " + url);
+    });
+    const page = app.page({screen: "detail", dataset: {cartBehaviorUrl: "/api/behavior/cart/"}});
+    await until(() => Boolean(finishView));
+    const original = page.window.localStorage[operation];
+    page.window.localStorage[operation] = (...args) => {
+      if (args[0] === app.key) throw new DOMException("Fixture storage failure", operation === "setItem" ? "QuotaExceededError" : "SecurityError");
+      return original(...args);
+    };
+    const event = {event_id: randomUUID(), product_id: "1004739"};
+    const saved = await page.behavior.addCart(event, true);
+    assert.ok(saved.cart);
+    assert.equal((await page.behavior.queueState()).pending, 2);
+    finishView();
+    // Adding while the first view is in flight also schedules a follow-up drain.
+    await until(() => cartAttempts === 2);
+    await setImmediate();
+    assert.equal((await page.behavior.queueState()).pending, 0);
+    const carts = app.calls.filter(row => row.url === "/api/behavior/cart/");
+    assert.deepEqual(carts.map(row => row.body.event_id), ["web:" + event.event_id, "web:" + event.event_id]);
+    assert.deepEqual(carts.map(row => row.body.sequence), [2, 2]);
+    assert.equal(app.calls.filter(row => row.url === "/api/cart/add/").length, 1);
+    const next = {event_id: randomUUID(), product_id: "1004856"};
+    await page.behavior.addCart(next, true);
+    await until(() => cartAttempts === 3);
+    await setImmediate();
+    assert.equal(app.calls.filter(row => row.url === "/api/behavior/cart/").at(-1).body.sequence, 3);
+    assert.equal((await page.behavior.queueState()).dropped, 0);
+    page.close();
+  });
+});
+
+test("메모리 대기열로 전환한 뒤 실행이 바뀌면 옛 행동을 다시 보내지 않는다", async () => {
+  const app = sharedBrowser((body, _n, url) => url === "/api/cart/add/"
+    ? {event_id: body.event_id, replayed: false, cart: {revision: 2, items: []}}
+    : failedResponse(503));
+  const page = app.page({dataset: {cartBehaviorUrl: "/api/behavior/cart/"}});
+  await page.window.Deskroom.queueScopeReady; await setImmediate();
+  const original = page.window.localStorage.setItem;
+  page.window.localStorage.setItem = (key, value) => {
+    if (key === app.key) throw new DOMException("full", "QuotaExceededError");
+    original(key, value);
+  };
+  await page.behavior.addCart({event_id: randomUUID(), product_id: "1003461"}, true);
+  await until(() => app.calls.length === 2);
+  await setImmediate();
+  assert.equal((await page.behavior.queueState()).pending, 1);
+  const next = app.page({dataset: {replayRunId: "next-run"}});
+  await next.window.Deskroom.queueScopeReady; await setImmediate();
+  const before = app.calls.length;
+  page.runTimers(1000); page.dispatch("online"); await setImmediate();
+  assert.equal((await page.behavior.queueState()).pending, 0);
+  assert.equal(app.calls.length, before);
+  page.close(); next.close();
+});
+
+test("끝 행동의 거절·만료는 이전 정상 ACK로 반영 확인을 마치고 일시 실패는 계속 기다린다", async t => {
+  for (const ending of ["rejected", "expired", "retry"]) await t.test(ending, async () => {
+    const app = sharedBrowser(body => body.sequence === 2 && ending !== "expired"
+      ? failedResponse(ending === "rejected" ? 422 : 503) : ack(body, body.sequence));
+    const first = app.page({screen: "detail"});
+    await until(() => app.state()?.lastAck?.sequence === 1);
+    first.close();
+    let last;
+    if (ending === "expired") {
+      const state = app.state(); state.sequence = 2;
+      state.pending = [{queuedAt: Date.now() - 600001, body: {raw_session_id: app.session, sequence: 2,
+        event_id: "web:" + randomUUID(), product_id: "1004739"}}];
+      app.localStorage.setItem(app.key, JSON.stringify(state));
+    } else {
+      last = app.page({screen: "detail", id: "1004739"});
+      await until(() => ending === "rejected" ? app.state()?.rejected === 1 : app.calls.length >= 2);
+      await setImmediate();
+    }
+    const catalog = await checkpointPage(app);
+    const checkpoint = await catalog.read();
+    assert.equal(checkpoint.pending, ending === "retry");
+    assert.equal(checkpoint.last_action_position.offset, 1);
+    assert.equal(app.state().pending.length, ending === "retry" ? 1 : 0);
+    if (ending === "expired") assert.equal(app.state().dropped_expired, 1);
+    if (ending === "rejected") assert.equal(app.state().rejected, 1);
+    last?.close(); catalog.page.close();
+  });
+});
+
+test("첫 행동이 거절되면 없는 Kafka 위치를 만들지 않고 대기 없음으로 반환한다", async () => {
+  const app = sharedBrowser(() => failedResponse(422));
+  const first = app.page({screen: "detail"});
+  await until(() => app.state()?.rejected === 1);
+  first.close();
+  const next = await checkpointPage(app);
+  const checkpoint = await next.read();
+  assert.equal(checkpoint.pending, false);
+  assert.equal(checkpoint.last_action_position, null);
+  assert.equal(app.state().pending.length, 0);
+  next.page.close();
+});
+
+
+test("뒤의 ACK만 남은 경우 오래된 화면의 확인되지 않은 위치를 폐기로 오인하지 않는다", async () => {
+  const app = sharedBrowser(body => ack(body, body.sequence));
+  const first = app.page({screen: "detail"});
+  await until(() => app.state()?.lastAck?.sequence === 1);
+  first.close();
+  const screen = await checkpointPage(app);
+  assert.equal((await screen.read()).last_action_position.offset, 1);
+  const state = app.state();
+  const later = ack({event_id: "web:" + randomUUID(), sequence: 202}, 202);
+  state.sequence = 202;
+  state.lastAck = later;
+  state.recentAcks = [later];
+  state.discardedSequences = [201];
+  app.localStorage.setItem(app.key, JSON.stringify(state));
+  const checkpoint = await screen.read();
+  assert.equal(checkpoint.pending, true);
+  assert.equal(checkpoint.last_action_position, null);
+  screen.page.close();
 });
