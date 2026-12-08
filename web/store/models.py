@@ -82,18 +82,3 @@ class CartAction(models.Model):
                 condition=models.Q(delivery_status__in=["pending", "applied"]), name="cart_action_delivery_state",
             ),
         ]
-
-
-class PurchaseReceipt(models.Model):
-    cart = models.ForeignKey(Cart, on_delete=models.CASCADE)
-    checkout_id = models.UUIDField()
-    raw_session_id = models.CharField(max_length=40)
-    request_signature = models.CharField(max_length=64)
-    receipt = models.JSONField()
-    created_at = models.DateTimeField(auto_now_add=True, db_default=TransactionNow())
-
-    class Meta:
-        db_table = '"web"."purchase_receipt"'
-        constraints = [models.UniqueConstraint(
-            fields=["cart", "checkout_id"], name="purchase_receipt_checkout_uniq",
-        )]

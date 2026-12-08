@@ -1,11 +1,11 @@
-"""Regression coverage for transport failures, point-in-time cards and durable purchases.
+"""Regression coverage for transport failures, point-in-time cards and completed purchase retries.
 
 Redis cases require an explicitly designated disposable DJANGO_REPAIR_REDIS_URL.
 Never set it to a shared or production Redis instance.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from threading import Event
+from threading import Barrier, Event
 from time import monotonic
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -22,7 +22,7 @@ from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from . import catalog_history, db_retry, purchase, screen_events, views
-from .models import Cart, CartAction, CartLine, PurchaseReceipt
+from .models import Cart, CartAction, CartLine
 from .replay_clock import ReplayClock
 
 
@@ -71,9 +71,11 @@ class RepairBoundariesTests(SimpleTestCase):
             detail = self.client.get("/store/products/1004856/?at=2019-11-01T00:00:00Z")
             cart = self.client.get("/store/cart/?at=2019-11-01T00:00:00Z")
         self.assertNotContains(detail, "data-buy-product=")
-        self.assertContains(detail, 'href="/store/products/1004856/"')
+        self.assertContains(detail, '<a class="buy-now-link" href="/store/products/1004856/">현재 상품 정보로 이동</a>', html=True)
         self.assertNotContains(cart, "data-buy-cart")
-        self.assertContains(cart, 'href="/store/cart/"')
+        self.assertContains(detail, 'data-purchase-url="/api/behavior/purchase/"')
+        self.assertContains(cart, 'data-purchase-url="/api/behavior/purchase/"')
+        self.assertContains(cart, '<a class="back-link" href="/store/cart/">현재 장바구니로 이동</a>', html=True)
         with patch.object(screen_events, "admit_behavior") as admit:
             response = self.client.post("/api/behavior/purchase/?at=2019-11-01T00:00:00Z", {}, content_type="application/json")
         self.assertEqual(response.status_code, 409)
@@ -152,7 +154,7 @@ class CartDatabaseRepairTests(TransactionTestCase):
 
 
 @skipUnless(os.getenv("DJANGO_REPAIR_REDIS_URL"), "Requires a disposable explicitly designated Redis")
-class DurablePurchaseRepairTests(TransactionTestCase):
+class PurchaseRetryRepairTests(TransactionTestCase):
     def setUp(self):
         self.store = Redis.from_url(os.environ["DJANGO_REPAIR_REDIS_URL"], decode_responses=True)
         self.clock = ReplayClock("replaying", "repair-" + uuid4().hex, datetime(2019, 11, 3, tzinfo=timezone.utc))
@@ -188,7 +190,30 @@ class DurablePurchaseRepairTests(TransactionTestCase):
         return purchase.publish_purchase(payload or self.payload, None, self.guest, clock,
                                          clock.behavior_topic, self.store, monotonic() + 10)
 
-    def test_redis_loss_after_cart_commit_recovers_original_receipt_without_republish(self):
+    def clear_purchase_cache(self):
+        keys = list(self.store.scan_iter(match=f"web:purchase:{{{self.guest}}}:*"))
+        keys += list(self.store.scan_iter(match=f"web:view:{self.payload['raw_session_id']}:*"))
+        if keys:
+            self.store.delete(*keys)
+
+    def assert_completed_message(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content), {
+            "code": "purchase_completed", "checkout_id": self.payload["checkout_id"],
+            "message": "구매는 완료되었습니다.",
+        })
+
+    def assert_single_purchase(self):
+        self.cart.refresh_from_db()
+        self.assertEqual(self.cart.revision, 2)
+        self.assertFalse(CartLine.objects.filter(cart=self.cart).exists())
+        rows = list(CartAction.objects.filter(cart=self.cart, action_type="purchase").values_list(
+            "event_id", "product_id", "quantity_delta", "target_quantity",
+        ))
+        self.assertEqual([(str(event), pid, delta, target) for event, pid, delta, target in rows],
+                         [(self.payload["items"][0]["event_id"][4:], 1004856, -2, 2)])
+
+    def test_redis_loss_after_cart_commit_confirms_without_receipt_or_republish(self):
         original = self.store.eval
         def fail(script, *args):
             if script == purchase.FINISH:
@@ -197,29 +222,81 @@ class DurablePurchaseRepairTests(TransactionTestCase):
             return original(script, *args)
         with patch.object(self.store, "eval", side_effect=fail):
             self.assertEqual(self.publish().status_code, 503)
-        self.assertEqual(PurchaseReceipt.objects.filter(cart=self.cart).count(), 1)
-        self.assertFalse(CartLine.objects.filter(cart=self.cart).exists())
-        self.assertEqual(self.publish().status_code, 200)
+        self.assert_single_purchase()
+        self.clear_purchase_cache()
+        # The cart revision and catalogue can change after the successful commit.
+        with patch.object(purchase, "cards_for_product_ids", side_effect=AssertionError("completed retry must not query catalogue")):
+            self.assert_completed_message(self.publish())
+            self.assert_completed_message(self.publish())
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(CartAction.objects.filter(cart=self.cart, action_type="purchase").count(), 1)
-        self.assertTrue(self.store.hget(self.group, "completed"))
-        self.assertFalse(self.store.exists(f"web:purchase:{{{self.guest}}}:active"))
-        self.store.delete(self.group)
-        loaded = purchase.load_receipt(self.guest, self.payload["raw_session_id"], self.payload["checkout_id"])
-        self.assertEqual(loaded["items"][0]["price"], 10)
-        self.assertIsNone(purchase.load_receipt(self.guest, "web-" + str(uuid4()), self.payload["checkout_id"]))
+        self.assert_single_purchase()
+        self.assertFalse(self.store.exists(self.group))
+        self.assertIsNone(purchase.load_receipt(self.guest, self.payload["raw_session_id"], self.payload["checkout_id"]))
         changed = {**self.payload, "items": [{**self.payload["items"][0], "quantity": 1}]}
         self.assertEqual(self.publish(changed).status_code, 409)
+        self.assertEqual(len(self.sent), 1)
 
-    def test_db_failure_rolls_back_cart_and_receipt_then_saved_ack_is_reused(self):
-        with patch.object(PurchaseReceipt.objects, "get_or_create", side_effect=InterfaceError("receipt insert interrupted")), \
+    def test_db_failure_rolls_back_cart_then_saved_ack_is_reused(self):
+        with patch.object(Cart, "save", side_effect=InterfaceError("cart save interrupted")), \
                 patch.object(db_retry, "sleep"):
             self.assertEqual(self.publish().status_code, 503)
         self.assertEqual(CartLine.objects.get(cart=self.cart).quantity, 2)
-        self.assertFalse(PurchaseReceipt.objects.filter(cart=self.cart).exists())
+        self.assertFalse(CartAction.objects.filter(cart=self.cart, action_type="purchase").exists())
         self.assertEqual(self.publish().status_code, 200)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(PurchaseReceipt.objects.filter(cart=self.cart).count(), 1)
+        self.assert_single_purchase()
+
+    def test_partial_existing_purchase_actions_are_rejected_before_revision_and_catalogue(self):
+        item = self.payload["items"][0]
+        CartAction.objects.create(cart=self.cart, event_id=item["event_id"][4:], action_type="purchase",
+                                  product_id=int(item["product_id"]), quantity_delta=-2, target_quantity=2)
+        second = {"event_id": "web:" + str(uuid4()), "sequence": 2, "product_id": "1004767", "quantity": 1}
+        self.payload["items"].append(second)
+        self.payload["cart_revision"] = 0
+        with patch.object(purchase, "cards_for_product_ids", side_effect=AssertionError("conflict must not query catalogue")):
+            self.assertEqual(self.publish().status_code, 409)
+        self.assertFalse(self.sent)
+        self.assertEqual(CartLine.objects.get(cart=self.cart).quantity, 2)
+        self.assertEqual(CartAction.objects.filter(cart=self.cart, action_type="purchase").count(), 1)
+        self.assertFalse(self.store.exists(self.group))
+
+    def test_existing_action_kind_product_and_quantity_must_all_match(self):
+        item = self.payload["items"][0]
+        cases = (("purchase", 1004767, 2), ("purchase", 1004856, 1),
+                 ("update", 1004856, 2), ("add", 1004856, None))
+        for kind, pid, target in cases:
+            with self.subTest(kind=kind, product=pid, quantity=target):
+                action = CartAction.objects.create(cart=self.cart, event_id=item["event_id"][4:],
+                                                  action_type=kind, product_id=pid,
+                                                  quantity_delta=0, target_quantity=target)
+                try:
+                    with patch.object(purchase, "cards_for_product_ids", side_effect=AssertionError("conflict must not query catalogue")):
+                        self.assertEqual(self.publish().status_code, 409)
+                    self.assertFalse(self.sent)
+                    self.assertEqual(CartLine.objects.get(cart=self.cart).quantity, 2)
+                    self.assertFalse(self.store.exists(self.group))
+                finally:
+                    action.delete()
+
+    def test_concurrent_retries_after_redis_loss_only_confirm_one_committed_purchase(self):
+        self.assertEqual(self.publish().status_code, 200)
+        self.clear_purchase_cache()
+        ready = Barrier(2)
+        def invoke():
+            try:
+                ready.wait(timeout=3)
+                return self.publish()
+            finally:
+                connection.close()
+        with patch.object(purchase, "cards_for_product_ids", side_effect=AssertionError("completed retry must not query catalogue")), \
+                ThreadPoolExecutor(max_workers=2) as workers:
+            pending = [workers.submit(invoke) for _ in range(2)]
+            responses = [future.result(timeout=5) for future in pending]
+        for response in responses:
+            self.assert_completed_message(response)
+        self.assert_single_purchase()
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.store.exists(self.group))
 
     def test_partial_ack_retry_keeps_first_ack_and_applies_the_complete_cart_once(self):
         CartLine.objects.create(cart=self.cart, product_id=1004767, quantity=1)
@@ -236,14 +313,13 @@ class DurablePurchaseRepairTests(TransactionTestCase):
         self.assertEqual(first.status_code, 503)
         self.assertEqual(json.loads(first.content)["acknowledged"], 1)
         self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 2)
-        self.assertFalse(PurchaseReceipt.objects.filter(cart=self.cart).exists())
+        self.assertFalse(CartAction.objects.filter(cart=self.cart, action_type="purchase").exists())
         # Advance only this failed event's ownership lease, preserving the first ACK.
         key = f"web:view:{self.payload['raw_session_id']}:{second['event_id']}"
         self.store.hset(key, "lease_until", "0")
         self.assertEqual(self.publish().status_code, 200)
         self.assertEqual([message["sequence"] for message in self.sent], [1, 2, 2])
         self.assertEqual(CartAction.objects.filter(cart=self.cart, action_type="purchase").count(), 2)
-        self.assertEqual(PurchaseReceipt.objects.filter(cart=self.cart).count(), 1)
 
     def test_all_acked_retry_after_run_change_keeps_original_marker_scope(self):
         with patch.object(purchase, "apply_purchase", side_effect=InterfaceError("database temporarily unavailable")):
@@ -254,12 +330,12 @@ class DurablePurchaseRepairTests(TransactionTestCase):
         self.assertEqual(json.loads(self.store.get(purchase.purchase_marker(raw, self.clock.run_id))),
                          {"run_id": self.clock.run_id, "partition": 0, "offset": 1})
         self.assertIsNone(self.store.get(purchase.purchase_marker(raw, changed.run_id)))
-        self.assertEqual(PurchaseReceipt.objects.get(cart=self.cart).receipt["replay_run_id"], self.clock.run_id)
+        self.assertEqual(json.loads(self.store.hget(self.group, "completed"))["replay_run_id"], self.clock.run_id)
         self.assertEqual(len(self.sent), 1)
 
     def test_rejection_after_a_committed_purchase_does_not_remove_its_result(self):
         self.assertEqual(self.publish().status_code, 200)
-        receipt = PurchaseReceipt.objects.get(cart=self.cart).receipt
+        receipt = json.loads(self.store.hget(self.group, "completed"))
         active = f"web:purchase:{{{self.guest}}}:active"
         self.store.set(active, "new-checkout-owner")
         purchase.reject_purchase(self.guest, self.payload["items"], self.store, self.group, active,
@@ -295,7 +371,7 @@ class DurablePurchaseRepairTests(TransactionTestCase):
         self.assertEqual(completed.status_code, 200)
         self.assertEqual(self.publish().status_code, 200)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(PurchaseReceipt.objects.filter(cart=self.cart).count(), 1)
+        self.assert_single_purchase()
 
     def test_terminal_run_change_releases_only_own_active_reservation(self):
         failed = SimpleNamespace(send=lambda *a, **k: SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("unknown ACK"))))
@@ -325,11 +401,11 @@ class DurablePurchaseRepairTests(TransactionTestCase):
             self.assertTrue(_marker_clear({"raw_session_id": raw, "replay_run_id": "different-run"}))
 
 
-    def test_restored_old_purchase_checkpoint_does_not_block_new_session_in_same_run(self):
+    def test_completed_retry_preserves_checkpoint_for_new_session_in_same_run(self):
         from . import screen_reflection
         self.assertEqual(self.publish().status_code, 200)
         raw = self.payload["raw_session_id"]
-        self.store.delete(self.group, purchase.purchase_marker(raw, self.clock.run_id))
+        self.store.delete(self.group)
         later = ReplayClock("replaying", self.clock.run_id, self.clock.at + timedelta(minutes=31))
         self.assertEqual(self.publish(clock=later).status_code, 200)
         self.assertEqual(len(self.sent), 1)
@@ -346,7 +422,7 @@ class DurablePurchaseRepairTests(TransactionTestCase):
                 patch.object(screen_reflection, "internal_request", side_effect=current_session):
             response = screen_reflection.reflection(request)
         self.assertIsNotNone(json.loads(response.content)["coupon_token"])
-        # Older durable receipt retries cannot overwrite a more recent purchase position.
+        # Completion-only retries cannot overwrite a more recent purchase position.
         newer = {"run_id": self.clock.run_id, "partition": 0, "offset": 10}
         self.store.set(purchase.purchase_marker(raw, self.clock.run_id), json.dumps(newer))
         self.store.delete(self.group)

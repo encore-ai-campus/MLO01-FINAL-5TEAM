@@ -69,7 +69,6 @@ class CartHistoryTests(SimpleTestCase):
         self.enterContext(patch("store.purchase.db_budget", side_effect=lambda deadline: nullcontext()))
         self.enterContext(patch("store.purchase.remaining_seconds", return_value=10))
         self.enterContext(patch("store.purchase.reserve", side_effect=self.reserve))
-        self.enterContext(patch("store.purchase.stored_receipt", return_value=None))
         self.client = Client()
 
     @staticmethod

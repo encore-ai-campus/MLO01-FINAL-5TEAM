@@ -15,7 +15,7 @@ from redis.exceptions import RedisError
 
 from .catalog_history import cards_for_product_ids
 from .db_retry import run_db_retry
-from .models import Cart, CartAction, CartLine, PurchaseReceipt
+from .models import Cart, CartAction, CartLine
 from .projection import redis_client
 from .screen_events import (
     RETRY_SECONDS, ScreenUnavailable, behavior_message, publish_one,
@@ -99,17 +99,6 @@ if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
 return true
 """
 
-RESTORE_RECEIPT = MARKER_FUNCTION + """
-local signature = redis.call('HGET', KEYS[1], 'signature')
-if signature and signature ~= ARGV[1] then return false end
-redis.call('HSET', KEYS[1], 'signature', ARGV[1], 'completed', ARGV[2], 'token', ARGV[3])
-redis.call('HDEL', KEYS[1], 'rejected')
-redis.call('EXPIRE', KEYS[1], ARGV[4])
-mark_purchase(KEYS[3], ARGV[5], ARGV[4])
-if redis.call('GET', KEYS[2]) == ARGV[3] then redis.call('DEL', KEYS[2]) end
-return ARGV[2]
-"""
-
 
 class PurchaseError(Exception):
     def __init__(self, message, status):
@@ -188,30 +177,6 @@ def reserve(store, keys, signature, mode, bundle=""):
     return result
 
 
-def stored_receipt(guest, raw_session_id, checkout_id, signature=None):
-    # Call inside a bounded transaction. The write lock also rejects a demoted primary.
-    saved = PurchaseReceipt.objects.select_for_update().filter(
-        cart_id=guest, checkout_id=checkout_id,
-    ).first()
-    if saved is None:
-        return None
-    if saved.raw_session_id != raw_session_id or (signature is not None and saved.request_signature != signature):
-        raise PurchaseError("다른 구매에 사용한 구매 번호입니다.", 409)
-    return saved.receipt
-
-
-def save_receipt(cart, record):
-    if record is None:
-        return
-    saved, created = PurchaseReceipt.objects.get_or_create(
-        cart=cart, checkout_id=record["checkout_id"],
-        defaults={key: value for key, value in record.items() if key != "checkout_id"},
-    )
-    if not created and (saved.raw_session_id != record["raw_session_id"]
-                        or saved.request_signature != record["request_signature"]):
-        raise PurchaseError("다른 구매에 사용한 구매 번호입니다.", 409)
-
-
 def reject_purchase(guest, items, store, group, active, token, error, status, deadline):
     def reject():
         with db_budget(deadline):
@@ -237,19 +202,23 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
     items, mode = payload["items"], payload["mode"]
     ids = [item["product_id"] for item in items]
     with db_budget(deadline):
-        saved = stored_receipt(guest, payload["raw_session_id"], payload["checkout_id"], signature)
-        if saved is not None:
-            return ["durable", json.dumps(saved)]
-        # Fetch all historical cards before taking the cart row lock.
-        cards = cards_for_product_ids(clock.at, ids)
         if mode == "cart":
             cart = Cart.objects.select_for_update().filter(pk=guest).first()
         else:
             cart, _ = Cart.objects.select_for_update().get_or_create(pk=guest)
-        # A concurrent commit may have completed while the cart lock was held.
-        saved = stored_receipt(guest, payload["raw_session_id"], payload["checkout_id"], signature)
-        if saved is not None:
-            return ["durable", json.dumps(saved)]
+        actions = CartAction.objects.filter(cart=cart)
+        event_ids = [item["event_id"][4:] for item in items]
+        previous = list(actions.filter(event_id__in=event_ids).values_list(
+            "event_id", "action_type", "product_id", "target_quantity",
+        ))
+        if previous:
+            expected = {(event_id, "purchase", int(item["product_id"]), item["quantity"])
+                        for event_id, item in zip(event_ids, items)}
+            stored = {(str(event_id), kind, pid, count) for event_id, kind, pid, count in previous}
+            if stored != expected:
+                raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
+            # The committed actions prove completion, not the lost broker ACKs or receipt.
+            return ["completed"]
         # Another request for this exact checkout may have finished while we waited.
         state = reserve(store, keys, signature, mode)
         if state[0] != "missing":
@@ -264,9 +233,7 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
                                != {item["product_id"]: item["quantity"] for item in items}):
             raise PurchaseError("현재 장바구니의 상품과 수량을 모두 확인해 주세요.", 409)
 
-        actions = CartAction.objects.filter(cart=cart)
-        if actions.filter(event_id__in=[item["event_id"][4:] for item in items]).exists():
-            raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
+        cards = cards_for_product_ids(clock.at, ids)
         cursor = actions.order_by("-pk").values_list("pk", flat=True).first() or 0
         frozen = []
         for item in items:
@@ -288,17 +255,17 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
         return reserve(store, keys, signature, mode, bundle)
 
 
-def apply_purchase(guest, items, bundle, store, group, token, deadline, *, receipt_record=None):
+def apply_purchase(guest, items, bundle, store, group, token, deadline):
     return run_db_retry(
-        lambda: _apply_purchase(guest, items, bundle, store, group, token, deadline, receipt_record=receipt_record),
+        lambda: _apply_purchase(guest, items, bundle, store, group, token, deadline),
         deadline=deadline,
     )
 
 
-def _apply_purchase(guest, items, bundle, store, group, token, deadline, *, receipt_record=None):
+def _apply_purchase(guest, items, bundle, store, group, token, deadline):
     with db_budget(deadline):
         # A direct checkout reservation can survive a rolled-back first cart
-        # INSERT in Redis. Recreate that empty cart before applying its receipt.
+        # INSERT in Redis. Recreate that empty cart before applying the purchase.
         cart, _ = Cart.objects.select_for_update().get_or_create(pk=guest)
         if store.hget(group, "token") != token:
             raise ScreenUnavailable
@@ -313,7 +280,6 @@ def _apply_purchase(guest, items, bundle, store, group, token, deadline, *, rece
             stored = {(str(event_id), kind, pid, count) for event_id, kind, pid, count in previous}
             if stored != expected:
                 raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
-            save_receipt(cart, receipt_record)
             return
 
         # New rows, later additions and intervening reductions belong to the live cart.
@@ -347,7 +313,6 @@ def _apply_purchase(guest, items, bundle, store, group, token, deadline, *, rece
         CartAction.objects.bulk_create(changes)
         cart.revision += len(changes)
         cart.save(update_fields=["revision", "updated_at"])
-        save_receipt(cart, receipt_record)
 
 
 def response_for(receipt):
@@ -380,16 +345,9 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         state = reserve(store, keys, signature, payload["mode"])
         if state[0] == "missing":
             state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline)
-        if state[0] == "durable":
-            receipt = json.loads(state[1])
-            restored = store.eval(
-                RESTORE_RECEIPT, 3, group, keys[1], purchase_marker(raw, receipt["replay_run_id"]),
-                signature, state[1], receipt["reservation_token"], PURCHASE_SECONDS,
-                json.dumps(receipt["purchase_position"]),
-            )
-            if not restored:
-                raise PurchaseError("다른 구매에 사용한 구매 번호입니다.", 409)
-            return response_for(receipt)
+        if state[0] == "completed":
+            return JsonResponse({"code": "purchase_completed", "checkout_id": checkout_id,
+                                 "message": "구매는 완료되었습니다."})
         if state[0] == "done":
             return response_for(json.loads(state[1]))
         _, token, encoded_bundle = state
@@ -432,11 +390,8 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         # An earlier completed purchase keeps its existing mark during this checkout.
         marker = purchase_marker(raw, purchase_run_id)
         store.eval(MARK_PURCHASE, 1, marker, json.dumps(purchase_position), PURCHASE_SECONDS)
-        apply_purchase(guest, items, bundle, store, group, token, deadline, receipt_record={
-            "checkout_id": checkout_id, "raw_session_id": raw,
-            "request_signature": signature, "receipt": receipt,
-        })
-        # The marker and receipt become visible together after the cart commit.
+        apply_purchase(guest, items, bundle, store, group, token, deadline)
+        # Finalize the Redis receipt only after the cart commit.
         done = store.eval(FINISH, 3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),
                           PURCHASE_SECONDS, json.dumps(purchase_position))
         if not done:
@@ -466,10 +421,4 @@ def load_receipt(guest, raw_session_id, checkout_id):
     if value:
         return json.loads(value)
 
-    def load_saved():
-        with transaction.atomic():
-            return stored_receipt(guest, raw_session_id, checkout_id)
-    try:
-        return run_db_retry(load_saved)
-    except PurchaseError:
-        return None
+    return None

@@ -203,6 +203,20 @@ class PurchasePolicyTests(SimpleTestCase):
         self.apply.assert_not_called()
         self.store.hmget.assert_not_called()
 
+    def test_completed_actions_return_message_without_fabricating_receipt_or_broker_ack(self):
+        self.reservation_result = ["missing"]
+        self.prepare.return_value = ["completed"]
+        response = self.publish()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response_body(response), {
+            "code": "purchase_completed", "checkout_id": self.payload["checkout_id"],
+            "message": "구매는 완료되었습니다.",
+        })
+        self.producer.send.assert_not_called()
+        self.apply.assert_not_called()
+        self.store.hmget.assert_not_called()
+        self.assertIsNone(self.completed)
+
     def test_retry_after_group_ack_write_failure_reuses_the_saved_event_receipt(self):
         self.saved_ack_error = RedisConnectionError()
         self.assert_progress(self.publish(), "purchase_partial", 2)
@@ -604,6 +618,25 @@ class PurchasePostgresIdempotencyTests(TestCase):
         self.assertEqual(response_body(third), response_body(first))
         self._assert_single_committed_purchase()
         self.assertEqual(len(self.sent_messages), 3)
+
+    def test_all_committed_items_after_redis_loss_return_only_completion_message(self):
+        self.assertEqual(self._publish().status_code, 200)
+        self._assert_single_committed_purchase()
+        self.store.groups.clear()
+        self.store.event_acks.clear()
+        self.store.event_wires.clear()
+        self.store.item_acks.clear()
+        self.store.active_locks.clear()
+        with patch("store.purchase.cards_for_product_ids", side_effect=AssertionError("completed retry must not query catalogue")):
+            repeated = self._publish()
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(response_body(repeated), {
+            "code": "purchase_completed", "checkout_id": self.payload["checkout_id"],
+            "message": "구매는 완료되었습니다.",
+        })
+        self._assert_single_committed_purchase()
+        self.assertEqual(len(self.sent_messages), 3)
+        self.assertFalse(self.store.groups)
 
     def test_unknown_after_db_commit_retry_never_duplicates_cart_actions_or_events(self):
         self.store.finish_error = RedisConnectionError("FINISH lost")

@@ -67,7 +67,7 @@ def catalog_time(request):
 def history_order_columns():
     if connection.vendor != "postgresql":
         return None
-    cache_key = (connection.alias, connection.vendor)
+    cache_key = _catalog_database_key()
     if CATALOG_CACHE_TTL_S > 0:
         now = time.monotonic()
         with _CATALOG_CACHE_LOCK:
@@ -104,14 +104,15 @@ def category_label(value):
     return " › ".join(value.split("."))
 
 
-def history_snapshot(order_columns, restrict_ids=False):
+def history_snapshot(order_columns, restrict_ids=False, *, include_time=False):
     # 속성 조건은 이력 중 최신 행을 고른 *뒤* 적용해야 예전 브랜드·가격이 다시 나타나지 않는다.
     at_column, source_column, sequence_column = order_columns
     id_condition = "AND product_id = ANY(%s)" if restrict_ids else ""
+    selected_time = f", {at_column} AS snapshot_at" if include_time else ""
     return f"""
         SELECT DISTINCT ON (product_id) product_id,
                COALESCE(NULLIF(category_code, ''), category_id::text, 'unknown') AS category,
-               category_code, category_id, brand, NULLIF(price, 0) AS price, price AS source_price
+               category_code, category_id, brand, NULLIF(price, 0) AS price, price AS source_price {selected_time}
         FROM catalog.product_history
         WHERE {at_column} <= %s {id_condition}
         ORDER BY product_id DESC, {at_column} DESC, {source_column} DESC, {sequence_column} DESC
@@ -146,10 +147,17 @@ def sample_card(product):
                      product.price or None, product.price, historical=False)
 
 
-def _cache_time_key(at):
-    if at is None:
-        return None
-    return ("at", at.isoformat())
+def _catalog_database_key():
+    settings = connection.settings_dict
+    return (connection.alias, connection.vendor, settings.get("NAME"),
+            settings.get("HOST"), settings.get("PORT"), settings.get("USER"))
+
+
+def _cache_covers(at, valid_from, valid_until):
+    return at is None or (
+        (valid_from is None or valid_from <= at)
+        and (valid_until is None or at < valid_until)
+    )
 
 
 def cards_for_product_ids(at, product_ids):
@@ -159,27 +167,49 @@ def cards_for_product_ids(at, product_ids):
     use_cache = CATALOG_CACHE_TTL_S > 0 and len(wanted) <= 20
     cache_key = None
     if use_cache:
-        cache_key = (connection.alias, connection.vendor, _cache_time_key(at), tuple(sorted(wanted)))
+        cache_key = (_catalog_database_key(), at is None, tuple(sorted(wanted)))
         now = time.monotonic()
         with _CATALOG_CACHE_LOCK:
             entry = _CARDS_CACHE.get(cache_key)
             if entry is not None:
-                expires_at, cached_cards = entry
-                if now < expires_at:
+                expires_at, valid_from, valid_until, cached_cards = entry
+                if now < expires_at and _cache_covers(at, valid_from, valid_until):
                     _CARDS_CACHE.move_to_end(cache_key)
                     return {pid: dict(card) for pid, card in cached_cards.items()}
-                _CARDS_CACHE.pop(cache_key, None)
+                if now >= expires_at:
+                    _CARDS_CACHE.pop(cache_key, None)
 
     numeric = {
         pid for pid in wanted if pid.isascii() and pid.isdecimal()
         and len(pid) <= 19 and int(pid) <= 2**63 - 1
     }
     cards = {}
+    valid_from = valid_until = None
     columns = history_order_columns() if numeric else None
     if columns:
+        ids = [int(pid) for pid in numeric]
         with connection.cursor() as cursor:
-            cursor.execute(history_snapshot(columns, restrict_ids=True), [at, [int(pid) for pid in numeric]])
-            for row in cursor.fetchall():
+            if use_cache:
+                # Read the cards and their shared validity window in one MVCC
+                # snapshot. Missing products also bound the window at first arrival.
+                cursor.execute(f"""
+                    WITH snapshot AS MATERIALIZED (
+                        {history_snapshot(columns, restrict_ids=True, include_time=True)}
+                    ), bounds AS (
+                        SELECT (SELECT max(snapshot_at) FROM snapshot) AS valid_from,
+                               (SELECT min({columns[0]}) FROM catalog.product_history
+                                WHERE product_id = ANY(%s) AND {columns[0]} > %s) AS valid_until
+                    )
+                    SELECT snapshot.*, bounds.valid_from, bounds.valid_until
+                    FROM bounds LEFT JOIN snapshot ON TRUE
+                """, [at, ids, ids, at])
+                rows = cursor.fetchall()
+                valid_from, valid_until = rows[0][-2:]
+                rows = [row[:7] for row in rows if row[0] is not None]
+            else:
+                cursor.execute(history_snapshot(columns, restrict_ids=True), [at, ids])
+                rows = cursor.fetchall()
+            for row in rows:
                 card = make_card(*row, historical=True)
                 cards[card["id"]] = card
         # Do not fill an absent historical row from a later cart product snapshot.
@@ -189,9 +219,12 @@ def cards_for_product_ids(at, product_ids):
             cards[product.pk] = sample_card(product)
     if use_cache:
         snapshot = {pid: dict(card) for pid, card in cards.items()}
-        expires_at = time.monotonic() + CATALOG_CACHE_TTL_S
+        # Include DB read time in the TTL so a slow reload cannot extend staleness.
+        expires_at = now + CATALOG_CACHE_TTL_S
         with _CATALOG_CACHE_LOCK:
-            _CARDS_CACHE[cache_key] = (expires_at, snapshot)
+            # Appended/backfilled history or sample edits can remain invisible
+            # until this TTL expires; hits never extend the TTL.
+            _CARDS_CACHE[cache_key] = (expires_at, valid_from, valid_until, snapshot)
             _CARDS_CACHE.move_to_end(cache_key)
             while len(_CARDS_CACHE) > _CATALOG_CACHE_MAX:
                 _CARDS_CACHE.popitem(last=False)
