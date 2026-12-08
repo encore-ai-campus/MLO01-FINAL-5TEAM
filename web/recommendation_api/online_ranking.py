@@ -7,7 +7,7 @@ from hashlib import sha256
 from threading import local
 from types import MappingProxyType
 
-from serving_tasks import PersonalizationSkipped
+from serving_tasks import FallbackReason, PersonalizationSkipped
 
 
 class RankingAssets:
@@ -168,7 +168,7 @@ def rank_recommendations(bundle, snapshot, rows):
         if snapshot["page"] == "detail" and (
             event.action != 0 or _product_id(snapshot["current_product_id"]) != event.item
         ):
-            raise PersonalizationSkipped("detail_context_mismatch")
+            raise PersonalizationSkipped(FallbackReason.DETAIL_CONTEXT_MISMATCH)
         aggregate = snapshot.get("team_prior_interest")
         if aggregate is None or not isinstance(aggregate, TeamPriorInterest):
             prior = {
@@ -206,6 +206,6 @@ def rank_recommendations(bundle, snapshot, rows):
             "session": {"as_of": snapshot["as_of"], "available_at": snapshot["available_at"]},
         }
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
-        raise PersonalizationSkipped("ranking_inputs_unavailable") from exc
+        raise PersonalizationSkipped(FallbackReason.RANKING_INPUTS_UNAVAILABLE) from exc
     except LightGBMError as exc:
-        raise PersonalizationSkipped("ranking_unavailable") from exc
+        raise PersonalizationSkipped(FallbackReason.RANKING_UNAVAILABLE) from exc

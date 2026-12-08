@@ -303,6 +303,81 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         snap = _metric_snapshot(worker.metrics)
         self.assertEqual(snap['rec_conversion_request_failed_total'], 1.0)
 
+    def test_multipartition_stalled_partition_does_not_block_other_partition_commit(self):
+        outcomes = {
+            'p0-10': ApiResult('retry', 'dependency_timeout'),
+            'p0-11': ApiResult('stored'),
+            'p1-20': ApiResult('stored'),
+        }
+        consumer = FakeConsumer({0: 10, 1: 20}, {0: (0, 12), 1: (0, 21)})
+        producer = FakeProducer()
+        api = ScriptedApi(outcomes)
+        worker = ConversionRequestWorker(consumer, producer, api, _make_args())
+        self.addCleanup(worker.executor.shutdown, wait=True)
+        worker.assigned(
+            consumer,
+            [TopicPartition('rec_conversion_request', 0), TopicPartition('rec_conversion_request', 1)],
+        )
+
+        worker.receive(FakeMessage('rec_conversion_request', 0, 10, value=b'p0-10'))
+        worker.receive(FakeMessage('rec_conversion_request', 0, 11, value=b'p0-11'))
+        worker.receive(FakeMessage('rec_conversion_request', 1, 20, value=b'p1-20'))
+
+        worker.dispatch()
+        wait(list(worker.futures))
+        worker.collect()
+        worker.commit()
+
+        self.assertEqual(worker.partitions[0].committed, 10)
+        self.assertEqual(worker.partitions[1].committed, 21)
+        self.assertEqual(consumer.commit_calls, [[(1, 21)]])
+
+        worker.next_watermark = 10**12
+        worker.last_metrics = 0.0
+        worker.update_metrics()
+        snap = _metric_snapshot(worker.metrics)
+        self.assertEqual(snap['rec_conversion_request_committed_offset{partition="0"}'], 10.0)
+        self.assertEqual(snap['rec_conversion_request_committed_offset{partition="1"}'], 21.0)
+        self.assertEqual(snap['rec_conversion_request_lag{partition="0"}'], 2.0)
+        self.assertEqual(snap['rec_conversion_request_lag{partition="1"}'], 0.0)
+        self.assertGreater(snap['rec_conversion_request_oldest_pending_seconds{partition="0"}'], 0.0)
+        self.assertEqual(snap['rec_conversion_request_oldest_pending_seconds{partition="1"}'], 0.0)
+
+    def test_failed_topic_synchronous_buffer_error_retries_until_delivered(self):
+        outcomes = {'bad-10': ApiResult('failed', 'invalid_envelope', 422)}
+        worker, _, producer, _ = self._new_worker(committed=10, watermarks=(0, 11), outcomes=outcomes)
+        worker.receive(FakeMessage('rec_conversion_request', 0, 10, value=b'bad-10'))
+
+        worker.dispatch()
+        wait(list(worker.futures))
+        worker.collect()
+
+        producer.raise_on_produce = BufferError('local producer queue full')
+        worker.dispatch()
+
+        state = worker.partitions[0]
+        self.assertEqual(len(producer.produced), 0)
+        self.assertFalse(state.pending[10].delivery_pending)
+        self.assertFalse(state.pending[10].complete)
+        worker.commit()
+        self.assertEqual(state.committed, 10)
+        snap = _metric_snapshot(worker.metrics)
+        self.assertEqual(snap['rec_conversion_request_failed_publish_errors_total'], 1.0)
+        self.assertEqual(snap['rec_conversion_request_failed_total'], 0.0)
+
+        producer.raise_on_produce = None
+        state.pending[10].retry_at = 0.0
+        worker.dispatch()
+        self.assertEqual(len(producer.produced), 1)
+        self.assertTrue(state.pending[10].delivery_pending)
+        producer.produced[0]['on_delivery'](None, None)
+        self.assertTrue(state.pending[10].complete)
+        worker.commit()
+        self.assertEqual(state.committed, 11)
+        snap = _metric_snapshot(worker.metrics)
+        self.assertEqual(snap['rec_conversion_request_failed_publish_errors_total'], 1.0)
+        self.assertEqual(snap['rec_conversion_request_failed_total'], 1.0)
+
     def test_alert_rules_exist_and_match_exported_metric_names(self):
         alerts_path = Path(__file__).resolve().parent.parent / 'monitoring' / 'conversion-request-alerts.yml'
         parsed = _parse_alert_rules(alerts_path)
