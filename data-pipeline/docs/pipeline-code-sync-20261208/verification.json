@@ -1,0 +1,125 @@
+{
+  "release": "pipeline-sync-20261208-1ebf56bb",
+  "source_commit": "9b27b9dda20ad5cb56035ee88e1dd2545c195897",
+  "code_files_per_worker": 35,
+  "worker_count": 4,
+  "redis_keys_unchanged": 332,
+  "redis_clock_receipt_unchanged": true,
+  "run_config_unchanged": true,
+  "other_deployments_unchanged": true,
+  "full_november_replay_started": false,
+  "new_load_test_started": false,
+  "source_hashes": {
+    "bootstrap_redis.py": "93c1ca94d3d0c1897f93b46ace9705da0841d0dd42f8e819a263127b29ad348f",
+    "checkpoint_paths.py": "1f70948bd0554e3f19adf2a8d062fd11595b215edf82c7be592320912947839c",
+    "delta_contract.py": "7591406fc2878653ede918225b60a7ef38811bd2120ee13ace3d0cc90116114c",
+    "delta_paths.py": "192727d3582157feb8d12e4291ad26727a094b6f6929fa7faebbe02669e697e9",
+    "event_schema.py": "974c44c9a52efbdd02b4e79679e18ab0c6b1ffbbf14c94cb8644d09f25c990ee",
+    "feature_history.py": "ac6bce4514ab28f87629eabf77b19483e498f74ed4459a1ca15d9e43167969ab",
+    "feedback.py": "9ba23b5dd0b5f159fd7d00bca60e44e9ba978a4b6ad23d96548a9387c4caa37e",
+    "feedback_storage.py": "be5850f360fa7ed788964a45208ecd88dfd9e22726fde480e95320776aff668d",
+    "migrate_session_feature.py": "35668aebfe72ac1cd0f7af0b9597b8d017560f0c513c2a0f881b81a34de43edf",
+    "october_price_bands.py": "7c2f4856451cc5b81d942bc5fb6be4502d0ea6ded1d7b67e4cae3ce87a21c5bd",
+    "online_features/__init__.py": "9f0bd6fcab21204248c9045ace40c0ca4d071ef1158e60bd3592702f9526fd41",
+    "online_features/daily_interest.py": "bea7b3bac6ff12c5c966772c628a6e9f8f2fe06de147888e07197646bcce418a",
+    "online_features/interest.py": "6fb6a8a836d3eed881934052bdb9ec4523f0cfd934420c5fc93eb98b503b53ad",
+    "online_features/interest_storage.py": "510731ac15d73c8dc5e26f95e80cc8dbee8e60c7c35fc1db986583efd3b46cce",
+    "recent_actions.py": "f7d48c143d299614b13ca8e44f38ef78ce6fb922f126dfc7a36dae47c73443ac",
+    "reco/__init__.py": "4c92c671a1ed847b873e0d479ac1931cbcd94570be59b8350d9d9f7abff2f8f5",
+    "reco/replay_parquet.py": "3a925cfcbd07cfc6a2dc61d8abb1e0ab7950aadfc92e5afc2fe92a1b169f5367",
+    "reco/replay_status.py": "15c919431684a90966c7278e9935660be504aa9f16c1267e4d7dccd793edf1f1",
+    "recover_redis.py": "3ebc38d9a49a8cb1c2e656299230bdfc3260aa678e1ea812c4e3684b2a82202e",
+    "redis_connection.py": "b718e7c2e9ab6f13e6001175963bee965cd03abd88e247752c7ced66e307e55e",
+    "redis_contract.py": "94f8b286416281a3aece1bb3940e2f86b7b71b2d58a539ecb9fde14f89e40f09",
+    "redis_kafka.py": "e0d4f75b210fe397b08e9647f5842aaccc0f9d15d03f4ec55b6213a32bf40741",
+    "redis_recovery_ready.py": "fdb9f1a526c4d3d8d927294151ce3ee570730f79fcca4036ac7e3013fe060555",
+    "redis_sample.py": "5961dfdb300a5f8ae757535f55c0d229366f888e0f04ed29a107623a6994ae6d",
+    "refined.py": "81a7dd12f676414f9d4809a2b7c390e4b681e73b8fd51ed93b76ac1acd3ee12e",
+    "replay_policy.py": "0340befc8975bcac2e8ad66e6d5ad7ff0d4fa8ade38ca0f44f5a04253f3f82fd",
+    "rewrite_storage_legacy.py": "90542485f5d793a745bc9ba150080e9d5a58e53eaa751b9d8852cce8fc5a2b9f",
+    "session_feature_tables.py": "8c68086cadd9408ea6ce8932d27fd93f6867f957cd827b91be00b7ee6f24d988",
+    "session_lifecycle.py": "6c0409fc3a6869daf16683cb805b34bdb65b5a5765af3c1643172f7cf81b94b7",
+    "spark_decision.py": "4110bb61020018f65db369db8568cd01e82aea65bd0e43ac3b8c72d642475099",
+    "spark_memory.py": "ea002a8b9fdcf9035d125dbdcec8c9a8b95b72944f5656a839eac77ea7266a45",
+    "stream.py": "23a6bf3bf7f3c5ceaf07304d92eecaa3fa44d36f848833b0bb2e3ce242b8c423",
+    "tool_kafka.py": "6079efc568eb9ad3013da85d94b1e7279c2ee18249ee11799b674f51bafaa1e4",
+    "user_state_storage.py": "5c790da5d991c4d161ce58eff5aad26732566eadcb46bbc0603115c1516308bd",
+    "verify_redis_restart.py": "62d8c228a6d6cd1f22c7c06ba36940814b1c285470c353638489de7ece3a08d9"
+  },
+  "tests": {
+    "spark_container": {
+      "ran": 18,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "redis_metrics_container": {
+      "ran": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "feedback_storage_local": {
+      "ran": 6,
+      "failures": 0,
+      "errors": 0
+    }
+  },
+  "workers": {
+    "spark-decision": {
+      "restart_count": [
+        0
+      ],
+      "spark": {
+        "app_id": "spark-6e134520da4543c59b26687ce16f7e90",
+        "executors_active": 2,
+        "query_present": true
+      },
+      "redis_metrics": null
+    },
+    "delta-loader": {
+      "restart_count": [
+        0
+      ],
+      "spark": {
+        "app_id": "spark-ba236858fb65414aabd9d45ce8f0d6db",
+        "executors_active": 2,
+        "query_present": true
+      },
+      "redis_metrics": null
+    },
+    "redis-consumer": {
+      "restart_count": [
+        0
+      ],
+      "spark": null,
+      "redis_metrics": [
+        "# TYPE team5_redis_apply_duration_seconds histogram",
+        "team5_redis_apply_duration_seconds_count 0.0",
+        "# TYPE team5_redis_apply_duration_seconds_created gauge"
+      ]
+    },
+    "feedback-rehearsal-pvc": {
+      "restart_count": [
+        0
+      ],
+      "spark": null,
+      "redis_metrics": null
+    }
+  },
+  "executors_verified": 4,
+  "redis_group_committed_offsets": {
+    "0": 137,
+    "1": 66,
+    "2": 96,
+    "3": 78,
+    "4": 51,
+    "5": 74
+  },
+  "limitations": [
+    "Code replacement/readiness/state preservation verification, not a new throughput/latency or failure-injection test.",
+    "Prometheus counters reset on process replacement.",
+    "Existing decision inline metadata remains disabled; checkpoint paths and state schema are unchanged.",
+    "Published training exports and relation/model versions are unchanged."
+  ]
+}
