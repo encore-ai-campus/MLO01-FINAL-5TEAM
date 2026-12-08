@@ -2,6 +2,8 @@
 
 import os
 
+from ml.retraining.resource_usage import record_stage
+
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
     replay_identity, utc, validate_training_input,
@@ -63,6 +65,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             return run_inputs(spec, quality, policy)
 
         @task
+        @record_stage('prepare')
         def prepare(context):
             selected = validate_training_input(context, worker.training_input(context))
             # The isolated scheduler fixture supplies a no-I/O claim; the shared
@@ -71,10 +74,12 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             return selected
 
         @task
+        @record_stage('relations')
         def relations(context, selected):
             return worker.build_relations(context, selected)
 
         @task
+        @record_stage('train')
         def train(context, selected, retriever):
             candidate = worker.train(context, selected, retriever)
             if not isinstance(candidate, str) or not candidate or candidate == context["current_version"]:
@@ -82,6 +87,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             return candidate
 
         @task
+        @record_stage('compare')
         def compare(context, candidate):
             report = worker.compare(context, candidate)
             if (report.get("current_version"), report.get("candidate_version"), report.get("run_id")) != (
@@ -99,12 +105,14 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             return {"decision": decision, "candidate": candidate}
 
         @task
+        @record_stage('register')
         def register(context, result):
             if result["decision"] == "candidate":
                 worker.register_candidate(context, result["candidate"])
             return result
 
         @task(retries=2, retry_delay=10)
+        @record_stage('apply')
         def apply(context, result):
             if result["decision"] != "candidate":
                 if release_candidate:
