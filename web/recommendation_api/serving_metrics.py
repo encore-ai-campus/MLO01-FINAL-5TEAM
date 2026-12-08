@@ -1,6 +1,10 @@
 """Prometheus metrics for the internal recommendation and conversion API."""
 
 import os
+from pathlib import Path
+import re
+import sys
+import tempfile
 
 # prometheus_client selects MultiProcessValue at import time if the env key exists at all,
 # even when set to an empty string; clear empty/blank values before importing it.
@@ -120,3 +124,44 @@ class ServingMetrics:
         """Notify prometheus_client multiprocess storage when a worker process exits."""
         if _multiproc_dir():
             multiprocess.mark_process_dead(os.getpid())
+
+
+def initialize_multiprocess_storage():
+    """Lease one API directory before clearing stale metrics; caller owns the lock."""
+    configured = _multiproc_dir()
+    if not configured:
+        return None
+    directory = Path(configured)
+    directory.mkdir(parents=True, exist_ok=True)
+    # The Linux container keeps this descriptor open through exec and throughout
+    # the API master's lifetime. PID reuse therefore cannot preserve old counters.
+    import fcntl
+    lock = (directory / '.serving-metrics.lock').open('a+')
+    try:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('PROMETHEUS_MULTIPROC_DIR is already owned by another API process') from error
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+        for entry in directory.iterdir():
+            if re.fullmatch(r'(?:counter|histogram|summary|gauge_[a-z]+)_[0-9]+\.db', entry.name) and entry.is_file():
+                entry.unlink()
+        return lock
+    except BaseException:
+        lock.close()
+        raise
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        raise SystemExit('Usage: python -m serving_metrics <server executable> [arguments]')
+    startup_lock = initialize_multiprocess_storage()
+    if startup_lock is not None:
+        os.set_inheritable(startup_lock.fileno(), True)
+    try:
+        os.execvp(sys.argv[1], sys.argv[1:])
+    except BaseException:
+        if startup_lock is not None:
+            startup_lock.close()
+        raise

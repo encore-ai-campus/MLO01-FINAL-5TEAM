@@ -20,10 +20,14 @@ COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
 COPY --from=team_model /ml/rec_model/inference.py /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
 COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates
 COPY --from=team_model /ml/rec_model/data_prep/team_sessions.py /opt/team/ml/rec_model/data_prep/
+# Training lineage includes these offline adapters; hash their source without importing them.
+COPY --from=team_model /ml/rec_model/lineage.py /opt/team/ml/rec_model/
+COPY --from=team_model /ml/rec_model/price_inputs/team_training.py /ml/rec_model/price_inputs/team_handoff.py /opt/team/ml/rec_model/price_inputs/
+COPY ranking_input_version.py ./
 COPY --from=feature_reader /online_features/ /opt/team/data-pipeline/data06/online_features/
 COPY --from=feature_reader /redis_connection.py /opt/team/data-pipeline/data06/
 COPY online_features/ ./online_features/
 COPY feature_store.py online_session.py online_candidates.py online_ranking.py replay_request_generator.py ./
 COPY fallback_popularity.py fallback_base.json fallback_base.json.sha256 ./
 USER nobody
-CMD ["sh", "-c", "if [ -n \"$PROMETHEUS_MULTIPROC_DIR\" ]; then mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -delete; fi && exec uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+CMD ["python", "-m", "serving_metrics", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

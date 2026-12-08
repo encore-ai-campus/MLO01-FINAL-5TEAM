@@ -8,6 +8,7 @@ from threading import local
 from types import MappingProxyType
 
 from serving_tasks import FallbackReason, PersonalizationSkipped
+from ranking_input_version import runtime_input_code_version
 
 
 class RankingAssets:
@@ -46,6 +47,9 @@ def prepare_ranking_assets(components, *, version=None):
         or version.policy_version != sha256(policy_data).hexdigest()
     ):
         raise ValueError("Recommendation components do not match the pinned versions")
+
+    if schema["input_code_version"] != runtime_input_code_version():
+        raise ValueError("Recommendation input version differs from the packaged calculation code")
 
     policy = json.loads(policy_data)
     validate_serving_limits(policy)
@@ -186,7 +190,12 @@ def rank_recommendations(bundle, snapshot, rows):
             current_events=events, prior_interest=aggregate, feature_read_at=read_at,
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
         )
-        items = [{**item, "item_id": str(item["item_id"])} for item in output["items"]]
+        items = []
+        for item in output["items"]:
+            product = _product_id(item["item_id"])
+            metadata = state.metadata[product]
+            items.append({**item, "item_id": str(product), "brand": metadata["brand"],
+                          "category": metadata["category"], "price": metadata["price"]})
         today_interest = snapshot.get("today_interest")
         interest_day_revisions = (
             today_interest.get("revisions")
