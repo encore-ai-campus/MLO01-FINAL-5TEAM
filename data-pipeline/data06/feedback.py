@@ -12,6 +12,7 @@ from delta_contract import FEEDBACK, feedback_rows
 from refined import delta_exists, delta_merge, kafka_stream, run_query
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint
+from feedback_storage import feedback_table, pin_feedback_storage
 
 
 FIELDS = {
@@ -97,14 +98,14 @@ def write_feedback(batch, path):
 
 def ingest(spark, args, root):
     checkpoint = selected_checkpoint(spark, root, 'checkpoint', namespace='feedback')
-    table = root / 'logs'
+    table = feedback_table(root, 'logs')
     source = kafka_stream(spark, args, args.topic)
 
     def process(batch, batch_id):
         rows = parse(batch.where(F.get_json_object('value', '$.schema_version').isNull())).persist()
         try:
             if rows.isEmpty():
-                write_feedback(batch, root / 'feedback_raw')
+                write_feedback(batch, feedback_table(root, 'feedback_raw'))
                 if args.fail_after_delta and not batch.isEmpty():
                     raise RuntimeError(FAIL_AFTER_DELTA)
                 return
@@ -119,7 +120,7 @@ def ingest(spark, args, root):
             window = Window.partitionBy(*key_fields).orderBy('partition', 'offset')
             canonical = (hashed.withColumn('first_copy', F.row_number().over(window))
                          .where('first_copy = 1').drop('first_copy', 'key'))
-            if (table / '_delta_log').is_dir():
+            if delta_exists(spark, table):
                 existing = spark.read.format('delta').load(str(table)).select(
                     *key_fields, F.col('payload_hash').alias('stored_hash'))
                 matches = canonical.alias('new').join(existing.alias('old'),
@@ -127,7 +128,7 @@ def ingest(spark, args, root):
                 if matches.where(F.col('new.payload_hash') != F.col('old.stored_hash')).take(1):
                     raise ValueError('Conflicting payload for the same feedback log ID')
             delta_merge(canonical, table, key_fields)
-            write_feedback(batch, root / 'feedback_raw')
+            write_feedback(batch, feedback_table(root, 'feedback_raw'))
             if args.fail_after_delta:
                 raise RuntimeError(FAIL_AFTER_DELTA)
             print(f'FEEDBACK_COMMITTED batch={batch_id}', flush=True)
@@ -138,14 +139,14 @@ def ingest(spark, args, root):
 
 
 def inspect(spark, root):
-    if delta_exists(spark, root / 'feedback_raw'):
-        modern = spark.read.format('delta').load(str(root / 'feedback_raw')).where('schema_version IS NOT NULL')
+    if delta_exists(spark, feedback_table(root, 'feedback_raw')):
+        modern = spark.read.format('delta').load(str(feedback_table(root, 'feedback_raw'))).where('schema_version IS NOT NULL')
         if not modern.isEmpty():
             for row in link_feedback(modern).select('replay_run_id', 'source', 'log_id',
                     'matched_impression', 'matched_prediction_id').toLocalIterator():
                 print('FEEDBACK_JOIN ' + json.dumps(row.asDict(), default=str), flush=True)
             return
-    rows = spark.read.format('delta').load(str(root / 'logs'))
+    rows = spark.read.format('delta').load(str(feedback_table(root, 'logs')))
     context = ('replay_run_id', 'request_id', 'source', 'session_id')
     click = rows.where("log_type = 'click'").alias('c')
     impression = rows.where("log_type = 'impression'").alias('i')
@@ -199,6 +200,7 @@ def main():
     args.benchmark_progress = False
     root = Path('/state') / 'feedback' / args.run_id
     root.mkdir(parents=True, exist_ok=True)
+    pin_feedback_storage(root, args.topic)
     spark = spark_session(f'data-feedback-{args.feedback_stage}')
     try:
         if args.feedback_stage == 'ingest':

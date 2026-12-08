@@ -1,0 +1,38 @@
+"""Pin a feedback writer's Delta output without changing the default NFS layout."""
+import json
+import os
+from pathlib import Path
+import re
+from urllib.parse import unquote,urlsplit
+ENVIRONMENT='DATA06_FEEDBACK_DELTA_URI'
+
+
+def feedback_table(root,name,base=None):
+    if name not in ('feedback_raw','logs'):
+        raise ValueError('Unsupported feedback table')
+    root=Path(root)
+    if not re.fullmatch(r'[a-z0-9-]+',root.name):
+        raise ValueError('Invalid feedback execution ID')
+    configured=(os.getenv(ENVIRONMENT,'') if base is None else base).strip()
+    if not configured:
+        return root/name
+    uri=urlsplit(configured)
+    if (uri.scheme!='s3a' or not uri.netloc or uri.username or uri.password or uri.query or uri.fragment
+            or '\\' in configured or any(p in ('.','..') for p in unquote(uri.path).split('/'))):
+        raise ValueError('Use an s3a base URI without credentials/query/parent paths')
+    return configured.rstrip('/')+'/'+root.name+'/'+name
+
+
+def pin_feedback_storage(root,topic):
+    root=Path(root)
+    value={'format_version':1,'topic':topic,'tables':{name:str(feedback_table(root,name)) for name in ('feedback_raw','logs')}}
+    file=root/'feedback-storage-contract.json'
+    if file.exists():
+        if json.loads(file.read_text(encoding='utf-8'))!=value:
+            raise ValueError('Feedback topic/storage changed; use a new execution ID and checkpoint')
+        return value
+    if os.getenv(ENVIRONMENT,'').strip() and any((root/name/'_delta_log').exists() for name in ('feedback_raw','logs')):
+        raise ValueError('Legacy feedback data exists; explicitly migrate or start a new execution')
+    root.mkdir(parents=True,exist_ok=True)
+    with file.open('x',encoding='utf-8') as f:json.dump(value,f,sort_keys=True)
+    return value
