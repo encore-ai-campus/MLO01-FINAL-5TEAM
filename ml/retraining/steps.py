@@ -65,7 +65,12 @@ def run_inputs(request, audit, targets):
             or type(audit.get("passed_checks")) is not int or audit["passed_checks"] != audit["evaluated_checks"]
             or type(audit.get("failed_checks")) is not int or audit["failed_checks"] != 0):
         raise ValueError("Quality audit missing, failed or incomplete")
-    if delta_versions(audit, source="Quality audit") != delta_versions(request, source="Training request"):
+    if request.get("input_format") is not None:
+        from ml.retraining.parquet_quality import gate_audit
+        checked = gate_audit(request)
+        if any(audit.get(key) != value for key, value in checked.items()):
+            raise ValueError("Quality audit differs from the verified official Parquet receipt")
+    elif delta_versions(audit, source="Quality audit") != delta_versions(request, source="Training request"):
         raise ValueError("Quality audit Delta tables or versions differ from the training request")
     if targets["T-RET-06"]["max_active_runs"] != 1:
         raise ValueError("Only one shared run may be active")
@@ -104,7 +109,17 @@ def replay_identity(context, evidence):
 
 def validate_training_input(context, evidence):
     """Check the actual training selection before fitting; validation data is a separate selection."""
-    if (delta_versions(evidence) != context["delta_versions"]
+    if context.get("input_format") is not None:
+        from ml.retraining.parquet_quality import gate_audit
+        gate_audit(context)
+        if (evidence.get("source_files") != context["source_files"]
+                or evidence.get("quality_receipt") != context["quality_receipt"]
+                or evidence.get("delta_versions") not in (None, {})):
+            raise ValueError("Training input differs from the checked official Parquet source")
+        different_source = False
+    else:
+        different_source = delta_versions(evidence) != context["delta_versions"]
+    if (different_source
             or evidence.get("snapshot_id") != context["snapshot_id"]
             or not context.get("sample_version") or evidence.get("sample_version") != context["sample_version"]
             or type(evidence.get("sample_bps")) is not int or evidence["sample_bps"] != 200):

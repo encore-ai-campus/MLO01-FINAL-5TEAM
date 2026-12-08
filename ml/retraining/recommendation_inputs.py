@@ -55,6 +55,9 @@ class FrozenRecommendationInputs:
 
     def verify_inputs(self, context):
         """Recheck bytes at stage boundaries, including files whose parsed values are reused."""
+        if context.get("input_format") is not None:
+            from ml.retraining.parquet_quality import gate_audit
+            gate_audit(context)
         self.sample_users(context)
         for path, checksum in tuple(self._used_artifacts.items()):
             if file_sha(path) != checksum:
@@ -127,7 +130,11 @@ class FrozenRecommendationInputs:
     def bound(self, context):
         self.verified_path({"path": str(self.path), "sha256": self.checksum})
         expected = self.spec["binding"]
-        for key in ("snapshot_id", "delta_versions", "sample_version", "cutoff_utc", "current_version"):
+        keys = ("snapshot_id", "delta_versions", "sample_version", "cutoff_utc", "current_version")
+        if context.get("input_format") is not None:
+            keys = ("snapshot_id", "input_format", "source_files", "quality_receipt",
+                    "sample_version", "cutoff_utc", "current_version")
+        for key in keys:
             if expected[key] != context[key]:
                 raise ValueError(f"ML input manifest belongs to another {key}")
 

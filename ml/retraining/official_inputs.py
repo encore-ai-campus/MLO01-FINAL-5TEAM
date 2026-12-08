@@ -318,20 +318,48 @@ def native_purchase_rows(spec, preparation):
             'Inputs changed during native purchase verification')
 
 
-def check_purchase(spec, preparation):
+def check_purchase(spec, preparation, *, quality=None):
     """Read every split through the trial schema, with no fit, score, audit or publishing call."""
     from hashlib import sha256
     counts, sessions, checksums = Counter(), {}, {}
+    context, last_event, last_label = None, None, None
+    if quality is not None:
+        from ml.retraining.parquet_quality import FORMAT, verify_receipt
+        from ml.retraining.steps import load_targets, run_inputs
+        context = run_inputs(quality['request'], quality['audit'], load_targets())
+        require(context.get('input_format') == FORMAT and context['model'] == 'conversion_model',
+                'Expected the official Parquet purchase input gate')
+        receipt = verify_receipt(context['quality_receipt'], context['source_files'])
+        require(receipt['official_release']['sha256'] == spec['official_release']['sha256']
+                and context['source_files'].get(Path(spec['events']['path']).name) == spec['events']['sha256'],
+                'Purchase preparation differs from checked official sources')
+        require(all(tuple(map(utc, context[key + '_period_utc'])) == window
+                    for key, window in periods(spec).items()), 'Purchase quality periods differ')
     for split, row in native_purchase_rows(spec, preparation):
         counts[split] += 1
+        if context is not None and split == 'training':
+            event, label = utc(row['event_time_utc']), utc(row['label_available_at_utc'])
+            last_event = event if last_event is None else max(last_event, event)
+            last_label = label if last_label is None else max(last_label, label)
         sessions.setdefault(split, {0: set(), 1: set()})[row['label']].add(row['visit_id'])
         checksums.setdefault(split, sha256()).update(
             (json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + '\n').encode('utf-8'))
+    evidence = None
+    if context is not None:
+        from ml.retraining.steps import validate_training_input
+        require(last_event is not None and last_label is not None, 'No checked training rows')
+        report = read_json(artifact(preparation))
+        evidence = validate_training_input(context, {
+            'snapshot_id': context['snapshot_id'], 'source_files': context['source_files'],
+            'quality_receipt': context['quality_receipt'], 'sample_bps': report['sample']['basis_points'],
+            'sample_version': report['sample']['version'], 'last_training_event_utc': last_event.isoformat(),
+            'last_label_confirmed_at_utc': last_label.isoformat()})
     return {'format': 'official-purchase-native-check-v1', 'preparation_sha256': preparation['sha256'],
             'splits': {key: {'rows': counts[key], 'purchase_sessions': len(value[1]),
                             'nonpurchase_sessions': len(value[0]), 'native_rows_sha256': checksums[key].hexdigest()}
                        for key, value in sessions.items()},
             'row_origin': 'official_event_anchor_with_supplied_session_truth',
+            'local_quality_gate_checked': context is not None, 'quality_selection': evidence,
             'worker_quality_gate_checked': False, 'ready_for_worker': False,
             'trained': False, 'published': False}
 
@@ -343,11 +371,16 @@ def main():
     mode.add_argument('--output', type=Path)
     mode.add_argument('--check-purchase', type=Path, help='Existing preparation.json; native input verification only')
     parser.add_argument('--preparation-sha256', help='Expected preparation.json checksum for --check-purchase')
+    parser.add_argument('--quality-request', type=Path, help='Pinned official Parquet input gate request')
+    parser.add_argument('--quality-audit', type=Path, help='Gate summary verified against its real checker receipt')
     args = parser.parse_args()
+    if bool(args.quality_request) != bool(args.quality_audit) or args.quality_request and not args.check_purchase:
+        parser.error('Quality request and audit are both required and only used with --check-purchase')
     if args.check_purchase:
         if not args.preparation_sha256:
             parser.error('--preparation-sha256 is required with --check-purchase')
-        result = check_purchase(read_json(args.spec), {'path': str(args.check_purchase), 'sha256': args.preparation_sha256})
+        quality = {'request': read_json(args.quality_request), 'audit': read_json(args.quality_audit)} if args.quality_request else None
+        result = check_purchase(read_json(args.spec), {'path': str(args.check_purchase), 'sha256': args.preparation_sha256}, quality=quality)
     else:
         if args.preparation_sha256:
             parser.error('--preparation-sha256 is only used with --check-purchase')
