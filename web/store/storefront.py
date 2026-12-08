@@ -3,7 +3,7 @@ from functools import wraps
 from urllib.parse import urlencode
 
 from django.conf import settings
-from django.db import DatabaseError
+from django.db import DatabaseError, InterfaceError
 from django.http import Http404, HttpResponseBadRequest, HttpResponse
 from django.shortcuts import render, redirect
 from django.utils.safestring import mark_safe
@@ -16,7 +16,7 @@ from .catalog_history import (
     CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time, history_order_columns,
 )
 from .recommendations import recommendation_screen_token
-from .views import cart_db_unavailable, cart_snapshot, establish_guest, guest_id, summarize_lines
+from .views import CART_PRODUCT_LIMIT, cart_db_unavailable, cart_snapshot, establish_guest, guest_id, summarize_lines
 from .screen_events import SESSION_COOKIE, page_session_id
 
 
@@ -69,6 +69,7 @@ def base_context(request, screen, product=None):
     return {
         "screen": screen, "raw_session_id": f"web-{request.web_session_id}", "guest": guest,
         "catalog_at": explicit_at, "time_query": "?" + urlencode({"at": explicit_at}) if explicit_at else "",
+        "cart_product_limit": CART_PRODUCT_LIMIT, "past_catalog": bool(explicit_at),
         "initial_cart": summarize_lines([]), "cart_quantity": 0, "cart_total": 0,
         "all_products": [], "cart_lines": [], "historical_catalog": True,
         "shipping": shipping_summary(0, historical_catalog=True),
@@ -92,7 +93,7 @@ def store_context(request, screen, at, visible_products=()):
         historical_catalog = bool(history_order_columns()) or any(
             card.get("historical", False) for card in visible_products
         )
-    except DatabaseError as error:
+    except (DatabaseError, InterfaceError) as error:
         if not cart_db_unavailable(error):
             raise
         context.update(cart_unavailable=True, all_products=list(card_map.values()))
@@ -133,8 +134,8 @@ def screen_view(screen):
                 response = view(request, catalog_time(request), *args, **kwargs)
             except ValueError as exc:
                 return HttpResponseBadRequest(str(exc), content_type="text/plain; charset=utf-8")
-            except (DatabaseError, CatalogClockUnavailable) as error:
-                if isinstance(error, DatabaseError) and not cart_db_unavailable(error):
+            except (DatabaseError, InterfaceError, CatalogClockUnavailable) as error:
+                if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):
                     raise
                 message = "상품 정보를 잠시 불러올 수 없습니다. 잠시 후 다시 시도해 주세요."
                 if request.headers.get("X-Catalog-Fragment") == "1":
@@ -210,7 +211,7 @@ def complete(request, checkout_id):
     request.web_session_id = page_session_id(request)
     try:
         receipt = load_receipt(guest, f"web-{request.web_session_id}", str(checkout_id))
-    except RedisError:
+    except (RedisError, DatabaseError, InterfaceError):
         return HttpResponse("구매 결과를 잠시 확인할 수 없습니다.", status=503,
                             content_type="text/plain; charset=utf-8")
     if not receipt:

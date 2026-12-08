@@ -40,7 +40,8 @@ function tinyElement() {
     querySelector: () => null, querySelectorAll: () => [], addEventListener: listeners.on,
     closest() {return this;}, focus() {} };
 }
-function purchasePage({deferScope = false, priorPurchase = false, holdPurchase = false, catalogAt = ""} = {}) {
+function purchasePage({deferScope = false, priorPurchase = false, restoreHistory = priorPurchase,
+  holdPurchase = false, catalogAt = "", screen = "cart", respond} = {}) {
   const id = randomUUID(), session = "web-" + id, generation = "known-generation";
   const events = listenerMap(), docEvents = listenerMap();
   const localStorage = area(), sessionStorage = area();
@@ -56,17 +57,21 @@ function purchasePage({deferScope = false, priorPurchase = false, holdPurchase =
   elements.get("store-products").textContent = JSON.stringify([{id: "1003461", label: "fixture", price: 100, price_unit: "", historical: true}]);
   elements.get("store-initial-cart").textContent = JSON.stringify(cart);
   const button = tinyElement(); button.dataset.buyCart = "";
-  const document = {body: {dataset: {screen: "cart", session, productId: "", viewUrl: "/api/behavior/view/", purchaseUrl: "/api/behavior/purchase/", replayStatus: "replaying", replayRunId: "test-run", authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000002Z", historicalCatalog: "true", catalogAt}},
+  const purchaseUrl = fs.readFileSync(path.join(__dirname, "../templates/store_base.html"), "utf8")
+    .match(/data-purchase-url="([^"]+)"/)[1]
+    .replace("{% url 'screen-purchase' %}", "/api/behavior/purchase/")
+    .replace("{{ time_query }}", catalogAt ? "?" + new URLSearchParams({at: catalogAt}) : "");
+  const document = {body: {dataset: {screen, session, productId: "", viewUrl: "/api/behavior/view/", purchaseUrl, replayStatus: "replaying", replayRunId: "test-run", authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000002Z", historicalCatalog: "true", catalogAt}},
     cookie: "web_session_id=" + id, visibilityState: "visible", activeElement: null,
     getElementById: key => elements.get(key) ?? null, createElement: tinyElement,
     createTextNode: text => ({textContent: text}), querySelectorAll: () => [], addEventListener: docEvents.on,
-    querySelector: selector => selector === "[data-buy-product], [data-buy-cart]" ? button : selector === "[name=csrfmiddlewaretoken]" ? {value: "csrf-fixture"} : null };
-  const history = {state: priorPurchase ? {deskroomPurchase: checkout, deskroomPurchaseScopeGeneration: generation} : {}, replaceState(value) {this.state = value;}};
+    querySelector: selector => selector === "[data-buy-product], [data-buy-cart]" ? (catalogAt || screen !== "cart" ? null : button) : selector === "[name=csrfmiddlewaretoken]" ? {value: "csrf-fixture"} : null };
+  const history = {state: restoreHistory ? {deskroomPurchase: checkout, deskroomPurchaseScopeGeneration: generation} : {}, replaceState(value) {this.state = value;}};
   const timers = new Map(); let timerId = 0; const navigation = [], calls = [];
   let releaseScope; const scopeGate = deferScope ? new Promise(resolve => {releaseScope = resolve;}) : Promise.resolve();
   const window = {localStorage, sessionStorage, isSecureContext: true, addEventListener: events.on, removeEventListener: events.off,
     setTimeout(fn, delay) {timers.set(++timerId, {fn, delay}); return timerId;}, clearTimeout: key => timers.delete(key),
-    location: {href: "https://store.example/store/cart/", origin: "https://store.example", assign: url => navigation.push(url)} };
+    location: {href: "https://store.example/store/cart/" + (catalogAt ? "?" + new URLSearchParams({at: catalogAt}) : ""), origin: "https://store.example", assign: url => navigation.push(url)} };
   const locks = new Map();
   const request = (name, fn) => {
     const pending = (locks.get(name) ?? Promise.resolve()).then(() => scopeGate).then(fn);
@@ -77,12 +82,14 @@ function purchasePage({deferScope = false, priorPurchase = false, holdPurchase =
     if (!options.body) return {ok: true, json: async () => cart};
     const body = JSON.parse(options.body); calls.push({url, body});
     if (holdPurchase) await new Promise(resolve => {finishPurchase = resolve;});
-    return {ok: true, json: async () => purchaseAck(body)};
+    const result = respond ? await respond(body, calls.length, url) : purchaseAck(body);
+    return result?.ok === false ? result : {ok: true, json: async () => result};
   };
   const context = vm.createContext({window, document, history, fetch, localStorage, sessionStorage, navigator: {locks: {request}}, crypto: webcrypto, AbortController, URL, URLSearchParams});
   for (const name of ["cart_common", "storefront", "screen_flow"]) vm.runInContext(script(name), context);
   return {window, document, calls, navigation, button, timers, history,
     status: () => elements.get("store-checkout-status").textContent,
+    notice: () => elements.get("store-notice").textContent,
     emit: events.emit, clickBuy: () => docEvents.emit("click", {target: button}),
     releaseScope: () => releaseScope?.(), finishPurchase: () => finishPurchase?.(),
     queue: () => JSON.parse(localStorage.getItem("deskroom.views.v1." + session))};
@@ -126,4 +133,77 @@ test("구매 대기 중 scope가 끝나면 재시도를 막고 새로고침 안�
   assert.equal(app.navigation.length, 0);
   assert.equal(app.button.disabled, true);
   assert.match(app.status(), /새로고침/);
+});
+
+
+function purchaseCompleted(body) {
+  return {code: "purchase_completed", checkout_id: body.checkout_id, message: "구매는 완료되었습니다."};
+}
+
+test("ACK 없는 구매 완료는 안내하고 과거 상품 영수증으로 이동하지 않는다", async () => {
+  const app = purchasePage({respond: purchaseCompleted});
+  await app.window.Deskroom.queueScopeReady;
+  app.clickBuy();
+  await until(() => app.status() === "구매는 완료되었습니다.");
+  await flush();
+  assert.equal(app.notice(), "구매는 완료되었습니다.");
+  assert.deepEqual(app.navigation, []);
+  assert.equal(app.queue().pending.length, 0);
+  assert.equal(app.queue().purchases[0].outcome, "completed");
+  assert.equal(app.queue().purchases[0].completeUrl, null);
+  assert.equal(app.queue().lastAck, null);
+  assert.equal(app.queue().rejected, 0);
+  assert.equal(app.history.state.deskroomPurchase, undefined);
+});
+
+test("구매 버튼을 누르지 않은 공유 대기열 처리 화면에도 완료 안내가 보인다", async () => {
+  const app = purchasePage({priorPurchase: true, restoreHistory: false, screen: "catalog", respond: purchaseCompleted});
+  await until(() => app.notice() === "구매는 완료되었습니다.");
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.history.state.deskroomPurchase, undefined);
+  assert.equal(app.queue().pending.length, 0);
+  assert.equal(app.queue().purchases[0].body.checkout_id, app.calls[0].body.checkout_id);
+  assert.equal(app.queue().lastAck, null);
+  assert.deepEqual(app.navigation, []);
+});
+
+test("과거 화면의 공유 보류 구매는 현재 URL로 재전송하고 503 뒤 같은 구매를 완료한다", async t => {
+  for (const result of [purchaseCompleted, purchaseAck]) {
+    await t.test(result.name, async () => {
+      const app = purchasePage({priorPurchase: true, restoreHistory: false, catalogAt: "2019-11-05T12:00:00Z",
+        respond: (body, attempt) => attempt === 1
+          ? {ok: false, status: 503, json: async () => ({error: "temporarily unavailable"})} : result(body)});
+      await until(() => app.queue().pending[0]?.failures === 1);
+      const pending = app.queue().pending[0].body;
+      assert.equal(app.calls.length, 1);
+      assert.equal(app.calls[0].url, "/api/behavior/purchase/");
+      assert.equal(app.queue().rejected, 0);
+      assert.equal(app.queue().lastAck, null);
+      app.emit("online");
+      await until(() => app.queue().pending.length === 0);
+      await flush();
+      assert.equal(app.calls.length, 2);
+      assert.equal(app.calls[1].url, "/api/behavior/purchase/");
+      assert.deepEqual(app.calls[0].body, pending);
+      assert.deepEqual(app.calls[1].body, pending);
+      assert.equal(app.queue().purchases[0].body.checkout_id, pending.checkout_id);
+      assert.equal(app.queue().rejected, 0);
+      if (result === purchaseCompleted) {
+        assert.equal(app.notice(), "구매는 완료되었습니다.");
+        assert.equal(app.queue().lastAck, null);
+      } else assert.equal(app.queue().purchases[0].completeUrl, "/store/complete/" + pending.checkout_id + "/");
+      assert.deepEqual(app.navigation, []);
+    });
+  }
+});
+
+test("실행 범위가 끝난 화면에는 늦게 온 구매 완료를 안내하지 않는다", async () => {
+  const app = purchasePage({holdPurchase: true, respond: purchaseCompleted});
+  await app.window.Deskroom.queueScopeReady;
+  app.clickBuy(); await until(() => app.calls.length === 1);
+  await app.window.Deskroom.clearQueues(); await flush();
+  app.finishPurchase(); await flush();
+  assert.notEqual(app.notice(), "구매는 완료되었습니다.");
+  assert.match(app.status(), /새로고침/);
+  assert.deepEqual(app.navigation, []);
 });

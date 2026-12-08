@@ -4,6 +4,7 @@
     <div class="cart-heading">
       <div class="cart-title-wrap">
         <h2 id="store-cart-title">장바구니</h2>
+        <span class="cart-limit">최대 {{ cart_product_limit }}종류의 상품을 담을 수 있습니다.</span>
         <span class="cart-quantity" id="store-cart-quantity">{{ cart_quantity|intcomma }}개</span>
       </div>
       <div class="cart-heading-meta">
@@ -86,9 +87,14 @@
     </div>
 
     <div class="quick-checkout-section" aria-label="시연 구매">
+      {% if past_catalog %}
+      <p>과거 시각의 상품 정보입니다. 현재 장바구니에서 구매해 주세요.</p>
+      <a class="back-link" href="{% url 'store-cart' %}">현재 장바구니로 이동</a>
+      {% else %}
       <button type="button" id="store-guest-checkout" class="guest-checkout-btn" data-buy-cart{% if cart_unavailable %} disabled{% endif %}>
         구매하기 (결제 없음)
       </button>
+      {% endif %}
       <p id="store-checkout-status" class="checkout-status" role="status" hidden></p>
     </div>
   </aside>

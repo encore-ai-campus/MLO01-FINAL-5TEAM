@@ -47,6 +47,7 @@ class ScreenQuery(BaseModel):
     raw_session_id: str = Field(pattern=r"^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
     pending: bool = Field(strict=True)
     last_action_position: ScreenPosition | None
+    last_purchase_position: ScreenPosition | None = None
     replay_status: Literal["no_replay", "replaying", "operator_paused"]
     replay_run_id: str | None = Field(max_length=255)
     replay_at: AwareDatetime
@@ -85,6 +86,9 @@ async def _read_state(request, query, *, include_identity=False):
             return _result("no_session")
         if ack is not None and ack.run_id != query.replay_run_id:
             return _result("pending")
+        purchase = query.last_purchase_position
+        if purchase is not None and purchase.run_id != query.replay_run_id:
+            return _result("unavailable")
         current = await read_current_session(store, query.raw_session_id, replay_run_id=query.replay_run_id)
         if not current or not current["processed_position"]:
             return _result("pending")
@@ -97,6 +101,9 @@ async def _read_state(request, query, *, include_identity=False):
         # The live Kafka ACK carries null. DB 1 contains the live writer's own run ID.
         target = {**ack.model_dump(), "run_id": writer} if ack else None
         applied = is_action_applied(pos, target, pending=query.pending)
+        if purchase is not None:
+            purchase_target = {**purchase.model_dump(), "run_id": writer}
+            applied = applied and is_action_applied(pos, purchase_target, pending=False)
         sid = current["session_id"]
         if not sid:
             return _result("no_session" if applied else "pending")
@@ -143,7 +150,14 @@ async def screen_coupon(request: Request, query: CouponQuery):
         raise HTTPException(503, "Coupon database unavailable") from exc
 
 
+async def _ensure_coupon_connected(request):
+    check = getattr(request, "is_disconnected", None)
+    if check is not None and await check():
+        raise HTTPException(499, "Coupon client disconnected")
+
+
 async def _claim_coupon(request, query):
+    await _ensure_coupon_connected(request)
     result = {"request_id": request.state.request_id, "prediction_id": None}
     row = await _state(request, query, include_identity=True)
     if row['status'] == 'unavailable':
@@ -182,6 +196,7 @@ async def _claim_coupon(request, query):
                 )
                 claim = await cursor.fetchone()
                 await recheck()
+                await _ensure_coupon_connected(request)
                 # Redis and PostgreSQL have no shared transaction; this is the final pre-commit fence.
     except RedisNotReadyError:
         return {**result, 'status': 'unavailable'}

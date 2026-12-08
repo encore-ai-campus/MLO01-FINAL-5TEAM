@@ -35,8 +35,8 @@ class Command(BaseCommand):
                     unavailable = False
                 if not processed:
                     time.sleep(0.25)
-            except (RedisError, DatabaseError) as error:
-                if isinstance(error, DatabaseError):
+            except (RedisError, DatabaseError, InterfaceError) as error:
+                if isinstance(error, (DatabaseError, InterfaceError)):
                     if not is_transient(error) and not isinstance(error, (OperationalError, InterfaceError)):
                         raise
                     connection.close()

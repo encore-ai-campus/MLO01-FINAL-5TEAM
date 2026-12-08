@@ -296,11 +296,18 @@
     return "/store/complete/" + id + "/";
   }
 
+  function purchaseCompletion(body) {
+    return { code: "purchase_completed", checkout_id: body.checkout_id, message: "구매는 완료되었습니다." };
+  }
+
   async function sendItem(item) {
     const { body, kind } = item;
     if (kind === "purchase") {
       if (!purchaseUrl) throw new Error(purchaseFailure);
       const result = await post(purchaseUrl, body, 6000);
+      if (result?.code === "purchase_completed" && result.checkout_id === body.checkout_id) {
+        return purchaseCompletion(body);
+      }
       if (result?.checkout_id !== body.checkout_id || result.complete_url !== receiptUrl(body.checkout_id) ||
           !Array.isArray(result.receipts) || result.receipts.length !== body.items.length) {
         throw new Error(purchaseFailure);
@@ -334,9 +341,13 @@
       });
       if (!head || !active || !queueScopeCurrent() || cookieSession() !== session) return;
       let receipts;
+      let completion;
+      let completionSaved = false;
       let failure;
       try {
-        receipts = await sendItem(head);
+        const result = await sendItem(head);
+        if (Array.isArray(result)) receipts = result;
+        else completion = result;
       } catch (error) {
         failure = error;
       }
@@ -368,19 +379,27 @@
         }
         const [finished] = state.pending.splice(index, 1);
         if (receipts) recordAcks(state, receipts);
-        else {
+        else if (!completion) {
           recordDiscarded(state, finished);
           state.rejected = (state.rejected ?? 0) + size(head);
         }
         if (head.kind === "purchase") {
-          preservePurchase(state, head.body, receipts ? receiptUrl(head.body.checkout_id) : null, "failure");
+          if (completion) {
+            // A confirmed purchase without Kafka receipts is neither rejected nor a proven checkpoint.
+            const sequences = new Set(head.body.items.map(item => item.sequence));
+            state.discardedSequences = (state.discardedSequences ?? []).filter(sequence => !sequences.has(sequence));
+            completionSaved = true;
+          }
+          preservePurchase(state, head.body, receipts ? receiptUrl(head.body.checkout_id) : null,
+            completion ? "completed" : "failure");
         }
         if (head.kind === "cart") preserveCart(state, finished, true);
         save(state);
       });
       if (retry) throw failure;
-      if (head.kind === "purchase" && receipts) {
+      if (head.kind === "purchase" && (receipts || completionSaved)) {
         // 다른 탭의 구매를 대신 보낸 현재 문서에는 storage/BroadcastChannel 알림이 오지 않는다.
+        if (completionSaved) window.Deskroom.showPurchaseCompleted?.(completion);
         void window.Deskroom.refreshCart?.();
         window.Deskroom.publishSync?.({ type: "cart:action" });
       }
@@ -438,7 +457,8 @@
     const previous = state.purchases ?? [];
     // 새로고침 시 DB 장바구니가 이미 비워졌어도 해당 화면의 구매 원문을 이어서 확인한다.
     const unfinished = prior && pending.some(item => item.body.checkout_id === prior.checkout_id);
-    const completed = prior && previous.some(item => item.body.checkout_id === prior.checkout_id && item.completeUrl);
+    const completed = prior && previous.some(item => item.body.checkout_id === prior.checkout_id &&
+      (item.completeUrl || item.outcome === "completed"));
     const reusePrior = prior && (restore || unfinished || completed || samePurchase(prior, mode, revision, lines) ||
       (mode === "cart" && !lines.length));
     const matches = body => reusePrior ? body.checkout_id === prior.checkout_id : samePurchase(body, mode, revision, lines);
@@ -446,6 +466,7 @@
     const archived = (reusePrior || mode === "cart") && previous.find(item => matches(item.body));
     if (existing) return { body: existing.body, failures: existing.failures ?? 0 };
     if (archived?.completeUrl) return { body: archived.body, completeUrl: archived.completeUrl };
+    if (archived?.outcome === "completed") return { body: archived.body, completion: purchaseCompletion(archived.body) };
     if (restore) throw new Error(purchaseFailure); // 거절·만료 후에는 명시적으로 다시 누른다.
 
     let body = archived?.body ?? (reusePrior ? prior : null);
@@ -479,6 +500,7 @@
 
   function waitForPurchase(group) {
     if (group.completeUrl) return Promise.resolve(group.completeUrl);
+    if (group.completion) return Promise.resolve(group.completion);
     return new Promise((resolve, reject) => {
       function finish(url, outcome = "unknown") {
         window.clearTimeout(timer);
@@ -491,7 +513,10 @@
       const id = group.body.checkout_id;
       purchaseWait = { cancel: () => finish(), check(state) {
         const done = state.purchases?.find(item => item.body.checkout_id === id);
-        if (done) { finish(done.completeUrl, done.outcome ?? "failure"); return; }
+        if (done) {
+          finish(done.outcome === "completed" ? purchaseCompletion(done.body) : done.completeUrl, done.outcome ?? "failure");
+          return;
+        }
         const queued = state.pending.find(item => item.body.checkout_id === id);
         if (!queued || (queued.failures ?? 0) > group.failures) finish(null, queued?.outcome);
       } };
@@ -506,10 +531,11 @@
     const group = await lock("state", () => reservePurchase(mode, revision, lines, restore));
     history.replaceState({ ...history.state, deskroomPurchase: group.body,
       deskroomPurchaseScopeGeneration: window.Deskroom.queueScopeGeneration() }, "");
-    const url = await waitForPurchase(group);
-    if (!active || cookieSession() !== session || pagePurchase()?.checkout_id !== group.body.checkout_id ||
-        url !== receiptUrl(group.body.checkout_id)) throw new Error(purchaseFailure);
-    return url;
+    const result = await waitForPurchase(group);
+    const completed = result?.code === "purchase_completed" && result.checkout_id === group.body.checkout_id;
+    if (!active || !queueScopeCurrent() || cookieSession() !== session || pagePurchase()?.checkout_id !== group.body.checkout_id ||
+        (!completed && result !== receiptUrl(group.body.checkout_id))) throw new Error(purchaseFailure);
+    return result;
   }
 
   // 이동 직전에만 지워 뒤로 가기에서 구매 완료 화면으로 재이동하는 것을 막는다.

@@ -119,6 +119,43 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
             res_expired = await screen_state._state(req, self._query(offset=5))
         self.assertEqual(res_expired["status"], "no_session")
 
+    async def test_purchase_checkpoint_allows_new_session_after_31_replay_minutes(self):
+        store = AsyncMock()
+        request = self._request(store)
+        query = self._query(offset=5, replay_at="2019-11-03T14:00:00Z")
+        query.last_purchase_position = screen_state.ScreenPosition(run_id="run-183", partition=0, offset=5)
+        current = {"session_id": "purchased-session", "processed_position": {"run_id": "run-183", "partition": 0, "offset": 5},
+                   "last_accepted_at": "2019-11-03T14:00:00Z", "purchased": True}
+        with patch.object(screen_state, "read_current_session", AsyncMock(side_effect=lambda *a, **k: current)):
+            bought = await screen_state._state(request, query)
+            self.assertFalse(bought["can_check_coupon"])
+            # Logical replay time advances by 31 minutes without waiting for the marker TTL.
+            current.update(session_id="new-session", last_accepted_at="2019-11-03T14:31:00Z", purchased=False)
+            current["processed_position"]["offset"] = 6
+            query.replay_at = datetime(2019, 11, 3, 14, 31, tzinfo=timezone.utc)
+            query.last_action_position.offset = 6
+            store.hmget.return_value = ["new-session", "run-183:0:6", "0"]
+            new_session = await screen_state._state(request, query)
+            self.assertEqual(new_session["session_id"], "new-session")
+            self.assertTrue(new_session["can_check_coupon"])
+            # A restored old purchase checkpoint is safe only after the current position passes it.
+            current["processed_position"]["offset"] = 4
+            query.last_action_position.offset = 4
+            store.hmget.return_value = ["new-session", "run-183:0:4", "0"]
+            self.assertEqual((await screen_state._state(request, query))["status"], "pending")
+            current["processed_position"].update(offset=6, partition=1)
+            query.last_action_position.partition = 1
+            self.assertEqual((await screen_state._state(request, query))["status"], "pending")
+            current["processed_position"]["partition"] = 0
+            query.last_action_position.partition = 0
+            query.pending = True
+            self.assertEqual((await screen_state._state(request, query))["status"], "pending")
+            query.pending = False
+            store.hmget.return_value = ["new-session", "run-183:0:6", None]
+            self.assertFalse((await screen_state._state(request, query))["can_check_coupon"])
+            query.last_purchase_position.run_id = "different-run"
+            self.assertEqual((await screen_state._state(request, query))["status"], "unavailable")
+
     async def test_screen_coupon_claims_once_guards_mismatch_and_handles_db_error(self):
         cquery = screen_state.CouponQuery(
             raw_session_id="web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47",
@@ -260,6 +297,36 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result['prediction_id'])
         self.assertFalse(status['shown'])
         self.assertEqual((status['commits'], status['rollbacks']), (0, 1))
+
+    async def test_coupon_disconnected_before_processing_does_not_claim(self):
+        request, query, db, status = self._coupon_recovery_fixture(when="none", change=lambda _: None)
+        request.is_disconnected = AsyncMock(return_value=True)
+        with self.assertRaises(HTTPException) as caught:
+            await screen_state.screen_coupon(request, query)
+        self.assertEqual(caught.exception.status_code, 499)
+        db.execute.assert_not_awaited()
+        self.assertFalse(status["shown"])
+
+    async def test_coupon_disconnect_after_sql_rolls_back_shown_marker(self):
+        request, query, db, status = self._coupon_recovery_fixture(
+            when="sql", change=lambda state: state.update(disconnected=True),
+        )
+        request.is_disconnected = AsyncMock(side_effect=lambda: status.get("disconnected", False))
+        with self.assertRaises(HTTPException) as caught:
+            await screen_state.screen_coupon(request, query)
+        self.assertEqual(caught.exception.status_code, 499)
+        db.execute.assert_awaited_once()
+        self.assertFalse(status["shown"])
+        self.assertEqual((status["commits"], status["rollbacks"]), (0, 1))
+
+    async def test_coupon_connected_client_keeps_single_commit(self):
+        request, query, db, status = self._coupon_recovery_fixture(when="none", change=lambda _: None)
+        request.is_disconnected = AsyncMock(return_value=False)
+        result = await screen_state.screen_coupon(request, query)
+        self.assertEqual(result["prediction_id"], "prediction-205")
+        self.assertTrue(status["shown"])
+        self.assertEqual((status["commits"], status["rollbacks"]), (1, 0))
+        self.assertEqual(request.is_disconnected.await_count, 2)
 
     async def test_conversion_save_reuses_duplicate_counts_conflict_and_keeps_row_on_coupon_constraint(self):
         event_id = f"web:{uuid4()}"

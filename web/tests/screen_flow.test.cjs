@@ -1423,3 +1423,92 @@ test("뒤의 ACK만 남은 경우 오래된 화면의 확인되지 않은 위치
   assert.equal(checkpoint.last_action_position, null);
   screen.page.close();
 });
+
+
+test("구매 완료 증거만 받은 최신 구매는 이전 ACK로 반영됐다고 판정하지 않는다", async () => {
+  const app = sharedBrowser(body => ({code: "purchase_completed", checkout_id: body.checkout_id,
+    message: "구매는 완료되었습니다."}));
+  const oldAck = ack({event_id: "web:" + randomUUID(), sequence: 1}, 20);
+  app.localStorage.setItem(app.key, JSON.stringify({sequence: 1, pending: [], lastAck: oldAck}));
+  const tab = app.page({screen: "cart"});
+  const lines = [{product_id: "1003461", quantity: 1}];
+  const result = await tab.behavior.purchase("cart", 1, lines);
+  assert.equal(result.code, "purchase_completed");
+  assert.equal(result.checkout_id, app.calls[0].body.checkout_id);
+  assert.equal(result.complete_url, undefined);
+  assert.equal(result.receipts, undefined);
+  assert.equal(app.state().pending.length, 0);
+  assert.deepEqual(app.state().lastAck, oldAck);
+  assert.equal(app.state().rejected, 0);
+  assert.deepEqual(app.state().discardedSequences, []);
+  const restored = await tab.behavior.purchase("cart", 1, [], true);
+  assert.equal(restored.checkout_id, result.checkout_id);
+  assert.equal(app.calls.length, 1);
+  const next = await checkpointPage(app);
+  assert.deepEqual(JSON.parse(JSON.stringify(await next.read())), {pending: true, last_action_position: null});
+  tab.close(); next.page.close();
+});
+
+test("구매 완료 코드와 구매 ID가 일치하지 않으면 재시도하고 409는 기존 거절로 남긴다", async t => {
+  const cases = [
+    {name: "다른 구매 ID", response: () => ({code: "purchase_completed", checkout_id: randomUUID()}), retained: true},
+    {name: "다른 완료 코드", response: body => ({code: "completed", checkout_id: body.checkout_id}), retained: true},
+    {name: "409 완료 코드", response: body => failedResponse(409, {code: "purchase_completed", checkout_id: body.checkout_id}), retained: false},
+  ];
+  for (const scenario of cases) await t.test(scenario.name, async () => {
+    const app = sharedBrowser(scenario.response);
+    const tab = app.page({screen: "cart"});
+    const notices = [];
+    tab.window.Deskroom.showPurchaseCompleted = value => notices.push(value);
+    await assert.rejects(tab.behavior.purchase("cart", 1, [{product_id: "1003461", quantity: 1}]),
+      scenario.retained ? /결과를 아직 확인하지 못했습니다/ : /구매하지 못했습니다/);
+    assert.equal(app.state().pending.length, scenario.retained ? 1 : 0);
+    assert.equal(app.state().lastAck, null);
+    assert.equal(app.state().rejected, scenario.retained ? 0 : 1);
+    assert.deepEqual(notices, []);
+    tab.close();
+  });
+});
+
+test("구매를 승계한 유휴 탭도 ACK 없는 완료 안내를 받고 해당 구매만 제거한다", async () => {
+  const app = sharedBrowser((body, attempt) => attempt === 1 ? new Promise(() => {})
+    : ({code: "purchase_completed", checkout_id: body.checkout_id, message: "구매는 완료되었습니다."}));
+  const idle = app.page();
+  const notices = [];
+  idle.window.Deskroom.showPurchaseCompleted = value => notices.push(value);
+  await idle.window.Deskroom.queueScopeReady; await setImmediate();
+  const sender = app.page({screen: "cart"});
+  const waiting = sender.behavior.purchase("cart", 1, [{product_id: "1003461", quantity: 1}]).catch(() => null);
+  await until(() => app.calls.length === 1);
+  sender.close();
+  await until(() => notices.length === 1);
+  await waiting;
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.calls[1].tab, idle);
+  assert.deepEqual(app.calls[1].body, app.calls[0].body);
+  assert.equal(notices[0].checkout_id, app.calls[0].body.checkout_id);
+  assert.equal(app.state().pending.length, 0);
+  assert.equal(app.state().lastAck, null);
+  assert.equal(app.state().rejected, 0);
+  assert.equal(app.state().purchases[0].outcome, "completed");
+  idle.close();
+});
+
+test("만료 후 구매 완료 증거를 확인해도 폐기 순번으로 이전 ACK를 대신 쓰지 않는다", async () => {
+  const app = sharedBrowser(body => ({code: "purchase_completed", checkout_id: body.checkout_id}));
+  const oldAck = ack({event_id: "web:" + randomUUID(), sequence: 1}, 20);
+  const body = {checkout_id: randomUUID(), raw_session_id: app.session, mode: "cart", cart_revision: 1,
+    items: [{product_id: "1003461", quantity: 1, sequence: 2, event_id: "web:" + randomUUID()}]};
+  app.localStorage.setItem(app.key, JSON.stringify({sequence: 2, lastAck: oldAck,
+    pending: [{kind: "purchase", body, queuedAt: Date.now() - 600000}]}));
+  const tab = app.page({screen: "cart"});
+  await until(() => app.state().dropped_expired === 1);
+  assert.deepEqual(app.state().discardedSequences, [2]);
+  await tab.behavior.purchase("cart", 1, [{product_id: "1003461", quantity: 1}]);
+  assert.deepEqual(app.state().discardedSequences, []);
+  assert.equal(app.state().rejected, 0);
+  assert.deepEqual(app.state().lastAck, oldAck);
+  const next = await checkpointPage(app);
+  assert.deepEqual(JSON.parse(JSON.stringify(await next.read())), {pending: true, last_action_position: null});
+  tab.close(); next.page.close();
+});

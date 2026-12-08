@@ -16,7 +16,12 @@
     <dl class="detail-specs"><dt>상품 번호</dt><dd>{{ product.id }}</dd></dl>
     <div class="detail-actions">
       <button type="button" class="add-button" data-store-add="{{ product.id }}" data-default-label="장바구니 담기"{% if cart_unavailable %} disabled{% endif %}><span data-add-label>장바구니 담기</span></button>
+      {% if past_catalog %}
+      <a class="buy-now-link" href="{% url 'store-product' product.id %}">현재 상품 정보로 이동</a>
+      <p class="detail-status">과거 시각의 상품 정보입니다. 현재 상품 화면에서 구매해 주세요.</p>
+      {% else %}
       <button type="button" class="buy-now-link" data-buy-product="{{ product.id }}" value="{{ product.id }}"{% if cart_unavailable %} disabled{% endif %}>바로 구매 (결제 없음)</button>
+      {% endif %}
       <a class="back-link" href="{% url 'store-cart' %}{{ time_query }}">장바구니 가기</a>
     </div>
     <p id="add-status" class="detail-status" role="status"></p>
