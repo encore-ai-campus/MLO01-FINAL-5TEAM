@@ -10,7 +10,7 @@ from types import MappingProxyType
 
 from online_features import OnlineFeatureReadError, is_redis_timeout, read_candidate_features
 from pg_retry import request_deadline
-from serving_tasks import PersonalizationSkipped
+from serving_tasks import FallbackReason, PersonalizationSkipped
 
 
 _ORDER_COLUMNS = (
@@ -37,7 +37,7 @@ def _candidate_publications(batches, read_at):
         if as_of > read_at:
             continue
         if cutoff is not None and cutoff != as_of:
-            raise PersonalizationSkipped("candidate_batch_changed")
+            raise PersonalizationSkipped(FallbackReason.CANDIDATE_BATCH_CHANGED)
         cutoff = as_of
         publications.add((batch["definition_version"], batch["as_of"], batch["available_at"]))
     return [{"definition_version": version, "as_of": as_of, "available_at": available}
@@ -112,7 +112,7 @@ class CandidateInputs:
             present = {row[0] for row in await cursor.fetchall()}
             self.order_columns = next((cols for cols in _ORDER_COLUMNS if present.issuperset(cols)), None)
             if self.order_columns is None:
-                raise PersonalizationSkipped("catalog_unavailable")
+                raise PersonalizationSkipped(FallbackReason.CATALOG_UNAVAILABLE)
         return self.order_columns
 
     async def _coalesced(self, inflight, key, factory):
@@ -188,7 +188,7 @@ class CandidateInputs:
                     """, (last_product, read_at))
                     anchor = await cursor.fetchone()
                     if anchor is None:
-                        raise PersonalizationSkipped("anchor_product_unavailable")
+                        raise PersonalizationSkipped(FallbackReason.ANCHOR_PRODUCT_UNAVAILABLE)
                     await cursor.execute(f"""
                         WITH wanted(product_id) AS (
                             SELECT unnest(%s::bigint[])
@@ -239,7 +239,7 @@ class CandidateInputs:
                     )
                     parsed = _candidate_publications(batches, read_at)
                 except (OnlineFeatureReadError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-                    reason = 'redis_timeout' if is_redis_timeout(exc) else 'candidate_features_unavailable'
+                    reason = FallbackReason.REDIS_TIMEOUT if is_redis_timeout(exc) else FallbackReason.CANDIDATE_FEATURES_UNAVAILABLE
                     raise PersonalizationSkipped(reason) from exc
                 frozen_batches = tuple(dict(item) for item in parsed)
                 self._lru_put(self._cand_feat_cache, self._cand_feat_cache_max, feat_key, frozen_batches)
@@ -249,7 +249,7 @@ class CandidateInputs:
         if candidate_batches and (popularity_cutoff is None or
                                   _time(candidate_batches[0]["as_of"]) != _time(popularity_cutoff)):
             # A warming worker may still have the image's base list for a different week.
-            raise PersonalizationSkipped("popularity_batch_mismatch")
+            raise PersonalizationSkipped(FallbackReason.POPULARITY_BATCH_MISMATCH)
         # Keep missing counts absent. The team model applies its documented default.
         snapshot["purchase_popularity"] = {pid: published[pid] for pid in catalog if pid in published}
         snapshot["catalog"] = catalog

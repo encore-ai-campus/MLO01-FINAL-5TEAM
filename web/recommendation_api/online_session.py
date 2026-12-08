@@ -21,7 +21,7 @@ from online_features import (
     read_current_session,
     read_session_features,
 )
-from serving_tasks import PersonalizationSkipped
+from serving_tasks import FallbackReason, PersonalizationSkipped
 from pg_retry import request_deadline
 
 
@@ -66,7 +66,7 @@ def _store_clock(payload):
         return 1, None, _utc(at) if at is not None else datetime.now(timezone.utc)
     if status in ('replaying', 'operator_paused') and isinstance(run, str) and run.strip():
         return 0, run, _utc(payload['replay_at'])
-    raise PersonalizationSkipped('clock_unavailable')
+    raise PersonalizationSkipped(FallbackReason.CLOCK_UNAVAILABLE)
 
 
 def _valid_ack_position(ack, run):
@@ -85,50 +85,50 @@ def _message_key(payload, run):
     if payload.get('source') == 'replay':
         key = payload.get('user_id')
         if not isinstance(key, str) or not key.isascii() or not key.isdecimal():
-            raise PersonalizationSkipped('no_session')
+            raise PersonalizationSkipped(FallbackReason.NO_SESSION)
         if payload.get('pending') not in (None, False):
-            raise PersonalizationSkipped('action_pending')
+            raise PersonalizationSkipped(FallbackReason.ACTION_PENDING)
         ack = payload.get('last_action_position')
         if ack is not None and not _valid_ack_position(ack, run):
-            raise PersonalizationSkipped('action_not_applied')
+            raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
         return key
     key = payload.get('raw_session_id')
     if not isinstance(key, str) or not key.strip():
-        raise PersonalizationSkipped('no_session')
+        raise PersonalizationSkipped(FallbackReason.NO_SESSION)
     if payload.get('pending') is not False:
-        raise PersonalizationSkipped('action_pending')
+        raise PersonalizationSkipped(FallbackReason.ACTION_PENDING)
     ack = payload.get('last_action_position')
     if not _valid_ack_position(ack, run):
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     return key
 
 
 def _position(current, payload, run):
     position = current['processed_position']
     if not isinstance(position, dict):
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     # The live Kafka ACK has no replay run. DE serializes its required --run-id
     # even in the isolated live DB. Use that DB's observed writer ID for comparison.
     writer = position['run_id']
     if (not isinstance(writer, str) or not writer or (run is not None and run != writer)
             or not 0 <= position['partition'] < 2**31
             or not 0 <= position['offset'] < 2**63):
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     raw_ack = payload.get('last_action_position')
     if raw_ack is None:
         if payload.get('source') == 'replay':
             return position
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     ack = {**raw_ack, 'run_id': writer}
     if not is_action_applied(position, ack):
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     return position
 
 
 async def _read_consistent(store, payload, key, user, run, at, definition):
     current = await read_current_session(store, key, replay_run_id=run)
     if not current or not current['session_id']:
-        raise PersonalizationSkipped('no_session')
+        raise PersonalizationSkipped(FallbackReason.NO_SESSION)
     sid = current['session_id']
     pos = _position(current, payload, run)
     is_replay = payload.get('source') == 'replay'
@@ -156,7 +156,7 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
             )
             events = parse_session_events(features['current_events'])
             if events and events[-1]['user_id'] != effective_user:
-                raise PersonalizationSkipped('session_changed')
+                raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
         day_keys = {}
         if effective_user is not None:
             days = (at.date() - timedelta(days=1), at.date())
@@ -173,31 +173,31 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
         last, *day_offsets = await guard.execute()
     stamp = f"{pos['run_id']}:{pos['partition']}:{pos['offset']}"
     if last != [sid, stamp, current['last_accepted_at']]:
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     ack_offset = (payload.get('last_action_position') or pos)['offset']
     if any(_number(offset, 0, 2**63 - 1) > ack_offset for offset in day_offsets if offset is not None):
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     if not events:
         logger.warning('online_session_empty_events session_id=%s raw_session_id=%s', sid, key)
-        raise PersonalizationSkipped('empty_session_events')
+        raise PersonalizationSkipped(FallbackReason.EMPTY_SESSION_EVENTS)
     return current, features, None
 
 
 def _current_events(state, session, current, at, ack, raw_events=None):
     if not session:
-        raise PersonalizationSkipped('session_features_unavailable')
+        raise PersonalizationSkipped(FallbackReason.SESSION_FEATURES_UNAVAILABLE)
     sid, position = current['session_id'], current['processed_position']
     revision = _parse_position(session['feature_revision'])
     if (revision['run_id'] != position['run_id'] or revision['partition'] != position['partition']
             or revision['offset'] > ack['offset']):
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     if state is not None and (
         _number(state['origin_partition'], 0, 2**31 - 1) != revision['partition']
         or _number(state['origin_offset'], 0, 2**63 - 1) != revision['offset']
     ):
         # Dropped or duplicate records may advance the checkpoint alone. A newer
         # accepted action would anchor ranking to a different browser request.
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
 
     values = session['features']
     if raw_events:
@@ -214,18 +214,18 @@ def _current_events(state, session, current, at, ack, raw_events=None):
             raw_slice.append(item)
         events = parse_session_events(raw_slice)
     else:
-        raise PersonalizationSkipped('empty_session_events')
+        raise PersonalizationSkipped(FallbackReason.EMPTY_SESSION_EVENTS)
 
     if values['session_start_event_id'] != sid or values['last_event_id'] != events[-1]['event_id']:
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     # Spark's session ID is the first accepted event ID. A truncated sequence
     # would change counts, the session start time and repeated-product features.
     if events[0]['event_id'] != sid:
-        raise PersonalizationSkipped('incomplete_session_history')
+        raise PersonalizationSkipped(FallbackReason.INCOMPLETE_SESSION_HISTORY)
     # DE's event_count is cumulative across sessions on this message key.
     count = values.get('event_count')
     if count is not None and _number(count, 0, 2**63 - 1) < len(events):
-        raise PersonalizationSkipped('incomplete_session_history')
+        raise PersonalizationSkipped(FallbackReason.INCOMPLETE_SESSION_HISTORY)
     return events
 
 
@@ -251,11 +251,11 @@ def _user_purchases(history, position, ack):
     for partition, checkpoint in history['last_positions'].items():
         if (checkpoint['run_id'] != position['run_id'] or checkpoint['partition'] != partition
                 or not 0 <= partition < 2**31 or not 0 <= checkpoint['offset'] < 2**63):
-            raise PersonalizationSkipped('session_changed')
+            raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
         # A failed DE write can update purchases before advancing the session.
         # Other partitions have no comparable offset on this browser request.
         if partition == position['partition'] and checkpoint['offset'] > ack['offset']:
-            raise PersonalizationSkipped('session_changed')
+            raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     return sorted(_product_id(item) for item in history['items'])
 
 
@@ -266,23 +266,23 @@ def _build_snapshot(payload, current, result, history, user, run, at):
     anchor = events[-1]
     effective_user = anchor.get('user_id') or None
     if payload.get('source') == 'replay' and effective_user != user:
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     product = payload.get('current_product_id')
     if product is not None:
         product = _product_id(product)
     if payload.get('page') == 'detail' and (product is None or product != anchor['product_id']):
-        raise PersonalizationSkipped('action_not_applied')
+        raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
     prior = [
         {**item['previous_sessions'], 'product_id': _product_id(item['product_id'])}
         for item in result['interest_products'] if effective_user is not None and item['previous_sessions']
     ]
     read_at = compute_feature_read_at(at, anchor, prior)
     if any(_utc(session[field]) > read_at for field in ('as_of', 'available_at') if session.get(field)):
-        raise PersonalizationSkipped('session_features_unavailable')
+        raise PersonalizationSkipped(FallbackReason.SESSION_FEATURES_UNAVAILABLE)
     tail_at = _utc(anchor['event_time'])
     as_of_values = (current['last_accepted_at'], history.get('event_time') if history else None, session['as_of'])
     if any(_utc(source_at) != tail_at for source_at in as_of_values if source_at is not None):
-        raise PersonalizationSkipped('session_changed')
+        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
     user_history = result['purchase_history'] if effective_user is not None else None
     user_purchases = _user_purchases(user_history, current['processed_position'], ack)
     browser_purchases = _user_purchases(
@@ -333,20 +333,20 @@ async def read_session_inputs(request, payload, bundle):
                     return {**_build_snapshot(payload, *rows, user, run, at), 'redis_run_id': identity}
                 except WatchError:
                     if attempt:
-                        raise PersonalizationSkipped('session_changed') from None
+                        raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED) from None
     except RedisNotReadyError as exc:
-        raise PersonalizationSkipped('redis_not_ready') from exc
+        raise PersonalizationSkipped(FallbackReason.REDIS_NOT_READY) from exc
     except TimeoutError:
         raise
     except OnlineFeatureValueError as exc:
         logger.warning('online_feature_value_error error=%s', exc)
-        raise PersonalizationSkipped('invalid_session_features') from exc
+        raise PersonalizationSkipped(FallbackReason.INVALID_SESSION_FEATURES) from exc
     except (OnlineFeatureReadError, RedisError, OSError) as exc:
-        reason = 'redis_timeout' if is_redis_timeout(exc) else 'feature_store_unavailable'
+        reason = FallbackReason.REDIS_TIMEOUT if is_redis_timeout(exc) else FallbackReason.FEATURE_STORE_UNAVAILABLE
         raise PersonalizationSkipped(reason) from exc
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         logger.warning('invalid_session_features error=%s', type(exc).__name__)
-        raise PersonalizationSkipped('invalid_session_features') from exc
+        raise PersonalizationSkipped(FallbackReason.INVALID_SESSION_FEATURES) from exc
 
 
 def interest_item_ids(snapshot):

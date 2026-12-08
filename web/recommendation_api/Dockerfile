@@ -26,4 +26,4 @@ COPY online_features/ ./online_features/
 COPY feature_store.py online_session.py online_candidates.py online_ranking.py replay_request_generator.py ./
 COPY fallback_popularity.py fallback_base.json fallback_base.json.sha256 ./
 USER nobody
-CMD ["sh", "-c", "rm -rf \"$PROMETHEUS_MULTIPROC_DIR\" && mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && exec uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+CMD ["sh", "-c", "if [ -n \"$PROMETHEUS_MULTIPROC_DIR\" ]; then mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -delete; fi && exec uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log"]

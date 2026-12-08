@@ -27,7 +27,7 @@ from request_bundle import BundleUnavailable
 from screen_state import router as screen_state_router
 from serving_metrics import ServingMetrics
 from serving_runtime import serving_lifespan
-from serving_tasks import FallbackRefresh, PersonalizationSkipped, RankExecutor
+from serving_tasks import FallbackReason, FallbackRefresh, PersonalizationSkipped, RankExecutor
 
 
 logger = logging.getLogger('uvicorn.error')
@@ -231,9 +231,9 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
             if identity != snapshot['redis_run_id']:
                 raise RedisNotReadyError('Redis restarted during recommendation')
         except RedisNotReadyError as exc:
-            raise PersonalizationSkipped('redis_not_ready') from exc
+            raise PersonalizationSkipped(FallbackReason.REDIS_NOT_READY) from exc
         except OnlineFeatureReadError as exc:
-            reason = 'redis_timeout' if is_redis_timeout(exc) else 'feature_store_unavailable'
+            reason = FallbackReason.REDIS_TIMEOUT if is_redis_timeout(exc) else FallbackReason.FEATURE_STORE_UNAVAILABLE
             raise PersonalizationSkipped(reason) from exc
     if asyncio.get_running_loop().time() >= deadline:
         raise TimeoutError('Recommendation deadline elapsed')
@@ -245,7 +245,7 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
             visible = [item for item in ranked['items'] if str(item['item_id']) not in hidden]
             ranked['items'] = [{**item, 'rank': index} for index, item in enumerate(visible, 1)]
     if not ranked.get('recommendations'):
-        return _fallback(request, 'no_recommendations')
+        return _fallback(request, FallbackReason.NO_RECOMMENDATIONS)
     if 'limit' in payload:
         limit = payload['limit']
         ranked = {**ranked, 'recommendations': ranked['recommendations'][:limit]}
@@ -298,16 +298,16 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
             request.state.payload = payload
             _observe_clock(state, payload)
             if payload.get('clock_failure_reason') == 'redis_timeout':
-                return _fallback(request, 'redis_timeout')
+                return _fallback(request, FallbackReason.REDIS_TIMEOUT)
             if payload.get('popular_only'):
-                return _fallback(request, 'screen_requested_popular')
+                return _fallback(request, FallbackReason.SCREEN_REQUESTED_POPULAR)
             if bundle is None:
-                return _fallback(request, 'bundle_unavailable')
+                return _fallback(request, FallbackReason.BUNDLE_UNAVAILABLE)
             read = getattr(state, 'read_session_inputs', None)
             interests = getattr(state, 'interest_item_ids', None)
             rank = getattr(state, 'rank_recommendations', None)
             if read is None or interests is None or rank is None:
-                return _fallback(request, 'personalization_unavailable')
+                return _fallback(request, FallbackReason.PERSONALIZATION_UNAVAILABLE)
             with state.rank_executor.admission() as permit:
                 work = _personalized(
                     request, bundle, payload, deadline, permit, read=read, interests=interests, rank=rank
@@ -319,9 +319,9 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
     except PersonalizationSkipped as exc:
         return _fallback(request, exc.reason)
     except RedisTimeoutError:
-        return _fallback(request, 'redis_timeout')
+        return _fallback(request, FallbackReason.REDIS_TIMEOUT)
     except TimeoutError:
-        reason = 'deadline' if asyncio.get_running_loop().time() >= deadline else 'dependency_timeout'
+        reason = FallbackReason.DEADLINE if asyncio.get_running_loop().time() >= deadline else FallbackReason.DEPENDENCY_TIMEOUT
         return _fallback(request, reason)
     except (BundleUnavailable, RedisError, DatabaseError, PoolTimeout, ConnectionError, OSError) as exc:
         return _fallback(request, type(exc).__name__)
@@ -376,7 +376,14 @@ def create_app(lifespan=serving_lifespan):
         state.fallback = FallbackPopularity.from_image()
         state.request_timeout = timeout
         state.timeout_counts = dict.fromkeys(
-            ('redis_timeout', 'dependency_timeout', 'deadline', 'redis_not_ready', 'total'), 0,
+            (
+                FallbackReason.REDIS_TIMEOUT,
+                FallbackReason.DEPENDENCY_TIMEOUT,
+                FallbackReason.DEADLINE,
+                FallbackReason.REDIS_NOT_READY,
+                'total',
+            ),
+            0,
         )
         state.rank_executor = RankExecutor(
             slots,
