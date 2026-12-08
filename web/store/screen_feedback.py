@@ -239,8 +239,11 @@ def record_feedback(request, kind="impression"):
     if not valid_feedback(payload, kind):
         return api_error("로그 ID, 추천 요청 ID, 상품과 위치를 확인해 주세요.", 400)
     cookie = request.COOKIES.get(SESSION_COOKIE)
-    if not valid_uuid4(cookie) or payload["raw_session_id"] != f"web-{cookie}":
+    if not valid_uuid4(cookie):
         return api_error("화면 세션을 확인해 주세요.", 403)
+    if payload["raw_session_id"] != f"web-{cookie}":
+        return JsonResponse({"error": "화면 세션을 확인해 주세요.",
+                             "code": "session_mismatch", "log_id": payload["log_id"]}, status=403)
     try:
         return admit_feedback(request, payload, kind)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError):

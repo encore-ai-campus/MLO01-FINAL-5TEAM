@@ -48,6 +48,7 @@
         error.status = response.status;
         error.fault = body?.fault;
         error.eventId = body?.event_id;
+        error.logId = body?.log_id;
         error.code = body?.code;
         error.checkoutId = body?.checkout_id;
         error.acknowledged = body?.acknowledged;
@@ -58,6 +59,20 @@
     } finally {
       window.clearTimeout(timeout);
       source?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async function refreshCsrfToken(signal) {
+    const session = document.body?.dataset.session;
+    const sameSession = () => queueScopeCurrent() &&
+      document.cookie.match(/(?:^|;\s*)web_session_id=([^;]+)/)?.[1] === session?.slice(4);
+    if (!session || !sameSession()) throw new Error("화면을 새로고침해 주세요.");
+    const response = await requestJson("/api/screen/csrf/", {
+      headers: { "X-Web-Session": session }, signal,
+    }, 6000);
+    if (!sameSession() || response.raw_session_id !== session ||
+        !document.cookie.match(/(?:^|;\s*)local_cart_csrf=([^;]+)/)?.[1]) {
+      throw new Error("보안 토큰 갱신을 확인하지 못했습니다.");
     }
   }
 
@@ -340,6 +355,7 @@
     won,
     newEvent,
     getCsrfToken,
+    refreshCsrfToken,
     requestJson,
     publishSync,
     subscribeSync,

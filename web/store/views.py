@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_slug
 from django.db import DatabaseError, InterfaceError, OperationalError, transaction
 from django.http import HttpRequest, JsonResponse
+from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -123,7 +124,21 @@ def api_error(message, status):
 
 
 def csrf_failure(request, reason=""):
-    return api_error("요청을 확인할 수 없습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.", 403)
+    return JsonResponse({"error": "요청을 확인할 수 없습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.",
+                         "code": "csrf_rejected"}, status=403)
+
+
+@require_GET
+@never_cache
+def csrf_token(request):
+    from .screen_events import SESSION_COOKIE, valid_uuid4
+
+    cookie = request.COOKIES.get(SESSION_COOKIE)
+    if not valid_uuid4(cookie) or request.headers.get("X-Web-Session") != f"web-{cookie}":
+        return api_error("화면 세션을 확인해 주세요.", 403)
+    # Renew only the CSRF cookie. Never establish a guest or an analysis session here.
+    get_token(request)
+    return JsonResponse({"raw_session_id": f"web-{cookie}"})
 
 
 def cart_response(view):

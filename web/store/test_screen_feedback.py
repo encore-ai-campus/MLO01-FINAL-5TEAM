@@ -358,3 +358,34 @@ class ScreenFeedbackTests(SimpleTestCase):
         mismatch = self.post_json(self.click_url, {**self.click_payload, "raw_session_id": f"web-{uuid4()}"})
         self.assertEqual(mismatch.status_code, 403)
         self.producer.send.assert_not_called()
+
+
+    def test_session_mismatch_has_a_log_bound_code_before_admission(self):
+        with patch("store.screen_feedback.admit_feedback") as admit:
+            for url, original in ((self.impression_url, self.impression_payload),
+                                  (self.click_url, self.click_payload)):
+                with self.subTest(url=url):
+                    payload = {**original, "raw_session_id": f"web-{uuid4()}"}
+                    response = self.post_json(url, payload)
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.json(), {"error": "화면 세션을 확인해 주세요.",
+                        "code": "session_mismatch", "log_id": payload["log_id"]})
+            admit.assert_not_called()
+        self.producer.send.assert_not_called()
+
+    def test_missing_cookie_and_csrf_feedback_errors_have_no_permanent_code(self):
+        for cookie in (None, "not-a-session"):
+            with self.subTest(cookie=cookie):
+                if cookie is None:
+                    self.client.cookies.pop(SESSION_COOKIE, None)
+                else:
+                    self.client.cookies[SESSION_COOKIE] = cookie
+                response = self.post_json(self.impression_url, self.impression_payload)
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn("code", response.json())
+        self.client.cookies[SESSION_COOKIE] = self.raw_session_id[4:]
+        response = self.client.post(self.impression_url, self.impression_payload,
+                                    content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "csrf_rejected")
+        self.producer.send.assert_not_called()

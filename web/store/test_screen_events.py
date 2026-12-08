@@ -192,3 +192,89 @@ class ScreenViewTests(SimpleTestCase):
             with self.subTest(change=change):
                 self.assertEqual(self.post_event(**change).status_code, 409)
         self.producer.send.assert_called_once()
+
+
+    def test_session_mismatch_has_an_event_bound_code_before_admission(self):
+        payload = {**self.payload, "raw_session_id": f"web-{uuid4()}"}
+        with patch("store.screen_events.admit_behavior") as admit:
+            for route in ("screen-view", "screen-cart"):
+                with self.subTest(route=route):
+                    response = self.client.post(reverse(route), payload, content_type="application/json",
+                                                HTTP_X_CSRFTOKEN=self.token)
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.json(), {"error": "화면 세션을 확인해 주세요.",
+                        "code": "session_mismatch", "event_id": payload["event_id"]})
+            admit.assert_not_called()
+        self.redis.eval.assert_not_called()
+        self.producer.send.assert_not_called()
+
+    def test_recoverable_session_and_csrf_errors_have_no_permanent_code(self):
+        for cookie in (None, "not-a-session"):
+            with self.subTest(cookie=cookie):
+                if cookie is None:
+                    self.client.cookies.pop(SESSION_COOKIE, None)
+                else:
+                    self.client.cookies[SESSION_COOKIE] = cookie
+                response = self.post_event()
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn("code", response.json())
+        self.client.cookies[SESSION_COOKIE] = self.payload["raw_session_id"][4:]
+        response = self.client.post(self.url, self.payload, content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "csrf_rejected")
+        with patch("store.screen_events.guest_id", return_value=None):
+            response = self.client.post(reverse("screen-cart"), self.payload,
+                content_type="application/json", HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("code", response.json())
+        self.producer.send.assert_not_called()
+
+    def test_purchase_session_mismatch_does_not_claim_a_permanent_purchase_failure(self):
+        payload = {"checkout_id": str(uuid4()), "raw_session_id": f"web-{uuid4()}",
+                   "mode": "direct", "cart_revision": None,
+                   "items": [{"event_id": self.payload["event_id"], "sequence": 1,
+                              "product_id": self.payload["product_id"], "quantity": 1}]}
+        with patch("store.screen_events.admit_behavior") as admit:
+            response = self.client.post(reverse("screen-purchase"), payload,
+                content_type="application/json", HTTP_X_CSRFTOKEN=self.token)
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("code", response.json())
+            admit.assert_not_called()
+
+
+    def test_csrf_refresh_restores_cookie_and_retries_without_creating_guest(self):
+        original_session = self.client.cookies[SESSION_COOKIE].value
+        self.client.cookies.pop(settings.CSRF_COOKIE_NAME)
+        failed = self.client.post(self.url, self.payload, content_type="application/json")
+        self.assertEqual(failed.status_code, 403)
+        self.assertEqual(failed.json()["code"], "csrf_rejected")
+        self.producer.send.assert_not_called()
+        refreshed = self.client.get(reverse("screen-csrf"), HTTP_X_WEB_SESSION=self.payload["raw_session_id"])
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertEqual(refreshed.json(), {"raw_session_id": self.payload["raw_session_id"]})
+        self.assertIn("no-store", refreshed["Cache-Control"])
+        self.assertEqual(set(refreshed.cookies), {settings.CSRF_COOKIE_NAME})
+        self.assertEqual(self.client.cookies[SESSION_COOKIE].value, original_session)
+        self.assertNotIn("guest_id", self.client.session)
+        token = self.client.cookies[settings.CSRF_COOKIE_NAME].value
+        response = self.client.post(self.url, self.payload, content_type="application/json", HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["event_id"], self.payload["event_id"])
+        self.producer.send.assert_called_once()
+
+    def test_csrf_refresh_rejects_missing_or_changed_analysis_session_without_setting_cookies(self):
+        for cookie in (None, "invalid", str(uuid4())):
+            with self.subTest(cookie=cookie):
+                if cookie is None:
+                    self.client.cookies.pop(SESSION_COOKIE, None)
+                else:
+                    self.client.cookies[SESSION_COOKIE] = cookie
+                response = self.client.get(reverse("screen-csrf"), HTTP_X_WEB_SESSION=self.payload["raw_session_id"])
+                self.assertEqual(response.status_code, 403)
+                self.assertFalse(response.cookies)
+        self.producer.send.assert_not_called()
+
+    def test_csrf_refresh_rejects_missing_session_header_and_post(self):
+        self.assertEqual(self.client.get(reverse("screen-csrf")).status_code, 403)
+        response = self.client.post(reverse("screen-csrf"), HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(response.status_code, 405)

@@ -18,6 +18,7 @@ urlpatterns = [
     path("store/complete/<uuid:checkout_id>/", storefront.complete, name="store-complete"),
     path("", RedirectView.as_view(pattern_name="store-catalog", permanent=False)),
     path("api/cart/", views.cart_detail, name="cart-detail"),
+    path("api/screen/csrf/", views.csrf_token, name="screen-csrf"),
     path("api/behavior/view/", record_behavior, name="screen-view"),
     path("api/behavior/cart/", record_behavior, {"kind": "cart"}, name="screen-cart"),
     path("api/behavior/purchase/", record_behavior, {"kind": "purchase"}, name="screen-purchase"),

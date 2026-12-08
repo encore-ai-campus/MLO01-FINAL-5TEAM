@@ -203,7 +203,7 @@ function sharedBrowser(respond, { broadcast = true, confirm } = {}) {
         options.signal.addEventListener("abort", cancel, { once: true });
         lifetime.signal.addEventListener("abort", cancel, { once: true });
       });
-      const result = await Promise.race([Promise.resolve().then(() => respond(event, calls.length, url, tab)), abort]);
+      const result = await Promise.race([Promise.resolve().then(() => respond(event, calls.length, url, tab, options)), abort]);
       if (result?.ok === false) return result;
       return { ok: true, async json() { return result; } };
     };
@@ -555,6 +555,7 @@ test("구매 응답 유실·불완전 ACK·5xx는 결과 미확인이고 4xx 거
     { name: "잘못된 부분 메타데이터", result: () => failedResponse(503, { code: "purchase_partial", acknowledged: 99, total: 2 }), expected: /결과를 아직 확인하지 못했습니다/, retained: true },
     { name: "구매 충돌 409", result: () => failedResponse(409), expected: /구매하지 못했습니다/, retained: false },
     { name: "인증 거절 403", result: () => failedResponse(403), expected: /결과를 아직 확인하지 못했습니다.*\(이미 완료된 구매는 중복 처리되지 않습니다\.\)/, retained: true },
+    { name: "구매의 세션 불일치 코드", result: () => failedResponse(403, { code: "session_mismatch" }), expected: /결과를 아직 확인하지 못했습니다.*\(이미 완료된 구매는 중복 처리되지 않습니다\.\)/, retained: true },
     { name: "로그인 만료 401", result: () => failedResponse(401), expected: /결과를 아직 확인하지 못했습니다.*\(이미 완료된 구매는 중복 처리되지 않습니다\.\)/, retained: true },
   ]) {
     await t.test(scenario.name, async () => {
@@ -1511,4 +1512,204 @@ test("만료 후 구매 완료 증거를 확인해도 폐기 순번으로 이전
   const next = await checkpointPage(app);
   assert.deepEqual(JSON.parse(JSON.stringify(await next.read())), {pending: true, last_action_position: null});
   tab.close(); next.page.close();
+});
+
+
+test("세션 불일치가 확정된 403 선두 조회는 rejected 한 건으로 제거하고 원래 순번의 다음 행동을 보낸다", async () => {
+  const app = sharedBrowser(body => body.sequence === 1
+    ? failedResponse(403, { code: "session_mismatch", event_id: body.event_id })
+    : ack(body, 70));
+  const tabs = [];
+  try {
+    tabs.push(app.page({ screen: "detail", id: "1003461" }));
+    await until(() => app.calls.length === 1);
+    tabs.push(app.page({ screen: "detail", id: "1004739" }));
+    await until(() => app.state()?.pending.length === 0 && app.state().lastAck?.sequence === 2);
+    assert.deepEqual(app.calls.map(call => call.body.sequence), [1, 2]);
+    assert.equal(app.state().lastAck.event_id, app.calls[1].body.event_id);
+    assert.equal(app.state().rejected, 1);
+    assert.equal(app.state().dropped_expired, 0);
+    assert.equal(app.state().dropped_overflow, 0);
+    for (const tab of tabs) tab.runTimers(1000);
+    await setImmediate();
+    assert.equal(app.calls.length, 2);
+    assert.equal(app.state().rejected, 1);
+  } finally { for (const tab of tabs) tab.close(); }
+});
+
+test("일반 인증 오류와 잘못된 요청 ID의 세션 거절은 대기열에서 버리지 않는다", async t => {
+  for (const scenario of [
+    { name: "코드 없는 지속 403", status: 403, payload: () => ({}) },
+    { name: "다른 코드", status: 403, payload: body => ({ code: "other", event_id: body.event_id }) },
+    { name: "다른 이벤트 ID", status: 403, payload: () => ({ code: "session_mismatch", event_id: "web:" + randomUUID() }) },
+    { name: "401", status: 401, payload: body => ({ code: "session_mismatch", event_id: body.event_id }) },
+    { name: "503", status: 503, payload: body => ({ code: "session_mismatch", event_id: body.event_id }) },
+  ]) await t.test(scenario.name, async () => {
+    const app = sharedBrowser(body => failedResponse(scenario.status, scenario.payload(body)));
+    const tabs = [];
+    try {
+      tabs.push(app.page({ screen: "detail" }));
+      await until(() => app.calls.length >= 1);
+      tabs.push(app.page({ screen: "detail", id: "1004739" }));
+      await until(() => app.state()?.pending.length === 2 && app.calls.length >= 2);
+      assert.equal(app.calls.every(call => call.body.sequence === 1), true);
+      assert.equal(app.state().rejected, 0);
+      assert.equal(app.state().dropped, 0);
+    } finally { for (const tab of tabs) tab.close(); }
+  });
+});
+
+
+test("이미 DB에 반영된 담기의 명시적 세션 거절은 한 건만 집계하고 뒤 조회를 보낸다", async () => {
+  const app = sharedBrowser((body, _attempt, url) => url === "/api/behavior/cart/"
+    ? failedResponse(403, { code: "session_mismatch", event_id: body.event_id }) : ack(body, 90));
+  const tab = app.page({ screen: "home", dataset: { cartBehaviorUrl: "/api/behavior/cart/" } });
+  try {
+    await tab.window.Deskroom.queueScopeReady;
+    await setImmediate();
+    const bodies = [1, 2].map(sequence => ({ event_id: "web:" + randomUUID(), sequence,
+      raw_session_id: app.session, product_id: "1003461" }));
+    app.localStorage.setItem(app.key, JSON.stringify({ sequence: 2,
+      scope_generation: app.scope().generation, pending: [
+        { kind: "cart", committed: true, body: bodies[0], queuedAt: Date.now() },
+        { kind: "view", body: bodies[1], queuedAt: Date.now() },
+      ], lastAck: null, dropped_overflow: 0, dropped_expired: 0, rejected: 0 }));
+    await until(() => app.state()?.pending.length === 0 && app.state().lastAck?.sequence === 2);
+    assert.deepEqual(app.calls.map(call => call.url), ["/api/behavior/cart/", "/api/behavior/view/"]);
+    assert.equal(app.state().rejected, 1);
+    assert.equal(app.state().dropped, 0);
+    assert.equal(app.state().carts[0].body.event_id, bodies[0].event_id);
+    assert.equal(app.state().carts[0].settled, true);
+  } finally { tab.close(); }
+});
+
+test("옛 세대의 지연된 명시적 세션 거절은 새 세대의 항목과 거절 집계를 바꾸지 않는다", async () => {
+  let release;
+  const app = sharedBrowser((body, attempt) => attempt === 1
+    ? new Promise(resolve => { release = () => resolve(failedResponse(403, { code: "session_mismatch", event_id: body.event_id })); })
+    : { ...ack(body, 80), replay_run_id: "new-run" });
+  const first = app.page({ screen: "detail" });
+  let next;
+  try {
+    await until(() => app.calls.length === 1);
+    next = app.page({ screen: "detail", id: "1004739", dataset: { replayRunId: "new-run" } });
+    await until(() => app.state()?.pending[0]?.body.product_id === "1004739");
+    const newId = app.state().pending[0].body.event_id;
+    const generation = app.scope().generation;
+    release();
+    await until(() => app.state()?.lastAck?.event_id === newId);
+    assert.equal(app.scope().generation, generation);
+    assert.equal(app.state().pending.length, 0);
+    assert.equal(app.state().rejected, 0);
+    assert.equal(app.state().lastAck.offset, 80);
+  } finally { first.close(); next?.close(); }
+});
+
+
+for (const kind of ["view", "cart", "purchase"]) test(`CSRF 자동 갱신 후 ${kind} 원문·순번·등록 시각을 보존하고 다음 행동을 보낸다`, async () => {
+  let refreshes = 0;
+  let firstQueuedAt;
+  const app = sharedBrowser((body, attempt, url, tab, options) => {
+    if (attempt === 1) return failedResponse(403, { code: "csrf_rejected" });
+    assert.equal(options.headers["X-CSRFToken"], "renewed-csrf");
+    return kind === "purchase" && body.items ? purchaseAck(body) : ack(body, attempt);
+  }, { confirm: (_url, options, tab) => {
+    refreshes++;
+    assert.equal(_url, "/api/screen/csrf/");
+    assert.equal(options.headers["X-Web-Session"], app.session);
+    assert.equal(app.state().pending[0].queuedAt, firstQueuedAt);
+    assert.equal(app.state().pending[0].csrfRefreshAttempted, true);
+    Object.defineProperty(tab.document, "cookie", { get: () => "web_session_id=" + app.session.slice(4) + "; local_cart_csrf=renewed-csrf" });
+    return { ok: true, async json() { return { raw_session_id: app.session }; } };
+  } });
+  firstQueuedAt = Date.now() - 2000;
+  const event = { event_id: "web:" + randomUUID(), sequence: 1, product_id: "1003461", raw_session_id: app.session };
+  const first = kind === "purchase" ? { kind, queuedAt: firstQueuedAt, body: {
+    checkout_id: randomUUID(), raw_session_id: app.session, mode: "direct", cart_revision: null,
+    items: [{ event_id: event.event_id, sequence: 1, product_id: event.product_id, quantity: 1 }],
+  } } : { kind, queuedAt: firstQueuedAt, body: event, ...(kind === "cart" ? { committed: true } : {}) };
+  app.localStorage.setItem(app.key, JSON.stringify({ sequence: 2, pending: [first,
+    { queuedAt: Date.now(), body: { ...event, event_id: "web:" + randomUUID(), sequence: 2 } }], lastAck: null, dropped: 0 }));
+  const tab = app.page({ screen: "home", dataset: { cartBehaviorUrl: "/api/behavior/cart/" } });
+  try {
+    await until(() => app.state()?.pending.length === 0);
+    assert.equal(refreshes, 1);
+    assert.equal(app.calls.length, 3);
+    assert.deepEqual(app.calls[0].body, app.calls[1].body);
+    assert.equal(app.calls[2].body.sequence, 2);
+    assert.equal(app.state().rejected, 0);
+    assert.equal(app.state().dropped_expired, 0);
+  } finally { tab.close(); }
+});
+
+for (const refreshFails of [false, true]) test(`CSRF 갱신은 행동당 한 번이며 지속 거절·갱신 실패를 보존한다 (${refreshFails})`, async () => {
+  let refreshes = 0;
+  const app = sharedBrowser(() => failedResponse(403, { code: "csrf_rejected" }), {
+    confirm: (_url, _opts, tab) => {
+      refreshes++;
+      if (refreshFails) return failedResponse(503);
+      Object.defineProperty(tab.document, "cookie", { get: () => "web_session_id=" + app.session.slice(4) + "; local_cart_csrf=fresh" });
+      return { ok: true, async json() { return { raw_session_id: app.session }; } };
+    },
+  });
+  const tab = app.page({ screen: "detail" });
+  let successor;
+  try {
+    await until(() => app.state()?.pending[0]?.csrfRefreshAttempted && [...tab.timers.values()].some(t => t.delay === 1000));
+    const original = app.state().pending[0];
+    tab.runTimers(1000);
+    await until(() => [...tab.timers.values()].some(t => t.delay === 2000));
+    assert.equal(refreshes, 1);
+    assert.deepEqual(app.state().pending[0].body, original.body);
+    assert.equal(app.state().pending[0].queuedAt, original.queuedAt);
+    tab.close();
+    successor = app.page({ screen: "home" });
+    await until(() => [...successor.timers.values()].some(t => t.delay === 1000));
+    assert.equal(refreshes, 1);
+    assert.equal(app.state().pending.length, 1);
+    assert.equal(app.state().rejected, 0);
+  } finally { tab.close(); successor?.close(); }
+});
+
+test("CSRF 갱신 중 10분 경계를 넘은 앞 행동은 만료 한 번으로 세고 다음 행동만 보낸다", async () => {
+  const app = sharedBrowser((body, attempt) => attempt === 1 ? failedResponse(403, { code: "csrf_rejected" }) : ack(body, 99), {
+    confirm: (_url, _opts, tab) => {
+      const state = app.state();
+      state.pending[0].queuedAt = Date.now() - 600001;
+      app.localStorage.setItem(app.key, JSON.stringify(state));
+      Object.defineProperty(tab.document, "cookie", { get: () => "web_session_id=" + app.session.slice(4) + "; local_cart_csrf=fresh" });
+      return { ok: true, async json() { return { raw_session_id: app.session }; } };
+    },
+  });
+  const first = { event_id: "web:" + randomUUID(), raw_session_id: app.session, sequence: 1, product_id: "1003461" };
+  app.localStorage.setItem(app.key, JSON.stringify({ sequence: 2, pending: [
+    { body: first, queuedAt: Date.now() },
+    { body: { ...first, event_id: "web:" + randomUUID(), sequence: 2 }, queuedAt: Date.now() },
+  ], lastAck: null, dropped: 0 }));
+  const tab = app.page({ screen: "home" });
+  try {
+    await until(() => app.state()?.pending.length === 0);
+    assert.deepEqual(app.calls.map(c => c.body.sequence), [1, 2]);
+    assert.equal(app.state().dropped_expired, 1);
+    assert.equal(app.state().rejected, 0);
+    assert.equal(app.state().dropped_overflow, 0);
+  } finally { tab.close(); }
+});
+
+test("CSRF 갱신 중 세션이 바뀌면 옛 행동을 재전송하지 않는다", async () => {
+  let release;
+  const app = sharedBrowser(() => failedResponse(403, { code: "csrf_rejected" }), {
+    confirm: () => new Promise(resolve => { release = () => resolve({ ok: true, async json() { return { raw_session_id: app.session }; } }); }),
+  });
+  const tab = app.page({ screen: "detail" });
+  try {
+    await until(() => release);
+    app.changeCookie(randomUUID());
+    release();
+    await setImmediate();
+    await setImmediate();
+    assert.equal(app.calls.length, 1);
+    assert.equal(app.state().pending.length, 1);
+    assert.equal(app.state().rejected, 0);
+  } finally { tab.close(); }
 });

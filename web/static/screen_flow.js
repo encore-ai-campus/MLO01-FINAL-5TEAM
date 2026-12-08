@@ -357,7 +357,30 @@
         await window.Deskroom.clearQueues();
         return;
       }
-      const rejected = rejectedStatuses.has(failure?.status);
+      if (failure?.status === 403 && failure.code === "csrf_rejected") {
+        const refresh = await lock("state", () => {
+          if (!queueScopeCurrent()) return false;
+          const state = load();
+          const item = state.pending.find(item => firstSequence(item) === firstSequence(head) &&
+            (head.kind === "purchase" ? item.body.checkout_id === head.body.checkout_id : item.body.event_id === head.body.event_id));
+          if (!item || item.csrfRefreshAttempted) return false;
+          item.csrfRefreshAttempted = true;
+          save(state);
+          return true;
+        });
+        if (refresh) {
+          try {
+            await window.Deskroom.refreshCsrfToken();
+            continue; // Reload and expire before resending the original body.
+          } catch {
+            // Retain the original failure and registration time if refresh fails.
+          }
+        }
+      }
+      // Only a pre-admission rejection of this exact non-purchase action is final.
+      const rejected = rejectedStatuses.has(failure?.status) ||
+        (head.kind !== "purchase" && failure?.status === 403 && failure.code === "session_mismatch" &&
+          failure.eventId === head.body.event_id);
       const retry = failure && !rejected;
       // 과거 구매의 명시 재시도가 진행 중인 요청 앞에 들어갔을 수도 있다.
       await lock("state", () => {
