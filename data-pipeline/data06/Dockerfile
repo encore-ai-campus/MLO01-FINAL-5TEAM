@@ -6,7 +6,7 @@ ENV JAVA_HOME=/opt/java/openjdk SPARK_HOME=/opt/spark PYSPARK_PYTHON=/usr/local/
 ENV PATH=/opt/java/openjdk/bin:/opt/spark/bin:$PATH
 ENV PYTHONPATH=/opt/data06-python:/opt/data06:/opt:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
 RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
-RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4.1 confluent-kafka==2.16.1 \
+RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4.1 confluent-kafka==2.16.1 prometheus-client==0.24.1 \
     numpy==2.2.6 pandas==2.2.3 pyarrow==26.0.1 protobuf==6.33.5
 RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
 COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
