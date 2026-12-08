@@ -75,7 +75,7 @@ def reflection(request):
     result = {"status": "unavailable", "session_scope": None, "coupon_token": None}
     try:
         query = _clock_and_query(request, fields)
-        if fields["page"] != "detail" and not _marker_clear(query):
+        if fields.get("page") != "detail" and not _marker_clear(query):
             return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
         if row.get("status") not in {"pending", "applied", "no_session", "unavailable"}:
@@ -85,7 +85,7 @@ def reflection(request):
         if sid and writer:
             scope = session_scope({**fields, **query}, writer, sid)
             result["session_scope"] = scope
-            if fields["page"] != "detail" and row["status"] == "applied" and row.get("can_check_coupon") is True:
+            if fields.get("page") != "detail" and row["status"] == "applied" and row.get("can_check_coupon") is True:
                 result["coupon_token"] = signing.dumps(
                     [query["replay_run_id"], writer, sid], salt=_coupon_salt(request, fields)
                 )

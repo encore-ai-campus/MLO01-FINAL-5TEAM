@@ -105,6 +105,44 @@ class RankingSelectionFileTests(SelectionFixture, unittest.TestCase):
                     self.prepare()
         self.predictor_factory.assert_not_called()
 
+    def test_rejected_selection_logs_specific_reason_warning(self):
+        valid_hash = sha256(self.valid_bytes).hexdigest()
+        cases = [
+            ('', '', 'missing_selection_config'),
+            ('', valid_hash, 'missing_selection_file_config'),
+            (str(self.path), '', 'missing_selection_sha256_config'),
+            (str(self.path), '0' * 64, 'selection_checksum_mismatch'),
+        ]
+        for path, expected, reason in cases:
+            with self.subTest(reason=reason), patch.dict(os.environ, {
+                'REC_RANKING_SELECTION_FILE': path, 'REC_RANKING_SELECTION_SHA256': expected,
+            }):
+                with self.assertLogs(online_ranking.logger, level='WARNING') as captured:
+                    with self.assertRaises(ValueError):
+                        self.prepare()
+                self.assertTrue(any(f'ranking_selection_rejected reason={reason}' in line for line in captured.output))
+
+        for field, wrong, reason in [
+            ('model_sha256', 'b' * 64, 'selection_model_mismatch'),
+            ('policy_sha256', 'b' * 64, 'selection_policy_mismatch'),
+            ('retriever_version', 'other-relation', 'selection_relation_mismatch'),
+        ]:
+            with self.subTest(reason=reason):
+                self.path.write_text(json.dumps({**self.selection, field: wrong}))
+                os.environ['REC_RANKING_SELECTION_SHA256'] = sha256(self.path.read_bytes()).hexdigest()
+                with self.assertLogs(online_ranking.logger, level='WARNING') as captured:
+                    with self.assertRaises(ValueError):
+                        self.prepare()
+                self.assertTrue(any(f'ranking_selection_rejected reason={reason}' in line for line in captured.output))
+
+        self.path.write_bytes(self.valid_bytes)
+        os.environ['REC_RANKING_SELECTION_SHA256'] = valid_hash
+        bad_components = {**self.components, 'feature_schema.json': json.dumps({'features': [], 'dtype': 'float32'}).encode()}
+        with self.assertLogs(online_ranking.logger, level='WARNING') as captured:
+            with self.assertRaises(ValueError):
+                online_ranking.prepare_ranking_assets(bad_components, version=self.version)
+        self.assertTrue(any('ranking_bundle_rejected' in line for line in captured.output))
+
 
 class SelectedRankingTests(unittest.TestCase):
     def test_rules_preserve_actual_candidates_order_reasons_and_versions_without_scoring(self):

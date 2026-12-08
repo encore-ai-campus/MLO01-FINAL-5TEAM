@@ -37,11 +37,42 @@ class RankingAssets:
         return model
 
 
-def prepare_ranking_assets(components, *, version=None):
-    """Validate the same ordered feature and price contract used by ML's registry."""
+def _reject_selection(reason, version, detail):
+    logger.warning(
+        "ranking_selection_rejected reason=%s rec_model_version=%s detail=%s",
+        reason,
+        getattr(version, "rec_model_version", None),
+        detail,
+    )
+
+
+def _selection_read_reason(exc):
+    if isinstance(exc, OSError):
+        return "selection_file_unreadable"
+    if isinstance(exc, json.JSONDecodeError):
+        return "selection_json_invalid"
+    message = str(exc)
+    if message == "Selection checksum differs":
+        return "selection_checksum_mismatch"
+    if message == "Expected a SHA-256 checksum":
+        return "invalid_selection_sha256"
+    return "selection_file_invalid"
+
+
+def _selection_mode_reason(exc):
+    message = str(exc)
+    if message == "Selection model_sha256 differs":
+        return "selection_model_mismatch"
+    if message == "Selection policy_sha256 differs":
+        return "selection_policy_mismatch"
+    if message == "Selection relation differs":
+        return "selection_relation_mismatch"
+    return "selection_incompatible"
+
+
+def _validate_bundle_contract(components, version):
     from ml.rec_model.inference import validate_serving_limits
     from ml.rec_model.price_policy import PRICE_POLICY, prior_visit_limit
-    from ml.rec_model.serving_selection import read_selection, selected_mode
     from reco.core import FEATURES
 
     model_data = components["ranker.txt"]
@@ -75,18 +106,65 @@ def prepare_ranking_assets(components, *, version=None):
     half_life = policy["half_life_hours"]
     if type(half_life) not in (int, float) or not math.isfinite(half_life) or half_life <= 0:
         raise ValueError("Invalid recommendation interest half-life")
+    return model_data, policy_data, policy, FEATURES
+
+
+def prepare_ranking_assets(components, *, version=None):
+    """Validate the same ordered feature and price contract used by ML's registry."""
+    from ml.rec_model.serving_selection import read_selection, selected_mode
+
+    try:
+        model_data, policy_data, policy, features = _validate_bundle_contract(components, version)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning(
+            "ranking_bundle_rejected rec_model_version=%s detail=%s",
+            getattr(version, "rec_model_version", None),
+            exc,
+        )
+        raise
+
     selection_path = os.getenv('REC_RANKING_SELECTION_FILE', '').strip()
     selection_sha256 = os.getenv('REC_RANKING_SELECTION_SHA256', '').strip()
-    if not selection_path or not selection_sha256 or version is None:
+    if not selection_path and not selection_sha256:
+        _reject_selection(
+            "missing_selection_config",
+            version,
+            "REC_RANKING_SELECTION_FILE and REC_RANKING_SELECTION_SHA256 are empty",
+        )
         raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
-    selection = read_selection(selection_path, selection_sha256)
+    if not selection_path:
+        _reject_selection("missing_selection_file_config", version, "REC_RANKING_SELECTION_FILE is empty")
+        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+    if not selection_sha256:
+        _reject_selection("missing_selection_sha256_config", version, "REC_RANKING_SELECTION_SHA256 is empty")
+        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+    if version is None:
+        _reject_selection("missing_pinned_bundle_version", version, "pinned bundle version is required")
+        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+
+    try:
+        selection = read_selection(selection_path, selection_sha256)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        _reject_selection(_selection_read_reason(exc), version, exc)
+        raise
+
     model_sha256 = sha256(model_data).hexdigest()
     policy_sha256 = sha256(policy_data).hexdigest()
-    selected_mode(selection, policy, model_sha256=model_sha256,
-                  policy_sha256=policy_sha256, retriever_version=version.retriever_version)
+    try:
+        selected_mode(selection, policy, model_sha256=model_sha256,
+                      policy_sha256=policy_sha256, retriever_version=version.retriever_version)
+    except ValueError as exc:
+        _reject_selection(_selection_mode_reason(exc), version, exc)
+        raise
+
     assets = RankingAssets(model_data.decode("utf-8"), policy, selection,
                            model_sha256=model_sha256, policy_sha256=policy_sha256)
-    if assets.predictor().feature_name() != FEATURES:
+    if assets.predictor().feature_name() != features:
+        logger.warning(
+            "ranking_bundle_rejected rec_model_version=%s detail=%s",
+            version.rec_model_version,
+            "LightGBM feature order differs from the published schema",
+        )
         raise ValueError("LightGBM feature order differs from the published schema")
     logger.info('ranking_selection_loaded decision=%s selection_sha256=%s rec_model_version=%s',
                 selection['decision'], selection_sha256, version.rec_model_version)
