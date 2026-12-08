@@ -770,3 +770,160 @@ class ReplayRequestGeneratorEndToEndTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reconciliation["reconciled"])
             self.assertEqual(len(summary["failure_samples"]), 1)
             self.assertEqual(summary["failure_samples"][0]["user_id"], "1055")
+
+
+class ReplayShutdownRepairTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def event(number):
+        return {'schema_version': '2', 'source': 'replay', 'replay_run_id': 'repair-run',
+                'judge_result': 'passed', 'event_id': f'events.csv:{number}', 'event_type': 'view',
+                'user_id': '5', 'product_id': number, 'occurred_at': '2019-11-05T12:00:00Z',
+                'behavior_partition': 0, 'behavior_offset': number}
+
+    @staticmethod
+    def generator(api, sink):
+        return gen.ReplayRequestGenerator(run_id='repair-run', api_client=api, sink=sink,
+                                          permille=1000, max_concurrency=4)
+
+    async def test_full_kafka_queue_is_bounded_and_does_not_block_event_loop(self):
+        class FullProducer:
+            def __init__(self):
+                self.flush_calls = 0
+
+            def produce(self, *args, **kwargs):
+                raise BufferError('full')
+
+            def poll(self, seconds):
+                time.sleep(seconds)
+
+            def flush(self, seconds):
+                self.flush_calls += 1
+                return 0
+
+        producer = FullProducer()
+        sink = gen.KafkaRecordSink('unused', 'replay-records', producer=producer, enqueue_timeout_s=0.09)
+        api = SimpleNamespace(recommend=AsyncMock(return_value=(200, {'is_fallback': True}, None)))
+        generator = self.generator(api, sink)
+        ticks = 0
+        stopping = False
+
+        async def heartbeat():
+            nonlocal ticks
+            while not stopping:
+                ticks += 1
+                await asyncio.sleep(0.005)
+
+        pulse = asyncio.create_task(heartbeat())
+        try:
+            await generator.submit(self.event(1))
+            with self.assertRaisesRegex(TimeoutError, 'queue remained full'):
+                await generator.close(drain_timeout_s=1)
+        finally:
+            stopping = True
+            await pulse
+        self.assertGreaterEqual(ticks, 3)
+        self.assertEqual(sink.written, 0)
+        self.assertEqual(producer.flush_calls, 1)
+        self.assertEqual(generator.pending_at_exit, 0)
+
+    async def test_one_failed_request_waits_for_peer_before_closing_sink(self):
+        release_peer = asyncio.Event()
+        peer_started = asyncio.Event()
+        failed = asyncio.Event()
+
+        async def recommend(request_id, payload):
+            if payload['current_product_id'] == 1:
+                await peer_started.wait()
+                failed.set()
+                raise OSError('injected API failure')
+            peer_started.set()
+            await release_peer.wait()
+            return 200, {'is_fallback': True}, None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sink = gen.JsonlRecordSink(Path(tmp) / 'records.jsonl')
+            generator = self.generator(SimpleNamespace(recommend=recommend), sink)
+            await generator.submit(self.event(1))
+            await generator.submit(self.event(2))
+            await failed.wait()
+            closing = asyncio.create_task(generator.close(drain_timeout_s=1))
+            await asyncio.sleep(0.02)
+            self.assertFalse(sink._handle.closed)
+            release_peer.set()
+            with self.assertRaisesRegex(OSError, 'injected API failure'):
+                await closing
+            self.assertTrue(sink._handle.closed)
+            self.assertEqual(sink.written, 1)
+            self.assertEqual(generator.pending_at_exit, 0)
+            self.assertFalse(generator.inflight)
+
+    async def test_failure_that_finished_before_close_is_still_reported(self):
+        api = SimpleNamespace(recommend=AsyncMock(side_effect=OSError('early failure')))
+        with tempfile.TemporaryDirectory() as tmp:
+            sink = gen.JsonlRecordSink(Path(tmp) / 'records.jsonl')
+            generator = self.generator(api, sink)
+            await generator.submit(self.event(1))
+            await asyncio.gather(*list(generator.inflight), return_exceptions=True)
+            self.assertFalse(generator.inflight)
+            with self.assertRaisesRegex(OSError, 'early failure'):
+                await generator.close()
+            self.assertTrue(sink._handle.closed)
+
+    async def test_shutdown_timeout_waits_for_native_write_before_sink_close(self):
+        entered = threading.Event()
+        release = threading.Event()
+        operations = []
+
+        class BlockingSink:
+            def write(self, record):
+                entered.set()
+                if not release.wait(1):
+                    raise TimeoutError('test did not release writer')
+                operations.append('write-finished')
+
+            def close(self):
+                operations.append('closed')
+
+        api = SimpleNamespace(recommend=AsyncMock(return_value=(200, {'is_fallback': True}, None)))
+        generator = self.generator(api, BlockingSink())
+        await generator.submit(self.event(1))
+        while not entered.is_set():
+            await asyncio.sleep(0.001)
+        asyncio.get_running_loop().call_later(0.06, release.set)
+        with self.assertRaises(TimeoutError):
+            await generator.close(drain_timeout_s=0.01)
+        self.assertEqual(operations, ['write-finished', 'closed'])
+        self.assertEqual(generator.records_written, 1)
+        self.assertEqual(generator.api_calls_http_200, 1)
+        self.assertEqual(generator.fallback_count, 1)
+        self.assertEqual(generator.personalized_count + generator.fallback_count + generator.failed_count, 1)
+        self.assertEqual(generator.pending_at_exit, 0)
+        self.assertFalse(generator.inflight)
+
+    async def test_shutdown_timeout_cancels_and_awaits_all_request_peers(self):
+        entered = 0
+        cancelled = 0
+        all_entered = asyncio.Event()
+
+        async def recommend(*args):
+            nonlocal entered, cancelled
+            entered += 1
+            if entered == 2:
+                all_entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sink = gen.JsonlRecordSink(Path(tmp) / 'records.jsonl')
+            generator = self.generator(SimpleNamespace(recommend=recommend), sink)
+            await generator.submit(self.event(1))
+            await generator.submit(self.event(2))
+            await all_entered.wait()
+            with self.assertRaises(TimeoutError):
+                await generator.close(drain_timeout_s=0.01)
+            self.assertEqual(cancelled, 2)
+            self.assertEqual(generator.pending_at_exit, 0)
+            self.assertTrue(sink._handle.closed)
+            self.assertFalse(generator.inflight)

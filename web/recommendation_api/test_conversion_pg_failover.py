@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -232,6 +232,8 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         for run_id in (None, f"verify204-{uuid4()}"):
             with self.subTest(run_id_is_null=run_id is None):
                 app, body = await self.application(), event_body(run_id=run_id)
+                scorer = app.state.conversion_models.get.return_value.scorer
+                scorer.predict = MagicMock(wraps=scorer.predict)
                 fault, lost = self.lose_next_commit(app.state.conversion_pool)
                 with fault:
                     status, first = await http_post(app, "/internal/conversion-predictions", body)
@@ -246,6 +248,7 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(stored), 1)
                 self.assertEqual(stored[0][0:2], (first["prediction_id"], 0.15))
                 self.assertEqual(app.state.conversion_models.get.await_count, 1)
+                scorer.predict.assert_called_once()
                 self.assertEqual(app.state.publish_feedback.await_count, 1)
 
     async def test_published_marker_retries_without_republishing_feedback(self):
@@ -393,6 +396,83 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.rows(body))[0][3])
         async with app.state.conversion_pool.connection(timeout=1) as conn:
             await conn.execute("SELECT 1")
+
+    async def test_database_retry_keeps_model_snapshot_and_next_request_uses_new_model(self):
+        app = await self.application()
+        first = await app.state.conversion_models.get()
+        second = SimpleNamespace(**{**vars(first), 'version': 'conversion-new'})
+        app.state.conversion_models.get = AsyncMock(side_effect=[first, second])
+        pool = app.state.conversion_pool
+        original_connection = pool.connection
+        attempts = 0
+
+        @asynccontextmanager
+        async def fail_before_first_commit(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            async with original_connection(*args, **kwargs) as conn:
+                if attempts == 1:
+                    async with conn.transaction():
+                        yield conn
+                        raise psycopg.OperationalError('injected before transaction commit')
+                else:
+                    yield conn
+
+        body = event_body()
+        with patch.object(pool, 'connection', fail_before_first_commit):
+            original = await predictions.save(request(app), fields(body), body['inputs'])
+        self.assertEqual(original['conversion_model_version'], first.version)
+        app.state.conversion_models.get.assert_awaited_once()
+        self.assertEqual(len(await self.rows(body)), 1)
+        newer_body = event_body()
+        newer = await predictions.save(request(app), fields(newer_body), newer_body['inputs'])
+        self.assertEqual(newer['conversion_model_version'], second.version)
+        # A duplicate must not even access a failed/unavailable model loader.
+        app.state.conversion_models.get = AsyncMock(side_effect=OSError('loader unavailable'))
+        duplicate = await predictions.save(request(app), fields(body), body['inputs'])
+        self.assertEqual(duplicate, original)
+        app.state.conversion_models.get.assert_not_awaited()
+        self.assertEqual(len(await self.rows(body)), 1)
+
+    async def test_poison_feedback_does_not_starve_rows_beyond_one_batch(self):
+        from datetime import datetime, timedelta, timezone
+        from confluent_kafka import KafkaError, KafkaException
+
+        app = await self.application()
+        ids = []
+        for _ in range(22):
+            body = event_body()
+            result = await predictions.save(request(app), fields(body), body['inputs'])
+            ids.append(result['prediction_id'])
+        async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
+            for index, prediction_id in enumerate(ids):
+                await conn.execute(
+                    'UPDATE conversion.prediction SET published_at=NULL, created_at=%s WHERE prediction_id=%s',
+                    (datetime(2000, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index), prediction_id))
+        bad = set(ids[:-1])
+        tried = []
+
+        async def publish(topic, key, message):
+            tried.append(message['prediction_id'])
+            if message['prediction_id'] in bad:
+                raise KafkaException(KafkaError(KafkaError.MSG_SIZE_TOO_LARGE))
+
+        progress = predictions.FeedbackRecoveryProgress()
+        for _ in range(5):
+            await predictions.recover_feedback(app.state.conversion_pool, publish, limit=5, progress=progress)
+        self.assertIn(ids[-1], tried)
+        async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
+            cursor = await conn.execute(
+                'SELECT prediction_id, published_at FROM conversion.prediction WHERE prediction_id=ANY(%s)', (ids,))
+            published = dict(await cursor.fetchall())
+        self.assertIsNotNone(published[ids[-1]])
+        self.assertTrue(all(published[prediction_id] is None for prediction_id in bad))
+        # Failed rows remain available to a restarted recovery worker.
+        await predictions.recover_feedback(app.state.conversion_pool, AsyncMock(), limit=22)
+        async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
+            cursor = await conn.execute(
+                'SELECT count(*) FROM conversion.prediction WHERE prediction_id=ANY(%s) AND published_at IS NULL', (ids,))
+            self.assertEqual((await cursor.fetchone())[0], 0)
 
     async def test_exhausted_predictions_return_503_without_rows(self):
         app, body = await self.application(), event_body()
