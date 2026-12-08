@@ -20,6 +20,7 @@ from stream import EVENT_FIELDS, EVENT_SCHEMA, KAFKA_JSON_TYPES, spark_session
 from delta_contract import RESULT, batch_replay_time, behavior_rows
 from feature_history import write_history
 from session_feature_tables import GOLD_TABLE, ensure_gold_ready
+from delta_paths import action_table
 from online_features.interest import PREPARE_INTEREST, WRITE_INTEREST
 from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
@@ -939,11 +940,6 @@ def redis_worker(spark, args, root):
             print('DATA06_REDIS ' + json.dumps(stats), flush=True)
 
         run_query(frame, checkpoint, process, args)
-
-
-def action_table(root, name):
-    location = os.getenv('DATA06_ACTION_DELTA_URI')
-    return f'{location.rstrip("/")}/{root.name}/{name}' if location else root / name
 
 
 def delta_exists(spark, path):
