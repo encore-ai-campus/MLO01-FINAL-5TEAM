@@ -4,18 +4,20 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from time import monotonic
 from types import SimpleNamespace
+from unittest import skipUnless
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
-from django.db import OperationalError
+from django.db import OperationalError, connection
 from django.http import JsonResponse
 from django.template.loader import render_to_string
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from kafka.errors import KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from . import purchase, screen_events, storefront
 from .catalog_history import CatalogClockUnavailable, catalog_time
+from .models import Cart, CartAction, CartLine
 from .replay_clock import CURRENT_CLOCK_KEY, READ_CLOCK, ReplayClock, ReplayClockUnavailable, read_clock
 
 
@@ -393,3 +395,242 @@ class StoreScopeContextTests(SimpleTestCase):
         context, attributes = self.render_body(self.request())
         self.assertEqual(context["purchase_timeout_ms"], 18_000)
         self.assertEqual(attributes["data-purchase-timeout-ms"], "18000")
+
+
+
+class _StatefulPurchaseRedis:
+    """In-memory Redis state machine preserving RESERVE/PIN/ACK/FINISH semantics."""
+
+    def __init__(self):
+        self.groups = {}
+        self.active_locks = {}
+        self.event_wires = {}
+        self.event_acks = {}
+        self.item_acks = {}
+        self.markers = set()
+        self.finish_error = None
+
+    def hget(self, key, field):
+        if field == "token":
+            return self.groups.get(key, {}).get("token")
+        return None
+
+    def hmget(self, key, *fields):
+        if len(fields) == 1 and isinstance(fields[0], list):
+            acks = self.item_acks.get(key, {})
+            return [acks.get(field) for field in fields[0]]
+        return self.event_wires.get(key), self.event_acks.get(key)
+
+    def pipeline(self):
+        ops = []
+
+        class _Pipeline:
+            def __enter__(self_p):
+                return self_p
+
+            def __exit__(self_p, *exc):
+                return False
+
+            def set(self_p, key, value, ex=None, nx=False):
+                ops.append(("set", key))
+
+            def expire(self_p, key, seconds):
+                ops.append(("expire", key))
+
+            def execute(self_p):
+                for kind, key in ops:
+                    if kind == "set":
+                        self.markers.add(key)
+                return [True] * len(ops)
+
+        return _Pipeline()
+
+    def eval(self, script, count, *args):
+        if script == purchase.RESERVE:
+            keys = args[:count]
+            signature, bundle, token_arg, mode, _ttl = args[count:]
+            group = keys[0]
+            state = self.groups.get(group)
+            if state and state["signature"] != signature:
+                return ["changed"]
+            if state and state.get("completed"):
+                return ["done", state["completed"]]
+            if not state and bundle == "":
+                return ["missing"]
+            token = state["token"] if state else token_arg
+            first = 1 if mode == "cart" else 2
+            for lock_key in keys[first:]:
+                owner = self.active_locks.get(lock_key)
+                if owner and owner != token:
+                    return ["reserved"]
+            if not state:
+                state = {"signature": signature, "bundle": bundle, "token": token, "completed": None}
+                self.groups[group] = state
+            for lock_key in keys[first:]:
+                self.active_locks[lock_key] = token
+            return ["pending", token, state["bundle"]]
+        if script == screen_events.PIN_MESSAGE:
+            key, wire, _owner = args
+            self.event_wires.setdefault(key, wire)
+            return self.event_wires[key], self.event_acks.get(key)
+        if script == screen_events.SAVE_ACK:
+            key, _owner, receipt = args
+            self.event_acks.setdefault(key, receipt)
+            return self.event_acks[key]
+        if script == purchase.SAVE_ITEM_ACK:
+            group, _token, field, receipt = args
+            acks = self.item_acks.setdefault(group, {})
+            acks.setdefault(field, receipt)
+            return acks[field]
+        if script == purchase.FINISH:
+            if self.finish_error is not None:
+                raise self.finish_error
+            group, active_key, marker, _token, receipt_json, _ttl = args
+            state = self.groups[group]
+            if state.get("completed"):
+                return state["completed"]
+            state["completed"] = receipt_json
+            self.markers.add(marker)
+            self.active_locks.pop(active_key, None)
+            return receipt_json
+        raise AssertionError("Unexpected Redis script")
+
+
+@skipUnless(connection.vendor == "postgresql", "Purchase idempotency requires PostgreSQL")
+class PurchasePostgresIdempotencyTests(TestCase):
+    """Verify PM #224 guarantee against real PostgreSQL cart/action tables."""
+
+    def setUp(self):
+        self.cart = Cart.objects.create(revision=10)
+        self.products = [1005160, 1005161, 1005162]
+        for index, pid in enumerate(self.products, start=1):
+            CartLine.objects.create(cart=self.cart, product_id=pid, quantity=index + 1)
+        self.clock = ReplayClock(
+            "replaying",
+            "pg-idempotency-run",
+            datetime(2019, 11, 3, 12, 0, tzinfo=timezone.utc),
+        )
+        self.raw_session = f"web-{uuid4()}"
+        self.payload = {
+            "checkout_id": str(uuid4()),
+            "raw_session_id": self.raw_session,
+            "mode": "cart",
+            "cart_revision": 10,
+            "items": [
+                {
+                    "product_id": str(pid),
+                    "event_id": f"web:{uuid4()}",
+                    "sequence": index,
+                    "quantity": index + 1,
+                }
+                for index, pid in enumerate(self.products, start=1)
+            ],
+        }
+        self.cards = {
+            str(pid): {
+                "id": str(pid),
+                "historical": True,
+                "category_id": "2053013555631882655",
+                "category_code": "electronics.smartphone",
+                "brand": "sample",
+                "brand_display": "sample",
+                "price": 100.0,
+                "source_price": 100.0,
+                "price_unit": "",
+            }
+            for pid in self.products
+        }
+        self.store = _StatefulPurchaseRedis()
+        self.delivery_errors = {}
+        self.sent_messages = []
+        self.producer = self.enterContext(patch("store.screen_events.behavior_producer")).return_value
+        self.producer.send.side_effect = self._send
+        self.enterContext(patch("store.purchase.cards_for_product_ids", return_value=self.cards))
+
+    def _send(self, topic, *, key, value):
+        message = json.loads(value)
+        self.sent_messages.append(message)
+        delivery = Mock()
+        error = self.delivery_errors.get(message["sequence"])
+        if error is not None:
+            delivery.get.side_effect = error
+        else:
+            delivery.get.return_value = SimpleNamespace(
+                topic=topic, partition=0, offset=100 + len(self.sent_messages),
+            )
+        return delivery
+
+    def _publish(self):
+        return purchase.publish_purchase(
+            self.payload, None, self.cart.pk, self.clock, "rec_behavior", self.store, monotonic() + 30,
+        )
+
+    def _assert_single_committed_purchase(self):
+        self.cart.refresh_from_db()
+        self.assertEqual(self.cart.revision, 13)
+        self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 0)
+        actions = list(
+            CartAction.objects.filter(cart=self.cart, action_type="purchase").order_by("pk")
+        )
+        self.assertEqual(len(actions), 3)
+        self.assertEqual(
+            [str(a.event_id) for a in actions],
+            [item["event_id"][4:] for item in self.payload["items"]],
+        )
+        self.assertEqual(
+            [(a.product_id, a.quantity_delta, a.target_quantity) for a in actions],
+            [(1005160, -2, 2), (1005161, -3, 3), (1005162, -4, 4)],
+        )
+
+    def test_completed_checkout_retry_keeps_single_db_purchase_and_single_kafka_publish(self):
+        first = self._publish()
+        self.assertEqual(first.status_code, 200)
+        self._assert_single_committed_purchase()
+        self.assertEqual(len(self.sent_messages), 3)
+
+        second = self._publish()
+        third = self._publish()
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(third.status_code, 200)
+        self.assertEqual(response_body(second), response_body(first))
+        self.assertEqual(response_body(third), response_body(first))
+        self._assert_single_committed_purchase()
+        self.assertEqual(len(self.sent_messages), 3)
+
+    def test_unknown_after_db_commit_retry_never_duplicates_cart_actions_or_events(self):
+        self.store.finish_error = RedisConnectionError("FINISH lost")
+        unknown = self._publish()
+        self.assertEqual(unknown.status_code, 503)
+        self.assertEqual(response_body(unknown)["code"], "purchase_unknown")
+        self._assert_single_committed_purchase()
+        self.assertEqual(len(self.sent_messages), 3)
+
+        self.store.finish_error = None
+        completed = self._publish()
+        self.assertEqual(completed.status_code, 200)
+        self.assertEqual(
+            response_body(completed)["complete_url"],
+            f"/store/complete/{self.payload['checkout_id']}/",
+        )
+        self._assert_single_committed_purchase()
+        self.assertEqual(len(self.sent_messages), 3)
+
+    def test_partial_kafka_failure_keeps_db_unmodified_until_retry_completes_once(self):
+        self.delivery_errors[3] = KafkaTimeoutError("broker timeout on item 3")
+        partial = self._publish()
+        self.assertEqual(partial.status_code, 503)
+        partial_body = response_body(partial)
+        self.assertEqual(partial_body["code"], "purchase_partial")
+        self.assertEqual(partial_body["acknowledged"], 2)
+        self.assertEqual(partial_body["total"], 3)
+        self.cart.refresh_from_db()
+        self.assertEqual(self.cart.revision, 10)
+        self.assertEqual(CartAction.objects.filter(cart=self.cart).count(), 0)
+        self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 3)
+
+        self.delivery_errors.clear()
+        completed = self._publish()
+        self.assertEqual(completed.status_code, 200)
+        self._assert_single_committed_purchase()
+        self.assertEqual([m["sequence"] for m in self.sent_messages], [1, 2, 3, 3])
+        self.assertEqual(self.sent_messages[2], self.sent_messages[3])

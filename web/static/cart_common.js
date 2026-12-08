@@ -22,10 +22,10 @@
   }
 
   function getCsrfToken() {
-    const input = document.querySelector("[name=csrfmiddlewaretoken]");
-    if (input && input.value) return input.value;
     const match = document.cookie.match(/(?:^|;\s*)local_cart_csrf=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : "";
+    if (match && match[1]) return decodeURIComponent(match[1]);
+    const input = document.querySelector("[name=csrfmiddlewaretoken]");
+    return input && input.value ? input.value : "";
   }
 
   async function requestJson(url, options = {}, timeoutMs = 12000) {
@@ -73,17 +73,6 @@
     return sharedChannel;
   }
 
-  const seenMessages = new Set();
-  function rememberSeen(msgId) {
-    if (!msgId) return true;
-    if (seenMessages.has(msgId)) return false;
-    seenMessages.add(msgId);
-    if (seenMessages.size > 60) {
-      seenMessages.delete(seenMessages.values().next().value);
-    }
-    return true;
-  }
-
   function publishSync(payload) {
     const message = { ...payload, msgId: randomId(), ts: Date.now() };
     const channel = getChannel();
@@ -103,6 +92,16 @@
   }
 
   function subscribeSync(handler) {
+    const seenMessages = new Set();
+    const rememberSeen = (msgId) => {
+      if (!msgId) return true;
+      if (seenMessages.has(msgId)) return false;
+      seenMessages.add(msgId);
+      if (seenMessages.size > 60) {
+        seenMessages.delete(seenMessages.values().next().value);
+      }
+      return true;
+    };
     const handle = (raw) => {
       if (!raw || typeof raw !== "object" || !raw.type) return;
       if (!rememberSeen(raw.msgId)) return;
@@ -130,14 +129,14 @@
   }
 
   const data = document.body?.dataset ?? {};
-  // PM 확인 전 정책: 문구와 전체 대기 한도는 여기와 서버 설정에서만 바꾼다.
+  // PM 확정 정책(#224): 문구와 전체 대기 한도는 여기와 서버 설정에서만 바꾼다.
   const configuredTimeout = Number(data.purchaseTimeoutMs);
   const purchasePolicy = Object.freeze({
     timeoutMs: Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 2147483647
       ? configuredTimeout : 12000,
     failure: "구매하지 못했습니다. 다시 눌러 주세요.",
     partial: "일부 상품의 구매 전송이 아직 끝나지 않았습니다. 구매하기를 다시 눌러 같은 구매를 이어서 완료해 주세요.",
-    unknown: "구매 결과를 아직 확인하지 못했습니다. 잠시 후 새로고침하거나 구매하기를 다시 눌러 결과를 확인해 주세요. 이미 완료된 구매는 중복 처리되지 않습니다.",
+    unknown: "구매 결과를 아직 확인하지 못했습니다. 잠시 후 새로고침하거나 구매하기를 다시 눌러 결과를 확인해 주세요. (이미 완료된 구매는 중복 처리되지 않습니다.)",
   });
 
   const scopeKey = "deskroom.scope.v1";
@@ -246,12 +245,19 @@
     const runId = context.replayStatus === "no_replay" ? null : context.replayRunId;
     const changedRun = knownReplay && knownReplayStates.has(previous?.replay_status) && previous.replay_run_id !== runId;
     const changedSession = previous?.session && previous.session !== data.session;
-    const logout = previous?.auth_state === "auth" && context.authState === "anon";
+    const contextAuth = ["auth", "anon"].includes(context.authState) ? context.authState : null;
+    const logout = previous?.auth_state === "auth" && contextAuth === "anon";
+    const login = previous?.auth_state === "anon" && contextAuth === "auth";
     const destructive = changedRun || logout;
     const observedAt = observationTime(context.scopeObservedAt);
     const previousAt = observationTime(previous?.scope_observed_at);
+    const changedAt = observationTime(previous?.scope_changed_at);
     if (!changedSession) {
-      if (observedAt && previousAt && (observedAt < previousAt || (destructive && observedAt === previousAt))) {
+      if (observedAt && previousAt && (
+        (destructive && observedAt <= previousAt) ||
+        (login && observedAt <= previousAt) ||
+        (changedAt && observedAt <= changedAt)
+      )) {
         // A delayed HTML response must not rewrite or clear a newer generation, including tab-local caches.
         scopeInvalid = true;
         return null;
@@ -261,14 +267,19 @@
       }
     }
     const reset = changedRun || logout || changedSession;
+    const scopeChanged = reset || login;
+    const newerObservation = Boolean(observedAt && (!previousAt || observedAt > previousAt));
     scopeWasReset = Boolean(reset);
     pageScope = {
       session: data.session,
-      auth_state: ["auth", "anon"].includes(context.authState) ? context.authState : previous?.auth_state ?? null,
+      auth_state: contextAuth ?? previous?.auth_state ?? null,
       // clock_unavailable and missing attributes never turn a known run into no_replay.
-      replay_status: knownReplay ? context.replayStatus : previous?.replay_status ?? null,
+      replay_status: knownReplay && (reset || newerObservation || !knownReplayStates.has(previous?.replay_status))
+        ? context.replayStatus : previous?.replay_status ?? null,
       replay_run_id: knownReplay ? runId : previous?.replay_run_id ?? null,
-      scope_observed_at: knownReplay && observedAt ? observedAt : previous?.scope_observed_at ?? null,
+      scope_observed_at: reset ? (knownReplay && observedAt ? observedAt : null)
+        : (knownReplay && newerObservation ? observedAt : previous?.scope_observed_at ?? null),
+      scope_changed_at: changedSession ? null : (scopeChanged ? (previousAt ?? null) : previous?.scope_changed_at ?? null),
       generation: reset ? randomId() : previous?.generation ?? randomId(),
     };
     writeScope(pageScope);

@@ -117,9 +117,10 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     },
     clearTimeout(id) { timers.delete(id); },
   };
+  let cookie = "web_session_id=" + session.slice(4);
   const document = {
     visibilityState: "visible",
-    cookie: "web_session_id=" + session.slice(4),
+    get cookie() { return cookie; },
     body: {
       dataset: {
         screen: "home",
@@ -184,7 +185,8 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     ready: windowObj.Deskroom.queueScopeReady.then(() => setImmediate()),
     scopeCurrent: () => windowObj.Deskroom.queueScopeCurrent(),
     advance: ms => { wallTime += ms; },
-    changeSession: session => { document.cookie = "web_session_id=" + session.slice(4); },
+    changeSession: nextSession => { cookie = "web_session_id=" + nextSession.slice(4); },
+    setCookie: nextCookie => { cookie = nextCookie; },
     dispatch: (type, event = {}) => {
       for (const listener of windowListeners.get(type) || []) listener({ type, ...event });
     },
@@ -1036,4 +1038,34 @@ test("ACK 뒤 대기열 삭제 저장이 실패해도 같은 페이지 복원은
   assert.equal(app.feedbackState().pending, 0);
   assert.equal(attempts.length, 1);
   assert.equal(JSON.parse(backing.getItem(key)).pending.length, 0);
+});
+
+
+test("피드백 401·403은 대기열에 남고 CSRF 쿠키 갱신 뒤 같은 log_id로 재전송된다", async t => {
+  for (const status of [401, 403]) await t.test(String(status), async () => {
+    const attempts = [];
+    const headersSeen = [];
+    const app = setupScreen(async (url, opts) => {
+      const response = screenResponse(url);
+      if (response) return response;
+      attempts.push(JSON.parse(opts.body));
+      headersSeen.push(opts.headers["X-CSRFToken"]);
+      if (attempts.length === 1) return { ok: false, status, async json() { return { error: "auth/csrf" }; } };
+      return { ok: true, async json() { return { log_id: attempts.at(-1).log_id }; } };
+    });
+    app.setCookie("web_session_id=" + app.session.slice(4) + "; local_cart_csrf=stale-feedback-csrf");
+    await app.open(checkpoint);
+    app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+    await until(() => attempts.length === 1 && [...app.timers.values()].some(t => t.delay === 1000));
+    assert.equal(app.feedbackState().pending, 1);
+    assert.equal(app.feedbackState().rejected, 0);
+    assert.equal(headersSeen[0], "stale-feedback-csrf");
+
+    app.setCookie("web_session_id=" + app.session.slice(4) + "; local_cart_csrf=fresh-feedback-csrf");
+    app.runTimers(1000);
+    await until(() => attempts.length === 2 && app.feedbackState().pending === 0);
+    assert.equal(app.feedbackState().rejected, 0);
+    assert.equal(headersSeen[1], "fresh-feedback-csrf");
+    assert.deepEqual(attempts[0], attempts[1]);
+  });
 });

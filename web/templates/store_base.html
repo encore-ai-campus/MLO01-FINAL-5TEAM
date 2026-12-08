@@ -7,10 +7,10 @@
   <title>{% block title %}{% endblock %} · 데스크룸</title>
   <link rel="stylesheet" href="{% static 'storefront.css' %}?v=cart-display-20261207">
   {% block structured_data %}{% endblock %}
-  <script src="{% static 'cart_common.js' %}?v=224-scope-observation" defer></script>
-  <script src="{% static 'storefront.js' %}?v=224" defer></script>
-  <script src="{% static 'screen_recommendations.js' %}?v=224" defer></script>
-  <script src="{% static 'screen_flow.js' %}?v=224-scope-observation" defer></script>
+  <script src="{% static 'cart_common.js' %}?v=224-followup" defer></script>
+  <script src="{% static 'storefront.js' %}?v=224-followup" defer></script>
+  <script src="{% static 'screen_recommendations.js' %}?v=224-followup" defer></script>
+  <script src="{% static 'screen_flow.js' %}?v=224-followup" defer></script>
 </head>
 <body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
