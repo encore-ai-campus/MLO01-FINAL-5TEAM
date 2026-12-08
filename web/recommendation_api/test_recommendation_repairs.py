@@ -1,0 +1,142 @@
+"""Regression boundaries for serving version, card metadata and replay precision."""
+import ast
+import asyncio
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import lightgbm as lgb
+import numpy as np
+
+from ml.rec_model.price_policy import PRICE_POLICY
+from reco.core import FEATURES
+import online_session
+from online_features import compute_feature_read_at
+from online_ranking import prepare_ranking_assets, rank_recommendations
+from ranking_input_version import runtime_input_code_version
+from request_bundle import RequestBundles
+from serving_tasks import FallbackRefresh, PersonalizationSkipped
+import test_recommendation_input_parity as parity_fixtures
+from test_recommendation_input_parity import CapturedPredictor, POLICY
+
+
+class RecommendationDisplayTests(unittest.TestCase):
+    def test_cards_use_the_catalog_values_used_for_scoring(self):
+        _, _, rows, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
+        snapshot['catalog'][3]['price'] = 0
+        predictor = CapturedPredictor()
+        bundle = SimpleNamespace(assets=SimpleNamespace(policy=dict(POLICY), predictor=lambda: predictor),
+            version=SimpleNamespace(retriever_version='test-cf', rec_model_version='test-rec', ranker_version='test-rank'))
+        result = rank_recommendations(bundle, snapshot, rows)
+        self.assertEqual(len(result['items']), 10)
+        item = next(row for row in result['items'] if row['item_id'] == '3')
+        self.assertEqual((item['brand'], item['category'], item['price']), ('brand-3', 'category-0', None))
+        self.assertTrue(any(row['price'] is not None for row in result['items']))
+        self.assertTrue(all('brand' in row and 'category' in row and 'price' in row for row in result['items']))
+
+
+class FeatureReadPrecisionTests(unittest.TestCase):
+    def test_precise_anchor_and_prior_interest_lift_the_read_clock(self):
+        anchor = {'ts': 1572955200, 'event_time': '2019-11-05T12:00:00.386Z'}
+        prior = [{'event_time_utc': '2019-11-05T12:00:00.750Z'}]
+        self.assertEqual(compute_feature_read_at('2019-11-05T12:00:00.100Z', anchor, prior),
+                         datetime(2019, 11, 5, 12, 0, 0, 750000, tzinfo=timezone.utc))
+
+    def test_applied_subsecond_session_is_accepted_but_future_features_are_rejected(self):
+        at = '2019-11-05T12:00:00.386Z'
+        sid, run = 'web:precision', 'precision-run'
+        position = {'run_id': run, 'partition': 0, 'offset': 2}
+        event = {'event_id': sid, 'session_id': sid, 'session_start_event_id': sid,
+                 'product_id': '1', 'event_type': 'view', 'user_id': None, 'occurred_at': at}
+        result = {'session': {'feature_revision': run + ':0:2', 'as_of': at, 'available_at': at,
+                  'features': {'session_start_event_id': sid, 'last_event_id': sid, 'event_count': 1},
+                  'recent_viewed_products': ['1']}, 'current_events': [event], 'interest_products': [],
+                  'browser_purchase_history': {'items': [], 'last_positions': {}}, 'purchase_history': None,
+                  'user_batch': None, 'recent_interest': None, 'today_interest': None}
+        payload = {'source': 'web', 'page': 'home', 'replay_status': 'replaying', 'last_action_position': position}
+        current = {'session_id': sid, 'processed_position': position, 'last_accepted_at': at}
+        read = datetime.fromisoformat(at)
+        snapshot = online_session._build_snapshot(payload, current, result, None, None, run, read)
+        self.assertEqual(snapshot['feature_read_at'], read)
+        result['session']['available_at'] = '2019-11-05T12:00:00.387Z'
+        with self.assertRaises(PersonalizationSkipped) as raised:
+            online_session._build_snapshot(payload, current, result, None, None, run, read)
+        self.assertEqual(raised.exception.reason, 'session_features_unavailable')
+
+
+class SharedRefreshClockTests(unittest.TestCase):
+    def test_late_request_cannot_rewind_shared_clock_even_after_retained_mode(self):
+        refresh = FallbackRefresh(object(), lambda key: b'')
+        newer = datetime(2019, 11, 6, 12, tzinfo=timezone.utc)
+        refresh.observe('run', newer, 'replay')
+        refresh.wake.clear()
+        refresh.observe('run', '2019-11-05T12:00:00Z', 'replay')
+        self.assertEqual(refresh.context, ('run', newer, False))
+        self.assertFalse(refresh.wake.is_set())
+        refresh.observe('run', None, 'retained')
+        self.assertIsNone(refresh.context)
+        refresh.observe('run', '2019-11-05T12:00:00Z', 'replay')
+        self.assertEqual(refresh.context, ('run', newer, False))
+        self.assertTrue(refresh.wake.is_set())
+
+    def test_new_run_can_restart_earlier_and_day_changes_keep_the_periodic_refresh(self):
+        refresh = FallbackRefresh(object(), lambda key: b'')
+        refresh.observe('one', '2019-11-05T12:00:00Z', 'replay')
+        refresh.wake.clear()
+        refresh.observe('one', '2019-11-06T12:00:00Z', 'replay')
+        self.assertFalse(refresh.wake.is_set())
+        refresh.observe('two', '2019-11-01T12:00:00Z', 'replay')
+        self.assertEqual(refresh.context, ('two', datetime(2019, 11, 1, 12, tzinfo=timezone.utc), False))
+        self.assertTrue(refresh.wake.is_set())
+
+
+class PackagedInputVersionTests(unittest.IsolatedAsyncioTestCase):
+    def test_runtime_fingerprint_matches_the_packaged_training_function(self):
+        import ml.rec_model.inference as inference
+        root = Path(inference.__file__).resolve().parents[2]
+        tree = ast.parse((root / 'ml/rec_model/lineage.py').read_text(encoding='utf-8-sig'))
+        definitions = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                           and any(isinstance(target, ast.Name) and target.id == 'INPUT_MODULES' for target in node.targets))
+        receipt = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'input_code_receipt')
+        def source_module(name):
+            base = root / 'data-pipeline' if name.startswith('reco.') else root
+            return SimpleNamespace(__file__=str(base.joinpath(*name.split('.')).with_suffix('.py')))
+        scheme = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == 'INPUT_VERSION_SCHEME' for target in node.targets))
+        scope = {'ast': ast, 'sha256': sha256, 'json': json, 'Path': Path, 'INPUT_MODULES': definitions, 'INPUT_VERSION_SCHEME': scheme,
+                 'importlib': SimpleNamespace(import_module=source_module)}
+        # Execute the official fingerprint function, resolving source paths without
+        # importing offline-only pyarrow or other training dependencies.
+        exec(compile(ast.Module(body=[receipt], type_ignores=[]), '<packaged lineage>', 'exec'), scope)
+        self.assertEqual(runtime_input_code_version(), scope['input_code_receipt']()['input_code_version'])
+
+    async def test_self_consistent_foreign_input_version_keeps_loaded_bundle(self):
+        supported = runtime_input_code_version()
+        matrix = np.zeros((4, len(FEATURES)), dtype=np.float32)
+        model = lgb.train({'objective': 'binary', 'verbosity': -1, 'num_threads': 1, 'min_data_in_leaf': 1},
+                          lgb.Dataset(matrix, label=[0, 1, 0, 1], feature_name=FEATURES), num_boost_round=1)
+        ranker, policy = model.model_to_string().encode(), json.dumps(POLICY).encode()
+        objects = {}
+        def publish(version, input_version):
+            schema = {'features': FEATURES, 'dtype': 'float32', 'price_policy': PRICE_POLICY, 'input_code_version': input_version}
+            raw = json.dumps({'ranker.txt': ranker.decode(), 'policy.json': policy.decode(),
+                              'feature_schema.json': json.dumps(schema)}).encode()
+            objects['bundle-' + version] = raw
+            objects['current'] = json.dumps({'mlflow_model': 'rec_recommendation', 'rec_model_version': version,
+                'bundle_key': 'bundle-' + version, 'bundle_sha256': sha256(raw).hexdigest(),
+                'settings': {'retriever_version': 'ready', 'ranker_version': sha256(ranker).hexdigest(),
+                             'policy_version': sha256(policy).hexdigest(), 'feature_schema_version': input_version}}).encode()
+        def load(version, raw):
+            return prepare_ranking_assets({key: value.encode() for key, value in json.loads(raw).items()}, version=version)
+        publish('A', supported)
+        bundles = RequestBundles('current', objects.__getitem__, load)
+        async with bundles.serving(60):
+            self.assertEqual(bundles.pin().version.rec_model_version, 'A')
+            publish('B', 'f' * 64 if supported != 'f' * 64 else 'e' * 64)
+            with self.assertLogs('uvicorn.error', level='WARNING'):
+                self.assertFalse(await bundles.refresh())
+            self.assertEqual(bundles.pin().version.rec_model_version, 'A')

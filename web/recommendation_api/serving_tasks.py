@@ -9,6 +9,8 @@ import math
 from threading import Event
 from time import monotonic, perf_counter_ns
 
+from fallback_popularity import utc_time
+
 
 logger = logging.getLogger('uvicorn.error')
 
@@ -166,6 +168,7 @@ class FallbackRefresh:
         self.context = None
         self.live_publisher = live_publisher
         self.last_replay = None
+        self.last_replay_at = None
         self.wake = asyncio.Event()
         self.closing = False
         self.task = None
@@ -177,10 +180,21 @@ class FallbackRefresh:
         live = mode == 'live'
         if live:
             run_id = self.live_publisher or self.last_replay
-        elif mode == 'replay':
-            self.last_replay = run_id
         if not self.read_object or not run_id or not (live or mode == 'replay'):
             return
+        if not live:
+            try:
+                observed_at = utc_time(replay_at)
+            except (ValueError, TypeError, OverflowError):
+                return
+            if run_id != self.last_replay or self.last_replay_at is None:
+                self.last_replay_at = observed_at
+            else:
+                self.last_replay_at = max(self.last_replay_at, observed_at)
+            self.last_replay = run_id
+            # Old requests still select their own safe snapshot, but cannot rewind
+            # the shared background publication after a newer request was observed.
+            replay_at = self.last_replay_at
         changed_run = self.context is None or (self.context[0], self.context[2]) != (run_id, live)
         self.context = (run_id, replay_at, live)
         if changed_run:
