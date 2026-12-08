@@ -43,10 +43,21 @@ def _coupon_salt(request, fields):
 
 
 def _marker_clear(query):
-    # #181 creates this per-browser marker when a purchase is confirmed and extends it on every action.
+    # The API must pass this purchase checkpoint before trusting a session's purchased=0.
+    # Its current session ID, not this marker's wall-clock TTL, decides coupon eligibility.
     try:
-        return redis_client().get(purchase_marker(query["raw_session_id"])) is None
-    except (RedisError, UnicodeError):
+        raw = redis_client().get(purchase_marker(query["raw_session_id"], query["replay_run_id"]))
+        if raw is None:
+            return True
+        position = json.loads(raw)
+        if (not isinstance(position, dict) or position.keys() != {"run_id", "partition", "offset"}
+                or position["run_id"] != query["replay_run_id"]
+                or type(position["partition"]) is not int or not 0 <= position["partition"] < 2**31
+                or type(position["offset"]) is not int or not 0 <= position["offset"] < 2**63):
+            return False
+        query["last_purchase_position"] = position
+        return True
+    except (RedisError, UnicodeError, ValueError, TypeError):
         return False
 
 
@@ -63,6 +74,8 @@ def reflection(request):
     result = {"status": "unavailable", "session_scope": None, "coupon_token": None}
     try:
         query = _clock_and_query(request, fields)
+        if not _marker_clear(query):
+            return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
         if row.get("status") not in {"pending", "applied", "no_session", "unavailable"}:
             return JsonResponse(result)
@@ -71,8 +84,7 @@ def reflection(request):
         if sid and writer:
             scope = session_scope({**fields, **query}, writer, sid)
             result["session_scope"] = scope
-            if (row["status"] == "applied" and row.get("can_check_coupon") is True
-                    and _marker_clear(query)):
+            if row["status"] == "applied" and row.get("can_check_coupon") is True:
                 result["coupon_token"] = signing.dumps(
                     [query["replay_run_id"], writer, sid], salt=_coupon_salt(request, fields)
                 )
@@ -103,7 +115,8 @@ def coupon(request):
         query = _clock_and_query(request, fields)
         if not query["pending"] and query["replay_run_id"] == run and _marker_clear(query):
             query.update(expected_session_id=sid, expected_writer_run_id=writer)
-            row = internal_request("/internal/screen/coupon", str(uuid4()), query, timeout=2)
+            row = internal_request("/internal/screen/coupon", str(uuid4()), query,
+                                   timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
             prediction = row.get("prediction_id")
     except (ReplayClockUnavailable, OSError, HTTPException, UpstreamRejected, ValueError, RedisError):
         pass

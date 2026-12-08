@@ -62,7 +62,7 @@ def run_db_retry(operation, *, deadline=None):
         try:
             with connection.execute_wrapper(bounded):
                 return operation()
-        except (DatabaseError, PsycopgOperationalError, PsycopgInterfaceError) as error:
+        except (DatabaseError, InterfaceError, PsycopgOperationalError, PsycopgInterfaceError) as error:
             if not is_transient(error):
                 raise
             # A demoted primary can still answer SELECT 1. Discard its socket too.

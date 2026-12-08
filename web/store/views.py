@@ -20,6 +20,7 @@ from .models import CART_QUANTITY_LIMIT, Cart, CartAction, CartLine, Product
 
 GUEST_COOKIE = "local_cart_guest"
 GUEST_SALT = "store.guest-cart"
+CART_PRODUCT_LIMIT = 200
 
 
 def guest_id(request):
@@ -41,8 +42,14 @@ def establish_guest(request):
     return current_guest
 
 
-@transaction.atomic
 def cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
+    return run_db_retry(lambda: _cart_snapshot(
+        cart_id, at=at, request=request, resolved_cards=resolved_cards,
+    ))
+
+
+@transaction.atomic
+def _cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
     if cart_id is None:
         return summarize_lines([], revision=0)
     revision = Cart.objects.select_for_update().filter(pk=cart_id).values_list("revision", flat=True).first()
@@ -126,7 +133,7 @@ def cart_response(view):
             return view(request)
         except CatalogClockUnavailable:
             return api_error("장바구니를 잠시 불러올 수 없습니다.", 503)
-        except DatabaseError as error:
+        except (DatabaseError, InterfaceError) as error:
             if not cart_db_unavailable(error):
                 raise
             return api_error("장바구니를 잠시 불러올 수 없습니다.", 503)
@@ -231,6 +238,9 @@ def _mutate_cart(request, kind):
             if after > CART_QUANTITY_LIMIT:
                 transaction.set_rollback(True)
                 return api_error(f"상품당 최대 {CART_QUANTITY_LIMIT}개까지만 담을 수 있습니다.", 400)
+            if line is None and after and CartLine.objects.filter(cart=cart).count() >= CART_PRODUCT_LIMIT:
+                transaction.set_rollback(True)
+                return api_error(f"장바구니에는 최대 {CART_PRODUCT_LIMIT}종류의 상품을 담을 수 있습니다.", 400)
             if line is None or after > before:
                 if catalog_id < 0:
                     found = True

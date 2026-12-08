@@ -9,7 +9,7 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic
 from uuid import UUID, uuid4
 
-from django.db import DatabaseError, close_old_connections, connection, transaction
+from django.db import DatabaseError, InterfaceError, close_old_connections, connection, transaction
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -223,7 +223,7 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
         response = publish_one(payload, user_id, clock, topic, store, deadline, kind)
         if response.status_code == 200:
             from .purchase import PURCHASE_SECONDS, purchase_marker
-            store.expire(purchase_marker(payload["raw_session_id"]), PURCHASE_SECONDS)
+            store.expire(purchase_marker(payload["raw_session_id"], clock.run_id), PURCHASE_SECONDS)
         return response
     finally:
         # Django의 요청 종료 훅은 이 전용 스레드에서 연 DB 연결을 정리하지 않는다.
@@ -254,6 +254,8 @@ def admit_behavior(request, payload, kind, guest):
 @require_POST
 @never_cache
 def record_behavior(request, kind="view"):
+    if kind == "purchase" and "at" in request.GET:
+        return api_error("과거 시각 화면에서는 구매할 수 없습니다. 현재 상품 화면을 열어 주세요.", 409)
     if request.content_type != "application/json":
         return api_error("JSON 형식으로 보내 주세요.", 415)
     try:
@@ -275,8 +277,8 @@ def record_behavior(request, kind="view"):
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
     try:
         return admit_behavior(request, payload, kind, guest)
-    except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError) as error:
-        if isinstance(error, DatabaseError) and not cart_db_unavailable(error):
+    except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError, InterfaceError) as error:
+        if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):
             raise
         if kind == "purchase":
             from .purchase import purchase_unavailable

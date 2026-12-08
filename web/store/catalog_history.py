@@ -149,8 +149,6 @@ def sample_card(product):
 def _cache_time_key(at):
     if at is None:
         return None
-    if abs(time.time() - at.timestamp()) <= 10.0:
-        return ("live", int(at.timestamp() // 5))
     return ("at", at.isoformat())
 
 

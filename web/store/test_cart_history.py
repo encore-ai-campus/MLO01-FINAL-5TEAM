@@ -41,6 +41,7 @@ class CartHistoryTests(SimpleTestCase):
         rows = lines.filter.return_value
         rows.order_by.return_value = rows
         rows.first.side_effect = lambda: self.lines[0] if self.lines else None
+        rows.count.side_effect = lambda: len(self.lines)
         rows.values_list.side_effect = lambda *names, **kwargs: [
             tuple(getattr(line, name) for name in names) for line in self.lines
         ]
@@ -68,6 +69,7 @@ class CartHistoryTests(SimpleTestCase):
         self.enterContext(patch("store.purchase.db_budget", side_effect=lambda deadline: nullcontext()))
         self.enterContext(patch("store.purchase.remaining_seconds", return_value=10))
         self.enterContext(patch("store.purchase.reserve", side_effect=self.reserve))
+        self.enterContext(patch("store.purchase.stored_receipt", return_value=None))
         self.client = Client()
 
     @staticmethod
@@ -83,7 +85,7 @@ class CartHistoryTests(SimpleTestCase):
 
     def checkout(self):
         payload = {
-            "mode": "cart", "cart_revision": self.cart.revision, "raw_session_id": f"web-{uuid4()}",
+            "checkout_id": str(uuid4()), "mode": "cart", "cart_revision": self.cart.revision, "raw_session_id": f"web-{uuid4()}",
             "items": [{"product_id": self.product.pk, "quantity": self.line.quantity,
                        "event_id": f"web:{uuid4()}", "sequence": 1}],
         }

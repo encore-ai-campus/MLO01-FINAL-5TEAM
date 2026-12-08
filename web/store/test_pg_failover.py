@@ -254,7 +254,7 @@ class DjangoPgFailoverTests(unittest.TestCase):
         prefix = f"web:purchase:{{{self.guest}}}"
         keys = [f"{prefix}:test-{uuid4()}", f"{prefix}:active", f"{prefix}:event:{self.event}"]
         item = {"event_id": f"web:{self.event}", "product_id": "1004856", "quantity": 1, "sequence": 1}
-        payload = {"mode": "direct", "items": [item], "raw_session_id": raw, "cart_revision": None}
+        payload = {"checkout_id": str(uuid4()), "mode": "direct", "items": [item], "raw_session_id": raw, "cart_revision": None}
         card = {"id": "1004856", "historical": True, "category_id": "1", "category_code": "test",
                 "brand": "test", "price": 100, "source_price": 100}
         clock = SimpleNamespace(at=datetime.now(timezone.utc), run_id=None)

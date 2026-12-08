@@ -97,6 +97,10 @@ class PurchasePolicyTests(SimpleTestCase):
                 raise self.saved_ack_error
             self.item_acks.setdefault(field, receipt)
             return self.item_acks[field]
+        if script == purchase.MARK_PURCHASE:
+            # Real Redis marker ordering is covered by test_backend_repairs.
+            _key, position, _seconds = args
+            return position
         if script == purchase.FINISH:
             if self.finish_error is not None:
                 raise self.finish_error
@@ -482,10 +486,14 @@ class _StatefulPurchaseRedis:
             acks = self.item_acks.setdefault(group, {})
             acks.setdefault(field, receipt)
             return acks[field]
+        if script == purchase.MARK_PURCHASE:
+            marker, position, _ttl = args
+            self.markers.add(marker)
+            return position
         if script == purchase.FINISH:
             if self.finish_error is not None:
                 raise self.finish_error
-            group, active_key, marker, _token, receipt_json, _ttl = args
+            group, active_key, marker, _token, receipt_json, _ttl, _position = args
             state = self.groups[group]
             if state.get("completed"):
                 return state["completed"]
