@@ -1,5 +1,7 @@
 # 공용 재학습의 ML 작업
 
+두 모델의 교체 기준안과 유지·탈락 대조 검수는 [모델 교체 판정안](MODEL_REPLACEMENT_CRITERIA.md)을 따른다. 미확정 기준은 실행 설정에 적용하지 않으며, 실제 팀 리허설 결과와 구분한다.
+
 이 문서는 팀 Airflow 3.4.0 공통 DAG에 연결할 구매·추천 재학습 절차를 설명한다. 연결 함수는 `airflow_tasks.add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None)`다. 공통 DAG는 `PublishingWorker`로 ML 워커를 감싸고 `release_candidate=worker.release_candidate`를 전달한다. `claim_cutoff`는 기본값으로 두어 실제 마감 기록을 사용한다. ML은 학습·평가·후보 등록과 서비스 사전검증을 제공하고, 게시·잠금·복구는 기존 인프라 구현을 사용한다.
 
 ## 입력과 실행
