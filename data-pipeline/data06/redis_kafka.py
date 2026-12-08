@@ -121,6 +121,13 @@ def poll_local(args, recovery, db, source, client):
 
 
 def poll_records(args, recovery, source, client, commit, progress=None):
+    from prometheus_client import Histogram, start_http_server
+    apply_delay = Histogram(
+        "team5_redis_apply_duration_seconds",
+        "Elapsed time from original Kafka broker append to successful Redis write acknowledgement.",
+        buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 120, 300),
+    )
+    start_http_server(9110)
     apply = client.register_script(REDIS_APPLY)
     requests = serving_requests(args)
     progress = {} if progress is None else progress
@@ -157,6 +164,8 @@ def poll_records(args, recovery, source, client, commit, progress=None):
         profile = []
 
         def emit(event, lookup, computed, acked):
+            if acked >= event.origin_broker_ms > 0:
+                apply_delay.observe((acked - event.origin_broker_ms) / 1000.0)
             print('DATA06_LATENCY ' + json.dumps([
                 event.origin_broker_ms, event.decision_ms, event.refined_broker_ms, acked]), flush=True)
             if args.benchmark_progress:

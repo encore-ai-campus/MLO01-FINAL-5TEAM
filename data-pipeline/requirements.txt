@@ -8,3 +8,4 @@ pyarrow==26.0.1
 redis==7.4.1
 duckdb==2.0.0
 confluent-kafka==2.16.1
+prometheus-client==0.24.1
