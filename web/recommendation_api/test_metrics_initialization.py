@@ -117,13 +117,20 @@ class MetricsInitializationTests(unittest.TestCase):
                         initialize_multiprocess_storage()
 
     def test_defined_load_causes_have_separate_bounded_series(self):
-        with patch.dict(os.environ, {}, clear=True):
-            metrics = ServingMetrics()
-            for reason in ('no_session', 'overloaded', 'rank_budget', 'unbounded-user-input'):
-                metrics.observe_request('/internal/recommendations', 200, 0.01,
-                    {'is_fallback': True, 'fallback_reason': reason, 'payload': {'source': 'web'}})
-            body, _ = metrics.render()
+        # prometheus_client chooses its value backend at import time. Isolate
+        # this single-process case from the surrounding multiprocess suite.
+        environment = {key: value for key, value in os.environ.items()
+                       if key.lower() != 'prometheus_multiproc_dir'}
+        child = """from serving_metrics import ServingMetrics
+metrics = ServingMetrics()
+for reason in ('no_session', 'overloaded', 'rank_budget', 'unbounded-user-input'):
+    metrics.observe_request('/internal/recommendations', 200, 0.01,
+        {'is_fallback': True, 'fallback_reason': reason, 'payload': {'source': 'web'}})
+print(metrics.render()[0].decode(), end='')
+"""
+        result = subprocess.run([sys.executable, '-c', child], cwd=Path(__file__).resolve().parent,
+                                env=environment, capture_output=True, text=True, check=True, timeout=10)
         values = {sample.labels['reason']: sample.value
-                  for family in text_string_to_metric_families(body.decode())
+                  for family in text_string_to_metric_families(result.stdout)
                   for sample in family.samples if sample.name == 'rec_api_recommendation_fallbacks_total'}
         self.assertEqual(values, {'no_session': 1, 'overloaded': 1, 'rank_budget': 1, 'other': 1})

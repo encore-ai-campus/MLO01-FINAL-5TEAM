@@ -34,6 +34,10 @@ INPUT_MODULES = {
 def input_code_receipt():
     """Fingerprint candidate/feature sources, independently of paths and CRLF."""
     sources = {}
+    dump_options = {'include_attributes': False}
+    if sys.version_info >= (3, 13):
+        # Preserve Python 3.12's explicit empty-list fields in existing receipts.
+        dump_options['show_empty'] = True
     for name, definitions in INPUT_MODULES.items():
         module = importlib.import_module(name)
         tree = ast.parse(Path(module.__file__).read_text(encoding='utf-8-sig'))
@@ -45,7 +49,7 @@ def input_code_receipt():
                 raise ValueError(f'Missing candidate input definition in {name}')
             tree = ast.Module(body=selected, type_ignores=[])
         # Source formatting and comment changes do not alter the input contract.
-        sources[name] = sha256(ast.dump(tree, include_attributes=False).encode()).hexdigest()
+        sources[name] = sha256(ast.dump(tree, **dump_options).encode()).hexdigest()
     digest = sha256(json.dumps(sources, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {'input_route': 'team', 'input_version_scheme': INPUT_VERSION_SCHEME,
             'input_code_version': digest, 'input_code_sources': sources}

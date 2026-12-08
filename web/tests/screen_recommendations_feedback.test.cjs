@@ -205,6 +205,71 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
   };
 }
 
+test("상세 조회 ACK 뒤 Redis 반영이 끝나야 같은 조회 위치로 개인화 추천을 요청한다", async () => {
+  const calls = [];
+  let applied = false;
+  const target = { pending: false, last_action_position: { run_id: "detail-run", partition: 1, offset: 17 } };
+  const app = setupScreen(async (url, opts) => {
+    calls.push({ url, headers: opts.headers });
+    if (url === "/api/screen/reflection/") return { ok: true, async json() {
+      return { status: applied ? "applied" : "pending", session_scope: "detail-scope", coupon_token: "unused" };
+    } };
+    assert.equal(url, "/api/recommendations/");
+    assert.equal(applied, true);
+    return { ok: true, async json() { return { request_id: "detail-personal", is_fallback: false,
+      recommendations: ["1002"], items: [{ item_id: "1002", brand: "samsung" }] }; } };
+  }, { scope: { screen: "detail" } });
+  const opening = app.open(target);
+  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
+  assert.deepEqual(calls.map(call => call.url), ["/api/screen/reflection/"]);
+  applied = true;
+  app.runTimers(299);
+  await until(() => calls.length >= 2 || [...app.timers.values()].some(t => t.delay <= 300));
+  for (const [id, timer] of [...app.timers]) if (timer.delay <= 300) { app.timers.delete(id); timer.fn(); }
+  await opening;
+  assert.equal(calls.filter(call => call.url === "/api/recommendations/").length, 1);
+  assert.ok(calls.every(call => JSON.stringify(JSON.parse(call.headers["X-Action-Checkpoint"])) === JSON.stringify(target)));
+  assert.equal(calls.at(-1).headers["X-Recommendation-Mode"], undefined);
+  assert.equal(app.shelfItems.children.length, 1);
+});
+
+test("상세 반영 대기 만료는 인기 상품을 요청하고 다른 화면의 보관 추천을 쓰지 않는다", async () => {
+  const calls = [];
+  const app = setupScreen(async (url, opts) => {
+    calls.push({ url, headers: opts.headers });
+    if (url === "/api/screen/reflection/") return { ok: true, async json() {
+      return { status: "pending", session_scope: "old-scope" };
+    } };
+    assert.equal(url, "/api/recommendations/");
+    return { ok: true, async json() { return { request_id: "detail-fallback", is_fallback: true,
+      recommendations: ["2001"], items: [{ product_id: "2001", brand: "apple" }] }; } };
+  }, { scope: { screen: "detail" } });
+  app.localStorage.setItem("deskroom.recommendations.v1." + app.session,
+    JSON.stringify({ scope: "old-scope", cards: [{ id: "9999", brand: "stale" }] }));
+  const opening = app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 9 } });
+  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
+  app.runTimers(10000);
+  await opening;
+  assert.equal(calls.at(-1).headers["X-Recommendation-Mode"], "popular");
+  assert.ok(app.shelfItems.children[0].children[0].href.includes("2001"));
+});
+
+test("상세 반영 대기 중 화면을 떠나면 늦은 응답으로 추천을 요청하지 않는다", async () => {
+  const calls = [];
+  const app = setupScreen(async url => {
+    calls.push(url);
+    assert.equal(url, "/api/screen/reflection/");
+    return { ok: true, async json() { return { status: "pending" }; } };
+  }, { scope: { screen: "detail" } });
+  const opening = app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 9 } });
+  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
+  app.close();
+  for (const [id, timer] of [...app.timers]) if (timer.delay <= 300) { app.timers.delete(id); timer.fn(); }
+  await opening;
+  assert.deepEqual(calls, ["/api/screen/reflection/"]);
+  assert.equal(app.shelfItems.children.length, 0);
+});
+
 test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 request_id·impression_id로 연결된다", async () => {
   const impressions = [];
   const clicks = [];

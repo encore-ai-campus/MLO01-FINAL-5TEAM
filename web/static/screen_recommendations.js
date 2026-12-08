@@ -528,28 +528,15 @@
       predictionId: null,
     };
     try {
-      if (detailPage) {
-        // The detail shelf uses its own view's ACK, without polling the reflection endpoint.
-        const until = performance.now() + 2000;
-        let checkpoint;
-        do {
-          checkpoint = await readCheckpoint().catch(() => unknown);
-          if (!visit.current()) return;
-          if (!checkpoint.pending || performance.now() >= until) break;
-          await delay(50);
-        } while (visit.current());
-        if (visit.current()) await recommendations(visit, checkpoint, false, null);
-        return;
-      }
       const pollStarted = performance.now();
       const result = await reflect(visit, readCheckpoint);
       if (!visit.current()) return;
       performance.measure("rec.screen.reflection_wait", {
         start: pollStarted, detail: { screen: data.screen, status: result.status },
       });
-      if (result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
+      if (!detailPage && result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
       if (!shelf) return;
-      if (result.status === "timeout") {
+      if (!detailPage && result.status === "timeout") {
         const cards = previousList(result.session_scope);
         if (cards) {
           display(visit, cards, "previous", null);

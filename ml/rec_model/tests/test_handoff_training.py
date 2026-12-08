@@ -330,9 +330,18 @@ class HandoffTests(unittest.TestCase):
         expected = lineage.input_code_receipt()
         with TemporaryDirectory() as tmp, patch.object(module, '__file__', str(Path(tmp)/'inference.py')):
             path = Path(module.__file__)
-            path.write_bytes(original.replace('이번 세션에서 관심을 보인 상품', 'another display reason').replace('\n','\r\n').encode())
-            self.assertEqual(lineage.input_code_receipt(), expected)
-            path.write_text(original.replace("event.action not in (0, 1)", "event.action not in (0,)"), encoding='utf-8')
+            self.assertEqual(original.count('이번 세션에서 관심을 보인 상품'), 1)
+            self.assertEqual(original.count('event.action not in (0, 1)'), 1)
+            variants = {
+                'reporting': original.replace('이번 세션에서 관심을 보인 상품', 'another display reason'),
+                'formatting': '\n\n' + original.replace('\n', '\r\n') + '\r\n',
+                'comment': '# Candidate contract comment only.\n' + original,
+            }
+            for name, source in variants.items():
+                with self.subTest(name):
+                    path.write_bytes(source.encode())
+                    self.assertEqual(lineage.input_code_receipt(), expected)
+            path.write_text(original.replace('event.action not in (0, 1)', 'event.action not in (0,)'), encoding='utf-8')
             self.assertNotEqual(lineage.input_code_receipt(), expected)
 
     def test_cli_keeps_existing_flags_and_lists_handoff_mode(self):

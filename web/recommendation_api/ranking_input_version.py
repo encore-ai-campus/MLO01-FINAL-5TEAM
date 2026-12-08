@@ -6,6 +6,7 @@ from hashlib import sha256
 from importlib.util import find_spec
 import json
 from pathlib import Path
+import sys
 
 
 @lru_cache(maxsize=1)
@@ -25,6 +26,10 @@ def runtime_input_code_version():
     if not isinstance(modules, dict) or not modules:
         raise ValueError('Invalid packaged ML input source definition')
     sources = {}
+    dump_options = {'include_attributes': False}
+    if sys.version_info >= (3, 13):
+        # Preserve Python3.12's explicit empty-list representation.
+        dump_options['show_empty'] = True
     for name, definitions in modules.items():
         base = root / 'data-pipeline' if name.startswith('reco.') else root
         path = base.joinpath(*name.split('.')).with_suffix('.py')
@@ -37,5 +42,5 @@ def runtime_input_code_version():
             if found != set(definitions):
                 raise ValueError(f'Missing packaged input definition in {name}')
             tree = ast.Module(body=selected, type_ignores=[])
-        sources[name] = sha256(ast.dump(tree, include_attributes=False).encode()).hexdigest()
+        sources[name] = sha256(ast.dump(tree, **dump_options).encode()).hexdigest()
     return sha256(json.dumps(sources, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
