@@ -68,6 +68,8 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 
 ### 구매 전환 예측과 다음 화면 (#183)
 
+Plane MLO01T5R-226의 네 확률 경계·세션당 1회 표시 검증 결과와 재현 절차는 [쿠폰 화면 완료 검증](COUPON_ACCEPTANCE.md)에 기록한다.
+
 - #205 행동·노출·클릭 전송 실패는 `503`과 `Retry-After: 1`을 유지한다. 브라우저는 단일 탭/세션에서 최대 200건·10분 동안 원래 ID로 재전송하며 `Deskroom.behavior.queueState()`와 `Deskroom.screenRecommendations.feedbackState()`로 `dropped_overflow`, `dropped_expired`, 합계 `dropped`, `rejected`를 조회한다. 노출·클릭은 `deskroom.feedback.v1.<session>` 키로 세션 저장소에 먼저 저장하고 노출 ACK 뒤 클릭을 보낸다. 저장소가 금지되거나 가득 차면 현재 페이지의 메모리 재시도만 가능하다. 멀티탭 리더 승계 등은 #224 범위다.
 - 피드백 서버는 동일 `log_id`의 원본과 ACK를 `rec:feedback:delivery:<session>:<log_id>`에 10분 보관해 HTTP 응답 유실 뒤 재전송을 중복 발행하지 않는다. Kafka 기록 직후 Redis ACK 보관까지 실패하는 경계에는 물리 중복 가능성이 남으므로 하류의 `log_id` 중복 제거는 계속 필요하다.
 - 추천 API 컨테이너에 DB 설계 4.3·A.3의 `conversion.prediction`을 읽고 저장할 `rec_api` 연결 주소를 `CONVERSION_DATABASE_DSN`으로 제공한다. `conversion.prediction` 테이블과 세션당 쿠폰 1회 제한 고유 색인(`predictions_one_coupon_per_session`) 및 중복 방지 제약(`predictions_one_per_event`) 생성 SQL은 [`web/recommendation_api/sql/conversion_predictions.sql`](recommendation_api/sql/conversion_predictions.sql)에 있으며, `CONVERSION_DATABASE_DSN`이 가리키는 예측 PostgreSQL DB(PostgreSQL 15 이상, `NULLS NOT DISTINCT` 지원)에 웹·추천 API 기동 전 별도 마이그레이션/DB 초기화 단계에서 적용한다.
