@@ -186,22 +186,19 @@ def parse_session_events(raw_items):
 
 
 def compute_feature_read_at(replay_time, anchor_event, prior_interest_items):
-    """Start at replay_time and lift to max(replay_time, anchor ts, prior interest last item ts)."""
-    read_ts = _utc_seconds(replay_time)
+    """Keep clock precision; model adapters separately convert their inputs to seconds."""
+    read_at = _time(replay_time)
     if anchor_event is not None:
-        anchor_ts = anchor_event['ts'] if 'ts' in anchor_event else _utc_seconds(anchor_event['event_time'])
-        if anchor_ts > read_ts:
-            read_ts = anchor_ts
+        if anchor_event.get('event_time') is not None:
+            anchor_at = _time(anchor_event['event_time'])
+        else:
+            anchor_at = datetime.fromtimestamp(anchor_event['ts'], tz=timezone.utc)
+        read_at = max(read_at, anchor_at)
     for item in prior_interest_items or ():
         prev = item.get('previous_sessions') if isinstance(item, dict) and 'previous_sessions' in item else item
-        if not prev:
-            continue
-        raw_item_time = prev.get('event_time_utc')
-        if raw_item_time is not None:
-            item_ts = _utc_seconds(raw_item_time)
-            if item_ts > read_ts:
-                read_ts = item_ts
-    return datetime.fromtimestamp(read_ts, tz=timezone.utc)
+        if prev and prev.get('event_time_utc') is not None:
+            read_at = max(read_at, _time(prev['event_time_utc']))
+    return read_at
 
 
 def build_team_prior_interest(anchor_event, prior_interest_items, feature_read_at):

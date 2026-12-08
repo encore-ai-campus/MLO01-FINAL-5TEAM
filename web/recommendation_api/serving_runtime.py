@@ -18,6 +18,7 @@ from online_ranking import prepare_ranking_assets, rank_recommendations
 from online_session import interest_item_ids, read_session_inputs
 from relation_lookup import require_ready, require_ready_async
 from request_bundle import BundleUnavailable, RequestBundles
+from ranking_input_version import runtime_input_code_version
 
 
 def _read_components(store, version, raw_manifest):
@@ -35,8 +36,15 @@ def _read_components(store, version, raw_manifest):
     required = ("ranker.txt", "feature_schema.json", "policy.json")
     if not isinstance(checksums, dict) or any(key not in checksums for key in required):
         raise BundleUnavailable("Missing checksums for model, feature schema or policy")
+    if version.feature_schema_version != runtime_input_code_version():
+        raise BundleUnavailable("Recommendation input version differs from the packaged calculation code")
+    # Validate registration even when online stores are not configured yet.
+    components = store.read_components(version.bundle_key, {key: checksums[key] for key in required})
+    schema = json.loads(components["feature_schema.json"])
+    if not isinstance(schema, dict) or schema.get("input_code_version") != version.feature_schema_version:
+        raise BundleUnavailable("Recommendation schema and registered input version disagree")
     # The CSV is an import artifact. The API reads the ready version in PostgreSQL.
-    return store.read_components(version.bundle_key, {key: checksums[key] for key in required})
+    return components
 
 
 def load_bundle_assets(store, pool, version, raw_manifest):

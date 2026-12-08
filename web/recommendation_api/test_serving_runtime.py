@@ -11,6 +11,7 @@ from psycopg import AsyncConnection, OperationalError
 from psycopg_pool import AsyncConnectionPool
 
 from request_bundle import BundleUnavailable
+from ranking_input_version import runtime_input_code_version
 from serving_runtime import load_bundle_assets, serving_lifespan
 
 
@@ -33,8 +34,9 @@ class ServingRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
 
         settings = {"retriever_version": "cf-A", "ranker_version": "r1",
-                    "feature_schema_version": 1, "policy_version": "p1"}
+                    "feature_schema_version": runtime_input_code_version(), "policy_version": "p1"}
         files = {name: name.encode() for name in ("ranker.txt", "feature_schema.json", "policy.json")}
+        files["feature_schema.json"] = json.dumps({"input_code_version": settings["feature_schema_version"]}).encode()
         manifest = json.dumps({"settings": settings,
                                "checksums": {name: sha256(raw).hexdigest() for name, raw in files.items()}}).encode()
         self.objects = {f"rec/A/{name}": raw for name, raw in files.items()}
@@ -118,9 +120,10 @@ class ServingRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_manifest_checks_versions_required_files_and_ready_state(self):
         settings = dict(retriever_version="cf-A", ranker_version="r1",
-                        feature_schema_version=1, policy_version="p1")
+                        feature_schema_version=runtime_input_code_version(), policy_version="p1")
         version = SimpleNamespace(bundle_key="rec/A/manifest.json", **settings)
         store, pool = MagicMock(), MagicMock()
+        store.read_components.return_value = {"feature_schema.json": json.dumps({"input_code_version": settings["feature_schema_version"]}).encode()}
         cursor = pool.connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         cursor.fetchone.return_value = ("ready",)
         files = {name: "a" * 64 for name in ("ranker.txt", "feature_schema.json", "policy.json")}
@@ -137,3 +140,37 @@ class ServingRuntimeTests(unittest.IsolatedAsyncioTestCase):
             load({**settings, "retriever_version": "cf-B"}, files)
         with self.assertRaisesRegex(BundleUnavailable, "checksums"):
             load(settings, {"ranker.txt": "a" * 64})
+
+    async def test_no_online_store_registration_rejects_foreign_version_and_keeps_previous(self):
+        async with self.app.router.lifespan_context(self.app):
+            registry = self.app.state.request_bundles
+            self.assertFalse(hasattr(self.app.state, "online_stores"))
+            previous = registry.pin()
+            pointer = json.loads(self.objects["rec/current.json"])
+            settings = {**pointer["settings"], "feature_schema_version": "unsupported-input-version"}
+            files = {name: self.objects[f"rec/A/{name}"] for name in ("ranker.txt", "policy.json")}
+            files["feature_schema.json"] = json.dumps({"input_code_version": settings["feature_schema_version"]}).encode()
+            manifest = json.dumps({"settings": settings, "checksums": {name: sha256(raw).hexdigest() for name, raw in files.items()}}).encode()
+            self.objects.update({f"rec/B/{name}": raw for name, raw in files.items()})
+            self.objects["rec/B/manifest.json"] = manifest
+            self.objects["rec/current.json"] = json.dumps({**pointer, "rec_model_version": "rec-B",
+                "bundle_key": "rec/B/manifest.json", "bundle_sha256": sha256(manifest).hexdigest(), "settings": settings}).encode()
+            with self.assertLogs("uvicorn.error", level="WARNING"):
+                self.assertFalse(await registry.refresh())
+            self.assertIs(registry.pin(), previous)
+
+    async def test_cold_registration_missing_input_sources_never_claims_a_loaded_model(self):
+        with patch("serving_runtime.runtime_input_code_version", side_effect=FileNotFoundError("missing packaged source")), \
+             self.assertLogs("uvicorn.error", level="WARNING"):
+            async with self.app.router.lifespan_context(self.app):
+                with self.assertRaises(BundleUnavailable):
+                    self.app.state.request_bundles.pin()
+
+    def test_registration_rejects_schema_even_when_the_pointer_version_is_supported(self):
+        settings = dict(retriever_version="cf-A", ranker_version="r1", feature_schema_version=runtime_input_code_version(), policy_version="p1")
+        version = SimpleNamespace(bundle_key="rec/A/manifest.json", **settings)
+        store = MagicMock()
+        store.read_components.return_value = {"feature_schema.json": b'{"input_code_version":"foreign"}'}
+        manifest = json.dumps({"settings": settings, "checksums": {name: "a" * 64 for name in ("ranker.txt", "policy.json", "feature_schema.json")}}).encode()
+        with self.assertRaisesRegex(BundleUnavailable, "schema"):
+            load_bundle_assets(store, MagicMock(), version, manifest)
