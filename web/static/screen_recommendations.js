@@ -261,7 +261,23 @@
           failure = error;
         }
         if (!feedbackActive || !sameFeedbackSession() || controller.signal.aborted) return;
-        const rejected = rejectedFeedbackStatuses.has(failure?.status);
+        if (failure?.status === 403 && failure.code === "csrf_rejected" && !head.csrfRefreshAttempted) {
+          state = loadFeedback();
+          const item = state.pending.find(item => item.body.log_id === head.body.log_id);
+          if (item && !item.csrfRefreshAttempted) {
+            item.csrfRefreshAttempted = true;
+            saveFeedback(state);
+            try {
+              await window.Deskroom.refreshCsrfToken(controller.signal);
+              continue;
+            } catch {
+              // Preserve the item and its initial expiry deadline.
+            }
+          }
+        }
+        const rejected = rejectedFeedbackStatuses.has(failure?.status) ||
+          (failure?.status === 403 && failure.code === "session_mismatch" &&
+            failure.logId === head.body.log_id);
         if (failure && !rejected) {
           feedbackTimer = window.setTimeout(() => {
             feedbackTimer = undefined;

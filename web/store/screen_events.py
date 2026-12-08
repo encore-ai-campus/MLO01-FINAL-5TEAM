@@ -270,8 +270,14 @@ def record_behavior(request, kind="view"):
     if not valid:
         return api_error("이벤트 ID, 순번, 상품과 수량을 확인해 주세요.", 400)
     cookie = request.COOKIES.get(SESSION_COOKIE)
-    if not valid_uuid4(cookie) or payload["raw_session_id"] != f"web-{cookie}":
+    if not valid_uuid4(cookie):
         return api_error("화면 세션을 확인해 주세요.", 403)
+    if payload["raw_session_id"] != f"web-{cookie}":
+        # A previous purchase attempt may already have published some items.
+        if kind == "purchase":
+            return api_error("화면 세션을 확인해 주세요.", 403)
+        return JsonResponse({"error": "화면 세션을 확인해 주세요.",
+                             "code": "session_mismatch", "event_id": payload["event_id"]}, status=403)
     guest = guest_id(request) if kind != "view" else None
     if kind != "view" and guest is None:
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)

@@ -1069,3 +1069,87 @@ test("피드백 401·403은 대기열에 남고 CSRF 쿠키 갱신 뒤 같은 lo
     assert.deepEqual(attempts[0], attempts[1]);
   });
 });
+
+
+test("세션 불일치가 확정된 403 노출과 종속 클릭만 거절하고 다음 노출을 보낸다", async () => {
+  const attempted = [];
+  const app = setupScreen(async (url, opts) => {
+    const response = screenResponse(url);
+    if (response) return response;
+    const body = JSON.parse(opts.body);
+    attempted.push({ url, body });
+    if (attempted.length === 1) return { ok: false, status: 403,
+      async json() { return { code: "session_mismatch", log_id: body.log_id }; } };
+    return { ok: true, async json() { return { log_id: body.log_id }; } };
+  });
+  try {
+    await app.open(checkpoint);
+    app.shelfItems.children[0].children[0].dispatchEvent("click");
+    await until(() => app.feedbackState().rejected === 2);
+    assert.equal(app.feedbackState().pending, 0);
+    assert.equal(app.feedbackState().dropped, 0);
+    assert.equal(attempted.length, 1);
+    await app.open(checkpoint);
+    app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+    await until(() => attempted.length === 2 && app.feedbackState().pending === 0);
+    assert.equal(attempted[1].url, "/api/feedback/impression/");
+    assert.equal(app.feedbackState().rejected, 2);
+  } finally { app.dispatch("pagehide"); }
+});
+
+test("피드백 일반 403과 다른 로그 ID의 거절은 재전송을 유지한다", async t => {
+  for (const scenario of [
+    { name: "구형 코드 없는 403", payload: () => ({}) },
+    { name: "다른 로그 ID", payload: () => ({ code: "session_mismatch", log_id: randomUUID() }) },
+  ]) await t.test(scenario.name, async () => {
+    const app = setupScreen(async (url, opts) => {
+      const response = screenResponse(url);
+      if (response) return response;
+      const body = JSON.parse(opts.body);
+      return { ok: false, status: 403, async json() { return scenario.payload(body); } };
+    });
+    try {
+      await app.open(checkpoint);
+      app.shelfItems.children[0].children[0].dispatchEvent("click");
+      await until(() => [...app.timers.values()].some(timer => timer.delay === 1000));
+      assert.equal(app.feedbackState().pending, 2);
+      assert.equal(app.feedbackState().rejected, 0);
+      assert.equal(app.feedbackState().dropped, 0);
+    } finally { app.dispatch("pagehide"); }
+  });
+});
+
+
+for (const persistent of [false, true]) test(`피드백 CSRF 한 번 갱신과 원문 보존 (${persistent})`, async () => {
+  const attempts = [];
+  let refreshes = 0;
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/csrf/") {
+      refreshes++;
+      assert.equal(options.headers["X-Web-Session"], app.session);
+      app.setCookie("web_session_id=" + app.session.slice(4) + "; local_cart_csrf=renewed-feedback");
+      return { ok: true, async json() { return { raw_session_id: app.session }; } };
+    }
+    const response = screenResponse(url);
+    if (response) return response;
+    attempts.push(JSON.parse(options.body));
+    if (attempts.length === 1 || persistent) return { ok: false, status: 403, async json() { return { code: "csrf_rejected" }; } };
+    assert.equal(options.headers["X-CSRFToken"], "renewed-feedback");
+    return { ok: true, async json() { return { log_id: attempts.at(-1).log_id }; } };
+  });
+  await app.open(checkpoint);
+  app.observers.at(-1).trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
+  await until(() => attempts.length === 2 && (persistent ? [...app.timers.values()].some(t => t.delay === 1000) : app.feedbackState().pending === 0));
+  assert.equal(refreshes, 1);
+  assert.deepEqual(attempts[0], attempts[1]);
+  if (persistent) {
+    app.runTimers(1000);
+    await until(() => attempts.length === 3);
+    assert.equal(refreshes, 1);
+    app.advance(600001);
+    assert.equal(app.feedbackState().pending, 0);
+    assert.equal(app.feedbackState().dropped_expired, 1);
+  }
+  assert.equal(app.feedbackState().rejected, 0);
+  app.close();
+});
