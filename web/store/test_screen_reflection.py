@@ -55,16 +55,37 @@ class ScreenReflectionAndCouponTests(SimpleTestCase):
             bad_chk = self.client.get(self.reflection_url, **self._headers(checkpoint="{"))
             self.assertEqual(bad_chk.status_code, 400)
 
-            detail_ctx = recommendation_screen_token(
-                SimpleNamespace(web_session_id=self.browser, GET={}), self.guest, "detail",
-                {"id": "1005160", "category": "electronics.smartphone"},
-            )
-            detail_res = self.client.get(self.reflection_url, **self._headers(context=detail_ctx))
-            self.assertEqual(detail_res.status_code, 403)
-
         with patch("store.recommendations.guest_id", return_value=None):
             no_guest = self.client.get(self.reflection_url, **self._headers())
             self.assertEqual(no_guest.status_code, 403)
+
+    def test_detail_can_confirm_action_application_without_coupon_permission(self):
+        context = recommendation_screen_token(
+            SimpleNamespace(web_session_id=self.browser, GET={}), self.guest, "detail",
+            {"id": "1005160", "category": "electronics.smartphone"},
+        )
+        for status in ("pending", "applied"):
+            with self.subTest(status=status), \
+                 patch("store.recommendations.guest_id", return_value=self.guest), \
+                 patch("store.screen_reflection.read_clock", return_value=self.clock), \
+                 patch("store.screen_reflection.internal_request", return_value={
+                     "status": status, "session_id": "web:s1", "writer_run_id": "run-183",
+                     "can_check_coupon": True,
+                 }) as upstream, \
+                 patch("store.screen_reflection.redis_client", side_effect=AssertionError("No coupon lookup on detail")):
+                response = self.client.get(self.reflection_url, **self._headers(context=context))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], status)
+            self.assertIsNotNone(response.json()["session_scope"])
+            self.assertIsNone(response.json()["coupon_token"])
+            self.assertEqual(upstream.call_args.args[0], "/internal/screen/reflection")
+            self.assertEqual(upstream.call_args.args[2]["last_action_position"], json.loads(self.checkpoint)["last_action_position"])
+        with patch("store.recommendations.guest_id", return_value=self.guest), \
+             patch("store.screen_reflection.internal_request") as upstream:
+            response = self.client.post(self.coupon_url, HTTP_X_CSRFTOKEN=self.csrf_token,
+                                       **self._headers(context=context, coupon_ctx="unused"))
+        self.assertEqual(response.status_code, 403)
+        upstream.assert_not_called()
 
     def test_reflection_issues_coupon_token_only_when_marker_clear_and_handles_failures(self):
         upstream_ok = {

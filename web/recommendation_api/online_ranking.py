@@ -1,7 +1,9 @@
 """Score a DE session snapshot with the model and relation version pinned for its request."""
 
 import json
+import logging
 import math
+import os
 from datetime import datetime
 from hashlib import sha256
 from threading import local
@@ -11,13 +13,19 @@ from serving_tasks import FallbackReason, PersonalizationSkipped
 from ranking_input_version import runtime_input_code_version
 
 
+logger = logging.getLogger('uvicorn.error')
+
+
 class RankingAssets:
     """Keep one native LightGBM predictor per ranking thread and per model bundle."""
 
-    def __init__(self, model_text, policy):
+    def __init__(self, model_text, policy, selection, *, model_sha256, policy_sha256):
         self._model_text = model_text
         self._predictors = local()
         self.policy = MappingProxyType(policy)
+        self.selection = MappingProxyType(selection)
+        self.model_sha256 = model_sha256
+        self.policy_sha256 = policy_sha256
 
     def predictor(self):
         from lightgbm import Booster
@@ -33,6 +41,7 @@ def prepare_ranking_assets(components, *, version=None):
     """Validate the same ordered feature and price contract used by ML's registry."""
     from ml.rec_model.inference import validate_serving_limits
     from ml.rec_model.price_policy import PRICE_POLICY, prior_visit_limit
+    from ml.rec_model.serving_selection import read_selection, selected_mode
     from reco.core import FEATURES
 
     model_data = components["ranker.txt"]
@@ -66,9 +75,21 @@ def prepare_ranking_assets(components, *, version=None):
     half_life = policy["half_life_hours"]
     if type(half_life) not in (int, float) or not math.isfinite(half_life) or half_life <= 0:
         raise ValueError("Invalid recommendation interest half-life")
-    assets = RankingAssets(model_data.decode("utf-8"), policy)
+    selection_path = os.getenv('REC_RANKING_SELECTION_FILE', '').strip()
+    selection_sha256 = os.getenv('REC_RANKING_SELECTION_SHA256', '').strip()
+    if not selection_path or not selection_sha256 or version is None:
+        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+    selection = read_selection(selection_path, selection_sha256)
+    model_sha256 = sha256(model_data).hexdigest()
+    policy_sha256 = sha256(policy_data).hexdigest()
+    selected_mode(selection, policy, model_sha256=model_sha256,
+                  policy_sha256=policy_sha256, retriever_version=version.retriever_version)
+    assets = RankingAssets(model_data.decode("utf-8"), policy, selection,
+                           model_sha256=model_sha256, policy_sha256=policy_sha256)
     if assets.predictor().feature_name() != FEATURES:
         raise ValueError("LightGBM feature order differs from the published schema")
+    logger.info('ranking_selection_loaded decision=%s selection_sha256=%s rec_model_version=%s',
+                selection['decision'], selection_sha256, version.rec_model_version)
     return assets
 
 
@@ -148,21 +169,10 @@ class _RelationRows:
         return {product: self.rows[product] for product in products}
 
 
-class _MeasuredPredictor:
-    """Read the model's actual candidate and feature counts from this call."""
-    def __init__(self, predictor):
-        self.predictor = predictor
-        self.candidates = self.features = 0
-
-    def predict(self, matrix, **options):
-        self.candidates, self.features = matrix.shape
-        return self.predictor.predict(matrix, **options)
-
-
 def rank_recommendations(bundle, snapshot, rows):
     from lightgbm.basic import LightGBMError
     from ml.rec_model.candidates.team_prior_interest import PriorSessionItem, TeamPriorInterest
-    from ml.rec_model.inference import rank_team_request
+    from ml.rec_model.serving_selection import rank_selected_team_request, selected_mode
 
     try:
         read_at = _seconds(snapshot["feature_read_at"])
@@ -182,10 +192,17 @@ def rank_recommendations(bundle, snapshot, rows):
                 for row in snapshot["prior_interest"]
             }
             aggregate = TeamPriorInterest(event.event_id, event.user, event.session, read_at, prior)
-        predictor = _MeasuredPredictor(bundle.assets.predictor())
-        output = rank_team_request(
+        selection = dict(bundle.assets.selection)
+        mode = selected_mode(selection, bundle.assets.policy,
+                             model_sha256=bundle.assets.model_sha256,
+                             policy_sha256=bundle.assets.policy_sha256,
+                             retriever_version=bundle.version.retriever_version)
+        predictor = bundle.assets.predictor() if mode == 'hybrid' else None
+        output = rank_selected_team_request(
+            selection,
             state, event, _RelationRows(bundle.version.retriever_version, rows),
-            mode="hybrid", rec_model_version=bundle.version.rec_model_version,
+            model_sha256=bundle.assets.model_sha256, policy_sha256=bundle.assets.policy_sha256,
+            rec_model_version=bundle.version.rec_model_version,
             ranker_version=bundle.version.ranker_version, booster=predictor,
             current_events=events, prior_interest=aggregate, feature_read_at=read_at,
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
@@ -206,7 +223,6 @@ def rank_recommendations(bundle, snapshot, rows):
         interest7d_as_of_at = recent_interest.get("as_of") if isinstance(recent_interest, dict) else None
         return {
             **output, "items": items, "recommendations": [item["item_id"] for item in items],
-            "candidate_count": predictor.candidates, "feature_count": predictor.features,
             "feature_revision": snapshot["feature_revision"], "feature_as_of_at": snapshot["feature_as_of_at"],
             "feature_read_at": snapshot["feature_read_at"],
             "interest_day_revisions": interest_day_revisions,

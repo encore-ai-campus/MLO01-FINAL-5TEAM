@@ -17,9 +17,10 @@ from .purchase import purchase_marker
 from .views import api_error
 
 
-def _page(request):
+def _page(request, *, include_detail=False):
     fields = screen_inputs(request)
-    if fields.get("page") not in {"home", "list", "cart"}:
+    pages = {"home", "list", "cart", "detail"} if include_detail else {"home", "list", "cart"}
+    if fields.get("page") not in pages:
         raise signing.BadSignature("No reflection check on this screen")
     return fields
 
@@ -65,7 +66,7 @@ def _marker_clear(query):
 @never_cache
 def reflection(request):
     try:
-        fields = _page(request)
+        fields = _page(request, include_detail=True)
     except signing.BadSignature:
         return api_error("화면 세션을 확인해 주세요.", 403)
     except (ValueError, RecursionError):
@@ -74,7 +75,7 @@ def reflection(request):
     result = {"status": "unavailable", "session_scope": None, "coupon_token": None}
     try:
         query = _clock_and_query(request, fields)
-        if not _marker_clear(query):
+        if fields["page"] != "detail" and not _marker_clear(query):
             return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
         if row.get("status") not in {"pending", "applied", "no_session", "unavailable"}:
@@ -84,7 +85,7 @@ def reflection(request):
         if sid and writer:
             scope = session_scope({**fields, **query}, writer, sid)
             result["session_scope"] = scope
-            if row["status"] == "applied" and row.get("can_check_coupon") is True:
+            if fields["page"] != "detail" and row["status"] == "applied" and row.get("can_check_coupon") is True:
                 result["coupon_token"] = signing.dumps(
                     [query["replay_run_id"], writer, sid], salt=_coupon_salt(request, fields)
                 )

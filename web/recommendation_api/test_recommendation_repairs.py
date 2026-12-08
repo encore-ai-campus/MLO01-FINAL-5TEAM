@@ -4,7 +4,10 @@ import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -29,8 +32,7 @@ class RecommendationDisplayTests(unittest.TestCase):
         _, _, rows, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
         snapshot['catalog'][3]['price'] = 0
         predictor = CapturedPredictor()
-        bundle = SimpleNamespace(assets=SimpleNamespace(policy=dict(POLICY), predictor=lambda: predictor),
-            version=SimpleNamespace(retriever_version='test-cf', rec_model_version='test-rec', ranker_version='test-rank'))
+        bundle = parity_fixtures.fixture_bundle(predictor)
         result = rank_recommendations(bundle, snapshot, rows)
         self.assertEqual(len(result['items']), 10)
         item = next(row for row in result['items'] if row['item_id'] == '3')
@@ -107,7 +109,7 @@ class PackagedInputVersionTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(__file__=str(base.joinpath(*name.split('.')).with_suffix('.py')))
         scheme = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                       and any(isinstance(target, ast.Name) and target.id == 'INPUT_VERSION_SCHEME' for target in node.targets))
-        scope = {'ast': ast, 'sha256': sha256, 'json': json, 'Path': Path, 'INPUT_MODULES': definitions, 'INPUT_VERSION_SCHEME': scheme,
+        scope = {'ast': ast, 'sha256': sha256, 'json': json, 'Path': Path, 'sys': sys, 'INPUT_MODULES': definitions, 'INPUT_VERSION_SCHEME': scheme,
                  'importlib': SimpleNamespace(import_module=source_module)}
         # Execute the official fingerprint function, resolving source paths without
         # importing offline-only pyarrow or other training dependencies.
@@ -120,6 +122,16 @@ class PackagedInputVersionTests(unittest.IsolatedAsyncioTestCase):
         model = lgb.train({'objective': 'binary', 'verbosity': -1, 'num_threads': 1, 'min_data_in_leaf': 1},
                           lgb.Dataset(matrix, label=[0, 1, 0, 1], feature_name=FEATURES), num_boost_round=1)
         ranker, policy = model.model_to_string().encode(), json.dumps(POLICY).encode()
+        selection = dict(parity_fixtures.fixture_bundle(None).assets.selection)
+        selection.update(model_sha256=sha256(ranker).hexdigest(),
+                         policy_sha256=sha256(policy).hexdigest(), retriever_version='ready')
+        selection_bytes = json.dumps(selection, sort_keys=True).encode()
+        selection_path = Path(self.enterContext(TemporaryDirectory())) / 'selection.json'
+        selection_path.write_bytes(selection_bytes)
+        self.enterContext(patch.dict(os.environ, {
+            'REC_RANKING_SELECTION_FILE': str(selection_path),
+            'REC_RANKING_SELECTION_SHA256': sha256(selection_bytes).hexdigest(),
+        }))
         objects = {}
         def publish(version, input_version):
             schema = {'features': FEATURES, 'dtype': 'float32', 'price_policy': PRICE_POLICY, 'input_code_version': input_version}

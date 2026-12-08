@@ -6,6 +6,8 @@ read team services, or certify parity for the complete registered training set.
 """
 from collections import Counter
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -37,6 +39,27 @@ POLICY = {
     "ranking_mode": "cart_recent_purchase_popularity",
     "demo_ranking_mode": "protected_interest_then_lightgbm",
 }
+
+
+def fixture_bundle(predictor, *, decision='recommend_hybrid'):
+    """Supply the reviewed-selection contract for the synthetic model fixture."""
+    model_hash = 'a' * 64
+    policy_hash = sha256(json.dumps(POLICY, sort_keys=True).encode()).hexdigest()
+    rules = decision == 'keep_rules'
+    selection = {
+        'scope': 'evaluated_serving_ranking_selection', 'decision': decision,
+        'mode': 'rules' if rules else 'hybrid',
+        'ranking_mode': POLICY['ranking_mode' if rules else 'demo_ranking_mode'],
+        'comparison_sha256': 'c' * 64, 'model_sha256': model_hash,
+        'policy_sha256': policy_hash, 'retriever_version': 'fixture-cf',
+    }
+    return SimpleNamespace(
+        assets=SimpleNamespace(policy=dict(POLICY), selection=selection,
+                               model_sha256=model_hash, policy_sha256=policy_hash,
+                               predictor=lambda: predictor),
+        version=SimpleNamespace(retriever_version='fixture-cf', rec_model_version='fixture-rec',
+                                ranker_version=model_hash),
+    )
 
 
 class CapturedPredictor:
@@ -138,11 +161,7 @@ class RecommendationInputParityTests(unittest.TestCase):
             {**query, "truth": {query["items"][0]}},
         ])
         predictor = CapturedPredictor()
-        bundle = SimpleNamespace(
-            assets=SimpleNamespace(policy=dict(POLICY), predictor=lambda: predictor),
-            version=SimpleNamespace(retriever_version="fixture-cf", rec_model_version="fixture-rec",
-                                    ranker_version="fixture-ranker"),
-        )
+        bundle = fixture_bundle(predictor)
         serving_queries = []
         original = inference.request_team_candidates
 
@@ -191,11 +210,7 @@ class RecommendationInputParityTests(unittest.TestCase):
                 else:
                     snapshot["current_events"][-1]["ts"] = int(future)
                 predictor = CapturedPredictor()
-                bundle = SimpleNamespace(
-                    assets=SimpleNamespace(policy=dict(POLICY), predictor=lambda: predictor),
-                    version=SimpleNamespace(retriever_version="fixture-cf", rec_model_version="fixture-rec",
-                                            ranker_version="fixture-ranker"),
-                )
+                bundle = fixture_bundle(predictor)
                 with self.assertRaises(PersonalizationSkipped) as error:
                     rank_recommendations(bundle, snapshot, relations)
                 self.assertEqual(error.exception.reason, "ranking_inputs_unavailable")
