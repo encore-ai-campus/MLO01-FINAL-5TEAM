@@ -554,7 +554,8 @@ test("구매 응답 유실·불완전 ACK·5xx는 결과 미확인이고 4xx 거
     { name: "서버 503", result: () => failedResponse(503), expected: /결과를 아직 확인하지 못했습니다/, retained: true },
     { name: "잘못된 부분 메타데이터", result: () => failedResponse(503, { code: "purchase_partial", acknowledged: 99, total: 2 }), expected: /결과를 아직 확인하지 못했습니다/, retained: true },
     { name: "구매 충돌 409", result: () => failedResponse(409), expected: /구매하지 못했습니다/, retained: false },
-    { name: "인증 거절 403", result: () => failedResponse(403), expected: /구매하지 못했습니다/, retained: false },
+    { name: "인증 거절 403", result: () => failedResponse(403), expected: /결과를 아직 확인하지 못했습니다.*\(이미 완료된 구매는 중복 처리되지 않습니다\.\)/, retained: true },
+    { name: "로그인 만료 401", result: () => failedResponse(401), expected: /결과를 아직 확인하지 못했습니다.*\(이미 완료된 구매는 중복 처리되지 않습니다\.\)/, retained: true },
   ]) {
     await t.test(scenario.name, async () => {
       const app = sharedBrowser(scenario.result);
@@ -742,12 +743,12 @@ test("전환 전 HTML이 늦게 도착해도 새 실행의 미전송 행동·위
   first.close(); second.close(); stale.close();
 });
 
-test("실행 전환 관측은 미세초를 보존하고 오래됨·동률·시각 역행에서 새 대기열을 삭제하지 않는다", async t => {
-  for (const [name, observedAt, nextRun, reset] of [
-    ["같은 밀리초의 새 관측", "2026-12-07T09:00:00.000002Z", "new-run", true],
-    ["이전 관측", "2026-12-07T09:00:00.000000Z", "new-run", false],
-    ["다른 실행의 동률", "2026-12-07T09:00:00.000001Z", "new-run", false],
-    ["같은 실행 시각 역행", "2026-12-06T23:59:59.999999Z", "test-run", false],
+test("실행 전환 관측은 미세초를 보존하고 오래됨·동률에서 차단하며 같은 실행·인증 역행은 합류한다", async t => {
+  for (const [name, observedAt, nextRun, outcome] of [
+    ["같은 밀리초의 새 관측", "2026-12-07T09:00:00.000002Z", "new-run", "reset"],
+    ["이전 관측", "2026-12-07T09:00:00.000000Z", "new-run", "block"],
+    ["다른 실행의 동률", "2026-12-07T09:00:00.000001Z", "new-run", "block"],
+    ["같은 실행 시각 역행", "2026-12-06T23:59:59.999999Z", "test-run", "join"],
   ]) await t.test(name, async () => {
     const app = sharedBrowser(() => new Promise(() => {}));
     const first = app.page({ screen: "detail" });
@@ -757,12 +758,16 @@ test("실행 전환 관측은 미세초를 보존하고 오래됨·동률·시�
     const next = app.page({ dataset: { replayRunId: nextRun, scopeObservedAt: observedAt,
       catalogAt: "2019-10-01T00:00:00Z" } });
     await next.window.Deskroom.queueScopeReady;
-    if (reset) {
+    if (outcome === "reset") {
       assert.equal(next.window.Deskroom.queueScopeCurrent(), true);
       assert.equal(app.scope().replay_run_id, nextRun);
       assert.equal(app.scope().scope_observed_at, observedAt);
       assert.notEqual(app.scope().generation, scope.generation);
       assert.equal(app.state(), null);
+    } else if (outcome === "join") {
+      assert.equal(next.window.Deskroom.queueScopeCurrent(), true);
+      assert.deepEqual(app.scope(), scope);
+      assert.deepEqual(app.state(), prior);
     } else {
       assert.equal(next.window.Deskroom.queueScopeCurrent(), false);
       assert.deepEqual(app.scope(), scope);
@@ -901,4 +906,362 @@ test("시계 조회 실패 중에도 실제 세션 쿠키가 교체된 로그아
   assert.equal(next.window.Deskroom.queueScopeCurrent(), true);
   assert.equal(app.confirmations.length, 0);
   previous.close(); next.close();
+});
+
+
+test("조회 행동 401·403은 대기열에 남고 CSRF 쿠키 갱신 뒤 같은 ID로 재전송된다", async t => {
+  for (const status of [401, 403]) await t.test(String(status), async () => {
+    const app = sharedBrowser(() => new Promise(() => {}));
+    const tab = app.page({ screen: "detail" });
+    await until(() => app.calls.length === 1);
+    tab.close();
+
+    const session = app.session;
+    let csrfCookie = "stale-csrf";
+    let attempts = 0;
+    const headersSeen = [];
+    const sentBodies = [];
+    const timers = new Map();
+    let timerId = 0;
+    const listeners = new Map();
+    const windowObj = {
+      localStorage: app.localStorage,
+      sessionStorage: storage(),
+      isSecureContext: true,
+      location: { href: "https://store.example/store/products/1003461/" },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn));
+      },
+      setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
+      clearTimeout(id) { timers.delete(id); },
+    };
+    const document = {
+      body: { dataset: { screen: "detail", session, productId: "1004739", viewUrl: "/api/behavior/view/",
+        replayStatus: "replaying", replayRunId: "test-run", authState: "anon",
+        scopeObservedAt: "2026-12-07T09:00:00.000010Z" } },
+      get cookie() { return "web_session_id=" + session.slice(4) + (csrfCookie ? "; local_cart_csrf=" + csrfCookie : ""); },
+      getElementById: () => null,
+      querySelector: selector => selector === "article.detail-layout" ? {} : { value: "dom-stale-csrf" },
+    };
+    const fetch = async (_url, options) => {
+      attempts++;
+      headersSeen.push(options.headers["X-CSRFToken"]);
+      const body = JSON.parse(options.body);
+      sentBodies.push(body);
+      if (attempts === 1) return failedResponse(status, { error: "auth/csrf expired" });
+      return { ok: true, async json() { return ack(body, 20 + attempts); } };
+    };
+    const locks = new Map();
+    const request = (name, work) => {
+      const result = (locks.get(name) ?? Promise.resolve()).then(work);
+      locks.set(name, result.catch(() => {}));
+      return result;
+    };
+    const ctx = vm.createContext({ window: windowObj, document, history: { state: {}, replaceState(v) { this.state = v; } },
+      fetch, localStorage: windowObj.localStorage, navigator: { locks: { request } }, crypto: webcrypto,
+      AbortController, URL });
+    for (const script of scripts) vm.runInContext(script, ctx);
+
+    await until(() => attempts === 1 && [...timers.values()].some(t => t.delay === 1000));
+    assert.equal(app.state().pending.length, 2);
+    assert.equal(app.state().rejected, 0);
+    assert.equal(headersSeen[0], "stale-csrf");
+
+    csrfCookie = "fresh-csrf-token";
+    for (const [id, entry] of [...timers]) {
+      if (entry.delay === 1000) { timers.delete(id); entry.fn(); }
+    }
+    await until(() => app.state().pending.length === 0);
+    assert.equal(app.state().rejected, 0);
+    assert.equal(headersSeen[1], "fresh-csrf-token");
+    assert.deepEqual(sentBodies[0], sentBodies[1]);
+  });
+});
+
+test("storefront.js와 screen_flow.js를 함께 불러온 실페이지 순서에서도 탭 닫힘 behavior:wake가 유실되지 않는다", async t => {
+  const fullScripts = ["cart_common.js", "storefront.js", "screen_flow.js"].map(name =>
+    readFileSync(join(__dirname, "..", "static", name), "utf8"));
+  for (const mode of ["pagehide-channel", "pagehide-storage"]) await t.test(mode, async () => {
+    const session = "web-" + randomUUID();
+    const values = new Map();
+    const locks = new Map();
+    const channels = new Set();
+    const tabs = [];
+    const behaviorCalls = [];
+    let observation = 0;
+
+    function area(owner) {
+      return {
+        get length() { return values.size; },
+        key: index => [...values.keys()][index] ?? null,
+        getItem: key => values.get(key) ?? null,
+        setItem(key, value) {
+          const oldValue = values.get(key) ?? null;
+          value = String(value);
+          if (oldValue === value) return;
+          values.set(key, value);
+          for (const tab of tabs) {
+            if (tab === owner || tab.closed || (tab.muteQueueStorage && key.startsWith("deskroom.views.v1."))) continue;
+            void setImmediate().then(() => {
+              if (!tab.closed) tab.dispatch("storage", { key, oldValue, newValue: value });
+            });
+          }
+        },
+        removeItem(key) {
+          const oldValue = values.get(key) ?? null;
+          if (!values.delete(key)) return;
+          for (const tab of tabs) {
+            if (tab === owner || tab.closed) continue;
+            void setImmediate().then(() => {
+              if (!tab.closed) tab.dispatch("storage", { key, oldValue, newValue: null });
+            });
+          }
+        },
+      };
+    }
+
+    function openFullTab({ screen = "catalog", id = "1003461", muteQueueStorage = false } = {}) {
+      const listeners = new Map();
+      const docListeners = new Map();
+      let endLifetime;
+      const terminated = new Promise(resolve => { endLifetime = resolve; });
+      const lifetime = new AbortController();
+      const tab = { closed: false, muteQueueStorage, cartRefreshes: 0,
+        dispatch(type, event = {}) { for (const fn of listeners.get(type) ?? []) fn(event); },
+        close() { this.dispatch("pagehide"); this.closed = true; lifetime.abort(); endLifetime(); } };
+      const prodEl = { textContent: JSON.stringify([{ id, label: "상품", category: "cat", price: 100, historical: true }]) };
+      const cartEl = { textContent: JSON.stringify({ revision: 1, quantity: 0, total: 0, items: [] }) };
+      const el = () => ({ textContent: "", hidden: false, disabled: false, setAttribute() {},
+        replaceChildren() {}, append() {}, classList: { add() {}, remove() {}, contains: () => false } });
+      const byId = new Map([["store-products", prodEl], ["store-initial-cart", cartEl]]);
+      const windowObj = {
+        localStorage: area(tab), sessionStorage: storage(), isSecureContext: true,
+        location: { href: "https://store.example/store/" },
+        addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+        removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) ?? []).filter(x => x !== fn)); },
+        setTimeout: () => 1, clearTimeout() {},
+      };
+      const document = {
+        visibilityState: "visible",
+        body: { dataset: { screen, session, productId: id, viewUrl: "/api/behavior/view/",
+          replayStatus: "replaying", replayRunId: "test-run", authState: "anon",
+          scopeObservedAt: "2026-12-07T09:00:00." + String(++observation).padStart(6, "0") + "Z" } },
+        cookie: "web_session_id=" + session.slice(4),
+        getElementById: key => byId.get(key) ?? null,
+        createElement: el, createTextNode: t => ({ textContent: t }),
+        querySelector: selector => selector === "article.detail-layout" ? {} : (selector === "[name=csrfmiddlewaretoken]" ? { value: "test-csrf" } : null),
+        querySelectorAll: () => [],
+        addEventListener(type, fn) { if (!docListeners.has(type)) docListeners.set(type, []); docListeners.get(type).push(fn); },
+      };
+      class Channel {
+        constructor(name) { this.name = name; this.owner = tab; this.listeners = new Set(); channels.add(this); }
+        addEventListener(_type, fn) { this.listeners.add(fn); }
+        removeEventListener(_type, fn) { this.listeners.delete(fn); }
+        postMessage(data) {
+          for (const ch of channels) {
+            if (ch === this || ch.name !== this.name || ch.owner.closed) continue;
+            void setImmediate().then(() => { if (!ch.owner.closed) for (const fn of ch.listeners) fn({ data }); });
+          }
+        }
+      }
+      const fetch = async (url, options = {}) => {
+        if (url === "/api/cart/") {
+          tab.cartRefreshes++;
+          return { ok: true, async json() { return { revision: 1, quantity: 0, total: 0, items: [] }; } };
+        }
+        const body = JSON.parse(options.body);
+        behaviorCalls.push({ tab, body });
+        if (behaviorCalls.length === 1) {
+          return await new Promise((_, reject) => lifetime.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+        }
+        return { ok: true, async json() { return ack(body, 99); } };
+      };
+      const request = (name, work) => {
+        const res = (locks.get(name) ?? Promise.resolve()).then(() => tab.closed ? undefined : Promise.race([Promise.resolve().then(work), terminated]));
+        locks.set(name, res.catch(() => {}));
+        return res;
+      };
+      const ctx = vm.createContext({ window: windowObj, document, history: { state: {}, replaceState(v) { this.state = v; } },
+        fetch, localStorage: windowObj.localStorage, navigator: { locks: { request } }, crypto: webcrypto,
+        AbortController, URL, URLSearchParams, ...(mode === "pagehide-channel" ? { BroadcastChannel: Channel } : {}) });
+      tabs.push(tab);
+      for (const script of fullScripts) vm.runInContext(script, ctx);
+      tab.window = windowObj;
+      return tab;
+    }
+
+    const idle = openFullTab({ screen: "catalog", muteQueueStorage: true });
+    await idle.window.Deskroom.queueScopeReady;
+    await setImmediate();
+    const sender = openFullTab({ screen: "detail", muteQueueStorage: true });
+    await until(() => behaviorCalls.length === 1);
+    assert.equal(behaviorCalls[0].tab, sender);
+
+    sender.close();
+    await until(() => JSON.parse(values.get("deskroom.views.v1." + session))?.lastAck?.offset === 99);
+    assert.equal(behaviorCalls.length, 2);
+    assert.equal(behaviorCalls[1].tab, idle);
+    assert.deepEqual(behaviorCalls[0].body, behaviorCalls[1].body);
+
+    const beforeCart = idle.cartRefreshes;
+    const peer = openFullTab({ screen: "catalog", muteQueueStorage: true });
+    await peer.window.Deskroom.queueScopeReady;
+    peer.window.Deskroom.publishSync({ type: "cart:action" });
+    await until(() => idle.cartRefreshes > beforeCart);
+    peer.close();
+    idle.close();
+  });
+});
+
+test("같은 실행·인증 동시 탭과 실행 전환 직후 동시 탭은 합류하고 로그아웃 뒤 지연 응답은 차단한다", async () => {
+  const app = sharedBrowser((body, attempt, _url, tab) => ({
+    ...ack(body, 30 + attempt),
+    replay_run_id: tab.document.body.dataset.replayRunId || "test-run",
+  }));
+  // T2(가벼운 홈, t=2)가 T1(무거운 상세, t=1)보다 먼저 초기화돼도 T1이 합류해 전송·구매 가능해야 한다.
+  const home = app.page({ screen: "home", dataset: { scopeObservedAt: "2026-12-07T09:00:00.000020Z" } });
+  await home.window.Deskroom.queueScopeReady;
+  const detail = app.page({ screen: "detail", id: "1003461", dataset: { scopeObservedAt: "2026-12-07T09:00:00.000010Z" } });
+  await until(() => app.state()?.lastAck?.sequence === 1);
+  assert.equal(detail.window.Deskroom.queueScopeCurrent(), true);
+  assert.equal(app.scope().scope_observed_at, "2026-12-07T09:00:00.000020Z");
+  assert.equal(app.calls[0].body.product_id, "1003461");
+
+  // 실행 전환 직후(old=test-run@000020 -> new-run): 가벼운 탭(t=40)이 먼저 전환해도 동시 상세 탭(t=30)이 합류한다.
+  const nextHome = app.page({ screen: "home", dataset: { replayRunId: "new-run", scopeObservedAt: "2026-12-07T09:00:00.000040Z" } });
+  await nextHome.window.Deskroom.queueScopeReady;
+  const nextDetail = app.page({ screen: "detail", id: "1004739", dataset: { replayRunId: "new-run", scopeObservedAt: "2026-12-07T09:00:00.000030Z" } });
+  await until(() => app.calls.length === 2);
+  assert.equal(nextDetail.window.Deskroom.queueScopeCurrent(), true);
+  assert.equal(app.calls[1].body.product_id, "1004739");
+  assert.equal(app.scope().replay_run_id, "new-run");
+  assert.equal(app.scope().scope_observed_at, "2026-12-07T09:00:00.000040Z");
+
+  // 비로그인 -> 로그인(t=50) -> 로그아웃(t=60) 이후, 지연 도착한 auth(t=50)와 이전 anon(t=40) 모두 차단된다.
+  const loggedIn = app.page({ screen: "home", dataset: { replayRunId: "new-run", authState: "auth", scopeObservedAt: "2026-12-07T09:00:00.000050Z" } });
+  await loggedIn.window.Deskroom.queueScopeReady;
+  const loggedOut = app.page({ screen: "home", dataset: { replayRunId: "new-run", authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000060Z" } });
+  await loggedOut.window.Deskroom.queueScopeReady;
+  const delayedAuth = app.page({ screen: "detail", dataset: { replayRunId: "new-run", authState: "auth", scopeObservedAt: "2026-12-07T09:00:00.000050Z" } });
+  await delayedAuth.window.Deskroom.queueScopeReady;
+  const preLogoutAnon = app.page({ screen: "detail", dataset: { replayRunId: "new-run", authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000040Z" } });
+  await preLogoutAnon.window.Deskroom.queueScopeReady;
+
+  assert.equal(delayedAuth.window.Deskroom.queueScopeCurrent(), false);
+  assert.equal(preLogoutAnon.window.Deskroom.queueScopeCurrent(), false);
+  assert.equal(app.scope().auth_state, "anon");
+  home.close(); detail.close(); nextHome.close(); nextDetail.close();
+  loggedIn.close(); loggedOut.close(); delayedAuth.close(); preLogoutAnon.close();
+});
+
+test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이 직전 ACK 또는 no_session으로 즉시 이어진다", async t => {
+  const recScripts = ["cart_common.js", "screen_recommendations.js", "screen_flow.js"].map(name =>
+    readFileSync(join(__dirname, "..", "static", name), "utf8"));
+
+  async function openHomeWithStorage(localStorage, calls) {
+    const session = localStorage.getItem("deskroom.scope.v1") ? JSON.parse(localStorage.getItem("deskroom.scope.v1")).session : "web-" + randomUUID();
+    const timers = new Map();
+    let timerId = 0;
+    const makeEl = () => ({ textContent: "", hidden: false, children: [],
+      addEventListener() {}, removeEventListener() {}, append(...n) { this.children.push(...n); },
+      replaceChildren(...n) { this.children = [...n]; }, setAttribute() {} });
+    const shelfTitle = makeEl(), shelfStatus = makeEl(), shelfItems = makeEl();
+    const shelf = { dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
+      querySelector: sel => sel === "[data-shelf-title]" ? shelfTitle : (sel === "[data-shelf-status]" ? shelfStatus : shelfItems) };
+    const couponMsg = makeEl(), couponDismiss = makeEl();
+    const banner = { hidden: true, querySelector: sel => sel === "[data-coupon-message]" ? couponMsg : couponDismiss };
+    const document = {
+      visibilityState: "visible", cookie: "web_session_id=" + session.slice(4),
+      body: { dataset: { screen: "home", session, context: "ctx", viewUrl: "/api/behavior/view/",
+        reflectionUrl: "/api/screen/reflection/", couponUrl: "/api/screen/coupon/",
+        pollIntervalMs: "300", pollTimeoutMs: "10000", replayStatus: "replaying", replayRunId: "test-run",
+        authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000100Z" } },
+      getElementById: id => id === "recommendation-shelf" ? shelf : (id === "coupon-banner" ? banner : null),
+      createElement: makeEl, querySelector: () => ({ value: "test-csrf" }), addEventListener() {}, removeEventListener() {},
+    };
+    const windowObj = { localStorage, sessionStorage: storage(), isSecureContext: true,
+      addEventListener() {}, removeEventListener() {},
+      setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout(id) { timers.delete(id); } };
+    const locks = new Map();
+    const request = (name, work) => {
+      const res = (locks.get(name) ?? Promise.resolve()).then(work);
+      locks.set(name, res.catch(() => {}));
+      return res;
+    };
+    let now = 100;
+    const fetch = async (url, opts = {}) => {
+      calls.push({ url, headers: opts.headers });
+      if (url === "/api/screen/reflection/") {
+        const cp = JSON.parse(opts.headers["X-Action-Checkpoint"]);
+        if (!cp.pending && cp.last_action_position) {
+          return { ok: true, async json() { return { status: "applied", session_scope: "s1", coupon_token: "ctok" }; } };
+        }
+        if (!cp.pending && !cp.last_action_position) {
+          return { ok: true, async json() { return { status: "no_session", session_scope: null, coupon_token: null }; } };
+        }
+        return { ok: true, async json() { return { status: "pending" }; } };
+      }
+      if (url === "/api/screen/coupon/") return { ok: true, async json() { return { prediction_id: "pred-1" }; } };
+      if (url === "/api/recommendations/") return { ok: true, async json() {
+        return { request_id: "r1", is_fallback: false, session_scope: "s1", recommendations: ["1001"], items: [{ product_id: "1001", brand: "xiaomi" }] };
+      } };
+      throw new Error("unexpected url " + url);
+    };
+    const ctx = vm.createContext({ window: windowObj, document, history: { state: {}, replaceState(v) { this.state = v; } },
+      fetch, localStorage, navigator: { locks: { request } }, crypto: webcrypto, AbortController,
+      performance: { now: () => ++now, measure() {} } });
+    for (const script of recScripts) vm.runInContext(script, ctx);
+    return { banner, shelfItems, timers };
+  }
+
+  for (const cause of ["rejected-after-ack", "expired-after-ack"]) await t.test(cause, async () => {
+    const app = sharedBrowser((body, attempt) => {
+      if (attempt === 1) return ack(body, 45);
+      return cause === "rejected-after-ack" ? failedResponse(404, { error: "not found" }) : new Promise(() => {});
+    });
+    const d1 = app.page({ screen: "detail", id: "1003461" });
+    await until(() => app.state()?.lastAck?.sequence === 1);
+    d1.close();
+    const d2 = app.page({ screen: "detail", id: "1004739" });
+    if (cause === "rejected-after-ack") {
+      await until(() => app.state()?.rejected === 1 && app.state().pending.length === 0);
+    } else {
+      await until(() => app.state()?.pending.length === 1);
+      const expiredState = app.state();
+      expiredState.pending[0].queuedAt = Date.now() - 600001;
+      app.localStorage.setItem(app.key, JSON.stringify(expiredState));
+    }
+    d2.close();
+
+    const calls = [];
+    const home = await openHomeWithStorage(app.localStorage, calls);
+    await until(() => calls.some(c => c.url === "/api/recommendations/") && calls.some(c => c.url === "/api/screen/coupon/"));
+    const reflection = calls.find(c => c.url === "/api/screen/reflection/");
+    assert.deepEqual(JSON.parse(reflection.headers["X-Action-Checkpoint"]), {
+      pending: false,
+      last_action_position: { run_id: "test-run", partition: 0, offset: 45 },
+    });
+    assert.equal(home.banner.hidden, false);
+    assert.equal(home.shelfItems.children.length, 1);
+  });
+
+  await t.test("첫 행동 거절 뒤에도 pending=false, last_action_position=null로 즉시 no_session 처리", async () => {
+    const app = sharedBrowser(() => failedResponse(422, { error: "missing category" }));
+    const d1 = app.page({ screen: "detail", id: "1003461" });
+    await until(() => app.state()?.rejected === 1);
+    d1.close();
+    const calls = [];
+    const home = await openHomeWithStorage(app.localStorage, calls);
+    await until(() => calls.some(c => c.url === "/api/recommendations/"));
+    const reflection = calls.find(c => c.url === "/api/screen/reflection/");
+    assert.deepEqual(JSON.parse(reflection.headers["X-Action-Checkpoint"]), {
+      pending: false,
+      last_action_position: null,
+    });
+    assert.equal(home.shelfItems.children.length, 1);
+  });
 });

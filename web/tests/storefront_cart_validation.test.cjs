@@ -127,7 +127,8 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
   holdPost = false, initialCart = null, catalogAt = "", session = "web-" + randomUUID(),
   authState = "anon", replayStatus = "replaying", replayRunId = "fixture-run",
   scopeObservedAt = replayStatus === "clock_unavailable" ? "" : nextScopeObservation(),
-  localData = {}, sessionData = {}, localArea = null, sessionArea = null, postStatus = 200 } = {}) {
+  localData = {}, sessionData = {}, localArea = null, sessionArea = null, postStatus = 200,
+  extraScripts = [], holdScope = false, initialHistory = {}, withAddButton = false } = {}) {
   const documentHandlers = new Map(), windowHandlers = new Map();
   function listen(handlers, type, callback) {
     if (!handlers.has(type)) handlers.set(type, new Set());
@@ -143,11 +144,21 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
   };
   document.body = new Element(document, "body");
   document.body.dataset = { screen: "cart", session, authState, replayStatus, replayRunId,
-    scopeObservedAt, historicalCatalog: String(historicalCatalog), catalogAt };
+    scopeObservedAt, historicalCatalog: String(historicalCatalog), catalogAt,
+    viewUrl: "/api/behavior/view/", purchaseUrl: "/api/behavior/purchase/" };
   document.activeElement = document.body;
   const add = (id, parent = document.body) => {
     const node = new Element(document); node.id = id; parent.append(node); return node;
   };
+  if (withAddButton) {
+    const addBtn = new Element(document, "button");
+    addBtn.id = "store-add-1005160";
+    addBtn.setAttribute("data-store-add", "1005160");
+    const addLabel = new Element(document, "span");
+    addLabel.setAttribute("data-add-label", "");
+    addBtn.append(addLabel);
+    document.body.append(addBtn);
+  }
   const panel = add("store-cart-panel"); panel.setAttribute("tabindex", "-1");
   for (const id of ["store-cart-items", "store-cart-quantity", "store-cart-total", "store-shipping-fee",
     "store-final-total", "store-clear-cart", "store-cart-placeholder", "store-placeholder-title", "store-placeholder-help",
@@ -156,7 +167,9 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
     "store-pending-bar", "store-pending-message", "store-retry-pending"])
     add(id, panel);
   for (let n = 0; n < 2; n++) add("summary-unit-" + n, panel).setAttribute("data-cart-summary-unit", "");
-  for (const id of ["store-notice", "store-announcer", "add-status", "outside-link"]) add(id);
+  for (const id of ["store-notice", "store-announcer", "add-status", "outside-link", "store-checkout-status"]) add(id);
+  const buyButton = add("store-buy-cart", panel);
+  buyButton.setAttribute("data-buy-cart", "");
   document.getElementById("outside-link").setAttribute("tabindex", "0");
   add("store-products").textContent = JSON.stringify(products);
   let serverCart = initialCart ? clone(initialCart) : snapshot(products, quantities);
@@ -164,11 +177,29 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
   const csrf = add("csrf"); csrf.setAttribute("name", "csrfmiddlewaretoken"); csrf.value = "test-csrf";
   const posts = [];
   let releasePost;
+  let releaseScope;
+  const scopeGate = holdScope ? new Promise(resolve => { releaseScope = resolve; }) : Promise.resolve();
+  const locks = new Map();
+  const request = (name, work) => {
+    const res = (locks.get(name) ?? Promise.resolve()).then(() => scopeGate).then(work);
+    locks.set(name, res.catch(() => {}));
+    return res;
+  };
   const fetch = async (url, options = {}) => {
     if (!options.method || options.method === "GET") return { ok: true, json: async () => clone(serverCart) };
     const body = JSON.parse(options.body); posts.push({ url, body });
     if (holdPost) await new Promise(resolve => { releasePost = resolve; });
     if (postStatus !== 200) return { ok: false, status: postStatus, json: async () => ({ error: "응답 미확인" }) };
+    if (url === "/api/behavior/purchase/") {
+      return { ok: true, json: async () => ({
+        checkout_id: body.checkout_id,
+        complete_url: "/store/complete/" + body.checkout_id + "/",
+        receipts: body.items.map((item, index) => ({
+          event_id: item.event_id, sequence: item.sequence, topic: "rec_behavior",
+          replay_run_id: replayRunId, partition: 0, offset: 10 + index,
+        })),
+      }) };
+    }
     if (url === "/api/cart/remove/") delete quantities[body.product_id];
     else if (url === "/api/cart/update/") quantities[body.product_id] = body.quantity;
     else if (url === "/api/cart/add/") quantities[body.product_id] = (quantities[body.product_id] ?? 0) + 1;
@@ -176,19 +207,25 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
     serverCart = snapshot(products, quantities, serverCart.revision + 1);
     return { ok: true, json: async () => ({ event_id: body.event_id, replayed: false, cart: clone(serverCart) }) };
   };
+  const assignedUrls = [];
   const localStorage = localArea ?? storage(localData), sessionStorage = sessionArea ?? storage(sessionData);
-  const window = { localStorage, sessionStorage, location: { href: "http://localhost/store/cart/", origin: "http://localhost" },
+  const window = { localStorage, sessionStorage, isSecureContext: true,
+    location: { href: "http://localhost/store/cart/", origin: "http://localhost", assign: url => assignedUrls.push(url) },
     addEventListener: (type, callback) => listen(windowHandlers, type, callback),
     removeEventListener: (type, callback) => windowHandlers.get(type)?.delete(callback),
     setTimeout: () => 1, clearTimeout() {} };
+  const history = { state: initialHistory, replaceState(value) { this.state = value; } };
   // All product IDs in these fixtures are ASCII; selectors still exercise the production CSS.escape call.
   const CSS = { escape: value => String(value).replace(/["\\]/g, "\\$&") };
-  const context = vm.createContext({ window, document, localStorage, sessionStorage, crypto: webcrypto,
-    fetch, AbortController, URL, URLSearchParams, CSS });
-  for (const script of scripts) vm.runInContext(script, context);
-  await setImmediate(); await setImmediate();
+  const context = vm.createContext({ window, document, localStorage, sessionStorage, history,
+    navigator: { locks: { request } }, crypto: webcrypto, fetch, AbortController, URL, URLSearchParams, CSS });
+  const loaded = [...scripts, ...extraScripts.map(name => readFileSync(join(__dirname, "..", "static", name), "utf8"))];
+  for (const script of loaded) vm.runInContext(script, context);
+  if (!holdScope) { await setImmediate(); await setImmediate(); }
   const get = id => document.getElementById(id);
-  return { document, window, posts, get, panel, release: () => releasePost(),
+  return { document, window, posts, assignedUrls, get, panel, buyButton,
+    release: () => releasePost(),
+    releaseScope: () => releaseScope?.(),
     pendingAdds: () => clone(window.Deskroom.pendingCartAdds()),
     retryPending: () => get("store-retry-pending").dispatch("click"),
     dispatchWindow: (type, event = {}) => { for (const callback of windowHandlers.get(type) ?? []) callback(event); },
@@ -539,5 +576,80 @@ test("관측이 오래된 HTML은 새 실행의 구형 담기·피드백·캐시
     await setImmediate(); await setImmediate();
     assert.deepEqual(current.posts.map(post => post.body), [fixture.event]);
     assert.deepEqual(current.pendingAdds(), []);
+  });
+});
+
+
+test("다른 탭 실행 전환으로 대기열이 정리되면 구매 진행 문구가 고정되지 않고 대기열 바도 숨겨진다", async () => {
+  const fixture = legacyRequestFixture();
+  const app = await setup({ products: [product("1005160", 100, "")], session: fixture.scope.session,
+    replayRunId: "previous-run", holdPost: true, extraScripts: ["screen_flow.js"], withAddButton: true,
+    localData: { [queueScopeKey]: JSON.stringify(fixture.scope) }, sessionData: fixture.sessionData });
+  await app.window.Deskroom.queueScopeReady;
+  assert.equal(app.get("store-pending-bar").hidden, false);
+  assert.equal(app.get("store-add-1005160").querySelector("[data-add-label]").textContent, "다시 시도");
+
+  app.dispatchDocument("click", { target: app.buyButton });
+  await setImmediate();
+  assert.equal(app.get("store-checkout-status").textContent, "구매를 확인하고 있습니다.");
+
+  const nextScope = { ...fixture.scope, replay_run_id: "next-run", generation: randomUUID(),
+    scope_observed_at: nextScopeObservation() };
+  app.window.localStorage.setItem(queueScopeKey, JSON.stringify(nextScope));
+  app.dispatchWindow("storage", { key: queueScopeKey });
+  await setImmediate();
+  await setImmediate();
+
+  assert.equal(app.get("store-pending-bar").hidden, true);
+  assert.equal(app.get("store-add-1005160").querySelector("[data-add-label]").textContent, "담기");
+  assert.notEqual(app.get("store-checkout-status").textContent, "구매를 확인하고 있습니다.");
+  assert.ok(app.get("store-checkout-status").textContent.length > 0);
+});
+
+test("초기 락 경합 중 pageshow 구매 복원과 초기 구매 클릭 모두 queueScopeReady 완료 후 탈락 없이 진행된다", async t => {
+  for (const mode of ["pageshow-restore", "early-click"]) await t.test(mode, async () => {
+    const scope = { session: "web-" + randomUUID(), auth_state: "anon",
+      replay_status: "replaying", replay_run_id: "fixture-run", generation: randomUUID(),
+      scope_observed_at: nextScopeObservation() };
+    const priorPurchase = { checkout_id: randomUUID(), raw_session_id: scope.session, mode: "cart",
+      cart_revision: 3, items: [{ event_id: "web:" + randomUUID(), sequence: 1, product_id: "1005160", quantity: 3 }] };
+    const app = await setup({
+      products: [product("1005160", 100, "")],
+      session: scope.session,
+      replayRunId: "fixture-run",
+      holdScope: true,
+      extraScripts: ["screen_flow.js"],
+      localData: {
+        [queueScopeKey]: JSON.stringify(scope),
+        ["deskroom.views.v1." + scope.session]: JSON.stringify({
+          sequence: 1,
+          pending: [{ kind: "purchase", queuedAt: Date.now(), body: priorPurchase }],
+          lastAck: null, dropped_overflow: 0, dropped_expired: 0, dropped: 0, rejected: 0,
+          scope_generation: scope.generation,
+        }),
+      },
+      initialHistory: mode === "pageshow-restore"
+        ? { deskroomPurchase: priorPurchase, deskroomPurchaseScopeGeneration: scope.generation }
+        : {},
+    });
+
+    if (mode === "pageshow-restore") {
+      app.dispatchWindow("pageshow", { persisted: false });
+    } else {
+      app.dispatchDocument("click", { target: app.buyButton });
+      assert.equal(app.buyButton.disabled, true);
+    }
+    await setImmediate();
+    assert.equal(app.assignedUrls.length, 0);
+
+    app.releaseScope();
+    const deadline = Date.now() + 2000;
+    while (app.assignedUrls.length < 1 && Date.now() < deadline) await setImmediate();
+    assert.equal(app.assignedUrls.length, 1);
+    if (mode === "pageshow-restore") {
+      assert.equal(app.assignedUrls[0], "/store/complete/" + priorPurchase.checkout_id + "/");
+    } else {
+      assert.match(app.assignedUrls[0], /^\/store\/complete\/[0-9a-f-]+\/$/);
+    }
   });
 });

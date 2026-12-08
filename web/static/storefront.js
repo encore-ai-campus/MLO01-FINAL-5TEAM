@@ -616,16 +616,25 @@
   async function buy(button, restore = false) {
     if (!button || buying || (!restore && button.disabled)) return;
     const behavior = window.Deskroom.behavior;
-    const prior = behavior?.pagePurchase();
-    if (restore && !prior) return;
+    if (restore) {
+      await window.Deskroom.queueScopeReady;
+      if (!pageActive || buying) return;
+      if (!behavior?.pagePurchase()) return;
+    }
     const productId = button.dataset.buyProduct;
     const mode = productId ? "direct" : "cart";
-    const lines = productId ? [{ product_id: productId, quantity: 1 }] : (currentCart?.items ?? []);
     const wasDisabled = button.disabled;
     buying = true;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
+      if (!restore) {
+        await window.Deskroom.queueScopeReady;
+        if (!pageActive) return;
+      }
+      const prior = behavior?.pagePurchase();
+      if (restore && !prior) return;
+      const lines = productId ? [{ product_id: productId, quantity: 1 }] : (currentCart?.items ?? []);
       if (!prior && !lines.length) throw new Error("장바구니가 비어 있습니다. 먼저 상품을 담아 주세요.");
       if (!prior && lines.some(row => products.get(row.product_id)?.historical === false)) {
         throw new Error("시연 구매는 실제 카탈로그 상품에서 이용할 수 있습니다.");
@@ -724,7 +733,7 @@
     pending.clear();
     inFlight.clear();
     cartGeneration++;
-    pageActive = false;
+    renderControls();
   });
   window.Deskroom.refreshCart = refreshCart;
   window.Deskroom.cartRequestUrl = cartRequestUrl;

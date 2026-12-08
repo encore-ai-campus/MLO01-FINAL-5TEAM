@@ -8,6 +8,7 @@
   const key = "deskroom.views.v1." + session;
   const maxAge = 10 * 60 * 1000;
   const maxPending = 200;
+  const rejectedStatuses = new Set([400, 404, 409, 415, 422]);
   const { newEvent, requestJson, getCsrfToken, purchasePolicy, queueScopeCurrent, queueReplayMatches } = window.Deskroom;
   const cartWrites = new Map();
   const purchaseFailure = purchasePolicy.failure;
@@ -314,7 +315,7 @@
         await window.Deskroom.clearQueues();
         return;
       }
-      const rejected = failure?.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status);
+      const rejected = rejectedStatuses.has(failure?.status);
       const retry = failure && !rejected;
       // 과거 구매의 명시 재시도가 진행 중인 요청 앞에 들어갔을 수도 있다.
       await lock("state", () => {
@@ -528,16 +529,16 @@
     const unknown = { pending: true, last_action_position: null };
     if (!Number.isSafeInteger(cutoff) || cutoff < 0) return unknown;
     return lock("state", () => {
+      if (!queueScopeCurrent()) return unknown;
       const state = load();
       const pending = state.pending.some(item => firstSequence(item) <= cutoff);
       const eligible = [...(state.recentAcks ?? []), state.lastAck].filter(ack =>
         validPosition(ack) && Number.isSafeInteger(ack.sequence) && ack.sequence > 0 && ack.sequence <= cutoff);
       const last = eligible.reduce((best, ack) => !best || ack.sequence > best.sequence ? ack : best, null);
-      if (cutoff && (!last || (!pending && last.sequence !== cutoff))) return unknown;
       // 늦게 재전송한 작은 순번이 같은 Kafka 파티션에서 더 큰 위치를 받을 수 있다.
-      const position = eligible.reduce((best, ack) =>
+      const position = last ? eligible.reduce((best, ack) =>
         ack.topic === last.topic && ack.replay_run_id === last.replay_run_id &&
-        ack.partition === last.partition && ack.offset > best.offset ? ack : best, last);
+        ack.partition === last.partition && ack.offset > best.offset ? ack : best, last) : null;
       return { pending, last_action_position: position ? {
         run_id: position.replay_run_id, partition: position.partition, offset: position.offset,
       } : null };

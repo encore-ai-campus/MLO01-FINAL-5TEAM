@@ -12,6 +12,7 @@
   const feedbackKey = "deskroom.feedback.v1." + data.session;
   const maxFeedbackAge = 10 * 60 * 1000;
   const maxFeedbackPending = 200;
+  const rejectedFeedbackStatuses = new Set([400, 404, 409, 415, 422]);
   const cacheKey = "deskroom.recommendations.v1." + data.session;
   const unknown = { pending: true, last_action_position: null };
   const detailPage = data.screen === "detail";
@@ -260,8 +261,7 @@
           failure = error;
         }
         if (!feedbackActive || !sameFeedbackSession() || controller.signal.aborted) return;
-        const rejected = failure?.status >= 400 && failure.status < 500 &&
-          ![408, 429].includes(failure.status);
+        const rejected = rejectedFeedbackStatuses.has(failure?.status);
         if (failure && !rejected) {
           feedbackTimer = window.setTimeout(() => {
             feedbackTimer = undefined;
