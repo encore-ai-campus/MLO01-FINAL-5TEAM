@@ -1,13 +1,16 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
+
+from confluent_kafka import KafkaError, KafkaException
+from fastapi import HTTPException, Request, Response
 
 import conversion_predictions as cp
 from main import RecommendationInput
@@ -234,6 +237,67 @@ class PredictionFeedbackTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await publish("rec_feedback", "web-key-err", {"log_id": "p-err", "log_type": "prediction"})
 
+    async def test_direct_kafka_rejection_uses_retryable_publisher_error(self):
+        class RejectingProducer:
+            def __init__(self, config):
+                pass
+
+            def produce(self, *args, **kwargs):
+                raise KafkaException(KafkaError(KafkaError.MSG_SIZE_TOO_LARGE))
+
+            def flush(self, timeout):
+                return 0
+
+        publish = cp.create_kafka_feedback_publisher('unused:9092', producer_cls=RejectingProducer)
+        with self.assertRaises(OSError) as result:
+            await publish('rec_feedback', 'session', {'log_id': 'oversized'})
+        self.assertIsInstance(result.exception.__cause__, KafkaException)
+
+    async def test_recovery_loop_survives_direct_kafka_exception(self):
+        retry_seen = asyncio.Event()
+        attempts = 0
+        real_sleep = asyncio.sleep
+
+        async def recover(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise KafkaException(KafkaError(KafkaError.MSG_SIZE_TOO_LARGE))
+            retry_seen.set()
+            return 0
+
+        async def quick_sleep(_seconds):
+            await real_sleep(0.001)
+
+        with patch.object(cp, 'recover_feedback', recover), patch.object(cp.asyncio, 'sleep', quick_sleep):
+            task = asyncio.create_task(cp.feedback_recovery(None, None))
+            try:
+                await asyncio.wait_for(retry_seen.wait(), timeout=1)
+                self.assertFalse(task.done())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertGreaterEqual(attempts, 2)
+
+    async def test_body_read_consumes_the_request_deadline(self):
+        body_finished = False
+
+        async def receive():
+            nonlocal body_finished
+            await asyncio.sleep(0.2)
+            body_finished = True
+            return {'type': 'http.request', 'body': b'{}', 'more_body': False}
+
+        scope = {'type': 'http', 'method': 'POST', 'path': '/', 'headers': [],
+                 'state': {'started_at': asyncio.get_running_loop().time() - 4.97}}
+        request = Request(scope, receive)
+        with patch.object(cp, 'save', new_callable=AsyncMock) as save:
+            with self.assertRaises(HTTPException) as result:
+                await asyncio.wait_for(cp.predict_conversion(request, Response()), timeout=1)
+            self.assertEqual(result.exception.status_code, 503)
+            self.assertFalse(body_finished)
+            save.assert_not_awaited()
+
     def test_recommendation_input_accepts_replay_clock_at_alias(self):
         parsed = RecommendationInput.model_validate({
             "replay_status": "replaying",
@@ -241,3 +305,67 @@ class PredictionFeedbackTests(unittest.IsolatedAsyncioTestCase):
             "replay_clock_at": "2019-11-03T14:20:11.386Z",
         })
         self.assertEqual(parsed.replay_at.isoformat(), "2019-11-03T14:20:11.386000+00:00")
+
+
+    async def test_recovery_retries_old_failure_while_new_rows_keep_arriving(self):
+        now = [datetime(2026, 12, 8, tzinfo=timezone.utc)]
+        rows = [
+            {'prediction_id': 'old-failure', 'created_at': now[0] - timedelta(seconds=20), 'published_at': None},
+            {'prediction_id': 'old-ready', 'created_at': now[0] - timedelta(seconds=10), 'published_at': None},
+        ]
+        attempts = []
+        selected = None
+
+        async def execute(sql, params):
+            nonlocal selected
+            if sql == cp._PUBLISHED:
+                next(row for row in rows if row['prediction_id'] == params[0])['published_at'] = now[0]
+                return
+            self.assertIn('FOR UPDATE SKIP LOCKED', sql)
+            cutoff, *after = params
+            eligible = [row for row in rows if row['published_at'] is None and row['created_at'] <= cutoff
+                        and (not after or (row['created_at'], row['prediction_id']) > tuple(after))]
+            eligible.sort(key=lambda row: (row['created_at'], row['prediction_id']))
+            selected = eligible[0] if eligible else None
+
+        async def fetchone():
+            return selected
+
+        cursor = SimpleNamespace(execute=execute, fetchone=fetchone)
+
+        @asynccontextmanager
+        async def transaction():
+            yield
+
+        @asynccontextmanager
+        async def open_cursor(**kwargs):
+            yield cursor
+
+        @asynccontextmanager
+        async def connection(pool):
+            yield SimpleNamespace(transaction=transaction, cursor=open_cursor)
+
+        async def publish(topic, key, message):
+            self.assertEqual(topic, 'rec_feedback')
+            self.assertEqual(key, message['prediction_id'])
+            attempts.append(message['prediction_id'])
+            if attempts == ['old-failure']:
+                raise OSError('temporary Kafka failure')
+
+        progress = cp.FeedbackRecoveryProgress()
+        with patch.object(cp, 'database_connection', connection), \
+                patch.object(cp, 'feedback_key', lambda row: row['prediction_id']), \
+                patch.object(cp, 'feedback_message', lambda row: dict(row)), \
+                patch.object(cp, 'datetime') as clock:
+            clock.now.side_effect = lambda _timezone: now[0]
+            self.assertEqual(await cp.recover_feedback(None, publish, min_age_seconds=0, limit=1, progress=progress), 0)
+            self.assertIsNone(rows[0]['published_at'])
+            for number in range(1, 5):
+                now[0] += timedelta(seconds=1)
+                rows.append({'prediction_id': f'new-{number}', 'created_at': now[0], 'published_at': None})
+                await cp.recover_feedback(None, publish, min_age_seconds=0, limit=1, progress=progress)
+
+        self.assertEqual(attempts[:3], ['old-failure', 'old-ready', 'old-failure'])
+        self.assertIsNotNone(rows[0]['published_at'])
+        self.assertEqual(len(rows), 6)  # Failed and not-yet-visited rows stay in the durable queue.
+        self.assertIsNone(next(row for row in rows if row['prediction_id'] == 'new-4')['published_at'])

@@ -7,12 +7,16 @@
 3. `docker compose up -d --build` 실행. PostgreSQL 마이그레이션 후 웹 서버 기동. 개발 PC 접속 주소 — <http://127.0.0.1:8005/store/>.
 4. VM에서 외부 접속이 필요하면 `WEB_BIND_ADDRESS`에 공개할 인터페이스 주소, `DJANGO_ALLOWED_HOSTS`에 접속용 호스트명 또는 IP 설정. 개발용 Django 서버 구성.
 
+HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까지 전달되어야 CSRF 검사가 정상 동작한다. `DJANGO_TRUST_PROXY_HEADERS=1`은 **Django 직접 접근을 막고 신뢰 프록시가 외부 `X-Forwarded-Proto`를 제거·재설정한 경우에만** 사용한다(기본값 `0`). Nginx가 TLS를 종료하면 `$scheme`으로 덮어쓴다. cloudflared·로드 밸런서가 TLS를 종료하면 그 경로만 Nginx에 접근하게 하고, TLS 종료점이 검증해 설정한 값을 전달한다. 내부 HTTP 구간의 `$scheme`으로 원래 HTTPS를 덮어쓰거나 외부 헤더를 그대로 신뢰하면 안 된다. 이 설정은 배포 환경에서 별도로 확인해야 한다.
+
 ## 사용자 흐름
 
 - 상품 목록·상세·장바구니에서 브랜드·카테고리·가격 표시. 초기 예시 상품은 `0006_public_sample_products` 이후 실제 공용 카탈로그 ID(`1004856`, `1004767`, `1005115`, `4804056`)를 사용해 행동 토픽으로 음수 상품 ID 없이 전송한다.
 - Django 서명 쿠키 `deskroom_session`으로 손님 식별. PostgreSQL에 수량과 행동 ID 저장.
 - 같은 손님·같은 행동 ID 재전송 시 1회 반영. 수량 변경·삭제·전체 비우기 지원. 재생 시각을 되돌린 뒤에도 이미 담긴 상품의 수량 감소·삭제는 허용한다.
 - 장바구니 이행 `0004_team_cart_schema`와 `0005_cart_action_purchase`, `0006_public_sample_products`는 `web.cart`, `web.cart_line`, `web.cart_action` 테이블을 생성하고 구매 행동(`purchase`) 제약 및 공용 양수 `catalog_id` 예시 상품을 반영한다.
+- `0007_purchase_receipt`는 `web.purchase_receipt`를 추가한다. 구매 완료 영수증과 장바구니 차감을 한 PostgreSQL 트랜잭션으로 확정하여, Redis 기록 유실 후에도 같은 구매 ID·브라우저 세션·요청 서명으로 원래 결과를 복원한다. 기존 데이터 삭제·변형이나 과거 구매의 추정 복원은 하지 않는다. 배포 전 마이그레이션 적용이 필요하다.
+- `?at=` 과거 조회는 읽기 전용이며 현재 화면 링크로 이동한 뒤 구매한다. 장바구니 품목 수는 담기와 구매에서 같은 상한을 사용한다.
 - 기존 설치에서 `0004_team_cart_schema`를 적용할 때는 DB 백업 후 웹과 워커를 중지한 상태에서 이관하며, 기존 `public.store_*` 데이터는 조건에 따라 이관하거나 `web_cart_legacy_0003` 스키마에 보관한다.
 - **장바구니 Redis 복원 절차:** 같은 PostgreSQL DB의 트랜잭션 범위 advisory lock으로 복원과 일반 워커의 Redis 반영을 서로 배제한다. 일반 워커는 공유 잠금으로 서로 다른 장바구니를 병렬 처리하고, 복원 중에는 다음 회차까지 대기한다. 복원은 배타 잠금을 즉시 얻지 못하면 Redis에 손대지 않고 명확한 오류로 종료한다. 동시 복원도 거절하며 성공·실패·연결 종료 때 잠금은 자동 해제된다. 복원을 확실히 시작하려면 **다른 모든 `run_cart_worker` 컨테이너·프로세스를 중지한 뒤 단독으로 실행**한다(예: `docker compose stop worker` → `docker compose run --rm worker python manage.py run_cart_worker --restore --once` → `docker compose up -d worker`). 잠금에 참여하지 않는 이전 버전 워커도 반드시 정지한다. 복원의 기존 키 삭제·버전 설정·행동 재생은 한 번의 Redis MULTI/EXEC에 모아 네트워크 단절 때 부분 재생 상태가 노출되지 않게 한다. 다만 Redis 명령 실행 오류를 되돌리는 분산 트랜잭션은 아니므로 복원이 실패하면 워커를 재개하기 전에 복원을 다시 완료한다.
 - 워커에서 커밋된 행동을 Redis에 비동기 반영. 내부 추천 API 골격은 아래 연결 시험에서 사용.
@@ -35,9 +39,15 @@
 
 #224 구매 안내와 대기 한도는 PM 확정 기준이며, 문구는 `static/cart_common.js`의 `purchasePolicy`에서 관리한다. Django 환경변수 `PURCHASE_TIMEOUT_MS`(기본 `12000`, 양의 정수) → `data-purchase-timeout-ms`로 앞 행동 대기를 포함한 전체 구매 대기 한도를 전달한다. 시간 초과는 구매 취소가 아니며 같은 구매·이벤트 ID를 유지한다. 일부 상품 전송 후 503은 `code=purchase_partial`, `acknowledged`, `total`, `checkout_id`를 반환한다. 진행률을 조회하지 못했거나 전체 전송 뒤 DB 확정 여부를 모르면 `purchase_unknown`이며, 확인하지 못한 ACK 개수는 `null`이다. 행동·피드백 재전송은 영구 거절(`400·404·409·415·422`)만 버리고 `401·403`은 대기열에 보존해 재로그인·CSRF 쿠키 갱신 후 이어 보낸다. 재생 실행 변경·로그아웃은 대기열과 반영 위치·추천 캐시·미확인 장바구니 요청을 정리하고, 비로그인→로그인·일시적인 시계 조회 실패·동일 실행·인증의 동시 탭 초기화는 유지한다.
 
-실행 전환은 Redis `TIME`과 현재 상태를 같은 읽기 전용 Lua 명령으로 관측한 `data-scope-observed-at`(UTC 소수 6자리)을 비교한다. 지연된 HTML·시각 역행·다른 실행의 동률은 현재 scope와 대기열을 보존한 채 차단한다. 구형 scope에 관측 시각이 없거나 HTML의 시각이 누락되어 실행 전환 순서를 확인할 수 없으면 잠금을 놓고 기존 페이지를 한 번 GET으로 재확인하며, 실패·불일치·그 사이 다른 탭의 전환에서는 지우지 않는다. ACK의 실행 불일치는 자기 세대의 대기열만 정리하고, 실행 ID·관측 시각은 다음 정상 페이지 관측으로 확정한다. 추가 Redis 키나 기록은 만들지 않는다.
+실행 전환은 Redis `TIME`과 현재 상태를 같은 읽기 전용 Lua 명령으로 관측한 `data-scope-observed-at`(UTC 소수 6자리)을 비교한다. 같은 실행·인증 상태의 늦은 HTML은 공유 관측 시각을 되돌리지 않고 현재 세대에 참여한다. 다른 실행의 지연 HTML·시각 역행·동률은 현재 scope와 대기열을 보존한 채 차단한다. 구형 scope에 관측 시각이 없거나 HTML의 시각이 누락되어 실행 전환 순서를 확인할 수 없으면 잠금을 놓고 기존 페이지를 한 번 GET으로 재확인하며, 실패·불일치·그 사이 다른 탭의 전환에서는 지우지 않는다. ACK의 실행 불일치는 자기 세대의 대기열만 정리하고, 실행 ID·관측 시각은 다음 정상 페이지 관측으로 확정한다. 추가 Redis 키나 기록은 만들지 않는다.
+
+브라우저 저장소의 읽기·쓰기 오류가 실행 중 발생하면 마지막 대기열·순번·ACK를 활성 탭 메모리에 보존하고 탭별 순번으로 전환한다. 이 상태에서 탭을 닫은 뒤의 복원은 보장하지 않는다. 초기 구매 복원은 공유 세대 확인 뒤 실행하며, 실행 전환 중 구매는 안내와 함께 비활성화한다.
 
 ## 추천 서버 연결 시험
+
+- `PROMETHEUS_MULTIPROC_DIR`는 API 실행 한 개가 전용 잠금으로 소유한다. 시작 시 지표 파일만 정리하고 마운트 디렉터리·무관 파일은 유지한다. 같은 경로를 쓰는 두 번째 실행은 정리 전에 거절한다. 기본 시작 명령을 사용할 때 잠금이 서버 종료까지 유지된다.
+- 이미지의 고정 ML 코드에 필요한 `product_category`와 입력 버전 산출 원문을 함께 넣는다. 입력 버전은 이미지와 같은 Python 런타임에서 공식 AST 산식으로 계산해 대조한다. 체크섬만 맞고 실행 코드와 입력 버전이 다른 묶음은 등록하지 않는다.
+- 개인화 카드에도 카탈로그 브랜드·카테고리·가격을 전달하며, 원본 가격 0의 ‘가격 정보 없음’ 규칙은 유지한다. 피처 조회 시각의 밀리초를 보존하고 같은 실행의 늦은 요청이 공유 대체 목록 시각을 되돌리지 않게 한다.
 
 - 개발 PC에서 첫 실행 시 `web/`에서 `python -c "from pathlib import Path; import secrets; Path('.env.recommendation-token').open('x').write(secrets.token_urlsafe(48))"` 실행. 그 뒤 `docker compose -f compose.yaml -f compose.recommendations.yaml up -d --build`로 기동.
 - PC 2 추천 서버는 `web/recommendation_api/`를 기본 빌드 컨텍스트로, 같은 체크아웃의 `data-pipeline/data06/`을 `feature_reader` 추가 컨텍스트로 사용한다. Compose는 두 경로를 연결한다. 수동 빌드는 저장소 루트에서 `docker build --build-context feature_reader=./data-pipeline/data06 -t recommendation-api:local ./web/recommendation_api`로 실행한다(추가 컨텍스트를 지원하는 BuildKit 및 Compose 필요). 실행 명령은 `uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log`. PC 3 웹 VM에서 접근 가능한 내부 포트를 인프라 담당과 지정.
@@ -75,7 +85,7 @@
   - `CONVERSION_CURRENT_KEY`와 구매 전환 S3 설정이 모두 비어 있는 로컬/기존 시험 환경에서만 `CONVERSION_MODEL_DIR`(`/models/conversion`, `CONVERSION_MODEL_SOURCE` 마운트)의 `current.json`+`purchase.json` 또는 기존 `receipt.json`+`logistic.json` 인계를 읽는다.
 - 처리 작업이 공통 내부 토큰으로 `POST /internal/conversion-predictions`를 호출한다. v2 메시지와 기존 DE v1의 UTC 시각 필드 네 개를 받는다. 응답은 최초 예측 ID·확률·모델 버전·피처 리비전을 담는다. 같은 행동의 재전송은 저장된 결과를 재사용한다. 식별할 수 없는 요청은 422, 모델이나 DB를 사용할 수 없는 새 요청은 503으로 응답한다.
 - API에도 `KAFKA_BOOTSTRAP_SERVERS`를 제공한다. 일반 예측은 DB 커밋 후 `rec_feedback`의 ACK를 받고 `published_at`을 기록해야 성공한다. 발행기가 없으면 경고와 503을 반환하며 저장 행은 복구를 위해 유지한다. API의 복구 작업은 5초 이상 지난 미발행 행을 한 회차 최대 20개씩 재발행하고 1초 뒤 재확인한다. 여러 프로세스는 `FOR UPDATE SKIP LOCKED`로 행을 나누며, ACK 후 표시 전에 종료되면 같은 키·본문·예측 ID가 재발행될 수 있다. 후단 중복 제거는 계속 필요하다.
-- 홈·목록·장바구니는 `GET /api/screen/reflection/`으로 화면을 열기 전까지 보낸 행동의 Kafka 위치를 확인한다. `REFLECTION_POLL_INTERVAL_MS` 기본값은 300, `REFLECTION_TIMEOUT_MS` 기본값은 10000이다. 홈·목록은 추천을 표시하고, 장바구니는 쿠폰만 확인한다. 반영 확인 때 발급한 확인서와 같은 브라우저의 CSRF 토큰으로 `POST /api/screen/coupon/`을 호출한다. 구매 표시를 읽지 못하면 쿠폰 조회를 생략한다.
+- 홈·목록·장바구니는 `GET /api/screen/reflection/`으로 화면을 열기 전까지 보낸 행동의 Kafka 위치를 확인한다. `REFLECTION_POLL_INTERVAL_MS` 기본값은 300, `REFLECTION_TIMEOUT_MS` 기본값은 10000이다. 홈·목록은 추천을 표시하고, 장바구니는 쿠폰만 확인한다. 반영 확인 때 발급한 확인서와 같은 브라우저의 CSRF 토큰으로 `POST /api/screen/coupon/`을 호출한다. 구매 표시를 읽지 못하면 쿠폰 조회를 생략한다. 구매 위치는 실행별로 보관해 내부 API에 `last_purchase_position`으로 전달하고, 해당 위치까지 처리한 현재 세션의 명시적인 `purchased=0`을 확인한다. 보관용 TTL만으로 새 세션의 쿠폰을 차단하지 않는다. Django의 쿠폰 호출 기한은 `REC_REQUEST_TIMEOUT_S + 1`초(기본 5.5초)로 API 처리 한도 4.5초보다 길게 둔다. API는 쿠폰 확정 직전 연결 단절을 다시 확인하고, 단절이면 트랜잭션을 취소한다. 커밋 뒤 응답 손실까지 쿠폰 수신을 보장하는 확인 응답 방식은 아니다.
 - 브라우저 성능 항목 `rec.screen.first_recommendation_response`는 추천 JSON을 받은 때, `rec.screen.first_card_visible`은 보이는 탭의 화면 안에 카드가 들어온 때를 기록한다. 새 문서는 탐색 시작 시각, 복원한 문서는 복원 시각이 기준이다. 두 항목의 `detail.request_id`로 추천 API 응답과 대조할 수 있다.
 
 - 실제 서빙 중인 버전은 공통 내부 Bearer 토큰으로 `GET /internal/model-version/rec_model` 또는 `/internal/model-version/conversion_model`을 조회한다. 모델 미로드는 503이며 저장소 포인터로 로드 상태를 대신 보고하지 않는다. 추천은 `rec_model_version`·`bundle_sha256`, 정식 예측은 `conversion_model_version`·`model_sha256`·`bundle_sha256`을 반환한다. 이전 receipt/logistic 모드만 묶음 해시가 null이며 묶음 배포 확인 통과로 취급하지 않는다. 재학습 `mlops/retraining_dag.py`는 `MODEL_VERSION_API`와 `MODEL_VERSION_TOKEN_FILE`(기본 `/run/secrets/recommendation_token`)을 사용해 같은 토큰을 전달하며 리다이렉트를 따라가지 않는다.
@@ -140,3 +150,9 @@ python conversion_request_worker.py --bootstrap-servers <Kafka 접속 주소> --
 검증한 규칙 파일은 [monitoring/conversion-request-alerts.yml](monitoring/conversion-request-alerts.yml)이다. 배포 Prometheus의 `rule_files`에 이 파일을 추가하고, 위 처리 작업의 `/metrics`를 수집 대상으로 연결한다. 알림 전달 대상은 기존 환경의 Alertmanager 설정을 사용한다. 로컬 검증에서는 실제 Prometheus의 `/api/v2/alerts` 전달을 시험용 수신처에서 확인했으며, 공용 알림 수신처를 변경하거나 팀원에게 메시지를 보내지는 않았다.
 
 검증은 API 지연·중단 중 Redis 반영(T-LAT-02), 저장 후 응답 유실·재시작, 앞 요청 실패/뒤 성공, 실패 토픽 ACK 장애, DB/VPN 복구, 순간 약 470건/초 유입 뒤 누락과 밀림 해소를 분리해 기록한다. T-LAT-09는 예측 요청의 Kafka 브로커 기록 시각부터 해당 요청의 예측 API 호출 시작까지이며, API 응답 시간이나 밀림 해소 시간과 별도로 측정한다. HTTP 지연 격리는 Kafka 요청 토픽 자체의 장애까지 격리한다는 의미가 아니다.
+
+## 구매 예측·재생 복구 경계
+
+- 저장된 예측의 재요청은 모델을 다시 읽거나 계산하지 않고 원래 결과를 반환한다. 새 예측은 처음 확보한 모델을 DB 재시도 동안 유지하며, 본문 읽기부터 저장·발행까지 같은 요청 기한을 사용한다.
+- 피드백 복구는 실패한 행을 삭제하거나 발행 완료로 표시하지 않는다. 순회 시작 시각을 고정하고 배치 사이의 위치를 보존하여, 실패한 오래된 행과 뒤의 정상 행을 모두 재시도한다. Kafka 확인 뒤 DB 표시 전에 장애가 나면 같은 로그 ID로 다시 발행될 수 있다.
+- 재생 결과의 Kafka 버퍼 대기는 기본 3초로 제한하고 기록·종료 I/O를 이벤트 루프 밖에서 수행한다. 종료 때 모든 요청과 진행 중 기록을 정리한 뒤 파일·Kafka 출력을 닫는다. 이미 끝난 작업의 예외도 성공으로 숨기지 않는다.

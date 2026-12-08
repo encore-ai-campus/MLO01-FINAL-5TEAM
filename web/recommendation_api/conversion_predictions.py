@@ -1,6 +1,7 @@
 """Accept one v2 prediction request and commit its original result exactly once."""
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -11,6 +12,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
+from confluent_kafka import KafkaException
 from fastapi import APIRouter, HTTPException, Request, Response
 from psycopg import Error as DatabaseError
 from psycopg.errors import UniqueViolation
@@ -201,8 +203,11 @@ _LOOKUP = """
     FROM conversion.prediction
     WHERE source = %(source)s AND {run_predicate} AND event_id = %(event_id)s
 """
-_PENDING = _LOOKUP.split('    WHERE source =', 1)[0] + """
+_PENDING = _LOOKUP.split('    WHERE source =', 1)[0].replace(
+    'published_at\n', 'published_at, created_at\n'
+) + """
     WHERE published_at IS NULL AND source <> 'test' AND created_at <= %s
+    {after_predicate}
     ORDER BY created_at, prediction_id
     LIMIT 1 FOR UPDATE SKIP LOCKED
 """
@@ -357,10 +362,14 @@ def create_kafka_feedback_publisher(bootstrap_servers, *, producer_cls=None):
 
     def _send(topic, key, wire):
         encoded_key = key.encode('utf-8') if isinstance(key, str) else key
-        if has_poll:
-            _send_with_poll(topic, encoded_key, wire)
-        else:
-            _send_with_flush(topic, encoded_key, wire)
+        try:
+            if has_poll:
+                _send_with_poll(topic, encoded_key, wire)
+            else:
+                _send_with_flush(topic, encoded_key, wire)
+        except (KafkaException, BufferError) as exc:
+            # Synchronous enqueue failures use the same retry path as ACK failures.
+            raise OSError('Kafka feedback enqueue failed') from exc
 
     async def publish(topic, key, message):
         wire = json.dumps(message, ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -377,8 +386,19 @@ async def save(request, fields, raw_inputs, *, deadline=None):
     if deadline is None:
         deadline = request_deadline(request, 5)
 
+    # A committed duplicate does not depend on the model loader. For a new
+    # prediction, retain the first model (including None) across DB retries.
+    not_loaded = object()
+    model = not_loaded
+
+    async def request_model():
+        nonlocal model
+        if model is not_loaded:
+            model = await state.conversion_models.get()
+        return model
+
     async def save_once():
-        return await _save_prediction(request, fields, raw_inputs)
+        return await _save_prediction(request, fields, raw_inputs, request_model)
 
     feedback_row = await retry_database(save_once, deadline=deadline)
     if feedback_row['source'] != 'test' and feedback_row['published_at'] is None:
@@ -397,7 +417,7 @@ async def save(request, fields, raw_inputs, *, deadline=None):
     return {key: feedback_row[key] for key in RESPONSE}
 
 
-async def _save_prediction(request, fields, raw_inputs):
+async def _save_prediction(request, fields, raw_inputs, request_model):
     state = request.app.state
     feedback_row = None
     async with database_connection(state.conversion_pool) as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
@@ -405,7 +425,7 @@ async def _save_prediction(request, fields, raw_inputs):
         if previous is None:
             if not valid_source_identity(fields):
                 raise HTTPException(422, 'Invalid prediction source identifiers')
-            model = await state.conversion_models.get()
+            model = await request_model()
             if model is None:
                 raise HTTPException(503, 'Conversion model unavailable')
             row = {**prediction(model, fields, raw_inputs), 'coupon_shown': False,
@@ -441,49 +461,74 @@ async def _save_prediction(request, fields, raw_inputs):
     return feedback_row
 
 
-async def recover_feedback(pool, publish, *, min_age_seconds=5, limit=20):
-    """Republish committed rows with no ACK marker, bounded to one batch.
+@dataclass
+class FeedbackRecoveryProgress:
+    # Rotate through old rows across batches, including rows that failed to send.
+    # The database remains the durable queue; a restart begins at its oldest row.
+    after: tuple[datetime, str] | None = None
+    cutoff: datetime | None = None
 
-    Each worker locks one old row at a time; another recovery worker skips it.
-    A crash after Kafka ACK can repeat a message, retaining the original log ID
-    and snapshot so the downstream consumer can remove duplicates.
+
+async def recover_feedback(pool, publish, *, min_age_seconds=5, limit=20, progress=None):
+    """Republish committed rows without ACK markers, retaining failed rows.
+
+    Each worker locks one row at a time; another worker skips it. The cursor
+    moves past a failed row so an oversized record cannot starve later rows.
+    At the end of a pass it wraps to retry failures with their original log IDs.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=min_age_seconds)
+    if progress is None:
+        progress = FeedbackRecoveryProgress()
+    if progress.cutoff is None:
+        # New arrivals belong to the next pass, so a busy stream cannot prevent
+        # us from returning to an older record once Kafka recovers.
+        progress.cutoff = datetime.now(timezone.utc) - timedelta(seconds=min_age_seconds)
+    cutoff = progress.cutoff
     recovered = 0
     for _ in range(limit):
         async with database_connection(pool) as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_PENDING, (cutoff,))
+            predicate = 'AND (created_at, prediction_id) > (%s, %s)' if progress.after else ''
+            params = (cutoff, *progress.after) if progress.after else (cutoff,)
+            await cur.execute(_PENDING.format(after_predicate=predicate), params)
             row = await cur.fetchone()
             if row is None:
+                progress.after = None
+                progress.cutoff = None
                 break
-            await publish('rec_feedback', feedback_key(row), feedback_message(row))
+            progress.after = (row['created_at'], row['prediction_id'])
+            try:
+                await publish('rec_feedback', feedback_key(row), feedback_message(row))
+            except (KafkaException, OSError, ValueError, TypeError) as exc:
+                logger.warning('conversion feedback deferred prediction_id=%s reason=%s',
+                               row['prediction_id'], type(exc).__name__)
+                continue
             await cur.execute(_PUBLISHED, (row['prediction_id'],))
         recovered += 1
     return recovered
 
 
 async def feedback_recovery(pool, publish):
+    progress = FeedbackRecoveryProgress()
     while True:
         try:
-            recovered = await recover_feedback(pool, publish)
+            recovered = await recover_feedback(pool, publish, progress=progress)
             if recovered:
                 logger.info('conversion feedback recovered=%d', recovered)
-        except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
+        except (DatabaseError, PoolTimeout, TimeoutError, OSError, KafkaException) as exc:
             logger.warning('conversion feedback recovery unavailable reason=%s', type(exc).__name__)
         await asyncio.sleep(1)
 
 
 @router.post('/internal/conversion-predictions')
 async def predict_conversion(request: Request, response: Response):
+    deadline = request_deadline(request, 5)
     try:
-        body = normalize_message(await request.json())
-        event = Event.model_validate(body)
-    except (ValidationError, ValueError, RecursionError) as exc:
-        raise HTTPException(422, 'Invalid prediction request envelope') from exc
-    fields = request_fields(body, event)
-    try:
-        deadline = request_deadline(request, 5)
         async with asyncio.timeout_at(deadline):
+            try:
+                body = normalize_message(await request.json())
+                event = Event.model_validate(body)
+            except (ValidationError, ValueError, RecursionError) as exc:
+                raise HTTPException(422, 'Invalid prediction request envelope') from exc
+            fields = request_fields(body, event)
             result = await save(request, fields, body.get('inputs'), deadline=deadline)
             response.headers['X-Conversion-Input-Conflict'] = (
                 'true' if request.state.conversion_input_conflict else 'false')

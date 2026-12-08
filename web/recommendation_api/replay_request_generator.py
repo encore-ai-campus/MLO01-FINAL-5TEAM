@@ -376,11 +376,14 @@ class JsonlRecordSink:
 class KafkaRecordSink:
     """Publish replay recommendation records to a dedicated Kafka topic (never rec_feedback)."""
 
-    def __init__(self, bootstrap_servers: str, topic: str, *, producer: Any = None):
+    def __init__(self, bootstrap_servers: str, topic: str, *, producer: Any = None, enqueue_timeout_s: float = 3.0):
         if not topic or not topic.strip():
             raise ValueError("Output Kafka topic must not be empty")
         if topic.strip() == FORBIDDEN_FEEDBACK_TOPIC:
             raise ValueError("Replay recommendation records must not be written to rec_feedback")
+        if not 0 < enqueue_timeout_s < float("inf"):
+            raise ValueError("Kafka enqueue timeout must be finite and positive")
+        self.enqueue_timeout_s = enqueue_timeout_s
         self.topic = topic.strip()
         if producer is None:
             from confluent_kafka import Producer
@@ -403,12 +406,16 @@ class KafkaRecordSink:
     def write(self, record: dict[str, Any]) -> None:
         key = str(record["user_id"]).encode("utf-8")
         value = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        deadline = monotonic() + self.enqueue_timeout_s
         while True:
             try:
                 self.producer.produce(self.topic, key=key, value=value, on_delivery=self._on_delivery)
                 break
             except BufferError:
-                self.producer.poll(0.05)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Kafka output queue remained full") from None
+                self.producer.poll(min(0.05, remaining))
         self.producer.poll(0)
         self.written += 1
 
@@ -479,6 +486,7 @@ class ReplayRequestGenerator:
         self.inflight: set[asyncio.Task[Any]] = set()
         self._seen_event_ids: set[str] = set()
         self._closed = False
+        self._task_error: BaseException | None = None
 
         self.input_events_seen = 0
         self.passed_replay_events = 0
@@ -536,10 +544,34 @@ class ReplayRequestGenerator:
         self._seen_event_ids.add(event.event_id)
         self.sampled_view_events += 1
         await self._semaphore.acquire()
+        if self._closed:
+            self._semaphore.release()
+            raise RuntimeError("Cannot submit events after generator close")
         task = asyncio.create_task(self._run_one(event))
         self.inflight.add(task)
-        task.add_done_callback(self.inflight.discard)
+        task.add_done_callback(self._task_done)
         return True
+
+    def _task_done(self, task: asyncio.Task[Any]) -> None:
+        self.inflight.discard(task)
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None and self._task_error is None:
+                self._task_error = error
+
+    async def _finish_sink_operation(self, operation, *args):
+        # Native writes cannot be stopped by cancelling the awaiting coroutine.
+        # Retain the task and defer cancellation until it releases the sink.
+        worker = asyncio.create_task(asyncio.to_thread(operation, *args))
+        cancelled = None
+        while True:
+            try:
+                await asyncio.shield(worker)
+                return cancelled
+            except asyncio.CancelledError as exc:
+                if worker.cancelled():
+                    raise
+                cancelled = exc
 
     async def _run_one(self, event: CleanViewEvent) -> None:
         try:
@@ -587,7 +619,7 @@ class ReplayRequestGenerator:
                 elapsed_ms=elapsed_ms,
             )
             async with self._write_lock:
-                self.sink.write(record)
+                cancelled = await self._finish_sink_operation(self.sink.write, record)
                 self.records_written += 1
 
             if record["status"] == "error":
@@ -607,26 +639,48 @@ class ReplayRequestGenerator:
                     self.fallback_reasons[str(record.get("fallback_reason") or "unknown")] += 1
                 else:
                     self.personalized_count += 1
+            if cancelled is not None:
+                raise cancelled
         finally:
             self._semaphore.release()
 
     async def drain(self, timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S) -> int:
-        """Wait for all currently inflight recommendation requests before shutdown."""
+        """Settle every peer before surfacing a task failure or timeout."""
         pending = list(self.inflight)
         self.drained_inflight_at_close += len(pending)
-        if not pending:
-            return 0
-        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=False), timeout=timeout_s)
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout_s)
+            except BaseException:
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                raise
+        # A failed task may already have left inflight before shutdown began.
+        if self._task_error is not None:
+            raise self._task_error
         return len(pending)
 
     async def close(self, *, drain_timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S) -> dict[str, Any]:
-        """Stop new submissions, drain inflight requests, flush sinks, and return summary."""
+        """Stop submissions, settle requests and native writes, then close sinks."""
         self._closed = True
+        error = None
         try:
             await self.drain(timeout_s=drain_timeout_s)
-        finally:
-            self.pending_at_exit = len(self.inflight)
-            self.sink.close()
+        except BaseException as exc:
+            error = exc
+        self.pending_at_exit = sum(not task.done() for task in self.inflight)
+        try:
+            cancelled = await self._finish_sink_operation(self.sink.close)
+            if cancelled is not None:
+                raise cancelled
+        except BaseException as exc:
+            if error is None:
+                raise
+            logger.warning("replay sink close also failed: %s", type(exc).__name__)
+        if error is not None:
+            raise error
         return self.summary()
 
     def summary(self) -> dict[str, Any]:
