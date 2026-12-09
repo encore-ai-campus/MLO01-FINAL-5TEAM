@@ -1,8 +1,8 @@
 {
   "runtime_hashes": {
     "batch_runner.py": "515e587b6920ba463b863f443fb8be48754adc77a2d1eb95c9561f73a0c7e01a",
-    "code/fallback_popularity.py": "ea7d74c42f811fced4b218ee95fb340516f5d1e9c0af87fa245123d23336a814",
-    "code/publish_fallback_popularity.py": "0b85c1a31d6323a0eb321cb73df6818e2e424061c43b56c621924e9d06d2d5e7"
+    "code/fallback_popularity.py": "f847a2eb0dee04fb52613c03c64130e748cc669f05104246e68c6b44c1650ced",
+    "code/publish_fallback_popularity.py": "c02b4c5a0f18b33dca24e7a45fa76cf8ad1dcb12b441446701969bbbbcca4de0"
   },
   "controller_launcher_sha256": "46cd7bd6aa66a5c5e141b919d634efe7a429cedf4aa0073d397215f78090471a",
   "pipeline_deployments": {
@@ -48,5 +48,7 @@
   },
   "local_tests_passed": 11,
   "source_vm_matches": true,
-  "existing_streaming_deployments_unchanged": true
+  "existing_streaming_deployments_unchanged": true,
+  "line_endings_normalized_only": true,
+  "code_commit": "4743f4a98abc5e5bf7c34b6e1df769b163189152"
 }
