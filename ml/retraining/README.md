@@ -2,13 +2,13 @@
 
 두 모델의 교체 기준안과 유지·탈락 대조 검수는 [모델 교체 판정안](MODEL_REPLACEMENT_CRITERIA.md)을 따른다. 미확정 기준은 실행 설정에 적용하지 않으며, 실제 팀 리허설 결과와 구분한다.
 
-이 문서는 팀 Airflow 3.4.0 공통 DAG에 연결할 구매·추천 재학습 절차를 설명한다. 연결 함수는 `airflow_tasks.add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None)`다. 공통 DAG는 `PublishingWorker`로 ML 워커를 감싸고 `release_candidate=worker.release_candidate`를 전달한다. `claim_cutoff`는 기본값으로 두어 실제 마감 기록을 사용한다. ML은 학습·평가·후보 등록과 서비스 사전검증을 제공하고, 게시·잠금·복구는 기존 인프라 구현을 사용한다.
+이 문서는 팀 Airflow 3.4.0 공통 DAG에 연결할 구매·추천 재학습 절차를 설명한다. 연결 함수는 `airflow_tasks.add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None)`다. 공통 DAG는 `PublishingWorker`로 ML 처리 작업을 감싸고 `release_candidate=worker.release_candidate`를 전달한다. `claim_cutoff`는 기본값으로 두어 실제 마감 기록을 사용한다. ML은 학습·평가·후보 등록과 서비스 사전검증을 제공하고, 게시·잠금·복구는 기존 인프라 구현을 사용한다.
 
 ## 입력과 실행
 
 - 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. 성능 저하 감시 신호는 별도 경로다.
 - `run_id`는 카드의 실행 ID 규칙대로 영문·숫자·밑줄·하이픈만 허용한다. 두 모델 모두 입력 준비 전에 검사한다. 공통 DAG는 Airflow 실행 번호와 요청의 `run_id`가 같은지도 확인한다.
-- `request`에 `run_id, model, mode, current_version, sample_version, snapshot_id, delta_versions, cutoff_utc`를 담는다. 추천 실행에는 학습 소스의 전체 Git 커밋을 `code_version`으로 전달하거나 워커 이미지 빌드에서 기록한 `ML_TRAINING_GIT_COMMIT`을 제공한다. 두 값이 있으면 같아야 한다. 시작 단계에서 커밋을 고정하고 학습·비교에서도 확인한다. 누락, 짧은 해시 또는 불일치 시 중단한다. 직전 실행이 있으면 그 실행에서 확인한 `previous_cutoff_utc`도 전달한다. 이 값은 주기 검사에 사용하며, 워커가 이전 실행을 자동 조회하지 않는다. 각 워커는 시작 시 고정한 입력 표 버전과 공용 2%를 읽는다.
+- 일반 Delta 재생의 `request`에 `run_id, model, mode, current_version, sample_version, snapshot_id, delta_versions, cutoff_utc`를 담는다. 고정 공식 Parquet의 명시적인 demo 품질 계약은 아래 203번 절과 [공식 입력 준비](docs/FROZEN_INPUT_PREPARATION.md)를 따른다. 구매·추천 처리 작업에는 학습 소스의 전체 Git 커밋을 `code_version`으로 전달하거나 처리 작업 이미지 빌드에서 기록한 `ML_TRAINING_GIT_COMMIT`을 제공한다. 두 값이 있으면 같아야 한다. 시작 단계에서 커밋을 고정하고 학습·비교에서도 확인한다. 누락, 짧은 해시 또는 불일치 시 중단한다. 직전 실행이 있으면 그 실행에서 확인한 `previous_cutoff_utc`도 전달한다. 이 값은 주기 검사에 사용하며, 처리 작업이 이전 실행을 자동 조회하지 않는다. 각 처리 작업은 시작 시 고정한 입력 표 버전과 공용 2%를 읽는다.
 - 데이터 담당의 `data-pipeline/data09/events_contract.yaml`에는 팀 dev `24ad16bf` 기준 필수 검사 10개가 정의돼 있다. 같은 폴더의 `quality_gate.py`가 실제 검사명 집합과 수행 건수, 통과·실패 합계를 계약과 대조한다. 수행 건수가 10이어도 필수 검사 하나가 빠지고 다른 검사가 중복되면 `missing_check`로 기록하고 하위 실행을 차단한다.
 - ML 첫 태스크는 품질 감사 결과인 `audit`에서 `status=pass`, `downstream_allowed=true`, `evaluated_checks`가 1 이상, `passed_checks`가 수행 건수와 동일, `failed_checks=0`인지 검사한다. 공통 DAG는 같은 `run_id`·`snapshot_id`·시도의 감사 행을 읽어 전달한다. 감사 행의 `delta_versions`는 실제 검사한 표 이름과 0 이상 정수 버전의 매핑이다. 예를 들어 `{"silver_behavior": 0}`은 정제 행동 표의 버전 0을 뜻한다. 감사와 학습 요청의 표·버전이 전부 일치해야 진행한다. 단일 `delta_version`만 제공되거나 매핑이 누락되면 ML은 어떤 입력이 잘못됐는지 표시하고 중단한다.
 - 감사 결과 저장 형식은 데이터 PR #141에서 맞춘다. 데이터 담당이 실제 감사를 거쳐 파일로 내보낸 원천 Delta 표와 각 버전을 확인한 뒤 공통 DAG에서 넘긴 감사 행과 대조한다. 추천 입력 어댑터는 Delta를 직접 열지 않고 해시가 고정된 행동·요청 Parquet 또는 JSONL과 명세를 읽는다. 정제 행동 외에 세션 피처 이력(`gold_session_feature`) 등 다른 Delta 표로 내보내기를 만들었으면 감사 대상에 포함할지 팀과 확인한다. 176번 구매 단독 시험도 파일 내보내기를 사용하며 실제 구매 정답표의 팀 연결은 203번에서 검증한다.
@@ -31,7 +31,7 @@
 
 팀 검증은 다음 순서로 진행한다. 같은 실행의 감사 객체·정제 행동·요청과 구매 정답·관심 목록의 실제 게시 시각을 먼저 확보한다. ML이 받은 자료로 입력 명세와 체크섬을 구성한 뒤, 기존 마감 기록과 충돌하지 않는지 조회하고 공통 Airflow에서 실행한다. 품질 실패 시 중단, 복원 후 재시도 시 재교체 없음, 새 재생 첫 학습의 진행 여부를 실행 ID·태스크 상태·로그로 남긴다. 자료나 팀 실행 결과가 없으면 해당 항목은 미확인으로 둔다. 구매의 실제 정답표를 공통 DAG에 연결하는 작업은 203번 범위다.
 
-| 단계 | 워커가 제공하는 값 또는 동작 |
+| 단계 | 처리 작업이 제공하는 값 또는 동작 |
 |---|---|
 | 입력 고정 | `training_input(context)`가 돌려준 `snapshot_id`와 표별 `delta_versions`가 요청과 일치해야 한다. 표 버전은 0 이상의 정수이며 `true`나 `1.0`은 거부한다. 표본 버전도 요청과 일치해야 하고 비율은 공용 2%다. 최신 학습 행동 시각과 구매의 최신 정답 확정 시각은 모두 마감 미만이어야 한다. |
 | 모델 생성 | 추천은 `build_relations(context, selected)` 후 `train(context, selected, retriever)`로 LightGBM을 학습한다. 구매는 `retriever=None`으로 로지스틱 회귀를 학습한다. 결과는 변경 불가능한 후보 버전 ID다. |
@@ -44,7 +44,7 @@
 
 ## 추천 학습과 비교
 
-### ML 워커 생성과 담당 경계
+### ML 처리 작업 생성과 담당 경계
 
 공통 DAG의 `MLO_TRAINING_WORKER`에는 `ml.retraining.recommendation_worker:create_worker`를 지정한다. 생성 함수는 설정만 읽고, 실제 태스크에서 처음 사용할 때 ML 입력 어댑터를 만든다. DAG를 읽는 시점에는 DB 연결·학습·등록을 하지 않는다.
 
@@ -53,28 +53,28 @@
 | `ML_RECOMMENDATION_INPUT_FACTORY` | 고정 파일을 읽는 ML 어댑터는 `ml.retraining.recommendation_inputs:create_inputs`를 지정한다. 가상 시험용 어댑터를 팀 입력으로 지정하지 않는다. |
 | `ML_RECOMMENDATION_INPUT_MANIFEST`, `ML_RECOMMENDATION_INPUT_SHA256` | 실행할 입력 명세 JSON의 경로와 SHA-256. 실제 입력과 실행 요청의 스냅샷·표 버전·표본·마감·현재 모델을 대조한다. |
 | `ML_RETRAINING_OUTPUT_ROOT` | 태스크가 함께 읽는 실행 결과의 절대 경로. 아래에 `run_id/rec_model/`을 만든다. |
-| `REC_POSTGRES_DSN` | 기존 49번 관계표 적재·검수 함수와 인프라의 ready 확인 함수가 사용하는 팀 접속 설정. |
+| `REC_POSTGRES_DSN` | 기존 49번 상품 관계 테이블 적재·검수 함수와 인프라의 ready 확인 함수가 사용하는 팀 접속 설정. |
 | `MODEL_BUCKET`, `MODEL_PREFIX` | 기존 인프라와 같은 모델 버킷·접두 경로. ML의 모델별 학습 마감 기록도 이 위치를 사용한다. |
 | `MLFLOW_TRACKING_URI`, `MLFLOW_EXPERIMENT_ID` | 기존 ML 등록 함수가 사용할 등록 서버·실험 번호. 인증 설정은 실행 환경에서 제공한다. |
-| `ML_CONVERSION_WORKER_FACTORY` | 구매 공통 연결을 함께 실행할 때 사용하는 별도 ML 워커 생성 함수. 미설정이면 구매 태스크는 오류로 중단하며 추천 워커로 대신 처리하지 않는다. 구매 실제 공통 연결은 203번 범위다. |
+| `ML_CONVERSION_WORKER_FACTORY` | 구매 연결은 `ml.retraining.conversion_worker:create_worker`를 지정한다. 미설정이면 구매 태스크는 오류로 중단한다. 실제 팀 입력·DAG 연결은 미확인이다. |
 
 입력 어댑터는 **ML 담당 코드**다. 데이터 담당이 제공한 스냅샷·세션 이력·정답을 읽고 아래 ML 호출 형식으로 연결한다. 데이터 생성·정답 판정·DB 스키마·Airflow 배포를 이 어댑터에서 재구현하지 않는다. 아래 기존 요청 공급 함수 외에 다음 메서드가 필요하다.
 
 | 메서드 | 제공 내용 |
 |---|---|
-| `training_input(context)` | 기존 입력 검증 필드, `sample_user_list_sha256`, 관계표 생성에 쓰는 자료 명세 해시 `relation_data_version`. |
+| `training_input(context)` | 기존 입력 검증 필드, `sample_user_list_sha256`, 상품 관계 테이블 생성에 쓰는 자료 명세 해시 `relation_data_version`. |
 | `publication(context)` | 미리 정한 새 `deploy_version`, 입력 정의 `feature_version`, 학습·호출에 공통으로 쓸 `policy`. 배포 번호를 학습 결과 해시로 대체하지 않는다. |
-| `build_relations(context, selected, output)` | 고정된 입력과 마감으로 기존 관계표 생성기를 호출하고 원본 CSV·JSON·명세·생성 기록이 있는 폴더를 반환한다. 재시도에는 같은 원본을 사용한다. |
+| `build_relations(context, selected, output)` | 고정된 입력과 마감으로 기존 상품 관계 테이블 생성기를 호출하고 원본 CSV·JSON·명세·생성 기록이 있는 폴더를 반환한다. 재시도에는 같은 원본을 사용한다. |
 | `live_feature_version(context)` | 현재 실시간 입력의 실제 정의 버전. 후보의 버전으로 대신 채우지 않는다. |
 | `serving_validation_passed(context, candidate, registration)` | 해당 후보에 대한 서비스 사전검증 결과. 명시적인 `True`일 때만 통과하며, 미확인을 통과로 바꾸지 않는다. |
 
 추천 비교 평가는 상위 10개를 기준으로 한다. 게시할 `policy.json`의 `recommendation_limit`이 정수 10일 때만 진행한다. 값이 빠졌거나 다르면 입력 준비에서 중단한다. 중간 단계부터 다시 실행할 때도 저장된 정책을 관계표 생성과 학습·비교 전에 확인한다.
 
-워커는 원본 관계표의 입력·마감·체크섬을 확인한 뒤 `ml.rec_model.load_postgres_relations.load_relations`를 호출한다. 이 함수의 ready 검수 결과가 맞아야 학습한다. 요청의 후보·입력 18개는 아래 기존 학습·호출 재구성 검사도 통과해야 한다. 요청별 정책이 게시할 `policy.json`과 다르면 학습을 중단한다.
+처리 작업은 원본 상품 관계 테이블의 입력·마감·체크섬을 확인한 뒤 `ml.rec_model.load_postgres_relations.load_relations`를 호출한다. 이 함수의 ready 검수 결과가 맞아야 학습한다. 요청의 후보·입력 18개는 아래 기존 학습·호출 재구성 검사도 통과해야 한다. 요청별 정책이 게시할 `policy.json`과 다르면 학습을 중단한다.
 
-출력은 기존 `candidate/`, `evaluation/`에 실행 요청·선정 근거·관계표 검수·배포 버전 연결 기록을 더한 구조다. 학습 결과의 내용 해시와 `rec-날짜-순번` 배포 버전을 따로 보존한다. 세 비교를 통과한 후보만 기존 `ml.trial_registry.register_trial` 형식으로 묶어 등록한다. 자료가 부족하거나 판정이 보류되면 등록하지 않는다.
+출력은 기존 `candidate/`, `evaluation/`에 실행 요청·선정 근거·상품 관계 테이블 검수·배포 버전 연결 기록을 더한 구조다. 학습 결과의 내용 해시와 `rec-날짜-순번` 배포 버전을 따로 보존한다. 세 비교를 통과한 후보만 기존 `ml.trial_registry.register_trial` 형식으로 묶어 등록한다. 자료가 부족하거나 판정이 보류되면 등록하지 않는다.
 
-등록 대상에는 순위 모델과 CF 관계표가 함께 들어간다. `registration-inputs.json`은 같은 스냅샷·표본·마감의 근거를 대조한 뒤 순위 학습, 조기종료, CF 생성에 실제로 쓰인 마지막 행동 시각을 각각 기록한다. 등록 태그에는 이 세 시각 중 마지막 값을 쓰고 독립 평가의 행동은 포함하지 않는다. 순위 학습만의 시각을 담은 원본 `candidate/training.json`은 바꾸지 않는다. 이 구분은 용어집의 마지막 원본 입력 시각을 묶음의 구성요소에 적용한 것이며, 새 PM 합의를 뜻하지 않는다. 기존 DB·MLflow 시각 일치 검사는 유지하므로 검증된 관계표 시각과 등록 시각이 다르면 중단한다.
+등록 대상에는 순위 모델과 CF 상품 관계 테이블이 함께 들어간다. `registration-inputs.json`은 같은 스냅샷·표본·마감의 근거를 대조한 뒤 순위 학습, 조기종료, CF 생성에 실제로 쓰인 마지막 행동 시각을 각각 기록한다. 등록 태그에는 이 세 시각 중 마지막 값을 쓰고 독립 평가의 행동은 포함하지 않는다. 순위 학습만의 시각을 담은 원본 `candidate/training.json`은 바꾸지 않는다. 이 구분은 용어집의 마지막 원본 입력 시각을 묶음의 구성요소에 적용한 것이며, 새 PM 합의를 뜻하지 않는다. 기존 DB·MLflow 시각 일치 검사는 유지하므로 검증된 상품 관계 테이블 시각과 등록 시각이 다르면 중단한다.
 
 실행 요청·선정·검수 기록은 같은 파일시스템의 임시 파일을 완성하고 동기화한 뒤 원자적으로 공개한다. 중단으로 부분 JSON을 공개하거나, 동시 실행이 다른 값을 덮어쓰지 않는다. 이미 존재하는 기록이 손상됐거나 값이 다르면 중단하며 자동으로 고쳐 쓰지 않는다.
 
@@ -82,7 +82,7 @@
 
 추천 재학습은 기존 추천 버전과 비교 묶음을 요구한다. 최초 추천 모델은 177번의 공식 학습·평가 뒤 202번에서 등록하고 현재 버전 파일로 API 로딩을 확인한다. 이후 176번의 팀 추천 재학습 시험을 실행한다.
 
-추천 서비스 사전검증은 기존 게시기의 `current()`로 실제 현재 버전 파일을 읽는다. 배포 번호가 요청의 `current_version`과 같고, 현재 묶음·후보·실시간 입력의 피처 정의 버전이 같아야 검수를 진행한다. 현재 버전이나 정의 버전이 없거나 다르면 교체를 보류한다. 구매 실제 워커의 같은 계약 확인은 203번에 남아 있다.
+추천 서비스 사전검증은 기존 게시기의 `current()`로 실제 현재 버전 파일을 읽는다. 배포 번호가 요청의 `current_version`과 같고, 현재 묶음·후보·실시간 입력의 피처 정의 버전이 같아야 검수를 진행한다. 현재 버전이나 정의 버전이 없거나 다르면 교체를 보류한다. 구매 처리 작업도 같은 현재 버전·피처 정의를 검사하며, 실제 팀 환경 확인은 203번에 남아 있다.
 
 ### 고정 파일을 읽는 ML 입력 어댑터
 
@@ -92,14 +92,14 @@
 
 | 명세 항목 | 읽는 내용 |
 |---|---|
-| `binding`, `selection` | 기존 `training_input`의 스냅샷·실제 Delta 표 버전·표본·마감·현재 모델 및 마지막 학습 행동 시각. `selection`에는 공용 사용자 명단 내용의 SHA-256도 기록한다. |
+| `binding`, `selection` | 기존 `training_input`의 스냅샷·실제 Delta 테이블 버전·표본·마감·현재 모델 및 마지막 학습 행동 시각. `selection`에는 공용 사용자 명단 내용의 SHA-256도 기록한다. |
 | `sample_manifest` | 기존 공용 2% 명세(`version`, `tiers` 형식)의 `path`, `sha256`. 연결된 사용자 목록도 기존 `team_users`로 검수한다. |
 | `events`, `requests` | 각각 Parquet 또는 JSONL 파일의 `path`, `sha256`. 상대 경로는 이 명세의 위치를 기준으로 한다. 파일 이름·수정 시각 대신 실제 내용 해시를 확인한다. |
 | `publication` | 새 배포 버전, 입력 정의 버전, 공통 학습·호출 정책. |
-| `relations` | 당시 사용한 관계표 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`. 준비 정각의 요청에는 사용하지 않는다. |
+| `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`. 준비 정각의 요청에는 사용하지 않는다. |
 | `interest_batches` | 제공된 배치별 `cutoff_utc`, `available_at_utc`. 빈 목록은 배치가 없던 것으로 확인된 경우에만 쓴다. |
 | `validation_start_utc`, `evaluation_period_utc` | 학습·조기종료 경계와 독립 평가 구간. 기존 단계의 마감·12월 제외·시연 6시간 검사를 그대로 적용한다. |
-| `candidate_relation_ready_at_utc` | 고정 평가에서 비교할 새 관계표의 재생 시각상 사용 가능 시각. 실제 PostgreSQL ready 확인 시각과 별개이며 임의로 마감 시각을 복사하지 않는다. |
+| `candidate_relation_ready_at_utc` | 고정 평가에서 비교할 새 상품 관계 테이블의 재생 시각상 사용 가능 시각. 실제 PostgreSQL ready 확인 시각과 별개이며 임의로 마감 시각을 복사하지 않는다. |
 | `current_bundle` | 현재 `version`, `mode`, `retriever_version`, `ready_at_utc`. `hybrid`이면 `ranker`의 경로·SHA-256도 필요하다. |
 | `serving_check_path` | 등록 후 서비스 검수 결과 파일의 위치. 미지정·파일 없음이면 통과하지 않는다. `run_id`, `rec_model_version`, `retriever_version`, `live_feature_version`, `status`, `checked_at_utc`를 대조한다. 실제 서비스 검수 수행 자체를 대신하지 않는다. |
 
@@ -109,36 +109,36 @@ Spark Parquet는 UTC 열도 시간대 표시 없는 timestamp로 내보낼 수 �
 
 요청 파일은 `request_id`, 연결할 `event_id`, `session_id`, `user_id`, `split`(`training`·`validation`·`evaluation`), `visible_event_count`, `read_at_utc`, `truth_final_at_utc`, `eligible_purchase_ids`, `last_raw_session_event_utc`, `browser_purchase_ids`, `retriever_version`을 사용한다. `visible_event_count`는 해당 요청에서 실제로 읽을 수 있던 이벤트 파일의 앞부분 길이로, 같은 시각의 뒤 행동까지 섞지 않기 위한 값이다. 정답·브라우저 구매 목록은 명시적인 배열로 받아야 한다. 요청 ID와 행동 ID를 같은 값으로 덮어쓰지 않는다.
 
-어댑터는 행동 이력과 관계표를 한 번만 보관하고 요청별로 정확한 이력 범위를 참조한다. `request_replay.py`가 이력 범위 순서로 상태를 갱신하며 기존 `reconstruct_prior_interest`, `request_team_candidates`, 가격 정책과 순위 보조 입력 계산을 사용한다. 학습에 전달하는 요청 순서는 원래 파일 순서로 복원한다. 검수 경로는 별도 재생 상태로 후보·순서·출처·입력 18개를 대조한다. 기존 전체 이력 재구성과의 경계 시험 및 저장 모델 해시 일치 시험을 유지한다. 파일 내용은 캐시 사용 전과 단계 종료에도 SHA-256으로 재확인한다.
+어댑터는 행동 이력과 상품 관계 테이블을 한 번만 보관하고 요청별로 정확한 이력 범위를 참조한다. `request_replay.py`가 이력 범위 순서로 상태를 갱신하며 기존 `reconstruct_prior_interest`, `request_team_candidates`, 가격 정책과 순위 보조 입력 계산을 사용한다. 학습에 전달하는 요청 순서는 원래 파일 순서로 복원한다. 검수 경로는 별도 재생 상태로 후보·순서·출처·입력 18개를 대조한다. 기존 전체 이력 재구성과의 경계 시험 및 저장 모델 해시 일치 시험을 유지한다. 파일 내용은 캐시 사용 전과 단계 종료에도 SHA-256으로 재확인한다.
 
-입력 근거는 `ml-event-prefix-v2` 형식으로 이력 범위 해시·요청 행동·정책·관계표·배치·읽기 시각을 묶는다. 이전 `inline-json-v1`과 해시 형식이 다르므로 기존 학습 증빙을 같은 값으로 간주하지 않는다. 후보·입력·모델 값이 같더라도 증빙 형식이 달라지면 새 실행 폴더를 사용한다.
+입력 근거는 `ml-event-prefix-v2` 형식으로 이력 범위 해시·요청 행동·정책·상품 관계 테이블·배치·읽기 시각을 묶는다. 이전 `inline-json-v1`과 해시 형식이 다르므로 기존 학습 증빙을 같은 값으로 간주하지 않는다. 후보·입력·모델 값이 같더라도 증빙 형식이 달라지면 새 실행 폴더를 사용한다.
 
-관계표는 기존 `reco.cf.fit`을 호출해 49번 적재 형식으로 내보내며 `serving.sqlite`를 만들지 않는다. 새 ML 내보내기의 `cf-ml-` 버전은 입력 명세·정책·마감·실제 CF 사용 기록·관계 내용의 해시를 포함한다. 관계 내용이 같아도 실제 입력이나 마지막 행동이 다르면 버전을 구분한다. `ml/rec_model/relation_provenance.py`가 이 형식을 확인하며 기존 48·49번 내보내기 형식도 계속 읽는다. 입력·정책·마감이 같은 재시도에서는 기존 결과를 검수해 재사용한다. 내보내기 직후 중단된 경우에도 같은 파일인지 확인한 뒤 이어간다.
+상품 관계 테이블은 기존 `reco.cf.fit`을 호출해 49번 적재 형식으로 내보내며 `serving.sqlite`를 만들지 않는다. 새 ML 내보내기의 `cf-ml-` 버전은 입력 명세·정책·마감·실제 CF 사용 기록·관계 내용의 해시를 포함한다. 관계 내용이 같아도 실제 입력이나 마지막 행동이 다르면 버전을 구분한다. `ml/rec_model/relation_provenance.py`가 이 형식을 확인하며 기존 48·49번 내보내기 형식도 계속 읽는다. 입력·정책·마감이 같은 재시도에서는 기존 결과를 검수해 재사용한다. 내보내기 직후 중단된 경우에도 같은 파일인지 확인한 뒤 이어간다.
 
 `tests/test_recommendation_inputs.py`는 실행 명세와 파일을 만드는 가상 예제를 포함한다. 공식 인계 ZIP의 후보별 특징 표만으로 세션 이력·정답 확정 시각·실제 읽기 시점까지 검증됐다고 간주하지 않는다. 이 근거를 갖춘 실제 입력으로 전체 연결을 확인하기 전에는 팀 입력 연결이 완료된 것으로 보고하지 않는다.
 
-ML 워커에서 `RecommendationStages(run_directory, provider, layout="dev")`의 `train`과 `compare`를 위 두 콜백으로 사용한다. 두 태스크가 같은 실행 전용 저장 위치를 읽어야 한다. 현재 제출 워커와 고정 파일 어댑터는 `layout="dev"`를 사용하며, 53번의 `ml.rec_model.ranking_training.fit_ranker`와 52번의 `ml.rec_model.evaluation.comparison`을 호출한다. 팀 dev의 53번 코드가 사용하는 기존 `reco` 모듈은 ML 워커의 Python 경로에 `data-pipeline/`을 추가해 읽는다.
+ML 처리 작업에서 `RecommendationStages(run_directory, provider, layout="dev")`의 `train`과 `compare`를 위 두 콜백으로 사용한다. 두 태스크가 같은 실행 전용 저장 위치를 읽어야 한다. 현재 제출 처리 작업과 고정 파일 어댑터는 `layout="dev"`를 사용하며, 53번의 `ml.rec_model.ranking_training.fit_ranker`와 52번의 `ml.rec_model.evaluation.comparison`을 호출한다. 팀 dev의 53번 코드가 사용하는 기존 `reco` 모듈은 ML 처리 작업의 Python 경로에 `data-pipeline/`을 추가해 읽는다.
 
 | 제공 함수 | ML 단계에서 필요한 값 |
 |---|---|
 | `sample_users(context)` | 고정한 공용 2% 사용자 ID 문자열 집합. 입력 준비 단계가 준 `sample_user_list_sha256`과 실제 명단을 대조한다. |
-| `fit_queries(context, selected)` | 53번 형식의 학습·조기종료 요청 묶음과 둘을 나누는 UTC 시각. 아래 `team_input`과 `session_id`, 후보별 `sources`도 필수다. 각 요청은 당시 사용 가능했던 관계표 버전과 준비 시각, 실제 가격 0 결측 정책의 순서 있는 float32 입력 18개, 구매 정답과 이용 가능 시각을 담는다. 학습과 조기종료는 각각 자기 구간 종료 전에 확보한 정답만 쓴다. |
-| `current_bundle(context)` | 현재 버전, 준비 시각, 관계표 버전, 규칙 또는 혼합 순위. 혼합 순위에는 현재 모델 파일과 SHA-256도 필요하다. |
-| `evaluation_period(context)`, `evaluation_queries(context, old_relation, new_relation)` | 공급자가 판정 종료 시각을 정한다. 시연에서는 그 시각 직전 한 주기(T-RET-07, 현재 6시간)를 사용하며 구간의 시작은 학습 마감 이후 또는 정각이다. 이전·새 관계표의 요청 번호·사용자·구매 정답·시각을 대조하고 종료 전 정답이 확정된 요청을 평가한다. |
+| `fit_queries(context, selected)` | 53번 형식의 학습·조기종료 요청 묶음과 둘을 나누는 UTC 시각. 아래 `team_input`과 `session_id`, 후보별 `sources`도 필수다. 각 요청은 당시 사용 가능했던 상품 관계 테이블 버전과 준비 시각, 실제 가격 0 결측 정책의 순서 있는 float32 입력 18개, 구매 정답과 이용 가능 시각을 담는다. 학습과 조기종료는 각각 자기 구간 종료 전에 확보한 정답만 쓴다. |
+| `current_bundle(context)` | 현재 버전, 준비 시각, 상품 관계 테이블 버전, 규칙 또는 혼합 순위. 혼합 순위에는 현재 모델 파일과 SHA-256도 필요하다. |
+| `evaluation_period(context)`, `evaluation_queries(context, old_relation, new_relation)` | 공급자가 판정 종료 시각을 정한다. 시연에서는 그 시각 직전 한 주기(T-RET-07, 현재 6시간)를 사용하며 구간의 시작은 학습 마감 이후 또는 정각이다. 이전·새 상품 관계 테이블의 요청 번호·사용자·구매 정답·시각을 대조하고 종료 전 정답이 확정된 요청을 평가한다. |
 
-공급자는 각 학습·조기종료·평가 요청에 `team_input`을 제공한다. `rows`는 요청 당시 보이는 `(Event, session_id)` 목록 또는 공유 이력 범위이며 과거 관심·구매 이력을 포함한다. `config`는 고정 정책, `neighbors`는 해당 버전의 관계표 내용, `browser_purchases`는 당시 브라우저 구매 목록, `interest_batches`는 명시한 `InterestBatch(cutoff, available_at)` 목록이다. 홈 읽기라면 `feature_read_at`도 전달한다. 게시 시각을 임의로 UTC 자정으로 채우지 않는다. 고정 파일 어댑터는 `event_id`로 기준 행동을 찾고 요청 ID와 구분한다. 기존 직접 공급자에서 행동 ID를 요청 ID로 사용한 형식만 생략 시 호환한다. `as_of`는 행동 시각 또는 홈의 피처 읽기 시각이다.
+공급자는 각 학습·조기종료·평가 요청에 `team_input`을 제공한다. `rows`는 요청 당시 보이는 `(Event, session_id)` 목록 또는 공유 이력 범위이며 과거 관심·구매 이력을 포함한다. `config`는 고정 정책, `neighbors`는 해당 버전의 상품 관계 테이블 내용, `browser_purchases`는 당시 브라우저 구매 목록, `interest_batches`는 명시한 `InterestBatch(cutoff, available_at)` 목록이다. 홈 읽기라면 `feature_read_at`도 전달한다. 게시 시각을 임의로 UTC 자정으로 채우지 않는다. 고정 파일 어댑터는 `event_id`로 기준 행동을 찾고 요청 ID와 구분한다. 기존 직접 공급자에서 행동 ID를 요청 ID로 사용한 형식만 생략 시 호환한다. `as_of`는 행동 시각 또는 홈의 피처 읽기 시각이다.
 
 ML 단계는 공유 이력에 별도 재생 상태를 적용하거나 기존 목록 입력에 `prepare_team_training_request`를 적용해 입력을 다시 만든다. 양쪽 모두 호출용 `request_team_candidates`를 사용한다. 공급받은 후보 ID·순서·출처·입력 18개·순위 보조값이 재구성과 다르면 학습·평가를 중단한다. 원본 이력·배치 게시 시각·정책의 해시, 해시 형식, `input_route=team`, 실행 Git 커밋을 후보 기록에 연결한다. 원본 배열만 전달하는 이전 공급자는 거부한다. 이 검사는 공급 자료와 실제 팀 읽기 응답의 일치를 증명하지 않으며, 그 대조는 182·188번 연결에서 필요하다.
 
 학습·조기종료 구간에서 양성·음성 후보가 모두 있는 요청마다 공급자가 고정된 원본에서 구한 `last_raw_session_event_utc`를 전달한다. 이 시각은 요청 시각부터 구매 정답을 사용할 수 있게 된 시각 사이에 있어야 한다. `candidate/training.json`의 `input_timing`은 두 구간 각각의 마지막 요청 시각, 마지막 원본 행동 시각과 해당 요청 ID를 기록한다. `train_cutoff_time_utc`는 학습 구간에 쓰인 마지막 원본 행동 시각이다. 공급자가 요약한 `last_training_event_utc`와 다르거나 요청별 근거가 빠지면 후보를 만들지 않는다.
 
-평가 요청은 구간 시작 정각부터 포함한다. 구간이 학습 마감 정각에 시작해도 같은 규칙을 쓴다. 요청과 정답 확정은 모두 평가 종료 전에 있어야 하고, 비교에 쓰는 기존 모델과 각 관계표는 요청 전에 준비돼 있어야 한다.
+평가 요청은 구간 시작 정각부터 포함한다. 구간이 학습 마감 정각에 시작해도 같은 규칙을 쓴다. 요청과 정답 확정은 모두 평가 종료 전에 있어야 하고, 비교에 쓰는 기존 모델과 각 상품 관계 테이블은 요청 전에 준비돼 있어야 한다.
 
 평가 요청이 네 순위 파일 모두에서 0건이면 사용자 수 0·지표 및 신뢰구간 미산출을 기록하고 `defer`로 끝낸다. 현재 모델은 유지하며 등록·교체를 호출하지 않는다. 요청·사용자·정답이 서로 다르거나 한쪽 결과만 누락되면 오류다.
 
-세 비교는 이전·새 관계표에 같은 규칙을 적용한 결과, 새 관계표에서 규칙순과 LightGBM 결합 순위를 비교한 결과, 현재 서빙 조합과 새 조합을 비교한 결과다. 후보·순위 목록 네 벌과 사용자 단위 신뢰구간을 남긴다. 관계표 비교의 후보 파일은 결합 방식 비교의 기준 파일과, 결합 방식 비교의 후보 파일은 서빙 묶음 비교의 후보 파일과 SHA-256이 같아야 한다. 다른 결과를 섞은 보고서는 자료가 부족해도 등록 판정 전에 거부한다. 동일 입력으로 태스크를 재시도하면 요청 내용과 모델·평가 파일의 SHA-256을 확인한 뒤 기존 결과를 돌려준다. 재시도 중 입력이나 파일이 달라지면 중단한다.
+세 비교는 이전·새 상품 관계 테이블에 같은 규칙을 적용한 결과, 새 상품 관계 테이블에서 규칙순과 LightGBM 결합 순위를 비교한 결과, 현재 서빙 조합과 새 조합을 비교한 결과다. 후보·순위 목록 네 벌과 사용자 단위 신뢰구간을 남긴다. 상품 관계 테이블 비교의 후보 파일은 결합 방식 비교의 기준 파일과, 결합 방식 비교의 후보 파일은 서빙 묶음 비교의 후보 파일과 SHA-256이 같아야 한다. 다른 결과를 섞은 보고서는 자료가 부족해도 등록 판정 전에 거부한다. 동일 입력으로 태스크를 재시도하면 요청 내용과 모델·평가 파일의 SHA-256을 확인한 뒤 기존 결과를 돌려준다. 재시도 중 입력이나 파일이 달라지면 중단한다.
 
-실행 후 `candidate/ranker.txt`, 실제 마지막 학습 행동 시각·학습 Git 커밋·입력 및 모델 해시를 담은 `candidate/training.json`, `evaluation/report.json`이 생성된다. 팀 등록·서비스 배포는 이 단독 시험 이후에 검증한다. 팀의 Delta·세션별 읽기와 실제 관계표 공급은 170번 등 팀 구현에서 연결한다.
+실행 후 `candidate/ranker.txt`, 실제 마지막 학습 행동 시각·학습 Git 커밋·입력 및 모델 해시를 담은 `candidate/training.json`, `evaluation/report.json`이 생성된다. 팀 등록·서비스 배포는 이 단독 시험 이후에 검증한다. 팀의 Delta·세션별 읽기와 실제 상품 관계 테이블 공급은 170번 등 팀 구현에서 연결한다.
 
 ## 구매 단독 실행
 
@@ -146,7 +146,7 @@ ML 단계는 공유 이력에 별도 재생 상태를 적용하거나 기존 목
 
 단독 실행은 설정의 평가 구간과 현재·후보 모델 파일의 SHA-256으로 같은 검사를 한다. 요청에도 평가 구간을 지정했다면 설정과 일치해야 한다.
 
-ML 워커에서 아래 명령을 실행한다. 소표본 시험에서 로지스틱 후보를 실제로 학습·저장하고 불러와 기존 로지스틱·저장 LightGBM·장바구니 기준과 같은 행에서 비교했다. `candidate/report.json`, `evaluation/report.json`, `decision.json`이 새 출력 폴더에 함께 생긴다.
+ML 처리 작업에서 아래 명령을 실행한다. 소표본 시험에서 로지스틱 후보를 실제로 학습·저장하고 불러와 기존 로지스틱·저장 LightGBM·장바구니 기준과 같은 행에서 비교했다. `candidate/report.json`, `evaluation/report.json`, `decision.json`이 새 출력 폴더에 함께 생긴다.
 
 ```sh
 python -m ml.retraining.conversion_trial --spec run.json --snapshot team-export --samples sample/manifest.json --output run-output
@@ -154,44 +154,7 @@ python -m ml.retraining.conversion_trial --spec run.json --snapshot team-export 
 
 `run.json`에는 위의 `request`·`quality_audit`, 팀 내보내기 4개 파일의 `export_sha256`, `training`, `evaluation_period_utc`를 둔다. `training`에는 `training_period_utc`, `validation_period_utc`, `training_bps={"logistic":200}`, `validation_bps=200`을 넣는다. C는 팀 32번의 학습 설정값을 쓴다. `baseline_models`에는 `current.model`, 선택적인 `current.calibration`, `lightgbm.model`, `lightgbm.preprocessor`, `cart.rates`의 경로를 넣고 `baseline_sha256`의 같은 자리에 파일 해시를 넣는다. 학습과 설정 선택 구간은 고정 마감까지, 평가 구간은 마감 이후다. 실행 가능한 소표본 구성은 `tests/test_conversion_trial.py`에 있다.
 
-176번 단독 시험은 고정된 스냅샷의 정답을 읽는다. 실제 팀 정답표와 재생 실행 번호를 대조하는 경로는 203번에서 연결한다.
-
-## 검증과 실제 연결 범위
-
-`tests/test_publishing_contract.py`는 실제 인프라의 `PublishingWorker`를 읽어 후보 정리 콜백·게시 재시도·복원 후 재교체 방지를 대조한다. 외부 DB·등록 서버·HTTP와 Airflow 실행기는 모의하므로 이 시험 통과를 팀 Airflow 또는 실제 서비스 검증으로 보고하지 않는다. 실제 환경의 강제 종료 후 잠금 해제와 상태 전환은 188번에서 확인한다.
-
-`tests/test_steps.py`가 마감·표본·세 가지 추천 판정·구매 판정을 검사한다. `tests/test_cutoff_claims.py`는 모의 S3에 실제 `put_once`를 호출해 마감 중복·입력 변경·재시도·동시 기록을 검사한다. 실제 팀 S3의 영속성·권한은 별도 확인이 필요하다.
-
-마감 기록 시험에는 실제 ML 파일 입력 어댑터에서 `gate`·`prepare`까지 재생 식별자를 전달하는 정상·불일치 사례도 포함한다. 시험용 임시 파일과 모의 S3만 사용하므로 실제 팀 입력·Airflow·S3 검증 결과로 사용하지 않는다.
-
-`tests/airflow_fixture.py`는 임시 Airflow 메타데이터 DB와 가상 워커를 사용하며, `claim_cutoff=synthetic_cutoff_claim`으로 마감 기록의 외부 호출을 모의한다. Linux에서 메타데이터 DB 초기화 후 `ML_TEST_RESULT`를 새 결과 경로로 지정하고 이 파일을 실행하면 각 DAG 상태와 태스크 상태, 최종 판정을 저장한다. 마감 기록의 영속성을 검증하는 시험이 아니며 팀 스케줄러에 등록할 대상에서 제외한다.
-
-11월 30일에는 팀 dev의 품질 판정 코드에 가상의 검사 결과를 넣고 감사 행 저장을 모의해 두 모델의 첫 태스크까지 대조했다. 정상 2건은 통과했고 검사 누락·중복·규칙 위반·실행 오류 8건은 차단됐다. 188번에서는 실제 감사 행이 같은 실행·스냅샷에 연결되고 실패 시 하위 학습이 시작되지 않는지 팀 DAG로 확인한다. 팀 시연의 36분 목표도 실제 정답 대기, 배치 정지, 두 모델 등록과 최종 버전 확인까지 같은 실행 번호에서 측정해야 판정할 수 있다.
-
-로컬 Linux Airflow 3.4.0에서 팀 dev의 LightGBM 4.7.0을 별도 Python 프로세스로 실행했다. 가상 입력 40개 요청으로 학습하고 12개 요청으로 조기종료를 확인했다. 학습 때와 저장 후 다시 읽었을 때 점수가 같았다. 이후 별도 사용자 4명의 구매 정답이 있는 요청 4개로 세 가지 비교를 실행했고, 최소 100건 조건에서 보류됐다. 실제 팀 등록·전환과 재생 정답 대기를 포함한 시간은 팀에서 확인한다.
-
-재현은 빈 결과 경로에 `ML_TEST_RESULT`를 지정하고 `ML176_RANK_PYTHON`에 팀 dev ML 패키지를 설치한 별도 Python 실행 파일, `ML176_RANK_OUTPUT`에 새 실행 폴더를 지정해 `tests/airflow_fixture.py`를 실행한다. `ML176_ONLY_REAL_RANKER=1`을 지정하면 실제 추천 학습·비교 사례만 실행한다. 품질 감사·관계표 제공·외부 게시 신호는 가상 시험용이다.
-
-### 팀 dev 제출 범위
-
-제출 범위는 `ml/`의 입력 변환·학습·평가·후보 등록 연결과 그 검수다. 구매는 32번 학습 코드와 31번 평가기, 추천은 53번 학습기와 52번 평가기를 재사용한다. 데이터 생성·인프라·DB 스키마는 각 담당자의 기존 구현을 사용한다.
-
-추천 워커는 기존 계산 경로의 `numpy`, `scipy`, `lightgbm`, `psutil`, Parquet 읽기의 `pyarrow`, 관계표 적재의 `psycopg`, 등록의 `mlflow-skinny`, `boto3`를 사용한다. 이 보완에서 새 라이브러리나 설치 파일은 추가하지 않는다. `ml/requirements-trial-registry.txt`는 등록 시험용이므로 추천 워커 전체 설치 명세로 사용하지 않는다. 팀 Airflow 기본 이미지의 전체 설치 목록은 이 소스에서 확인할 수 없으며, 실제 워커에서 다음 import와 패키지 의존성 검사를 통과해야 한다.
-
-```sh
-python -c "import numpy, scipy, lightgbm, psutil, pyarrow.parquet, psycopg, mlflow, boto3"
-python -m pip check
-```
-
-팀 저장소 루트에서 기존 ML 워커의 Python 경로에 `data-pipeline/`을 포함하고 다음 명령을 실행한다.
-
-```sh
-python -B -m unittest discover -s ml/retraining/tests -p "test_*.py"
-```
-
-공용 자료를 사용한 두 모델의 학습·평가는 177번, 팀 DAG의 실제 스케줄·감사 행 연결은 188번, 구매 정답표 대조는 203번에서 확인한다.
-
-시험은 가상 요청으로 실제 소규모 관계표·LightGBM을 생성하고 재로딩하며 DB와 MLflow·S3 호출은 모의한다. 중단·동시 실행, 관계 내용은 같고 입력 시각은 다른 경우, 두 브라우저·자정·구매 직후 요청과 기존 계산의 일치를 검사한다. 팀 데이터로 재학습하거나 팀 등록·배포를 수행하는 시험은 아니다. 실제 워커의 전체 처리 시간·최대 메모리와 36분 목표 달성 여부는 팀 입력 연결 후 확인한다.
+176번 단독 시험은 고정된 스냅샷의 정답을 읽는다. 203번 구매 처리 작업은 아래 입력 검사를 통과한 같은 실행의 팀 정답을 사용한다. 실제 팀 DAG 연결은 미확인이다.
 
 ### 203번 구매 ML 처리 작업
 
@@ -247,6 +210,48 @@ python -m ml.retraining.conversion_trial --spec run.json --snapshot team-export 
 
 203번의 실제 완료에는 같은 실행의 실제 예측별 정답표를 읽고 공통 DAG에서 통과·탈락 두 사례를 끝까지 실행한 로그가 필요하다. 이 코드 제출은 그 경로의 준비이며 성능 향상이나 서비스 교체 완료를 보고하는 제출이 아니다.
 
+## 검증과 실제 연결 범위
+
+`tests/test_publishing_contract.py`는 실제 인프라의 `PublishingWorker`를 읽어 후보 정리 콜백·게시 재시도·복원 후 재교체 방지를 대조한다. 외부 DB·등록 서버·HTTP와 Airflow 실행기는 모의하므로 이 시험 통과를 팀 Airflow 또는 실제 서비스 검증으로 보고하지 않는다. 실제 환경의 강제 종료 후 잠금 해제와 상태 전환은 188번에서 확인한다.
+
+`tests/test_steps.py`가 마감·표본·세 가지 추천 판정·구매 판정을 검사한다. `tests/test_cutoff_claims.py`는 모의 S3에 실제 `put_once`를 호출해 마감 중복·입력 변경·재시도·동시 기록을 검사한다. 실제 팀 S3의 영속성·권한은 별도 확인이 필요하다.
+
+마감 기록 시험에는 실제 ML 파일 입력 어댑터에서 `gate`·`prepare`까지 재생 식별자를 전달하는 정상·불일치 사례도 포함한다. 시험용 임시 파일과 모의 S3만 사용하므로 실제 팀 입력·Airflow·S3 검증 결과로 사용하지 않는다.
+
+`tests/airflow_fixture.py`는 임시 Airflow 메타데이터 DB와 가상 처리 작업을 사용하며, `claim_cutoff=synthetic_cutoff_claim`으로 마감 기록의 외부 호출을 모의한다. Linux에서 메타데이터 DB 초기화 후 `ML_TEST_RESULT`를 새 결과 경로로 지정하고 이 파일을 실행하면 각 DAG 상태와 태스크 상태, 최종 판정을 저장한다. 마감 기록의 영속성을 검증하는 시험이 아니며 팀 스케줄러에 등록할 대상에서 제외한다.
+
+11월 30일에는 팀 dev의 품질 판정 코드에 가상의 검사 결과를 넣고 감사 행 저장을 모의해 두 모델의 첫 태스크까지 대조했다. 정상 2건은 통과했고 검사 누락·중복·규칙 위반·실행 오류 8건은 차단됐다. 188번에서는 실제 감사 행이 같은 실행·스냅샷에 연결되고 실패 시 하위 학습이 시작되지 않는지 팀 DAG로 확인한다. 팀 시연의 36분 목표도 실제 정답 대기, 배치 정지, 두 모델 등록과 최종 버전 확인까지 같은 실행 번호에서 측정해야 판정할 수 있다.
+
+로컬 Linux Airflow 3.4.0에서 팀 dev의 LightGBM 4.7.0을 별도 Python 프로세스로 실행했다. 가상 입력 40개 요청으로 학습하고 12개 요청으로 조기종료를 확인했다. 학습 때와 저장 후 다시 읽었을 때 점수가 같았다. 이후 별도 사용자 4명의 구매 정답이 있는 요청 4개로 세 가지 비교를 실행했고, 최소 100건 조건에서 보류됐다. 실제 팀 등록·전환과 재생 정답 대기를 포함한 시간은 팀에서 확인한다.
+
+재현은 빈 결과 경로에 `ML_TEST_RESULT`를 지정하고 `ML176_RANK_PYTHON`에 팀 dev ML 패키지를 설치한 별도 Python 실행 파일, `ML176_RANK_OUTPUT`에 새 실행 폴더를 지정해 `tests/airflow_fixture.py`를 실행한다. `ML176_ONLY_REAL_RANKER=1`을 지정하면 실제 추천 학습·비교 사례만 실행한다. 품질 감사·상품 관계 테이블 제공·외부 게시 신호는 가상 시험용이다.
+
+### 팀 dev 제출 범위
+
+제출 범위는 `ml/`의 입력 변환·학습·평가·후보 등록 연결과 그 검수다. 구매는 32번 학습 코드와 31번 평가기, 추천은 53번 학습기와 52번 평가기를 재사용한다. 데이터 생성·인프라·DB 스키마는 각 담당자의 기존 구현을 사용한다.
+
+추천 처리 작업은 기존 계산 경로의 `numpy`, `scipy`, `lightgbm`, `psutil`, Parquet 읽기의 `pyarrow`, 상품 관계 테이블 적재의 `psycopg`, 등록의 `mlflow-skinny`, `boto3`를 사용한다. 이 보완에서 새 라이브러리나 설치 파일은 추가하지 않는다. `ml/requirements-trial-registry.txt`는 등록 시험용이므로 추천 처리 작업 전체 설치 명세로 사용하지 않는다. 팀 Airflow 기본 이미지의 전체 설치 목록은 이 소스에서 확인할 수 없으며, 실제 처리 작업에서 다음 import와 패키지 의존성 검사를 통과해야 한다.
+
+```sh
+python -c "import numpy, scipy, lightgbm, psutil, pyarrow.parquet, psycopg, mlflow, boto3"
+python -m pip check
+```
+
+팀 저장소 루트에서 기존 ML 처리 작업의 Python 경로에 `data-pipeline/`을 포함하고 다음 명령을 실행한다.
+
+```sh
+python -B -m unittest discover -s ml/retraining/tests -p "test_*.py"
+```
+
+공용 자료를 사용한 두 모델의 학습·평가는 177번, 팀 DAG의 실제 스케줄·감사 행 연결은 188번, 구매 정답표 대조는 203번에서 확인한다.
+
+시험은 가상 요청으로 실제 소규모 상품 관계 테이블·LightGBM을 생성하고 재로딩하며 DB와 MLflow·S3 호출은 모의한다. 중단·동시 실행, 관계 내용은 같고 입력 시각은 다른 경우, 두 브라우저·자정·구매 직후 요청과 기존 계산의 일치를 검사한다. 팀 데이터로 재학습하거나 팀 등록·배포를 수행하는 시험은 아니다. 실제 처리 작업의 전체 처리 시간·최대 메모리와 36분 목표 달성 여부는 팀 입력 연결 후 확인한다.
+
+
+### JSONL 입력의 미확정 세션과 동시각 순서
+
+정상적인 `pending/visit_not_found`는 학습 정답으로 사용하지 않고 미확정으로 집계한다. 실행·출처·사용자 식별자가 충돌하거나 잘못된 확정값이 섞이면 실패한다. 검증된 행동 목록의 마지막 세션 순번 `seq`를 평가 행에 전달해, 시각과 원본 순번이 같은 예측도 첫 예측과 첫 쿠폰 대상이 입력 행 순서에 따라 바뀌지 않게 한다. 행동 일부에만 `seq`가 있는 행은 입력 오류로 집계해 제외하고 정상 행 처리는 계속한다. 정상으로 분류된 평가 행의 시각·원본 순서가 같아 전체 순서를 확정할 수 없으면 평가를 중단한다. 이 처리는 JSONL 학습·평가 연결이며, 177번 공식 Parquet 모델을 다시 학습하거나 현재 서비스 모델을 바꾸는 작업은 아니다.
+
 ### 176번 ML 태스크 메모리 기록
 
 기존 `ML_RETRAINING_OUTPUT_ROOT`가 있으면 두 모델의 prepare·train·compare·register·apply와 추천 relations가 실행 중 메모리를 읽는다. 기록은 `<결과 루트>/<run_id>/<model>/resources/<단계>-<고유값>.json`과 같은 태스크 로그의 `ML_RESOURCE_RECORD`에 남는다. 실행·재생·스냅샷·단계·Airflow 실행/태스크/시도 번호·이미지 커밋·UTC 시작/종료·결과를 함께 기록한다. 새 라이브러리나 공용 배포 설정은 추가하지 않는다.
@@ -258,3 +263,87 @@ Linux의 `process_peak_rss_bytes`는 해당 프로세스 수명 동안의 최대
 같은 UTC 구간의 기존 Prometheus 파드 working set·노드 전체/가용 메모리·재시작 기록을 대조해 서비스 동시 실행 여부를 판단한다. working set의 구간 최고값은 표본 최고값이므로 커널의 누적 최대값과 구분한다. 두 모델이나 여러 단계가 직렬로 실행됐을 때 개별 최고값을 합산하지 않는다. 서비스 용량 판정에 새로운 임의 기준값을 추가하지 않는다.
 
 이 기능은 실제 태스크가 실행될 때만 기록한다. 소스 검수·카운터 조회 시험만으로 실제 재학습의 최대 메모리나 36분 목표 달성을 보고하지 않는다. 전체 시연 시간은 222번의 예정 시작·대기·최종 버전 확인 증빙으로 별도 계산한다. 이 변경을 배포하려면 필요한 ML 보완을 병합한 최종 커밋으로 278번 이미지를 만들어야 한다.
+
+### 203번 · 공통 요청과 모델별 고정 공식 입력 연결
+
+공식 공용 2%의 고정 과거 입력은 277번의 품질 관문·입력 준비를 먼저 검수한다. 이번 203번 보완은 그 결과를 실제 구매 `ConversionWorker.training_input`과 `conversion_trial --check-inputs`에 연결한다. 두 진입점은 같은 `conversion_trial.prepare`를 사용하며, 입력 검사에서는 학습·점수 계산·등록·게시를 호출하지 않는다. 구매 워커는 입력·원본 정답 재생 ID·현재 모델·게시 명세 검사를 모두 마친 뒤 실행 결과 폴더의 `input-check.json`에 `worker_quality_gate_checked=true`, `ready_for_worker=true`, `check_scope=ml_worker_input_only`를 남긴다. 원본 준비 명세의 false 표시는 덮어쓰지 않는다. 이 결과는 해당 프로세스의 ML 입력 관문 통과이며 실제 팀 Airflow 통과나 학습 완료를 뜻하지 않는다.
+
+#### 같은 공통 요청에서 두 모델의 명세 선택
+
+공통 DAG의 기존 `model_request`는 공통 요청에서 `models`를 빼고 모델명과 모델별 `current_version`·`evaluation_period_utc`·`code_version`만 합친다. 이 인터페이스를 변경하지 않는다. 공통 요청에는 구매 전용 `frozen_input`이나 ML 내부의 `ml_input_binding`을 넣지 않는다.
+
+ML `airflow_tasks.gate`는 `model_inputs.model_run_inputs`로 공통 요청·감사를 먼저 검사한다. 이후 기존 환경변수의 모델별 명세 경로·SHA-256을 확인해 필요한 고정 입력만 연결한다.
+
+| 모델 | 고정 명세 설정 | ML 연결 |
+|---|---|---|
+| 구매 | `ML_CONVERSION_RUN_SPEC`·`ML_CONVERSION_SPEC_SHA256` | 검증한 실행 명세의 `audited-official-purchase-v1` 출처와 원래 정답 재생 ID를 유지 |
+| 추천 | `ML_RECOMMENDATION_INPUT_MANIFEST`·`ML_RECOMMENDATION_INPUT_SHA256` | 공식 Parquet 명세를 `audited-official-recommendation-v1` 출처로 연결하고 `fixed_official` 평가 모드·명세 해시를 고정 |
+
+두 모델은 같은 바깥 실행 ID·재생 ID(제공 시)·스냅샷·실제 표 버전·감사를 유지한다. 안쪽에는 각 모델이 실제 읽는 공식 파일 해시·품질 증빙을 남긴다. 공통 고정 입력 요청에는 학습·검증·평가의 UTC 구간을 제공하고, 모델별 명세와 모델·모드·표본·현재 버전·코드·마감·구간이 다르면 거부한다. 구매 고정 명세에 기록된 실행 ID도 공통 실행과 같아야 한다.
+
+`ml_input_binding`은 ML 태스크 간 전달하는 내부 검증 기록이다. 원래 공통 요청·감사와 모델별 명세 참조를 보관하며, 워커와 재시도에서 같은 문맥을 재구성해 전체 값이 같은지 확인한다. 이벤트·정답·공용 DAG 요청 계약에 추가하는 필드가 아니다. 한쪽 설정만 있거나 파일 해시·문맥이 달라지면 중단한다. 고정 입력을 지정하지 않은 기존 재생 경로는 유지한다.
+
+일반 Delta 재생의 공통 품질 단계는 기존 실제 S3 감사 계약을 따른다. 공식 Parquet를 직접 쓰는 공통 요청은 277번 품질 선택 함수가 실제 파일 품질 증빙을 검사한 결과를 받아야 한다. 가짜 S3 감사 행이나 Delta 버전을 만들지 않는다. 공용 DAG의 품질 호출은 PR #246의 277번 보완에서 연결하며, 이 203번 제출에는 다른 담당자의 DAG 변경이나 277번 품질 함수가 포함되지 않는다. 로컬에서는 기존 `model_request` 본문과 실제 ML `gate → prepare` 함수를 함께 시험한다. 실제 팀 Airflow 실행 완료와 구분한다.
+
+213번 기준은 UTC 시작 포함·종료 제외의 학습 2019-11-01–11-21, 검증 11-21–11-27, 평가 11-27–11-30이다. 날짜는 실행 명세에서 받는다. 구매 평가 3일과 기존 정책은 유지하며 구매·미구매 각 100세션은 잠정값이다. 최종 기준을 받기 전 임의로 낮추지 않는다. 이번 리허설 날짜를 운영 코드에 영구 고정하지 않는다.
+
+#### 기존 예측별 정답과 공식 Parquet의 구분
+
+| 경로 | 입력 검사와 식별자 |
+|---|---|
+| 기존 API 예측·정답 | 실제 실행·스냅샷·Delta 표 버전, 예측별 정답 Parquet·확정 시각·원래 JSONL 입력을 대조. 기존 `fixture_only`, 스냅샷 일치·행 순서 검사 유지 |
+| 고정 공식 Parquet | `mode=demo`, `input_format=official-parquet-quality-v1`을 명시하고 실제 공용 검사 결과·검사기 버전·원본 SHA-256·공식 명단·날짜 범위를 대조. Delta 버전을 만들어 채우지 않음 |
+
+구매 `frozen_input`은 명시적인 구매 demo 실행에서만 허용한다. 형식은 `audited-official-purchase-v1`이며 다음 값을 갖는다.
+
+| 필드 | 내용 |
+|---|---|
+| `request` | 학습할 실제 과거 자료의 요청. 원래 정답의 `replay_run_id`를 보존. 중첩 `frozen_input` 금지 |
+| `quality_audit` | 그 출처 요청에 맞는 감사. Delta 출처는 원래 Delta 감사, 공식 Parquet는 277번의 실제 검사 결과 명세와 재대조한 요약 |
+| `official_manifest` | 공식 배포 명세의 path·sha256. 명세의 사용자 Parquet와 공용 표본의 전체 사용자 집합을 대조 |
+| `current_training` | 현재 공식 구매 모델의 학습 기록 path·sha256. 모델 해시 일치와 평가 이전 학습·검증 종료를 확인 |
+
+추천의 고정 출처는 demo의 `audited-official-recommendation-v1`이며 `request`·`quality_audit`·`manifest`(추천 명세 path·sha256)를 갖는다. 구매 정답용 재생 ID나 구매 학습 기록을 추천에 복사하지 않는다. 추천 후보·입력 계산은 기존 명세의 경로를 그대로 사용한다.
+
+고정 Parquet의 안쪽 요청에는 `source_files`(원본 파일명→SHA-256), `quality_receipt`(실제 검사 명세 path·sha256), `training_period_utc`, `validation_period_utc`, `evaluation_period_utc`를 넣는다. `snapshot_id`는 파일 집합의 내용 식별자 `parquet-…`이며, 데이터 담당자의 원본 스냅샷이나 Delta 표 버전을 바꾸는 값이 아니다. `delta_versions`는 실제 Delta 출처에만 사용한다.
+
+바깥 요청·감사는 공통 실행, 안쪽 요청·감사는 학습할 실제 자료를 가리킨다. 두 요청의 모델·모드·코드·표본·현재 모델 버전·학습 마감·평가 구간은 같아야 한다. Parquet의 학습·검증 구간도 준비본과 맞아야 한다. 두 감사 모두 검사하며 어느 하나를 생략하지 않는다. 바깥 실행이 Delta여도 안쪽 Parquet에 그 Delta 값을 복사하지 않는다.
+
+선정 증빙의 `frozen_source`에 원본 파일 해시·품질 검사 결과·공식 명단 근거·제공 정답의 원래 재생 ID를 보존한다. 바깥 식별자는 공통 실행의 연결용이다. 실행에 `replay_run_id`가 없으면 새 ID를 만들지 않고 안쪽 원래 정답 ID만 남긴다.
+
+#### 공식 과거 행동·제공 세션 정답
+
+277번의 `ml.retraining.official_inputs`와 `parquet_quality`가 선행한다. 실행 명세에 다음 값을 추가한다.
+
+```json
+{
+  "official_preparation": {
+    "source_spec": {"path": "<공식 원본·제공 세션 정답·구간 명세>", "sha256": "<SHA-256>"},
+    "preparation": {"path": "<준비폴더>/preparation.json", "sha256": "<SHA-256>"}
+  }
+}
+```
+
+`ML_CONVERSION_SNAPSHOT`은 준비 명세 폴더, `ML_CONVERSION_SAMPLES`는 명세가 참조하는 공식 표본 파일이다. 이 경로에서는 `ML_CONVERSION_TEAM_LABELS`와 `ML_CONVERSION_CONFIRMATIONS`를 지정하지 않는다. 하나라도 섞으면 거부한다. Parquet 품질 계약을 기존 API 정답 경로에 끼워 넣어 검사를 완화할 수 없다.
+
+원본을 다시 읽어 모든 준비 행의 값·순서·제공 정답·확정 시각과 파일 해시를 확인한다. 원본 행동 ID와 원래 세션 순서를 유지하며 `row_origin=official_event_anchor_with_supplied_session_truth`를 증빙에 남긴다. 종료 정각 이후 확정된 정답·구매 이후 행동 제외, 가격 0 결측, 브랜드·카테고리 unknown 규칙은 바꾸지 않는다.
+
+```shell
+python -m ml.retraining.conversion_trial --spec <구매_실행명세.json> --snapshot <준비폴더> --samples <공식_표본명세.json> --check-inputs
+```
+
+`ConversionWorker.training_input`은 같은 준비 경로를 실행한 뒤 `input-check.json`, `selection.json`, `input-files.json`을 저장한다. 후보 폴더를 만들거나 모델을 학습하지 않는다. 원본·검사 보고서·명단·준비 행이 바뀌면 단계 경계에서 다시 거부한다.
+
+기존 API 경로는 `--snapshot <JSONL묶음> --team-labels <실제예측정답> --confirmations <실제확정시각> --visit-close-basis first_closed_second --check-inputs`를 유지한다. 실제 예측·정답을 공식 세션 결과로 바꾸지 않는다.
+
+#### 등록 명세와 팀 실행
+
+등록 준비의 `dataset_version`은 실제 학습 출처의 내용 식별자다. Delta 출처의 `input_tables`는 실제 표 버전, Parquet 출처의 `input_tables`는 실제 원본 파일명→SHA-256이다. 기존 ML 등록 검사는 두 형식을 이미 허용한다. Parquet에는 `input_format`과 `quality_receipt`도 남기고 리허설의 Delta 값으로 대체하지 않는다. 실제 등록은 별도 승인 작업이다.
+
+독립 검수의 기준은 PR #246이 병합된 dev `1d4db58`에 이 203번 제출 파일만 적용한 Git 작업 트리다. 279번 등 다른 미제출 ML 소스를 검수 경로에 넣지 않는다. 팀 이미지에는 필요한 203번 변경까지 병합된 최종 dev 커밋을 사용한다. 로컬 독립 검수는 실제 팀 입력 검사나 DAG 실행 결과와 구분한다.
+
+팀 인계 시 원본·모델 바이트는 유지한다. 품질 명세가 참조하는 원본과 모든 검사 JSON의 경로를 실제 태스크 경로로 맞춘 뒤, 경로를 바꾼 명세의 SHA-256과 상위 실행 명세 해시를 다시 확정한다. 로컬 Windows 경로와 입력 검수용 실행·후보 번호를 그대로 운영 설정에 넣지 않는다.
+
+공통 DAG의 품질 감사 읽기·접속 설정·잠금·게시·복구는 기존 구현을 호출한다. 이번 ML 변경으로 그 설정이나 다른 담당자의 소스를 수정하지 않는다. 로컬 워커 입력 검수와 실제 공용 Airflow의 통과·탈락·최대 메모리 검증을 구분한다.
+
+1시간 리허설 자료는 학습에 섞지 않는다. 확정 미구매 9행·미확정 28행·웹 제외 25행이라는 범위를 유지한다. 학습에 필요한 정답 종류가 없어 입력에서 거부하는 결과와, 학습된 후보의 평가 건수가 모자라 `defer`인 결과는 다르다. 로컬 시험으로 팀 DAG 전체의 보류 동작을 통과했다고 쓰지 않는다.

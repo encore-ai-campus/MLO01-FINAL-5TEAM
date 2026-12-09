@@ -129,6 +129,11 @@ class FrozenRecommendationInputs:
 
     def bound(self, context):
         self.verified_path({"path": str(self.path), "sha256": self.checksum})
+        from ml.retraining.frozen_input import source_context
+        if "ml_input_binding" in context:
+            from ml.retraining.model_inputs import verify_model_context
+            verify_model_context(context, expected_manifest={"path": str(self.path), "sha256": self.checksum})
+        context = source_context(context)
         expected = self.spec["binding"]
         keys = ("snapshot_id", "delta_versions", "sample_version", "cutoff_utc", "current_version")
         if context.get("input_format") is not None:
@@ -148,9 +153,12 @@ class FrozenRecommendationInputs:
 
     def training_input(self, context):
         from ml.retraining.recommendation_stages import sample_ids
+        from ml.retraining.frozen_input import source_context, bind_selection
         self.bound(context)
         selected = {**self.spec["selection"], "input_manifest_sha256": self.checksum,
                     "relation_data_version": self.checksum}
+        validate_training_input(source_context(context), selected)
+        selected = bind_selection(context, selected)
         validate_training_input(context, selected)
         sample_ids(self, context, selected["sample_user_list_sha256"])
         return selected

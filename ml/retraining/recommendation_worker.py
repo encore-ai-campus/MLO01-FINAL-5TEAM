@@ -243,10 +243,16 @@ class RecommendationWorker:
                         "checksums": {"ranker.txt": training["ranker_sha256"], "policy.json": sha256(policy_bytes).hexdigest()}}
         metrics = {metric + "_delta": report["bundle"][metric]["comparison"]["mean_delta"]
                    for metric in ("candidate_recall", "recall", "ndcg")}
+        from ml.retraining.frozen_input import source_context
+        actual_source = source_context(context)
         receipt = {"deploy_version": candidate, "feature_version": publication["feature_version"],
-                   "dataset_version": context["snapshot_id"], "sample_version": context["sample_version"],
+                   "dataset_version": actual_source["snapshot_id"], "sample_version": context["sample_version"],
                    "train_cutoff_at": evidence["bundle_last_input_time_utc"], "code_version": training["code_version"],
-                   "input_tables": context["delta_versions"], "model_sha256": training["ranker_sha256"], "metrics": metrics}
+                   "input_tables": (actual_source["source_files"] if actual_source.get("input_format") is not None
+                                    else actual_source["delta_versions"]),
+                   "model_sha256": training["ranker_sha256"], "metrics": metrics}
+        if actual_source.get("input_format") is not None:
+            receipt.update(input_format=actual_source["input_format"], quality_receipt=actual_source["quality_receipt"])
         tags_for("rec_model", receipt)
         # Keep the existing DB/MLflow equality check. The component times and
         # source bindings above must agree before deriving the bundle-level tag.
