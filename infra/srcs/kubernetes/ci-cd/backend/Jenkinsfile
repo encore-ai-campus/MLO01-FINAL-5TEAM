@@ -1,0 +1,31 @@
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'onprem'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-agent.yaml'
+        }
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                sh 'git log -1 --format=%h'
+            }
+        }
+
+        stage('상품 추천 테스트') {
+            steps {
+                container('python') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/run-recommendation-tests.sh'
+                }
+            }
+        }
+    }
+}

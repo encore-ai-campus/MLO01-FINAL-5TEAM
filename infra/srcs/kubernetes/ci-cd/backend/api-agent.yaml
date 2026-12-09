@@ -1,0 +1,39 @@
+# Jenkins Kubernetes agent template loaded through yamlFile.
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app.kubernetes.io/name: jenkins-api-ci
+spec:
+  restartPolicy: Never
+  serviceAccountName: jenkins-agent
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:jdk21
+      workingDir: /home/jenkins/agent
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          memory: 1Gi
+    - name: python
+      image: python:3.12-bookworm
+      command: ["cat"]
+      tty: true
+      workingDir: /home/jenkins/agent
+      env:
+        - name: HOME
+          value: /home/jenkins/agent
+      resources:
+        requests:
+          cpu: 500m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
