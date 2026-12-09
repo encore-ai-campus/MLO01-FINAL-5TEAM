@@ -1,5 +1,6 @@
 """Attach model-owned tasks to the infra-owned Airflow 3 DAG."""
 
+import json
 import os
 
 from ml.retraining.resource_usage import record_stage
@@ -121,7 +122,19 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
                 return result["decision"]
             candidate = result["candidate"]
             # A successful offline decision makes a candidate eligible for validation.
-            if worker.serving_validation_passed(context, candidate) is not True:
+            try:
+                passed = worker.serving_validation_passed(context, candidate) is True
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                # Evidence can fail before the service adapter is entered (or
+                # while a configured worker is constructed). Do not publish;
+                # release only this run's candidate through the existing owner guard.
+                print("ML_SERVICE_CHECK " + json.dumps({
+                    "run_id": context["run_id"], "model": context["model"],
+                    "candidate_version": candidate, "status": "defer",
+                    "stage": "worker_service_validation", "reason": type(error).__name__,
+                }, sort_keys=True))
+                passed = False
+            if not passed:
                 if release_candidate:
                     release_candidate(context, candidate)
                 return "defer"
