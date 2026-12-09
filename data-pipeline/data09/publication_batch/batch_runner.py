@@ -1,5 +1,6 @@
 """Isolated fallback batch: inspect by default; publish only with an explicit boundary receipt."""
 import argparse,hashlib,json,os,re
+import tempfile
 from pathlib import Path
 from datetime import datetime,timezone
 
@@ -27,6 +28,53 @@ def sha(path):
     with path.open('rb') as f:
         for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
     return h.hexdigest()
+
+
+def prepare_staged_files(target, receipt, build_body, verify_body):
+    """Reuse a verified complete set, or rebuild a partial set from pinned inputs.
+
+    Receipt is the last file installed. Each replacement is atomic; a process
+    killed between replacements leaves a partial set that the next run rebuilds.
+    Callers must serialize publication attempts for the same run and boundary.
+    """
+    target=Path(target)
+    checksum_path=target.with_suffix(target.suffix+'.sha256')
+    receipt_path=target.parent/'input-receipt.json'
+    paths=(target,checksum_path,receipt_path)
+    complete=all(p.is_file() for p in paths)
+    if receipt_path.exists():
+        try:
+            saved=json.loads(receipt_path.read_text(encoding='utf8'))
+        except json.JSONDecodeError:
+            if complete:raise ValueError('Invalid complete staged receipt')
+        else:
+            if saved!=receipt:raise ValueError('Retry inputs changed')
+
+    def checked(body,checksum):
+        doc=verify_body(body)
+        if doc['replay_run_id']!=receipt['run_id'] or doc['data_cutoff_at']!=receipt['boundary_time_utc']:
+            raise ValueError('Staged list run/cutoff mismatch')
+        if hashlib.sha256(body).hexdigest().encode('ascii')!=checksum:
+            raise ValueError('Staged checksum mismatch')
+        return doc
+
+    if complete:
+        body=target.read_bytes();checksum=checksum_path.read_bytes()
+        checked(body,checksum)
+        return body,checksum,True
+    body=build_body()
+    checksum=hashlib.sha256(body).hexdigest().encode('ascii')
+    checked(body,checksum)
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.publication-',dir=target.parent) as directory:
+        staged=Path(directory)
+        payloads=(body,checksum,json.dumps(receipt,sort_keys=True).encode('utf8'))
+        for path,payload in zip(paths,payloads):
+            with (staged/path.name).open('wb') as handle:
+                handle.write(payload);handle.flush();os.fsync(handle.fileno())
+        for path in paths:
+            os.replace(staged/path.name,path)
+    return body,checksum,False
 
 def s3_client(spark):
     import boto3
@@ -83,7 +131,7 @@ def main():
     args=p.parse_args()
     if args.publish and not args.execute:p.error('--publish requires --execute')
     if args.preview and args.execute:p.error('--preview cannot be combined with --execute')
-    if args.run_id is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',args.run_id):p.error('Invalid run ID')
+    if args.run_id is not None and (not re.fullmatch(r'[a-z0-9-]{1,63}',args.run_id) or args.run_id=='current'):p.error('Run ID must be 1-63 lowercase letters, digits or hyphens; current is reserved')
     if args.execute or args.preview:
         if args.delta_version is None or not args.boundary_receipt:p.error('Pinned Delta version and verified boundary receipt required')
         if not args.run_id:p.error('--run-id or DATA_PUBLICATION_RUN_ID required')
@@ -104,18 +152,13 @@ def main():
         response=client.get_object(Bucket='team5-shop-test',Key='fallback/base/manifest.json');response['Body'].close();info['base_manifest_http']=response['ResponseMetadata']['HTTPStatusCode']
         if args.self_test:info['self_test']=self_test(spark)
         if args.execute:
-            from fallback_popularity import build,timestamp,stage
+            from fallback_popularity import build,timestamp,json_bytes
             from publish_fallback_popularity import verify_list,publish
             target=work_root/'staged'/args.run_id/args.cutoff.replace(':','')/'popular.json';target.parent.mkdir(parents=True,exist_ok=True)
-            if not target.exists():
-                doc=build(spark,cutoff=timestamp(args.cutoff),processed_through=timestamp(args.cutoff),october=october,refined=receipt['delta_uri'],delta_version=args.delta_version,replay_run_id=args.run_id,strict_run_scope=True)
-                stage(doc,target)
-                (target.parent/'input-receipt.json').write_text(json.dumps(receipt,sort_keys=True))
-            assert json.loads((target.parent/'input-receipt.json').read_text())==receipt,'Retry inputs changed'
-            raw=target.read_bytes();doc=verify_list(raw);checksum=target.with_suffix('.json.sha256').read_bytes()
-            assert doc['replay_run_id']==args.run_id and doc['data_cutoff_at']==args.cutoff
-            assert hashlib.sha256(raw).hexdigest().encode()==checksum
-            info.update(mode='generated',staged_path=str(target))
+            def build_body():
+                return json_bytes(build(spark,cutoff=timestamp(args.cutoff),processed_through=timestamp(args.cutoff),october=october,refined=receipt['delta_uri'],delta_version=args.delta_version,replay_run_id=args.run_id,strict_run_scope=True))
+            raw,checksum,reused=prepare_staged_files(target,receipt,build_body,verify_list)
+            info.update(mode='generated',staged_path=str(target),reused_complete_files=reused)
             if args.publish:
                 info['publish_result']=publish(client,'team5-shop-test',raw,checksum);info['official_publication']=True
         print('PUBLISHER_BATCH_RESULT '+json.dumps(info,sort_keys=True))

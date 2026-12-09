@@ -7,6 +7,7 @@ import json
 import tempfile
 import os
 import shlex
+import hashlib
 import unittest
 from pathlib import Path
 from contextlib import redirect_stdout
@@ -154,10 +155,27 @@ class PublicationBoundaryTests(unittest.TestCase):
             self.assertEqual(a,b);self.assertEqual(first,second)
 
     def test_invalid_run_id_rejected_before_any_command(self):
-        for run_id in ('../outside','bad;touch-test','a/b',''):
+        for run_id in ('../outside','bad;touch-test','a/b','','UPPER','with.dot','with_under','a'*64,'current'):
             with self.subTest(run_id=run_id),patch.object(sys,'argv',['start_publication.py','--receipt','unused','--run-id',run_id]),patch.object(launcher.subprocess,'run') as call,redirect_stdout(StringIO()):
                 with self.assertRaises(SystemExit):launcher.main()
                 call.assert_not_called()
+
+    def test_runner_rejects_the_same_invalid_ids_before_spark(self):
+        for run_id in ('UPPER','with.dot','with_under','a'*64,'current'):
+            with self.subTest(run_id=run_id):
+                result=subprocess.run([sys.executable,str(SCRIPT),'--preview','--run-id',run_id],capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('current is reserved',result.stderr)
+                self.assertNotIn('ModuleNotFoundError',result.stderr)
+
+    def test_maximum_length_run_id_passes_both_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);run_id='a'*63
+            result,_=self.preview(base,run_id)
+            self.assertLessEqual(len(result['job_name']),63)
+            receipt=base/('receipt-'+run_id+'.json')
+            process=subprocess.run([sys.executable,str(SCRIPT),'--preview','--run-id',run_id,'--delta-version','7','--boundary-receipt',str(receipt)],capture_output=True,text=True)
+            self.assertEqual(process.returncode,0,process.stderr)
 
     def test_batch_preview_needs_no_spark_or_external_connections(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -185,6 +203,90 @@ class PublicationBoundaryTests(unittest.TestCase):
             with patch.object(sys,'argv',['start_publication.py','--run-id','nov-pinned','--work-root','/state/batch/long-run','--release-dir',str(base),'--october-path','/shared/october.parquet','--receipt',str(receipt)]),patch.object(launcher.subprocess,'run') as call:
                 with self.assertRaisesRegex(ValueError,'inputs changed'):launcher.main()
             call.assert_not_called();self.assertEqual(Path(result['preview_job']).read_bytes(),old)
+
+
+class PublicationStagingRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.receipt={'run_id':'nov-retry','boundary_time_utc':'2019-11-02T00:00:00Z','delta_version':7}
+        self.body=json.dumps({'replay_run_id':'nov-retry','data_cutoff_at':'2019-11-02T00:00:00Z','payload':[1,2]},sort_keys=True).encode()
+        self.checksum=hashlib.sha256(self.body).hexdigest().encode('ascii')
+
+    def prepare(self,target,receipt=None,build=None):
+        return batch.prepare_staged_files(target,receipt or self.receipt,build or (lambda:self.body),json.loads)
+
+    def assert_complete(self,target):
+        self.assertEqual(target.read_bytes(),self.body)
+        self.assertEqual(target.with_suffix('.json.sha256').read_bytes(),self.checksum)
+        self.assertEqual(json.loads((target.parent/'input-receipt.json').read_text()),self.receipt)
+
+    def test_all_partial_file_combinations_recover(self):
+        for mask in range(7):
+            with self.subTest(mask=mask),tempfile.TemporaryDirectory() as directory:
+                target=Path(directory)/'popular.json'
+                files=[target,target.with_suffix('.json.sha256'),target.parent/'input-receipt.json']
+                contents=[self.body,self.checksum,json.dumps(self.receipt).encode()]
+                for index,(path,content) in enumerate(zip(files,contents)):
+                    if mask&(1<<index):path.write_bytes(content)
+                result=self.prepare(target)
+                self.assertFalse(result[2]);self.assert_complete(target)
+
+    def test_complete_verified_files_are_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'popular.json';self.prepare(target)
+            with patch.object(batch.os,'replace') as replace:
+                result=self.prepare(target,build=lambda:self.fail('Unexpected rebuild'))
+            self.assertTrue(result[2]);replace.assert_not_called();self.assert_complete(target)
+
+    def test_actual_process_exit_after_each_install_recovers(self):
+        for fail_after in (1,2,3):
+            with self.subTest(fail_after=fail_after),tempfile.TemporaryDirectory() as directory:
+                target=Path(directory)/'popular.json'
+                child='''import importlib.util,json,os,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('batch',sys.argv[1]);batch=importlib.util.module_from_spec(spec);spec.loader.exec_module(batch)
+receipt=json.loads(sys.argv[3]);body=bytes.fromhex(sys.argv[4]);kill=int(sys.argv[5]);replace=batch.os.replace;count=0
+def interrupted(source,destination):
+ global count
+ replace(source,destination);count+=1
+ if count==kill:os._exit(73)
+batch.os.replace=interrupted
+batch.prepare_staged_files(Path(sys.argv[2]),receipt,lambda:body,json.loads)
+'''
+                result=subprocess.run([sys.executable,'-c',child,str(SCRIPT),str(target),json.dumps(self.receipt),self.body.hex(),str(fail_after)],capture_output=True,text=True)
+                self.assertEqual(result.returncode,73,result.stderr)
+                recovered=self.prepare(target)
+                self.assertEqual(recovered[2],fail_after==3)
+                self.assert_complete(target)
+                self.assertTrue(self.prepare(target,build=lambda:self.fail('Unexpected second rebuild'))[2])
+
+    def test_pinned_input_change_is_rejected_even_with_partial_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'popular.json';self.prepare(target)
+            target.with_suffix('.json.sha256').unlink()
+            before=target.read_bytes()
+            with self.assertRaisesRegex(ValueError,'Retry inputs changed'):
+                self.prepare(target,receipt={**self.receipt,'delta_version':8})
+            self.assertEqual(target.read_bytes(),before)
+
+    def test_complete_corrupt_checksum_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'popular.json';self.prepare(target)
+            target.with_suffix('.json.sha256').write_bytes(b'0'*64)
+            with self.assertRaisesRegex(ValueError,'checksum mismatch'):self.prepare(target)
+
+    def test_incomplete_legacy_receipt_write_is_rebuilt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'popular.json'
+            (target.parent/'input-receipt.json').write_text('{')
+            self.assertFalse(self.prepare(target)[2]);self.assert_complete(target)
+
+    def test_wrong_generated_list_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'popular.json'
+            wrong=json.dumps({'replay_run_id':'other','data_cutoff_at':self.receipt['boundary_time_utc']}).encode()
+            with self.assertRaisesRegex(ValueError,'run/cutoff mismatch'):
+                self.prepare(target,build=lambda:wrong)
+            self.assertFalse(target.exists())
 
 
 if __name__ == '__main__':
