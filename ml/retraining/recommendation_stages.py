@@ -156,6 +156,60 @@ def digest_json(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def rankable_event_time(q):
+    """Use the fitter's positive-and-negative group rule for input timing."""
+    hits = len(set(q["items"]).intersection(q["truth"]))
+    if not 0 < hits < len(q["items"]):
+        return None
+    raw = q.get("last_raw_session_event_utc")
+    if not isinstance(raw, str):
+        raise ValueError("Missing last raw session event for a rankable group")
+    event = utc(raw)
+    if not q["as_of"] <= event.timestamp() <= q["truth_final_at"]:
+        raise ValueError("Last raw session event outside request/label bounds")
+    return event
+
+
+def checked_fit_timing(training, validation, split, cutoff, names, policy, users, *, input_hash=None):
+    """Apply identical window and rankable-action checks in prepare and train."""
+    if not training or not validation or not split < cutoff:
+        raise ValueError("Need distinct training and early-stopping windows")
+    seen, timing = set(), {}
+    for stage, rows, start, end in (("training", training, float("-inf"), split),
+                                    ("validation", validation, split, cutoff)):
+        last_request = last_event = last_event_request_id = None
+        for q in rows:
+            checked_query(q, names, policy, users)
+            if q["request_id"] in seen or not start <= q["as_of"] <= q["truth_final_at"] < end:
+                raise ValueError("Duplicate request or unavailable training truth at window boundary")
+            seen.add(q["request_id"])
+            if input_hash is not None:
+                update_query_digest(input_hash, q)
+            event = rankable_event_time(q)
+            if event is not None:
+                if input_hash is not None:
+                    input_hash.update(event.isoformat().encode() + b"\n")
+                if last_event is None or event > last_event:
+                    last_event = event
+                    last_event_request_id = q["request_id"]
+                last_request = q["as_of"] if last_request is None else max(last_request, q["as_of"])
+        if last_event is None:
+            raise ValueError(f"No rankable groups in {stage}")
+        timing[stage] = {
+            "last_fitted_request_time_utc": datetime.fromtimestamp(last_request, timezone.utc).isoformat(),
+            "last_raw_session_event_for_rankable_groups_utc": last_event.isoformat(),
+            "last_raw_event_request_id": last_event_request_id,
+        }
+    return timing
+
+
+def validate_training_time(selected, timing):
+    actual = timing["training"]["last_raw_session_event_for_rankable_groups_utc"]
+    if utc(actual) != utc(selected["last_training_event_utc"]):
+        raise ValueError("Reported training event differs from actual rankable training groups: "
+                         f"reported={selected['last_training_event_utc']}, actual={actual}")
+
+
 def verified_candidate(root, names, expected):
     record = json.loads((root / "training.json").read_bytes())
     version = record.pop("candidate_version")
@@ -198,42 +252,10 @@ class RecommendationStages:
         training_count = len(training)
         reconstructed = reconstruct_many([*training, *validation], self.layout)
         training, validation = reconstructed[:training_count], reconstructed[training_count:]
-        seen = set()
         input_hash = sha256()
-        timing = {}
-        for stage, rows, start, end in (("training", training, float("-inf"), split),
-                                        ("validation", validation, split, cutoff)):
-            last_request = last_event = last_event_request_id = None
-            for q in rows:
-                checked_query(q, names, policy, users)
-                if q["request_id"] in seen or not start <= q["as_of"] <= q["truth_final_at"] < end:
-                    raise ValueError("Duplicate request or unavailable training truth at window boundary")
-                seen.add(q["request_id"])
-                update_query_digest(input_hash, q)
-                # The ranker fits only groups with both positive and negative candidates.
-                hits = len(set(q["items"]).intersection(q["truth"]))
-                if 0 < hits < len(q["items"]):
-                    raw = q.get("last_raw_session_event_utc")
-                    if not isinstance(raw, str):
-                        raise ValueError("Missing last raw session event for a rankable group")
-                    event = utc(raw)
-                    if not q["as_of"] <= event.timestamp() <= q["truth_final_at"]:
-                        raise ValueError("Last raw session event outside request/label bounds")
-                    input_hash.update(event.isoformat().encode() + b"\n")
-                    if last_event is None or event > last_event:
-                        last_event = event
-                        last_event_request_id = q["request_id"]
-                    last_request = q["as_of"] if last_request is None else max(last_request, q["as_of"])
-            if last_event is None:
-                raise ValueError(f"No rankable groups in {stage}")
-            timing[stage] = {
-                "last_fitted_request_time_utc": datetime.fromtimestamp(last_request, timezone.utc).isoformat(),
-                "last_raw_session_event_for_rankable_groups_utc": last_event.isoformat(),
-                "last_raw_event_request_id": last_event_request_id,
-            }
+        timing = checked_fit_timing(training, validation, split, cutoff, names, policy, users, input_hash=input_hash)
+        validate_training_time(selected, timing)
         training_end = timing["training"]["last_raw_session_event_for_rankable_groups_utc"]
-        if utc(training_end) != utc(selected["last_training_event_utc"]):
-            raise ValueError("Reported training event differs from actual rankable training groups")
         if hasattr(self.provider, "verify_inputs"):
             self.provider.verify_inputs(context)
         self.directory.mkdir(parents=True, exist_ok=True)

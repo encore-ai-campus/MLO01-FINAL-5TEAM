@@ -151,7 +151,7 @@ class FrozenRecommendationInputs:
             raise ValueError("Shared sample version differs")
         return users
 
-    def training_input(self, context):
+    def _selected_input(self, context):
         from ml.retraining.recommendation_stages import sample_ids
         from ml.retraining.frozen_input import source_context, bind_selection
         self.bound(context)
@@ -161,6 +161,20 @@ class FrozenRecommendationInputs:
         selected = bind_selection(context, selected)
         validate_training_input(context, selected)
         sample_ids(self, context, selected["sample_user_list_sha256"])
+        return selected
+
+    def training_input(self, context):
+        from reco.core import FEATURES
+        from ml.rec_model.price_policy import PRICE_POLICY
+        from ml.retraining.recommendation_stages import checked_fit_timing, validate_training_time
+        from ml.retraining.steps import development_window
+        selected = self._selected_input(context)
+        development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
+        training, validation, split = self.fit_queries(context, selected)
+        timing = checked_fit_timing(training, validation, instant(split), instant(context["cutoff_utc"]),
+                                    FEATURES, PRICE_POLICY, set(self.sample_users(context)))
+        validate_training_time(selected, timing)
+        self.verify_inputs(context)
         return selected
 
     def publication(self, context):
@@ -283,7 +297,7 @@ class FrozenRecommendationInputs:
 
     def fit_queries(self, context, selected):
         from ml.retraining.request_replay import RequestReplay
-        if selected != self.training_input(context):
+        if selected != self._selected_input(context):
             raise ValueError("Selected training input changed")
         events = self.history(context)
         partitions = {"training": [], "validation": []}
