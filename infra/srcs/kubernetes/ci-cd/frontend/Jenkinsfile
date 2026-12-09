@@ -1,0 +1,145 @@
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'onprem'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/frontend/web-agent.yaml'
+        }
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
+    environment {
+        DJANGO_SECRET_KEY = 'storefront-ci-only'
+        POSTGRES_DB = 'storefront_ci'
+        POSTGRES_USER = 'storefront_ci'
+        POSTGRES_PASSWORD = 'storefront-ci-only'
+        POSTGRES_HOST = '127.0.0.1'
+        POSTGRES_PORT = '5432'
+        PYTHONPATH = '../infra/srcs/kubernetes/ci-cd/frontend'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.STOREFRONT_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                }
+                echo "Testing storefront commit ${env.STOREFRONT_COMMIT}"
+                sh '''
+                    if [ ! -f web/manage.py ] || [ ! -f web/requirements.txt ]; then
+                        echo "The checked-out branch must contain the Django web source."
+                        exit 1
+                    fi
+                '''
+            }
+        }
+
+        stage('상품 화면 및 오류 테스트') {
+            environment {
+                POSTGRES_PORT = '1'
+            }
+            steps {
+                container('python') {
+                    dir('web') {
+                        sh '''
+                            python -m venv .venv-storefront
+                            .venv-storefront/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+                            .venv-storefront/bin/python manage.py check
+                            .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
+                                test_storefront_ci.StorefrontCatalogViewTests \\
+                                store.test_storefront_display.StorefrontDisplayTests \\
+                                store.test_cart_and_deploy.CartAndDeployTests.test_web_session_cookie_attributes_and_db_outage_and_script_escape
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('PostgreSQL 상품 조회 통합 테스트') {
+            steps {
+                container('python') {
+                    dir('web') {
+                        sh '''
+                            for attempt in $(seq 1 30); do
+                                if .venv-storefront/bin/python -c 'import os, psycopg; psycopg.connect(host=os.environ["POSTGRES_HOST"], port=os.environ["POSTGRES_PORT"], dbname=os.environ["POSTGRES_DB"], user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"], connect_timeout=2).close()' 2>/dev/null; then
+                                    break
+                                fi
+                                if [ "$attempt" -eq 30 ]; then
+                                    echo "The PostgreSQL sidecar did not accept an authenticated connection."
+                                    exit 1
+                                fi
+                                sleep 2
+                            done
+                            .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
+                                test_storefront_ci.StorefrontPostgresTests \\
+                                store.test_storefront_display.CartPriceSnapshotTests
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('웹 이미지 빌드·브라우저 테스트·게시') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/frontend/web-browser-agent.yaml'
+                }
+            }
+
+            steps {
+                checkout scm
+                sh 'git checkout --detach "$STOREFRONT_COMMIT"'
+
+                script {
+                    def shortSha = env.STOREFRONT_COMMIT.substring(0, 7)
+                    env.STOREFRONT_PUBLISH_IMAGE = "seonghyeonjo2/final-project:web-sha-${shortSha}"
+                }
+
+                container('docker') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/frontend/browser/run.sh'
+
+                    withCredentials([usernamePassword(
+                        credentialsId: 'dockerhub-push',
+                        usernameVariable: 'DOCKERHUB_USERNAME',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )]) {
+                        sh '''
+                            set +x
+                            set -eu
+
+                            docker image inspect "$STOREFRONT_PUBLISH_IMAGE" >/dev/null
+                            printf '%s' "$DOCKERHUB_TOKEN" |
+                                docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+                            trap 'docker logout >/dev/null 2>&1 || true' EXIT
+
+                            if result=$(docker buildx imagetools inspect "$STOREFRONT_PUBLISH_IMAGE" 2>&1); then
+                                printf '이미 게시된 태그를 유지합니다: %s\\n' "$STOREFRONT_PUBLISH_IMAGE"
+                            elif printf '%s\\n' "$result" | grep -Eqi 'manifest unknown|no such manifest|: not found$'; then
+                                docker push "$STOREFRONT_PUBLISH_IMAGE"
+                            else
+                                printf '%s\\n' "$result" >&2
+                                exit 1
+                            fi
+                        '''
+                    }
+                }
+            }
+
+            post {
+                always {
+                    archiveArtifacts artifacts: '.storefront-browser-*/results/*', allowEmptyArchive: true
+                }
+            }
+        }
+    }
+}
