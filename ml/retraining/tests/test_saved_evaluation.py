@@ -46,22 +46,26 @@ class SavedEvaluationTests(unittest.TestCase):
             root / 'evaluation-resume/attempt-2', saved.source_snapshot(SOURCE),
             model_sha256=saved.checksum(root / 'candidate/ranker.txt'),
             training_record_sha256=saved.checksum(root / 'candidate/training.json'))
-        # Unit receipt only. Production code-receipt must read an actual clean Git tree.
+        # A real checkout must use its actual committed source receipt. Only the
+        # Git-free image fixture uses a controlled image commit; all byte checks stay real.
+        code = (saved.code_receipt(SOURCE) if (SOURCE / '.git').exists() else
+                {'format': saved.CODE_FORMAT, 'git_commit': NEW,
+                 'files_sha256': self.plan['evaluation_sources']})
+        self.evaluation_commit = code['git_commit']
         self.receipt = self.case.root / 'code.json'
-        write_json(self.receipt, {'format': saved.CODE_FORMAT, 'git_commit': NEW,
-                                 'files_sha256': self.plan['evaluation_sources']})
+        write_json(self.receipt, code)
         self.bound = saved.bind_code(self.plan, {'path': str(self.receipt), 'sha256': saved.checksum(self.receipt)})
         self.memory = {'cgroup_limit_bytes': 10 * 2**30, 'cgroup_peak_bytes': 2**20,
                        'process_peak_rss_bytes': 2**20, 'oom_kill_count': 0, 'errors': []}
 
     def test_strict_training_check_is_unchanged_and_scope_cannot_authorize_mutated_inputs(self):
         context = deepcopy(self.case.context)
-        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}):
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}):
             with self.assertRaisesRegex(ValueError, 'image Git commit'):
                 training_commit(context)
             with self.assertRaisesRegex(ValueError, 'image Git commit'):
                 input_commit(context)
-            with saved_input_scope(context, NEW):
+            with saved_input_scope(context, self.evaluation_commit):
                 self.assertEqual(input_commit(context), context['code_version'])
                 with self.assertRaisesRegex(ValueError, 'image Git commit'):
                     training_commit(context)
@@ -70,14 +74,14 @@ class SavedEvaluationTests(unittest.TestCase):
                     with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'Historical input'):
                         input_commit({**context, field: value})
                 with self.assertRaisesRegex(ValueError, 'nested'):
-                    with saved_input_scope(context, NEW):
+                    with saved_input_scope(context, self.evaluation_commit):
                         pass
             with self.assertRaisesRegex(ValueError, 'image Git commit'):
                 input_commit(context)
 
     def test_execute_preserves_original_files_and_records_both_code_versions(self):
         original = {n: (self.origin / n).read_bytes() for n in self.plan['origin_files']}
-        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), \
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}), \
              patch('ml.retraining.resource_usage.snapshot', return_value=self.memory), \
              patch('ml.rec_model.ranking_training.fit_ranker', side_effect=AssertionError('refit forbidden')), \
              patch('reco.cf.fit', side_effect=AssertionError('relation refit forbidden')):
@@ -86,7 +90,7 @@ class SavedEvaluationTests(unittest.TestCase):
         out = Path(self.plan['output_directory'])
         execution = json.loads((out / 'evaluation-execution.json').read_bytes())
         self.assertEqual(execution['training_code_version'], self.case.context['code_version'])
-        self.assertEqual(execution['evaluation_code_version'], NEW)
+        self.assertEqual(execution['evaluation_code_version'], self.evaluation_commit)
         self.assertEqual(execution['outcome'], 'success')
         self.assertFalse(execution['registration'])
         self.assertFalse(execution['service_switch'])
@@ -98,7 +102,7 @@ class SavedEvaluationTests(unittest.TestCase):
         for memory in ({**self.memory, 'cgroup_limit_bytes': None},
                        {**self.memory, 'cgroup_limit_bytes': 0},
                        {**self.memory, 'errors': ['memory.max_unavailable']}):
-            with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), \
+            with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}), \
                  patch('ml.retraining.resource_usage.snapshot', return_value=memory), \
                  patch.object(saved, 'validate_spec', side_effect=AssertionError('heavy path forbidden')):
                 with self.assertRaisesRegex(ValueError, 'finite container memory limit'):
@@ -106,7 +110,7 @@ class SavedEvaluationTests(unittest.TestCase):
             self.assertFalse(Path(self.plan['output_directory']).exists())
 
     def test_missing_code_binding_wrong_image_and_changed_source_stop(self):
-        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}):
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}):
             with self.assertRaisesRegex(ValueError, 'committed evaluation code'):
                 saved.execute_saved(self.plan, SOURCE)
             changed = deepcopy(self.bound)
@@ -141,7 +145,7 @@ class SavedEvaluationTests(unittest.TestCase):
             saved.validate_spec(self.plan, SOURCE)
 
     def test_scope_restores_strict_mode_after_a_failed_evaluation(self):
-        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), \
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}), \
              patch('ml.retraining.resource_usage.snapshot', return_value=self.memory), \
              patch.object(saved.RecommendationStages, 'compare', side_effect=ValueError('forced failure')):
             with self.assertRaisesRegex(ValueError, 'forced failure'):
@@ -159,7 +163,7 @@ class SavedEvaluationTests(unittest.TestCase):
         self.assertFalse(result['memory_protection_ready'])
         self.assertFalse(result['ml_preflight_passed'])
         self.assertFalse(Path(self.plan['output_directory']).exists())
-        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), \
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': self.evaluation_commit}), \
              patch('ml.retraining.resource_usage.snapshot', return_value=self.memory), \
              patch.object(saved.RecommendationStages, 'compare', side_effect=AssertionError('no evaluation')):
             result = saved.check_resume(self.bound, SOURCE)
@@ -186,7 +190,7 @@ class SavedEvaluationTests(unittest.TestCase):
         write_json(path,self.bound)
         env={'ML_RECOMMENDATION_EVALUATION_RESUME_SPEC':str(path),
              'ML_RECOMMENDATION_EVALUATION_RESUME_SHA256':saved.checksum(path),
-             'ML_TRAINING_GIT_COMMIT':NEW,'ML_RETRAINING_OUTPUT_ROOT':str(self.origin.parent)}
+             'ML_TRAINING_GIT_COMMIT':self.evaluation_commit,'ML_RETRAINING_OUTPUT_ROOT':str(self.origin.parent)}
         worker=ConfiguredWorker('ml.invalid:create_inputs',self.origin.parent)
         with patch.dict(os.environ,env),patch.dict(sys.modules,{'airflow.sdk':sdk}), \
              patch('ml.retraining.resource_usage.snapshot',return_value=self.memory):
@@ -197,10 +201,10 @@ class SavedEvaluationTests(unittest.TestCase):
         self.assertEqual(len(resources),1)
         record=json.loads(resources[0].read_bytes())
         self.assertEqual(record['code_version'],self.case.context['code_version'])
-        self.assertEqual(record['metadata']['image_git_commit'],NEW)
+        self.assertEqual(record['metadata']['image_git_commit'],self.evaluation_commit)
 
     def test_actual_git_code_receipt_or_non_git_rejection(self):
-        root=Path(os.environ.get('ML_EVAL_TEST_GIT_ROOT',str(SOURCE)))
+        root=SOURCE
         if (root/'.git').exists():
             receipt=saved.code_receipt(root)
             self.assertEqual(receipt['files_sha256'],saved.source_snapshot(root))

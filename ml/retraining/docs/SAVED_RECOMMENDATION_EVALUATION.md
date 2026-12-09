@@ -77,3 +77,13 @@ python -m ml.retraining.saved_evaluation check \
 새 폴더의 `comparison.json`, 네 비교 파일과 `evaluation/verification.json`, `evaluation-execution.json`을 대조한다. 실행 증빙에는 원 모델 해시·학습 커밋, 실제 평가 커밋·소스 해시, 입력 명세, 시간·메모리와 성공/실패가 함께 남는다. 공용 태스크의 기존 자원 기록은 `code_version`에 원 요청의 학습 커밋, `metadata.image_git_commit`에 실제 새 이미지 커밋을 담으므로 실행 증빙과 함께 읽는다.
 
 평가 구간·후보·정답·입력 18개·가격 0 결측 규칙·추천 개수·판정 기준은 그대로 둔다. 새 평가의 전체 공식 요청 비교와 최대 메모리는 실제 실행 후 확정한다. 로컬 회귀 시험 통과나 `check` 결과를 실제 평가·등록·서비스 전환 완료로 기록하지 않는다.
+
+## 시험의 코드 증빙
+
+저장 평가 시험은 Git 작업 폴더에서 해당 체크아웃의 실제 커밋·실행 소스를 검수한 코드 증빙을 사용한다. Git이 없는 사본에서는 이미지 환경을 재현하는 시험용 커밋을 쓴다. 두 경우 모두 모델·입력·소스 해시 검사를 유지하며, 실제 Git 검사를 다른 체크아웃으로 돌리지 않는다. Git의 실행 소스가 HEAD와 다르면 코드 증빙 발급이 거부되는 것이 정상이다.
+
+기존 워커 의존성과 `PYTHONPATH=.:data-pipeline`을 준비한 저장소 루트에서 다음 명령으로 전체 시험을 실행한다. 공식 학습·평가·등록·서비스 전환을 실행하는 명령이 아니다.
+
+```bash
+python -B -m unittest discover -s ml/retraining/tests -p 'test_*.py' -v
+```
