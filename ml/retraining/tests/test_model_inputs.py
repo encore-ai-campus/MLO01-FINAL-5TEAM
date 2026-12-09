@@ -3,6 +3,9 @@
 import ast
 import importlib.util
 from copy import deepcopy
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import sys
@@ -18,7 +21,7 @@ from ml.retraining.frozen_input import input_binding, source_context
 from ml.retraining.model_inputs import model_run_inputs, verify_model_context
 from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
 from ml.retraining.recommendation_worker import RecommendationWorker
-from ml.retraining.steps import load_targets, validate_training_input
+from ml.retraining.steps import load_targets, utc, validate_training_input
 from ml.retraining.tests import test_parquet_purchase as fixtures
 
 
@@ -45,6 +48,7 @@ class CommonModelInputTests(unittest.TestCase):
                             'policy': {'recommendation_limit': 10}},
             'validation_start_utc': self.fixture.source_spec['validation_period_utc'][0],
             'evaluation_period_utc': self.source['evaluation_period_utc']}
+        self.add_recommendation_rows()
         self.rec_path = self.root/'recommendation-inputs.json'
         write_json(self.rec_path, self.rec)
         self.common = {key: deepcopy(value) for key, value in self.purchase['request'].items()
@@ -65,6 +69,51 @@ class CommonModelInputTests(unittest.TestCase):
         self.protected = {p: p.read_bytes() for p in
                           (case.case.saved, case.case.labels, case.case.confirmations,
                            case.folder/'training.parquet', case.folder/'validation.parquet', case.folder/'evaluation.parquet')}
+
+    def add_recommendation_rows(self):
+        """The common prepare fixture must include actual rankable input records."""
+        from reco.team_replay import load_policy
+        # This routing fixture keeps the two ML adapters' synthetic sources separate.
+        # The recommendation runtime requires canonical numeric IDs.
+        users = self.root/'rec-users.txt'
+        users.write_text('1\n2\n', encoding='utf-8', newline='\n')
+        sample = self.root/'rec-sample.json'
+        user_sha = sha256(users.read_bytes()).hexdigest()
+        write_json(sample, {'version': self.source['sample_version'], 'tiers': [{
+            'basis_points': 200, 'users_file': users.name, 'users': 2, 'user_list_sha256': user_sha}]})
+        self.rec['sample_manifest'] = {'path': str(sample), 'sha256': digest(sample)}
+        self.rec['selection']['sample_user_list_sha256'] = user_sha
+        user = '1'
+        split = utc(self.rec['validation_start_utc']).timestamp()
+        def iso(ts):
+            return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+        events, requests = [], []
+        def event(name, product, action, ts, session):
+            return {'event_id': name, 'source_file': 'fixture.parquet', 'source_row': len(events),
+                    'event_time_utc': iso(ts), 'user_id': user, 'product_id': str(product),
+                    'event_type': action, 'session_id': session, 'raw_session_id': session,
+                    'category_code': None, 'category_id': None, 'brand': None, 'price': float(product)}
+        for index, product in enumerate((10, 20, 30, 40)):
+            events.append(event('seed-' + str(index), product, 'view', split - 1000 + index, 'seed'))
+        for part, ts, target in (('training', split - 500, 20), ('validation', split + 500, 30)):
+            action = event('cart-' + part, 10, 'cart', ts, part)
+            events.append(action)
+            requests.append({'request_id': 'request-' + part, 'event_id': action['event_id'],
+                'session_id': part, 'user_id': user, 'split': part, 'visible_event_count': len(events),
+                'read_at_utc': iso(ts), 'truth_final_at_utc': iso(ts + 2), 'eligible_purchase_ids': [str(target)],
+                'last_raw_session_event_utc': iso(ts + 1), 'browser_purchase_ids': [], 'retriever_version': 'historical'})
+            events.append(event('buy-' + part, target, 'purchase', ts + 1, part))
+        for key, rows in (('events', events), ('requests', requests)):
+            path = self.root/('rec-' + key + '.jsonl')
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8', newline='\n')
+            self.rec[key] = {'path': str(path), 'sha256': digest(path)}
+        neighbors = self.root/'rec-neighbors.json'
+        write_json(neighbors, {'10': [[20, .9], [30, .6], [40, .3]]})
+        self.rec.update(interest_batches=[], relations={'historical': {
+            'neighbors': {'path': str(neighbors), 'sha256': digest(neighbors)},
+            'ready_at_utc': iso(split - 2000), 'data_cutoff_utc': iso(split - 2001)}})
+        self.rec['publication']['policy'] = load_policy()
+        self.rec['selection']['last_training_event_utc'] = requests[0]['last_raw_session_event_utc']
 
     def projected(self, model, common=None):
         # Execute the actual infra function body, without changing or importing Airflow.

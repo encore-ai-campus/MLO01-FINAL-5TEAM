@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ml.retraining.recommendation_stages import RecommendationStages, reconstructed_query
+from ml.retraining.recommendation_stages import RecommendationStages, rankable_event_time, reconstructed_query
 from ml.retraining.steps import load_targets, recommendation_decision, utc
 from ml.retraining.tests.test_steps import request, selection
 
@@ -264,6 +264,14 @@ class RecommendationStageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differs from actual"):
                 self.worker.train(self.context, self.selected, "rel-new")
         self.assertFalse((self.out / "candidate").exists())
+
+    def test_rankable_action_time_matches_fitter_group_membership(self):
+        q = self.data.query(1, self.data.split - 100, "rel-old")
+        self.assertEqual(rankable_event_time(q), utc(q["last_raw_session_event_utc"]))
+        for items, truth in (([], set()), (q["items"], set()),
+                             (q["items"], {99999999}), (q["items"], set(q["items"]))):
+            with self.subTest(items=items, truth=truth):
+                self.assertIsNone(rankable_event_time({**q, "items": items, "truth": truth}))
 
     def test_evaluation_includes_cutoff_and_excludes_end(self):
         candidate = self.worker.train(self.context, self.selected, "rel-new")

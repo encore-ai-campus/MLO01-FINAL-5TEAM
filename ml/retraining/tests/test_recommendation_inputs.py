@@ -129,6 +129,68 @@ class FrozenInputTests(unittest.TestCase):
         feature = q["features"][q["items"].index(10), q["feature_names"].index("price_missing")]
         self.assertEqual(feature, 1.)
 
+    def test_prepare_rejects_last_action_from_a_group_without_purchase_targets(self):
+        self.requests[39]["eligible_purchase_ids"] = []
+        self.save_rows("requests.jsonl", self.requests)
+        source = self.refresh()
+        with patch("reco.cf.fit") as cf_fit, patch("lightgbm.train") as ranker_fit:
+            with self.assertRaisesRegex(ValueError, "differs from actual.*reported=.*actual="):
+                source.training_input(self.context)
+        cf_fit.assert_not_called()
+        ranker_fit.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_prepare_ignores_all_positive_and_no_hit_groups_when_matching_training_time(self):
+        q = self.inputs.query(self.requests[39], self.inputs.history(self.context), "historical", self.context)
+        for targets in ([], ["99999999"], [str(item) for item in q["items"]]):
+            with self.subTest(targets=targets):
+                self.requests[39]["eligible_purchase_ids"] = targets
+                self.save_rows("requests.jsonl", self.requests)
+                self.spec["selection"]["last_training_event_utc"] = self.requests[38]["last_raw_session_event_utc"]
+                source = self.refresh()
+                selected = source.training_input(self.context)
+                self.assertEqual(selected["last_training_event_utc"], self.requests[38]["last_raw_session_event_utc"])
+        self.assertFalse(self.output.exists())
+
+    def test_prepare_requires_rankable_groups_in_training_and_validation(self):
+        for stage in ("training", "validation"):
+            with self.subTest(stage=stage):
+                rows = [{**row, "eligible_purchase_ids": []} if row["split"] == stage else row
+                        for row in self.requests]
+                self.save_rows("requests.jsonl", rows)
+                with self.assertRaisesRegex(ValueError, "No rankable groups in " + stage):
+                    self.refresh().training_input(self.context)
+        self.assertFalse(self.output.exists())
+
+    def test_prepare_and_train_report_the_same_action_time_after_skipping_last_group(self):
+        self.requests[39]["eligible_purchase_ids"] = []
+        self.save_rows("requests.jsonl", self.requests)
+        self.spec["selection"]["last_training_event_utc"] = self.requests[38]["last_raw_session_event_utc"]
+        self.inputs = self.refresh()
+        selected = self.inputs.training_input(self.context)
+        stages, _, _ = self.train()
+        record = json.loads((stages.directory / "candidate/training.json").read_bytes())
+        self.assertEqual(record["train_cutoff_time_utc"], selected["last_training_event_utc"])
+        self.assertEqual(record["input_timing"]["training"]["last_raw_event_request_id"], "request-39")
+
+    def test_prepare_rejects_label_at_split_and_raw_action_outside_label_bounds(self):
+        original = dict(self.requests[39])
+        after_label = iso(datetime.fromisoformat(original["truth_final_at_utc"]).timestamp() + 1)
+        for changes, message in (({"truth_final_at_utc": iso(self.fixture.split)}, "unavailable training truth"),
+                                 ({"last_raw_session_event_utc": after_label}, "outside request/label")):
+            with self.subTest(changes=changes):
+                self.requests[39] = {**original, **changes}
+                self.save_rows("requests.jsonl", self.requests)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.refresh().training_input(self.context)
+
+    def test_prepare_rechecks_input_bytes_after_success(self):
+        self.inputs.training_input(self.context)
+        with (self.root / "requests.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write("{}\n")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.inputs.training_input(self.context)
+
     def test_spark_parquet_utc_events_and_requests_match_jsonl_candidates_and_features(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
