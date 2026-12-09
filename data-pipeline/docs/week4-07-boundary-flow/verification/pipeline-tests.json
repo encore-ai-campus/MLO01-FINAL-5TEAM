@@ -1,0 +1,15 @@
+{
+  "base_commit": "833b353",
+  "tests": 40,
+  "exit_code": 0,
+  "diff_check_exit_code": 0,
+  "wall_seconds": 4.565,
+  "real_tiny_parquet": true,
+  "replay_speed": 10,
+  "idle_time_simulated": true,
+  "redis": "fakeredis 2.41.0 with Lua; client 7.4.1",
+  "real_kafka": false,
+  "actual_pm_cli_subprocess": true,
+  "team_deployed": false,
+  "full_november_started": false
+}

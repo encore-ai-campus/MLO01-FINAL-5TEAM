@@ -28,6 +28,7 @@ class ReplayClock:
         self.stopped = False
         self.batch_wait = False
         self.batch_recorded = False
+        self.remote_batch_control = False
         self.ceiling = None
 
     def _position(self, now):
@@ -50,6 +51,8 @@ class ReplayClock:
     def set_paused(self, paused):
         with self.changed:
             if self.batch_wait and not paused:
+                if self.remote_batch_control:
+                    raise ValueError('Daily batch wait requires its remote boundary signal')
                 if not self.batch_recorded:
                     return
                 self.batch_wait = False
@@ -90,12 +93,13 @@ class ReplayClock:
         with self.changed:
             self.ceiling = boundary
 
-    def wait_at_boundary(self, boundary, next_boundary):
+    def wait_at_boundary(self, boundary, next_boundary, *, pause=True):
         def hold():
-            self.batch_wait = True
-            self.batch_recorded = False
-            self.event_anchor = boundary
-            self.wall_anchor = self.now()
+            if pause:
+                self.batch_wait = True
+                self.batch_recorded = False
+                self.event_anchor = boundary
+                self.wall_anchor = self.now()
             self.ceiling = next_boundary
 
         return self.emit_at(boundary, hold)
@@ -103,6 +107,15 @@ class ReplayClock:
     def allow_batch_resume(self):
         with self.changed:
             self.batch_recorded = True
+
+    def resume_daily_batch(self):
+        with self.changed:
+            if self.stopped or not self.batch_wait or not self.batch_recorded:
+                return False
+            self.batch_wait = False
+            self.wall_anchor = self.now()
+            self.changed.notify_all()
+            return True
 
     def wait_for_batch_resume(self):
         with self.changed:
@@ -173,28 +186,41 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
         raise ValueError('Choose exactly one output or event sink')
     clock = None
     count = 0
+    end_reason = 'source_exhausted'
+    restored = None
+    if redis_status is not None and getattr(redis_status, 'remote_resume', False):
+        restored = redis_status.prepare_remote_replay(source, speed, start, end)
+    restored_at = utc_time(restored['boundary_time_utc']).timestamp() if restored else None
     output_context = Path(output).open('x', encoding='utf-8', newline='\n') if output is not None else nullcontext()
     with ExitStack() as stack:
         stream = stack.enter_context(output_context)
         for event in events_in_order(source):
             event_time = event[fields.EVENT_TIME]
+            if restored_at is not None and event_time.timestamp() < restored_at:
+                continue
             if start is not None and event_time < start:
                 continue
             if end is not None and event_time >= end:
+                end_reason = 'end_limit'
                 break
             if clock is None:
-                clock = ReplayClock(event_time.timestamp(), speed,
+                clock = ReplayClock(restored_at if restored_at is not None else event_time.timestamp(), speed,
                                     decision_id_retention_seconds=decision_id_retention_seconds)
                 if redis_status is not None:
-                    boundary = (int(event_time.timestamp()) // DAY_SECONDS + 1) * DAY_SECONDS
+                    boundary = (restored_at + DAY_SECONDS if restored_at is not None else
+                                (int(event_time.timestamp()) // DAY_SECONDS + 1) * DAY_SECONDS)
                     clock.day_limit(boundary)
                     redis_status.start(clock)
                     stack.callback(redis_status.close)
+                    if restored is not None:
+                        clock.wait_at_boundary(restored_at, boundary)
+                        redis_status.wait_remote_boundary(restored)
                 log({'stage': 'started', **clock.status()})
                 if interactive:
                     threading.Thread(target=control_from_stdin, args=(clock, sys.stdin), daemon=True).start()
             if redis_status is not None:
-                while event_time.timestamp() >= boundary and clock.wait_at_boundary(boundary, boundary + DAY_SECONDS):
+                while event_time.timestamp() >= boundary and clock.wait_at_boundary(
+                        boundary, boundary + DAY_SECONDS, pause=not getattr(redis_status, 'no_day_pause', False)):
                     redis_status.at_boundary(boundary)
                     boundary += DAY_SECONDS
             row = {**event, fields.EVENT_TIME: event_time.isoformat()}
@@ -207,10 +233,18 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
                     sink(row)
 
             if not clock.emit_at(event_time.timestamp(), emit):
+                end_reason = 'stopped'
                 break
             count += 1
+            if redis_status is not None:
+                redis_status.last_event_time = event_time.isoformat().replace('+00:00', 'Z')
+                redis_status.emitted = count
             if max_events is not None and count >= max_events:
+                end_reason = 'max_events'
                 break
+        if redis_status is not None and clock is not None and count and not clock.stopped:
+            final_boundary = (int(utc_time(redis_status.last_event_time).timestamp()) // DAY_SECONDS + 1) * DAY_SECONDS
+            redis_status.record_final(final_boundary, end_reason, end)
     log({'stage': 'finished', 'emitted': count, **(clock.status() if clock else {})})
     return count
 
@@ -233,6 +267,7 @@ def replay_to_kafka(args):
                          'partitioner': 'murmur2_random',
                          'linger.ms': 5 if args.kafka_in_flight > 1 else 0, 'delivery.timeout.ms': 30000})
     pending = deque()
+    acknowledged_positions = {}
     redis_status = None
 
     def await_delivery():
@@ -247,36 +282,51 @@ def replay_to_kafka(args):
         user_key = getattr(args, 'kafka_user_key', False)
         key = str(event[fields.USER_ID]) if user_key else event[fields.EVENT_ID]
         result = []
+        def delivered(error, message):
+            if error is None:
+                partition = str(message.partition())
+                acknowledged_positions[partition] = max(acknowledged_positions.get(partition, 0), message.offset() + 1)
+            result.append(error)
         producer.produce(args.kafka_topic, key=key.encode('utf-8'), partition=-1 if user_key else 0,
                          value=json.dumps(event, ensure_ascii=False).encode('utf-8'),
-                         on_delivery=lambda error, _: result.append(error))
+                         on_delivery=delivered)
         pending.append(result)
         if len(pending) >= args.kafka_in_flight:
             await_delivery()
 
     clock_url, run_id = getattr(args, 'redis_clock_url', None), getattr(args, 'replay_run_id', None)
+    remote_resume = getattr(args, 'remote_control', False)
+    no_day_pause = getattr(args, 'no_day_pause', False)
+    if remote_resume and no_day_pause:
+        raise ValueError('Choose --no-day-pause or --remote-control')
+    if remote_resume and (not run_id or args.interactive):
+        raise ValueError('Remote batch resume requires a run ID and no --interactive')
     if clock_url or run_id:
-        if not (run_id and args.interactive and (clock_url or os.getenv('DATA06_REDIS_SENTINELS'))):
+        if not (run_id and (args.interactive or remote_resume or no_day_pause) and (clock_url or os.getenv('DATA06_REDIS_SENTINELS'))):
             raise ValueError('Redis replay clock requires a run ID, Redis URL and interactive control')
         from data06.redis_connection import connect_redis
         from data06.tool_kafka import open_consumer, topic_bounds
         from reco.replay_status import RedisReplayStatus
 
+        consumer = open_consumer(args.kafka_bootstrap)
+        try:
+            acknowledged_positions.update({str(partition): end for partition, (_, end) in
+                                           topic_bounds(consumer, args.kafka_topic).items()})
+        finally:
+            consumer.close()
+
         def positions():
             while pending:
                 await_delivery()
-            consumer = open_consumer(args.kafka_bootstrap)
-            try:
-                return {str(partition): end for partition, (_, end) in
-                        topic_bounds(consumer, args.kafka_topic).items()}
-            finally:
-                consumer.close()
+            return dict(acknowledged_positions)
 
         client = connect_redis(clock_url, db=0, decode_responses=True, socket_timeout=5)
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             client.close()
             raise ValueError('Replay clock requires Redis logical DB 0')
-        redis_status = RedisReplayStatus(client, run_id, positions)
+        redis_status = RedisReplayStatus(client, run_id, positions,
+                                        remote_resume=remote_resume, behavior_topic=args.kafka_topic,
+                                        no_day_pause=no_day_pause)
     try:
         count = replay(args.source, None, args.speed, args.max_events, args.start, args.end,
                        args.interactive, sink=send, decision_id_retention_seconds=retention,
@@ -310,9 +360,17 @@ if __name__ == '__main__':
     parser.add_argument('--start', type=utc_time)
     parser.add_argument('--end', type=utc_time)
     parser.add_argument('--interactive', action='store_true')
+    parser.add_argument('--remote-control', action='store_true',
+                        default=os.getenv('DATA06_REPLAY_REMOTE_CONTROL', '0') == '1',
+                        help='Allow operator resume at daily boundaries without waiting for batch jobs')
+    parser.add_argument('--no-day-pause', action='store_true',
+                        default=os.getenv('DATA06_REPLAY_NO_DAY_PAUSE', '0') == '1',
+                        help='Record daily cutoffs without stopping the replay clock')
     parser.add_argument('--redis-clock-url', default=os.getenv('REPLAY_REDIS_CLOCK_URL'))
     parser.add_argument('--replay-run-id', default=os.getenv('REPLAY_RUN_ID'))
     args = parser.parse_args()
+    if (args.remote_control or args.no_day_pause) and not args.kafka_bootstrap:
+        parser.error('Remote control/continuous boundaries require Kafka output and the Redis replay clock')
     try:
         validate_replay_speed(args.speed, args.decision_id_retention_seconds)
     except ValueError as error:

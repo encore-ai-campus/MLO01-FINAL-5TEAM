@@ -1,0 +1,6 @@
+# Optional local Redis emulator; not required by production replay workers.
+redis==7.4.1
+fakeredis[lua]==2.41.0
+lupa==2.8
+pyarrow==21.0.0
+tzdata==2026.6
