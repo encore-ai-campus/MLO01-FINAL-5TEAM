@@ -1,7 +1,6 @@
 """Contract-only quality dispatch tests; no fitting, publication or real S3 calls."""
 from copy import deepcopy
 from io import BytesIO
-import ast
 import importlib.util
 import json
 from pathlib import Path
@@ -109,22 +108,53 @@ class SharedQualityInputTests(unittest.TestCase):
             load_quality_audit(self.s3, "unused", {**original, "quality_receipt": self.case.request["quality_receipt"]})
         self.assertEqual(self.s3.mock_calls, [])
 
-    def test_existing_quality_task_call_signature_accepts_the_ML_callback(self):
+    def shared_quality_task(self, request):
         package = importlib.util.find_spec('mlops')
         source = next(Path(root)/'retraining_dag.py' for root in package.submodule_search_locations
                       if (Path(root)/'retraining_dag.py').is_file())
-        tree = ast.parse(source.read_text(encoding='utf-8'))
-        function = next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='quality')
-        function.decorator_list = []
-        # Contract test only: owner wiring is still required in the real DAG.
-        namespace = {'load_audit':load_quality_audit,'os':SimpleNamespace(environ={'MODEL_BUCKET':'existing-bucket'})}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[function],type_ignores=[])),str(source),'exec'),namespace)
+        functions = {}
+        def task(fn):
+            functions[fn.__name__] = fn
+            return lambda *args, **kwargs: SimpleNamespace(task_id=fn.__name__)
+        class DAG:
+            def __init__(self,*args,**kwargs):self.max_active_runs=kwargs['max_active_runs']
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
+        sdk = SimpleNamespace(DAG=DAG,task=task,
+            get_current_context=lambda: {'dag_run':SimpleNamespace(run_id=request['run_id'],conf=request)})
         boto = SimpleNamespace(client=Mock(return_value=self.s3))
-        with patch.dict(sys.modules,{'boto3':boto}):
-            result = namespace['quality'](self.request)
-        self.assertEqual(result,gate_audit(self.request))
+        module_spec = importlib.util.spec_from_file_location('quality_dag_contract',source)
+        module = importlib.util.module_from_spec(module_spec)
+        # Load and build the real factory; do not replace its quality callback.
+        with patch.dict(sys.modules,{'airflow.sdk':sdk,'boto3':boto}), \
+             patch.dict(__import__('os').environ,{'MODEL_BUCKET':'existing-bucket'}):
+            module_spec.loader.exec_module(module)
+            with patch.object(module,'add_model_tasks') as paths, \
+                 patch('ml.retraining.quality_inputs.load_quality_audit',wraps=load_quality_audit) as dispatch:
+                dag = module.shared_dag(object(),targets={})
+                self.assertEqual(dag.max_active_runs,1)
+                self.assertEqual([call.args[0] for call in paths.call_args_list],['conversion_model','rec_model'])
+                self.assertIs(functions['request'](),request)
+                result = functions['quality'](request)
+                dispatch.assert_called_once_with(self.s3,'existing-bucket',request)
         boto.client.assert_called_once_with('s3')
+        return result
+
+    def test_real_shared_DAG_quality_dispatches_official_input_without_injected_loader(self):
+        before = deepcopy(self.request)
+        result = self.shared_quality_task(self.request)
+        self.assertEqual(result,gate_audit(self.request))
+        self.assertEqual(self.request,before)
         self.assertEqual(self.s3.mock_calls, [])
+
+    def test_real_shared_DAG_quality_keeps_the_existing_Delta_audit_path(self):
+        request = {'run_id':'replay-run','snapshot_id':'replay-snapshot','audit_attempt':1,
+                   'delta_versions':{'silver_behavior':0}}
+        row = {'run_id':request['run_id'],'snapshot_id':request['snapshot_id'],'attempt':1,
+               'delta_versions':request['delta_versions'],'status':'pass'}
+        self.s3.get_object.return_value = {'Body':BytesIO(json.dumps(row).encode()),'ETag':'fixture'}
+        self.assertEqual(self.shared_quality_task(request),row)
+        self.s3.get_object.assert_called_once_with(Bucket='existing-bucket',Key='quality/replay-run/replay-snapshot/1.json')
 
 
 if __name__ == "__main__":

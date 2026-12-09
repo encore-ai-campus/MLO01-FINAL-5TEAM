@@ -96,7 +96,7 @@ class PublishingWorker:
 
 
 def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=None):
-    from mlops.quality_publication import load_audit
+    from ml.retraining.quality_inputs import load_quality_audit
 
     with DAG(dag_id, schedule=None, catchup=False, max_active_runs=1, max_active_tasks=1,
              start_date=datetime(2019, 11, 1, tzinfo=timezone.utc)) as dag:
@@ -111,7 +111,7 @@ def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=Non
         @task
         def quality(spec):
             import boto3
-            return load_audit(boto3.client("s3"), os.environ["MODEL_BUCKET"], spec)
+            return load_quality_audit(boto3.client("s3"), os.environ["MODEL_BUCKET"], spec)
 
         @task
         def model_request(spec, model):
