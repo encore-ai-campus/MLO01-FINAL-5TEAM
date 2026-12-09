@@ -1,0 +1,52 @@
+{
+  "runtime_hashes": {
+    "batch_runner.py": "515e587b6920ba463b863f443fb8be48754adc77a2d1eb95c9561f73a0c7e01a",
+    "code/fallback_popularity.py": "ea7d74c42f811fced4b218ee95fb340516f5d1e9c0af87fa245123d23336a814",
+    "code/publish_fallback_popularity.py": "0b85c1a31d6323a0eb321cb73df6818e2e424061c43b56c621924e9d06d2d5e7"
+  },
+  "controller_launcher_sha256": "46cd7bd6aa66a5c5e141b919d634efe7a429cedf4aa0073d397215f78090471a",
+  "pipeline_deployments": {
+    "delta-loader": {
+      "generation": 14,
+      "ready": 1
+    },
+    "feedback-rehearsal-pvc": {
+      "generation": 12,
+      "ready": 1
+    },
+    "redis-consumer": {
+      "generation": 19,
+      "ready": 1
+    },
+    "spark-decision": {
+      "generation": 18,
+      "ready": 1
+    }
+  },
+  "job": "data01-publisher-check-r3",
+  "job_succeeded": true,
+  "start_time": "2026-12-09T06:48:54Z",
+  "completion_time": "2026-12-09T06:49:51Z",
+  "validation": {
+    "base_manifest_http": 200,
+    "boto3": "1.44.13",
+    "botocore": "1.44.21",
+    "mode": "inspect",
+    "october_path": "/state/batch/data01-publisher-20261209/inputs/2019-Oct.parquet",
+    "october_rows": 42448764,
+    "october_sha256": "661b839041abcbd79f2b152db5ccbbf23e6bd826e20f036b1cfb0809b8aa4b09",
+    "official_publication": false,
+    "self_test": {
+      "boundary_guard_cases": 4,
+      "cross_run_and_future_excluded": true,
+      "formal_publication": false,
+      "format2_and_staged_sha256": true,
+      "legacy_single_run_compatible": true,
+      "strict_missing_run_column_rejected": true
+    },
+    "spark_version": "4.2.0"
+  },
+  "local_tests_passed": 11,
+  "source_vm_matches": true,
+  "existing_streaming_deployments_unchanged": true
+}
