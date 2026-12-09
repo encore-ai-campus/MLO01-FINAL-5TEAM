@@ -168,7 +168,11 @@ def recommendations(request):
         context = screen_inputs(request)
         if context.get("page") == "cart":
             raise signing.BadSignature("No recommendation shelf on this screen")
-        if context and context.get("page") != "detail" and request.headers.get("X-Recommendation-Mode") == "popular":
+        # A signed catalog page always displays category popularity, including older clients.
+        if context.get("page") == "list" or (
+            context and context.get("page") != "detail"
+            and request.headers.get("X-Recommendation-Mode") == "popular"
+        ):
             context["popular_only"] = True
         purpose = request.headers.get("X-Recommendation-Purpose")
         if purpose is not None:

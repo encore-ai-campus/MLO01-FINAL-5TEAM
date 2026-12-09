@@ -90,7 +90,11 @@ async def _read_state(request, query, *, include_identity=False):
         if purchase is not None and purchase.run_id != query.replay_run_id:
             return _result("unavailable")
         current = await read_current_session(store, query.raw_session_id, replay_run_id=query.replay_run_id)
-        if not current or not current["processed_position"]:
+        if not current:
+            # The screen server can distinguish a recent ACK from an old checkpoint.
+            # Missing state alone must not bypass reflection of a newly accepted action.
+            return {**_result("pending"), "reason": "session_missing"}
+        if not current["processed_position"]:
             return _result("pending")
         pos = current["processed_position"]
         writer, part, offset = pos["run_id"], pos["partition"], pos["offset"]

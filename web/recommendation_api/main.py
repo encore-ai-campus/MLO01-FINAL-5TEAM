@@ -268,7 +268,8 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
         if 'items' in ranked:
             visible = [item for item in ranked['items'] if str(item['item_id']) not in hidden]
             ranked['items'] = [{**item, 'rank': index} for index, item in enumerate(visible, 1)]
-    if not ranked.get('recommendations') and ranked.get('recommendation_basis') != 'product_relations':
+    if (not ranked.get('recommendations')
+            and ranked.get('recommendation_basis') not in ('personalized', 'product_relations')):
         return _fallback(request, FallbackReason.NO_RECOMMENDATIONS)
     if 'limit' in payload:
         limit = payload['limit']

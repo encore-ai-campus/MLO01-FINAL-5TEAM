@@ -624,9 +624,12 @@
       const position = last ? eligible.reduce((best, ack) =>
         ack.topic === last.topic && ack.replay_run_id === last.replay_run_id &&
         ack.partition === last.partition && ack.offset > best.offset ? ack : best, last) : null;
-      return { pending, last_action_position: position ? {
+      const checkpoint = { pending, last_action_position: position ? {
         run_id: position.replay_run_id, partition: position.partition, offset: position.offset,
       } : null };
+      // Keep the event belonging to the chosen Kafka position, including late retries.
+      if (position?.event_id) checkpoint.last_action_event_id = position.event_id;
+      return checkpoint;
     });
   }
 
