@@ -1,0 +1,45 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CheckCurrentPointer",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:prefix": "models/retraining/rec_model/current.json"
+        }
+      }
+    },
+    {
+      "Sid": "ReadRecommendationObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/models/retraining/rec_model/*",
+        "arn:aws:s3:::team5-shop-test/trials/*/rec_model/bundles/*/manifest.json",
+        "arn:aws:s3:::team5-shop-test/trials/*/rec_model/bundles/*/ranker.txt",
+        "arn:aws:s3:::team5-shop-test/trials/*/rec_model/bundles/*/feature_schema.json",
+        "arn:aws:s3:::team5-shop-test/trials/*/rec_model/bundles/*/policy.json"
+      ]
+    },
+    {
+      "Sid": "ReadRehearsalFallbackPopularity",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/fallback/base/*",
+        "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261210/*"
+      ]
+    }
+  ]
+}
