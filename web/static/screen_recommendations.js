@@ -7,6 +7,7 @@
   const recentShelf = document.getElementById("recent-shelf");
   const popularShelf = document.getElementById("popular-shelf");
   const homePage = data.screen === "home";
+  const catalogPage = data.screen === "catalog";
 
   const { getCsrfToken, newEvent, requestJson } = window.Deskroom;
   const intervalMs = Number(data.pollIntervalMs) || 300;
@@ -19,7 +20,7 @@
   const cacheKey = "deskroom.recommendations.v3." + data.session;
   const unknown = { pending: true, last_action_position: null };
   const detailPage = data.screen === "detail";
-  const popularTarget = homePage ? popularShelf : data.screen === "catalog" ? shelf : null;
+  const popularTarget = homePage ? popularShelf : catalogPage ? shelf : null;
   const popularHistoryKey = "deskroomPopularShelf";
   const updateShelfNavigation = setUpShelfNavigation(shelf);
   const updateRecentNavigation = setUpShelfNavigation(recentShelf);
@@ -90,7 +91,7 @@
     if (!shelf || (preserve && shelf === popularTarget)) return;
     if (homePage || detailPage) shelf.hidden = true;
     shelf.querySelector("[data-shelf-items]").replaceChildren();
-    shelf.querySelector("[data-shelf-title]").textContent = "추천 상품";
+    shelf.querySelector("[data-shelf-title]").textContent = catalogPage ? "지금 인기 있는 상품" : "추천 상품";
     shelf.querySelector("[data-shelf-status]").textContent = "불러오는 중…";
     updateShelfNavigation();
   }
@@ -158,10 +159,27 @@
   }
 
   function headers(checkpoint) {
-    return {
+    const { last_action_event_id, ...position } = checkpoint;
+    const result = {
       "X-Recommendation-Context": data.context,
-      "X-Action-Checkpoint": JSON.stringify(checkpoint),
+      "X-Action-Checkpoint": JSON.stringify(position),
     };
+    if (last_action_event_id) result["X-Action-Event-ID"] = last_action_event_id;
+    return result;
+  }
+
+  function hasPersonalizedBasis(basis) {
+    return basis === "personalized" || basis === "product_relations";
+  }
+
+  function hasPersonalizedEvidence(basis, item) {
+    const related = Array.isArray(item?.related_product_ids) &&
+      item.related_product_ids.some(seed => productId.test(String(seed)));
+    // Previously saved relation-only responses also carry genuine personal evidence.
+    if (basis === "product_relations") return related;
+    if (basis !== "personalized" || !Array.isArray(item?.personalization_sources)) return false;
+    return item.personalization_sources.some(source => source === "session_interest" ||
+      source === "prior_visit_interest" || (source === "cf" && related));
   }
 
   // Only store display data. A browser cookie can span multiple judged sessions and replay runs.
@@ -171,7 +189,7 @@
       try {
         const area = window[name];
         if (cards) {
-          if (!meta?.request_id || meta.is_fallback !== false || meta.recommendation_basis !== "product_relations") return;
+          if (!meta?.request_id || meta.is_fallback !== false || !hasPersonalizedBasis(meta.recommendation_basis)) return;
           area.setItem(cacheKey, JSON.stringify({ scope, cards, meta, kind: "personalized",
             scope_generation: window.Deskroom.queueScopeGeneration?.() }));
           return;
@@ -180,7 +198,7 @@
         if (saved?.scope_generation && saved.scope_generation !== window.Deskroom.queueScopeGeneration?.()) continue;
         if (saved?.scope !== scope || saved.kind !== "personalized" || !Array.isArray(saved.cards) ||
             !saved.meta?.request_id || saved.meta.is_fallback !== false ||
-            saved.meta.recommendation_basis !== "product_relations") continue;
+            !hasPersonalizedBasis(saved.meta.recommendation_basis)) continue;
         const valid = saved.cards.slice(0, 10).filter(card => card && productId.test(card.id) &&
           typeof card.id === "string" && typeof card.brand === "string");
         return valid.length ? { cards: valid, meta: saved.meta } : null;
@@ -571,7 +589,7 @@
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "방금 본 상품과 관련된 추천",
+    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
       previous: "추천 상품", popular: "지금 인기 있는 상품" };
     target.querySelector("[data-shelf-title]").textContent = titles[kind];
     target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
@@ -583,39 +601,38 @@
     }
     (target === popularShelf ? updatePopularNavigation : updateShelfNavigation)();
     target.querySelector("[data-shelf-status]").textContent = nodes.length ? "" : "추천할 상품이 없습니다.";
-    if (target === shelf) observeFirstCard(visit, nodes, requestId);
+    if (target === shelf && kind !== "popular") observeFirstCard(visit, nodes, requestId);
     observeCardFeedback(visit, cardNodes, meta);
   }
 
   async function recommendations(visit, checkpoint, popular, scope, target = shelf) {
+    if (catalogPage && !popular) return;
     const requestHeaders = headers(checkpoint);
     if (popular) requestHeaders["X-Recommendation-Mode"] = "popular";
     const homePopular = target === popularShelf;
     if (homePopular) requestHeaders["X-Recommendation-Purpose"] = "home_popular";
     const result = await requestJson(target.dataset.url, { headers: requestHeaders, signal: visit.signal });
     if (!visit.current()) return;
-    if (!homePopular) elapsed("first_recommendation_response", visit, result.request_id);
+    if (!homePopular && !popular) elapsed("first_recommendation_response", visit, result.request_id);
     if (homePage && !homePopular && (result.is_fallback !== false || result.status === "unavailable")) {
       shelf.hidden = true;
       displayRecent([], false);
       return;
     }
-    if (homePopular && result.status === "unavailable") {
+    if ((homePopular || (catalogPage && popular)) && result.status === "unavailable") {
       hidePopular();
       return;
     }
     const rows = new Map((result.items || []).map(item => [String(item.product_id ?? item.item_id), item]));
     const relatedShelf = !detailPage && !homePopular && !popular && result.is_fallback === false;
     const cards = result.recommendations.map(String).filter(id => productId.test(id))
-      .filter(id => !relatedShelf || (result.recommendation_basis === "product_relations" &&
-        Array.isArray(rows.get(id)?.related_product_ids) &&
-        rows.get(id).related_product_ids.some(seed => productId.test(String(seed)))))
+      .filter(id => !relatedShelf || hasPersonalizedEvidence(result.recommendation_basis, rows.get(id)))
       .map(id => displayCard({ ...rows.get(id), id })).filter(Boolean)
       .filter(card => !homePopular || (Number.isFinite(card.price) && card.price > 0)).slice(0, 10);
     if (relatedShelf && !cards.length) {
       display(visit, [], "updated", result.request_id, null, target);
       target.hidden = true;
-      displayRecent([], false);
+      displayRecent(result.recent_viewed_products, true);
       return;
     }
     const meta = result.request_id ? {
@@ -724,10 +741,11 @@
     };
     if (savedPopular) display({ ...visit, predictionId: null, restoredPopular: true }, savedPopular.cards, "popular",
       savedPopular.meta.request_id, savedPopular.meta, popularTarget);
-    // Independent shelves share cancellation, but neither request awaits the other.
-    if (homePage && popularShelf) {
-      void recommendations({ ...visit, predictionId: null }, unknown, true, null, popularShelf).catch(() => {
-        if (visit.current()) hidePopular();
+    // Popularity starts immediately. The catalog keeps this list for the whole visit.
+    if (popularTarget) {
+      const popularVisit = { ...visit, predictionId: null };
+      void recommendations(popularVisit, unknown, true, null, popularTarget).catch(() => {
+        if (popularVisit.current()) hidePopular();
       });
     }
     try {
@@ -736,6 +754,7 @@
         await recommendations(visit, unknown, false, null);
         return;
       }
+      if (catalogPage && !banner) return;
       const pollStarted = performance.now();
       const result = await reflect(visit, readCheckpoint);
       if (!visit.current()) return;
@@ -743,7 +762,8 @@
         start: pollStarted, detail: { screen: data.screen, status: result.status },
       });
       if (!detailPage && result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
-      if (!shelf) return;
+      // Catalog reflection is only for coupon eligibility, never for replacing popularity.
+      if (catalogPage || !shelf) return;
       if (!detailPage && result.status === "timeout") {
         const previous = previousList(result.session_scope);
         if (previous) {
@@ -758,6 +778,7 @@
     } catch (error) {
       if (!visit.current() || !shelf) return;
       if (homePage) { shelf.hidden = true; displayRecent([], false); return; }
+      if (catalogPage) return; // A coupon reflection failure leaves popularity usable.
       shelf.hidden = false;
       if (error.status === 403) shelf.querySelector("[data-shelf-items]").replaceChildren();
       shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";

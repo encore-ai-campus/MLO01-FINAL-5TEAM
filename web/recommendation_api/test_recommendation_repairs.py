@@ -40,7 +40,7 @@ class RecommendationDisplayTests(unittest.TestCase):
         self.assertTrue(any(row['price'] is not None for row in result['items']))
         self.assertTrue(all('brand' in row and 'category' in row and 'price' in row for row in result['items']))
 
-    def test_related_shelf_recovers_neighbors_below_popular_top_ten(self):
+    def test_personalized_shelf_keeps_interest_and_neighbors_below_popular_top_ten(self):
         _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
         rows = {2: [(5, 0.8)], 3: [], 4: [(101, 0.9), (102, 0.7)]}
         snapshot['purchase_popularity'].update({101: 0, 102: 0})
@@ -50,24 +50,61 @@ class RecommendationDisplayTests(unittest.TestCase):
         self.assertNotIn('102', before['recommendations'])
         snapshot['screen_related_only'] = True
         result = rank_recommendations(bundle, snapshot, rows)
-        self.assertEqual(result['recommendations'], ['101', '102'])
-        self.assertEqual(result['recommendation_basis'], 'product_relations')
-        self.assertTrue(all(item['related_product_ids'] == ['4'] for item in result['items']))
-        self.assertEqual([item['rank'] for item in result['items']], [1, 2])
+        self.assertEqual(result['recommendations'], ['3', '2', '5', '101', '102'])
+        self.assertEqual(result['recommendation_basis'], 'personalized')
+        items = {item['item_id']: item for item in result['items']}
+        for product in ('3', '2'):
+            self.assertEqual(items[product]['personalization_sources'], ['session_interest'])
+            self.assertEqual(items[product]['related_product_ids'], [])
+        self.assertEqual(items['5']['related_product_ids'], ['2'])
+        for product in ('101', '102'):
+            self.assertEqual(items[product]['personalization_sources'], ['cf'])
+            self.assertEqual(items[product]['related_product_ids'], ['4'])
+        self.assertEqual([item['rank'] for item in result['items']], [1, 2, 3, 4, 5])
         self.assertEqual(result['candidate_count'], before['candidate_count'])
         self.assertEqual(result['ranking_mode'], before['ranking_mode'])
-        snapshot['browser_purchases'] = [101]
-        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], ['102'])
+        snapshot['browser_purchases'] = [3, 101]
+        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], ['2', '5', '102'])
         rows[4] = []
-        # Earlier views and overall popular items cannot stand in for the latest view.
-        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], [])
+        # A latest view without neighbors does not erase earlier personal evidence.
+        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], ['2', '5'])
 
     def test_related_shelf_does_not_use_zero_strength_relations(self):
         _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
         snapshot['screen_related_only'] = True
         rows = {2: [], 3: [], 4: [(101, 0.0), (102, 0.7)]}
         result = rank_recommendations(parity_fixtures.fixture_bundle(None, decision='keep_rules'), snapshot, rows)
-        self.assertEqual(result['recommendations'], ['102'])
+        self.assertEqual(result['recommendations'], ['3', '2', '102'])
+        self.assertNotIn('101', result['recommendations'])
+        positive = next(item for item in result['items'] if item['item_id'] == '102')
+        self.assertEqual(positive['related_product_ids'], ['4'])
+        self.assertEqual(positive['personalization_sources'], ['cf'])
+
+    def test_personalized_shelf_uses_earlier_view_and_cart_when_latest_has_no_neighbors(self):
+        _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
+        snapshot['screen_related_only'] = True
+        rows = {2: [(101, 0.5)], 3: [(102, 0.6)], 4: []}
+        result = rank_recommendations(parity_fixtures.fixture_bundle(None, decision='keep_rules'), snapshot, rows)
+        self.assertEqual(result['recommendations'][:2], ['3', '2'])
+        self.assertEqual(set(result['recommendations']), {'3', '2', '101', '102'})
+        items = {item['item_id']: item for item in result['items']}
+        self.assertEqual(items['101']['related_product_ids'], ['2'])
+        self.assertEqual(items['102']['related_product_ids'], ['3'])
+        self.assertNotIn('4', items)
+
+    def test_personalized_shelf_keeps_prior_visit_interest_without_relations(self):
+        _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture(user='fixture-user', history=True)
+        prior = snapshot['prior_interest'][1]
+        prior.update(product_id=145, views=3, carted=True)
+        snapshot['team_prior_interest'] = None
+        snapshot['purchase_popularity'][145] = 0
+        snapshot['screen_related_only'] = True
+        rows = {2: [], 3: [], 4: [], 145: []}
+        result = rank_recommendations(parity_fixtures.fixture_bundle(None, decision='keep_rules'), snapshot, rows)
+        self.assertEqual(set(result['recommendations']), {'2', '3', '145'})
+        prior_item = next(item for item in result['items'] if item['item_id'] == '145')
+        self.assertEqual(prior_item['personalization_sources'], ['prior_visit_interest'])
+        self.assertEqual(prior_item['related_product_ids'], [])
 
 
 class FeatureReadPrecisionTests(unittest.TestCase):

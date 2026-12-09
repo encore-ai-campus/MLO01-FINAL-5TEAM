@@ -78,6 +78,9 @@ def reflection(request):
         if fields.get("page") != "detail" and not _marker_clear(query):
             return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
+        # Only the API's processed position can establish application/expiry.
+        # A client event ID or an expired 600-second receipt cannot prove that
+        # this checkpoint was processed before its current-session record vanished.
         if row.get("status") not in {"pending", "applied", "no_session", "unavailable"}:
             return JsonResponse(result)
         result["status"] = row["status"]

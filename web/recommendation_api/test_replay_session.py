@@ -291,6 +291,7 @@ class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
 
 class ReplayRecommendationRouteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.object(rec_main, "internal_token", b"fixture-token"))
         @asynccontextmanager
         async def offline(app):
             yield

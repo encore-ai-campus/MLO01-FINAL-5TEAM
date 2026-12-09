@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -124,6 +124,56 @@ class ScreenReflectionAndCouponTests(SimpleTestCase):
                 res_err = self.client.get(self.reflection_url, **self._headers())
             self.assertEqual(res_err.status_code, 200)
             self.assertEqual(res_err.json(), {"status": "unavailable", "session_scope": None, "coupon_token": None})
+
+    def test_unbound_action_id_cannot_end_wait_for_the_requested_position(self):
+        other_id = "web:" + str(uuid4())
+        headers = {**self._headers(), "HTTP_X_ACTION_EVENT_ID": other_id}
+        missing = {"status": "pending", "reason": "session_missing", "session_id": None,
+                   "writer_run_id": None, "can_check_coupon": False}
+        # The header names an unrelated receipt, or no receipt at all. Neither
+        # proves that the requested Kafka offset 5 has been processed.
+        for receipt in (None, {"event_id": other_id, "replay_run_id": "run-183",
+                               "topic": "behavior", "partition": 0, "offset": 4}):
+            store = SimpleNamespace(get=lambda key: None, exists=lambda key: receipt is not None,
+                                    hmget=lambda *args: [None, json.dumps(receipt) if receipt else None])
+            with self.subTest(receipt=receipt), \
+                 patch("store.recommendations.guest_id", return_value=self.guest), \
+                 patch("store.screen_reflection.read_clock", return_value=self.clock), \
+                 patch("store.screen_reflection.internal_request", return_value=missing) as upstream, \
+                 patch("store.screen_reflection.redis_client", return_value=store):
+                result = self.client.get(self.reflection_url, **headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), {"status": "pending", "session_scope": None, "coupon_token": None})
+            self.assertEqual(upstream.call_args.args[2]["last_action_position"],
+                             {"run_id": "run-183", "partition": 0, "offset": 5})
+
+    def test_expired_receipt_keeps_pending_until_server_confirms_checkpoint(self):
+        headers = {**self._headers(), "HTTP_X_ACTION_EVENT_ID": "web:" + str(uuid4())}
+        delayed_clock = ReplayClock("replaying", "run-183", self.at + timedelta(seconds=601))
+        store = SimpleNamespace(get=lambda key: None, exists=lambda key: False,
+                                hmget=lambda *args: [None, None])
+        # The receipt has expired while reflection is still pending. Once the
+        # actual server position applies, the same page may obtain its proof.
+        replies = [
+            {"status": "pending", "reason": "session_missing", "session_id": None,
+             "writer_run_id": None, "can_check_coupon": False},
+            {"status": "applied", "session_id": "web:s1", "writer_run_id": "run-183",
+             "can_check_coupon": True},
+            {"status": "no_session", "session_id": None, "writer_run_id": None,
+             "can_check_coupon": False},
+        ]
+        with patch("store.recommendations.guest_id", return_value=self.guest), \
+             patch("store.screen_reflection.read_clock", return_value=delayed_clock), \
+             patch("store.screen_reflection.internal_request", side_effect=replies), \
+             patch("store.screen_reflection.redis_client", return_value=store):
+            pending = self.client.get(self.reflection_url, **headers).json()
+            applied = self.client.get(self.reflection_url, **headers).json()
+            expired = self.client.get(self.reflection_url, **headers).json()
+        self.assertEqual(pending, {"status": "pending", "session_scope": None, "coupon_token": None})
+        self.assertEqual(applied["status"], "applied")
+        self.assertIsNotNone(applied["session_scope"])
+        self.assertIsNotNone(applied["coupon_token"])
+        self.assertEqual(expired, {"status": "no_session", "session_scope": None, "coupon_token": None})
 
     def test_coupon_rejects_bad_token_respects_marker_and_run_change_and_claims_once(self):
         with patch("store.recommendations.guest_id", return_value=self.guest):

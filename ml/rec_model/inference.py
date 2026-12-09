@@ -67,7 +67,7 @@ def request_team_candidates(state, event, neighbors, weights, *, prior_interest:
 
 
 def rank_team_request(state, event, relations, *, mode='rules', rec_model_version, ranker_version=None,
-                      booster=None, related_to_products=None, **request_inputs):
+                      booster=None, personalized_only=False, **request_inputs):
     """Rank against one pinned relation reader and report the loaded versions."""
     if not isinstance(rec_model_version, str) or not rec_model_version.strip():
         raise ValueError('A pinned recommendation bundle version is required')
@@ -90,28 +90,34 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
         scores = hybrid_replay.score_hybrid(booster, query)
     else:
         scores = recent_scores(query)
-    # The screen's related shelf is a projection of the same scored candidates.
-    # Select before truncation so popular filler cannot crowd out real neighbors.
-    related = None if related_to_products is None else set(related_to_products)
+    # Keep the existing history, candidate generation and ranking. The screen
+    # removes only candidates without direct interest or positive relation evidence.
     evidence = {
         product: sorted({row['item_id'] for row in query['evidence'][product]
-                         if row['contribution'] > 0
-                         and (related is None or row['item_id'] in related)})
+                         if row['contribution'] > 0})
         for product in query['items']
     }
+    personalization_sources = {}
+    for product in query['items']:
+        sources = set(query['sources'][product]) & {'session_interest', 'prior_visit_interest'}
+        if evidence[product]:
+            sources.add('cf')
+        personalization_sources[product] = sorted(sources)
     items = ranked_items(query, 'ranker', scores, k=len(query['items']))
-    if related is not None:
-        items = [product for product in items if evidence[product] and product not in related]
+    if personalized_only:
+        # Filter before the limit so popular filler cannot crowd out personal items.
+        items = [product for product in items if personalization_sources[product]]
     items = items[:state.c['recommendation_limit']]
     return {
         'rec_model_version': rec_model_version, 'retriever_version': relations.version,
         'ranker_version': ranker_version if mode == 'hybrid' else None,
         'ranking_mode': ranking_mode,
         'candidate_count': len(query['items']), 'feature_count': query['features'].shape[1],
-        'recommendation_basis': 'product_relations' if related is not None else 'ranked',
+        'recommendation_basis': 'personalized' if personalized_only else 'ranked',
         'items': [{'item_id': item, 'rank': rank,
-                   'reason': ('최근 관심 상품과 함께 관심받은 상품' if related is not None
-                              else item_reason(query['sources'][item])),
+                   'reason': item_reason(personalization_sources[item] if personalized_only
+                                         else query['sources'][item]),
+                   'personalization_sources': personalization_sources[item],
                    'related_product_ids': evidence[item]}
                   for rank, item in enumerate(items, 1)],
     }

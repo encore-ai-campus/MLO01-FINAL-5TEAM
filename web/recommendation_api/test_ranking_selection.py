@@ -227,7 +227,7 @@ class RankingSelectionRouteTests(SelectionFixture, unittest.IsolatedAsyncioTestC
             self.assertEqual((body['candidate_count'], body['feature_count']), (100, 18))
         self.predictor.predict.assert_not_called()
 
-    async def test_screen_without_relations_is_empty_success_not_popularity_fallback(self):
+    async def test_screen_without_relations_keeps_direct_interest_not_popular_filler(self):
         for seed in self.relations:
             self.relations[seed] = []
         async with self.registry.serving(60):
@@ -236,9 +236,10 @@ class RankingSelectionRouteTests(SelectionFixture, unittest.IsolatedAsyncioTestC
             })
             self.assertEqual(status, 200)
             self.assertFalse(body['is_fallback'])
-            self.assertEqual(body['recommendation_basis'], 'product_relations')
-            self.assertEqual(body['recommendations'], [])
-            self.assertEqual(body['items'], [])
+            self.assertEqual(body['recommendation_basis'], 'personalized')
+            self.assertEqual(body['recommendations'], ['3', '2'])
+            self.assertTrue(all(item['personalization_sources'] == ['session_interest']
+                                and item['related_product_ids'] == [] for item in body['items']))
             self.assertNotIn('fallback_reason', body)
             # Replay/load measurements retain their original ranking contract.
             _, measured = await route_fixture.call_recommendations(self.app, {
@@ -246,6 +247,21 @@ class RankingSelectionRouteTests(SelectionFixture, unittest.IsolatedAsyncioTestC
             })
             self.assertEqual(len(measured['recommendations']), 10)
             self.assertEqual(measured['recommendation_basis'], 'ranked')
+
+    async def test_screen_without_remaining_personal_evidence_is_empty_success(self):
+        for seed in self.relations:
+            self.relations[seed] = []
+        self.snapshot['browser_purchases'] = [2, 3]
+        async with self.registry.serving(60):
+            status, body = await route_fixture.call_recommendations(self.app, {
+                'source': 'web', 'page': 'home', 'raw_session_id': 'fixture-browser',
+            })
+            self.assertEqual(status, 200)
+            self.assertFalse(body['is_fallback'])
+            self.assertEqual(body['recommendation_basis'], 'personalized')
+            self.assertEqual(body['recommendations'], [])
+            self.assertEqual(body['items'], [])
+            self.assertNotIn('fallback_reason', body)
 
     async def test_incompatible_refresh_keeps_the_verified_bundle_for_pinned_and_new_requests(self):
         async with self.registry.serving(60):
