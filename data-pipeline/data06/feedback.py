@@ -199,8 +199,7 @@ def main():
         parser.error('Use a lowercase run ID and a positive batch size')
     args.benchmark_progress = False
     root = Path('/state') / 'feedback' / args.run_id
-    root.mkdir(parents=True, exist_ok=True)
-    pin_feedback_storage(root, args.topic)
+    pin_feedback_storage(root, args.topic, create=args.feedback_stage == 'ingest')
     spark = spark_session(f'data-feedback-{args.feedback_stage}')
     try:
         if args.feedback_stage == 'ingest':

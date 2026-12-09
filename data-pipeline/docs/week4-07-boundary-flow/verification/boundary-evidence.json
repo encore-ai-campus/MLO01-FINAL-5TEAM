@@ -1,0 +1,77 @@
+{
+  "records": {
+    "2019-11-02T00:00:00Z": {
+      "behavior_end_offsets": {
+        "0": 1,
+        "1": 0
+      },
+      "behavior_topic": "local-actions",
+      "boundary_id": "6047f14d38bae5c185502cd96fc0eaf3e2b377b93cebfaa662a13ed7858815f7",
+      "boundary_time_utc": "2019-11-02T00:00:00Z",
+      "configured_end_utc": null,
+      "emitted_events_current_process": 1,
+      "input_end_reason": null,
+      "last_emitted_event_time_utc": "2019-11-01T23:59:59Z",
+      "offset_semantics": "next_offset_exclusive",
+      "record_kind": "day_boundary",
+      "recorded_at_utc": "2026-12-09T03:11:15.908671Z",
+      "replay_run_id": "boundary-local",
+      "schema_version": 1
+    },
+    "2019-11-03T00:00:00Z": {
+      "behavior_end_offsets": {
+        "0": 2,
+        "1": 0
+      },
+      "behavior_topic": "local-actions",
+      "boundary_id": "a712ee13dabb4f5ee2c74cd8543fbbd1a67102560476278d2e3ea605a85ed26a",
+      "boundary_time_utc": "2019-11-03T00:00:00Z",
+      "configured_end_utc": null,
+      "emitted_events_current_process": 2,
+      "input_end_reason": null,
+      "last_emitted_event_time_utc": "2019-11-02T00:00:01Z",
+      "offset_semantics": "next_offset_exclusive",
+      "record_kind": "day_boundary",
+      "recorded_at_utc": "2026-12-09T03:11:15.910670Z",
+      "replay_run_id": "boundary-local",
+      "schema_version": 1
+    },
+    "2019-11-04T00:00:00Z": {
+      "behavior_end_offsets": {
+        "0": 4,
+        "1": 0
+      },
+      "behavior_topic": "local-actions",
+      "boundary_id": "dc57a63e595e5f961623309edb1028c180c1f639830aa086d40f3f65218d703c",
+      "boundary_time_utc": "2019-11-04T00:00:00Z",
+      "configured_end_utc": null,
+      "emitted_events_current_process": 4,
+      "input_end_reason": "source_exhausted",
+      "last_emitted_event_time_utc": "2019-11-03T00:00:02Z",
+      "offset_semantics": "next_offset_exclusive",
+      "record_kind": "final",
+      "recorded_at_utc": "2026-12-09T03:11:15.911667Z",
+      "replay_run_id": "boundary-local",
+      "schema_version": 1
+    }
+  },
+  "boundary_observations": [
+    [
+      false,
+      "replaying",
+      "2019-11-02T00:00:00.001000+00:00"
+    ],
+    [
+      false,
+      "replaying",
+      "2019-11-03T00:00:00.001000+00:00"
+    ]
+  ],
+  "emitted_event_ids": [
+    "2019-Nov.csv.gz:0",
+    "2019-Nov.csv.gz:1",
+    "2019-Nov.csv.gz:2",
+    "2019-Nov.csv.gz:3"
+  ],
+  "speed": 10
+}
