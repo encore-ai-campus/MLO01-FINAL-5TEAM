@@ -16,10 +16,11 @@ from ml.retraining.steps import conversion_run_decision, run_inputs, training_co
 
 
 class ConversionWorker:
-    def __init__(self, spec, snapshot, samples, output_root, *, spec_sha256, team_labels,
+    def __init__(self, spec, snapshot, samples, output_root, *, spec_sha256, team_labels=None,
                  confirmations=None, visit_close_basis="first_closed_second", validation=None):
         self.spec_path, self.snapshot, self.samples = map(Path, (spec, snapshot, samples))
-        self.output_root, self.team_labels = Path(output_root), Path(team_labels)
+        self.output_root = Path(output_root)
+        self.team_labels = Path(team_labels) if team_labels else None
         self.confirmations = Path(confirmations) if confirmations else None
         self.spec_sha256, self.visit_close_basis, self.validation = spec_sha256, visit_close_basis, validation
         if not self.output_root.is_absolute():
@@ -42,17 +43,29 @@ class ConversionWorker:
         if digest(self.spec_path) != self.spec_sha256:
             raise ValueError("Frozen conversion run spec changed")
         spec = read_json(self.spec_path)
-        expected = run_inputs(spec["request"], spec["quality_audit"], frozen["targets"])
-        expected["code_version"] = training_commit(expected)
-        if expected != frozen:
-            raise ValueError("Conversion spec differs from the common DAG context")
-        if not frozen.get("replay_run_id"):
+        if "ml_input_binding" in frozen:
+            from ml.retraining.model_inputs import verify_model_context
+            binding = verify_model_context(frozen, expected_manifest={
+                "path": str(self.spec_path.resolve()), "sha256": self.spec_sha256})
+            runtime_spec = {**spec, "request": {k: v for k, v in frozen.items() if k != "targets"},
+                            "quality_audit": binding["common_audit"]}
+        else:
+            expected = run_inputs(spec["request"], spec["quality_audit"], frozen["targets"])
+            expected["code_version"] = training_commit(expected)
+            if expected != frozen:
+                raise ValueError("Conversion spec differs from the common DAG context")
+            runtime_spec = spec
+        from ml.retraining.frozen_input import source_context
+        actual_context = source_context(frozen)
+        if not actual_context.get("replay_run_id"):
             raise ValueError("The purchase worker requires the team prediction-truth replay run")
-        source = {"spec_sha256": self.spec_sha256, "labels_sha256": digest(self.team_labels),
+        if self.team_labels is None and 'official_preparation' not in spec:
+            raise ValueError('The replay purchase worker requires its team prediction-truth file')
+        source = {"spec_sha256": self.spec_sha256, "labels_sha256": digest(self.team_labels) if self.team_labels else None,
                   "confirmations_sha256": digest(self.confirmations) if self.confirmations else None,
                   "visit_close_basis": self.visit_close_basis}
         pin(root / "input-files.json", source)
-        prepared = trial.prepare(spec, self.snapshot, self.samples, frozen["targets"], team_labels=self.team_labels,
+        prepared = trial.prepare(runtime_spec, self.snapshot, self.samples, frozen["targets"], team_labels=self.team_labels,
                                  confirmations=self.confirmations, visit_close_basis=self.visit_close_basis)
         prepared.context = frozen
         fixed, hashes = trial.baseline_models(spec)
@@ -67,7 +80,10 @@ class ConversionWorker:
         selected = {**prepared.evidence, "sample_user_list_sha256": prepared.sample.identity()["user_list_sha256"],
                     "snapshot_sha256": prepared.fingerprints, **source, "code_version": frozen["code_version"]}
         pin(root / "selection.json", selected)
-        pin(root / "input-check.json", trial.input_summary(prepared))
+        summary = trial.input_summary(prepared)
+        summary.update(worker_quality_gate_checked=True, ready_for_worker=True,
+                       check_scope="ml_worker_input_only")
+        pin(root / "input-check.json", summary)
         return root, prepared, selected, fixed
 
     def training_input(self, context):
@@ -154,11 +170,17 @@ class ConversionWorker:
         root, training = self.identity(context, candidate)
         from ml.trial_registry import training_cutoff
         metrics = report["evaluation"]["all"]["models"]["candidate"]
+        from ml.retraining.frozen_input import source_context
+        actual_context = source_context(context)
         receipt = {"deploy_version": candidate, "feature_version": training["input_version"],
-                   "dataset_version": context["snapshot_id"], "sample_version": context["sample_version"],
+                   "dataset_version": actual_context["snapshot_id"], "sample_version": context["sample_version"],
                    "train_cutoff_at": training_cutoff(training), "code_version": training_commit(context),
-                   "input_tables": context["delta_versions"], "model_sha256": training["models"]["logistic"]["sha256"],
+                   "input_tables": (actual_context['source_files'] if actual_context.get('input_format') is not None
+                                    else actual_context["delta_versions"]),
+                   "model_sha256": training["models"]["logistic"]["sha256"],
                    "metrics": metrics}
+        if actual_context.get('input_format') is not None:
+            receipt.update(input_format=actual_context['input_format'], quality_receipt=actual_context['quality_receipt'])
         from ml.trial_registry import tags_for, training_files
         tags_for("conversion_model", receipt)
         training_files("conversion_model", root/"candidate", receipt, None)
@@ -210,7 +232,7 @@ def create_worker():
     validation = os.environ.get("ML_CONVERSION_VALIDATION_FACTORY")
     return ConversionWorker(os.environ["ML_CONVERSION_RUN_SPEC"], os.environ["ML_CONVERSION_SNAPSHOT"],
         os.environ["ML_CONVERSION_SAMPLES"], os.environ["ML_RETRAINING_OUTPUT_ROOT"],
-        spec_sha256=os.environ["ML_CONVERSION_SPEC_SHA256"], team_labels=os.environ["ML_CONVERSION_TEAM_LABELS"],
+        spec_sha256=os.environ["ML_CONVERSION_SPEC_SHA256"], team_labels=os.environ.get("ML_CONVERSION_TEAM_LABELS"),
         confirmations=os.environ.get("ML_CONVERSION_CONFIRMATIONS"),
         visit_close_basis=os.environ.get("ML_CONVERSION_VISIT_CLOSE_BASIS", "first_closed_second"),
         validation=factory(validation) if validation else None)

@@ -93,7 +93,11 @@ def run_inputs(request, audit, targets):
         request = {**request, "code_version": training_commit(request)}
         if request.get("evaluation_mode", "replay") != "replay":
             recommendation_window({**request, "targets": targets}, request["evaluation_period_utc"])
-    return {**request, "targets": targets}
+    context = {**request, "targets": targets}
+    if "frozen_input" in context:
+        from ml.retraining.frozen_input import source_context
+        source_context(context)
+    return context
 
 
 def replay_identity(context, evidence):
@@ -131,6 +135,8 @@ def validate_training_input(context, evidence):
                 or not isinstance(fixed, str) or not re.fullmatch(r"[0-9a-f]{64}", fixed)
                 or evidence.get("relation_data_version") != fixed):
             raise ValueError("Fixed recommendation input differs from the pinned official manifest")
+    from ml.retraining.frozen_input import verify_selection
+    verify_selection(context, evidence)
     cutoff = utc(context["cutoff_utc"])
     development_window(utc("2019-01-01T00:00:00Z"), cutoff)
     if utc(evidence["last_training_event_utc"]) >= cutoff:

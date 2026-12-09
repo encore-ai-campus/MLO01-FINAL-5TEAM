@@ -35,9 +35,13 @@ def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visi
         prediction = row["event_id"]
         item = {**row, "prediction_id": prediction, "session_id": row["visit_id"], "sequence": row["source_record"]}
         # Older dev exports retain the session seq in the validated action list.
-        actions = source.observations[prediction]["actions"]
-        if "seq" in actions[0]:
-            item["seq"] = max(a["seq"] for a in actions)
+        if getattr(source, 'origin', None) == 'official_event_anchor_with_supplied_session_truth':
+            if type(row.get('seq')) is not int or row['seq'] < 1:
+                raise ValueError('Missing verified official session action order')
+        else:
+            actions = source.observations[prediction]["actions"]
+            if "seq" in actions[0]:
+                item["seq"] = max(a["seq"] for a in actions)
         parsed.append(item)
     order = ordered_predictions(parsed, session_field="session_id", source_field="sequence")
     # The older team evaluator accepts one numeric tie-breaker. Preserve the validated total order.
@@ -102,6 +106,35 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     context = run_inputs(spec["request"], spec["quality_audit"], targets)
     if context["model"] != "conversion_model":
         raise ValueError("Expected a conversion_model run")
+    if "frozen_input" in context:
+        from ml.retraining.frozen_input import (
+            bind_selection, source_context, verify_current_training, verify_official_sample,
+        )
+        actual_context = source_context(context)
+        official = verify_official_sample(context, samples)
+        fixed, _ = baseline_models(spec)
+        official["current_training_sha256"] = verify_current_training(context, fixed)
+        frozen = context["frozen_input"]
+        source_spec = {**spec, "request": frozen["request"], "quality_audit": frozen["quality_audit"]}
+        if actual_context.get('input_format') is not None and 'official_preparation' not in spec:
+            raise ValueError('Parquet quality requires the official session-truth preparation, not API prediction truth')
+        if 'official_preparation' in spec:
+            if team_labels is not None or confirmations is not None:
+                raise ValueError('Do not mix official session-truth preparation with API prediction truth files')
+            from ml.retraining.official_purchase import prepare_official_trial
+            prepared = prepare_official_trial(source_spec, actual_context, snapshot, samples, targets)
+        else:
+            prepared = prepare(source_spec, snapshot, samples, targets, team_labels=team_labels,
+                               confirmations=confirmations, visit_close_basis=visit_close_basis)
+        if prepared.context != actual_context:
+            raise ValueError("Frozen export differs from the audited source request")
+        prepared.evidence = validate_training_input(context, bind_selection(
+            context, {**prepared.evidence, **official}))
+        prepared.context, prepared.spec = context, spec
+        verify_inputs(prepared)
+        return prepared
+    if 'official_preparation' in spec:
+        raise ValueError('Official preparation requires the separately audited demo frozen_input contract')
     fingerprints = snapshot_hashes(snapshot)
     if spec["export_sha256"] != fingerprints:
         raise ValueError("Team export differs from pinned snapshot")
@@ -185,6 +218,18 @@ def input_summary(prepared):
 
 
 def verify_inputs(prepared):
+    if "frozen_input" in prepared.context:
+        from ml.retraining.frozen_input import verify_official_sample, verify_current_training
+        current = verify_official_sample(prepared.context, prepared.samples)
+        fixed, _ = baseline_models(prepared.spec)
+        current["current_training_sha256"] = verify_current_training(prepared.context, fixed)
+        if any(prepared.evidence["frozen_source"].get(k) != v for k, v in current.items()):
+            raise ValueError("Official release identity changed during execution")
+    if getattr(prepared.source, 'origin', None) == 'official_event_anchor_with_supplied_session_truth':
+        prepared.source.verify()
+        if load_samples(prepared.samples)[200].identity() != prepared.sample.identity():
+            raise ValueError('Official sample changed during the trial')
+        return
     if (snapshot_hashes(prepared.snapshot) != prepared.fingerprints
             or load_samples(prepared.samples)[200].identity() != prepared.sample.identity()):
         raise ValueError("Pinned inputs changed during execution")

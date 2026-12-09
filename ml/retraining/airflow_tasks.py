@@ -62,7 +62,8 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
                 raise ValueError("The shared DAG must have max_active_runs=1")
             if model == "conversion_model":
                 conversion_window(spec["cutoff_utc"], spec.get("evaluation_period_utc"))
-            return run_inputs(spec, quality, policy)
+            from ml.retraining.model_inputs import model_run_inputs
+            return model_run_inputs(spec, quality, policy)
 
         @task
         @record_stage('prepare')
