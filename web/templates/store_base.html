@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>{% block title %}{% endblock %} · 데스크룸</title>
-  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=cart-display-20261207">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=pm211-home-shelves-20261209">
   {% block structured_data %}{% endblock %}
-  <script src="{% static 'cart_common.js' %}?v=224-csrf-recovery" defer></script>
-  <script src="{% static 'storefront.js' %}?v=224-csrf-recovery" defer></script>
-  <script src="{% static 'screen_recommendations.js' %}?v=227-reflection" defer></script>
-  <script src="{% static 'screen_flow.js' %}?v=224-csrf-recovery" defer></script>
+  <script src="{% static 'cart_common.js' %}?v=pm211-related-20261209" defer></script>
+  <script src="{% static 'storefront.js' %}?v=pm211-home-shelves-20261209" defer></script>
+  <script src="{% static 'screen_recommendations.js' %}?v=pm211-related-20261209" defer></script>
+  <script src="{% static 'screen_flow.js' %}?v=pm211-back-navigation-20261209-2" defer></script>
 </head>
 <body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
+      data-default-category-icon="{{ default_category_icon }}"
       data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
       data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"
       data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
@@ -34,6 +35,39 @@
         </a>
       </nav>
     </div>
+    {% if category_departments %}
+    <div class="store-shell category-bar">
+      <details id="store-category-menu" class="category-menu">
+        <summary aria-controls="store-category-panel">전체 카테고리</summary>
+        <nav id="store-category-panel" class="category-menu-panel" aria-label="전체 상품 카테고리">
+          <div class="category-menu-heading">
+            <strong>상품 카테고리</strong>
+            <a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기</a>
+          </div>
+          <div class="category-menu-grid">
+            {% for department in category_departments %}
+            <details class="category-menu-group"{% if active_department.key == department.key %} open{% endif %}>
+              <summary>{{ department.label }}</summary>
+              <a class="category-menu-all" href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }} 전체 보기</a>
+              {% if department.children %}
+              <ul>
+                {% for child in department.children %}
+                <li><a href="{% url 'store-catalog' %}?category={{ child.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if category == child.key %} aria-current="page"{% endif %}>{{ child.label }}</a></li>
+                {% endfor %}
+              </ul>
+              {% endif %}
+            </details>
+            {% endfor %}
+          </div>
+        </nav>
+      </details>
+      <nav class="store-nav category-nav" aria-label="상품 카테고리 바로가기">
+        {% for department in category_departments %}
+        <a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if active_department.key == department.key %} class="is-active"{% endif %}{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }}</a>
+        {% endfor %}
+      </nav>
+    </div>
+    {% endif %}
   </header>
   <main class="store-shell store-main">
     {% if screen == 'home' or screen == 'catalog' or screen == 'cart' %}

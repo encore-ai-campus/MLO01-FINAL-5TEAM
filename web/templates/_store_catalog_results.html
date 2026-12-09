@@ -1,40 +1,97 @@
-{% load humanize %}
+{% load humanize static %}
 <div id="catalog-results" aria-label="상품 검색 결과">
-  <form id="catalog-filter-form" class="catalog-filter-form" method="get" action="{% url 'store-catalog' %}">
-    {% if catalog_at %}<input type="hidden" name="at" value="{{ catalog_at }}">{% endif %}
-    <label>카테고리 <select name="category"><option value="">전체</option>
-      {% for key,label in category_options %}<option value="{{ key }}"{% if key == category %} selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select></label>
-    <label>브랜드 <select name="brand"><option value="">전체</option>
-      {% for option in brand_options %}<option value="{{ option }}"{% if option == brand %} selected{% endif %}>{{ option }}</option>{% endfor %}
-    </select></label>
-    <label>최저 가격 <input type="number" name="min_price" min="0" step="any" inputmode="decimal" value="{{ min_price }}"></label>
-    <label>최고 가격 <input type="number" name="max_price" min="0" step="any" inputmode="decimal" value="{{ max_price }}"></label>
-    <label>정렬 <select name="sort">
-      <option value="default"{% if sort == 'default' %} selected{% endif %}>기본순</option>
-      <option value="price-asc"{% if sort == 'price-asc' %} selected{% endif %}>낮은 가격순</option>
-      <option value="price-desc"{% if sort == 'price-desc' %} selected{% endif %}>높은 가격순</option>
-    </select></label>
-    <button class="filter-submit" type="submit">적용</button>
-  </form>
-  <p id="catalog-filter-status" class="store-error" role="status" hidden></p>
-  <p class="product-count" aria-live="polite">{{ total_products|intcomma }}개 상품</p>
-  <ul class="product-grid" aria-label="상품">
-    {% for product in products %}
-    <li class="product-grid-item" data-product-id="{{ product.id }}">
-      <article class="product-card">
-        <div class="product-info">
-          <p class="product-meta">{{ product.brand_display }}</p>
-          <h2><a href="{% url 'store-product' product.id %}{{ time_query }}">{{ product.category_display }} <small>#{{ product.id }}</small></a></h2>
-          <p class="product-price">{% if product.price != None %}<strong>{{ product.price|intcomma }}</strong><span class="currency">{{ product.price_unit }}</span>{% else %}가격 정보 없음{% endif %}</p>
-        </div>
-      </article>
-    </li>
-    {% empty %}<li>조건에 맞는 상품이 없습니다.</li>{% endfor %}
-  </ul>
-  <nav class="catalog-pagination" aria-label="상품 페이지">
-    {% if page > 1 %}<a data-catalog-page href="{{ previous_url }}">이전</a>{% endif %}
-    <span>{{ page }} / {{ last_page }}</span>
-    {% if page < last_page %}<a data-catalog-page href="{{ next_url }}">다음</a>{% endif %}
+  <nav class="breadcrumb catalog-breadcrumb" aria-label="현재 상품 카테고리">
+    <a href="{% url 'store-home' %}{{ time_query }}">홈</a><span aria-hidden="true">›</span>
+    {% if active_department %}
+    <a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품</a><span aria-hidden="true">›</span>
+    {% if category %}
+    <a href="{% url 'store-catalog' %}?department={{ active_department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">{{ active_department.label }}</a><span aria-hidden="true">›</span>
+    <span aria-current="page">{{ category_title }}</span>
+    {% else %}<span aria-current="page">{{ active_department.label }}</span>{% endif %}
+    {% else %}<span aria-current="page">{{ category_title|default:'전체 상품' }}</span>{% endif %}
   </nav>
+  <div class="catalog-header">
+    <h1 id="store-catalog-heading">{{ category_title|default:'전체 상품' }}</h1>
+    {% if category or selected_department %}<a class="catalog-all-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기</a>{% endif %}
+  </div>
+  <div class="catalog-layout">
+    <aside class="catalog-sidebar" aria-label="상품 분류와 필터">
+      <details id="catalog-filter-panel">
+        <summary>분류 · 필터</summary>
+        <div class="catalog-sidebar-content">
+          <nav class="catalog-category-nav" aria-label="상품 분류">
+            <h2>카테고리</h2>
+            <ul>
+              {% if active_department and active_department.key != 'other' %}
+                {% for department in category_departments %}{% if department.key == active_department.key %}
+                <li><a class="catalog-parent-link" href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if not category %} aria-current="page"{% endif %}>{{ department.label }} 전체</a></li>
+                {% for child in department.children %}
+                <li><a href="{% url 'store-catalog' %}?category={{ child.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if category == child.key %} aria-current="page"{% endif %}>{{ child.label }}</a></li>
+                {% endfor %}
+                {% endif %}{% endfor %}
+              {% else %}
+                <li><a class="catalog-parent-link" href="{% url 'store-catalog' %}{{ time_query }}"{% if not active_department %} aria-current="page"{% endif %}>전체 카테고리</a></li>
+                {% for department in category_departments %}
+                <li><a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if active_department.key == department.key %} aria-current="page"{% endif %}>{{ department.label }}</a></li>
+                {% endfor %}
+              {% endif %}
+            </ul>
+          </nav>
+          <form id="catalog-filter-form" class="catalog-filter-form" method="get" action="{% url 'store-catalog' %}">
+            {% if catalog_at %}<input type="hidden" name="at" value="{{ catalog_at }}">{% endif %}
+            {% if selected_department %}<input type="hidden" name="department" value="{{ selected_department }}">{% endif %}
+            <label>상품 카테고리 <select name="category"><option value="">{% if selected_department %}{{ active_department.label }} 전체{% else %}전체 카테고리{% endif %}</option>
+              {% for group in category_option_groups %}
+              <optgroup label="{{ group.label }}">
+                {% for child in group.children %}<option value="{{ child.key }}"{% if child.key == category %} selected{% endif %}>{{ child.label }}</option>{% endfor %}
+              </optgroup>
+              {% endfor %}
+            </select></label>
+            <label>브랜드 <select name="brand"><option value="">전체</option>
+              {% for option in brand_options %}<option value="{{ option }}"{% if option == brand %} selected{% endif %}>{{ option }}</option>{% endfor %}
+            </select></label>
+            <label>최저 가격 <input type="number" name="min_price" min="0" step="any" inputmode="decimal" value="{{ min_price }}"></label>
+            <label>최고 가격 <input type="number" name="max_price" min="0" step="any" inputmode="decimal" value="{{ max_price }}"></label>
+            <button class="filter-submit" type="submit">필터 적용</button>
+          </form>
+          <p id="catalog-filter-status" class="store-error" role="status" hidden></p>
+        </div>
+      </details>
+    </aside>
+    <div class="catalog-main">
+      <div data-catalog-recommendations>{% if include_recommendations %}{% include "_store_recommendation_shelf.html" %}{% endif %}</div>
+      <section class="catalog-products" aria-labelledby="catalog-products-heading">
+        <div class="catalog-products-toolbar">
+          <div><h2 id="catalog-products-heading">상품 목록</h2><p class="product-count" aria-live="polite">{{ total_products|intcomma }}개 상품</p></div>
+          <label class="catalog-sort">정렬 <select name="sort" form="catalog-filter-form">
+            <option value="default"{% if sort == 'default' %} selected{% endif %}>기본순</option>
+            <option value="price-asc"{% if sort == 'price-asc' %} selected{% endif %}>낮은 가격순</option>
+            <option value="price-desc"{% if sort == 'price-desc' %} selected{% endif %}>높은 가격순</option>
+          </select></label>
+        </div>
+        <ul class="product-grid" aria-label="상품">
+          {% for product in products %}
+          <li class="product-grid-item" data-product-id="{{ product.id }}">
+            <article class="product-card">
+              <a class="product-card-link" href="{% url 'store-product' product.id %}{{ time_query }}">
+                <span class="category-thumbnail"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+                <div class="product-info">
+                  <p class="product-meta">{{ product.category_display }}</p>
+                  <h3>{{ product.label }}</h3>
+                  <p class="product-number">상품 #{{ product.id }}</p>
+                  <p class="product-price">{% if product.price != None %}<strong>{% if product.price_unit != '원' %}${% endif %}{{ product.price|intcomma }}</strong>{% if product.price_unit == '원' %}<span class="currency">원</span>{% endif %}{% else %}가격 정보 없음{% endif %}</p>
+                </div>
+              </a>
+            </article>
+          </li>
+          {% empty %}<li class="catalog-empty"><p>선택한 조건에 맞는 상품이 없습니다.</p><a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품으로 돌아가기</a></li>{% endfor %}
+        </ul>
+        <nav class="catalog-pagination" aria-label="상품 페이지">
+          {% if page > 1 %}<a data-catalog-page href="{{ previous_url }}">이전</a>{% endif %}
+          <span>{{ page }} / {{ last_page }}</span>
+          {% if page < last_page %}<a data-catalog-page href="{{ next_url }}">다음</a>{% endif %}
+        </nav>
+      </section>
+    </div>
+  </div>
 </div>

@@ -73,8 +73,12 @@ class CatalogIntervalCacheTests(TestCase):
                     self.base + timedelta(microseconds=100000 + microsecond), [self.first]
                 )
                 self.assertEqual(cards[str(self.first)]["price"], 10)
+                if microsecond == 0:
+                    first_read_queries = len(queries)
         elapsed = perf_counter() - started
-        self.assertEqual(len(queries), 1)
+        # The first miss also reads optional presentation names under a savepoint.
+        # All later instants in the validity interval must remain query-free.
+        self.assertEqual(len(queries), first_read_queries)
         self.assertEqual(self.history_reads(queries), 1)
         print("CATALOG_CACHE_PROBE " + json.dumps({
             "requests": 1000, "distinct_instants": 1000,

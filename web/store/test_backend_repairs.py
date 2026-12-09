@@ -65,6 +65,7 @@ class RepairBoundariesTests(SimpleTestCase):
     def test_history_pages_remove_purchase_controls_and_server_rejects_purchase(self):
         empty = views.summarize_lines([])
         with patch("store.storefront.catalog_time", return_value=datetime(2019, 11, 1, tzinfo=timezone.utc)), \
+                patch("store.storefront.catalog_categories", return_value=[("electronics", "전자제품")]), \
                 patch("store.storefront.cards_for_product_ids", return_value={"1004856": card()}), \
                 patch("store.storefront.cart_snapshot", return_value=empty), \
                 patch("store.storefront.history_order_columns", return_value=None):

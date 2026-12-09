@@ -379,6 +379,11 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
             card = snapshot["card"]
             receipt_items.append({"product_id": card["id"], "quantity": snapshot["quantity"],
                                   "brand": card["brand"], "brand_display": card["brand_display"],
+                                  "label": card.get("label"), "category": card.get("category"),
+                                  "category_code": card.get("category_code"),
+                                  "category_id": card.get("category_id"),
+                                  "category_display": card.get("category_display"),
+                                  "category_icon": card.get("category_icon"),
                                   "price": card["price"], "price_unit": card["price_unit"]})
         latest = max(receipts, key=lambda ack: ack["offset"])
         purchase_position = {"run_id": purchase_run_id, "partition": latest["partition"], "offset": latest["offset"]}

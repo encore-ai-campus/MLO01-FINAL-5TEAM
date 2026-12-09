@@ -12,6 +12,8 @@ from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 from .replay_clock import CURRENT_CLOCK_KEY, READ_CLOCK, ReplayClock, ReplayClockUnavailable, read_clock
+from .recommendations import recommendation_screen_token
+from .screen_events import SESSION_COOKIE
 
 
 @override_settings(RECOMMENDATION_API_HOST="recommendation-api:8000", REC_REQUEST_TIMEOUT_S=4.5)
@@ -141,6 +143,73 @@ class RecommendationProxyTests(SimpleTestCase):
         self.connect.assert_not_called()
 
 
+class HomePopularityProxyTests(SimpleTestCase):
+    def setUp(self):
+        self.guest, self.browser = uuid4(), str(uuid4())
+        self.client.cookies[SESSION_COOKIE] = self.browser
+        self.enterContext(patch("store.recommendations.guest_id", return_value=self.guest))
+        self.enterContext(patch.dict(os.environ, {"REDIS_URL": "redis://fixture"}))
+        self.clock = self.enterContext(patch("store.recommendations.read_clock",
+            return_value=ReplayClock("replaying", "run-home", datetime(2019, 11, 3, tzinfo=timezone.utc))))
+        self.upstream = self.enterContext(patch("store.recommendations.internal_request",
+            return_value={"recommendations": ["1"], "items": [{"item_id": "1", "price": 5}],
+                          "is_fallback": True, "fallback_reason": "screen_requested_popular"}))
+        self.decorate = self.enterContext(patch("store.recommendations._display_cards"))
+
+    def headers(self, screen="home", *, purpose="home_popular", mode="popular"):
+        token = recommendation_screen_token(SimpleNamespace(web_session_id=self.browser, GET={}),
+                                            self.guest, screen)
+        headers = {"HTTP_X_RECOMMENDATION_CONTEXT": token,
+                   "HTTP_X_ACTION_CHECKPOINT": json.dumps({"pending": True, "last_action_position": None})}
+        if purpose is not None:
+            headers["HTTP_X_RECOMMENDATION_PURPOSE"] = purpose
+        if mode is not None:
+            headers["HTTP_X_RECOMMENDATION_MODE"] = mode
+        return headers
+
+    def test_home_popular_forwards_verified_purpose_even_on_clock_timeout(self):
+        self.clock.side_effect = ReplayClockUnavailable(failure_reason="redis_timeout")
+        response = self.client.get("/api/recommendations/", **self.headers())
+        self.assertEqual(response.status_code, 200)
+        sent = self.upstream.call_args.args[2]
+        self.assertEqual(sent["request_purpose"], "home_popular")
+        self.assertEqual(sent["clock_failure_reason"], "redis_timeout")
+        self.assertTrue(sent["popular_only"])
+        self.assertTrue(sent["pending"])
+        self.assertTrue(response.json()["is_fallback"])
+
+    def test_home_popular_filters_items_and_ids_after_display_decoration(self):
+        prices = [10.5, 0, -1, None, float("inf"), float("nan"), True, "20"]
+        self.upstream.return_value["recommendations"] = [str(i) for i in range(len(prices))]
+        def decorate(payload, at):
+            payload["items"] = [{"item_id": str(i), "price": price} for i,price in enumerate(prices)]
+        self.decorate.side_effect = decorate
+        response = self.client.get("/api/recommendations/", **self.headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["recommendations"], ["0"])
+        self.assertEqual(response.json()["items"], [{"item_id": "0", "price": 10.5}])
+        self.assertTrue(response.json()["is_fallback"])
+        self.decorate.assert_called_once()
+
+    def test_normal_popular_does_not_gain_purpose_or_price_filter(self):
+        self.upstream.return_value["items"][0]["price"] = 0
+        response = self.client.get("/api/recommendations/", **self.headers(purpose=None))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"][0]["price"], 0)
+        self.assertNotIn("request_purpose", self.upstream.call_args.args[2])
+
+    def test_other_screens_unknown_purpose_missing_mode_and_tampered_context_are_rejected(self):
+        cases = [(self.headers(screen), 403) for screen in ("catalog", "detail", "cart")]
+        cases.extend([(self.headers(mode=None), 403), (self.headers(purpose="unknown"), 400),
+                      ({**self.headers(), "HTTP_X_RECOMMENDATION_CONTEXT": "tampered"}, 403),
+                      ({"HTTP_X_RECOMMENDATION_PURPOSE": "home_popular", "HTTP_X_RECOMMENDATION_MODE": "popular"}, 403)])
+        for headers, expected in cases:
+            with self.subTest(expected=expected, headers=headers):
+                self.assertEqual(self.client.get("/api/recommendations/", **headers).status_code, expected)
+        self.upstream.assert_not_called()
+        self.clock.assert_not_called()
+
+
 class ReplayClockSnapshotTests(SimpleTestCase):
     def setUp(self):
         self.observed_at = datetime(2026, 12, 7, 9, 0, 0, 123456, tzinfo=timezone.utc)
@@ -214,6 +283,23 @@ class ReplayClockSnapshotTests(SimpleTestCase):
         clock = ReplayClock("replaying", "snapshot-run", self.observed_at)
         self.assertIsNone(clock.observed_at)
         self.assertIsNone(clock.scope_observed_at)
+
+    def test_catalog_screen_token_uses_category_or_department_as_category_key(self):
+        from django.core import signing
+        from .recommendations import _screen_salt, recommendation_screen_token
+
+        guest = uuid4()
+        browser = str(uuid4())
+        for query, expected_key in (
+            ({"department": "computers"}, "computers"),
+            ({"department": "computers", "category": "computers.notebook"}, "computers.notebook"),
+            ({}, None),
+        ):
+            with self.subTest(query=query):
+                req = SimpleNamespace(web_session_id=browser, GET=query)
+                token = recommendation_screen_token(req, guest, "catalog")
+                fields = signing.loads(token, salt=_screen_salt(guest, browser))
+                self.assertEqual(fields.get("category_key"), expected_key)
 
 
 @skipUnless(os.environ.get("REPLAY_CLOCK_TEST_REDIS_URL"), "Requires an isolated replay-clock test Redis")

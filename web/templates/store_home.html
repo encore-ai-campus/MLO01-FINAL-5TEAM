@@ -3,17 +3,27 @@
 {% block content %}
 <h1 class="page-heading">쇼핑 홈</h1>
 {% include "_store_recommendation_shelf.html" %}
-<section id="recent-shelf" class="screen-shelf" aria-label="최근 본 상품" hidden>
-  <h2>최근 본 상품</h2>
-  <ul data-shelf-items class="shelf-grid"></ul>
+<section id="recent-shelf" class="screen-shelf" aria-label="최근 본 상품" data-product-url="{% url 'store-product' 'RECOMMENDED_PRODUCT' %}{{ time_query }}" hidden>
+  <div class="shelf-heading">
+    <h2>최근 본 상품</h2>
+    <div class="shelf-controls" aria-label="최근 본 상품 탐색">
+      <button type="button" data-shelf-prev aria-label="최근 본 이전 상품" aria-controls="recent-shelf-items" disabled>‹</button>
+      <button type="button" data-shelf-next aria-label="최근 본 다음 상품" aria-controls="recent-shelf-items" disabled>›</button>
+    </div>
+  </div>
+  <ul id="recent-shelf-items" data-shelf-items class="shelf-grid" tabindex="0" aria-label="최근 본 상품 목록"></ul>
 </section>
-<section class="category-browser" aria-labelledby="category-heading">
-  <h2 id="category-heading">카테고리</h2>
-  <nav class="category-links" aria-label="카테고리 바로가기">
-    <a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품</a>
-    {% for key,label in category_options %}
-    <a href="{% url 'store-catalog' %}?category={{ key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">{{ label }}</a>
-    {% endfor %}
-  </nav>
+<section id="popular-shelf" class="screen-shelf" aria-live="polite" aria-label="지금 인기 있는 상품"
+         data-url="{% url 'recommendations' %}"
+         data-product-url="{% url 'store-product' 'RECOMMENDED_PRODUCT' %}{{ time_query }}" hidden>
+  <div class="shelf-heading">
+    <h2 data-shelf-title>지금 인기 있는 상품</h2>
+    <div class="shelf-controls" aria-label="인기 상품 탐색">
+      <button type="button" data-shelf-prev aria-label="인기 이전 상품" aria-controls="popular-shelf-items" disabled>‹</button>
+      <button type="button" data-shelf-next aria-label="인기 다음 상품" aria-controls="popular-shelf-items" disabled>›</button>
+    </div>
+  </div>
+  <p data-shelf-status class="shelf-status"></p>
+  <ul id="popular-shelf-items" data-shelf-items class="shelf-grid" tabindex="0" aria-label="인기 상품 목록"></ul>
 </section>
 {% endblock %}

@@ -50,10 +50,47 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 - 개인화 카드에도 카탈로그 브랜드·카테고리·가격을 전달하며, 원본 가격 0의 ‘가격 정보 없음’ 규칙은 유지한다. 피처 조회 시각의 밀리초를 보존하고 같은 실행의 늦은 요청이 공유 대체 목록 시각을 되돌리지 않게 한다.
 
 - 개발 PC에서 첫 실행 시 `web/`에서 `python -c "from pathlib import Path; import secrets; Path('.env.recommendation-token').open('x').write(secrets.token_urlsafe(48))"` 실행. 그 뒤 `docker compose -f compose.yaml -f compose.recommendations.yaml up -d --build`로 기동.
-- PC 2 추천 서버는 `web/recommendation_api/`를 기본 빌드 컨텍스트로, 같은 체크아웃의 `data-pipeline/data06/`을 `feature_reader` 추가 컨텍스트로 사용한다. Compose는 두 경로를 연결한다. 수동 빌드는 저장소 루트에서 `docker build --build-context feature_reader=./data-pipeline/data06 -t recommendation-api:local ./web/recommendation_api`로 실행한다(추가 컨텍스트를 지원하는 BuildKit 및 Compose 필요). 실행 명령은 `python -m serving_metrics uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log`이며, 지표 디렉터리 잠금을 유지한 채 API를 시작한다. PC 3 웹 VM에서 접근 가능한 내부 포트를 인프라 담당과 지정.
+- PC 2 추천 서버는 `web/recommendation_api/`를 기본 빌드 컨텍스트로, 같은 체크아웃의 `data-pipeline/data06/`과 `ml/rec_model/`을 각각 `feature_reader`, `recommendation_model` 추가 컨텍스트로 사용한다. Compose는 API와 구매 전환 예측 워커 빌드에 이 경로들을 연결한다. 수동 빌드는 저장소 루트에서 `docker build --build-context feature_reader=./data-pipeline/data06 --build-context recommendation_model=./ml/rec_model -t recommendation-api:local ./web/recommendation_api`로 실행한다(추가 컨텍스트를 지원하는 BuildKit 및 Compose 필요). 실행 명령은 `python -m serving_metrics uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log`이며, 지표 디렉터리 잠금을 유지한 채 API를 시작한다. PC 3 웹 VM에서 접근 가능한 내부 포트를 인프라 담당과 지정.
 - PC 3 Django에 `RECOMMENDATION_API_HOST=192.168.0.231:<합의한 내부 포트>` 설정. 두 앱에 같은 임의 토큰을 `/run/secrets/recommendation_token` 파일로 읽기 전용 제공. **내부 호출(PC 3 → PC 2)은 사설망·VPN 내부 구간에 한해 평문 HTTP로 호출하며, 외부 공개 망에서는 직접 노출하지 않고 Bearer 내부 토큰으로만 인증합니다.** 팀 VM의 기존 DB·Redis 설정과 Ansible 배포 구성을 사용. 이 연결에 추가 DB 마이그레이션 없음.
 - 배포 후 PC 3 웹 주소에서 `GET /api/recommendations/` 요청. Django가 내부 토큰으로 PC 2의 `POST /internal/recommendations`를 호출. 개인화 묶음이나 피처가 준비되지 않은 연결 시험에서는 HTTP 200, `is_fallback=true`, 상품 번호와 카드 정보가 담긴 인기 목록을 확인한다. 두 서버 로그와 응답의 `request_id`를 대조한다.
 - `REC_REQUEST_TIMEOUT_S`는 FastAPI의 요청 기한(기본 4.5초)이다. 두 서버에 같은 값을 설정한다. Django의 연결 시도 한도는 2초이며, 연결 후 응답을 기다릴 때는 요청 기한에 1초를 더해 FastAPI가 시간 초과 때 만든 대체 추천도 받을 수 있게 한다.
+
+### 홈 인기 상품과 추천 API 지표 (#211)
+
+홈은 추천 → 최근 본 상품 → 인기 상품 순서다. 인기 상품은 반영 확인과 독립적으로 바로 요청하며, 해당 요청이 실패하면 인기 줄만 숨긴다. 추천 줄은 반영 확인 뒤 실제 개인화 응답이 온 경우에만 표시한다. 대기 한도를 넘겼을 때는 같은 세션 범위의 직전 개인화 목록만 `추천 상품`으로 복원하며, 첫 방문·세션 없음·저장소 장애·대체 응답에서는 숨긴다. 쿠폰 조회는 반영 확인 뒤에만 실행한다. 같은 상품이 양쪽 줄에 있어도 노출 ID를 카드별로 발급하고 클릭을 해당 노출에 연결한다. 홈의 `rec.screen.first_card_visible`은 추천 줄만 측정한다.
+
+홈·목록의 `방금 본 상품과 관련된 추천`은 `is_fallback=false`만으로 판단하지 않는다. 웹 요청은 반영된 세션의 마지막 조회 상품(조회가 없으면 마지막 담기 상품)을 기준으로, 같은 후보·피처·선정된 순위 계산을 유지하면서 상품 관계의 양수 기여 근거가 있는 후보만 최대 10개 고른다. 전체 후보를 정렬한 뒤 관계 근거를 검사하고 개수를 제한하므로, 구매 인기 상위 10개에 가려진 이웃도 표시할 수 있다. 구매 상품과 기준 상품 자신은 제외하며 카테고리 메뉴 이동은 상품 조회로 간주하지 않는다. 응답의 `recommendation_basis=product_relations`와 항목별 `related_product_ids`를 화면에서 확인하고, 관계없는 항목은 표시·노출 기록·개인화 캐시에 넣지 않는다. 이전 오표시 목록은 v3 캐시에서 재사용하지 않는다.
+
+관계 후보가 없으면 정상 빈 응답으로 추천 줄을 숨긴다. 이 경우 대체 응답 분자는 늘지 않으며 일반 추천 요청 분모에는 포함된다. 장애 대체·홈 인기 목적 제외 기준은 그대로다. 재생·부하 측정의 기존 순위 결과, 모델·정책 파일 및 입력 코드 해시는 바꾸지 않는다. 화면의 최종 선별 목록은 기존 평가의 상위 10개와 다를 수 있으므로 모델 평가 성능이 개선됐다는 근거로 사용하지 않는다.
+
+뒤로가기에서는 홈 인기 카드와 상품 목록의 직전 인기 카드를 먼저 복원한다. 브라우저 문서 복원과 HTML 재요청을 모두 지원하며, 같은 주소·상품 시각·세션·재생 실행·인증 상태·대기열 세대의 기록만 사용한다. 기록은 실제 응답 수신부터 최대 10분 유효하고 뒤로가기만으로 수명을 늘리지 않는다. 홈 인기의 최신 요청은 매번 독립적으로 실행하며 실패하면 해당 줄을 숨긴다. 같은 카드 응답이면 노드를 유지해 한 방문에서 노출을 중복 기록하지 않는다. 복원된 카드는 새 방문의 노출·클릭에 연결한다. 개인화·최근 본 상품·쿠폰은 확인 전 복원하지 않으며, 상세는 구매 제외를 다시 확인하도록 반영 폴링 없이 즉시 재조회한다.
+
+원본 가격이 0 또는 빈 값인 상품은 상품 목록·상품 수·카테고리 메뉴와 홈 인기 줄에서 제외한다. 음수·비유한 가격도 정상 가격으로 표시하지 않는다. 인기 노출의 `position`은 제외 후 실제 카드 순서인 1부터 매긴다. 개인화 추천과 상세의 함께 본 상품은 이 가격 제외 대상이 아니다. 이번 세션에서 구매한 상품이 인기 줄에 남을 수 있으므로 구매 제외는 추천 줄에서 확인한다.
+
+홈의 독립 인기 줄은 `X-Recommendation-Purpose: home_popular`와 `X-Recommendation-Mode: popular`로 요청한다. 화면 서버는 서명된 홈 화면 문맥을 확인한 뒤 내부 요청의 `request_purpose=home_popular`로 전달한다. API도 홈·인기 모드·웹 출처를 검증하며, 시계 시간 초과나 조기 대체 응답을 포함해 이 용도의 요청은 `rec_api_recommendations_total`과 `rec_api_recommendation_fallbacks_total` 양쪽에서 제외한다. 다른 일반 대체 요청은 계속 집계한다. 노출·클릭 로그의 `is_fallback=true` 의미는 바꾸지 않는다.
+
+대체 응답 비율은 같은 API 대상의 **동일한 최근 5분 증가량**으로 계산한다. 아래 식은 아직 대체 응답 계열이 생기지 않은 경우에만 같은 분모의 0배로 분자를 보충한다. 마지막 조건으로 분모가 양수인 측정만 남겨, 분모가 0이거나 계열 자체가 없으면 빈 결과를 **측정값 없음**으로 표시한다. 패널에서 `NaN`을 받는 경우도 같은 의미로 표시한다. 분모에 `clamp_min(..., 1)`을 쓰거나 최종 결과에 `or vector(0)`을 붙여 0%로 바꾸지 않는다. 환경별 `job` 등 필터를 추가할 때는 모든 항에 동일하게 적용한다.
+
+```promql
+(
+  (
+    sum(increase(rec_api_recommendation_fallbacks_total[5m]))
+    or (0 * sum(increase(rec_api_recommendations_total[5m])))
+  )
+  / sum(increase(rec_api_recommendations_total[5m]))
+)
+and (sum(increase(rec_api_recommendations_total[5m])) > 0)
+```
+
+HTTP 지연 histogram은 홈 인기 요청도 유지한다. 아래 p95는 인기·개인화·상품 상세·오류 응답이 섞인 추천 API 요청 시간이며, 개인화만의 시간이나 화면 종단 지연으로 해석하지 않는다. 지표 라벨은 기존 `endpoint`·`status_class`를 유지한다.
+
+```promql
+histogram_quantile(0.95,
+  sum by (le) (rate(rec_api_request_duration_seconds_bucket{endpoint="recommendations"}[5m]))
+)
+```
+
+공용 패널은 별도 적용·확인 대상이다. [모니터링 연결 #273](https://explore-york-mask-involve.trycloudflare.com/team3/browse/MLO01T5R-273/)의 담당자는 조성현 인프라이며, 이 코드 변경만으로 공용 패널 수정이 완료된 것은 아니다.
 
 ### 현재 세션을 반영한 추천 (#182)
 
@@ -64,7 +101,7 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 - #227 순위 선택에는 ML 담당자가 검수한 `serving-selection.json`을 읽기 전용으로 마운트하고 `REC_RANKING_SELECTION_FILE`에 컨테이너 안의 파일 경로, `REC_RANKING_SELECTION_SHA256`에 검수 SHA-256을 함께 지정한다. Compose 환경변수만으로 호스트 파일이 마운트되지는 않으므로 배포 설정/override에서 같은 경로에 파일을 제공한다. `read_selection`과 `rank_selected_team_request`가 선택 파일 체크섬 및 요청에 고정한 모델·학습 정책·관계표를 대조한다. `keep_rules`는 모델 점수를 계산하지 않는 규칙 순서, `recommend_hybrid`는 결합 방식으로 응답한다. 학습 정책과 모델 파일을 고쳐 판정을 우회하지 않는다.
 - **선택 파일 경로·해시가 비어 있으면 모든 응답이 대체 추천(`is_fallback=true`, `fallback_reason="bundle_unavailable"`)으로 반환된다.** 선택 파일·해시가 없거나 손상·불일치하면 새 개인화 묶음의 로드를 거부하고 경고 로그(`ranking_selection_rejected reason=...` 또는 `ranking_bundle_rejected`)에 설정 누락·해시 불일치·모델/정책/관계표 불일치 사유를 남긴다. 처음 기동했다면 기존 인기 상품으로 대체 응답하고, 모델 갱신 중이면 직전 검증 묶음을 유지한다. 검증된 선택 자료는 모델 묶음과 함께 고정하므로 파일·해시 변경 뒤에는 API 프로세스를 재시작한다. 기동 로그의 `ranking_selection_loaded`에서 판정·선택 파일 해시·모델 버전을 확인하고, 응답의 `ranking_mode`, `ranker_version` 및 ML이 계산한 실제 `candidate_count`·`feature_count`로 경로를 대조한다. 규칙 순서의 `ranker_version`은 null이며 후보·입력 수는 0으로 덮어쓰지 않는다.
 - 추천 API의 `REC_FEATURE_REDIS_URL`은 DE가 반영한 Redis 주소다. Sentinel이면 `REC_FEATURE_SENTINELS`에 쉼표로 구분한 호스트·포트, `REC_FEATURE_MASTER_NAME`에 마스터 이름을 설정한다. 인증을 사용하는 Sentinel 구성은 컨테이너에 `REC_FEATURE_SENTINEL_PASSWORD`, `REC_FEATURE_REDIS_USER`, `REC_FEATURE_REDIS_PASSWORD`를 필요한 범위에서 제공한다. 재생은 DB 0, 재생 없음은 DB 1을 쓴다. `REC_FEATURE_DEFINITION_VERSION`은 DE 일 배치 정의 버전이며 기본값은 `1`이다. 모델 묶음의 피처 스키마 버전은 해당 묶음에서 읽는다. 재생 없이 시작하는 환경에서는 `REC_FALLBACK_LIVE_RUN_ID`에 실시간 인기 목록을 게시하는 실행 ID를 지정한다. 상품 배치와 게시된 전체 인기 목록의 기준 시각이 다르면 대체 추천을 사용한다.
-- 웹 추천 API는 같은 체크아웃의 [DE 공통 읽기 패키지](../data-pipeline/data06/online_features/)를 직접 호출한다. 관심 상품의 기존 JSON 목록과 `zlib-json-v1` 압축 저장을 공통 구현으로 읽고, 웹에는 모델 입력 변환과 복구 확인만 둔다. 손상된 압축 값은 `invalid_session_features` 대체 추천으로 처리한다. 이미지는 공통 읽기 소스를 추가 컨텍스트에서 가져오며, 직접 Python으로 실행할 때는 저장소 루트·`data-pipeline`·`data-pipeline/data06`을 `PYTHONPATH`에 넣고 `web/recommendation_api`에서 시작한다. 웹 패키지보다 `data06` 경로를 앞세우지 않는다. 입력 코드 해시는 Python 3.13 이상에서도 빈 AST 목록을 명시하여 Python 3.12와 같은 형식을 유지한다. 실제 3.12·3.13·3.14에서 같은 11개 입력 소스가 같은 해시를 내는지 검증한다. 기존 팀 모델 소스는 Dockerfile의 `87246a59`를 유지하고, 평가 판정 연결에 필요한 `inference.py`·`serving_selection.py`만 PR #223의 고정 커밋 `e7307529`에서 가져온다. `rec:feat:*` 키, 명시적인 `replay_run_id`, 브라우저 세션·구매 이력을 함께 사용한다.
+- 웹 추천 API는 같은 체크아웃의 [DE 공통 읽기 패키지](../data-pipeline/data06/online_features/)를 직접 호출한다. 관심 상품의 기존 JSON 목록과 `zlib-json-v1` 압축 저장을 공통 구현으로 읽고, 웹에는 모델 입력 변환과 복구 확인만 둔다. 손상된 압축 값은 `invalid_session_features` 대체 추천으로 처리한다. 이미지는 공통 읽기 소스를 추가 컨텍스트에서 가져오며, 직접 Python으로 실행할 때는 저장소 루트·`data-pipeline`·`data-pipeline/data06`을 `PYTHONPATH`에 넣고 `web/recommendation_api`에서 시작한다. 웹 패키지보다 `data06` 경로를 앞세우지 않는다. 입력 코드 해시는 Python 3.13 이상에서도 빈 AST 목록을 명시하여 Python 3.12와 같은 형식을 유지한다. 실제 3.12·3.13·3.14에서 같은 11개 입력 소스가 같은 해시를 내는지 검증한다. 기존 팀 모델 소스는 Dockerfile의 `87246a59`를 유지하고, `serving_selection.py`는 PR #223의 고정 커밋 `e7307529`에서 가져온다. API와 인자가 일치해야 하는 `inference.py`는 `recommendation_model` 추가 컨텍스트로 같은 체크아웃에서 가져온다. 별도 이미지 빌드 작업도 두 추가 컨텍스트를 전달해야 하며, 소스 마운트 없이 빌드 이미지에 새 추론 코드가 들어갔는지 확인한다. `rec:feat:*` 키, 명시적인 `replay_run_id`, 브라우저 세션·구매 이력을 함께 사용한다.
 - 웹은 확인한 브라우저 세션과 마지막 행동의 Kafka 위치, 요청의 기준 시각을 전달한다. API는 그 위치까지 반영된 세션에서 조회·담기·구매 순서와 회원·브라우저의 최근 30일 구매 상품을 읽는다. 같은 모델 묶음의 관계표와 18개 피처로 순위를 계산하고, 행동이 대기 중이거나 리비전을 확인할 수 없으면 대체 추천을 반환한다.
 - DE dev `ad0e6962`는 v1·v2 행동을 수용한다. 배포된 DE 버전에서 웹이 보낸 조회·담기·구매가 같은 Redis에 반영되는지는 팀 환경에서 확인한다. [DE 정제 입력](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/ad0e6962ee071695dcdaeb407ed184aeba5dc7a2/data-pipeline/data06/refined.py)
 
@@ -160,3 +197,16 @@ python conversion_request_worker.py --bootstrap-servers <Kafka 접속 주소> --
 - 저장된 예측의 재요청은 모델을 다시 읽거나 계산하지 않고 원래 결과를 반환한다. 새 예측은 처음 확보한 모델을 DB 재시도 동안 유지하며, 본문 읽기부터 저장·발행까지 같은 요청 기한을 사용한다.
 - 피드백 복구는 실패한 행을 삭제하거나 발행 완료로 표시하지 않는다. 순회 시작 시각을 고정하고 배치 사이의 위치를 보존하여, 실패한 오래된 행과 뒤의 정상 행을 모두 재시도한다. Kafka 확인 뒤 DB 표시 전에 장애가 나면 같은 로그 ID로 다시 발행될 수 있다.
 - 재생 결과의 Kafka 버퍼 대기는 기본 3초로 제한하고 기록·종료 I/O를 이벤트 루프 밖에서 수행한다. 종료 때 모든 요청과 진행 중 기록을 정리한 뒤 파일·Kafka 출력을 닫는다. 이미 끝난 작업의 예외도 성공으로 숨기지 않는다.
+
+
+## 시연 상품 표시와 상품 카테고리 아이콘
+
+상품 표시명은 `catalog.product_display_names(product_id, display_name)`을 화면 표시 단계에서 배치 조회한다. 테이블·열 또는 SELECT 권한이 준비되지 않은 환경에서는 기존 카탈로그 표시명을 사용한다. 표시명과 한국어·추정 상품 카테고리는 행동 메시지와 추천 입력을 변경하지 않는다.
+
+한국어 표시는 `store/data/category_ko.csv`(135개), `category_id_guess_ko.csv`(139개), `기타` 순서다. 아이콘은 `store/data/category_icons.csv`의 136규칙(정식 코드 135개 + `*` 공통 1개)만 참조한다. 추정 상품 카테고리와 기타는 공통 아이콘을 사용한다. 이 CSV가 PM 공유 폴더에 전달할 대응표 원본이며, 공유 폴더에는 별도 승인 후 복사한다.
+
+상단·전체·옆면 카테고리 메뉴는 이 대응표의 이름을 사용하되, 현재 재생 시각 또는 명시한 `?at=`의 카탈로그에 상품이 있는 분류만 연결한다. 표시명 표와 카테고리 대응표 자체는 상품 목록을 채우는 데이터가 아니다. 브랜드·가격 필터로 검색 결과가 0개가 되어도 메뉴는 같은 시점의 전체 카탈로그를 기준으로 유지한다. 카탈로그를 읽을 수 없는 오류 화면과 영수증에는 확인되지 않은 분류 대신 기존 `상품 목록` 링크를 남긴다.
+
+정적 SVG 73개는 [Tabler Icons](https://github.com/tabler/tabler-icons/tree/ee6275cfcf4b3b656d5615ec1f0916053fe626a5), 커밋 `ee6275cfcf4b3b656d5615ec1f0916053fe626a5`에서 선별했다. MIT License, Copyright (c) 2020–2026 Paweł Kuna. 라이선스 원문은 `static/category-icons/LICENSE`에 포함한다. 외부 CDN·브랜드 로고·실제 상품 사진을 사용하지 않는다.
+
+상품 상세 추천은 서명된 현재 상품 ID로 `/internal/recommendations/detail`을 호출한다. 조회 행동의 세션 반영 확인을 기다리지 않고 현재 운영 버전의 상품 관계 테이블 이웃을 읽는다. 구매 확인 값과 브라우저·사용자 구매 이력을 검사하며, 이웃이 없는 경우에만 대체 추천을 허용한다. 의존 서비스 오류 또는 구매 이력 미확인 시에는 빈 목록과 이용 불가 상태를 반환하고, 구매 제외를 완화하지 않는다.

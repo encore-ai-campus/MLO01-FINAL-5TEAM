@@ -4,6 +4,9 @@
   const data = document.body.dataset;
   const shelf = document.getElementById("recommendation-shelf");
   const banner = document.getElementById("coupon-banner");
+  const recentShelf = document.getElementById("recent-shelf");
+  const popularShelf = document.getElementById("popular-shelf");
+  const homePage = data.screen === "home";
 
   const { getCsrfToken, newEvent, requestJson } = window.Deskroom;
   const intervalMs = Number(data.pollIntervalMs) || 300;
@@ -13,14 +16,21 @@
   const maxFeedbackAge = 10 * 60 * 1000;
   const maxFeedbackPending = 200;
   const rejectedFeedbackStatuses = new Set([400, 404, 409, 415, 422]);
-  const cacheKey = "deskroom.recommendations.v1." + data.session;
+  const cacheKey = "deskroom.recommendations.v3." + data.session;
   const unknown = { pending: true, last_action_position: null };
   const detailPage = data.screen === "detail";
+  const popularTarget = homePage ? popularShelf : data.screen === "catalog" ? shelf : null;
+  const popularHistoryKey = "deskroomPopularShelf";
+  const updateShelfNavigation = setUpShelfNavigation(shelf);
+  const updateRecentNavigation = setUpShelfNavigation(recentShelf);
+  const updatePopularNavigation = setUpShelfNavigation(popularShelf);
   const productId = /^[1-9]\d{0,18}$/;
   let currentVisit;
-  let observer;
-  let feedbackObserver;
-  let detailLoaded = false;
+  const cardObservers = new Set();
+  const renderedVersions = new Map();
+  let popularDisplay = null;
+  let popularHistory = null;
+  let opened = false;
   let feedbackActive = true;
   let feedbackSending = false;
   let feedbackAgain = false;
@@ -36,25 +46,115 @@
 
   const uuid = () => newEvent().event_id;
 
+  function setUpShelfNavigation(target) {
+    const list = target?.querySelector("[data-shelf-items]");
+    const previous = target?.querySelector("[data-shelf-prev]");
+    const next = target?.querySelector("[data-shelf-next]");
+    if (!list || !previous || !next) return () => {};
+    const update = () => {
+      previous.disabled = list.scrollLeft <= 1;
+      next.disabled = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
+    };
+    const scroll = direction => {
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      list.scrollBy({ left: direction * Math.max(220, list.clientWidth * 0.85),
+        behavior: reduceMotion ? "instant" : "smooth" });
+    };
+    previous.addEventListener("click", () => scroll(-1));
+    next.addEventListener("click", () => scroll(1));
+    list.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    list.tabIndex = 0;
+    update();
+    return update;
+  }
+
   function hideCoupon() {
     if (banner) banner.hidden = true;
   }
   banner?.querySelector("[data-dismiss-coupon]").addEventListener("click", hideCoupon);
 
-  function resetShelf() {
-    if (!shelf || detailPage) return;
+  function resetShelf(preservePopular = false) {
+    const preserve = preservePopular && popularDisplay;
+    if (popularShelf && !preserve) {
+      popularShelf.hidden = true;
+      popularShelf.querySelector("[data-shelf-items]").replaceChildren();
+      updatePopularNavigation();
+    }
+    if (recentShelf) {
+      recentShelf.hidden = true;
+      recentShelf.querySelector("[data-shelf-items]").replaceChildren();
+      updateRecentNavigation();
+    }
+    if (!preserve) popularDisplay = null;
+    if (!shelf || (preserve && shelf === popularTarget)) return;
+    if (homePage || detailPage) shelf.hidden = true;
     shelf.querySelector("[data-shelf-items]").replaceChildren();
     shelf.querySelector("[data-shelf-title]").textContent = "추천 상품";
     shelf.querySelector("[data-shelf-status]").textContent = "불러오는 중…";
+    updateShelfNavigation();
   }
 
-  function close() {
+  function close({ preservePopular = false } = {}) {
     stopFeedback();
     currentVisit?.abort();
-    observer?.disconnect();
-    feedbackObserver?.disconnect();
+    for (const item of cardObservers) item.disconnect();
+    cardObservers.clear();
+    renderedVersions.clear();
     hideCoupon();
-    resetShelf();
+    resetShelf(preservePopular);
+  }
+
+  function popularScope() {
+    const location = window.location;
+    const generation = window.Deskroom.queueScopeGeneration?.();
+    if (!popularTarget || !location?.pathname || !generation) return null;
+    return { page: data.screen, path: location.pathname + (location.search || ""),
+      session: data.session, replay_run_id: data.replayRunId || "", auth_state: data.authState || "",
+      catalog_at: data.catalogAt || "", scope_generation: generation };
+  }
+
+  function rememberPopular(cards, meta) {
+    const scope = popularScope();
+    if (!scope || !cards.length || !meta?.request_id || meta.is_fallback !== true) return;
+    popularHistory = { scope, cards, meta, savedAt: Date.now() };
+    try {
+      // History belongs to this page entry and survives a network-backed Back navigation.
+      window.history.replaceState({ ...window.history.state, [popularHistoryKey]: popularHistory }, "");
+    } catch { /* A restricted history entry can still use the in-memory bfcache copy. */ }
+  }
+
+  function restorePopular() {
+    const scope = popularScope();
+    if (!scope || window.Deskroom.queueScopeCurrent?.() === false) return null;
+    try {
+      const saved = popularHistory || window.history?.state?.[popularHistoryKey];
+      if (!saved || JSON.stringify(saved.scope) !== JSON.stringify(scope) ||
+          !Number.isFinite(saved.savedAt) || Date.now() < saved.savedAt || Date.now() - saved.savedAt > maxFeedbackAge ||
+          saved.meta?.is_fallback !== true || typeof saved.meta.request_id !== "string" || !saved.meta.request_id ||
+          !Array.isArray(saved.cards) || !saved.cards.length || saved.cards.length > 10 ||
+          !saved.cards.every(card => card && typeof card.id === "string" && productId.test(card.id) &&
+            typeof card.brand === "string" && (!homePage || (Number.isFinite(card.price) && card.price > 0)))) return null;
+      return saved;
+    } catch { return null; }
+  }
+
+  function clearPopularHistory() {
+    popularDisplay = popularHistory = null;
+    try {
+      const state = { ...window.history.state };
+      delete state[popularHistoryKey];
+      window.history.replaceState(state, "");
+    } catch { /* Other page state and recommendation fetching remain usable. */ }
+  }
+
+  function hidePopular() {
+    if (popularTarget) {
+      popularTarget.hidden = true;
+      popularTarget.querySelector("[data-shelf-items]").replaceChildren();
+      renderedVersions.delete(popularTarget);
+    }
+    clearPopularHistory();
   }
 
   function headers(checkpoint) {
@@ -65,22 +165,25 @@
   }
 
   // Only store display data. A browser cookie can span multiple judged sessions and replay runs.
-  function previousList(scope, cards) {
+  function previousList(scope, cards, meta) {
     if (!scope || window.Deskroom.queueScopeCurrent?.() === false) return null;
     for (const name of ["localStorage", "sessionStorage"]) {
       try {
         const area = window[name];
         if (cards) {
-          area.setItem(cacheKey, JSON.stringify({ scope, cards,
+          if (!meta?.request_id || meta.is_fallback !== false || meta.recommendation_basis !== "product_relations") return;
+          area.setItem(cacheKey, JSON.stringify({ scope, cards, meta, kind: "personalized",
             scope_generation: window.Deskroom.queueScopeGeneration?.() }));
           return;
         }
         const saved = JSON.parse(area.getItem(cacheKey));
         if (saved?.scope_generation && saved.scope_generation !== window.Deskroom.queueScopeGeneration?.()) continue;
-        if (saved?.scope !== scope || !Array.isArray(saved.cards)) continue;
+        if (saved?.scope !== scope || saved.kind !== "personalized" || !Array.isArray(saved.cards) ||
+            !saved.meta?.request_id || saved.meta.is_fallback !== false ||
+            saved.meta.recommendation_basis !== "product_relations") continue;
         const valid = saved.cards.slice(0, 10).filter(card => card && productId.test(card.id) &&
           typeof card.id === "string" && typeof card.brand === "string");
-        return valid.length ? valid : null;
+        return valid.length ? { cards: valid, meta: saved.meta } : null;
       } catch {
         // Restricted or full local storage still allows a tab-scoped copy when available.
       }
@@ -102,11 +205,11 @@
       if (measured || !visit.current() || document.visibilityState !== "visible" || !inView) return;
       measured = true;
       elapsed("first_card_visible", visit, requestId);
-      observer.disconnect();
+      firstObserver.disconnect();
       document.removeEventListener("visibilitychange", visible);
     }
     const visibleCards = new Set();
-    observer = new IntersectionObserver(entries => {
+    const firstObserver = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (entry.isIntersecting && entry.intersectionRatio > 0) visibleCards.add(entry.target);
         else visibleCards.delete(entry.target);
@@ -115,7 +218,8 @@
       visible();
     });
     document.addEventListener("visibilitychange", visible, { signal: visit.signal });
-    for (const node of nodes) observer.observe(node);
+    cardObservers.add(firstObserver);
+    for (const node of nodes) firstObserver.observe(node);
   }
 
   function feedbackStorageArea() {
@@ -338,6 +442,7 @@
     const reported = new Set();
     const visibleNodes = new Set();
     const metaByNode = new Map(cardNodes.map(item => [item.node, item]));
+    let feedbackObserver;
 
     function flushVisible() {
       if (!visit.current() || document.visibilityState !== "visible") return;
@@ -358,30 +463,96 @@
       }
       flushVisible();
     });
+    cardObservers.add(feedbackObserver);
     document.addEventListener("visibilitychange", flushVisible, { signal: visit.signal });
     for (const { node } of cardNodes) feedbackObserver.observe(node);
   }
 
-  function formatPrice(price) {
+  function formatPrice(price, unit) {
     if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
       return "가격 정보 없음";
     }
-    return Number.isInteger(price) ? price.toLocaleString("ko-KR") : price.toFixed(2);
+    const value = Number.isInteger(price) ? price.toLocaleString("ko-KR") : price.toFixed(2);
+    return !unit || unit === "USD" || unit === "$" ? "$" + value : value + unit;
   }
 
-  function display(visit, cards, kind, requestId, meta = null) {
+  function cardElements(row, target = shelf) {
+    const { id, brand, category, price, label, price_unit: unit } = row;
+    const link = document.createElement("a");
+    link.className = "shelf-card-link";
+    link.href = target.dataset.productUrl.replace("RECOMMENDED_PRODUCT", id);
+    const thumbnail = document.createElement("span");
+    thumbnail.className = "category-thumbnail";
+    const iconPath = [row.category_icon, data.defaultCategoryIcon]
+      .find(path => typeof path === "string" && /^category-icons\/[a-z0-9]+(?:-[a-z0-9]+)*\.svg$/.test(path));
+    if (iconPath) {
+      const icon = document.createElement("img");
+      icon.className = "category-icon";
+      icon.src = "/static/" + iconPath;
+      icon.alt = "";
+      icon.width = icon.height = 40;
+      icon.decoding = "async";
+      icon.loading = "lazy";
+      thumbnail.append(icon);
+    }
+    const name = document.createElement("strong");
+    name.className = "shelf-card-name";
+    name.textContent = label || [brand, category].filter(Boolean).join(" · ") || "상품 #" + id;
+    const categoryEl = document.createElement("span");
+    categoryEl.className = "shelf-card-category";
+    categoryEl.textContent = category || "기타";
+    const number = document.createElement("span");
+    number.className = "shelf-card-id";
+    number.textContent = "상품 #" + id;
+    link.append(thumbnail, name, categoryEl, number);
+    const priceEl = document.createElement("span");
+    priceEl.className = "shelf-card-price";
+    priceEl.textContent = formatPrice(price, unit);
+    const li = document.createElement("li");
+    li.className = "shelf-card";
+    li.append(link, priceEl);
+    return { li, link };
+  }
+
+  function displayCard(row) {
+    const id = String(row?.id ?? row?.product_id ?? row?.item_id ?? "");
+    if (!productId.test(id)) return null;
+    return { id, brand: typeof row.brand === "string" ? row.brand : "",
+      category: typeof row.category_display === "string" ? row.category_display : "기타",
+      label: typeof row.label === "string" ? row.label : "상품 #" + id,
+      category_icon: row.category_icon,
+      price: typeof row.price === "number" && Number.isFinite(row.price) ? row.price : null,
+      price_unit: typeof row.price_unit === "string" ? row.price_unit : "" };
+  }
+
+  function displayRecent(rows, updated) {
+    if (!recentShelf) return;
+    const cards = updated && Array.isArray(rows) ? rows.map(displayCard).filter(Boolean).slice(0, 20) : [];
+    recentShelf.querySelector("[data-shelf-items]").replaceChildren(
+      ...cards.map(card => cardElements(card, recentShelf).li));
+    recentShelf.hidden = !cards.length;
+    updateRecentNavigation();
+  }
+
+  function display(visit, cards, kind, requestId, meta = null, target = shelf) {
+    if (target === popularTarget && kind === "popular") {
+      if (!visit.restoredPopular) rememberPopular(cards, meta);
+      // A refresh with unchanged cards must not create a second exposure for the same visit.
+      if (popularDisplay?.visit.current() && JSON.stringify(popularDisplay.cards) === JSON.stringify(cards)) return;
+    }
+    const version = {};
+    renderedVersions.set(target, version);
+    const parentVisit = visit;
+    visit = { ...parentVisit, current: () => parentVisit.current() && renderedVersions.get(target) === version };
+    // Coupon resolution can finish after cards render; keep reading the current visit's value.
+    Object.defineProperty(visit, "predictionId", { get: () => parentVisit.predictionId });
     const cardNodes = [];
-    const nodes = cards.map(({ id, brand, category, price }, index) => {
+    const nodes = cards.map((row, index) => {
+      const { id } = row;
       const position = index + 1;
       const impressionId = meta && meta.request_id ? uuid() : null;
       const card = { productId: id, position, impressionId, reported: false };
-      const link = document.createElement("a");
-      link.href = shelf.dataset.productUrl.replace("RECOMMENDED_PRODUCT", id);
-      const parts = [];
-      if (brand) parts.push(brand);
-      if (category) parts.push(category);
-      parts.push("상품 #" + id);
-      link.textContent = parts.join(" · ");
+      const { li, link } = cardElements(row, target);
       if (impressionId && data.clickUrl) {
         link.addEventListener("click", () => {
           if (!visit.current()) return;
@@ -397,52 +568,74 @@
           }, visit, { keepalive: true });
         });
       }
-      const priceEl = document.createElement("span");
-      priceEl.className = "shelf-card-price";
-      priceEl.textContent = formatPrice(price);
-      const li = document.createElement("li");
-      li.append(link, priceEl);
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    if (!detailPage) {
-      const titles = { updated: "방금 본 상품과 관련된 추천", previous: "추천 상품", popular: "지금 인기 있는 상품" };
-      shelf.querySelector("[data-shelf-title]").textContent = titles[kind];
+    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "방금 본 상품과 관련된 추천",
+      previous: "추천 상품", popular: "지금 인기 있는 상품" };
+    target.querySelector("[data-shelf-title]").textContent = titles[kind];
+    target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
+    if (homePage || data.screen === "catalog") target.hidden = !nodes.length;
+    else if (detailPage) target.hidden = false;
+    if (target === popularTarget) {
+      popularDisplay = kind === "popular" && cards.length ? { cards, visit } : null;
+      if (!popularDisplay) clearPopularHistory();
     }
-    shelf.querySelector("[data-shelf-items]").replaceChildren(...nodes);
-    shelf.querySelector("[data-shelf-status]").textContent = nodes.length ? "" : "추천할 상품이 없습니다.";
-    observeFirstCard(visit, nodes, requestId);
+    (target === popularShelf ? updatePopularNavigation : updateShelfNavigation)();
+    target.querySelector("[data-shelf-status]").textContent = nodes.length ? "" : "추천할 상품이 없습니다.";
+    if (target === shelf) observeFirstCard(visit, nodes, requestId);
     observeCardFeedback(visit, cardNodes, meta);
   }
 
-  async function recommendations(visit, checkpoint, popular, scope) {
+  async function recommendations(visit, checkpoint, popular, scope, target = shelf) {
     const requestHeaders = headers(checkpoint);
     if (popular) requestHeaders["X-Recommendation-Mode"] = "popular";
-    const result = await requestJson(shelf.dataset.url, { headers: requestHeaders, signal: visit.signal });
+    const homePopular = target === popularShelf;
+    if (homePopular) requestHeaders["X-Recommendation-Purpose"] = "home_popular";
+    const result = await requestJson(target.dataset.url, { headers: requestHeaders, signal: visit.signal });
     if (!visit.current()) return;
-    elapsed("first_recommendation_response", visit, result.request_id);
+    if (!homePopular) elapsed("first_recommendation_response", visit, result.request_id);
+    if (homePage && !homePopular && (result.is_fallback !== false || result.status === "unavailable")) {
+      shelf.hidden = true;
+      displayRecent([], false);
+      return;
+    }
+    if (homePopular && result.status === "unavailable") {
+      hidePopular();
+      return;
+    }
     const rows = new Map((result.items || []).map(item => [String(item.product_id ?? item.item_id), item]));
-    const cards = result.recommendations.map(String).filter(id => productId.test(id)).slice(0, 10).map(id => {
-      const row = rows.get(id);
-      const brand = typeof row?.brand === "string" ? row.brand : "";
-      const category = typeof row?.category_code === "string" ? row.category_code
-        : (typeof row?.category === "string" ? row.category : "");
-      const price = typeof row?.price === "number" && Number.isFinite(row.price) ? row.price : null;
-      return { id, brand, category, price };
-    });
+    const relatedShelf = !detailPage && !homePopular && !popular && result.is_fallback === false;
+    const cards = result.recommendations.map(String).filter(id => productId.test(id))
+      .filter(id => !relatedShelf || (result.recommendation_basis === "product_relations" &&
+        Array.isArray(rows.get(id)?.related_product_ids) &&
+        rows.get(id).related_product_ids.some(seed => productId.test(String(seed)))))
+      .map(id => displayCard({ ...rows.get(id), id })).filter(Boolean)
+      .filter(card => !homePopular || (Number.isFinite(card.price) && card.price > 0)).slice(0, 10);
+    if (relatedShelf && !cards.length) {
+      display(visit, [], "updated", result.request_id, null, target);
+      target.hidden = true;
+      displayRecent([], false);
+      return;
+    }
     const meta = result.request_id ? {
       request_id: String(result.request_id),
       rec_model_version: result.rec_model_version ?? null,
       is_fallback: Boolean(result.is_fallback),
+      recommendation_basis: result.recommendation_basis ?? null,
       feature_revision: result.feature_revision ?? null,
       feature_as_of_at: result.feature_as_of_at ?? null,
       feature_read_at: result.feature_read_at ?? null,
       interest_day_revisions: result.interest_day_revisions ?? null,
       interest7d_as_of_at: result.interest7d_as_of_at ?? null,
     } : null;
-    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta);
-    if (!detailPage && cards.length && scope && scope === result.session_scope) previousList(scope, cards);
-    if (detailPage) detailLoaded = true;
+    if (homePopular && meta) meta.is_fallback = true;
+    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target);
+    if (!homePopular) displayRecent(result.recent_viewed_products, !popular && !result.is_fallback);
+    if (result.status === "unavailable") shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";
+    if (!detailPage && !popular && result.is_fallback === false && cards.length && scope && scope === result.session_scope) {
+      previousList(scope, cards, meta);
+    }
   }
 
   async function coupon(visit, checkpoint, token) {
@@ -516,18 +709,33 @@
   async function open(readCheckpoint, isCurrent, restored) {
     await window.Deskroom.queueScopeReady;
     if (window.Deskroom.queueScopeCurrent?.() === false) return;
-    if (restored && detailPage && detailLoaded) { startFeedback(); return; }
-    close();
+    const restoring = restored || (!opened && performance.getEntriesByType?.("navigation")?.[0]?.type === "back_forward");
+    opened = true;
+    const savedPopular = restoring ? restorePopular() : null;
+    close({ preservePopular: Boolean(savedPopular) });
     startFeedback();
     if (!shelf && !banner) return;
     currentVisit = new AbortController();
     const signal = currentVisit.signal;
     const visit = {
       signal, current: () => !signal.aborted && isCurrent(),
-      started: restored ? performance.now() : 0,
+      started: restoring ? performance.now() : 0,
       predictionId: null,
     };
+    if (savedPopular) display({ ...visit, predictionId: null, restoredPopular: true }, savedPopular.cards, "popular",
+      savedPopular.meta.request_id, savedPopular.meta, popularTarget);
+    // Independent shelves share cancellation, but neither request awaits the other.
+    if (homePage && popularShelf) {
+      void recommendations({ ...visit, predictionId: null }, unknown, true, null, popularShelf).catch(() => {
+        if (visit.current()) hidePopular();
+      });
+    }
     try {
+      if (detailPage) {
+        // A signed current product is sufficient; view acknowledgement is independent.
+        await recommendations(visit, unknown, false, null);
+        return;
+      }
       const pollStarted = performance.now();
       const result = await reflect(visit, readCheckpoint);
       if (!visit.current()) return;
@@ -537,17 +745,20 @@
       if (!detailPage && result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
       if (!shelf) return;
       if (!detailPage && result.status === "timeout") {
-        const cards = previousList(result.session_scope);
-        if (cards) {
-          display(visit, cards, "previous", null);
+        const previous = previousList(result.session_scope);
+        if (previous) {
+          display(visit, previous.cards, "previous", previous.meta.request_id, previous.meta);
           return;
         }
       }
+      if (homePage && result.status !== "applied") return;
       const popularOnly = result.status === "timeout" || result.status === "no_session";
       const verifiedScope = result.status === "applied" ? result.session_scope : null;
       await recommendations(visit, result.checkpoint, popularOnly, verifiedScope);
     } catch (error) {
       if (!visit.current() || !shelf) return;
+      if (homePage) { shelf.hidden = true; displayRecent([], false); return; }
+      shelf.hidden = false;
       if (error.status === 403) shelf.querySelector("[data-shelf-items]").replaceChildren();
       shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";
     }
@@ -560,7 +771,7 @@
     feedbackLoaded = true;
     feedbackDirty = false;
     feedbackBaseline = feedbackSnapshot(feedbackMemory);
-    detailLoaded = false;
+    clearPopularHistory();
   });
   window.addEventListener("pagehide", stopFeedback);
   window.addEventListener("pageshow", startFeedback);

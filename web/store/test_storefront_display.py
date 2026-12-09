@@ -5,7 +5,7 @@ import re
 from unittest import skipUnless
 from unittest.mock import patch
 
-from django.db import connection
+from django.db import OperationalError, connection
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, TestCase
 
@@ -61,7 +61,7 @@ class StorefrontDisplayTests(SimpleTestCase):
 
         with patch.object(storefront, "history_order_columns", return_value=layout), \
                 patch.object(storefront, "cart_snapshot", side_effect=snapshot):
-            context = storefront.store_context(request, "cart", self.at, visible_products)
+            context = storefront.store_context(request, "cart", self.at, visible_products, departments=[])
         html = render_to_string("store_cart.html", context, request=request)
         return context, html, _Markup(html)
 
@@ -157,7 +157,7 @@ class StorefrontDisplayTests(SimpleTestCase):
             "products": [], "category_options": [("electronics", "전자제품")],
             "brand_options": [], "total_products": 0, "page": 1, "last_page": 1,
             "category": "electronics", "brand": "", "min_price": "", "max_price": "",
-            "sort": "price-asc",
+            "sort": "price-asc", "category_departments": [],
         }
         with patch.object(storefront, "catalog_time", return_value=self.at), \
                 patch.object(storefront, "catalog_page", return_value=result), \
@@ -174,6 +174,41 @@ class StorefrontDisplayTests(SimpleTestCase):
         self.assertEqual(form.get("method", "").lower(), "get")
         fields = {attrs.get("name") for tag, attrs in markup.tags if tag in ("input", "select")}
         self.assertTrue({"category", "brand", "min_price", "max_price", "sort"} <= fields)
+
+    def test_unavailable_clock_or_menu_keeps_catalog_link_without_retrying_menu_read(self):
+        for clock_failure in (False, True):
+            with self.subTest(clock_failure=clock_failure):
+                request = self.request("/store/home/")
+                with patch.object(storefront, "catalog_time", return_value=self.at,
+                                  side_effect=storefront.CatalogClockUnavailable("fixture") if clock_failure else None), \
+                        patch.object(storefront, "catalog_categories", side_effect=OperationalError("fixture")) as menus:
+                    response = storefront.home(request)
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode()
+                self.assertIn('href="/store/"', html)
+                self.assertNotIn('id="store-category-menu"', html)
+                self.assertEqual(menus.call_count, 0 if clock_failure else 1)
+
+    def test_receipt_survives_unavailable_navigation_without_inventing_categories(self):
+        from uuid import uuid4
+        from .screen_events import SESSION_COOKIE
+
+        for clock_failure in (False, True):
+            with self.subTest(clock_failure=clock_failure):
+                checkout = uuid4()
+                request = self.request(f"/store/complete/{checkout}/")
+                request.COOKIES[SESSION_COOKIE] = request.web_session_id
+                with patch.object(storefront, "guest_id", return_value=uuid4()), \
+                        patch("store.purchase.load_receipt", return_value={"items": []}), \
+                        patch.object(storefront, "catalog_time", return_value=self.at,
+                                     side_effect=storefront.CatalogClockUnavailable("fixture") if clock_failure else None), \
+                        patch.object(storefront, "catalog_categories", side_effect=OperationalError("fixture")) as menus:
+                    response = storefront.complete(request, checkout)
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode()
+                self.assertIn('href="/store/"', html)
+                self.assertNotIn('id="store-category-menu"', html)
+                self.assertEqual(menus.call_count, 0 if clock_failure else 1)
 
 
 @skipUnless(connection.vendor == "postgresql", "Catalog history queries require PostgreSQL")

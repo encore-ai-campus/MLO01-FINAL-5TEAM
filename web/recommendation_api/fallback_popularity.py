@@ -110,6 +110,29 @@ class PopularitySnapshot:
         return cls(run, version, cutoff, checksum, data["overall"], categories)
 
 
+def _category_rows(snapshot, category_key):
+    if not isinstance(category_key, str) or not category_key:
+        return ()
+    if category_key in snapshot.categories:
+        return snapshot.categories[category_key]
+    prefix = category_key + "."
+    matched = []
+    seen = set()
+    for row in chain(chain.from_iterable(snapshot.categories.values()), snapshot.overall):
+        code = row.get("category_code")
+        if category_key == "other":
+            ok = not code
+        elif "." in category_key:
+            ok = code == category_key
+        else:
+            ok = isinstance(code, str) and (code == category_key or code.startswith(prefix))
+        if ok and row["product_id"] not in seen:
+            seen.add(row["product_id"])
+            matched.append(row)
+    matched.sort(key=lambda row: (-row["buyer_count"], row["rank"], row["product_id"]))
+    return matched
+
+
 class FallbackPopularity:
     def __init__(self, base):
         self._base = self._current = base
@@ -192,7 +215,7 @@ class FallbackPopularity:
         if type(limit) is not int or limit < 1:
             limit = 10
         items = []
-        category_rows = snapshot.categories.get(category_key, ()) if isinstance(category_key, str) else ()
+        category_rows = _category_rows(snapshot, category_key)
         for row in chain(category_rows, snapshot.overall):
             if len(items) >= limit:
                 break

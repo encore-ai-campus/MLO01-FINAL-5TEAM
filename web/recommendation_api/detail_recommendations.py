@@ -1,0 +1,118 @@
+"""Read the current product's relation neighbors without waiting for a session event."""
+
+import json
+from math import isfinite
+from datetime import timedelta
+
+from online_candidates import CandidateInputs
+from online_features import check_redis_recovery_ready
+from online_session import _parse_position, _product_id, _store_clock, _utc
+from relation_lookup import read_neighbors_async
+from serving_tasks import FallbackReason, PersonalizationSkipped
+
+
+async def _purchases(store, payload, at):
+    keys = [f"rec:feat:browser:{payload['raw_session_id']}:purchased"]
+    if payload.get('user_id'):
+        keys.append(f"rec:feat:user:{payload['user_id']}:purchased")
+    async with store.pipeline(transaction=True) as pipe:
+        for key in keys:
+            pipe.hgetall(key)
+        rows = await pipe.execute()
+    marker = payload.get('last_purchase_position')
+    if marker:
+        if marker['run_id'] != payload.get('replay_run_id'):
+            raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
+        positions = json.loads(rows[0].get('last_positions', '{}'))
+        if not isinstance(positions, dict):
+            raise ValueError('Invalid purchase positions')
+        stored = positions.get(str(marker['partition']))
+        if stored is not None and not isinstance(stored, str):
+            raise ValueError('Invalid purchase position')
+        position = _parse_position(stored) if stored else None
+        if (position is None or position['partition'] != marker['partition']
+                or position['offset'] < marker['offset']
+                or (marker['run_id'] is not None and position['run_id'] != marker['run_id'])):
+            raise PersonalizationSkipped(FallbackReason.ACTION_NOT_APPLIED)
+    excluded = set(payload.get('excluded_ids', ()))
+    for row in rows:
+        if not row:
+            continue
+        items = json.loads(row['items'])
+        if not isinstance(items, dict):
+            raise ValueError('Invalid purchase history')
+        for product, timestamp in items.items():
+            if at - timedelta(days=30) < _utc(timestamp) <= at:
+                excluded.add(_product_id(product))
+    excluded.add(payload['current_product_id'])
+    return excluded
+
+
+async def _catalog(request, product_ids, at):
+    state = request.app.state
+    reader = getattr(state, 'read_candidate_inputs', None) or CandidateInputs()
+    async with state.relation_pool.connection() as conn, conn.transaction(), conn.cursor() as cursor:
+        await cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        observed, source, sequence = await reader._columns(cursor)
+        await cursor.execute(f"""
+            SELECT DISTINCT ON (product_id) product_id, category_code, category_id,
+                   brand, NULLIF(price, 0)
+            FROM catalog.product_history
+            WHERE product_id = ANY(%s::bigint[]) AND {observed} <= %s
+            ORDER BY product_id, {observed} DESC, {source} DESC, {sequence} DESC
+        """, (list(product_ids), at))
+        return {
+            pid: {'item_id': str(pid), 'category_code': code,
+                  'category_id': str(category) if category is not None else None,
+                  'category': code or (str(category) if category is not None else 'unknown'),
+                  'brand': brand, 'price': float(price) if price is not None and isfinite(price) else None}
+            for pid, code, category, brand, price in await cursor.fetchall()
+        }
+
+
+async def recommend_detail(request, bundle, payload):
+    """Only an empty relation list permits popularity; dependency errors fail closed."""
+    state = request.app.state
+    db, run, at = _store_clock(payload)
+    stores = getattr(state, 'online_stores', None) or getattr(state, 'screen_stores', {})
+    store = stores.get(db)
+    if store is None:
+        raise PersonalizationSkipped(FallbackReason.FEATURE_STORE_UNAVAILABLE)
+    identity = await check_redis_recovery_ready(store, replay_run_id=run)
+    excluded = await _purchases(store, payload, at)
+    anchor = payload['current_product_id']
+    neighbors = (await read_neighbors_async(state.relation_pool, bundle, [anchor], request.state.request_id))[anchor]
+    catalog = await _catalog(request, {anchor, *(pid for pid, _ in neighbors)}, at)
+    if anchor not in catalog:
+        raise PersonalizationSkipped(FallbackReason.ANCHOR_PRODUCT_UNAVAILABLE)
+    # A purchase may finish while SQL runs. Re-read exclusions before publishing.
+    excluded.update(await _purchases(store, payload, at))
+    if await check_redis_recovery_ready(store, replay_run_id=run) != identity:
+        raise PersonalizationSkipped(FallbackReason.REDIS_NOT_READY)
+    request.state.session_snapshot = {'excluded_ids': sorted(excluded)}
+    if not neighbors:
+        raise PersonalizationSkipped(FallbackReason.DETAIL_NO_NEIGHBORS)
+    items = []
+    seen = set(excluded)
+    for pid, similarity in neighbors:
+        if pid in seen or pid not in catalog:
+            continue
+        if not isfinite(similarity):
+            raise ValueError('Invalid relation similarity')
+        seen.add(pid)
+        items.append({**catalog[pid], 'rank': len(items) + 1, 'score': float(similarity)})
+        if len(items) >= payload.get('limit', 10):
+            break
+    state = request.state
+    state.is_fallback = False
+    state.ranking_mode = 'item_neighbors'
+    state.candidate_count = len(neighbors)
+    state.returned = len(items)
+    return {
+        'request_id': state.request_id, 'status': 'ok', 'is_fallback': False,
+        'ranking_mode': 'item_neighbors', 'rec_model_version': bundle.version.rec_model_version,
+        'retriever_version': bundle.version.retriever_version,
+        'feature_revision': None, 'feature_as_of_at': None, 'feature_read_at': at,
+        'interest_day_revisions': None, 'interest7d_as_of_at': None,
+        'recommendations': [item['item_id'] for item in items], 'items': items,
+    }

@@ -14,11 +14,12 @@ import unittest
 from contextlib import asynccontextmanager
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import uvicorn
 from prometheus_client.parser import text_string_to_metric_families
-from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
 
@@ -208,6 +209,96 @@ class ServingMetricsHttpTests(unittest.TestCase):
                         mode="fallback", source="unknown"),
             0.0,
         )
+
+    @staticmethod
+    def home_popular_payload(**changes):
+        return {"source": "web", "page": "home", "popular_only": True,
+                "request_purpose": "home_popular",
+                "raw_session_id": "web-11111111-1111-4111-8111-111111111111", **changes}
+
+    def assert_ratio_counters_unchanged(self, before, after):
+        names = {"rec_api_recommendations_total", "rec_api_recommendation_fallbacks_total"}
+        self.assertEqual({k:v for k,v in before.items() if k[0] in names},
+                         {k:v for k,v in after.items() if k[0] in names})
+
+    def test_home_popular_and_clock_timeout_exclude_both_ratio_counters_but_keep_latency(self):
+        before = self.scrape()
+        for changes, reason in (({}, "screen_requested_popular"),
+                                ({"replay_status": "clock_unavailable", "clock_failure_reason": "redis_timeout"},
+                                 "redis_timeout")):
+            with self.subTest(reason=reason):
+                status, _, raw = self.request("POST", "/internal/recommendations",
+                    body=json.dumps(self.home_popular_payload(**changes)).encode())
+                self.assertEqual(status, 200)
+                self.assertTrue(json.loads(raw)["is_fallback"])
+                self.assertEqual(json.loads(raw)["fallback_reason"], reason)
+        after = self.scrape()
+        self.assert_ratio_counters_unchanged(before, after)
+        self.assertEqual(self._delta(before, after, "rec_api_request_duration_seconds_count",
+                                    endpoint="recommendations", status_class="2xx"), 2)
+        # A regular explicit popularity request still belongs to the existing ratio.
+        status, _, _ = self.request("POST", "/internal/recommendations",
+                                   body=json.dumps({"popular_only": True}).encode())
+        self.assertEqual(status, 200)
+        normal = self.scrape()
+        self.assertEqual(self._delta(after, normal, "rec_api_recommendations_total",
+                                    mode="fallback", source="web"), 1)
+        self.assertEqual(self._delta(after, normal, "rec_api_recommendation_fallbacks_total",
+                                    reason="screen_requested_popular"), 1)
+
+    def test_home_popular_purpose_is_retained_before_registry_and_clock_early_fallbacks(self):
+        cases = (
+            ("registry", RedisTimeoutError("fixture"), "redis_timeout"),
+            ("clock", RedisTimeoutError("fixture"), "redis_timeout"),
+            ("clock", TimeoutError("fixture"), "dependency_timeout"),
+            ("clock", self.api.PersonalizationSkipped("bundle_unavailable"), "bundle_unavailable"),
+        )
+        before = self.scrape()
+        for stage, error, reason in cases:
+            with self.subTest(stage=stage, reason=reason):
+                target = (patch.object(self.app.state, "request_bundles",
+                                       SimpleNamespace(pin=Mock(side_effect=error)), create=True)
+                          if stage == "registry" else patch.object(self.api, "_observe_clock", side_effect=error))
+                metrics = self.app.state.serving_metrics
+                with target, patch.object(metrics, "observe_request", wraps=metrics.observe_request) as observe:
+                    status, _, raw = self.request("POST", "/internal/recommendations",
+                        body=json.dumps(self.home_popular_payload()).encode())
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(raw)["fallback_reason"], reason)
+                    self.assertEqual(observe.call_args.args[3]["request_purpose"], "home_popular")
+        after = self.scrape()
+        self.assert_ratio_counters_unchanged(before, after)
+        self.assertEqual(self._delta(before, after, "rec_api_request_duration_seconds_count",
+                                    endpoint="recommendations", status_class="2xx"), len(cases))
+
+    def test_home_popular_error_preserves_purpose_and_records_only_http_latency(self):
+        before = self.scrape()
+        metrics = self.app.state.serving_metrics
+        with patch.object(self.api, "_observe_clock", side_effect=ValueError("fixture")), \
+                patch.object(metrics, "observe_request", wraps=metrics.observe_request) as observe:
+            status, _, _ = self.request("POST", "/internal/recommendations",
+                body=json.dumps(self.home_popular_payload()).encode())
+            self.assertEqual(status, 500)
+            self.assertEqual(observe.call_args.args[3]["request_purpose"], "home_popular")
+        after = self.scrape()
+        self.assert_ratio_counters_unchanged(before, after)
+        self.assertEqual(self._delta(before, after, "rec_api_request_duration_seconds_count",
+                                    endpoint="recommendations", status_class="5xx"), 1)
+
+    def test_home_popular_rejects_invalid_purpose_or_screen_context(self):
+        before = self.scrape()
+        changes = ({"request_purpose": "other"}, {"request_purpose": 1}, {"page": "list"},
+                   {"page": "detail"}, {"popular_only": False}, {"source": "replay"},
+                   {"source": "loadtest"}, {"raw_session_id": None})
+        for changed in changes:
+            with self.subTest(changed=changed):
+                status, _, _ = self.request("POST", "/internal/recommendations",
+                    body=json.dumps(self.home_popular_payload(**changed)).encode())
+                self.assertEqual(status, 422)
+        after = self.scrape()
+        self.assert_ratio_counters_unchanged(before, after)
+        self.assertEqual(self._delta(before, after, "rec_api_request_duration_seconds_count",
+                                    endpoint="recommendations", status_class="4xx"), len(changes))
 
     def test_401_422_and_499_excluded_from_fallback_ratio(self):
         before = self.scrape()

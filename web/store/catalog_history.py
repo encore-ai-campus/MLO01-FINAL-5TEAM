@@ -12,6 +12,10 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import Product
+from .product_display import (
+    DEPARTMENT_LABELS, active_department, apply_display_names, category_departments, category_display, category_icon, category_maps,
+    category_option_groups, category_title,
+)
 from .replay_clock import ReplayClockUnavailable, read_clock
 
 
@@ -97,11 +101,7 @@ def history_order_columns():
 
 
 def category_label(value):
-    if not value or value == "unknown":
-        return "카테고리 미제공"
-    if value.isascii() and value.isdecimal():
-        return f"카테고리 ID {value}"
-    return " › ".join(value.split("."))
+    return category_display(value)
 
 
 def history_snapshot(order_columns, restrict_ids=False, *, include_time=False):
@@ -121,7 +121,7 @@ def history_snapshot(order_columns, restrict_ids=False, *, include_time=False):
 
 def make_card(pid, category, code, category_id, brand, price, source_price, *, historical):
     brand_display = brand if brand and brand != "unknown" else "브랜드 미제공"
-    display = category_label(category)
+    display = category_display(code or category, category_id)
     if source_price is not None:
         source_price = float(source_price)
         if not isfinite(source_price):
@@ -130,6 +130,7 @@ def make_card(pid, category, code, category_id, brand, price, source_price, *, h
         "id": str(pid), "category": category, "category_code": code,
         "category_id": str(category_id) if category_id is not None else None, "source_price": source_price,
         "category_display": display, "brand": brand, "brand_display": brand_display, "price": price,
+        "category_icon": category_icon(code or category),
         "price_unit": "" if historical else "원", "label": f"{brand_display} · {display}",
         "historical": historical,
     }
@@ -217,6 +218,7 @@ def cards_for_product_ids(at, product_ids):
     if wanted:
         for product in Product.objects.filter(pk__in=wanted):
             cards[product.pk] = sample_card(product)
+    apply_display_names(list(cards.values()))
     if use_cache:
         snapshot = {pid: dict(card) for pid, card in cards.items()}
         # Include DB read time in the TTL so a slow reload cannot extend staleness.
@@ -231,14 +233,26 @@ def cards_for_product_ids(at, product_ids):
     return cards
 
 
+def listed_history_snapshot(columns):
+    # Filter after selecting the latest row so an older priced observation cannot reappear.
+    # PostgreSQL sorts NaN above Infinity; both must stay out of priced listings.
+    return (f"SELECT * FROM ({history_snapshot(columns)}) AS latest "
+            "WHERE price > 0 AND price < 'Infinity'")
+
+
+def listed_sample_cards():
+    cards = (sample_card(product) for product in Product.objects.order_by("art", "pk"))
+    return [card for card in cards if card["price"] is not None and card["price"] > 0]
+
+
 def catalog_categories(at):
     columns = history_order_columns()
     if columns:
         with connection.cursor() as cursor:
-            cursor.execute(f"SELECT DISTINCT category FROM ({history_snapshot(columns)}) AS s ORDER BY category", [at])
+            cursor.execute(f"SELECT DISTINCT category FROM ({listed_history_snapshot(columns)}) AS s ORDER BY category", [at])
             keys = [row[0] for row in cursor.fetchall()]
     else:
-        keys = Product.objects.order_by("category").values_list("category", flat=True).distinct()
+        keys = sorted({card["category"] for card in listed_sample_cards()})
     return [(key, category_label(key)) for key in keys]
 
 
@@ -264,16 +278,34 @@ def catalog_filters(query):
     low, high = price_limit(query.get("min_price")), price_limit(query.get("max_price"))
     if low is not None and high is not None and low > high:
         raise ValueError("최저 가격은 최고 가격 이하여야 합니다.")
-    return query.get("category", ""), query.get("brand", ""), low, high, sort, int(page)
+    department = query.get("department", "")
+    if department and department not in DEPARTMENT_LABELS:
+        raise ValueError("상품 대분류를 확인해 주세요.")
+    return query.get("category", ""), query.get("brand", ""), low, high, sort, int(page), department
 
 
 def catalog_page(at, query):
-    category, brand, low, high, sort, requested_page = catalog_filters(query)
+    category, brand, low, high, sort, requested_page, department = catalog_filters(query)
+    known_categories, _ = category_maps()
     columns = history_order_columns()
     if columns:
-        snapshot = history_snapshot(columns)
-        conditions, params = [], []
-        for expr, value in (("category = %s", category), ("brand = %s", brand),
+        snapshot = listed_history_snapshot(columns)
+        department_conditions, department_params = [], []
+        if department == "other":
+            department_conditions.append("NOT (category = ANY(%s::text[]))")
+            department_params.append(list(known_categories))
+        elif department:
+            department_conditions.append("(category = %s OR category LIKE %s)")
+            # country_yard contains an underscore: it must be literal in LIKE.
+            department_params.extend([department, department.replace("_", r"\_") + ".%"])
+        department_where = " WHERE " + " AND ".join(department_conditions) if department_conditions else ""
+        category_conditions, category_params = list(department_conditions), list(department_params)
+        if category:
+            category_conditions.append("category = %s")
+            category_params.append(category)
+        brand_scope = " AND " + " AND ".join(category_conditions) if category_conditions else ""
+        conditions, params = list(category_conditions), list(category_params)
+        for expr, value in (("brand = %s", brand),
                             ("price >= %s", low), ("price <= %s", high)):
             if value is not None and value != "":
                 conditions.append(expr)
@@ -283,12 +315,13 @@ def catalog_page(at, query):
         with connection.cursor() as cursor:
             cursor.execute(f"""
                 WITH snapshot AS MATERIALIZED ({snapshot})
-                SELECT ARRAY(SELECT DISTINCT category FROM snapshot ORDER BY category),
+                SELECT ARRAY(SELECT DISTINCT category FROM snapshot {department_where} ORDER BY category),
                        ARRAY(SELECT DISTINCT brand FROM snapshot WHERE NULLIF(brand, '') IS NOT NULL
-                             AND (%s = '' OR category = %s) ORDER BY brand),
-                       (SELECT count(*) FROM snapshot {where})
-            """, [at, category, category, *params])
-            categories, brands, total = cursor.fetchone()
+                             {brand_scope} ORDER BY brand),
+                       (SELECT count(*) FROM snapshot {where}),
+                       ARRAY(SELECT DISTINCT category FROM snapshot ORDER BY category)
+            """, [at, *department_params, *category_params, *params])
+            categories, brands, total, available_categories = cursor.fetchone()
             last_page = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(requested_page, last_page)
             cursor.execute(f"""
@@ -297,7 +330,13 @@ def catalog_page(at, query):
             """, [at, *params, PAGE_SIZE, (page - 1) * PAGE_SIZE])
             products = [make_card(*row, historical=True) for row in cursor.fetchall()]
     else:
-        samples = [sample_card(p) for p in Product.objects.order_by("art", "pk")]
+        samples = listed_sample_cards()
+        available_categories = {p["category"] for p in samples}
+        if department == "other":
+            samples = [p for p in samples if p["category"] not in known_categories]
+        elif department:
+            samples = [p for p in samples if p["category"] == department
+                       or p["category"].startswith(department + ".")]
         categories = sorted({p["category"] for p in samples})
         selected = [p for p in samples if not category or p["category"] == category]
         brands = sorted({p["brand"] for p in selected if p["brand"]})
@@ -311,8 +350,17 @@ def catalog_page(at, query):
         last_page = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(requested_page, last_page)
         products = selected[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    # A selected category can legitimately have no products at this time or in
+    # this department. Keep its option so submitting the form preserves the filter.
+    if category and category not in categories:
+        categories = sorted([*categories, category])
+    apply_display_names(products)
     return {
         "products": products, "category_options": [(c, category_label(c)) for c in categories],
+        "category_departments": category_departments(available_categories),
+        "category_option_groups": category_option_groups(categories),
+        "selected_department": department, "category_title": category_title(category, department),
+        "active_department": active_department(category, department),
         "brand_options": brands, "total_products": total, "page": page, "last_page": last_page,
         "category": category, "brand": brand, "min_price": query.get("min_price", ""),
         "max_price": query.get("max_price", ""), "sort": sort,

@@ -161,7 +161,9 @@ class SelectedRankingTests(unittest.TestCase):
         self.assertEqual(output['ranking_mode'], 'cart_recent_purchase_popularity')
         self.assertIsNone(output['ranker_version'])
         self.assertEqual((output['candidate_count'], output['feature_count']), (100, 18))
-        selected_items = [{**item, 'item_id': str(item['item_id'])} for item in expected['items']]
+        selected_items = [{**item, 'item_id': str(item['item_id']),
+                           'related_product_ids': [str(pid) for pid in item['related_product_ids']]}
+                          for item in expected['items']]
         self.assertEqual([{name: item[name] for name in selected}
                           for item, selected in zip(output['items'], selected_items)], selected_items)
         for item in output['items']:
@@ -224,6 +226,26 @@ class RankingSelectionRouteTests(SelectionFixture, unittest.IsolatedAsyncioTestC
             self.assertIsNone(body['ranker_version'])
             self.assertEqual((body['candidate_count'], body['feature_count']), (100, 18))
         self.predictor.predict.assert_not_called()
+
+    async def test_screen_without_relations_is_empty_success_not_popularity_fallback(self):
+        for seed in self.relations:
+            self.relations[seed] = []
+        async with self.registry.serving(60):
+            status, body = await route_fixture.call_recommendations(self.app, {
+                'source': 'web', 'page': 'home', 'raw_session_id': 'fixture-browser',
+            })
+            self.assertEqual(status, 200)
+            self.assertFalse(body['is_fallback'])
+            self.assertEqual(body['recommendation_basis'], 'product_relations')
+            self.assertEqual(body['recommendations'], [])
+            self.assertEqual(body['items'], [])
+            self.assertNotIn('fallback_reason', body)
+            # Replay/load measurements retain their original ranking contract.
+            _, measured = await route_fixture.call_recommendations(self.app, {
+                'source': 'loadtest', 'page': 'home', 'raw_session_id': 'fixture-browser',
+            })
+            self.assertEqual(len(measured['recommendations']), 10)
+            self.assertEqual(measured['recommendation_basis'], 'ranked')
 
     async def test_incompatible_refresh_keeps_the_verified_bundle_for_pinned_and_new_requests(self):
         async with self.registry.serving(60):

@@ -1,17 +1,18 @@
-{% extends "store_base.html" %}{% load humanize %}
+{% extends "store_base.html" %}{% load humanize static %}
 {% block title %}{% firstof product.label '상품 상세' %}{% endblock %}
 {% block structured_data %}{% if json_ld %}<script type="application/ld+json">{{ json_ld }}</script>{% endif %}{% endblock %}
 {% block content %}
-<nav class="breadcrumb" aria-label="카테고리 경로">
+<nav class="breadcrumb" aria-label="상품 카테고리 경로">
   <a class="back-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품</a>
   {% if product %}<span aria-hidden="true">›</span><span>{{ product.category_display }}</span>{% endif %}
 </nav>
 {% if product %}
 <article class="detail-layout" data-historical="{{ product.historical|yesno:'true,false' }}" aria-labelledby="detail-title">
+  <span class="category-thumbnail category-thumbnail-detail"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="64" height="64" decoding="async"></span>
   <div class="detail-info">
-    <p class="product-meta">{{ product.brand_display }}</p><h1 id="detail-title">{{ product.category_display }}</h1>
+    <p class="product-meta">{{ product.category_display }}</p><h1 id="detail-title">{{ product.label }}</h1>
     <div class="detail-price-box">
-      <span class="price-label">판매가</span><strong class="detail-final-price">{% if product.price != None %}{{ product.price|intcomma }}<span class="currency">{{ product.price_unit }}</span>{% else %}가격 정보 없음{% endif %}</strong>
+      <span class="price-label">판매가</span><strong class="detail-final-price">{% if product.price != None %}{% if product.price_unit != '원' %}${% endif %}{{ product.price|intcomma }}{% if product.price_unit == '원' %}<span class="currency">원</span>{% endif %}{% else %}가격 정보 없음{% endif %}</strong>
     </div>
     <dl class="detail-specs"><dt>상품 번호</dt><dd>{{ product.id }}</dd></dl>
     <div class="detail-actions">
@@ -22,9 +23,8 @@
       {% else %}
       <button type="button" class="buy-now-link" data-buy-product="{{ product.id }}" value="{{ product.id }}"{% if cart_unavailable %} disabled{% endif %}>바로 구매 (결제 없음)</button>
       {% endif %}
-      <a class="back-link" href="{% url 'store-cart' %}{{ time_query }}">장바구니 가기</a>
     </div>
-    <p id="add-status" class="detail-status" role="status"></p>
+    <p id="add-status" class="detail-status" role="status" data-product-id="{{ product.id }}" data-cart-url="{% url 'store-cart' %}{{ time_query }}"></p>
     <p id="store-checkout-status" class="detail-status" role="status" hidden></p>
   </div>
 </article>
