@@ -8,7 +8,7 @@
 
 | 현재 배포 파일의 값 | 견적 또는 시험에서의 해석 |
 |---|---|
-| 프론트·FastAPI 각각 CPU 목표 60%, 1~3개 | 최소 2개를 가정한 과거 운영 견적과 비교할 때 복제 수를 맞춘다. [프론트 HPA](../../../srcs/kubernetes/frontend/hpa.yaml) · [FastAPI HPA](../../../srcs/kubernetes/backend/hpa.yaml) |
+| 프론트·FastAPI 각각 CPU 목표 60%, 2~3개 | 현재 배포 파일과 과거 운영 견적 모두 최소 2개를 기준으로 한다. [프론트 HPA](../../../srcs/kubernetes/frontend/hpa.yaml) · [FastAPI HPA](../../../srcs/kubernetes/backend/hpa.yaml) |
 | Spark 행동 판정·Delta 적재 각각 드라이버 1.5 vCPU·3 GiB, 실행기 2개에 각각 2 vCPU·4 GiB | 두 앱을 동시에 실행하면 요청량은 **11 vCPU·22 GiB**다. 별도 Redis 컨슈머의 CPU·메모리 요청량은 매니페스트에 지정되지 않았다. [공통 Spark 설정](../../../srcs/kubernetes/spark/resources.yaml) · [Redis 컨슈머](../../../srcs/kubernetes/redis-consumer/deployment.yaml) |
 | Prometheus PVC 5 GiB, Grafana PVC 1 GiB | 두 매니페스트는 StorageClass를 지정하지 않는다. AWS에서 EBS를 사용할 경우 볼륨 유형·용량과 보유 기간으로 계산한다. [Prometheus](../../../srcs/kubernetes/prometheus/components.yaml) · [Grafana](../../../srcs/kubernetes/grafana/components.yaml) |
 
