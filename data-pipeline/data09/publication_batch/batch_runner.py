@@ -75,19 +75,29 @@ def self_test(spark):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--self-test',action='store_true');p.add_argument('--execute',action='store_true');p.add_argument('--publish',action='store_true')
-    p.add_argument('--run-id',default='rehearsal-20261210');p.add_argument('--cutoff',default='2019-11-02T00:00:00Z');p.add_argument('--delta-version',type=int);p.add_argument('--boundary-receipt',type=Path)
+    p.add_argument('--preview',action='store_true',help='Validate pinned inputs and print paths without Spark or publication')
+    p.add_argument('--run-id',default=os.getenv('DATA_PUBLICATION_RUN_ID') or os.getenv('RUN_ID'))
+    p.add_argument('--work-root',type=Path,default=Path(os.getenv('DATA_PUBLICATION_WORK_ROOT',str(ROOT))))
+    p.add_argument('--october-path',type=Path,default=Path(os.getenv('DATA_PUBLICATION_OCTOBER_PATH',str(OCTOBER))))
+    p.add_argument('--cutoff',default='2019-11-02T00:00:00Z');p.add_argument('--delta-version',type=int);p.add_argument('--boundary-receipt',type=Path)
     args=p.parse_args()
     if args.publish and not args.execute:p.error('--publish requires --execute')
-    if args.execute:
-        if args.run_id!='rehearsal-20261210':p.error('This release is scoped to rehearsal-20261210')
+    if args.preview and args.execute:p.error('--preview cannot be combined with --execute')
+    if args.run_id is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',args.run_id):p.error('Invalid run ID')
+    if args.execute or args.preview:
         if args.delta_version is None or not args.boundary_receipt:p.error('Pinned Delta version and verified boundary receipt required')
-        receipt=validate_receipt(json.loads(args.boundary_receipt.read_text()),args.run_id,args.cutoff,args.delta_version)
+        if not args.run_id:p.error('--run-id or DATA_PUBLICATION_RUN_ID required')
+        receipt=validate_receipt(json.loads(args.boundary_receipt.read_text(encoding='utf8')),args.run_id,args.cutoff,args.delta_version)
+    work_root=args.work_root.resolve();october=args.october_path.resolve()
+    if args.preview:
+        print('PUBLISHER_BATCH_RESULT '+json.dumps({'mode':'preview','run_id':args.run_id,'work_root':str(work_root),'october_path':str(october),'staged_path':str(work_root/'staged'/args.run_id/args.cutoff.replace(':','')/'popular.json'),'fallback_prefix':'fallback/'+args.run_id+'/','delta_uri':receipt['delta_uri'],'delta_version':args.delta_version,'boundary_verified':True,'external_connections':0,'official_publication':False},sort_keys=True))
+        return
     from stream import spark_session
     spark=spark_session('data01-fallback-batch')
     try:
-        info={'mode':'inspect','official_publication':False,'spark_version':spark.version,'october_path':str(OCTOBER),'october_sha256':sha(OCTOBER),'october_rows':spark.read.parquet(str(OCTOBER)).count()}
+        info={'mode':'inspect','official_publication':False,'spark_version':spark.version,'october_path':str(october),'october_sha256':sha(october),'october_rows':spark.read.parquet(str(october)).count()}
         assert info['october_sha256']==OCT_SHA and info['october_rows']==OCT_ROWS
-        sample=spark.read.parquet(str(OCTOBER)).limit(3).collect();assert len(sample)==3
+        sample=spark.read.parquet(str(october)).limit(3).collect();assert len(sample)==3
         import boto3,botocore
         info['boto3']=boto3.__version__;info['botocore']=botocore.__version__
         client=s3_client(spark)
@@ -96,9 +106,9 @@ def main():
         if args.execute:
             from fallback_popularity import build,timestamp,stage
             from publish_fallback_popularity import verify_list,publish
-            target=ROOT/'staged'/args.run_id/args.cutoff.replace(':','')/'popular.json';target.parent.mkdir(parents=True,exist_ok=True)
+            target=work_root/'staged'/args.run_id/args.cutoff.replace(':','')/'popular.json';target.parent.mkdir(parents=True,exist_ok=True)
             if not target.exists():
-                doc=build(spark,cutoff=timestamp(args.cutoff),processed_through=timestamp(args.cutoff),october=OCTOBER,refined=receipt['delta_uri'],delta_version=args.delta_version,replay_run_id=args.run_id,strict_run_scope=True)
+                doc=build(spark,cutoff=timestamp(args.cutoff),processed_through=timestamp(args.cutoff),october=october,refined=receipt['delta_uri'],delta_version=args.delta_version,replay_run_id=args.run_id,strict_run_scope=True)
                 stage(doc,target)
                 (target.parent/'input-receipt.json').write_text(json.dumps(receipt,sort_keys=True))
             assert json.loads((target.parent/'input-receipt.json').read_text())==receipt,'Retry inputs changed'

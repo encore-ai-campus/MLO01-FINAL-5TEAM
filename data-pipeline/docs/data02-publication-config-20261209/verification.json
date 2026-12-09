@@ -1,0 +1,38 @@
+{
+  "unit_tests": 19,
+  "unit_tests_passed": 19,
+  "linux_preview_cases": 2,
+  "linux_network": "none",
+  "synthetic_receipt": true,
+  "synthetic_job_template": true,
+  "actual_delta_read": false,
+  "actual_s3_permission_test": false,
+  "replay_started": false,
+  "kubernetes_job_created": false,
+  "publication_performed": false,
+  "results": {
+    "launcher": {
+      "preview_job": "/checks/release/fallback-nov-full-preview-d95eb7ad-20191102-a1.job.json",
+      "job_name": "fallback-nov-full-preview-d95eb7ad-20191102-a1",
+      "run_id": "nov-full-preview-20261212",
+      "work_root": "/state/batch/nov-full-preview-20261212",
+      "receipt_target": "/state/batch/nov-full-preview-20261212/receipts/nov-full-preview-20261212/20191102.json",
+      "fallback_prefix": "fallback/nov-full-preview-20261212/",
+      "creates_job": false,
+      "replay_is_not_paused": true
+    },
+    "runner": {
+      "boundary_verified": true,
+      "delta_uri": "s3a://preview-only/silver_behavior",
+      "delta_version": 7,
+      "external_connections": 0,
+      "fallback_prefix": "fallback/nov-full-preview-20261212/",
+      "mode": "preview",
+      "october_path": "/state/batch/data01-publisher-20261209/inputs/2019-Oct.parquet",
+      "official_publication": false,
+      "run_id": "nov-full-preview-20261212",
+      "staged_path": "/state/batch/nov-full-preview-20261212/staged/nov-full-preview-20261212/2019-11-02T000000Z/popular.json",
+      "work_root": "/state/batch/nov-full-preview-20261212"
+    }
+  }
+}

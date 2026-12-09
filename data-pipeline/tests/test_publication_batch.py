@@ -5,6 +5,8 @@ import subprocess
 import sys
 import json
 import tempfile
+import os
+import shlex
 import unittest
 from pathlib import Path
 from contextlib import redirect_stdout
@@ -89,21 +91,100 @@ class PublicationBoundaryTests(unittest.TestCase):
             template = {'metadata': {'name': 'test', 'labels': {}}, 'spec': {
                 'template': {'spec': {'containers': [{'name': 'batch'}]}}}}
             (base / 'publisher-check-r2.job.json').write_text(json.dumps(template), encoding='utf8')
-            with patch.object(launcher, 'BASE', base), patch.object(sys, 'argv', ['start_publication.py', '--receipt', str(receipt)]), patch.object(launcher.subprocess, 'run') as run, redirect_stdout(StringIO()) as stdout:
+            with patch.object(sys, 'argv', ['start_publication.py', '--run-id', self.receipt['run_id'], '--release-dir', str(base), '--receipt', str(receipt)]), patch.object(launcher.subprocess, 'run') as run, redirect_stdout(StringIO()) as stdout:
                 launcher.main()
             run.assert_not_called()
             self.assertFalse(json.loads(stdout.getvalue())['creates_job'])
-            job = json.loads((base / 'data01-publish-20191102-a1.job.json').read_text())
+            job = json.loads(Path(json.loads(stdout.getvalue())['preview_job']).read_text())
             self.assertIn('--execute --publish', job['spec']['template']['spec']['containers'][0]['command'][2])
 
     def test_launcher_rejects_another_run_before_start(self):
         with tempfile.TemporaryDirectory() as directory:
             receipt = Path(directory) / 'receipt.json'
             receipt.write_text(json.dumps(dict(self.receipt, run_id='another-run')), encoding='utf8')
-            with patch.object(sys, 'argv', ['start_publication.py', '--receipt', str(receipt), '--start']), patch.object(launcher.subprocess, 'run') as run:
+            with patch.object(sys, 'argv', ['start_publication.py', '--run-id', self.receipt['run_id'], '--receipt', str(receipt), '--start']), patch.object(launcher.subprocess, 'run') as run:
                 with self.assertRaises(ValueError):
                     launcher.main()
             run.assert_not_called()
+
+    def preview(self, base, run_id, *, root='/state/batch/long-run', environment=False):
+        receipt=base/('receipt-'+run_id+'.json')
+        receipt.write_text(json.dumps(dict(self.receipt,run_id=run_id)),encoding='utf8')
+        template={'metadata':{'name':'old','labels':{}},'spec':{'template':{'spec':{'containers':[{'name':'batch','args':['obsolete']}],'volumes':[]}}}}
+        (base/'publisher-check-r2.job.json').write_text(json.dumps(template),encoding='utf8')
+        argv=['start_publication.py','--receipt',str(receipt)]
+        env={'DATA_PUBLICATION_RUN_ID':run_id,'DATA_PUBLICATION_WORK_ROOT':root,'DATA_PUBLICATION_RELEASE_DIR':str(base),'DATA_PUBLICATION_OCTOBER_PATH':'/shared/october.parquet'}
+        if not environment:argv+=['--run-id',run_id,'--work-root',root,'--release-dir',str(base),'--october-path','/shared/october.parquet']
+        with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',argv),patch.object(launcher.subprocess,'run') as call,redirect_stdout(StringIO()) as output:
+            launcher.main()
+        call.assert_not_called()
+        result=json.loads(output.getvalue())
+        return result,json.loads(Path(result['preview_job']).read_text(encoding='utf8'))
+
+    def test_other_run_and_custom_paths_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result,job=self.preview(Path(directory),'nov-full-preview-20261212',root='/state/custom batch')
+            self.assertFalse(result['creates_job'])
+            self.assertEqual(result['fallback_prefix'],'fallback/nov-full-preview-20261212/')
+            command=job['spec']['template']['spec']['containers'][0]
+            self.assertNotIn('args',command)
+            args=shlex.split(command['command'][2].split('; exec ',1)[1])
+            self.assertEqual(args[2],'/state/custom batch/batch_runner.py')
+            self.assertEqual(args[args.index('--work-root')+1],'/state/custom batch')
+            self.assertEqual(args[args.index('--october-path')+1],'/shared/october.parquet')
+            self.assertIn('/receipts/nov-full-preview-20261212/',result['receipt_target'])
+
+    def test_environment_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result,_=self.preview(Path(directory),'nov-env-preview',environment=True)
+            self.assertEqual(result['run_id'],'nov-env-preview')
+            self.assertEqual(result['work_root'],'/state/batch/long-run')
+
+    def test_run_names_and_receipts_do_not_collide(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)
+            a,_=self.preview(base,'nov-first');b,_=self.preview(base,'nov-second')
+            self.assertNotEqual(a['job_name'],b['job_name'])
+            self.assertNotEqual(a['receipt_target'],b['receipt_target'])
+
+    def test_same_request_preview_is_stable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a,first=self.preview(Path(directory),'nov-retry')
+            b,second=self.preview(Path(directory),'nov-retry')
+            self.assertEqual(a,b);self.assertEqual(first,second)
+
+    def test_invalid_run_id_rejected_before_any_command(self):
+        for run_id in ('../outside','bad;touch-test','a/b',''):
+            with self.subTest(run_id=run_id),patch.object(sys,'argv',['start_publication.py','--receipt','unused','--run-id',run_id]),patch.object(launcher.subprocess,'run') as call,redirect_stdout(StringIO()):
+                with self.assertRaises(SystemExit):launcher.main()
+                call.assert_not_called()
+
+    def test_batch_preview_needs_no_spark_or_external_connections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);r=dict(self.receipt,run_id='nov-full-preview')
+            receipt=base/'receipt.json';receipt.write_text(json.dumps(r),encoding='utf8')
+            result=subprocess.run([sys.executable,str(SCRIPT),'--preview','--run-id',r['run_id'],'--cutoff',r['boundary_time_utc'],'--delta-version','7','--boundary-receipt',str(receipt),'--work-root',str(base/'work'),'--october-path',str(base/'unopened.parquet')],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            doc=json.loads(result.stdout.split('PUBLISHER_BATCH_RESULT ',1)[1])
+            self.assertFalse(doc['official_publication']);self.assertEqual(doc['external_connections'],0)
+            self.assertEqual(doc['fallback_prefix'],'fallback/nov-full-preview/')
+            self.assertFalse((base/'work').exists())
+
+    def test_batch_preview_rejects_wrong_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            receipt=Path(directory)/'receipt.json';receipt.write_text(json.dumps(self.receipt),encoding='utf8')
+            result=subprocess.run([sys.executable,str(SCRIPT),'--preview','--run-id','nov-other','--delta-version','7','--boundary-receipt',str(receipt)],capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('receipt run/cutoff/version mismatch',result.stderr)
+
+    def test_changed_snapshot_does_not_overwrite_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory);result,_=self.preview(base,'nov-pinned')
+            old=Path(result['preview_job']).read_bytes()
+            receipt=base/'changed.json';receipt.write_text(json.dumps(dict(self.receipt,run_id='nov-pinned',delta_version=8)),encoding='utf8')
+            with patch.object(sys,'argv',['start_publication.py','--run-id','nov-pinned','--work-root','/state/batch/long-run','--release-dir',str(base),'--october-path','/shared/october.parquet','--receipt',str(receipt)]),patch.object(launcher.subprocess,'run') as call:
+                with self.assertRaisesRegex(ValueError,'inputs changed'):launcher.main()
+            call.assert_not_called();self.assertEqual(Path(result['preview_job']).read_bytes(),old)
 
 
 if __name__ == '__main__':
