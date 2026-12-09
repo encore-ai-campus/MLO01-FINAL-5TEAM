@@ -169,3 +169,24 @@ def reconstruct_many(queries, layout):
         for index, query in sorted(group, key=lambda pair: pair[1]['team_input']['rows'].count):
             output[index] = reconstructed_query(query, layout, replay=replay)
     return output
+
+
+def reconstruct_pairs(pairs, layout):
+    """Verify one evaluation pair at a time, preserving export and arm order."""
+    from ml.retraining.recommendation_stages import reconstructed_query
+    replays = {}
+    for pair in pairs:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise ValueError("Expected a baseline/candidate evaluation pair")
+        checked = []
+        for query in pair:
+            evidence = query.get('team_input', {})
+            rows = evidence.get('rows')
+            replay = None
+            if isinstance(rows, EventPrefix):
+                key = id(rows.history), canonical(evidence['config'])
+                if key not in replays:
+                    replays[key] = RequestReplay(rows.history, evidence['config'])
+                replay = replays[key]
+            checked.append(reconstructed_query(query, layout, replay=replay))
+        yield tuple(checked)

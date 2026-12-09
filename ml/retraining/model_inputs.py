@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 
 from ml.conversion_model.storage import digest, read_json
-from ml.retraining.steps import run_inputs, training_commit, utc
+from ml.retraining.steps import run_inputs, utc
+from ml.retraining.evaluation_provenance import input_commit
 
 
 BINDING = "ml_input_binding"
@@ -35,7 +36,7 @@ def same_execution(context, source):
     for key in ("run_id", "model", "mode", "sample_version", "current_version"):
         if context.get(key) != source.get(key):
             raise ValueError(f"Model input manifest belongs to another {key}")
-    if training_commit(context) != training_commit(source):
+    if input_commit(context) != input_commit(source):
         raise ValueError("Model input manifest belongs to another code_version")
     if (utc(context["cutoff_utc"]) != utc(source["cutoff_utc"])
             or tuple(map(utc, context["evaluation_period_utc"]))
@@ -71,7 +72,7 @@ def assemble(common, request, audit, ref, spec):
                 or utc(common["validation_period_utc"][1]) != utc(common["cutoff_utc"])):
             raise ValueError("Common periods differ from the recommendation manifest split")
         source = {**deepcopy(binding), "model": "rec_model", "mode": "demo",
-                  "run_id": common["run_id"], "code_version": training_commit(common),
+                  "run_id": common["run_id"], "code_version": input_commit(common),
                   "training_period_utc": deepcopy(common["training_period_utc"]),
                   "validation_period_utc": deepcopy(common["validation_period_utc"]),
                   "evaluation_period_utc": deepcopy(spec["evaluation_period_utc"]),
@@ -85,7 +86,7 @@ def assemble(common, request, audit, ref, spec):
         added = {"evaluation_mode": "fixed_official", "fixed_input_sha256": ref["sha256"],
                  "frozen_input": {"format": RECOMMENDATION_FORMAT, "request": source,
                                   "quality_audit": source_audit, "manifest": deepcopy(ref)}}
-    return {**common, **added, "code_version": training_commit(common),
+    return {**common, **added, "code_version": input_commit(common),
             BINDING: {"manifest": deepcopy(ref), "common_request": deepcopy(request),
                       "common_audit": deepcopy(audit)}}
 

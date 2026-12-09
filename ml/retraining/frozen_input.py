@@ -21,7 +21,8 @@ def input_binding(context):
 
 def source_context(context):
     """Keep rehearsal identity separate; never relabel historical observations."""
-    from ml.retraining.steps import run_inputs, training_commit, utc
+    from ml.retraining.steps import run_inputs, utc
+    from ml.retraining.evaluation_provenance import input_commit
 
     if "frozen_input" not in context:
         return context
@@ -41,7 +42,7 @@ def source_context(context):
     for key in ("model", "mode", "sample_version", "current_version"):
         if source.get(key) != context.get(key):
             raise ValueError(f"Frozen source differs from the rehearsal {key}")
-    if training_commit(source) != training_commit(context):
+    if input_commit(source) != input_commit(context):
         raise ValueError("Frozen source differs from the rehearsal code_version")
     if (utc(source["cutoff_utc"]) != utc(context["cutoff_utc"])
             or list(map(utc, source["evaluation_period_utc"]))

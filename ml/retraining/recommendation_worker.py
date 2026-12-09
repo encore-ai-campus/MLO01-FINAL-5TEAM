@@ -355,6 +355,14 @@ class ConfiguredWorker:
             raise AttributeError(method)
         def call(context, *args):
             model = context["model"]
+            if method == 'compare' and model == 'rec_model':
+                configured = (os.environ.get('ML_RECOMMENDATION_EVALUATION_RESUME_SPEC'),
+                              os.environ.get('ML_RECOMMENDATION_EVALUATION_RESUME_SHA256'))
+                if any(configured):
+                    if not all(configured):
+                        raise ValueError('Saved evaluation requires both spec path and SHA-256')
+                    from ml.retraining.saved_evaluation import configured_compare
+                    return configured_compare(context, *args)
             if model not in self.workers:
                 if model == "rec_model":
                     self.workers[model] = RecommendationWorker(factory(self.input_factory), self.output_root)
