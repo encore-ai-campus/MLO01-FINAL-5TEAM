@@ -41,6 +41,8 @@ class FallbackReason:
     CANDIDATE_FEATURES_UNAVAILABLE = 'candidate_features_unavailable'
     POPULARITY_BATCH_MISMATCH = 'popularity_batch_mismatch'
     DETAIL_CONTEXT_MISMATCH = 'detail_context_mismatch'
+    DETAIL_NO_NEIGHBORS = 'detail_no_neighbors'
+    DETAIL_INPUTS_UNAVAILABLE = 'detail_inputs_unavailable'
     RANKING_INPUTS_UNAVAILABLE = 'ranking_inputs_unavailable'
     RANKING_UNAVAILABLE = 'ranking_unavailable'
     NO_RECOMMENDATIONS = 'no_recommendations'

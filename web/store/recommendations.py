@@ -1,7 +1,9 @@
 import json
 import logging
+from math import isfinite
 import os
 from contextlib import closing
+from datetime import timedelta
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from time import perf_counter
@@ -9,12 +11,18 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.core import signing
+from django.db import DatabaseError, InterfaceError
 from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.crypto import salted_hmac
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from .replay_clock import ReplayClockUnavailable, read_clock
+from .catalog_history import cards_for_product_ids, make_card
+from .models import CartAction
+from .product_display import apply_display_names
 from .screen_events import SESSION_COOKIE, valid_uuid4
 from .views import guest_id
 
@@ -33,9 +41,11 @@ def recommendation_screen_token(request, guest, screen, product=None):
     if screen not in SCREEN_PAGES:
         return ""
     fields = {"page": SCREEN_PAGES[screen]}
+    if request.GET.get("at"):
+        fields["catalog_at"] = request.GET["at"]
     category = None
     if screen == "catalog":
-        category = request.GET.get("category")
+        category = request.GET.get("category") or request.GET.get("department")
     if product:
         category = product.get("category")
         product_id = product["id"]
@@ -109,6 +119,45 @@ def internal_request(path, request_id, context, *, timeout):
     return payload
 
 
+def _display_cards(payload, at):
+    """Decorate ranked output only: display names never become recommendation inputs."""
+    rows = {str(row.get("product_id", row.get("item_id"))): row
+            for row in payload.get("items", []) if isinstance(row, dict)}
+    recommended = [str(pid) for pid in payload.get("recommendations", [])]
+    recent = []
+    for row in payload.get("recent_viewed_products", [])[:20]:
+        pid = row.get("product_id", row.get("item_id", row.get("id"))) if isinstance(row, dict) else row
+        if pid is not None and str(pid) not in recent:
+            recent.append(str(pid))
+    wanted = list(dict.fromkeys([*recommended, *recent]))
+    cards = {}
+    for pid in wanted:
+        row = rows.get(pid, {})
+        category = row.get("category_code") or row.get("category")
+        cards[pid] = make_card(pid, category, row.get("category_code"), row.get("category_id"),
+                               row.get("brand"), row.get("price"), row.get("price"), historical=True)
+    try:
+        resolved = cards_for_product_ids(at, wanted) if at is not None else {}
+        missing = [card for pid, card in cards.items() if pid not in resolved]
+        apply_display_names(missing)
+        cards.update(resolved)
+    except (DatabaseError, InterfaceError):
+        logger.warning("recommendation display catalog unavailable; using response metadata")
+
+    def fields(pid):
+        card = cards[pid]
+        return {"label": card["label"], "category_display": card["category_display"],
+                "category_icon": card["category_icon"],
+                "category_code": card["category_code"], "category_id": card["category_id"],
+                "price": float(card["price"]) if card["price"] is not None else None,
+                "price_unit": card["price_unit"]}
+
+    payload["items"] = [{**rows.get(pid, {}), "item_id": pid, **fields(pid)} for pid in recommended]
+    payload["recent_viewed_products"] = [
+        {**cards[pid], **fields(pid)} for pid in recent
+    ]
+
+
 @require_GET
 @never_cache
 def recommendations(request):
@@ -119,36 +168,82 @@ def recommendations(request):
         context = screen_inputs(request)
         if context.get("page") == "cart":
             raise signing.BadSignature("No recommendation shelf on this screen")
-        if context and request.headers.get("X-Recommendation-Mode") == "popular":
+        if context and context.get("page") != "detail" and request.headers.get("X-Recommendation-Mode") == "popular":
             context["popular_only"] = True
+        purpose = request.headers.get("X-Recommendation-Purpose")
+        if purpose is not None:
+            if purpose != "home_popular":
+                raise ValueError("Invalid recommendation purpose")
+            if context.get("page") != "home" or not context.get("popular_only"):
+                raise signing.BadSignature("Home popularity requires a signed home screen and popular mode")
+            context["request_purpose"] = purpose
     except signing.BadSignature:
         return JsonResponse({"request_id": request_id, "detail": "화면 세션을 확인해 주세요."}, status=403)
     except (ValueError, RecursionError):
         return JsonResponse({"request_id": request_id, "detail": "행동 수신 확인 값을 확인해 주세요."}, status=400)
     try:
+        display_at = None
+        catalog_at = context.pop("catalog_at", None)
         if os.environ.get("REDIS_URL"):
             try:
                 clock = read_clock(request)
+                display_at = clock.at
+                if catalog_at:
+                    selected = parse_datetime(catalog_at)
+                    if selected is None or not timezone.is_aware(selected) or selected > clock.at:
+                        raise ValueError("Invalid signed catalog timestamp")
+                    display_at = selected
                 context["replay_status"] = clock.status
                 if clock.run_id is not None:
                     context["replay_run_id"] = clock.run_id
                 if clock.run_id is not None or "raw_session_id" in context:
-                    context["replay_at"] = clock.at.isoformat()
+                    context["replay_at"] = display_at.isoformat()
             except ReplayClockUnavailable as exc:
                 context["replay_status"] = "clock_unavailable"
                 if exc.failure_reason == "redis_timeout":
                     context["clock_failure_reason"] = "redis_timeout"
         elif context:
             context["replay_status"] = "clock_unavailable"
-        payload = internal_request("/internal/recommendations", request_id, context,
+        detail = context.get("page") == "detail"
+        if detail and "raw_session_id" in context and context.get("replay_status") in {
+            "no_replay", "replaying", "operator_paused",
+        }:
+            # Purchase checkpoints are scoped to this browser and replay run.
+            # A local import avoids the reflection proxy's dependency on this module.
+            from .screen_reflection import _marker_clear
+
+            context.setdefault("replay_run_id", None)
+            if not _marker_clear(context):
+                logger.warning("recommendation purchase checkpoint unavailable request_id=%s", request_id)
+                return JsonResponse(error, status=503)
+        if detail and context.get("replay_status") == "no_replay":
+            # Accepted purchases can commit before DE has reflected them in Redis.
+            # CartAction has no replay run: use this additional fence only for live traffic.
+            context["excluded_ids"] = list(CartAction.objects.filter(
+                cart_id=guest_id(request), action_type="purchase", product_id__gt=0,
+                created_at__gte=timezone.now() - timedelta(days=30),
+            ).values_list("product_id", flat=True).distinct())
+        path = "/internal/recommendations/detail" if detail else "/internal/recommendations"
+        payload = internal_request(path, request_id, context,
                                    timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
         sid, writer = payload.pop("screen_session_id", None), payload.pop("screen_writer_run_id", None)
         if "raw_session_id" in context and sid and writer:
             payload["session_scope"] = session_scope(context, writer, sid)
+        if "raw_session_id" in context:
+            _display_cards(payload, display_at)
+        if context.get("request_purpose") == "home_popular":
+            # This independent home shelf displays only usable sale prices.
+            # Keep recommendation feedback/fallback metadata unchanged.
+            payload["items"] = [row for row in payload.get("items", [])
+                                if type(row.get("price")) in (int, float)
+                                and isfinite(row["price"]) and row["price"] > 0]
+            visible = {str(row["item_id"]) for row in payload["items"]}
+            payload["recommendations"] = [pid for pid in payload.get("recommendations", [])
+                                          if str(pid) in visible]
     except UpstreamRejected as exc:
         logger.warning("recommendation request_id=%s upstream_status=%d", request_id, exc.status)
         return JsonResponse(error, status=502)
-    except (OSError, HTTPException, ValueError) as exc:
+    except (OSError, HTTPException, ValueError, DatabaseError, InterfaceError) as exc:
         logger.warning("recommendation request_id=%s error=%s", request_id, type(exc).__name__)
         return JsonResponse(error, status=503)
 

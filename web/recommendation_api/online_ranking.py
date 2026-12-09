@@ -276,12 +276,20 @@ def rank_recommendations(bundle, snapshot, rows):
                              policy_sha256=bundle.assets.policy_sha256,
                              retriever_version=bundle.version.retriever_version)
         predictor = bundle.assets.predictor() if mode == 'hybrid' else None
+        related_to_products = None
+        if snapshot.get('screen_related_only'):
+            # A category-menu change is not a view. Anchor to the latest accepted
+            # view, including after a purchase; purchase exclusions still apply.
+            viewed = [item.item for item in events if item.action == 0]
+            carted = [item.item for item in events if item.action == 1]
+            related_to_products = (viewed or carted)[-1:]
         output = rank_selected_team_request(
             selection,
             state, event, _RelationRows(bundle.version.retriever_version, rows),
             model_sha256=bundle.assets.model_sha256, policy_sha256=bundle.assets.policy_sha256,
             rec_model_version=bundle.version.rec_model_version,
             ranker_version=bundle.version.ranker_version, booster=predictor,
+            related_to_products=related_to_products,
             current_events=events, prior_interest=aggregate, feature_read_at=read_at,
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
         )
@@ -289,7 +297,9 @@ def rank_recommendations(bundle, snapshot, rows):
         for item in output["items"]:
             product = _product_id(item["item_id"])
             metadata = state.metadata[product]
-            items.append({**item, "item_id": str(product), "brand": metadata["brand"],
+            items.append({**item, "item_id": str(product),
+                          "related_product_ids": [str(pid) for pid in item.get('related_product_ids', ())],
+                          "brand": metadata["brand"],
                           "category": metadata["category"], "price": metadata["price"]})
         today_interest = snapshot.get("today_interest")
         interest_day_revisions = (

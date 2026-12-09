@@ -1,0 +1,136 @@
+category_code,category_ko
+accessories.bag,가방
+accessories.umbrella,우산
+accessories.wallet,지갑
+apparel.belt,벨트
+apparel.costume,정장
+apparel.dress,원피스
+apparel.glove,장갑
+apparel.jacket,재킷
+apparel.jeans,청바지
+apparel.jumper,니트 점퍼
+apparel.pajamas,잠옷
+apparel.scarf,스카프
+apparel.shirt,셔츠
+apparel.shoes,구두
+apparel.shoes.ballet_shoes,플랫 슈즈
+apparel.shoes.espadrilles,에스파드리유
+apparel.shoes.keds,운동화
+apparel.shoes.moccasins,모카신
+apparel.shoes.sandals,샌들
+apparel.shoes.slipons,슬립온
+apparel.shoes.step_ins,뮬
+apparel.shorts,반바지
+apparel.skirt,치마
+apparel.sock,양말
+apparel.trousers,긴바지
+apparel.tshirt,티셔츠
+apparel.underwear,속옷
+appliances.environment.air_conditioner,에어컨
+appliances.environment.air_heater,온풍기
+appliances.environment.climate,공기청정기
+appliances.environment.fan,선풍기
+appliances.environment.vacuum,청소기
+appliances.environment.water_heater,온수기
+appliances.iron,다리미
+appliances.ironing_board,다림판
+appliances.kitchen.blender,블렌더
+appliances.kitchen.coffee_grinder,커피 그라인더
+appliances.kitchen.coffee_machine,커피 머신
+appliances.kitchen.dishwasher,식기세척기
+appliances.kitchen.fryer,에어프라이어
+appliances.kitchen.grill,전기 그릴
+appliances.kitchen.hob,전기레인지
+appliances.kitchen.hood,주방 후드
+appliances.kitchen.juicer,착즙기
+appliances.kitchen.kettle,전기포트
+appliances.kitchen.meat_grinder,고기 분쇄기
+appliances.kitchen.microwave,전자레인지
+appliances.kitchen.mixer,핸드믹서
+appliances.kitchen.oven,오븐
+appliances.kitchen.refrigerators,냉장고
+appliances.kitchen.steam_cooker,찜기
+appliances.kitchen.toster,토스터
+appliances.kitchen.washer,세탁기
+appliances.personal.hair_cutter,바리캉
+appliances.personal.massager,마사지기
+appliances.personal.scales,체중계
+appliances.sewing_machine,재봉틀
+auto.accessories.alarm,차량 경보기
+auto.accessories.anti_freeze,부동액
+auto.accessories.compressor,차량용 공기주입기
+auto.accessories.light,차량 전조등
+auto.accessories.parktronic,주차 센서
+auto.accessories.player,카오디오
+auto.accessories.radar,단속 카메라 감지기
+auto.accessories.videoregister,블랙박스
+auto.accessories.winch,차량 윈치
+computers.components.cooler,CPU 쿨러
+computers.components.cpu,CPU
+computers.components.hdd,하드디스크
+computers.components.memory,메모리 모듈
+computers.components.motherboard,메인보드
+computers.components.power_supply,파워 서플라이
+computers.components.sound_card,사운드 카드
+computers.components.videocards,그래픽카드
+computers.desktop,데스크톱
+computers.ebooks,전자책 단말기
+computers.notebook,노트북
+computers.peripherals.camera,웹캠
+computers.peripherals.keyboard,키보드
+computers.peripherals.monitor,모니터
+computers.peripherals.mouse,마우스
+computers.peripherals.printer,프린터
+construction.components.faucet,수도꼭지
+construction.tools.drill,전동 드릴
+construction.tools.generator,발전기
+construction.tools.light,작업등
+construction.tools.painting,도장 공구
+construction.tools.pump,펌프
+construction.tools.saw,전동 톱
+construction.tools.screw,전동 드라이버
+construction.tools.soldering,인두기
+construction.tools.welding,용접기
+country_yard.cultivator,경운기
+country_yard.furniture.bench,정원 벤치
+country_yard.furniture.hammok,해먹
+country_yard.lawn_mower,잔디깎이
+electronics.audio.acoustic,스피커
+electronics.audio.headphone,헤드폰
+electronics.audio.microphone,마이크
+electronics.audio.music_tools.piano,디지털 피아노
+electronics.audio.subwoofer,서브우퍼
+electronics.camera.photo,디지털카메라
+electronics.camera.video,캠코더
+electronics.clocks,손목시계
+electronics.smartphone,스마트폰
+electronics.tablet,태블릿
+electronics.telephone,유선 전화기
+electronics.video.projector,프로젝터
+electronics.video.tv,TV
+furniture.bathroom.bath,욕조
+furniture.bathroom.toilet,양변기
+furniture.bedroom.bed,침대
+furniture.bedroom.blanket,이불
+furniture.bedroom.pillow,베개
+furniture.kitchen.chair,식탁 의자
+furniture.kitchen.table,식탁
+furniture.living_room.cabinet,수납장
+furniture.living_room.chair,안락의자
+furniture.living_room.shelving,선반장
+furniture.living_room.sofa,소파
+furniture.universal.light,조명
+kids.carriage,유모차
+kids.dolls,인형
+kids.fmcg.diapers,기저귀
+kids.skates,인라인스케이트
+kids.swing,아기 그네
+kids.toys,장난감
+medicine.tools.tonometer,혈압계
+sport.bicycle,자전거
+sport.ski,스키
+sport.snowboard,스노보드
+sport.tennis,테니스 라켓
+sport.trainer,운동기구
+sport.diving,다이빙 장비
+stationery.cartrige,잉크 카트리지

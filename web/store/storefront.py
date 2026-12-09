@@ -16,6 +16,9 @@ from .catalog_history import (
     CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time, history_order_columns,
 )
 from .recommendations import recommendation_screen_token
+from .product_display import (
+    active_department, category_departments, category_display, category_icon, category_title, product_display_names,
+)
 from .views import CART_PRODUCT_LIMIT, cart_db_unavailable, cart_snapshot, establish_guest, guest_id, summarize_lines
 from .screen_events import SESSION_COOKIE, page_session_id
 
@@ -25,17 +28,22 @@ BASE_SHIPPING_FEE = 3_000
 
 
 def shipping_summary(total, *, price_units=(), historical_catalog=False):
+    price_units = tuple(price_units)
+    dollar_prices = (
+        all(unit in ("", "USD", "$") for unit in price_units)
+        if price_units else historical_catalog
+    )
     apply_krw_shipping = not historical_catalog and all(unit == "원" for unit in price_units)
     if not apply_krw_shipping:
         return {
-            "summary_unit": "", "apply_krw_shipping": False,
+            "summary_prefix": "$" if dollar_prices else "", "summary_unit": "", "apply_krw_shipping": False,
             "remaining": 0, "progress_pct": 0, "is_free": False,
             "shipping_fee": 0, "final_total": total,
         }
     remaining = max(0, FREE_SHIPPING_THRESHOLD - total)
     fee = 0 if total == 0 or remaining == 0 else BASE_SHIPPING_FEE
     return {
-        "summary_unit": "원", "apply_krw_shipping": True,
+        "summary_prefix": "", "summary_unit": "원", "apply_krw_shipping": True,
         "remaining": remaining, "progress_pct": min(100, round(total * 100 / FREE_SHIPPING_THRESHOLD)),
         "is_free": remaining == 0, "shipping_fee": fee, "final_total": total + fee,
     }
@@ -59,11 +67,11 @@ def safe_json_ld(data):
     return mark_safe(encoded)
 
 
-def base_context(request, screen, product=None):
+def base_context(request, screen, product=None, *, departments=()):
     guest = establish_guest(request)
     explicit_at = request.GET.get("at", "")
     # catalog_time already read this request's clock, including a cached failure.
-    # Receipt pages without a catalog read leave the scope unknown rather than issuing another Redis read.
+    # Error pages reuse that result and must not query the database again for their menu.
     clock = getattr(request, "_store_replay_clock", None)
     user = getattr(request, "user", None)
     return {
@@ -72,6 +80,11 @@ def base_context(request, screen, product=None):
         "cart_product_limit": CART_PRODUCT_LIMIT, "past_catalog": bool(explicit_at),
         "initial_cart": summarize_lines([]), "cart_quantity": 0, "cart_total": 0,
         "all_products": [], "cart_lines": [], "historical_catalog": True,
+        "category_departments": list(departments),
+        "selected_department": request.GET.get("department", ""),
+        "category_title": category_title(request.GET.get("category"), request.GET.get("department")),
+        "active_department": active_department(request.GET.get("category"), request.GET.get("department")),
+        "default_category_icon": category_icon(),
         "shipping": shipping_summary(0, historical_catalog=True),
         "recommendation_context": recommendation_screen_token(request, guest, screen, product),
         "reflection_poll_interval_ms": settings.REFLECTION_POLL_INTERVAL_MS,
@@ -84,9 +97,18 @@ def base_context(request, screen, product=None):
     }
 
 
-def store_context(request, screen, at, visible_products=()):
+def browser_cards(cards):
+    # Django serializes Decimal as a JSON string. Convert only the browser copy;
+    # catalog/purchase cards retain the database price type for their own calculations.
+    return [{**card, "price": float(card["price"]) if card["price"] is not None else None}
+            for card in cards]
+
+
+def store_context(request, screen, at, visible_products=(), *, departments=None):
     product = visible_products[0] if screen == "detail" and visible_products else None
-    context = base_context(request, screen, product)
+    if departments is None:
+        departments = category_departments(key for key, _ in catalog_categories(at))
+    context = base_context(request, screen, product, departments=departments)
     card_map = {card["id"]: card for card in visible_products}
     try:
         snapshot = cart_snapshot(context["guest"], at=at, resolved_cards=card_map)
@@ -96,7 +118,7 @@ def store_context(request, screen, at, visible_products=()):
     except (DatabaseError, InterfaceError) as error:
         if not cart_db_unavailable(error):
             raise
-        context.update(cart_unavailable=True, all_products=list(card_map.values()))
+        context.update(cart_unavailable=True, all_products=browser_cards(card_map.values()))
         return context
     lines = []
     for row in snapshot["items"]:
@@ -104,15 +126,15 @@ def store_context(request, screen, at, visible_products=()):
         card = card_map.get(pid)
         if card is None:
             card = {"id": pid, "label": f"상품 #{pid}", "brand_display": "브랜드 미제공",
-                    "category_display": "카테고리 미제공", "price": None, "price_unit": ""}
+                    "category_display": "기타", "category_icon": category_icon(), "price": None, "price_unit": ""}
             card_map[pid] = card
         subtotal = card["price"] * row["quantity"] if card["price"] is not None else None
         lines.append({"product": card, "quantity": row["quantity"], "subtotal": subtotal})
-    total = round(sum(line["subtotal"] or 0 for line in lines), 6)
+    total = round(float(sum(line["subtotal"] or 0 for line in lines)), 6)
     snapshot["total"] = total
     context.update(
         initial_cart=snapshot, cart_quantity=snapshot["quantity"], cart_total=total,
-        all_products=list(card_map.values()), cart_lines=lines, historical_catalog=historical_catalog,
+        all_products=browser_cards(card_map.values()), cart_lines=lines, historical_catalog=historical_catalog,
         shipping=shipping_summary(
             total, price_units=(line["product"].get("price_unit", "") for line in lines),
             historical_catalog=historical_catalog,
@@ -154,9 +176,9 @@ def screen_view(screen):
 
 @screen_view("home")
 def home(request, at):
-    categories = catalog_categories(at)
     context = store_context(request, "home", at)
-    context["category_options"] = categories
+    context["category_options"] = [(child["key"], child["label"])
+                                   for group in context["category_departments"] for child in group["children"]]
     return render(request, "store_home.html", context)
 
 
@@ -169,9 +191,11 @@ def catalog(request, at):
         result[key] = "?" + query.urlencode()
     result["catalog_at"] = request.GET.get("at", "")
     result["time_query"] = "?" + urlencode({"at": result["catalog_at"]}) if result["catalog_at"] else ""
+    result["default_category_icon"] = category_icon()
     if request.headers.get("X-Catalog-Fragment") == "1":
         return render(request, "_store_catalog_results.html", result)
-    context = store_context(request, "catalog", at, result["products"])
+    context = store_context(request, "catalog", at, result["products"],
+                            departments=result["category_departments"])
     context.update(result)
     context["json_ld"] = safe_json_ld({
         "@context": "https://schema.org", "@type": "ItemList",
@@ -216,6 +240,24 @@ def complete(request, checkout_id):
                             content_type="text/plain; charset=utf-8")
     if not receipt:
         return redirect("store-home")
-    context = base_context(request, "complete")
+    # Refresh presentation names only; the paid quantity and price remain the receipt snapshot.
+    try:
+        names = product_display_names(item["product_id"] for item in receipt["items"])
+    except (DatabaseError, InterfaceError):
+        names = {}
+    for item in receipt["items"]:
+        item["label"] = names.get(item["product_id"]) or item.get("label") or (
+            f"{item.get('brand_display') or item.get('brand') or '상품'} · 상품 #{item['product_id']}"
+        )
+        item["category_display"] = category_display(item.get("category_code") or item.get("category"),
+                                                    item.get("category_id"))
+        item["category_icon"] = category_icon(item.get("category_code") or item.get("category"))
+    try:
+        at = catalog_time(request)
+        departments = category_departments(key for key, _ in catalog_categories(at))
+    except (DatabaseError, InterfaceError, CatalogClockUnavailable, ValueError):
+        # Receipt amounts stay available even when current catalog navigation is unavailable.
+        departments = []
+    context = base_context(request, "complete", departments=departments)
     context["receipt"] = receipt
     return render(request, "store_complete.html", context)

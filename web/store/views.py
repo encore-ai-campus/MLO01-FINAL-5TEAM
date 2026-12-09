@@ -17,6 +17,7 @@ from .catalog_history import (
 )
 from .db_retry import is_transient, run_db_retry
 from .models import CART_QUANTITY_LIMIT, Cart, CartAction, CartLine, Product
+from .product_display import category_icon
 
 
 GUEST_COOKIE = "local_cart_guest"
@@ -93,6 +94,8 @@ def _cart_snapshot(cart_id, *, at=None, request=None, resolved_cards=None):
             "subtotal": round(float(count * price), 6) if price is not None else None,
             "price_unit": card.get("price_unit", "") if card else "",
             "label": card.get("label", f"상품 #{product_key}") if card else f"상품 #{product_key}",
+            "category_icon": card.get("category_icon") or category_icon(card.get("category_code") or card.get("category"))
+            if card else category_icon(),
         }
     return {**summarize_lines(priced_rows, revision=revision), "line_details": line_details}
 

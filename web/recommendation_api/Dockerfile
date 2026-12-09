@@ -13,6 +13,7 @@ COPY requirements.txt .
 RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
 COPY main.py serving_metrics.py bundle_storage.py request_bundle.py relation_lookup.py postgres_relations.py serving_runtime.py serving_tasks.py ./
 COPY conversion_model.py conversion_predictions.py screen_state.py pg_retry.py ./
+COPY detail_recommendations.py ./
 COPY conversion_request_worker.py ./
 COPY --from=team_model /ml/conversion_model/models/logistic/model.py /ml/conversion_model/models/logistic/features.py /opt/team/ml/conversion_model/models/logistic/
 COPY --from=team_model /ml/conversion_model/models/logistic/bundle_registry.py /ml/conversion_model/models/logistic/calibration.py /opt/team/ml/conversion_model/models/logistic/
@@ -21,7 +22,9 @@ COPY --from=team_model /libs/features/purchase_sequence.py /libs/features/recomm
 COPY --from=team_model /data-pipeline/audit_2pct.py /opt/team/data-pipeline/
 COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
 COPY --from=team_model /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
-COPY --from=ranking_selection /ml/rec_model/inference.py /ml/rec_model/serving_selection.py /opt/team/ml/rec_model/
+COPY --from=ranking_selection /ml/rec_model/serving_selection.py /opt/team/ml/rec_model/
+# Keep request arguments and the serving adapter from the same checkout.
+COPY --from=recommendation_model /inference.py /opt/team/ml/rec_model/
 COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates
 COPY --from=team_model /ml/rec_model/data_prep/team_sessions.py /opt/team/ml/rec_model/data_prep/
 # Training lineage includes these offline adapters; hash their source without importing them.

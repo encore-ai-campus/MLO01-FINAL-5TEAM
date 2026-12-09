@@ -4,6 +4,7 @@ services:
       context: ./recommendation_api
       additional_contexts:
         feature_reader: ../data-pipeline/data06
+        recommendation_model: ../ml/rec_model
     environment:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       REC_REQUEST_TIMEOUT_S: ${REC_REQUEST_TIMEOUT_S:-4.5}
@@ -40,6 +41,7 @@ services:
       context: ./recommendation_api
       additional_contexts:
         feature_reader: ../data-pipeline/data06
+        recommendation_model: ../ml/rec_model
     command: [python, conversion_request_worker.py, --metrics-host, 0.0.0.0]
     environment:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}

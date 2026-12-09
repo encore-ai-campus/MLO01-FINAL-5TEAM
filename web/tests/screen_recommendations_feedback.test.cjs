@@ -28,12 +28,23 @@ function storage() {
 function makeElement(tag = "div") {
   const listeners = new Map();
   const children = [];
+  let text = "";
   return {
     tagName: tag.toUpperCase(),
+    dataset: {},
     href: "",
-    textContent: "",
+    get textContent() { return text + children.map(node => node.textContent).join(""); },
+    set textContent(value) { text = String(value); children.splice(0); },
     hidden: false,
     children,
+    querySelectorAll(selector) {
+      return children.flatMap(node => {
+        const matches = selector.startsWith(".") ? node.className?.split(/\s+/).includes(selector.slice(1))
+          : node.tagName.toLowerCase() === selector;
+        return [...(matches ? [node] : []), ...node.querySelectorAll(selector)];
+      });
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -46,7 +57,7 @@ function makeElement(tag = "div") {
       for (const fn of listeners.get(type) || []) fn({ type });
     },
     append(...nodes) { children.push(...nodes); },
-    replaceChildren(...nodes) { children.splice(0, children.length, ...nodes); },
+    replaceChildren(...nodes) { text = ""; children.splice(0, children.length, ...nodes); },
   };
 }
 
@@ -59,7 +70,8 @@ async function until(condition) {
 }
 
 function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage = storage(),
-  sessionStorage = storage(), now = Date.now(), scope = {} } = {}) {
+  sessionStorage = storage(), now = Date.now(), scope = {}, historyState = {},
+  pageUrl = "https://store.example/store/catalog/", navigationType = "navigate", historyBlocked = false } = {}) {
   const timers = new Map();
   let timerId = 0;
   const docListeners = new Map();
@@ -68,12 +80,32 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
   const shelfTitle = makeElement("h2");
   const shelfStatus = makeElement("p");
   const shelfItems = makeElement("ul");
+  const popularTitle = makeElement("h2");
+  const popularStatus = makeElement("p");
+  const popularItems = makeElement("ul");
+  const recentItems = makeElement("ul");
+  const recentShelf = {
+    hidden: true,
+    dataset: { productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
+    querySelector: selector => selector === "[data-shelf-items]" ? recentItems : null,
+  };
   const shelf = {
+    hidden: scope.screen === "home",
     dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
     querySelector(selector) {
       if (selector === "[data-shelf-title]") return shelfTitle;
       if (selector === "[data-shelf-status]") return shelfStatus;
       if (selector === "[data-shelf-items]") return shelfItems;
+      return null;
+    },
+  };
+  const popularShelf = {
+    hidden: true,
+    dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
+    querySelector(selector) {
+      if (selector === "[data-shelf-title]") return popularTitle;
+      if (selector === "[data-shelf-status]") return popularStatus;
+      if (selector === "[data-shelf-items]") return popularItems;
       return null;
     },
   };
@@ -102,9 +134,19 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     }
   }
 
+  const history = {
+    state: historyState,
+    replaceState(value) {
+      if (historyBlocked) throw new DOMException("History unavailable", "SecurityError");
+      this.state = value;
+    },
+  };
+  const location = new URL(pageUrl);
   const windowObj = {
     localStorage,
     sessionStorage,
+    history,
+    location: { href: location.href, pathname: location.pathname, search: location.search },
     IntersectionObserver: FakeIntersectionObserver,
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
@@ -123,9 +165,10 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     get cookie() { return cookie; },
     body: {
       dataset: {
-        screen: "home",
+        screen: "catalog",
         session,
         context: "signed-ctx",
+        defaultCategoryIcon: "category-icons/package.svg",
         reflectionUrl: "/api/screen/reflection/",
         couponUrl: "/api/screen/coupon/",
         impressionUrl: "/api/feedback/impression/",
@@ -138,6 +181,8 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     },
     getElementById(id) {
       if (id === "recommendation-shelf") return shelf;
+      if (id === "popular-shelf" && document.body.dataset.screen === "home") return popularShelf;
+      if (id === "recent-shelf" && document.body.dataset.screen === "home") return recentShelf;
       if (id === "coupon-banner") return banner;
       return null;
     },
@@ -161,10 +206,13 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
   let nowMs = 100;
   let wallTime = now;
   class FakeDate extends Date { static now() { return wallTime; } }
-  const performance = { now: () => ++nowMs, measure() {} };
+  const measures = [];
+  const performance = { now: () => ++nowMs, measure: (name, options) => measures.push({ name, ...options }),
+    getEntriesByType: type => type === "navigation" ? [{ type: navigationType }] : [] };
   const ctx = vm.createContext({
     window: windowObj,
     document,
+    history,
     IntersectionObserver: FakeIntersectionObserver,
     AbortController,
     fetch: fetchImpl,
@@ -178,9 +226,27 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     session,
     localStorage,
     sessionStorage,
+    history,
     timers,
+    shelf,
     shelfItems,
+    shelfTitle,
+    shelfStatus,
+    recentItems,
+    recentShelf,
+    popularShelf,
+    popularItems,
+    popularTitle,
+    popularStatus,
+    banner,
+    couponMsg,
+    measures,
     observers,
+    expose(node) {
+      for (const observer of observers) {
+        if (observer.observed.has(node)) observer.trigger([{ target: node, isIntersecting: true }]);
+      }
+    },
     // Startup also resumes feedback after the shared scope lock is ready.
     ready: windowObj.Deskroom.queueScopeReady.then(() => setImmediate()),
     scopeCurrent: () => windowObj.Deskroom.queueScopeCurrent(),
@@ -192,8 +258,9 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     },
     feedbackState: () => windowObj.Deskroom.screenRecommendations.feedbackState(),
     open: (checkpoint, isCurrent = () => true, restored = false) =>
-      windowObj.Deskroom.screenRecommendations.open(async () => checkpoint, isCurrent, restored),
-    close: () => windowObj.Deskroom.screenRecommendations.close(),
+      windowObj.Deskroom.screenRecommendations.open(
+        typeof checkpoint === "function" ? checkpoint : async () => checkpoint, isCurrent, restored),
+    close: options => windowObj.Deskroom.screenRecommendations.close(options),
     runTimers(delayFilter) {
       for (const [id, entry] of [...timers.entries()]) {
         if (delayFilter === undefined || entry.delay === delayFilter) {
@@ -205,69 +272,72 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
   };
 }
 
-test("상세 조회 ACK 뒤 Redis 반영이 끝나야 같은 조회 위치로 개인화 추천을 요청한다", async () => {
+function setupRecentScreen(fetchImpl, options = {}) {
+  // Recent-item cases isolate the separate popular request from their own response sequence.
+  return setupScreen((url, options) => options?.headers?.["X-Recommendation-Purpose"] === "home_popular"
+    ? { ok: true, json: async () => ({ recommendations: [], items: [], is_fallback: true }) }
+    : fetchImpl(url, options), { ...options, scope: { ...options.scope, screen: "home" } });
+}
+
+test("상세 추천은 조회 ACK와 Redis 반영 확인을 기다리지 않고 서명된 화면으로 즉시 조회한다", async () => {
   const calls = [];
-  let applied = false;
-  const target = { pending: false, last_action_position: { run_id: "detail-run", partition: 1, offset: 17 } };
+  let checkpointReads = 0;
   const app = setupScreen(async (url, opts) => {
     calls.push({ url, headers: opts.headers });
-    if (url === "/api/screen/reflection/") return { ok: true, async json() {
-      return { status: applied ? "applied" : "pending", session_scope: "detail-scope", coupon_token: "unused" };
-    } };
     assert.equal(url, "/api/recommendations/");
-    assert.equal(applied, true);
-    return { ok: true, async json() { return { request_id: "detail-personal", is_fallback: false,
-      recommendations: ["1002"], items: [{ item_id: "1002", brand: "samsung" }] }; } };
+    return { ok: true, async json() { return { request_id: "detail-neighbors", is_fallback: false,
+      recommendations: ["1002"], items: [{ item_id: "1002", label: "Samsung 슬림 스마트폰" }] }; } };
   }, { scope: { screen: "detail" } });
-  const opening = app.open(target);
-  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
-  assert.deepEqual(calls.map(call => call.url), ["/api/screen/reflection/"]);
-  applied = true;
-  app.runTimers(299);
-  await until(() => calls.length >= 2 || [...app.timers.values()].some(t => t.delay <= 300));
-  for (const [id, timer] of [...app.timers]) if (timer.delay <= 300) { app.timers.delete(id); timer.fn(); }
+  const opening = app.open(() => { checkpointReads += 1; return new Promise(() => {}); });
+  await until(() => app.shelfItems.children.length === 1);
   await opening;
-  assert.equal(calls.filter(call => call.url === "/api/recommendations/").length, 1);
-  assert.ok(calls.every(call => JSON.stringify(JSON.parse(call.headers["X-Action-Checkpoint"])) === JSON.stringify(target)));
-  assert.equal(calls.at(-1).headers["X-Recommendation-Mode"], undefined);
-  assert.equal(app.shelfItems.children.length, 1);
+  assert.equal(checkpointReads, 0);
+  assert.deepEqual(calls.map(call => call.url), ["/api/recommendations/"]);
+  assert.equal(calls[0].headers["X-Recommendation-Context"], "signed-ctx");
+  assert.deepEqual(JSON.parse(calls[0].headers["X-Action-Checkpoint"]), { pending: true, last_action_position: null });
+  assert.equal(calls[0].headers["X-Recommendation-Mode"], undefined);
+  assert.match(app.shelfItems.textContent, /Samsung 슬림 스마트폰/);
+  assert.equal(app.shelfTitle.textContent, "다른 고객이 함께 본 상품");
+  assert.equal([...app.timers.values()].some(timer => timer.delay === 10000), false);
 });
 
-test("상세 반영 대기 만료는 인기 상품을 요청하고 다른 화면의 보관 추천을 쓰지 않는다", async () => {
+test("상세의 이웃 없는 상품은 서버 대체 추천을 표시하며 인기 요청이나 보관 추천으로 바꾸지 않는다", async () => {
   const calls = [];
   const app = setupScreen(async (url, opts) => {
     calls.push({ url, headers: opts.headers });
-    if (url === "/api/screen/reflection/") return { ok: true, async json() {
-      return { status: "pending", session_scope: "old-scope" };
-    } };
     assert.equal(url, "/api/recommendations/");
     return { ok: true, async json() { return { request_id: "detail-fallback", is_fallback: true,
       recommendations: ["2001"], items: [{ product_id: "2001", brand: "apple" }] }; } };
   }, { scope: { screen: "detail" } });
   app.localStorage.setItem("deskroom.recommendations.v1." + app.session,
     JSON.stringify({ scope: "old-scope", cards: [{ id: "9999", brand: "stale" }] }));
-  const opening = app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 9 } });
-  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
-  app.runTimers(10000);
-  await opening;
-  assert.equal(calls.at(-1).headers["X-Recommendation-Mode"], "popular");
+  await app.open({ pending: true, last_action_position: null });
+  assert.deepEqual(calls.map(call => call.url), ["/api/recommendations/"]);
+  assert.equal(calls[0].headers["X-Recommendation-Mode"], undefined);
   assert.ok(app.shelfItems.children[0].children[0].href.includes("2001"));
+  assert.doesNotMatch(app.shelfItems.textContent, /9999|stale/);
+  assert.equal(app.shelfTitle.textContent, "지금 인기 있는 상품");
 });
 
-test("상세 반영 대기 중 화면을 떠나면 늦은 응답으로 추천을 요청하지 않는다", async () => {
+test("상세 추천 요청 중 화면을 떠나면 요청을 취소하고 늦은 응답은 렌더링하지 않는다", async () => {
   const calls = [];
-  const app = setupScreen(async url => {
+  let finish;
+  let signal;
+  const app = setupScreen(async (url, opts) => {
     calls.push(url);
-    assert.equal(url, "/api/screen/reflection/");
-    return { ok: true, async json() { return { status: "pending" }; } };
+    signal = opts.signal;
+    await new Promise(resolve => { finish = resolve; });
+    return { ok: true, async json() { return { is_fallback: false, recommendations: ["1002"], items: [] }; } };
   }, { scope: { screen: "detail" } });
   const opening = app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 9 } });
-  await until(() => calls.length === 1 && [...app.timers.values()].some(t => t.delay <= 300));
+  await until(() => !!finish);
   app.close();
-  for (const [id, timer] of [...app.timers]) if (timer.delay <= 300) { app.timers.delete(id); timer.fn(); }
+  assert.equal(signal.aborted, true);
+  finish();
   await opening;
-  assert.deepEqual(calls, ["/api/screen/reflection/"]);
+  assert.deepEqual(calls, ["/api/recommendations/"]);
   assert.equal(app.shelfItems.children.length, 0);
+  assert.equal(app.observers.length, 0);
 });
 
 test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 request_id·impression_id로 연결된다", async () => {
@@ -289,6 +359,7 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
           request_id: "req-175",
           status: "ok",
           is_fallback: false,
+          recommendation_basis: "product_relations",
           rec_model_version: "rec-v1",
           feature_revision: "run1:0:5",
           feature_as_of_at: "2019-11-03T00:00:00Z",
@@ -297,7 +368,7 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
           interest7d_as_of_at: "2019-11-03T00:00:00Z",
           session_scope: "s1",
           recommendations: recIds,
-          items: recIds.map(id => ({ product_id: id, brand: "xiaomi" })),
+          items: recIds.map(id => ({ product_id: id, brand: "xiaomi", related_product_ids: ["9001"] })),
         };
       } };
     }
@@ -404,23 +475,25 @@ test("피드백 전송 503 실패 시 같은 log_id로 재시도하고 close() �
   assert.equal(app.feedbackState().pending, 1);
 });
 
-test("반영 대기 시간 초과로 직전 보관 목록을 표시하면 노출·클릭 로그를 보내지 않는다", async () => {
+test("반영 대기 시간 초과로 직전 개인화 목록을 표시하면 원래 요청과 새 노출·클릭을 연결한다", async () => {
   const feedbackCalls = [];
   let reflectionCount = 0;
-  const app = setupScreen(async url => {
+  const app = setupScreen(async (url, options) => {
     if (url === "/api/screen/reflection/") {
       reflectionCount += 1;
       return { ok: true, async json() { return { status: "pending", session_scope: "s-prev" }; } };
     }
     if (url.startsWith("/api/feedback/")) {
-      feedbackCalls.push(url);
-      return { ok: true, async json() { return {}; } };
+      const body = JSON.parse(options.body);
+      feedbackCalls.push({ url, body });
+      return { ok: true, async json() { return { log_id: body.log_id }; } };
     }
     throw new Error("unexpected url " + url);
   });
   app.localStorage.setItem(
-    "deskroom.recommendations.v1." + app.session,
-    JSON.stringify({ scope: "s-prev", cards: [{ id: "3001", brand: "lg" }] }),
+    "deskroom.recommendations.v3." + app.session,
+    JSON.stringify({ scope: "s-prev", kind: "personalized", cards: [{ id: "3001", brand: "lg" }],
+      meta: { request_id: "personalized-previous", is_fallback: false, recommendation_basis: "product_relations" } }),
   );
 
   const opening = app.open({ pending: false, last_action_position: { run_id: "run1", partition: 0, offset: 9 } });
@@ -434,11 +507,17 @@ test("반영 대기 시간 초과로 직전 보관 목록을 표시하면 노출
     obs.trigger([{ target: app.shelfItems.children[0], isIntersecting: true }]);
   }
   app.shelfItems.children[0].children[0].dispatchEvent("click");
-  await setImmediate();
-  assert.equal(feedbackCalls.length, 0);
+  await until(() => feedbackCalls.length === 2 && app.feedbackState().pending === 0);
+  const [impression, click] = feedbackCalls;
+  assert.equal(impression.url, "/api/feedback/impression/");
+  assert.equal(click.url, "/api/feedback/click/");
+  assert.equal(impression.body.request_id, "personalized-previous");
+  assert.equal(click.body.request_id, impression.body.request_id);
+  assert.equal(click.body.impression_id, impression.body.impression_id);
+  assert.notEqual(click.body.log_id, impression.body.log_id);
 });
 
-test("대체 추천 카드가 응답 메타데이터로 카테고리·브랜드·가격과 가격 정보 없음을 표시한다", async () => {
+test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가격을 분리하고 원본 가격 단위를 유지한다", async () => {
   const app = setupScreen(async url => {
     if (url === "/api/screen/reflection/") {
       return { ok: true, async json() { return { status: "no_session" }; } };
@@ -451,10 +530,13 @@ test("대체 추천 카드가 응답 메타데이터로 카테고리·브랜드�
           is_fallback: true,
           rec_model_version: "pop-20191101T000000Z-r1",
           feature_as_of_at: "2019-11-01T00:00:00Z",
-          recommendations: ["1001", "1002"],
+          recommendations: ["1001", "1002", "1003"],
           items: [
-            { product_id: "1001", brand: "samsung", category_code: "electronics.smartphone", price: 199.5 },
-            { product_id: "1002", brand: "xiaomi", category_code: "electronics.audio", price: 0 },
+            { product_id: "1001", brand: "samsung", category_code: "electronics.smartphone",
+              label: "Samsung 슬림 스마트폰", category_display: "스마트폰", price: 199.5, price_unit: "" },
+            { product_id: "1002", brand: "xiaomi", category_code: "electronics.audio.headphone",
+              label: "Xiaomi 무선 헤드폰", category_display: "헤드폰", price: 0, price_unit: "" },
+            { product_id: "1003", label: "샘플 이어폰", category_display: "이어폰", price: 1200, price_unit: "원" },
           ],
         };
       } };
@@ -466,12 +548,961 @@ test("대체 추천 카드가 응답 메타데이터로 카테고리·브랜드�
   });
 
   await app.open({ pending: false, last_action_position: null });
-  assert.equal(app.shelfItems.children.length, 2);
-  const [first, second] = app.shelfItems.children;
-  assert.equal(first.children[0].textContent, "samsung · electronics.smartphone · 상품 #1001");
-  assert.equal(first.children[1].textContent, "199.50");
-  assert.equal(second.children[0].textContent, "xiaomi · electronics.audio · 상품 #1002");
+  assert.equal(app.shelfItems.children.length, 3);
+  const [first, second, third] = app.shelfItems.children;
+  assert.match(first.children[0].textContent, /Samsung 슬림 스마트폰/);
+  assert.match(first.children[0].textContent, /상품 #1001/);
+  assert.doesNotMatch(first.children[0].textContent, /electronics\.smartphone|199\.50/);
+  assert.equal(first.children[1].textContent, "$199.50");
+  assert.match(second.children[0].textContent, /Xiaomi 무선 헤드폰/);
+  assert.match(second.children[0].textContent, /상품 #1002/);
   assert.equal(second.children[1].textContent, "가격 정보 없음");
+  assert.equal(third.children[1].textContent, "1,200원");
+});
+
+test("상세 복원은 이전 성공 여부와 관계없이 구매 제외를 다시 확인하도록 한 번 재조회한다", async () => {
+  let count = 0;
+  const app = setupScreen(async () => {
+    count += 1;
+    return { ok: true, async json() { return count === 1
+      ? { status: "unavailable", is_fallback: false, recommendations: [], items: [] }
+      : { status: "ok", is_fallback: false, recommendations: ["1002"], items: [] }; } };
+  }, { scope: { screen: "detail" } });
+  await app.open({ pending: true, last_action_position: null });
+  assert.equal(app.shelfStatus.textContent, "추천을 불러올 수 없습니다.");
+  app.close({ preservePopular: true });
+  await app.open({ pending: true, last_action_position: null }, () => true, true);
+  assert.equal(count, 2);
+  assert.equal(app.shelfItems.children.length, 1);
+  app.close({ preservePopular: true });
+  await app.open({ pending: true, last_action_position: null }, () => true, true);
+  assert.equal(count, 3);
+});
+
+test("홈의 바뀐 추천과 최근 본 상품이 같은 표시명·가격으로 함께 표시되고 최근 목록은 추천 피드백을 보내지 않는다", async () => {
+  const feedback = [];
+  const product = { product_id: "1001", label: "Samsung 슬림 스마트폰", category_display: "스마트폰",
+    category_code: "electronics.smartphone", category_icon: "category-icons/device-mobile.svg", price: 199.5, price_unit: "",
+    related_product_ids: ["9001"] };
+  const app = setupRecentScreen(async (url, opts) => {
+    if (url === "/api/screen/reflection/") return { ok: true, json: async () => ({ status: "applied", session_scope: "s1" }) };
+    if (url === "/api/recommendations/") return { ok: true, json: async () => ({
+      request_id: "req-updated", is_fallback: false, recommendation_basis: "product_relations", recommendations: ["1001"], items: [product],
+      session_scope: "s1", recent_viewed_products: [product],
+    }) };
+    feedback.push({ url, body: opts.body });
+    return { ok: true, json: async () => ({}) };
+  });
+  await app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 1 } });
+  assert.equal(app.shelfTitle.textContent, "방금 본 상품과 관련된 추천");
+  assert.equal(app.recentShelf.hidden, false);
+  assert.equal(app.recentItems.children.length, 1);
+  const recent = app.recentItems.children[0];
+  assert.equal(recent.textContent, app.shelfItems.children[0].textContent);
+  assert.equal(recent.children[0].href, "/store/products/1001/");
+  const icon = recent.querySelector("img");
+  assert.equal(icon.src, "/static/category-icons/device-mobile.svg");
+  assert.equal(icon.src, app.shelfItems.children[0].querySelector("img").src);
+  assert.equal(icon.alt, "");
+  assert.equal(icon.width, 40);
+  assert.equal(icon.height, 40);
+  assert.equal(icon.decoding, "async");
+  assert.ok(app.observers.every(observer => !observer.observed.has(recent)));
+  recent.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(feedback.length, 0);
+});
+
+test("최근 본 상품은 대체 추천·조회 실패·빈 목록으로 바뀌면 이전 상품을 지우고 숨긴다", async t => {
+  for (const scenario of ["fallback", "failure", "empty"]) await t.test(scenario, async () => {
+    let phase = "updated";
+    const app = setupRecentScreen(async url => {
+      if (url === "/api/screen/reflection/") return { ok: true, json: async () => ({ status: "applied" }) };
+      if (phase === "failure") return { ok: false, status: 503, json: async () => ({ detail: "Unavailable" }) };
+      return { ok: true, json: async () => ({ request_id: "req-" + phase, recommendations: ["2001"],
+        items: [{ product_id: "2001", related_product_ids: ["1001"] }], is_fallback: phase === "fallback",
+        recommendation_basis: "product_relations",
+        recent_viewed_products: phase === "empty" ? [] : [{ id: "1001", label: "최근 조회 상품" }],
+      }) };
+    });
+    const position = { pending: false, last_action_position: { run_id: "run", partition: 0, offset: 1 } };
+    await app.open(position);
+    assert.equal(app.recentShelf.hidden, false);
+    phase = scenario;
+    await app.open(position);
+    assert.equal(app.recentShelf.hidden, true);
+    assert.equal(app.recentItems.children.length, 0);
+  });
+});
+
+test("최근 본 상품의 잘못된 ID는 링크를 만들지 않고 표시명은 HTML이 아닌 텍스트로 표시한다", async () => {
+  const label = '<img src=x onerror="alert(1)">';
+  const app = setupRecentScreen(async url => url === "/api/screen/reflection/"
+    ? { ok: true, json: async () => ({ status: "applied" }) }
+    : { ok: true, json: async () => ({ recommendations: ["2001"], items: [{ product_id: "2001", related_product_ids: ["1001"] }],
+      is_fallback: false, recommendation_basis: "product_relations",
+      recent_viewed_products: [null, {}, { id: "../bad" }, { id: "0" }, { id: "1001", label, price: null }],
+    }) });
+  await app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 1 } });
+  assert.equal(app.recentItems.children.length, 1);
+  const card = app.recentItems.children[0];
+  assert.equal(card.querySelector(".shelf-card-name").textContent, label);
+  assert.equal(card.querySelectorAll("img").length, 1);
+  assert.equal(card.querySelector("img").src, "/static/category-icons/package.svg");
+  assert.match(card.textContent, /기타/);
+  assert.equal(card.children[1].textContent, "가격 정보 없음");
+});
+
+test("추천과 최근 본 상품의 아이콘 경로는 로컬 SVG만 허용하고 기본 그림도 서버 대응표 값을 따른다", async () => {
+  const paths = ["https://example.com/icon.svg", "//example.com/a.svg", "category-icons/../secret.svg",
+    "category-icons/%2e%2e/a.svg", "category-icons/device-mobile.svg?x=1", "javascript:alert(1)", null];
+  const products = paths.map((category_icon, index) => ({ product_id: String(1001 + index), category_icon, related_product_ids: ["9001"] }));
+  const app = setupRecentScreen(async url => url === "/api/screen/reflection/"
+    ? { ok: true, json: async () => ({ status: "applied" }) }
+    : { ok: true, json: async () => ({ recommendations: products.map(item => item.product_id), items: products,
+      is_fallback: false, recommendation_basis: "product_relations", recent_viewed_products: products }) },
+  { scope: { defaultCategoryIcon: "category-icons/shopping-bag.svg" } });
+  await app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 1 } });
+  for (const shelf of [app.shelfItems, app.recentItems]) {
+    assert.equal(shelf.querySelectorAll("img").length, products.length);
+    for (const icon of shelf.querySelectorAll("img")) {
+      assert.equal(icon.src, "/static/category-icons/shopping-bag.svg");
+      assert.equal(icon.alt, "");
+    }
+  }
+});
+
+test("응답과 기본 아이콘 경로가 모두 잘못되면 외부 이미지를 요청하지 않고 상품 텍스트를 유지한다", async () => {
+  const product = { product_id: "1001", label: "상품 이름", category_icon: "https://example.com/a.svg", related_product_ids: ["9001"] };
+  const app = setupRecentScreen(async url => url === "/api/screen/reflection/"
+    ? { ok: true, json: async () => ({ status: "applied" }) }
+    : { ok: true, json: async () => ({ recommendations: ["1001"], items: [product], is_fallback: false, recommendation_basis: "product_relations",
+      recent_viewed_products: [product] }) }, { scope: { defaultCategoryIcon: "../wrong.svg" } });
+  await app.open({ pending: false, last_action_position: { run_id: "run", partition: 0, offset: 1 } });
+  for (const shelf of [app.shelfItems, app.recentItems]) {
+    assert.equal(shelf.querySelectorAll("img").length, 0);
+    assert.match(shelf.textContent, /상품 이름/);
+  }
+});
+
+test("실행 범위가 바뀌면 최근 본 상품을 지우고 늦은 추천 응답이나 이전 화면 복원으로 되살리지 않는다", async () => {
+  let hold = false;
+  let finish;
+  const scope = { authState: "anon", replayStatus: "replaying", replayRunId: "old-run" };
+  const first = setupRecentScreen(async url => {
+    if (url === "/api/screen/reflection/") return { ok: true, json: async () => ({ status: "applied" }) };
+    if (hold) await new Promise(resolve => { finish = resolve; });
+    return { ok: true, json: async () => ({ recommendations: ["2001"], items: [{ product_id: "2001", related_product_ids: ["1001"] }],
+      is_fallback: false, recommendation_basis: "product_relations",
+      recent_viewed_products: [{ id: "1001", label: "이전 실행 상품" }],
+    }) };
+  }, { scope });
+  const position = { pending: false, last_action_position: { run_id: "old-run", partition: 0, offset: 1 } };
+  await first.open(position);
+  assert.equal(first.recentShelf.hidden, false);
+  hold = true;
+  const opening = first.open(position);
+  await until(() => !!finish);
+  const second = setupScreen(async () => { throw new Error("새 화면은 아직 열지 않았습니다."); }, {
+    session: first.session, localStorage: first.localStorage, sessionStorage: first.sessionStorage,
+    scope: { ...scope, replayRunId: "new-run" },
+  });
+  await second.ready;
+  first.dispatch("storage", { key: "deskroom.scope.v1" });
+  assert.equal(first.scopeCurrent(), false);
+  finish();
+  await opening;
+  await first.open(position, () => true, true);
+  assert.equal(first.recentShelf.hidden, true);
+  assert.equal(first.recentItems.children.length, 0);
+  assert.equal(first.shelfItems.children.length, 0);
+});
+
+const homeCheckpoint = { pending: false, last_action_position: { run_id: "home-run", partition: 0, offset: 7 } };
+const homeOptions = { scope: { screen: "home" } };
+const isHomePopular = options => options?.headers?.["X-Recommendation-Purpose"] === "home_popular";
+const jsonReply = value => ({ ok: true, json: async () => value });
+const recommendationReply = (requestId, items, extra = {}) => jsonReply({
+  request_id: requestId, is_fallback: false, session_scope: "home-scope",
+  recommendation_basis: extra.is_fallback === true ? "popular" : "product_relations",
+  recommendations: items.map(item => item.product_id),
+  items: items.map(item => ({ related_product_ids: ["9001"], ...item })), ...extra,
+});
+
+test("홈·목록은 인기 또는 관계 근거 없는 정상 응답을 개인화 줄로 표시하거나 기록하지 않는다", async t => {
+  const cases = [
+    { name: "missing-basis", related: ["9001"] },
+    { name: "popular-basis", basis: "popular", related: ["9001"] },
+    { name: "unknown-basis", basis: "interest_mix", related: ["9001"] },
+    { name: "empty-relations", basis: "product_relations", related: [] },
+    { name: "missing-relations", basis: "product_relations" },
+    { name: "null-relations", basis: "product_relations", related: null },
+    { name: "invalid-relations", basis: "product_relations", related: ["bad", "0", -1, 1.5, NaN, Infinity] },
+    { name: "non-array-relations", basis: "product_relations", related: "9001" },
+  ];
+  for (const screen of ["home", "catalog"]) for (const scenario of cases) {
+    await t.test(screen + "/" + scenario.name, async () => {
+      const feedback = [];
+      const app = setupScreen(async (url, options) => {
+        if (isHomePopular(options)) return recommendationReply("independent-popular", [{ product_id: "4001", price: 25 }], { is_fallback: true });
+        if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+        if (url === "/api/recommendations/") return jsonReply({
+          request_id: "unproven-personal", status: "ok", is_fallback: false, session_scope: "home-scope",
+          recommendation_basis: scenario.basis, recommendations: ["1001"],
+          items: [{ product_id: "1001", label: "근거 없는 상품", price: 10, related_product_ids: scenario.related }],
+        });
+        const body = JSON.parse(options.body);
+        feedback.push(body);
+        return jsonReply({ log_id: body.log_id });
+      }, { scope: { screen } });
+      await app.open(homeCheckpoint);
+      if (screen === "home") {
+        await until(() => app.popularItems.children.length === 1);
+        assert.equal(app.popularShelf.hidden, false);
+      }
+      assert.equal(app.shelf.hidden, true);
+      assert.equal(app.shelfItems.children.length, 0);
+      assert.equal(app.localStorage.getItem("deskroom.recommendations.v3." + app.session), null);
+      assert.equal(app.sessionStorage.getItem("deskroom.recommendations.v3." + app.session), null);
+      assert.equal(app.measures.some(item => item.name === "rec.screen.first_card_visible"), false);
+      assert.equal(feedback.length, 0);
+      app.close();
+    });
+  }
+});
+
+test("홈·목록의 혼합 응답에서는 관계 있는 상품만 원래 순서대로 표시·노출·보관한다", async t => {
+  for (const screen of ["home", "catalog"]) await t.test(screen, async () => {
+    const impressions = [];
+    const app = setupScreen(async (url, options) => {
+      if (isHomePopular(options)) return recommendationReply("independent-popular", [{ product_id: "4001", price: 25 }], { is_fallback: true });
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return jsonReply({
+        request_id: "mixed-relations", status: "ok", is_fallback: false, session_scope: "home-scope",
+        recommendation_basis: "product_relations", recommendations: ["1001", "1002", "1003", "1004", "1005", "1006", "1007"],
+        items: [
+          { product_id: "1001", label: "인기만 있는 상품", price: 10, related_product_ids: [] },
+          { product_id: "1002", label: "문자 ID 관계 상품", price: 0, related_product_ids: ["9001"] },
+          { product_id: "1003", label: "근거 누락 상품", price: 10 },
+          { product_id: "1004", label: "숫자 ID 관계 상품", price: null, related_product_ids: [9002] },
+          { product_id: "1005", label: "잘못된 관계 상품", price: 10, related_product_ids: ["bad", 0] },
+          { product_id: "1006", label: "배열 아닌 관계 상품", price: 10, related_product_ids: "9001" },
+        ],
+      });
+      const body = JSON.parse(options.body);
+      impressions.push(body);
+      return jsonReply({ log_id: body.log_id });
+    }, { scope: { screen } });
+    await app.open(homeCheckpoint);
+    assert.equal(app.shelf.hidden, false);
+    assert.deepEqual(app.shelfItems.children.map(card => card.children[0].href), ["/store/products/1002/", "/store/products/1004/"]);
+    assert.ok(app.shelfItems.children.every(card => card.querySelector(".shelf-card-price").textContent === "가격 정보 없음"));
+    for (const card of app.shelfItems.children) app.expose(card);
+    await until(() => impressions.length === 2 && app.feedbackState().pending === 0);
+    assert.deepEqual(impressions.map(item => [item.product_id, item.position]), [["1002", 1], ["1004", 2]]);
+    assert.ok(impressions.every(item => item.request_id === "mixed-relations" && item.is_fallback === false));
+    const cache = JSON.parse(app.localStorage.getItem("deskroom.recommendations.v3." + app.session));
+    assert.equal(cache.kind, "personalized");
+    assert.equal(cache.meta.recommendation_basis, "product_relations");
+    assert.deepEqual(cache.cards.map(item => item.id), ["1002", "1004"]);
+    assert.equal(app.measures.filter(item => item.name === "rec.screen.first_card_visible").length, 1);
+    app.close();
+  });
+});
+
+test("목록은 관계 근거 없는 응답을 숨긴 뒤 다음 정상 관계 응답에서는 추천 줄을 다시 표시한다", async () => {
+  let valid = false;
+  const app = setupScreen(async url => url === "/api/screen/reflection/"
+    ? jsonReply({ status: "applied", session_scope: "home-scope" })
+    : recommendationReply("relation-after-hidden", [{ product_id: "1001", price: 10,
+      related_product_ids: valid ? ["9001"] : [] }]), { scope: { screen: "catalog" } });
+  await app.open(homeCheckpoint);
+  assert.equal(app.shelf.hidden, true);
+  assert.equal(app.shelfItems.children.length, 0);
+  valid = true;
+  await app.open(homeCheckpoint);
+  assert.equal(app.shelf.hidden, false);
+  assert.equal(app.shelfItems.children.length, 1);
+  app.close();
+});
+
+test("홈 인기는 체크포인트·반영 응답을 기다리지 않고 표시되며 늦은 반영은 추천과 쿠폰을 되살리지 않는다", async t => {
+  for (const boundary of ["checkpoint", "reflection"]) await t.test(boundary, async () => {
+    const calls = [];
+    let release;
+    const app = setupScreen(async (url, options) => {
+      calls.push({ url, headers: options.headers });
+      if (isHomePopular(options)) return recommendationReply("popular-fast", [
+        { product_id: "4001", label: "인기 노트북", price: 200 },
+      ], { coupon_token: "not-a-reflection-token" });
+      if (url === "/api/screen/reflection/") {
+        await new Promise(resolve => { release = resolve; });
+        return jsonReply({ status: "applied", session_scope: "home-scope", coupon_token: "late-token" });
+      }
+      if (url.startsWith("/api/feedback/")) return jsonReply({ log_id: JSON.parse(options.body).log_id });
+      throw new Error("Unexpected request " + url);
+    }, homeOptions);
+    const opening = app.open(boundary === "checkpoint"
+      ? () => new Promise(resolve => { release = () => resolve(homeCheckpoint); }) : homeCheckpoint);
+    await until(() => app.popularItems.children.length === 1 && !!release);
+    assert.equal(app.popularShelf.hidden, false);
+    assert.equal(app.shelf.hidden, true);
+    const popularCall = calls.find(call => call.headers["X-Recommendation-Purpose"] === "home_popular");
+    assert.equal(popularCall.headers["X-Recommendation-Mode"], "popular");
+    assert.equal(popularCall.headers["X-Recommendation-Context"], "signed-ctx");
+    assert.deepEqual(JSON.parse(popularCall.headers["X-Action-Checkpoint"]), { pending: true, last_action_position: null });
+    app.expose(app.popularItems.children[0]);
+    assert.equal(app.measures.some(item => /first_recommendation_response|first_card_visible/.test(item.name)), false);
+    app.runTimers(10000);
+    await opening;
+    release();
+    await setImmediate();
+    assert.equal(app.shelf.hidden, true);
+    assert.equal(app.shelfItems.children.length, 0);
+    assert.equal(app.popularShelf.hidden, false);
+    assert.equal(calls.filter(call => call.url === "/api/recommendations/").length, 1);
+    assert.equal(calls.filter(call => call.url === "/api/screen/coupon/").length, 0);
+    if (boundary === "checkpoint") assert.equal(calls.some(call => call.url === "/api/screen/reflection/"), false);
+    app.close();
+  });
+});
+
+test("느리거나 실패한 인기 요청은 개인화 추천의 표시를 막지 않고 개인화 상품의 가격을 거르지 않는다", async () => {
+  let releasePopular;
+  let popularFinished = false;
+  const app = setupScreen(async (url, options) => {
+    if (isHomePopular(options)) {
+      await new Promise(resolve => { releasePopular = resolve; });
+      popularFinished = true;
+      return { ok: false, status: 503, json: async () => ({ error: "unavailable" }) };
+    }
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    return recommendationReply("personal-without-price", [
+      { product_id: "1001", label: "가격 0 상품", price: 0 },
+      { product_id: "1002", label: "가격 미정 상품", price: null },
+      { product_id: "1003", label: "가격 누락 상품" },
+    ]);
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  assert.ok(releasePopular);
+  assert.equal(popularFinished, false);
+  assert.equal(app.shelf.hidden, false);
+  assert.equal(app.shelfItems.children.length, 3);
+  for (const card of app.shelfItems.children) assert.equal(card.querySelector(".shelf-card-price").textContent, "가격 정보 없음");
+  releasePopular();
+  await until(() => popularFinished);
+  await setImmediate();
+  assert.equal(app.popularShelf.hidden, true);
+  assert.equal(app.shelf.hidden, false);
+  assert.equal(app.shelfItems.children.length, 3);
+  app.close();
+});
+
+test("홈은 세션 없음·반영 장애·대체 추천·추천 장애 때 개인화 줄을 숨기고 인기는 유지한다", async t => {
+  for (const scenario of ["no_session", "reflection-unavailable", "fallback", "recommendation-unavailable", "recommendation-failure"]) {
+    await t.test(scenario, async () => {
+      const personalCalls = [];
+      const app = setupScreen(async (url, options) => {
+        if (isHomePopular(options)) return recommendationReply("popular-independent", [{ product_id: "4001", price: 25 }]);
+        if (url === "/api/screen/reflection/") return jsonReply({
+          status: scenario === "no_session" ? "no_session" : scenario === "reflection-unavailable" ? "unavailable" : "applied",
+          session_scope: "home-scope",
+        });
+        personalCalls.push(url);
+        if (scenario === "recommendation-failure") return { ok: false, status: 503, json: async () => ({}) };
+        return recommendationReply("hidden-personal", [{ product_id: "1001", price: 10 }], {
+          is_fallback: scenario === "fallback", status: scenario === "recommendation-unavailable" ? "unavailable" : "fallback",
+        });
+      }, homeOptions);
+      await app.ready;
+      app.localStorage.setItem("deskroom.recommendations.v3." + app.session, JSON.stringify({
+        scope: "home-scope", kind: "personalized", cards: [{ id: "9999", brand: "cached" }],
+        meta: { request_id: "cached-personal", is_fallback: false, recommendation_basis: "product_relations" },
+      }));
+      await app.open(homeCheckpoint);
+      await until(() => app.popularItems.children.length === 1);
+      assert.equal(app.popularShelf.hidden, false);
+      assert.equal(app.shelf.hidden, true);
+      assert.equal(app.shelfItems.children.length, 0);
+      assert.equal(app.recentShelf.hidden, true);
+      assert.equal(personalCalls.length, ["no_session", "reflection-unavailable"].includes(scenario) ? 0 : 1);
+      app.close();
+    });
+  }
+});
+
+test("인기 상품만 원본 가격 0·누락·비정상 값을 제외하고 표시된 순서대로 노출 위치를 기록한다", async () => {
+  const prices = [0, null, NaN, Infinity, -Infinity, -5, undefined, "15", {}, false, 7, 20];
+  const items = prices.map((price, index) => ({ product_id: String(1001 + index), label: "상품 " + index, price }));
+  const impressions = [];
+  const app = setupScreen(async (url, options) => {
+    if (isHomePopular(options)) return recommendationReply("popular-filtered", items);
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+    assert.equal(url, "/api/feedback/impression/");
+    const body = JSON.parse(options.body);
+    impressions.push(body);
+    return jsonReply({ log_id: body.log_id });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  await until(() => app.popularItems.children.length === 2);
+  assert.deepEqual(app.popularItems.children.map(card => card.children[0].href), ["/store/products/1011/", "/store/products/1012/"]);
+  assert.deepEqual(app.popularItems.children.map(card => card.querySelector(".shelf-card-price").textContent), ["$7", "$20"]);
+  for (const card of app.popularItems.children) app.expose(card);
+  await until(() => impressions.length === 2 && app.feedbackState().pending === 0);
+  assert.deepEqual(impressions.map(item => [item.product_id, item.position]), [["1011", 1], ["1012", 2]]);
+  assert.ok(impressions.every(item => item.request_id === "popular-filtered" && item.is_fallback === true));
+  assert.equal(app.shelf.hidden, true);
+  app.close();
+});
+
+test("상세 추천은 가격 0·미정·비정상 값이어도 이웃 카드를 유지한다", async () => {
+  const app = setupScreen(async () => recommendationReply("detail-prices", [
+    { product_id: "1001", price: 0 }, { product_id: "1002", price: null }, { product_id: "1003", price: Infinity },
+  ]), { scope: { screen: "detail" } });
+  await app.open(homeCheckpoint);
+  assert.equal(app.shelfItems.children.length, 3);
+  assert.ok(app.shelfItems.children.every(card => card.querySelector(".shelf-card-price").textContent === "가격 정보 없음"));
+  app.close();
+});
+
+test("같은 상품의 인기·개인화 카드는 응답 순서와 관계없이 각각 관찰되고 별도 노출·클릭 ID를 사용한다", async t => {
+  for (const firstLine of ["popular", "personal"]) await t.test(firstLine, async () => {
+    const feedback = [];
+    const couponHeaders = [];
+    let releaseSecond;
+    const app = setupScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope", coupon_token: "reflection-token" });
+      if (url === "/api/screen/coupon/") {
+        couponHeaders.push(options.headers);
+        return jsonReply({ prediction_id: "home-prediction" });
+      }
+      if (url === "/api/recommendations/") {
+        const line = isHomePopular(options) ? "popular" : "personal";
+        if (line !== firstLine) await new Promise(resolve => { releaseSecond = resolve; });
+        return recommendationReply(line + "-same-product", [{ product_id: "1001", label: "공통 상품", price: 42 }], {
+          coupon_token: "recommendation-token-must-not-be-used", rec_model_version: line + "-model",
+        });
+      }
+      const body = JSON.parse(options.body);
+      feedback.push({ url, body });
+      return jsonReply({ log_id: body.log_id });
+    }, homeOptions);
+    const opening = app.open(homeCheckpoint);
+    const firstItems = firstLine === "popular" ? app.popularItems : app.shelfItems;
+    await until(() => firstItems.children.length === 1 && !!releaseSecond);
+    const firstCard = firstItems.children[0];
+    const firstObservers = app.observers.filter(observer => observer.observed.has(firstCard));
+    assert.ok(firstObservers.length > 0);
+    releaseSecond();
+    await opening;
+    await until(() => app.popularItems.children.length === 1 && app.shelfItems.children.length === 1 && !app.banner.hidden);
+    assert.ok(firstObservers.every(observer => observer.observed.has(firstCard)), "두 번째 줄이 첫 번째 줄 관찰자를 끊으면 안 됩니다.");
+    const popular = app.popularItems.children[0];
+    const personal = app.shelfItems.children[0];
+    app.expose(popular);
+    app.expose(personal);
+    await until(() => feedback.filter(item => item.url.endsWith("/impression/")).length === 2 && app.feedbackState().pending === 0);
+    popular.children[0].dispatchEvent("click");
+    personal.children[0].dispatchEvent("click");
+    await until(() => feedback.length === 4 && app.feedbackState().pending === 0);
+    assert.equal(new Set(feedback.map(item => item.body.log_id)).size, 4);
+    for (const line of ["popular", "personal"]) {
+      const events = feedback.filter(item => item.body.request_id === line + "-same-product");
+      assert.equal(events.length, 2);
+      const impression = events.find(item => item.url.endsWith("/impression/")).body;
+      const click = events.find(item => item.url.endsWith("/click/")).body;
+      assert.equal(impression.product_id, "1001");
+      assert.equal(impression.position, 1);
+      assert.equal(impression.is_fallback, line === "popular");
+      assert.equal(impression.prediction_id, line === "popular" ? null : "home-prediction");
+      assert.equal(click.impression_id, impression.impression_id);
+      assert.equal(click.position, 1);
+    }
+    assert.equal(couponHeaders.length, 1);
+    assert.equal(couponHeaders[0]["X-Coupon-Context"], "reflection-token");
+    const timing = app.measures.filter(item => /first_recommendation_response|first_card_visible/.test(item.name));
+    assert.deepEqual(timing.map(item => item.name), ["rec.screen.first_recommendation_response", "rec.screen.first_card_visible"]);
+    assert.ok(timing.every(item => item.detail.request_id === "personal-same-product"));
+    app.close();
+    assert.ok(app.observers.every(observer => observer.observed.size === 0));
+    popular.children[0].dispatchEvent("click");
+    personal.children[0].dispatchEvent("click");
+    await setImmediate();
+    assert.equal(feedback.length, 4);
+  });
+});
+
+test("홈 닫기·다시 열기·뒤로가기 복원은 두 요청을 취소하고 늦은 이전 응답을 무시한다", async t => {
+  for (const mode of ["close", "preserve-popular", "reopen", "bfcache"]) await t.test(mode, async () => {
+    let phase = "old";
+    const releases = [];
+    const signals = [];
+    const app = setupScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      const requestPhase = phase;
+      const line = isHomePopular(options) ? "popular" : "personal";
+      if (requestPhase === "old") {
+        signals.push(options.signal);
+        await new Promise(resolve => { releases.push(resolve); });
+      }
+      return recommendationReply(requestPhase + "-" + line, [{ product_id: requestPhase === "old" ? "1001" : "2001", price: 42 }]);
+    }, homeOptions);
+    const oldOpening = app.open(homeCheckpoint);
+    await until(() => releases.length === 2);
+    if (mode !== "reopen") app.close(mode === "preserve-popular" ? { preservePopular: true } : undefined);
+    if (mode === "bfcache") app.dispatch("pagehide", { persisted: true });
+    phase = "new";
+    if (mode === "bfcache") app.dispatch("pageshow", { persisted: true });
+    await app.open(homeCheckpoint, () => true, mode === "bfcache");
+    await until(() => app.popularItems.children.length === 1);
+    assert.ok(signals.every(signal => signal.aborted));
+    for (const release of releases) release();
+    await oldOpening;
+    await setImmediate();
+    assert.equal(app.shelf.hidden, false);
+    assert.equal(app.popularShelf.hidden, false);
+    for (const items of [app.shelfItems, app.popularItems]) {
+      assert.equal(items.children.length, 1);
+      assert.equal(items.children[0].children[0].href, "/store/products/2001/");
+    }
+    assert.ok(app.measures.filter(item => item.name === "rec.screen.first_recommendation_response")
+      .every(item => item.detail.request_id === "new-personal"));
+    app.close();
+  });
+});
+
+test("개인화 캐시만 저장하고 같은 세션의 반영 시간 초과에는 원래 요청과 새 노출로 재사용한다", async () => {
+  let phase = "personalized";
+  let reflections = 0;
+  const normalRequests = [];
+  const feedback = [];
+  const app = setupScreen(async (url, options) => {
+    if (isHomePopular(options)) return recommendationReply("popular-" + phase, [{ product_id: "4001", price: 25 }]);
+    if (url === "/api/screen/reflection/") {
+      reflections += 1;
+      return jsonReply({ status: phase === "pending" ? "pending" : "applied", session_scope: "home-scope" });
+    }
+    if (url === "/api/recommendations/") {
+      normalRequests.push(phase);
+      return recommendationReply("personal-original", [{ product_id: phase === "fallback" ? "9001" : "1001", brand: "sample", price: 42 }], {
+        is_fallback: phase === "fallback",
+      });
+    }
+    const body = JSON.parse(options.body);
+    feedback.push({ url, body });
+    return jsonReply({ log_id: body.log_id });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  const cacheKey = "deskroom.recommendations.v3." + app.session;
+  const saved = app.localStorage.getItem(cacheKey);
+  const cache = JSON.parse(saved);
+  assert.equal(cache.kind, "personalized");
+  assert.equal(cache.meta.is_fallback, false);
+  assert.equal(cache.meta.recommendation_basis, "product_relations");
+  assert.equal(cache.meta.request_id, "personal-original");
+  assert.deepEqual(cache.cards.map(item => item.id), ["1001"]);
+  const originalCard = app.shelfItems.children[0];
+  app.expose(originalCard);
+  await until(() => feedback.length === 1 && app.feedbackState().pending === 0);
+  phase = "fallback";
+  await app.open(homeCheckpoint);
+  assert.equal(app.shelf.hidden, true);
+  assert.equal(app.localStorage.getItem(cacheKey), saved);
+  phase = "pending";
+  const beforeReflections = reflections;
+  const opening = app.open(homeCheckpoint);
+  await until(() => reflections > beforeReflections && [...app.timers.values()].some(timer => timer.delay <= 300));
+  app.runTimers(10000);
+  await opening;
+  assert.equal(app.shelf.hidden, false);
+  assert.equal(app.shelfTitle.textContent, "추천 상품");
+  assert.notEqual(app.shelfItems.children[0], originalCard);
+  assert.deepEqual(normalRequests, ["personalized", "fallback"]);
+  app.expose(app.shelfItems.children[0]);
+  app.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => feedback.length === 3 && app.feedbackState().pending === 0);
+  const impressions = feedback.filter(item => item.url.endsWith("/impression/")).map(item => item.body);
+  assert.equal(impressions.length, 2);
+  assert.ok(impressions.every(item => item.request_id === "personal-original" && item.is_fallback === false));
+  assert.notEqual(impressions[0].impression_id, impressions[1].impression_id);
+  assert.equal(feedback.find(item => item.url.endsWith("/click/")).body.impression_id, impressions[1].impression_id);
+  app.close();
+});
+
+test("구형·대체·출처 없는 캐시와 다른 세션·실행 캐시는 홈 개인화 줄로 승격하지 않는다", async t => {
+  for (const scenario of ["legacy", "legacy-v2", "popular-kind", "fallback-meta", "missing-meta", "missing-basis", "unknown-basis", "other-scope", "old-generation"]) {
+    await t.test(scenario, async () => {
+      let reflections = 0;
+      let normalRequests = 0;
+      const app = setupScreen(async (url, options) => {
+        if (isHomePopular(options)) return recommendationReply("popular-safe", [{ product_id: "4001", price: 25 }]);
+        if (url === "/api/screen/reflection/") {
+          reflections += 1;
+          return jsonReply({ status: "pending", session_scope: "home-scope" });
+        }
+        normalRequests += 1;
+        throw new Error("A home timeout must not request a personal or fallback list");
+      }, homeOptions);
+      await app.ready;
+      const cache = { scope: "home-scope", kind: "personalized", cards: [{ id: "9999", brand: "untrusted" }],
+        meta: { request_id: "old-request", is_fallback: false, recommendation_basis: "product_relations" },
+        scope_generation: JSON.parse(app.localStorage.getItem("deskroom.scope.v1")).generation };
+      if (scenario === "popular-kind") cache.kind = "popular";
+      if (scenario === "fallback-meta") cache.meta.is_fallback = true;
+      if (scenario === "missing-meta") delete cache.meta;
+      if (scenario === "missing-basis") delete cache.meta.recommendation_basis;
+      if (scenario === "unknown-basis") cache.meta.recommendation_basis = "other_model";
+      if (scenario === "other-scope") cache.scope = "another-session-scope";
+      if (scenario === "old-generation") cache.scope_generation = "old-generation";
+      const version = scenario === "legacy" ? "v1." : scenario === "legacy-v2" ? "v2." : "v3.";
+      const key = "deskroom.recommendations." + version + app.session;
+      app.localStorage.setItem(key, JSON.stringify(cache));
+      const opening = app.open(homeCheckpoint);
+      await until(() => reflections > 0 && [...app.timers.values()].some(timer => timer.delay <= 300));
+      app.runTimers(10000);
+      await opening;
+      assert.equal(app.shelf.hidden, true);
+      assert.equal(app.shelfItems.children.length, 0);
+      assert.equal(app.popularShelf.hidden, false);
+      assert.equal(normalRequests, 0);
+      app.close();
+    });
+  }
+});
+
+const historyProduct = { product_id: "4001", brand: "sample", label: "보관 인기 상품", price: 25 };
+
+async function seedPopularHistory(screen = "home", options = {}) {
+  const pageOptions = { pageUrl: "https://store.example/store/" + screen + "/", ...options,
+    scope: { replayStatus: "replaying", replayRunId: "history-run", authState: "anon",
+      catalogAt: "2019-11-01T00:00:00Z", ...options.scope, screen } };
+  const app = setupScreen(async url => url === "/api/screen/reflection/"
+    ? jsonReply({ status: "no_session" })
+    : recommendationReply("history-original", [historyProduct], { is_fallback: true }), pageOptions);
+  await app.open(homeCheckpoint);
+  await until(() => (screen === "home" ? app.popularItems : app.shelfItems).children.length === 1);
+  app.close({ preservePopular: true });
+  return { app, pageOptions };
+}
+
+test("홈 페이지 종료는 인기 DOM만 보존하고 복원한 카드는 새 방문의 노출·클릭으로 다시 연결한다", async () => {
+  let restored = false;
+  let releasePopular;
+  const feedback = [];
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: restored ? "pending" : "applied", session_scope: "home-scope" });
+    if (url === "/api/recommendations/") {
+      if (isHomePopular(options)) {
+        if (restored) await new Promise(resolve => { releasePopular = resolve; });
+        return recommendationReply(restored ? "popular-fresh" : "popular-original", [historyProduct], { is_fallback: true });
+      }
+      return recommendationReply("personal-original", [{ product_id: "1001", price: 10 }], {
+        recent_viewed_products: [{ product_id: "2001", label: "최근 상품", price: 15 }],
+      });
+    }
+    const body = JSON.parse(options.body);
+    feedback.push({ url, body });
+    return jsonReply({ log_id: body.log_id });
+  }, { ...homeOptions, pageUrl: "https://store.example/store/home/" });
+  await app.open(homeCheckpoint);
+  await until(() => app.popularItems.children.length === 1);
+  const beforeLeaving = app.popularItems.children[0];
+  app.expose(beforeLeaving);
+  await until(() => feedback.length === 1 && app.feedbackState().pending === 0);
+  app.close({ preservePopular: true });
+  assert.equal(app.popularItems.children[0], beforeLeaving);
+  assert.equal(app.popularShelf.hidden, false);
+  assert.equal(app.shelf.hidden, true);
+  assert.equal(app.shelfItems.children.length, 0);
+  assert.equal(app.recentShelf.hidden, true);
+  assert.equal(app.recentItems.children.length, 0);
+  assert.ok(app.observers.every(observer => observer.observed.size === 0));
+  beforeLeaving.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(feedback.length, 1);
+
+  app.dispatch("pagehide", { persisted: true });
+  restored = true;
+  app.dispatch("pageshow", { persisted: true });
+  const opening = app.open(homeCheckpoint, () => true, true);
+  await until(() => !!releasePopular);
+  const restoredCard = app.popularItems.children[0];
+  assert.ok(restoredCard);
+  assert.equal(app.shelf.hidden, true);
+  assert.equal(app.recentShelf.hidden, true);
+  restoredCard.children[0].dispatchEvent("click");
+  await until(() => feedback.length === 3 && app.feedbackState().pending === 0);
+  const [oldImpression, newImpression, newClick] = feedback.map(item => item.body);
+  assert.equal(newImpression.request_id, "popular-original");
+  assert.notEqual(newImpression.impression_id, oldImpression.impression_id);
+  assert.equal(newClick.impression_id, newImpression.impression_id);
+  releasePopular();
+  await setImmediate();
+  assert.equal(app.popularItems.children[0], restoredCard, "같은 상품의 새 응답은 복원한 노드를 교체하지 않습니다.");
+  app.expose(restoredCard);
+  await setImmediate();
+  assert.equal(feedback.length, 3);
+  app.close();
+  await opening;
+});
+
+test("홈·목록의 네트워크 뒤로가기는 보관 인기 카드를 즉시 표시하면서 새 요청을 계속한다", async t => {
+  for (const screen of ["home", "catalog"]) await t.test(screen, async () => {
+    const { app: original, pageOptions } = await seedPopularHistory(screen);
+    assert.ok(original.history.state.deskroomPopularShelf);
+    let release;
+    let requests = 0;
+    const feedback = [];
+    const restored = setupScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+      if (url === "/api/recommendations/") {
+        requests += 1;
+        await new Promise(resolve => { release = resolve; });
+        return recommendationReply("history-refreshed", [historyProduct], { is_fallback: true });
+      }
+      const body = JSON.parse(options.body);
+      feedback.push({ url, body });
+      return jsonReply({ log_id: body.log_id });
+    }, { ...pageOptions, session: original.session, localStorage: original.localStorage,
+      sessionStorage: original.sessionStorage, historyState: JSON.parse(JSON.stringify(original.history.state)),
+      navigationType: "back_forward" });
+    const opening = restored.open(homeCheckpoint);
+    await until(() => !!release);
+    const items = screen === "home" ? restored.popularItems : restored.shelfItems;
+    const target = screen === "home" ? restored.popularShelf : restored.shelf;
+    const card = items.children[0];
+    assert.ok(card, "새 응답이 없어도 같은 페이지의 인기 카드가 먼저 보여야 합니다.");
+    assert.equal(target.hidden, false);
+    assert.equal(requests, 1);
+    card.children[0].dispatchEvent("click");
+    await until(() => feedback.length === 2 && restored.feedbackState().pending === 0);
+    assert.equal(feedback[0].body.request_id, "history-original");
+    assert.equal(feedback[1].body.impression_id, feedback[0].body.impression_id);
+    release();
+    await opening;
+    await setImmediate();
+    assert.equal(items.children[0], card);
+    restored.expose(card);
+    await setImmediate();
+    assert.equal(feedback.length, 2);
+    restored.close();
+  });
+});
+
+test("인기 캐시 복원은 원래 유효시간을 연장하지 않고 같은 카드의 실제 응답만 보관 시각을 갱신한다", async () => {
+  const startedAt = Date.now();
+  const nineMinutesLater = startedAt + 9 * 60 * 1000;
+  const eighteenMinutesLater = startedAt + 18 * 60 * 1000;
+  const { app: original, pageOptions } = await seedPopularHistory("home", { now: startedAt });
+  const initialHistory = JSON.parse(JSON.stringify(original.history.state));
+  assert.equal(initialHistory.deskroomPopularShelf.savedAt, startedAt);
+
+  async function restoreWithPendingRequest(historyState, now) {
+    let release;
+    const app = setupScreen(async url => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+      await new Promise(resolve => { release = resolve; });
+      return recommendationReply("fresh-same-cards", [historyProduct], { is_fallback: true });
+    }, { ...pageOptions, now, session: original.session, localStorage: original.localStorage,
+      sessionStorage: original.sessionStorage, historyState: JSON.parse(JSON.stringify(historyState)),
+      navigationType: "back_forward" });
+    const opening = app.open(homeCheckpoint);
+    await until(() => !!release);
+    return { app, opening, release };
+  }
+
+  const nine = await restoreWithPendingRequest(initialHistory, nineMinutesLater);
+  assert.equal(nine.app.popularShelf.hidden, false);
+  assert.equal(nine.app.popularItems.children.length, 1);
+  assert.equal(nine.app.history.state.deskroomPopularShelf.savedAt, startedAt);
+  nine.app.close({ preservePopular: true });
+  const carriedHistory = JSON.parse(JSON.stringify(nine.app.history.state));
+  nine.release();
+  await nine.opening;
+  await setImmediate();
+  assert.equal(nine.app.history.state.deskroomPopularShelf.savedAt, startedAt, "이탈 후 늦은 응답도 보관 시간을 연장하지 않습니다.");
+
+  const eighteen = await restoreWithPendingRequest(carriedHistory, eighteenMinutesLater);
+  assert.equal(eighteen.app.popularShelf.hidden, true);
+  assert.equal(eighteen.app.popularItems.children.length, 0, "9분 뒤 복원했어도 원본은 18분 지난 기록입니다.");
+  eighteen.app.close();
+  eighteen.release();
+  await eighteen.opening;
+
+  // A separate successful refresh exercises the unchanged-card path while the original cache is valid.
+  const refreshed = await restoreWithPendingRequest(initialHistory, nineMinutesLater);
+  const cachedCard = refreshed.app.popularItems.children[0];
+  assert.ok(cachedCard);
+  assert.equal(refreshed.app.history.state.deskroomPopularShelf.savedAt, startedAt);
+  refreshed.release();
+  await refreshed.opening;
+  await until(() => refreshed.app.history.state.deskroomPopularShelf.savedAt === nineMinutesLater);
+  assert.equal(refreshed.app.popularItems.children[0], cachedCard);
+  assert.equal(refreshed.app.history.state.deskroomPopularShelf.meta.request_id, "fresh-same-cards");
+  refreshed.app.close();
+});
+
+test("복원 뒤 인기 상품이 바뀌면 교체된 옛 카드의 노출·클릭은 새 상품 기록에 섞이지 않는다", async () => {
+  const { app: original, pageOptions } = await seedPopularHistory();
+  let release;
+  const feedback = [];
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+    if (url === "/api/recommendations/") {
+      await new Promise(resolve => { release = resolve; });
+      return recommendationReply("changed-popular", [{ product_id: "5001", brand: "new", price: 50 }], { is_fallback: true });
+    }
+    const body = JSON.parse(options.body);
+    feedback.push(body);
+    return jsonReply({ log_id: body.log_id });
+  }, { ...pageOptions, session: original.session, localStorage: original.localStorage, sessionStorage: original.sessionStorage,
+    historyState: JSON.parse(JSON.stringify(original.history.state)), navigationType: "back_forward" });
+  const opening = app.open(homeCheckpoint);
+  await until(() => !!release);
+  const oldCard = app.popularItems.children[0];
+  assert.ok(oldCard);
+  release();
+  await opening;
+  await until(() => app.popularItems.children[0]?.children[0].href === "/store/products/5001/");
+  oldCard.children[0].dispatchEvent("click");
+  app.expose(oldCard);
+  await setImmediate();
+  assert.equal(feedback.length, 0);
+  app.popularItems.children[0].children[0].dispatchEvent("click");
+  await until(() => feedback.length === 2 && app.feedbackState().pending === 0);
+  assert.ok(feedback.every(item => item.product_id === "5001" && item.request_id === "changed-popular"));
+  app.close();
+});
+
+test("복원 후 홈 인기 재조회가 실패하거나 비어 있으면 보관 화면과 복원 기록을 숨긴다", async t => {
+  for (const failure of ["http", "unavailable", "empty"]) await t.test(failure, async () => {
+    const { app: original, pageOptions } = await seedPopularHistory();
+    let release;
+    const app = setupScreen(async url => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+      await new Promise(resolve => { release = resolve; });
+      if (failure === "http") return { ok: false, status: 503, json: async () => ({}) };
+      return recommendationReply("failed-refresh", failure === "empty" ? [] : [historyProduct], {
+        is_fallback: true, status: failure === "unavailable" ? "unavailable" : "ok",
+      });
+    }, { ...pageOptions, session: original.session, localStorage: original.localStorage,
+      sessionStorage: original.sessionStorage, historyState: JSON.parse(JSON.stringify(original.history.state)),
+      navigationType: "back_forward" });
+    const opening = app.open(homeCheckpoint);
+    await until(() => !!release);
+    assert.equal(app.popularShelf.hidden, false);
+    release();
+    await opening;
+    await until(() => app.popularShelf.hidden);
+    assert.equal(app.popularItems.children.length, 0);
+    assert.equal(app.history.state.deskroomPopularShelf, undefined);
+    app.close();
+  });
+});
+
+test("인기 복원은 같은 주소·조회 시각·세션·실행·인증의 유효한 뒤로가기 기록에만 허용한다", async t => {
+  for (const scenario of ["navigate", "expired", "future", "category-url", "catalog-at", "session", "run", "auth", "generation", "not-popular", "zero-price"]) {
+    await t.test(scenario, async () => {
+      const now = Date.now();
+      const { app: original, pageOptions } = await seedPopularHistory("home", { now,
+        pageUrl: "https://store.example/store/home/?category=computers.notebook" });
+      const historyState = JSON.parse(JSON.stringify(original.history.state));
+      const options = { ...pageOptions, scope: { ...pageOptions.scope }, historyState, navigationType: "back_forward",
+        session: original.session, localStorage: original.localStorage, sessionStorage: original.sessionStorage };
+      if (scenario === "navigate") options.navigationType = "navigate";
+      if (scenario === "expired") options.now = now + 600001;
+      if (scenario === "future") historyState.deskroomPopularShelf.savedAt = now + 1000;
+      if (scenario === "category-url") options.pageUrl = "https://store.example/store/home/?category=electronics.smartphone";
+      if (scenario === "catalog-at") options.scope.catalogAt = "2019-11-02T00:00:00Z";
+      if (scenario === "session") options.session = "web-" + randomUUID();
+      if (scenario === "run") options.scope.replayRunId = "another-run";
+      if (scenario === "auth") options.scope.authState = "auth";
+      if (scenario === "generation") historyState.deskroomPopularShelf.scope.scope_generation = randomUUID();
+      if (scenario === "not-popular") historyState.deskroomPopularShelf.meta.is_fallback = false;
+      if (scenario === "zero-price") historyState.deskroomPopularShelf.cards[0].price = 0;
+      let release;
+      const app = setupScreen(async url => {
+        if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+        await new Promise(resolve => { release = resolve; });
+        return recommendationReply("new-request", [{ product_id: "5001", price: 50 }], { is_fallback: true });
+      }, options);
+      const opening = app.open(homeCheckpoint);
+      await until(() => !!release);
+      assert.equal(app.popularShelf.hidden, true);
+      assert.equal(app.popularItems.children.length, 0);
+      release();
+      await opening;
+      await until(() => app.popularItems.children.length === 1);
+      assert.equal(app.popularItems.children[0].children[0].href, "/store/products/5001/");
+      app.close();
+    });
+  }
+});
+
+test("history 저장이 차단돼도 인기 조회는 성공하고 같은 문서의 메모리 복원은 계속된다", async () => {
+  let restored = false;
+  let release;
+  let requests = 0;
+  const app = setupScreen(async url => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "no_session" });
+    requests += 1;
+    if (restored) await new Promise(resolve => { release = resolve; });
+    return recommendationReply("memory-popular", [historyProduct], { is_fallback: true });
+  }, { ...homeOptions, historyBlocked: true });
+  await app.open(homeCheckpoint);
+  await until(() => app.popularItems.children.length === 1);
+  assert.equal(app.history.state.deskroomPopularShelf, undefined);
+  app.close({ preservePopular: true });
+  restored = true;
+  const opening = app.open(homeCheckpoint, () => true, true);
+  await until(() => !!release);
+  assert.equal(app.popularShelf.hidden, false);
+  assert.equal(app.popularItems.children.length, 1);
+  assert.equal(requests, 2);
+  release();
+  await opening;
+  app.close();
+});
+
+test("상세 뒤로가기는 오래된 카드를 숨기고 즉시 재조회한 카드에 새 클릭 기록을 연결한다", async () => {
+  let requests = 0;
+  let checkpointReads = 0;
+  let release;
+  const feedback = [];
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/recommendations/") {
+      requests += 1;
+      if (requests === 2) await new Promise(resolve => { release = resolve; });
+      return recommendationReply("detail-visit-" + requests, [{ product_id: "1001", price: 0 }]);
+    }
+    const body = JSON.parse(options.body);
+    feedback.push({ url, body });
+    return jsonReply({ log_id: body.log_id });
+  }, { scope: { screen: "detail" } });
+  await app.open(homeCheckpoint);
+  const oldCard = app.shelfItems.children[0];
+  app.expose(oldCard);
+  await until(() => feedback.length === 1 && app.feedbackState().pending === 0);
+  app.close({ preservePopular: true });
+  app.dispatch("pagehide", { persisted: true });
+  app.dispatch("pageshow", { persisted: true });
+  const opening = app.open(() => { checkpointReads += 1; return new Promise(() => {}); }, () => true, true);
+  await until(() => !!release);
+  assert.equal(app.shelf.hidden, true);
+  assert.equal(requests, 2);
+  assert.equal(checkpointReads, 0);
+  oldCard.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(feedback.length, 1);
+  release();
+  await opening;
+  assert.equal(app.shelf.hidden, false);
+  app.shelfItems.children[0].children[0].dispatchEvent("click");
+  await until(() => feedback.length === 3 && app.feedbackState().pending === 0);
+  assert.equal(feedback[1].body.request_id, "detail-visit-2");
+  assert.notEqual(feedback[0].body.impression_id, feedback[1].body.impression_id);
+  assert.equal(feedback[2].body.impression_id, feedback[1].body.impression_id);
+  app.close();
 });
 
 function screenResponse(url) {
@@ -740,7 +1771,7 @@ test("로그아웃·확정된 실행 변경은 피드백과 추천 캐시를 정
     await until(() => !!acknowledge);
     assert.equal(first.feedbackState().pending, 2);
     const feedbackKey = "deskroom.feedback.v1." + first.session;
-    const cacheKey = "deskroom.recommendations.v1." + first.session;
+    const cacheKey = "deskroom.recommendations.v3." + first.session;
     for (const area of [first.localStorage, first.sessionStorage]) {
       area.setItem(cacheKey, JSON.stringify({ scope: "old", cards: [{ id: "2001", brand: "apple" }] }));
       area.setItem("unrelated-data", "keep");
@@ -833,7 +1864,7 @@ test("옛 실행의 bfcache 화면은 새 실행이 저장한 피드백·추천 
   first.shelfItems.children[0].children[0].dispatchEvent("click");
   await until(() => [...first.timers.values()].some(timer => timer.delay === 1000));
   const feedbackKey = "deskroom.feedback.v1." + first.session;
-  const cacheKey = "deskroom.recommendations.v1." + first.session;
+  const cacheKey = "deskroom.recommendations.v3." + first.session;
   const oldIds = JSON.parse(first.sessionStorage.getItem(feedbackKey)).pending.map(item => item.body.log_id);
   first.dispatch("pagehide", { persisted: true });
 
@@ -845,8 +1876,8 @@ test("옛 실행의 bfcache 화면은 새 실행이 저장한 피드백·추천 
     }
     if (url === "/api/recommendations/") {
       return { ok: true, async json() { return {
-        request_id: "new-request", session_scope: "new-scope", is_fallback: false,
-        recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung" }],
+        request_id: "new-request", session_scope: "new-scope", is_fallback: false, recommendation_basis: "product_relations",
+        recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung", related_product_ids: ["9001"] }],
       }; } };
     }
     const body = JSON.parse(opts.body);
@@ -898,8 +1929,8 @@ test("늦게 도착한 옛 HTML은 새 피드백·캐시를 보존하고 로그�
       }
       if (url === "/api/recommendations/") {
         return { ok: true, async json() { return {
-          request_id: "current-request", session_scope: "current-scope", is_fallback: false,
-          recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung" }],
+          request_id: "current-request", session_scope: "current-scope", is_fallback: false, recommendation_basis: "product_relations",
+          recommendations: ["3001"], items: [{ product_id: "3001", brand: "samsung", related_product_ids: ["9001"] }],
         }; } };
       }
       const body = JSON.parse(opts.body);
@@ -912,7 +1943,7 @@ test("늦게 도착한 옛 HTML은 새 피드백·캐시를 보존하고 로그�
     await until(() => [...current.timers.values()].some(timer => timer.delay === 1000));
     const scopeKey = "deskroom.scope.v1";
     const feedbackKey = "deskroom.feedback.v1." + current.session;
-    const cacheKey = "deskroom.recommendations.v1." + current.session;
+    const cacheKey = "deskroom.recommendations.v3." + current.session;
     const cartKey = "deskroom.cart.requests.v1";
     const savedScope = current.localStorage.getItem(scopeKey);
     const generation = JSON.parse(savedScope).generation;

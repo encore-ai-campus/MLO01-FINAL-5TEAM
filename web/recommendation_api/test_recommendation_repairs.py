@@ -40,6 +40,35 @@ class RecommendationDisplayTests(unittest.TestCase):
         self.assertTrue(any(row['price'] is not None for row in result['items']))
         self.assertTrue(all('brand' in row and 'category' in row and 'price' in row for row in result['items']))
 
+    def test_related_shelf_recovers_neighbors_below_popular_top_ten(self):
+        _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
+        rows = {2: [(5, 0.8)], 3: [], 4: [(101, 0.9), (102, 0.7)]}
+        snapshot['purchase_popularity'].update({101: 0, 102: 0})
+        bundle = parity_fixtures.fixture_bundle(None, decision='keep_rules')
+        before = rank_recommendations(bundle, snapshot, rows)
+        self.assertNotIn('101', before['recommendations'])
+        self.assertNotIn('102', before['recommendations'])
+        snapshot['screen_related_only'] = True
+        result = rank_recommendations(bundle, snapshot, rows)
+        self.assertEqual(result['recommendations'], ['101', '102'])
+        self.assertEqual(result['recommendation_basis'], 'product_relations')
+        self.assertTrue(all(item['related_product_ids'] == ['4'] for item in result['items']))
+        self.assertEqual([item['rank'] for item in result['items']], [1, 2])
+        self.assertEqual(result['candidate_count'], before['candidate_count'])
+        self.assertEqual(result['ranking_mode'], before['ranking_mode'])
+        snapshot['browser_purchases'] = [101]
+        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], ['102'])
+        rows[4] = []
+        # Earlier views and overall popular items cannot stand in for the latest view.
+        self.assertEqual(rank_recommendations(bundle, snapshot, rows)['recommendations'], [])
+
+    def test_related_shelf_does_not_use_zero_strength_relations(self):
+        _, _, _, snapshot = parity_fixtures.RecommendationInputParityTests().fixture()
+        snapshot['screen_related_only'] = True
+        rows = {2: [], 3: [], 4: [(101, 0.0), (102, 0.7)]}
+        result = rank_recommendations(parity_fixtures.fixture_bundle(None, decision='keep_rules'), snapshot, rows)
+        self.assertEqual(result['recommendations'], ['102'])
+
 
 class FeatureReadPrecisionTests(unittest.TestCase):
     def test_precise_anchor_and_prior_interest_lift_the_read_clock(self):

@@ -164,6 +164,7 @@ class CartHistoryTests(SimpleTestCase):
     def test_preview_without_history_table_keeps_the_sample_price(self):
         with patch("store.views.history_order_columns", return_value=None), \
              patch("store.catalog_history.history_order_columns", return_value=None), \
+             patch("store.product_display.product_display_names", return_value={}), \
              patch("store.catalog_history.CATALOG_CACHE_TTL_S", 0):
             snapshot = cart_snapshot(self.cart.pk)
         self.assertEqual(snapshot["total"], 256.84)

@@ -428,7 +428,7 @@ test("실행·로그아웃 정리와 로그인·시계 장애 보존을 ACK·추
       app.localStorage.setItem(app.key, JSON.stringify({ sequence: 2, pending: [{ body, queuedAt: Date.now() }],
         lastAck, recentAcks: [lastAck], scope_generation: generation }));
       const tabStorage = storage();
-      const related = ["deskroom.feedback.v1.", "deskroom.recommendations.v1."];
+      const related = ["deskroom.feedback.v1.", "deskroom.recommendations.v1.", "deskroom.recommendations.v2.", "deskroom.recommendations.v3."];
       for (const prefix of related) {
         app.localStorage.setItem(prefix + app.session, JSON.stringify({ scope_generation: generation, pending: [] }));
         tabStorage.setItem(prefix + app.session, JSON.stringify({ scope_generation: generation, pending: [] }));
@@ -454,7 +454,10 @@ test("실행·로그아웃 정리와 로그인·시계 장애 보존을 ACK·추
         assert.deepEqual(app.state().lastAck, lastAck);
         assert.deepEqual(app.state().recentAcks, [lastAck]);
         assert.equal(app.scope().generation, generation);
-        for (const prefix of related) assert.notEqual(tabStorage.getItem(prefix + app.session), null);
+        for (const prefix of related) {
+          assert.notEqual(tabStorage.getItem(prefix + app.session), null);
+          assert.notEqual(app.localStorage.getItem(prefix + app.session), null);
+        }
         assert.notEqual(tabStorage.getItem("deskroom.cart.requests.v1"), null);
         assert.equal(app.scope().replay_run_id, "test-run");
       }
@@ -467,7 +470,7 @@ test("쿠키 세션 교체는 이전 세션의 잔여 키만 정리하고 관계
   const app = sharedBrowser(ack);
   const previous = app.page();
   await previous.window.Deskroom.queueScopeReady;
-  const prefixes = ["deskroom.views.v1.", "deskroom.feedback.v1.", "deskroom.recommendations.v1."];
+  const prefixes = ["deskroom.views.v1.", "deskroom.feedback.v1.", "deskroom.recommendations.v1.", "deskroom.recommendations.v2.", "deskroom.recommendations.v3."];
   for (const prefix of prefixes) app.localStorage.setItem(prefix + app.session, "{}");
   const abandonedSession = "web-" + randomUUID();
   for (const prefix of prefixes) app.localStorage.setItem(prefix + abandonedSession, JSON.stringify({ scope_generation: randomUUID() }));
@@ -723,7 +726,7 @@ test("전환 전 HTML이 늦게 도착해도 새 실행의 미전송 행동·위
   const queued = app.state();
   const scope = app.scope();
   const tabStorage = storage();
-  const related = ["deskroom.feedback.v1.", "deskroom.recommendations.v1."];
+  const related = ["deskroom.feedback.v1.", "deskroom.recommendations.v1.", "deskroom.recommendations.v2.", "deskroom.recommendations.v3."];
   for (const prefix of related) {
     const value = JSON.stringify({ pending: ["new-run-record"], scope_generation: scope.generation });
     app.localStorage.setItem(prefix + app.session, value);
@@ -1179,8 +1182,11 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
       addEventListener() {}, removeEventListener() {}, append(...n) { this.children.push(...n); },
       replaceChildren(...n) { this.children = [...n]; }, setAttribute() {} });
     const shelfTitle = makeEl(), shelfStatus = makeEl(), shelfItems = makeEl();
-    const shelf = { dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
-      querySelector: sel => sel === "[data-shelf-title]" ? shelfTitle : (sel === "[data-shelf-status]" ? shelfStatus : shelfItems) };
+    const shelf = { hidden: true, dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
+      querySelector: sel => ({ "[data-shelf-title]": shelfTitle, "[data-shelf-status]": shelfStatus, "[data-shelf-items]": shelfItems }[sel] ?? null) };
+    const popularTitle = makeEl(), popularStatus = makeEl(), popularItems = makeEl();
+    const popularShelf = { hidden: true, dataset: { url: "/api/recommendations/", productUrl: "/store/products/RECOMMENDED_PRODUCT/" },
+      querySelector: sel => ({ "[data-shelf-title]": popularTitle, "[data-shelf-status]": popularStatus, "[data-shelf-items]": popularItems }[sel] ?? null) };
     const couponMsg = makeEl(), couponDismiss = makeEl();
     const banner = { hidden: true, querySelector: sel => sel === "[data-coupon-message]" ? couponMsg : couponDismiss };
     const document = {
@@ -1189,7 +1195,7 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
         reflectionUrl: "/api/screen/reflection/", couponUrl: "/api/screen/coupon/",
         pollIntervalMs: "300", pollTimeoutMs: "10000", replayStatus: "replaying", replayRunId: "test-run",
         authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000100Z" } },
-      getElementById: id => id === "recommendation-shelf" ? shelf : (id === "coupon-banner" ? banner : null),
+      getElementById: id => ({ "recommendation-shelf": shelf, "popular-shelf": popularShelf, "coupon-banner": banner }[id] ?? null),
       createElement: makeEl, querySelector: () => ({ value: "test-csrf" }), addEventListener() {}, removeEventListener() {},
     };
     const windowObj = { localStorage, sessionStorage: storage(), isSecureContext: true,
@@ -1216,15 +1222,21 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
       }
       if (url === "/api/screen/coupon/") return { ok: true, async json() { return { prediction_id: "pred-1" }; } };
       if (url === "/api/recommendations/") return { ok: true, async json() {
-        return { request_id: "r1", is_fallback: false, session_scope: "s1", recommendations: ["1001"], items: [{ product_id: "1001", brand: "xiaomi" }] };
+        const popular = opts.headers["X-Recommendation-Purpose"] === "home_popular";
+        return { request_id: popular ? "popular-r1" : "r1", is_fallback: popular, session_scope: "s1",
+          recommendation_basis: popular ? "popular" : "product_relations",
+          recommendations: ["1001"], items: [{ product_id: "1001", brand: "xiaomi", price: 25,
+            related_product_ids: popular ? [] : ["1003461"] }] };
       } };
       throw new Error("unexpected url " + url);
     };
+    const measurements = [];
     const ctx = vm.createContext({ window: windowObj, document, history: { state: {}, replaceState(v) { this.state = v; } },
       fetch, localStorage, navigator: { locks: { request } }, crypto: webcrypto, AbortController,
-      performance: { now: () => ++now, measure() {} } });
+      performance: { now: () => ++now, measure: (name, options) => measurements.push({ name, ...options }) } });
     for (const script of recScripts) vm.runInContext(script, ctx);
-    return { banner, shelfItems, timers };
+    return { banner, shelf, shelfItems, popularShelf, popularItems, timers, measurements,
+      close: () => windowObj.Deskroom.screenRecommendations.close() };
   }
 
   for (const cause of ["rejected-after-ack", "expired-after-ack"]) await t.test(cause, async () => {
@@ -1248,14 +1260,19 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
 
     const calls = [];
     const home = await openHomeWithStorage(app.localStorage, calls);
-    await until(() => calls.some(c => c.url === "/api/recommendations/") && calls.some(c => c.url === "/api/screen/coupon/"));
+    await until(() => home.shelfItems.children.length === 1 && home.popularItems.children.length === 1 && !home.banner.hidden);
     const reflection = calls.find(c => c.url === "/api/screen/reflection/");
     assert.deepEqual(JSON.parse(reflection.headers["X-Action-Checkpoint"]), {
       pending: false,
       last_action_position: { run_id: "test-run", partition: 0, offset: 45 },
     });
     assert.equal(home.banner.hidden, false);
+    assert.equal(home.shelf.hidden, false);
     assert.equal(home.shelfItems.children.length, 1);
+    assert.equal(home.popularShelf.hidden, false);
+    assert.equal(calls.filter(call => call.url === "/api/recommendations/" && !call.headers["X-Recommendation-Purpose"]).length, 1);
+    assert.equal([...home.timers.values()].some(timer => timer.delay === 10000), false);
+    home.close();
   });
 
   await t.test("첫 행동 거절 뒤에도 pending=false, last_action_position=null로 즉시 no_session 처리", async () => {
@@ -1265,13 +1282,51 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
     d1.close();
     const calls = [];
     const home = await openHomeWithStorage(app.localStorage, calls);
-    await until(() => calls.some(c => c.url === "/api/recommendations/"));
+    await until(() => home.measurements.some(item => item.name === "rec.screen.reflection_wait" && item.detail.status === "no_session")
+      && home.popularItems.children.length === 1);
     const reflection = calls.find(c => c.url === "/api/screen/reflection/");
     assert.deepEqual(JSON.parse(reflection.headers["X-Action-Checkpoint"]), {
       pending: false,
       last_action_position: null,
     });
-    assert.equal(home.shelfItems.children.length, 1);
+    assert.equal(home.shelf.hidden, true);
+    assert.equal(home.shelfItems.children.length, 0);
+    assert.equal(home.popularShelf.hidden, false);
+    assert.equal(home.popularItems.children.length, 1);
+    assert.equal(home.banner.hidden, true);
+    const recommendationCalls = calls.filter(call => call.url === "/api/recommendations/");
+    assert.equal(recommendationCalls.length, 1);
+    assert.equal(recommendationCalls[0].headers["X-Recommendation-Purpose"], "home_popular");
+    assert.equal(recommendationCalls[0].headers["X-Recommendation-Mode"], "popular");
+    assert.equal(calls.some(call => call.url === "/api/screen/coupon/"), false);
+    assert.equal([...home.timers.values()].some(timer => timer.delay === 10000), false);
+    home.close();
+  });
+});
+
+test("페이지 종료는 인기 보존을 요청하고 뒤로가기 복원은 새로운 방문 상태로 추천을 연다", async t => {
+  for (const screen of ["home", "catalog", "detail"]) await t.test(screen, async () => {
+    const app = sharedBrowser(ack);
+    const page = app.page({ screen });
+    const openings = [];
+    const closings = [];
+    page.window.Deskroom.screenRecommendations = {
+      open(_checkpoint, isCurrent, restored) { openings.push({ isCurrent, restored }); },
+      close(options) { closings.push(options); },
+    };
+    await until(() => openings.length === 1);
+    assert.equal(openings[0].isCurrent(), true);
+    assert.equal(openings[0].restored, false);
+    page.dispatch("pagehide", { persisted: true });
+    assert.equal(closings.length, 1);
+    assert.equal(closings[0]?.preservePopular, true);
+    assert.equal(openings[0].isCurrent(), false);
+    page.dispatch("pageshow", { persisted: true });
+    await until(() => openings.length === 2);
+    assert.equal(openings[1].restored, true);
+    assert.equal(openings[1].isCurrent(), true);
+    assert.equal(openings[0].isCurrent(), false);
+    page.close();
   });
 });
 

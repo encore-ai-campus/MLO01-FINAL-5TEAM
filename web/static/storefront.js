@@ -20,6 +20,11 @@
     return catalogAt ? path + "?" + new URLSearchParams({ at: catalogAt }) : path;
   }
 
+  function displayPrice(price, unit) {
+    const value = won.format(price);
+    return unit === "" || unit === "USD" || unit === "$" ? "$" + value : value + unit;
+  }
+
   const byId = (id) => document.getElementById(id);
   const products = new Map(
     JSON.parse(byId("store-products")?.textContent || "[]").map((product) => [product.id, product])
@@ -45,6 +50,41 @@
   const sheetOpenBtn = byId("store-sheet-open");
   const sheetCloseBtn = byId("store-sheet-close");
   const checkoutStatus = byId("store-checkout-status");
+  const categoryMenu = byId("store-category-menu");
+
+  const filterPanel = byId("catalog-filter-panel");
+  if (filterPanel && window.matchMedia) {
+    const desktopFilters = window.matchMedia("(min-width: 761px)");
+    filterPanel.open = desktopFilters.matches;
+    desktopFilters.addEventListener("change", event => { filterPanel.open = event.matches; });
+    const revealCurrentCategory = () => {
+      if (!filterPanel.open) return;
+      const list = filterPanel.querySelector(".catalog-category-nav ul");
+      const selected = list?.querySelector("[aria-current]");
+      if (selected) {
+        list.scrollTop += selected.getBoundingClientRect().top - list.getBoundingClientRect().top
+          - (list.clientHeight - selected.offsetHeight) / 2;
+      }
+    };
+    filterPanel.addEventListener("toggle", revealCurrentCategory);
+    revealCurrentCategory();
+  }
+
+  const catalogForm = byId("catalog-filter-form");
+  if (catalogForm) {
+    const minimum = catalogForm.elements.namedItem("min_price");
+    const maximum = catalogForm.elements.namedItem("max_price");
+    const validatePrices = () => {
+      const invalidRange = minimum.value !== "" && maximum.value !== "" &&
+        Number(minimum.value) > Number(maximum.value);
+      maximum.setCustomValidity(invalidRange ? "최고 가격은 최저 가격 이상으로 입력해 주세요." : "");
+    };
+    minimum.addEventListener("input", validatePrices);
+    maximum.addEventListener("input", validatePrices);
+    validatePrices();
+    const sort = catalogForm.elements.namedItem("sort");
+    sort?.addEventListener("change", () => catalogForm.requestSubmit());
+  }
 
   function rememberRequests() {
     if (window.Deskroom.queueScopeCurrent?.() === false) return;
@@ -149,11 +189,15 @@
   }
 
   function updateShippingAndSticky(total, quantity) {
-    const applyKrwShipping = !historicalCatalog && currentCart.items.every(item =>
+    const priceUnits = currentCart.items.map(item =>
       (currentCart.line_details?.[item.product_id]?.price_unit
-        ?? products.get(item.product_id)?.price_unit ?? "") === "원"
+        ?? products.get(item.product_id)?.price_unit ?? "")
     );
+    const applyKrwShipping = !historicalCatalog && priceUnits.every(unit => unit === "원");
+    const dollarTotal = priceUnits.length
+      ? priceUnits.every(unit => unit === "" || unit === "USD" || unit === "$") : historicalCatalog;
     const summaryUnit = applyKrwShipping ? "원" : "";
+    const summaryPrefix = dollarTotal ? "$" : "";
     const remaining = applyKrwShipping ? Math.max(0, FREE_SHIPPING_THRESHOLD - total) : 0;
     const pct = applyKrwShipping ? Math.min(100, Math.round((total / FREE_SHIPPING_THRESHOLD) * 100)) : 0;
     const isFree = applyKrwShipping && total >= FREE_SHIPPING_THRESHOLD;
@@ -193,12 +237,14 @@
         : shippingFee === 0 ? "무료 (0원)" : "+" + won.format(shippingFee) + "원";
     }
     const finalTotalNode = byId("store-final-total");
-    if (finalTotalNode) finalTotalNode.textContent = won.format(finalTotal);
+    if (finalTotalNode) finalTotalNode.textContent = summaryPrefix + won.format(finalTotal);
+    const cartTotalNode = byId("store-cart-total");
+    if (cartTotalNode) cartTotalNode.textContent = summaryPrefix + won.format(total);
 
     const stickyQty = byId("store-sticky-qty");
     if (stickyQty) stickyQty.textContent = won.format(quantity);
     const stickyTotal = byId("store-sticky-total");
-    if (stickyTotal) stickyTotal.textContent = won.format(total) + summaryUnit;
+    if (stickyTotal) stickyTotal.textContent = summaryPrefix + won.format(total) + summaryUnit;
     const stickyShip = byId("store-sticky-shipping");
     if (stickyShip) {
       stickyShip.hidden = !applyKrwShipping;
@@ -214,6 +260,18 @@
     const price = detail ? detail.price : product?.price;
     const subtotal = detail ? detail.subtotal : (Number.isFinite(price) ? item.quantity * price : null);
     const row = element("li", "cart-item");
+    const thumbnail = element("span", "category-thumbnail");
+    const iconPath = [detail?.category_icon ?? product?.category_icon, document.body.dataset.defaultCategoryIcon]
+      .find(path => typeof path === "string" && /^category-icons\/[a-z0-9]+(?:-[a-z0-9]+)*\.svg$/.test(path));
+    if (iconPath) {
+      const icon = element("img", "category-icon");
+      icon.src = "/static/" + iconPath;
+      icon.alt = "";
+      icon.width = icon.height = 40;
+      icon.decoding = "async";
+      icon.loading = "lazy";
+      thumbnail.append(icon);
+    }
     const info = element("div", "cart-item-info");
     const top = element("div", "cart-item-top");
     const titleWrap = document.createElement("div");
@@ -223,7 +281,7 @@
     const hasPrice = Number.isFinite(price);
     const unit = detail?.price_unit ?? product?.price_unit ?? "";
     titleWrap.append(element("span", "cart-unit-price",
-      hasPrice ? "개당 " + won.format(price) + unit : "가격 정보 없음"));
+      hasPrice ? "개당 " + displayPrice(price, unit) : "가격 정보 없음"));
 
     const remove = element("button", "remove-line-btn", "담기 취소");
     remove.type = "button";
@@ -251,11 +309,11 @@
     inc.setAttribute("aria-label", name + " 수량 1 늘리기");
     stepper.append(dec, input, inc);
 
-    const linePrice = Number.isFinite(subtotal) ? won.format(subtotal) + unit : "가격 정보 없음";
+    const linePrice = Number.isFinite(subtotal) ? displayPrice(subtotal, unit) : "가격 정보 없음";
     controls.append(stepper, element("span", "cart-line-price", linePrice));
 
     info.append(top, controls);
-    row.append(info);
+    row.append(thumbnail, info);
     return row;
   }
 
@@ -292,7 +350,6 @@
     if (cartItems) {
       byId("store-cart-quantity").textContent = quantityText + "개";
       byId("store-clear-cart").hidden = cart.items.length === 0;
-      byId("store-cart-total").textContent = won.format(cart.total);
       const focus = cartFocus()
         || (document.activeElement === document.body ? options.focusTarget : null);
       cartItems.replaceChildren(...cart.items.map(cartLine));
@@ -408,11 +465,15 @@
     }
     rememberRequests();
     renderControls();
-    if (addStatus && detailState?.dataset.detailProduct === productId) {
+    if (addStatus && addStatus.dataset.productId === productId) {
       addStatus.textContent = "담는 중…";
     }
 
     const results = await Promise.all(sending.map(deliver));
+    if (!pageActive || window.Deskroom.queueScopeCurrent?.() === false) {
+      renderControls();
+      return;
+    }
     const failed = results.filter((result) => !result.ok);
     const added = results.filter((result) => result.ok && !result.replayed).length;
     let message;
@@ -430,11 +491,16 @@
 
     renderControls();
     notify(message);
-    if (addStatus && detailState?.dataset.detailProduct === productId) {
+    if (addStatus && addStatus.dataset.productId === productId) {
       const line = currentCart?.items.find((row) => row.product_id === productId);
       addStatus.textContent = failed.length
         ? message
-        : "장바구니에 이 상품이 " + (line ? line.quantity : 1) + "개 담겨 있습니다.";
+        : "담기 완료. 장바구니에 이 상품이 " + (line ? line.quantity : 1) + "개 담겨 있습니다. ";
+      if (!failed.length && addStatus.dataset.cartUrl) {
+        const cartLink = element("a", "add-status-link", "장바구니 가기");
+        cartLink.href = addStatus.dataset.cartUrl;
+        addStatus.append(cartLink);
+      }
     }
     publishSync({
       type: "cart:action",
@@ -693,6 +759,7 @@
   }
 
   document.addEventListener("click", (event) => {
+    if (categoryMenu?.open && !categoryMenu.contains(event.target)) categoryMenu.open = false;
     const buyButton = event.target.closest("[data-buy-product], [data-buy-cart]");
     if (buyButton) {
       void buy(buyButton);
@@ -712,6 +779,10 @@
   if (sheetCloseBtn) sheetCloseBtn.addEventListener("click", closeCartSheet);
   if (sheetBackdrop) sheetBackdrop.addEventListener("click", closeCartSheet);
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && categoryMenu?.open) {
+      categoryMenu.open = false;
+      categoryMenu.querySelector("summary")?.focus();
+    }
     if (event.key === "Escape" && cartSheet?.classList.contains("is-sheet-open")) {
       closeCartSheet();
     }
@@ -761,6 +832,7 @@
   window.Deskroom.onQueuesCleared?.(() => {
     pending.clear();
     inFlight.clear();
+    if (addStatus) addStatus.replaceChildren();
     cartGeneration++;
     renderControls();
     if (pageActive && window.Deskroom.queueScopeCurrent?.() === false) {

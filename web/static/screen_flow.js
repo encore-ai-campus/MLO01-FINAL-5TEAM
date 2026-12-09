@@ -680,7 +680,7 @@
     }
     active = false;
     pageOpened = false;
-    window.Deskroom.screenRecommendations?.close();
+    window.Deskroom.screenRecommendations?.close({ preservePopular: true });
     window.clearTimeout(retryTimer);
     purchaseWait?.cancel();
   });

@@ -1,4 +1,4 @@
-{% load humanize %}
+{% load humanize static %}
 <section id="store-cart-panel" class="cart-panel" aria-labelledby="store-cart-title" tabindex="-1">
   <div class="cart-list-box">
     <div class="cart-heading">
@@ -41,11 +41,12 @@
       <ul id="store-cart-items" class="cart-items" aria-label="담은 상품"{% if not cart_lines %} hidden{% endif %}>
         {% for line in cart_lines %}
         <li class="cart-item">
+          <span class="category-thumbnail"><img class="category-icon" src="{% static line.product.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
           <div class="cart-item-info">
             <div class="cart-item-top">
               <div>
-                <a class="cart-item-name" href="{% url 'store-product' line.product.id %}">{{ line.product.label }}</a>
-                <span class="cart-unit-price">{% if line.product.price != None %}개당 {{ line.product.price|intcomma }}{{ line.product.price_unit }}{% else %}가격 정보 없음{% endif %}</span>
+                <a class="cart-item-name" href="{% url 'store-product' line.product.id %}{{ time_query }}">{{ line.product.label }}</a>
+                <span class="cart-unit-price">{% if line.product.price != None %}개당 {% if line.product.price_unit != '원' %}${% endif %}{{ line.product.price|intcomma }}{% if line.product.price_unit == '원' %}원{% endif %}{% else %}가격 정보 없음{% endif %}</span>
               </div>
               <button class="remove-line-btn" type="button" data-remove="{{ line.product.id }}">담기 취소</button>
             </div>
@@ -55,7 +56,7 @@
                 <input class="qty-input" type="number" min="0" max="99" value="{{ line.quantity }}" data-qty-input="{{ line.product.id }}" aria-label="{{ line.product.label }} 수량">
                 <button class="qty-btn" type="button" data-inc="{{ line.product.id }}" aria-label="{{ line.product.label }} 수량 1 늘리기">+</button>
               </div>
-              <span class="cart-line-price">{% if line.subtotal != None %}{{ line.subtotal|intcomma }}{{ line.product.price_unit }}{% else %}가격 정보 없음{% endif %}</span>
+              <span class="cart-line-price">{% if line.subtotal != None %}{% if line.product.price_unit != '원' %}${% endif %}{{ line.subtotal|intcomma }}{% if line.product.price_unit == '원' %}원{% endif %}{% else %}가격 정보 없음{% endif %}</span>
             </div>
           </div>
         </li>
@@ -74,7 +75,7 @@
     <div class="cart-summary-breakdown">
       <div class="summary-row">
         <span>총 상품금액</span>
-        <strong><span id="store-cart-total">{{ cart_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
+        <strong><span id="store-cart-total">{{ shipping.summary_prefix }}{{ cart_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
       </div>
       <div id="store-shipping-row" class="summary-row"{% if not shipping.apply_krw_shipping %} hidden{% endif %}>
         <span>총 배송비</span>
@@ -82,7 +83,7 @@
       </div>
       <div class="cart-total">
         <span>총 결제예정금액</span>
-        <strong><span id="store-final-total">{{ shipping.final_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
+        <strong><span id="store-final-total">{{ shipping.summary_prefix }}{{ shipping.final_total|intcomma }}</span><span class="currency" data-cart-summary-unit>{{ shipping.summary_unit }}</span></strong>
       </div>
     </div>
 

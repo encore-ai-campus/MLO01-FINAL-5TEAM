@@ -17,6 +17,7 @@ from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, 
 from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
+from detail_recommendations import recommend_detail
 from conversion_model import conversion_resources
 from conversion_predictions import router as conversion_router
 from online_features import (
@@ -47,6 +48,7 @@ class RecommendationInput(BaseModel):
     model_config = ConfigDict(extra='allow')
     source: Literal['web', 'replay', 'loadtest'] = 'web'
     popular_only: bool = Field(default=False, strict=True)
+    request_purpose: Literal['home_popular'] | None = None
     session_id: str | None = None
     raw_session_id: str | None = Field(default=None, min_length=1, max_length=256)
     user_id: str | None = Field(default=None, min_length=1, max_length=256)
@@ -63,6 +65,14 @@ class RecommendationInput(BaseModel):
     replay_at: AwareDatetime | None = Field(
         default=None, validation_alias=AliasChoices('replay_at', 'replay_clock_at', 'replay_time_utc'),
     )
+
+
+class DetailRecommendationInput(RecommendationInput):
+    last_purchase_position: ActionPosition | None = None
+    source: Literal['web'] = 'web'
+    page: Literal['detail']
+    current_product_id: int = Field(gt=0, lt=2**63, strict=True)
+    raw_session_id: str = Field(pattern=r'^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 
 
 class RequestTiming:
@@ -196,6 +206,16 @@ def _fallback(request, reason):
                 result['session_id'] = sid
             if 'feature_record' in snapshot:
                 result['feature_record'] = snapshot['feature_record']
+    if getattr(request.state, 'detail_request', False):
+        # Never relax purchase exclusions or return popularity on a relation/store error.
+        excluded = {str(pid) for pid in context['excluded_ids']}
+        excluded.add(str(context['current_product_id']))
+        items = result['items'] if reason == FallbackReason.DETAIL_NO_NEIGHBORS else []
+        items = [row for row in items if str(row.get('product_id', row.get('item_id'))) not in excluded]
+        result['items'] = [{**row, 'rank': index} for index, row in enumerate(items, 1)]
+        result['recommendations'] = [str(row.get('product_id', row.get('item_id'))) for row in items]
+        if reason != FallbackReason.DETAIL_NO_NEIGHBORS:
+            result['status'] = 'unavailable'
     request.state.result_reason = reason
     request.state.fallback_reason = reason
     request.state.is_fallback = True
@@ -213,6 +233,10 @@ def _fallback(request, reason):
 async def _personalized(request, bundle, payload, deadline, permit, *, read, interests, rank):
     state = request.app.state
     snapshot = await read(request, payload, bundle)
+    snapshot['screen_related_only'] = bool(
+        payload.get('source', 'web') == 'web' and payload.get('raw_session_id')
+        and payload.get('page') in ('home', 'list')
+    )
     request.state.session_snapshot = snapshot
     _observe_clock(state, payload, snapshot)
     ids = interests(snapshot)
@@ -244,7 +268,7 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
         if 'items' in ranked:
             visible = [item for item in ranked['items'] if str(item['item_id']) not in hidden]
             ranked['items'] = [{**item, 'rank': index} for index, item in enumerate(visible, 1)]
-    if not ranked.get('recommendations'):
+    if not ranked.get('recommendations') and ranked.get('recommendation_basis') != 'product_relations':
         return _fallback(request, FallbackReason.NO_RECOMMENDATIONS)
     if 'limit' in payload:
         limit = payload['limit']
@@ -272,33 +296,56 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
             extras['feature_record'] = snapshot['feature_record']
         if extras:
             ranked = {**ranked, **extras}
+    if isinstance(snapshot, dict):
+        ranked = {**ranked, 'recent_viewed_products': list(dict.fromkeys(
+            str(pid) for pid in snapshot.get('recent_viewed_products', ())
+        ))[:20]}
     return {**ranked, 'request_id': request.state.request_id, 'status': 'ok', 'is_fallback': False}
 
 
 async def recommend(request: Request, _auth: Annotated[None, Depends(authenticate)]):
     state = request.app.state
     request.state.payload = {}
+    request.state.request_purpose = None
+    request.state.detail_request = request.url.path == '/internal/recommendations/detail'
     deadline = request.state.started_at + state.request_timeout
     try:
         async with asyncio.timeout_at(deadline):
-            # Pin at authenticated request entry. This is one in-memory reference, with no I/O.
+            raw = await request.body()
+            try:
+                payload = (
+                    (DetailRecommendationInput if request.state.detail_request else RecommendationInput)
+                    .model_validate_json(raw).model_dump(exclude_unset=True) if raw else {}
+                )
+            except ValidationError as exc:
+                raise HTTPException(422, 'Invalid recommendation request') from exc
+            request.state.payload = payload
+            purpose = payload.get('request_purpose')
+            if purpose is not None:
+                if (request.state.detail_request or payload.get('page') != 'home'
+                        or payload.get('popular_only') is not True
+                        or payload.get('source', 'web') != 'web' or not payload.get('raw_session_id')):
+                    raise HTTPException(422, 'Invalid home popularity context')
+                request.state.request_purpose = purpose
+            # Retain validated purpose before any setup/clock/early fallback.
+            # One in-memory model snapshot remains pinned for the whole request.
             registry = getattr(state, 'request_bundles', None)
             try:
                 bundle = registry.pin() if registry is not None else None
             except BundleUnavailable:
                 bundle = None
             request.state.recommendation_bundle = bundle
-            raw = await request.body()
-            try:
-                payload = (
-                    RecommendationInput.model_validate_json(raw).model_dump(exclude_unset=True) if raw else {}
-                )
-            except ValidationError as exc:
-                raise HTTPException(422, 'Invalid recommendation request') from exc
-            request.state.payload = payload
             _observe_clock(state, payload)
             if payload.get('clock_failure_reason') == 'redis_timeout':
                 return _fallback(request, FallbackReason.REDIS_TIMEOUT)
+            if request.state.detail_request:
+                if not raw:
+                    raise HTTPException(422, 'Detail product context required')
+                if bundle is None:
+                    return _fallback(request, FallbackReason.BUNDLE_UNAVAILABLE)
+                return await _while_connected(request, recommend_detail(
+                    request, bundle, payload,
+                ))
             if payload.get('popular_only'):
                 return _fallback(request, FallbackReason.SCREEN_REQUESTED_POPULAR)
             if bundle is None:
@@ -316,6 +363,14 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
     except ClientDisconnect:
         request.state.result_reason = 'client_disconnected'
         return Response(status_code=499)
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        if not request.state.detail_request:
+            raise
+        return _fallback(request, FallbackReason.DETAIL_INPUTS_UNAVAILABLE)
+    except OnlineFeatureReadError:
+        if not request.state.detail_request:
+            raise
+        return _fallback(request, FallbackReason.FEATURE_STORE_UNAVAILABLE)
     except PersonalizationSkipped as exc:
         return _fallback(request, exc.reason)
     except RedisTimeoutError:
@@ -415,6 +470,7 @@ def create_app(lifespan=serving_lifespan):
     app.add_api_route('/internal/model-version/{name}', model_version, methods=['GET'],
                       dependencies=[Depends(authenticate)])
     app.add_api_route('/internal/recommendations', recommend, methods=['POST'])
+    app.add_api_route('/internal/recommendations/detail', recommend, methods=['POST'])
     app.add_api_route('/metrics', metrics_endpoint, methods=['GET'])
     return app
 

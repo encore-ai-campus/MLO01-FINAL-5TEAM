@@ -46,7 +46,7 @@ class Element {
     this._disabled = Boolean(value);
     if (this._disabled && this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
   }
-  get textContent() { return this._text ?? this.children.map(child => child.textContent).join(""); }
+  get textContent() { return (this._text ?? "") + this.children.map(child => child.textContent).join(""); }
   set textContent(value) { this.replaceChildren(); this._text = String(value); }
   get valueAsNumber() { return this.value.trim() === "" ? NaN : Number(this.value); }
   get validity() {
@@ -82,7 +82,6 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   append(...nodes) {
-    this._text = undefined;
     for (const node of nodes) { node.parentElement = this; this.children.push(node); }
   }
   replaceChildren(...nodes) {
@@ -117,7 +116,8 @@ function snapshot(products, quantities, revision = 3) {
   const items = products.filter(row => quantities[row.id] > 0).map(row => ({ product_id: row.id, quantity: quantities[row.id] }));
   const details = Object.fromEntries(items.map(item => {
     const row = products.find(row => row.id === item.product_id);
-    return [row.id, { label: row.label, price: row.price, price_unit: row.price_unit, subtotal: row.price * item.quantity }];
+    return [row.id, { label: row.label, category_icon: row.category_icon,
+      price: row.price, price_unit: row.price_unit, subtotal: row.price * item.quantity }];
   }));
   return { revision, quantity: items.reduce((sum, row) => sum + row.quantity, 0),
     total: items.reduce((sum, row) => sum + details[row.product_id].subtotal, 0), items, line_details: details };
@@ -128,7 +128,8 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
   authState = "anon", replayStatus = "replaying", replayRunId = "fixture-run",
   scopeObservedAt = replayStatus === "clock_unavailable" ? "" : nextScopeObservation(),
   localData = {}, sessionData = {}, localArea = null, sessionArea = null, postStatus = 200,
-  extraScripts = [], holdScope = false, initialHistory = {}, withAddButton = false } = {}) {
+  extraScripts = [], holdScope = false, initialHistory = {}, withAddButton = false,
+  defaultCategoryIcon = "category-icons/package.svg" } = {}) {
   const documentHandlers = new Map(), windowHandlers = new Map();
   function listen(handlers, type, callback) {
     if (!handlers.has(type)) handlers.set(type, new Set());
@@ -144,7 +145,7 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
   };
   document.body = new Element(document, "body");
   document.body.dataset = { screen: "cart", session, authState, replayStatus, replayRunId,
-    scopeObservedAt, historicalCatalog: String(historicalCatalog), catalogAt,
+    scopeObservedAt, historicalCatalog: String(historicalCatalog), catalogAt, defaultCategoryIcon,
     viewUrl: "/api/behavior/view/", purchaseUrl: "/api/behavior/purchase/" };
   document.activeElement = document.body;
   const add = (id, parent = document.body) => {
@@ -254,6 +255,51 @@ for (const value of ["0.5", "1e2", "-1", "100", "", " ", "abc", "900719925474099
   });
 }
 
+test("상세 담기 안내는 요청 중 링크를 숨기고 성공한 경우에만 담기 완료와 장바구니 링크를 표시한다", async t => {
+  for (const postStatus of [200, 503]) await t.test(String(postStatus), async () => {
+    const app = await setup({ withAddButton: true, holdPost: true, postStatus });
+    const status = app.get("add-status");
+    status.dataset.productId = "1005160";
+    status.dataset.cartUrl = "/store/cart/?at=2019-11-01T00%3A00%3A00Z";
+    assert.equal(status.querySelector("a"), null);
+    app.dispatchDocument("click", { target: app.get("store-add-1005160") });
+    await setImmediate();
+    assert.equal(app.posts.length, 1);
+    assert.equal(status.textContent, "담는 중…");
+    assert.equal(status.querySelector("a"), null);
+    app.release();
+    await setImmediate(); await setImmediate();
+    if (postStatus === 200) {
+      assert.match(status.textContent, /담기 완료/);
+      assert.equal(status.querySelector("a").textContent, "장바구니 가기");
+      assert.equal(status.querySelector("a").href, status.dataset.cartUrl);
+      assert.equal(status.querySelectorAll("a").length, 1);
+      await app.window.Deskroom.clearQueues();
+      assert.equal(status.querySelector("a"), null);
+    } else {
+      assert.doesNotMatch(status.textContent, /담기 완료/);
+      assert.equal(status.querySelector("a"), null);
+    }
+  });
+});
+
+test("담기 요청 중 화면을 떠나거나 실행 범위가 끝나면 늦은 성공 응답으로 담기 완료 링크를 만들지 않는다", async t => {
+  for (const ending of ["pagehide", "scope"]) await t.test(ending, async () => {
+    const app = await setup({ withAddButton: true, holdPost: true });
+    const status = app.get("add-status");
+    status.dataset.productId = "1005160";
+    status.dataset.cartUrl = "/store/cart/";
+    app.dispatchDocument("click", { target: app.get("store-add-1005160") });
+    await setImmediate();
+    if (ending === "scope") await app.window.Deskroom.clearQueues();
+    else app.dispatchWindow("pagehide");
+    app.release();
+    await setImmediate(); await setImmediate();
+    assert.equal(Boolean(status.querySelector("a")), false);
+    assert.doesNotMatch(status.textContent, /담기 완료/);
+  });
+});
+
 test("수량 0은 삭제하고 정수 5는 실제 요청으로 저장한다", async t => {
   for (const [value, route] of [["0", "/api/cart/remove/"], ["5", "/api/cart/update/"]]) {
     await t.test(value, async () => {
@@ -267,18 +313,20 @@ test("수량 0은 삭제하고 정수 5는 실제 요청으로 저장한다", as
   }
 });
 
-function assertNeutral(app, total) {
+function assertNeutral(app, total, dollar = false) {
+  const prefix = dollar ? "$" : "";
   assert.equal(app.get("store-shipping-row").hidden, true);
   assert.equal(app.get("store-shipping-progress").hidden, true);
-  assert.equal(app.get("store-final-total").textContent, new Intl.NumberFormat("ko-KR").format(total));
+  assert.equal(app.get("store-final-total").textContent, prefix + new Intl.NumberFormat("ko-KR").format(total));
+  assert.equal(app.get("store-cart-total").textContent, prefix + new Intl.NumberFormat("ko-KR").format(total));
   assert.ok(app.document.querySelectorAll("[data-cart-summary-unit]").every(node => node.textContent === ""));
-  assert.doesNotMatch(app.get("store-sticky-total").textContent, /원/);
+  assert.equal(app.get("store-sticky-total").textContent, prefix + new Intl.NumberFormat("ko-KR").format(total));
 }
 
-test("원본 가격은 합계에 원화와 3000원 배송비를 붙이지 않는다", async () => {
+test("원본 가격은 달러 기호를 앞에 표시하고 원화 배송비를 붙이지 않는다", async () => {
   const row = product("1005160", 489.07, "");
   const app = await setup({ products: [row], quantities: { [row.id]: 1 }, historicalCatalog: true });
-  assertNeutral(app, 489.07);
+  assertNeutral(app, 489.07, true);
 });
 
 test("가격 0의 서버 스냅샷은 단가·소계를 가격 정보 없음으로 표시하고 합계에서 제외한다", async () => {
@@ -294,10 +342,10 @@ test("가격 0의 서버 스냅샷은 단가·소계를 가격 정보 없음으�
   const [missing, priced] = app.get("store-cart-items").children;
   assert.equal(missing.querySelector(".cart-unit-price").textContent, "가격 정보 없음");
   assert.equal(missing.querySelector(".cart-line-price").textContent, "가격 정보 없음");
-  assert.equal(priced.querySelector(".cart-unit-price").textContent, "개당 25");
-  assert.equal(priced.querySelector(".cart-line-price").textContent, "50");
-  assert.equal(app.get("store-cart-total").textContent, "50");
-  assertNeutral(app, 50);
+  assert.equal(priced.querySelector(".cart-unit-price").textContent, "개당 $25");
+  assert.equal(priced.querySelector(".cart-line-price").textContent, "$50");
+  assert.equal(app.get("store-cart-total").textContent, "$50");
+  assertNeutral(app, 50, true);
 });
 
 test("이력이 미확인인 상품은 오래된 화면 가격이나 누락된 상품 카드로 금액을 보충하지 않는다", async t => {
@@ -313,9 +361,9 @@ test("이력이 미확인인 상품은 오래된 화면 가격이나 누락된 �
       assert.equal(row.querySelector(".cart-item-name").textContent, "가격 미확인 상품");
       assert.equal(row.querySelector(".cart-unit-price").textContent, "가격 정보 없음");
       assert.equal(row.querySelector(".cart-line-price").textContent, "가격 정보 없음");
-      assert.equal(app.get("store-cart-total").textContent, "0");
+      assert.equal(app.get("store-cart-total").textContent, "$0");
       assert.doesNotMatch(row.textContent, /99,000/);
-      assertNeutral(app, 0);
+      assertNeutral(app, 0, true);
     });
   }
 });
@@ -343,10 +391,48 @@ test("예시 상품도 line_details의 이름·단가·소계를 우선 표시�
   assert.ok(app.document.querySelectorAll("[data-cart-summary-unit]").every(node => node.textContent === "원"));
 });
 
-test("원본 화면 표시가 없어도 빈 단위와 알 수 없는 단위는 배송 정책을 끈다", async t => {
+test("장바구니 아이콘은 현재 응답의 그림을 우선 표시하고 수량 변경 뒤에도 새 응답과 일치한다", async () => {
+  const products = [{ ...product(), category_icon: "category-icons/headphones.svg" }];
+  const app = await setup({ products, initialCart: {
+    revision: 3, quantity: 3, total: 300, items: [{ product_id: "1005160", quantity: 3 }],
+    line_details: { "1005160": { label: "표시명", price: 100, subtotal: 300, price_unit: "원",
+      category_icon: "category-icons/device-mobile.svg" } },
+  } });
+  const before = app.get("store-cart-items").querySelector("img");
+  assert.equal(before.src, "/static/category-icons/device-mobile.svg");
+  assert.equal(before.alt, "");
+  assert.equal(before.width, 40);
+  assert.equal(before.height, 40);
+  assert.equal(before.decoding, "async");
+  await app.quantity("4");
+  assert.equal(app.get("store-cart-items").querySelector("img").src, "/static/category-icons/headphones.svg");
+  assert.equal(app.get("store-cart-quantity").textContent, "4개");
+});
+
+test("장바구니는 외부·상위 경로·쿼리가 붙은 아이콘 대신 서버의 공통 그림을 표시한다", async () => {
+  const paths = ["https://example.com/icon.svg", "//example.com/icon.svg", "category-icons/../private.svg",
+    "category-icons/%2e%2e/a.svg", "category-icons/device-mobile.svg?x=1", "javascript:alert(1)", null];
+  const products = paths.map((category_icon, index) => ({ ...product(String(1005160 + index)), category_icon }));
+  const quantities = Object.fromEntries(products.map(row => [row.id, 1]));
+  const app = await setup({ products, quantities, defaultCategoryIcon: "category-icons/shopping-bag.svg" });
+  const icons = app.get("store-cart-items").querySelectorAll("img");
+  assert.equal(icons.length, products.length);
+  assert.ok(icons.every(icon => icon.src === "/static/category-icons/shopping-bag.svg"));
+});
+
+test("장바구니 아이콘과 기본 경로가 모두 잘못되면 이미지만 생략하고 상품 조작을 유지한다", async () => {
+  const app = await setup({ products: [{ ...product(), category_icon: "../wrong.svg" }],
+    defaultCategoryIcon: "https://example.com/a.svg" });
+  assert.equal(app.get("store-cart-items").querySelectorAll("img").length, 0);
+  assert.match(app.get("store-cart-items").textContent, /상품 1005160/);
+  await app.quantity("4");
+  assert.equal(app.get("store-cart-quantity").textContent, "4개");
+});
+
+test("원본 화면 표시가 없어도 빈 단위와 USD는 달러로 표시하고 원화 배송 정책을 끈다", async t => {
   for (const unit of ["", "USD"]) await t.test(unit || "blank", async () => {
     const row = product("1005160", 100, unit);
-    const app = await setup({ products: [row], quantities: { [row.id]: 1 } }); assertNeutral(app, 100);
+    const app = await setup({ products: [row], quantities: { [row.id]: 1 } }); assertNeutral(app, 100, true);
   });
 });
 

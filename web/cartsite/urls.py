@@ -16,7 +16,7 @@ urlpatterns = [
     path("store/products/<slug:product_id>/", storefront.detail, name="store-product"),
     path("store/cart/", storefront.cart, name="store-cart"),
     path("store/complete/<uuid:checkout_id>/", storefront.complete, name="store-complete"),
-    path("", RedirectView.as_view(pattern_name="store-catalog", permanent=False)),
+    path("", RedirectView.as_view(pattern_name="store-home", permanent=False)),
     path("api/cart/", views.cart_detail, name="cart-detail"),
     path("api/screen/csrf/", views.csrf_token, name="screen-csrf"),
     path("api/behavior/view/", record_behavior, name="screen-view"),

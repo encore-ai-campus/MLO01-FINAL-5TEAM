@@ -20,6 +20,7 @@ from serving_tasks import FALLBACK_REASONS
 DURATION_BUCKETS = (0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0, 2.5, 5.0)
 TRACKED_ENDPOINTS = {
     '/internal/recommendations': 'recommendations',
+    '/internal/recommendations/detail': 'recommendations',
     '/internal/conversion-predictions': 'conversion_predictions',
 }
 VALID_SOURCES = frozenset({'web', 'replay', 'loadtest'})
@@ -81,13 +82,13 @@ class ServingMetrics:
         )
         self.recommendations_total = Counter(
             'rec_api_recommendations_total',
-            'Successful recommendation responses split by personalized or fallback mode and source.',
+            'Successful recommendation responses by mode and source, excluding validated home_popular requests.',
             ('mode', 'source'),
             registry=self.registry,
         )
         self.recommendation_fallbacks_total = Counter(
             'rec_api_recommendation_fallbacks_total',
-            'Successful fallback recommendation responses split by normalized reason.',
+            'Successful fallback recommendation responses by reason, excluding validated home_popular requests.',
             ('reason',),
             registry=self.registry,
         )
@@ -102,6 +103,11 @@ class ServingMetrics:
             status_class=status_class_label(status),
         ).observe(max(0.0, float(elapsed_seconds)))
         if endpoint != 'recommendations' or status != 200 or not isinstance(state, dict):
+            return
+        # This separately requested home shelf is intentional popularity, not
+        # a failed personalization attempt. Exclude both ratio counters while
+        # retaining the same HTTP latency labels and feedback is_fallback value.
+        if state.get('request_purpose') == 'home_popular':
             return
         source = source_label(state.get('payload'))
         is_fallback = state.get('is_fallback')

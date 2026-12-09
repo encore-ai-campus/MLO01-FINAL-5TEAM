@@ -155,7 +155,8 @@
   });
 
   const scopeKey = "deskroom.scope.v1";
-  const queuePrefixes = ["deskroom.views.v1.", "deskroom.feedback.v1.", "deskroom.recommendations.v1."];
+  const queuePrefixes = ["deskroom.views.v1.", "deskroom.feedback.v1.", "deskroom.recommendations.v1.",
+    "deskroom.recommendations.v2.", "deskroom.recommendations.v3."];
   const cartRequestsKey = "deskroom.cart.requests.v1";
   const knownReplayStates = new Set(["replaying", "operator_paused", "waiting_daily_batch", "no_replay"]);
   const resetHandlers = new Set();

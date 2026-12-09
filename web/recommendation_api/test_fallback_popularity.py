@@ -170,3 +170,19 @@ class FallbackPopularityTests(unittest.TestCase):
         with self.assertLogs("uvicorn.error", level="WARNING"):
             self.assertFalse(self.refresh("2019-11-01T00:00:00Z"))
         self.assertEqual(self.cache.recommend("r")["rec_model_version"], self.base_version)
+
+    def test_category_code_and_department_match_numeric_category_buckets(self):
+        notebook = self.cache.recommend("cat", category_key="computers.notebook", limit=5)
+        self.assertTrue(notebook["items"])
+        self.assertEqual(notebook["items"][0]["category_code"], "computers.notebook")
+
+        computers = self.cache.recommend("dept", category_key="computers", limit=10)
+        self.assertTrue(computers["items"])
+        self.assertTrue(all(
+            (item.get("category_code") or "").startswith("computers.")
+            for item in computers["items"][:5]
+        ))
+
+        other = self.cache.recommend("other", category_key="other", limit=5)
+        self.assertTrue(other["items"])
+        self.assertIsNone(other["items"][0]["category_code"])

@@ -1,10 +1,13 @@
 {% extends "store_base.html" %}
-{% block title %}상품 목록{% endblock %}
+{% block title %}{{ category_title|default:'전체 상품' }}{% endblock %}
 {% block structured_data %}{% if json_ld %}<script type="application/ld+json">{{ json_ld }}</script>{% endif %}{% endblock %}
 {% block content %}
 <section class="store-catalog" aria-labelledby="store-catalog-heading">
-  <div class="catalog-header"><h1 id="store-catalog-heading">상품 목록</h1></div>
+  {% if not catalog_unavailable %}
+  {% include "_store_catalog_results.html" with include_recommendations=True %}
+  {% else %}
+  <div class="catalog-header"><h1 id="store-catalog-heading">{{ category_title|default:'전체 상품' }}</h1></div>
   {% include "_store_recommendation_shelf.html" %}
-  {% if not catalog_unavailable %}{% include "_store_catalog_results.html" %}{% endif %}
+  {% endif %}
 </section>
 {% endblock %}

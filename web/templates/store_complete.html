@@ -1,12 +1,18 @@
-{% extends "store_base.html" %}{% load humanize %}
+{% extends "store_base.html" %}{% load humanize static %}
 {% block title %}구매 완료{% endblock %}
 {% block content %}
 <h1 class="page-heading">구매가 완료되었습니다</h1>
 <p>결제 없이 진행된 구매입니다.</p>
 <ul class="receipt-items" aria-label="구매한 상품">
   {% for item in receipt.items %}
-  <li><strong>{% firstof item.brand_display item.brand item.product_id %}</strong>
-    <span>{% if item.price != None %}{{ item.price|intcomma }}{{ item.price_unit }}{% else %}가격 정보 없음{% endif %} · {{ item.quantity }}개</span>
+  <li>
+    <span class="category-thumbnail"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+    <div class="receipt-item-info">
+      <strong>{% firstof item.label item.brand_display item.brand item.product_id %}</strong>
+      <span class="product-meta">{{ item.category_display }}</span>
+      <span class="product-number">상품 #{{ item.product_id }}</span>
+      <span>{% if item.price != None %}{% if item.price_unit != '원' %}${% endif %}{{ item.price|intcomma }}{% if item.price_unit == '원' %}원{% endif %}{% else %}가격 정보 없음{% endif %} · {{ item.quantity }}개</span>
+    </div>
   </li>
   {% endfor %}
 </ul>
