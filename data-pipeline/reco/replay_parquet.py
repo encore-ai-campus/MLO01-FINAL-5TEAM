@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 from collections import deque
@@ -188,6 +189,8 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
     count = 0
     end_reason = 'source_exhausted'
     restored = None
+    if redis_status is not None:
+        redis_status.assert_run_available()
     if redis_status is not None and getattr(redis_status, 'remote_resume', False):
         restored = redis_status.prepare_remote_replay(source, speed, start, end)
     restored_at = utc_time(restored['boundary_time_utc']).timestamp() if restored else None
@@ -256,16 +259,42 @@ def utc_time(value):
     return parsed.astimezone(timezone.utc)
 
 
+def validate_replay_runtime_options(args):
+    """Validate direct CLI/API calls before creating Kafka/Redis clients."""
+    remote = getattr(args, 'remote_control', False)
+    continuous = getattr(args, 'no_day_pause', False)
+    if remote and continuous:
+        raise ValueError('Choose --no-day-pause or --remote-control')
+    run_id = getattr(args, 'replay_run_id', None)
+    explicit_clock_url = (getattr(args, 'redis_clock_url', None) or
+                          os.getenv('REPLAY_REDIS_CLOCK_URL') or '').strip()
+    sentinels = os.getenv('DATA06_REDIS_SENTINELS', '').strip()
+    master = os.getenv('DATA06_REDIS_SENTINEL_MASTER', '').strip()
+    clock_requested = bool(remote or continuous or run_id or explicit_clock_url)
+    url = explicit_clock_url or (os.getenv('DATA06_REDIS_URL', '').strip() if clock_requested else '')
+    if clock_requested:
+        if not isinstance(run_id, str) or not re.fullmatch('[a-z0-9-]+', run_id) or run_id == 'current':
+            raise ValueError('Replay clock modes require a valid --replay-run-id')
+        if bool(sentinels) != bool(master):
+            raise ValueError('Redis Sentinel requires both endpoints and master name')
+        if not url and not (sentinels and master):
+            raise ValueError('Replay clock modes require an explicit Redis URL or complete Sentinel configuration')
+        if not (getattr(args, 'interactive', False) or remote or continuous):
+            raise ValueError('Redis replay clock requires interactive, remote-control or no-day-pause mode')
+    if remote and getattr(args, 'interactive', False):
+        raise ValueError('Remote control cannot use --interactive')
+    return url or None, run_id, clock_requested
+
+
 def replay_to_kafka(args):
+    clock_url, run_id, clock_requested = validate_replay_runtime_options(args)
     from confluent_kafka import KafkaException, Producer
 
     retention = getattr(args, 'decision_id_retention_seconds', None)
     validate_replay_speed(args.speed, retention)
     if args.kafka_in_flight < 1:
         raise ValueError('Kafka in-flight queue must be positive')
-    producer = Producer({'bootstrap.servers': args.kafka_bootstrap, 'acks': 'all', 'enable.idempotence': True,
-                         'partitioner': 'murmur2_random',
-                         'linger.ms': 5 if args.kafka_in_flight > 1 else 0, 'delivery.timeout.ms': 30000})
+    producer = None
     pending = deque()
     acknowledged_positions = {}
     redis_status = None
@@ -294,26 +323,12 @@ def replay_to_kafka(args):
         if len(pending) >= args.kafka_in_flight:
             await_delivery()
 
-    clock_url, run_id = getattr(args, 'redis_clock_url', None), getattr(args, 'replay_run_id', None)
     remote_resume = getattr(args, 'remote_control', False)
     no_day_pause = getattr(args, 'no_day_pause', False)
-    if remote_resume and no_day_pause:
-        raise ValueError('Choose --no-day-pause or --remote-control')
-    if remote_resume and (not run_id or args.interactive):
-        raise ValueError('Remote batch resume requires a run ID and no --interactive')
-    if clock_url or run_id:
-        if not (run_id and (args.interactive or remote_resume or no_day_pause) and (clock_url or os.getenv('DATA06_REDIS_SENTINELS'))):
-            raise ValueError('Redis replay clock requires a run ID, Redis URL and interactive control')
+    if clock_requested:
         from data06.redis_connection import connect_redis
         from data06.tool_kafka import open_consumer, topic_bounds
         from reco.replay_status import RedisReplayStatus
-
-        consumer = open_consumer(args.kafka_bootstrap)
-        try:
-            acknowledged_positions.update({str(partition): end for partition, (_, end) in
-                                           topic_bounds(consumer, args.kafka_topic).items()})
-        finally:
-            consumer.close()
 
         def positions():
             while pending:
@@ -324,10 +339,24 @@ def replay_to_kafka(args):
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             client.close()
             raise ValueError('Replay clock requires Redis logical DB 0')
-        redis_status = RedisReplayStatus(client, run_id, positions,
-                                        remote_resume=remote_resume, behavior_topic=args.kafka_topic,
-                                        no_day_pause=no_day_pause)
+        try:
+            redis_status = RedisReplayStatus(client, run_id, positions,
+                                            remote_resume=remote_resume, behavior_topic=args.kafka_topic,
+                                            no_day_pause=no_day_pause)
+            redis_status.assert_run_available()
+            consumer = open_consumer(args.kafka_bootstrap)
+            try:
+                acknowledged_positions.update({str(partition): end for partition, (_, end) in
+                                               topic_bounds(consumer, args.kafka_topic).items()})
+            finally:
+                consumer.close()
+        except BaseException:
+            client.close()
+            raise
     try:
+        producer = Producer({'bootstrap.servers': args.kafka_bootstrap, 'acks': 'all', 'enable.idempotence': True,
+                             'partitioner': 'murmur2_random',
+                             'linger.ms': 5 if args.kafka_in_flight > 1 else 0, 'delivery.timeout.ms': 30000})
         count = replay(args.source, None, args.speed, args.max_events, args.start, args.end,
                        args.interactive, sink=send, decision_id_retention_seconds=retention,
                        redis_status=redis_status)
@@ -336,7 +365,8 @@ def replay_to_kafka(args):
         log({'stage': 'kafka_acknowledged', 'emitted': count})
         return count
     finally:
-        producer.flush(30)
+        if producer is not None:
+            producer.flush(30)
         if redis_status is not None:
             redis_status.client.close()
 
@@ -378,6 +408,10 @@ if __name__ == '__main__':
     if args.kafka_bootstrap:
         if not args.kafka_topic:
             parser.error('--kafka-bootstrap requires --kafka-topic')
+        try:
+            validate_replay_runtime_options(args)
+        except ValueError as error:
+            parser.error(str(error))
         replay_to_kafka(args)
     else:
         replay(args.source, args.output, args.speed, args.max_events, args.start, args.end, args.interactive,
