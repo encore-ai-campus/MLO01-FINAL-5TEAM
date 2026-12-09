@@ -17,7 +17,7 @@ def main():
     p.add_argument('--attempt',type=int,default=1)
     p.add_argument('--start',action='store_true')
     a=p.parse_args()
-    if not a.run_id or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',a.run_id):p.error('Valid --run-id or DATA_PUBLICATION_RUN_ID required')
+    if not a.run_id or not re.fullmatch(r'[a-z0-9-]{1,63}',a.run_id) or a.run_id=='current':p.error('Run ID must be 1-63 lowercase letters, digits or hyphens; current is reserved')
     run=a.run_id
     root=a.work_root or '/state/batch/'+run
     for path in (root,a.october_path):
