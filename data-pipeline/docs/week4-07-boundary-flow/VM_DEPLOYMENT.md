@@ -13,3 +13,7 @@
 - This verification did not start a new rehearsal or full-November replay, publish control signals to the production run, or measure throughput/end-to-end latency. Actual short replay plus daily-batch integration and the 12/11 speed decision remain separate checks.
 
 The runtime source commit stays `293a40c`; a later PR commit adds only these deployment documents/receipts. See `verification/vm-deployment.json` for the measured results.
+
+## Follow-up release
+
+The 12:24 startup-guard requests are now deployed from code commit `7ebbe93` as `pipeline-sync-20261209-7ebbe93`. See `START_GUARDS.md` and `verification/vm-start-guards.json`. The earlier release/161-key snapshot above is historical; the follow-up snapshot is 136 keys before/after with zero changes. No full replay or new common replay clock was started.
