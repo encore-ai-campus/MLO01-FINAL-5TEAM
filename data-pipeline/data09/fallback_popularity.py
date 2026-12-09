@@ -66,7 +66,8 @@ def rank(frame, products):
 
 
 def build(spark, *, cutoff, processed_through, october, replay_run_id=None, revision=1,
-          generated_at=None, refined=None, delta_version=None, legacy_replay_source=None):
+          generated_at=None, refined=None, delta_version=None, legacy_replay_source=None,
+          strict_run_scope=False):
     if cutoff < REPLAY_START or cutoff.time() != datetime.min.time():
         raise ValueError('Cutoff must be a UTC day boundary on or after the replay start')
     if processed_through < cutoff:
@@ -88,6 +89,10 @@ def build(spark, *, cutoff, processed_through, october, replay_run_id=None, revi
         if refined is None or delta_version is None or delta_version < 0:
             raise ValueError('A pinned Delta table version is required after replay starts')
         rows = spark.read.format('delta').option('versionAsOf', delta_version).load(str(refined))
+        if 'replay_run_id' in rows.columns:
+            rows = rows.where(F.col('replay_run_id') == F.lit(replay_run_id))
+        elif strict_run_scope:
+            raise ValueError('Run-isolated Delta input requires replay_run_id')
         if 'judge_result' in rows.columns:
             rows = (rows.withColumn('status', F.when(F.col('judge_result') == 'passed', 'accepted')
                                    .otherwise(F.col('judge_result')))

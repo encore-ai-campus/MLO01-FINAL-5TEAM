@@ -1,0 +1,6 @@
+{
+  "command": "python -m unittest tests.test_publication_batch -v",
+  "passed": 11,
+  "failed": 0,
+  "requires_spark": false
+}
