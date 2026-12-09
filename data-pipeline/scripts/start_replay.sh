@@ -32,8 +32,12 @@ validate_replay_speed(float(sys.argv[1]), int(sys.argv[2]))
 ' "$replay_launch_speed" "$replay_launch_retention"
 
 echo "replay_launch mode=$1 speed=$replay_launch_speed retention_seconds=$replay_launch_retention" >&2
+extra_args=()
+if [ "${DATA06_REPLAY_OPERATOR_CONTROL:-0}" = 1 ]; then extra_args+=(--operator-control); fi
+if [ -n "${DATA06_REPLAY_START_UTC:-}" ]; then extra_args+=(--start "$DATA06_REPLAY_START_UTC"); fi
+if [ -n "${DATA06_REPLAY_END_UTC:-}" ]; then extra_args+=(--end "$DATA06_REPLAY_END_UTC"); fi
 exec python3 -u -m reco.replay_parquet "${REPLAY_PARQUET_PATH:-/input/events.parquet}" \
   --kafka-bootstrap "$KAFKA_BOOTSTRAP_SERVERS" --kafka-topic "$ACTION_TOPIC" \
   --kafka-user-key --kafka-in-flight 256 --speed "$replay_launch_speed" \
   --decision-id-retention-seconds "$replay_launch_retention" \
-  --replay-run-id "$RUN_ID" "$replay_mode_arg"
+  --replay-run-id "$RUN_ID" "$replay_mode_arg" "${extra_args[@]}"

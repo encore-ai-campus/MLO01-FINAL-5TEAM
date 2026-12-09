@@ -28,7 +28,7 @@ def prepare_replay_namespace(client, run_id):
 
 class RedisReplayStatus:
     def __init__(self, client, run_id, positions, *, interval=1.0, boundary_delay=6.0,
-                 remote_resume=False, behavior_topic=None, no_day_pause=False):
+                 remote_resume=False, behavior_topic=None, no_day_pause=False, operator_control=False):
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             raise ValueError('Replay status must use a connection fixed to Redis database 0')
         self.client = client
@@ -41,6 +41,8 @@ class RedisReplayStatus:
         if no_day_pause and not behavior_topic:
             raise ValueError('Continuous day boundaries require a behavior topic')
         self.no_day_pause = no_day_pause
+        self.operator_control_enabled = operator_control
+        self.operator_control = None
         self.last_event_time = None
         self.emitted = 0
         if remote_resume and (not behavior_topic or interval <= 0):
@@ -138,6 +140,9 @@ class RedisReplayStatus:
 
     def _initialize(self):
         prepare_replay_namespace(self.client, self.run_id)
+        if self.operator_control_enabled:
+            from reco.replay_control import OperatorControl
+            self.operator_control = OperatorControl(self.client, self.run_id)
         self.publish()
         self.thread = threading.Thread(target=self.heartbeat, daemon=True)
         self.thread.start()
@@ -171,6 +176,8 @@ class RedisReplayStatus:
     def heartbeat(self):
         try:
             while not self.finished.wait(self.interval):
+                if self.operator_control is not None:
+                    self.operator_control.poll(self.clock)
                 self.publish()
         except Exception as error:
             self.error = error

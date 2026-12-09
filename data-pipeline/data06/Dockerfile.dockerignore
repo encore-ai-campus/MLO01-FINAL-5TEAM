@@ -1,0 +1,16 @@
+**
+!data-pipeline/
+!data-pipeline/data06/
+!data-pipeline/data06/*.py
+!data-pipeline/data06/ivy.xml
+!data-pipeline/data06/requirements-runtime.txt
+!data-pipeline/data06/online_features/
+!data-pipeline/data06/online_features/*.py
+!data-pipeline/reco/
+!data-pipeline/reco/*.py
+!data-pipeline/scripts/
+!data-pipeline/scripts/start*.sh
+!libs/
+!libs/**
+**/__pycache__/
+**/*.pyc
