@@ -74,7 +74,7 @@ python -m ml.retraining.official_inputs --spec <공식자료_명세.json> --chec
 
 추천 명세의 `selection.last_training_event_utc`는 실제 순위 학습에 사용하는 그룹의 마지막 원본 세션 행동 시각이다. 후보에 정답 상품과 오답 상품이 모두 있는 요청만 해당한다. 정답이 없거나 후보에 정답이 없는 요청, 후보가 전부 정답인 요청은 학습 시각 계산에서 제외한다. 요청 시각이나 정답 확정 시각으로 대신 채우지 않는다.
 
-입력 준비 도구는 ML의 `recommendation_stages.rankable_event_time`으로 이 기준을 계산한다. `FrozenRecommendationInputs.training_input`은 기존 원본 이력을 읽어 학습·검증 후보를 재구성한 뒤, 실제 학습기와 같은 `checked_fit_timing`·`validate_training_time`으로 명세를 대조한다. 검증 구간에도 학습 가능한 그룹이 있어야 한다. 정답 확정 시각이 구간 종료 정각과 같으면 제외하며, 원본 행동 시각은 요청 시각 이상·정답 확정 시각 이하여야 한다.
+입력 준비 도구는 ML의 `recommendation_stages.rankable_event_time`으로 이 기준을 계산한다. `FrozenRecommendationInputs.training_input`은 기존 원본 이력을 읽어 학습·검증 후보를 재구성한 뒤, 실제 학습기와 같은 `checked_fit_timing`·`validate_training_time`으로 명세를 대조한다. 검증 구간에도 학습 가능한 그룹이 있어야 한다. 정답 확정 시각이 구간 종료 정각과 같은 행이 입력에 있으면 실행을 중단하며, 원본 행동 시각은 요청 시각 이상·정답 확정 시각 이하여야 한다.
 
 따라서 추천 학습 전 입력 검사는 후보 재구성에 필요한 시간·메모리를 사용한다. LightGBM 적합·관계표 생성·등록·현재 버전 전환은 수행하지 않는다. 이 검사의 시간을 순수 모델 학습 시간으로 기록하지 않는다. 실제 학습에서도 재구성 결과와 같은 기준을 다시 검사하고, 시각이 다르면 명세값과 계산값을 오류에 남겨 중단한다.
 
