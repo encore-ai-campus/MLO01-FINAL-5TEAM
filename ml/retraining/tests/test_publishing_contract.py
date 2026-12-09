@@ -1,7 +1,10 @@
 """Check ML task calls against the infra publisher; external services are mocked."""
 
 import importlib
+import json
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -92,6 +95,97 @@ class PublishingContractTests(unittest.TestCase):
         worker.train.assert_called_once()
         worker.switch.assert_not_called()
         self.assertEqual(release.call_count, 2)
+
+    def test_evidence_exception_before_adapter_defers_and_releases_own_candidate(self):
+        errors = (FileNotFoundError("missing evidence"), ValueError("checksum differs"),
+                  ValueError("different run"), KeyError("online_evidence"),
+                  TypeError("malformed evidence"))
+        for model in ("rec_model", "conversion_model"):
+            for error in errors:
+                with self.subTest(model=model, error=str(error)):
+                    spec, policy, training = self.inputs(model)
+                    training.serving_validation_passed.side_effect = error
+                    worker = self.publisher_type(training)
+                    publisher = Mock(bucket="test-bucket", registered=model)
+                    publisher.current.return_value = {}
+                    with patch("ml.trial_registry.candidate_lock") as lock, \
+                            patch("mlops.model_versions.configured_publisher", return_value=publisher):
+                        self.assertEqual(add_model_tasks(model, spec, quality(), policy, worker,
+                            release_candidate=worker.release_candidate), "defer")
+                    context = training.train.call_args.args[0]
+                    lock.assert_called_once_with("test-bucket", model, context["run_id"])
+                    publisher.release_owned_candidate.assert_called_once_with(context["run_id"], "synthetic-new")
+                    publisher.change.assert_not_called()
+                    training.register_candidate.assert_called_once()
+                    training.switch.assert_not_called()
+                    training.rollback.assert_not_called()
+
+    def test_evidence_defer_does_not_hide_candidate_release_failure(self):
+        for model in ("rec_model", "conversion_model"):
+            with self.subTest(model=model):
+                spec, policy, worker = self.inputs(model)
+                worker.serving_validation_passed.side_effect = FileNotFoundError("missing evidence")
+                release = Mock(side_effect=RuntimeError("registry unavailable"))
+                with self.assertRaisesRegex(RuntimeError, "registry unavailable"):
+                    add_model_tasks(model, spec, quality(), policy, worker, release_candidate=release)
+                release.assert_called_once()
+                worker.switch.assert_not_called()
+
+    def test_actual_workers_early_runtime_evidence_errors_reach_defer_and_release(self):
+        from ml.conversion_model.storage import digest, write_json
+        from ml.retraining.conversion_worker import ConversionWorker
+        from ml.retraining.recommendation_worker import RecommendationWorker
+        from ml.retraining.service_validation import ServiceValidation
+
+        for model in ("rec_model", "conversion_model"):
+            for fault in ("missing", "checksum", "different_run"):
+                with self.subTest(model=model, fault=fault), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    spec, policy, training = self.inputs(model)
+                    runtime_path = root / "runtime.json"
+                    record = {"run_id": spec["run_id"], "model": model,
+                              "current_version": spec["current_version"], "source": "deployed-input-probe",
+                              "status": "pass", "live_feature_version": "live-input", "checked_at_utc": "2026-01-01T00:00:00Z"}
+                    if fault == "different_run":
+                        record["run_id"] = "another-run"
+                    write_json(runtime_path, record)
+                    checker = ServiceValidation({"online_evidence": {
+                        "path": str(runtime_path), "sha256": digest(runtime_path)}})
+                    if fault == "missing":
+                        runtime_path.unlink()
+                    elif fault == "checksum":
+                        runtime_path.write_bytes(runtime_path.read_bytes() + b"\n")
+                    if model == "conversion_model":
+                        actual = object.__new__(ConversionWorker)
+                        actual.identity = Mock(return_value=(root, {"input_version": "live-input"}))
+                        actual.validation = checker
+                    else:
+                        actual = object.__new__(RecommendationWorker)
+                        actual.identity = Mock(return_value=(root, "training-identity"))
+                        (root / "publication.json").write_text(json.dumps({"feature_version": "live-input"}), encoding="utf-8")
+                        actual.inputs = Mock()
+                        actual.inputs.live_feature_version.side_effect = checker.live_feature_version
+                    training.serving_validation_passed.side_effect = actual.serving_validation_passed
+                    worker = self.publisher_type(training)
+                    publisher = Mock(bucket="test-bucket", registered=model)
+                    publisher.current.return_value = {}
+                    with patch("ml.trial_registry.candidate_lock"), \
+                            patch("mlops.model_versions.configured_publisher", return_value=publisher):
+                        self.assertEqual(add_model_tasks(model, spec, quality(), policy, worker,
+                            release_candidate=worker.release_candidate), "defer")
+                    publisher.release_owned_candidate.assert_called_once_with(spec["run_id"], "synthetic-new")
+                    publisher.change.assert_not_called()
+                    # Reproduces the failure before adapter entry.
+                    self.assertIsNone(checker.last_result)
+
+    def test_unexpected_programming_error_is_not_reclassified_as_evidence_defer(self):
+        spec, policy, worker = self.inputs("rec_model")
+        worker.serving_validation_passed.side_effect = AssertionError("programming error")
+        release = Mock()
+        with self.assertRaisesRegex(AssertionError, "programming error"):
+            add_model_tasks("rec_model", spec, quality(), policy, worker, release_candidate=release)
+        release.assert_not_called()
+        worker.switch.assert_not_called()
 
     def test_apply_retry_does_not_train_or_register_again(self):
         for model in ("rec_model", "conversion_model"):

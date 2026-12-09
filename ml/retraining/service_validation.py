@@ -122,8 +122,16 @@ class ServiceValidation:
             if inputs.get("features") != FEATURES:
                 raise ValueError("Expected the ordered 18 recommendation inputs")
             matrix = np.asarray([row["inputs"] for row in inputs["rows"]], dtype="float32")
-            if matrix.shape != (len(ids), len(FEATURES)) or np.isinf(matrix).any():
+            if matrix.shape != (len(ids), len(FEATURES)) or not np.isfinite(matrix).all():
                 raise ValueError("Invalid recommendation candidate input matrix")
+            # Match deployed reco.core: a missing price has distance 0 and
+            # missing flag 1. Never silently repair a probe or accept NaN inputs
+            # that the serving feature calculation cannot produce.
+            distance = matrix[:, FEATURES.index("price_distance")]
+            missing = matrix[:, FEATURES.index("price_missing")]
+            if (not np.isin(missing, (0, 1)).all() or (distance < 0).any()
+                    or (distance[missing == 1] != 0).any()):
+                raise ValueError("Recommendation price inputs differ from the service contract")
             scores = model.predict(matrix, num_threads=1)
         else:
             raise ValueError("Unknown probe model")

@@ -1,6 +1,7 @@
 """Read-only candidate/service contracts; no network, training, DB or registry writes."""
 
 import io
+import json
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -163,7 +164,7 @@ class ServiceValidationTests(unittest.TestCase):
         runtime = read_json(self.runtime_path)
         write_json(self.runtime_path, {**runtime, "model": "rec_model"})
         vector = [0.] * 18
-        vector[FEATURES.index("price_distance")] = None
+        vector[FEATURES.index("price_missing")] = 1.
         record = {"run_id": self.context["run_id"], "model": "rec_model",
                   "feature_version": "sequence-input-v1", "features": FEATURES,
                   "rows": [{"request_id": "same-request", "candidate_id": product, "inputs": vector}
@@ -173,6 +174,26 @@ class ServiceValidationTests(unittest.TestCase):
         self.native.predict.return_value = [.1, .2]
         result = self.checker.probe(self.context, self.native)
         self.assertEqual((result["requests"], result["scored_rows"]), (1, 2))
+        self.assertEqual(self.native.predict.call_args.args[0][0, FEATURES.index("price_distance")], 0)
+        self.assertEqual(self.native.predict.call_args.args[0][0, FEATURES.index("price_missing")], 1)
+        # Null/NaN and inconsistent flags must be rejected before prediction,
+        # including missing prices and observed prices.
+        for distance, missing in ((None, 1), (float("nan"), 1), (None, 0), (1., 1),
+                                  (-1., 0), (0., .5), (0., 2), (0., None)):
+            with self.subTest(distance=distance, missing=missing):
+                row = record["rows"][0]["inputs"]
+                row[FEATURES.index("price_distance")] = distance
+                row[FEATURES.index("price_missing")] = missing
+                # Deliberately malformed external JSON cannot be emitted by
+                # our strict writer; the reader must still reject it.
+                self.inputs_path.write_text(json.dumps(record), encoding="utf-8")
+                self.refresh()
+                self.native.predict.reset_mock()
+                with self.assertRaises(ValueError):
+                    self.checker.probe(self.context, self.native)
+                self.native.predict.assert_not_called()
+        vector[FEATURES.index("price_distance")] = 0.
+        vector[FEATURES.index("price_missing")] = 1.
         record["rows"][1]["candidate_id"] = "1"
         write_json(self.inputs_path, record)
         self.refresh()
