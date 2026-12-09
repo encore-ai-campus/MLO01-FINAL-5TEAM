@@ -65,7 +65,12 @@ def run_inputs(request, audit, targets):
             or type(audit.get("passed_checks")) is not int or audit["passed_checks"] != audit["evaluated_checks"]
             or type(audit.get("failed_checks")) is not int or audit["failed_checks"] != 0):
         raise ValueError("Quality audit missing, failed or incomplete")
-    if delta_versions(audit, source="Quality audit") != delta_versions(request, source="Training request"):
+    if request.get("input_format") is not None:
+        from ml.retraining.parquet_quality import gate_audit
+        checked = gate_audit(request)
+        if any(audit.get(key) != value for key, value in checked.items()):
+            raise ValueError("Quality audit differs from the verified official Parquet receipt")
+    elif delta_versions(audit, source="Quality audit") != delta_versions(request, source="Training request"):
         raise ValueError("Quality audit Delta tables or versions differ from the training request")
     if targets["T-RET-06"]["max_active_runs"] != 1:
         raise ValueError("Only one shared run may be active")
@@ -86,6 +91,8 @@ def run_inputs(request, audit, targets):
         raise ValueError("This task group accepts scheduled replay runs")
     if request["model"] == "rec_model":
         request = {**request, "code_version": training_commit(request)}
+        if request.get("evaluation_mode", "replay") != "replay":
+            recommendation_window({**request, "targets": targets}, request["evaluation_period_utc"])
     return {**request, "targets": targets}
 
 
@@ -102,12 +109,28 @@ def replay_identity(context, evidence):
 
 def validate_training_input(context, evidence):
     """Check the actual training selection before fitting; validation data is a separate selection."""
-    if (delta_versions(evidence) != context["delta_versions"]
+    if context.get("input_format") is not None:
+        from ml.retraining.parquet_quality import gate_audit
+        gate_audit(context)
+        if (evidence.get("source_files") != context["source_files"]
+                or evidence.get("quality_receipt") != context["quality_receipt"]
+                or evidence.get("delta_versions") not in (None, {})):
+            raise ValueError("Training input differs from the checked official Parquet source")
+        different_source = False
+    else:
+        different_source = delta_versions(evidence) != context["delta_versions"]
+    if (different_source
             or evidence.get("snapshot_id") != context["snapshot_id"]
             or not context.get("sample_version") or evidence.get("sample_version") != context["sample_version"]
             or type(evidence.get("sample_bps")) is not int or evidence["sample_bps"] != 200):
         raise ValueError("Training input differs from the frozen 2% snapshot")
     replay_identity(context, evidence)
+    if context.get("evaluation_mode") == "fixed_official":
+        fixed = context.get("fixed_input_sha256")
+        if (context.get("model") != "rec_model" or context.get("mode") != "demo"
+                or not isinstance(fixed, str) or not re.fullmatch(r"[0-9a-f]{64}", fixed)
+                or evidence.get("relation_data_version") != fixed):
+            raise ValueError("Fixed recommendation input differs from the pinned official manifest")
     cutoff = utc(context["cutoff_utc"])
     development_window(utc("2019-01-01T00:00:00Z"), cutoff)
     if utc(evidence["last_training_event_utc"]) >= cutoff:
@@ -122,6 +145,18 @@ def recommendation_window(context, period):
     start, end = development_window(*map(utc, period))
     if not utc(context["cutoff_utc"]) <= start < end:
         raise ValueError("Evaluation window overlaps fitted data or is empty")
+    evaluation_mode = context.get("evaluation_mode", "replay")
+    if evaluation_mode not in ("replay", "fixed_official"):
+        raise ValueError("Unknown recommendation evaluation mode")
+    if evaluation_mode == "fixed_official":
+        pinned = context.get("evaluation_period_utc")
+        checksum = context.get("fixed_input_sha256")
+        if (context.get("model") != "rec_model" or context["mode"] != "demo"
+                or not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+                or not isinstance(pinned, list) or len(pinned) != 2
+                or tuple(map(utc, pinned)) != (start, end)):
+            raise ValueError("Fixed official evaluation must match the pinned demo period and input manifest")
+        return start, end
     if context["mode"] == "demo":
         policy = context["targets"] if "targets" in context else load_targets()
         hours = policy["T-RET-07"]["demo_replay_hours"]

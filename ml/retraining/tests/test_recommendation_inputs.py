@@ -1,6 +1,6 @@
 """File adapter tests: real ML reconstruction/CF/ranker, synthetic frozen exports."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -165,6 +165,46 @@ class FrozenInputTests(unittest.TestCase):
                 pq.write_table(pa.table({"event_time_utc": pa.array([value], type=kind)}), self.root / "bad.parquet")
                 with self.assertRaisesRegex(ValueError, expected):
                     list(self.inputs.records(self.artifact("bad.parquet")))
+
+    def test_parquet_utc_tick_units_nulls_lists_and_large_ids_are_exact(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        for unit, scale in (("s", 1), ("ms", 1000), ("us", 1000000), ("ns", 1000000000)):
+            for zone in (None, "UTC", "Etc/UTC"):
+                with self.subTest(unit=unit, zone=zone):
+                    ticks = [-scale, 0, 1574000000 * scale, None]
+                    table = pa.table({
+                        "event_time_utc": pa.array(ticks, type=pa.timestamp(unit, tz=zone)),
+                        "source_row": pa.array([2**62 + 1, 0, 1, 2], type=pa.int64()),
+                        "eligible_purchase_ids": [["10", "20"], [], None, ["30"]],
+                        "price": [0., None, 12.5, 1.],
+                    })
+                    pq.write_table(table, self.root / "ticks.parquet")
+                    rows = list(self.inputs.records(self.artifact("ticks.parquet")))
+                    self.assertEqual([r["event_time_utc"] for r in rows],
+                        [(epoch - timedelta(seconds=1)).isoformat(), epoch.isoformat(),
+                         datetime.fromtimestamp(1574000000, timezone.utc).isoformat(), None])
+                    self.assertEqual(rows[0]["source_row"], 2**62 + 1)
+                    self.assertIs(type(rows[0]["source_row"]), int)
+                    self.assertEqual([r["eligible_purchase_ids"] for r in rows],
+                                     [["10", "20"], [], None, ["30"]])
+                    self.assertEqual([r["price"] for r in rows], [0., None, 12.5, 1.])
+
+    def test_parquet_utc_microseconds_preserved_and_negative_nanoseconds_rejected(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        expected = datetime(2019, 11, 17, 12, 34, 56, 123456, tzinfo=timezone.utc)
+        for unit in ("us", "ns"):
+            with self.subTest(unit=unit):
+                table = pa.table({"read_at_utc": pa.array([expected], type=pa.timestamp(unit, tz="UTC"))})
+                pq.write_table(table, self.root / "microseconds.parquet")
+                row, = self.inputs.records(self.artifact("microseconds.parquet"))
+                self.assertEqual(row["read_at_utc"], expected.isoformat())
+        pq.write_table(pa.table({"read_at_utc": pa.array([-1], type=pa.timestamp("ns", tz="UTC"))}),
+                       self.root / "negative-ns.parquet")
+        with self.assertRaisesRegex(ValueError, "nanosecond"):
+            list(self.inputs.records(self.artifact("negative-ns.parquet")))
 
     def test_parquet_does_not_invent_timezone_for_other_fields_or_relax_jsonl(self):
         import pyarrow as pa

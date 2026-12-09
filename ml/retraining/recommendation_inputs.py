@@ -55,6 +55,9 @@ class FrozenRecommendationInputs:
 
     def verify_inputs(self, context):
         """Recheck bytes at stage boundaries, including files whose parsed values are reused."""
+        if context.get("input_format") is not None:
+            from ml.retraining.parquet_quality import gate_audit
+            gate_audit(context)
         self.sample_users(context)
         for path, checksum in tuple(self._used_artifacts.items()):
             if file_sha(path) != checksum:
@@ -79,11 +82,32 @@ class FrozenRecommendationInputs:
             # Spark exports UTC timestamp columns without an Arrow timezone.
             # Interpret only explicitly named *_utc timestamp fields as UTC;
             # retain their instant and never rewrite the supplied Parquet.
-            utc_columns = [field.name for field in source.schema_arrow
-                           if field.name.endswith("_utc") and pa.types.is_timestamp(field.type)]
+            utc_columns = {field.name for field in source.schema_arrow
+                           if field.name.endswith("_utc") and pa.types.is_timestamp(field.type)}
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
             for batch in source.iter_batches(batch_size=8192):
-                for row in batch.to_pylist():
-                    for name in utc_columns:
+                columns, converted = {}, set()
+                for field, column in zip(batch.schema, batch.columns):
+                    if field.name in utc_columns and field.type.tz in (None, "UTC", "Etc/UTC"):
+                        # Arrow's scalar timezone conversion is expensive on monthly exports.
+                        # Preserve integer ticks exactly; never round sub-microsecond input.
+                        ticks = column.cast(pa.int64()).to_pylist()
+                        if field.type.unit == "ns":
+                            if any(value is not None and value % 1000 for value in ticks):
+                                raise ValueError("UTC Parquet timestamp has unsupported nanosecond precision")
+                            micros = [None if value is None else value // 1000 for value in ticks]
+                        else:
+                            scale = {"s": 1000000, "ms": 1000, "us": 1}[field.type.unit]
+                            micros = [None if value is None else value * scale for value in ticks]
+                        columns[field.name] = [None if value is None else
+                            (epoch + timedelta(microseconds=value)).isoformat() for value in micros]
+                        converted.add(field.name)
+                    else:
+                        # Retain Python lists and exact integers in non-timestamp fields.
+                        columns[field.name] = column.to_pylist()
+                for index in range(batch.num_rows):
+                    row = {name: values[index] for name, values in columns.items()}
+                    for name in utc_columns - converted:
                         value = row[name]
                         if value is None:
                             continue
@@ -106,7 +130,11 @@ class FrozenRecommendationInputs:
     def bound(self, context):
         self.verified_path({"path": str(self.path), "sha256": self.checksum})
         expected = self.spec["binding"]
-        for key in ("snapshot_id", "delta_versions", "sample_version", "cutoff_utc", "current_version"):
+        keys = ("snapshot_id", "delta_versions", "sample_version", "cutoff_utc", "current_version")
+        if context.get("input_format") is not None:
+            keys = ("snapshot_id", "input_format", "source_files", "quality_receipt",
+                    "sample_version", "cutoff_utc", "current_version")
+        for key in keys:
             if expected[key] != context[key]:
                 raise ValueError(f"ML input manifest belongs to another {key}")
 
