@@ -226,15 +226,20 @@ def file_sha(path):
 class RecommendationStages:
     """Bind a per-run scratch directory and the frozen query provider supplied to the worker."""
 
-    def __init__(self, directory, provider, *, layout="dev", repeats=1000, seed=42, threads=1):
+    def __init__(self, directory, provider, *, layout="dev", repeats=1000, seed=42, threads=1,
+                 saved_candidate_directory=None):
         self.directory = Path(directory)
         self.provider = provider
         self.layout = layout
         self.repeats = repeats
         self.seed = seed
         self.threads = threads
+        self.saved_candidate_directory = (Path(saved_candidate_directory)
+                                          if saved_candidate_directory is not None else None)
 
     def train(self, context, selected, retriever):
+        if self.saved_candidate_directory is not None:
+            raise ValueError("A saved evaluation stage cannot train a model")
         import numpy as np
         from ml.retraining.request_replay import reconstruct_many
         commit = training_commit(context)
@@ -295,15 +300,16 @@ class RecommendationStages:
 
     def compare(self, context, candidate):
         from ml.rec_model.evaluation.comparison import paired_interval, read_results
-        from ml.retraining.request_replay import reconstruct_many
+        from ml.retraining.request_replay import reconstruct_pairs
         names, policy, _, rules, hybrid, order = runtime(self.layout)
-        root = self.directory / "candidate"
+        from ml.retraining.evaluation_provenance import input_commit
+        root = self.saved_candidate_directory or self.directory / "candidate"
         binding = {key: context[key] for key in ("run_id", "current_version", "sample_version", "snapshot_id",
                                                   "delta_versions", "cutoff_utc")}
         expected, receipt, new = verified_candidate(root, names, {**binding, "features": names, "price_policy": policy,
                                                                   "layout": self.layout, "input_route": "team",
                                                                   "reconstruction": "prepare_team_training_request",
-                                                                  "code_version": training_commit(context)})
+                                                                  "code_version": input_commit(context)})
         if candidate != expected:
             raise ValueError("Comparison requested a different candidate")
         if "input_timing" not in receipt:
@@ -328,10 +334,9 @@ class RecommendationStages:
             with ExitStack() as stack:
                 sinks = {k: stack.enter_context(p.open("x", encoding="utf-8", newline="\n")) for k, p in files.items()}
                 count = 0
-                pairs = list(self.provider.evaluation_queries(context, current["retriever_version"],
-                                                               receipt["retriever_version"]))
-                rebuilt = reconstruct_many([q for pair in pairs for q in pair], self.layout)
-                for base, trial in zip(rebuilt[::2], rebuilt[1::2]):
+                pairs = self.provider.evaluation_queries(context, current["retriever_version"],
+                                                        receipt["retriever_version"])
+                for base, trial in reconstruct_pairs(pairs, self.layout):
                     for q, version in ((base, current["retriever_version"]), (trial, receipt["retriever_version"])):
                         checked_query(q, names, policy, users)
                         update_query_digest(input_hash, q, extra=True)

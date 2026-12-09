@@ -90,7 +90,8 @@ def run_inputs(request, audit, targets):
     if request.get("trigger", "scheduled") != "scheduled":
         raise ValueError("This task group accepts scheduled replay runs")
     if request["model"] == "rec_model":
-        request = {**request, "code_version": training_commit(request)}
+        from ml.retraining.evaluation_provenance import input_commit
+        request = {**request, "code_version": input_commit(request)}
         if request.get("evaluation_mode", "replay") != "replay":
             recommendation_window({**request, "targets": targets}, request["evaluation_period_utc"])
     context = {**request, "targets": targets}

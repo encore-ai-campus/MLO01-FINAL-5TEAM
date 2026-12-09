@@ -352,9 +352,12 @@ class FrozenRecommendationInputs:
         events = self.history(context)
         replay = RequestReplay(events, self.spec["publication"]["policy"])
         rows = [row for row in self.requests() if row["split"] == "evaluation"]
-        result = self.ordered_queries(rows, events, context, replay, versions=(previous, proposed))
+        # Keep export order, but retain only the current pair of candidate matrices.
+        # RequestReplay resets safely if a supplied prefix moves backwards.
+        for row in rows:
+            yield tuple(self.query(row, events, version, context, replay=replay)
+                        for version in (previous, proposed))
         self.verify_inputs(context)
-        return result
 
     def serving_evidence(self, context):
         self.bound(context)
