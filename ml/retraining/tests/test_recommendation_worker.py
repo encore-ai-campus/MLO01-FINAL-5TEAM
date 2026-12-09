@@ -249,7 +249,11 @@ class RecommendationWorkerTests(unittest.TestCase):
                 worker.training_input({**self.context, "model": "conversion_model"})
         self.connect.assert_not_called()
 
-    def test_real_worker_runs_through_existing_ml_task_group_and_defers(self):
+    def test_confirmed_zero_thresholds_still_defer_an_underfilled_worker_run(self):
+        # Four fixture requests remain below the provisional 100-request gate.
+        # Confirmed gain/drop values must not turn missing population evidence into registration.
+        self.assertEqual(self.context["targets"]["T-RET-08"]["minimum_ndcg_gain"], 0)
+        self.assertEqual(self.context["targets"]["T-RET-08"]["maximum_auxiliary_drop"], 0)
         from ml.retraining.airflow_tasks import add_model_tasks
         from ml.retraining.tests.test_steps import quality
         sdk = SimpleNamespace(task=lambda fn=None, **kw: fn if fn else (lambda f: f),

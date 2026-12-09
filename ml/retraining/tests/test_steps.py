@@ -227,6 +227,7 @@ class RetrainingTests(unittest.TestCase):
 
     def test_recommendation_independent_gates(self):
         report = recommendation_report()
+        self.policy["T-RET-08"].update(minimum_ndcg_gain=None, maximum_auxiliary_drop=None)
         self.assertEqual(recommendation_decision(report, self.policy), "defer")
         self.policy["T-RET-08"].update(minimum_ndcg_gain=.01, maximum_auxiliary_drop=.01)
         self.assertEqual(recommendation_decision(report, self.policy), "candidate")
@@ -237,6 +238,41 @@ class RetrainingTests(unittest.TestCase):
             self.assertEqual(recommendation_decision(changed, self.policy), "keep")
         report["bundle"]["ndcg"]["comparison"]["ci95"] = [0, .01]
         self.assertEqual(recommendation_decision(report, self.policy), "keep")
+
+    def test_confirmed_bundle_thresholds_allow_zero_auxiliary_drop(self):
+        self.assertEqual(self.policy["T-RET-08"], {
+            "ndcg_ci_floor_exclusive": 0, "minimum_ndcg_gain": 0, "maximum_auxiliary_drop": 0})
+        report = recommendation_report()
+        for metric in ("recall", "candidate_recall"):
+            report["bundle"][metric]["comparison"]["mean_delta"] = 0
+        self.assertEqual(recommendation_decision(report, self.policy), "candidate")
+        for metric in ("recall", "candidate_recall", "ndcg"):
+            changed = deepcopy(report)
+            changed["bundle"][metric]["comparison"]["mean_delta"] = -0.000001
+            with self.subTest(metric=metric):
+                self.assertEqual(recommendation_decision(changed, self.policy), "keep")
+
+    def test_confirmed_zero_gain_preserves_strict_confidence_and_count_gates(self):
+        for arm in ("ranking", "bundle"):
+            for lower in (0, -0.000001):
+                report = recommendation_report()
+                report[arm]["ndcg"]["comparison"]["ci95"][0] = lower
+                with self.subTest(arm=arm, lower=lower):
+                    self.assertEqual(recommendation_decision(report, self.policy), "keep")
+        report = recommendation_report()
+        for arm in ("relation", "ranking", "bundle"):
+            for score in report[arm].values():
+                if isinstance(score, dict):
+                    score["requests_with_truth"] = 99
+                    score["comparison"]["users"] = 99
+        self.assertEqual(recommendation_decision(report, self.policy), "defer")
+
+    def test_missing_confirmed_value_in_an_external_policy_still_defers(self):
+        for key in ("minimum_ndcg_gain", "maximum_auxiliary_drop"):
+            policy = deepcopy(self.policy)
+            policy["T-RET-08"][key] = None
+            with self.subTest(key=key):
+                self.assertEqual(recommendation_decision(recommendation_report(), policy), "defer")
 
     def test_recommendation_demo_window_uses_one_configured_cycle(self):
         context = run_inputs(request("rec_model"), quality(), self.policy)

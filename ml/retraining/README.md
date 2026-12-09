@@ -4,6 +4,10 @@
 
 이 문서는 팀 Airflow 3.4.0 공통 DAG에 연결할 구매·추천 재학습 절차를 설명한다. 연결 함수는 `airflow_tasks.add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None)`다. 공통 DAG는 `PublishingWorker`로 ML 처리 작업을 감싸고 `release_candidate=worker.release_candidate`를 전달한다. `claim_cutoff`는 기본값으로 두어 실제 마감 기록을 사용한다. ML은 학습·평가·후보 등록과 서비스 사전검증을 제공하고, 게시·잠금·복구는 기존 인프라 구현을 사용한다.
 
+교체 전 실제 서비스 입력 정의와 후보 묶음의 로딩·예측 검수는 [교체 전 서비스 검수 연결](docs/SERVICE_VALIDATION.md)을 따른다. `service_validation.py`는 기존 ML 워커에 검수 결과를 제공하며 현재 버전 게시·복구는 기존 인프라 구현을 사용한다.
+
+12/09에는 실제 기존 서비스의 추천 요청 1건(후보 100개·입력 18개)과 구매 예측 DB 5행(입력 6개)을 확보해 공식 저장 모델과 대조했다. 서비스 검수 참조를 추가한 별도 실행 명세와 팩토리 설정은 준비본이다. 새 후보의 등록·서비스 검수, 최종 이미지·설정 적용, 전체 팀 DAG는 이 결과와 구분한다. 상세 출처와 미확인 범위는 위 문서를 따른다.
+
 ## 입력과 실행
 
 - 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. 성능 저하 감시 신호는 별도 경로다.
@@ -13,7 +17,7 @@
 - ML 첫 태스크는 품질 감사 결과인 `audit`에서 `status=pass`, `downstream_allowed=true`, `evaluated_checks`가 1 이상, `passed_checks`가 수행 건수와 동일, `failed_checks=0`인지 검사한다. 공통 DAG는 같은 `run_id`·`snapshot_id`·시도의 감사 행을 읽어 전달한다. 감사 행의 `delta_versions`는 실제 검사한 표 이름과 0 이상 정수 버전의 매핑이다. 예를 들어 `{"silver_behavior": 0}`은 정제 행동 표의 버전 0을 뜻한다. 감사와 학습 요청의 표·버전이 전부 일치해야 진행한다. 단일 `delta_version`만 제공되거나 매핑이 누락되면 ML은 어떤 입력이 잘못됐는지 표시하고 중단한다.
 - 감사 결과 저장 형식은 데이터 PR #141에서 맞춘다. 데이터 담당이 실제 감사를 거쳐 파일로 내보낸 원천 Delta 표와 각 버전을 확인한 뒤 공통 DAG에서 넘긴 감사 행과 대조한다. 추천 입력 어댑터는 Delta를 직접 열지 않고 해시가 고정된 행동·요청 Parquet 또는 JSONL과 명세를 읽는다. 정제 행동 외에 세션 피처 이력(`gold_session_feature`) 등 다른 Delta 표로 내보내기를 만들었으면 감사 대상에 포함할지 팀과 확인한다. 176번 구매 단독 시험도 파일 내보내기를 사용하며 실제 구매 정답표의 팀 연결은 203번에서 검증한다.
 - 학습·조기종료·교체 판정 구간은 `2019-12-01 00:00 UTC`를 넘을 수 없다. 종료 시각은 제외하므로 12/01 정각 종료는 허용하지만 정각의 행동·정답은 포함하지 않는다. 12월 최종 평가 자료를 재학습이나 후보 선택에 넣으면 중단한다.
-- `steps.load_targets()`는 WBS 목표·예산 시트의 구조화된 사본 `targets.json`을 읽는다. 승인한 새 JSON 경로도 받을 수 있다. T-RET-08의 최소 개선 폭과 보조 지표 악화 허용 폭을 확정하기 전에는 다른 지표가 통과해도 등록·교체를 보류한다.
+- `steps.load_targets()`는 WBS 목표·예산 시트의 구조화된 사본 `targets.json`을 읽는다. 승인한 새 JSON 경로도 받을 수 있다. 279번 PM 확정에 따라 T-RET-08의 최소 NDCG@10 개선 폭과 보조 지표 악화 허용 폭은 각각 0이다. 기존 NDCG 차이 신뢰구간 하한은 여전히 0보다 커야 한다. 값이 누락된 별도 설정은 등록·교체를 보류한다. 상세 조건과 교체 전 검수는 [서비스 검수 연결](docs/SERVICE_VALIDATION.md)을 따른다.
 
 `prepare`는 입력 검증 후 CF 생성·학습 전에 `claim_training_cutoff`를 호출한다. 기존 `MODEL_BUCKET`, `MODEL_PREFIX`와 `ml.trial_registry.put_once`를 사용해 `<prefix>/<model>/training-cutoffs/<정규화한 UTC 마감>.json`에 고정 요청·선정 근거를 기록한다. 같은 마감의 새 실행이나 바뀐 입력은 차단하며, 같은 실행·동일 입력의 재시도는 기존 기록을 사용한다. 기록은 자동 삭제하지 않는다. 완료 후보의 재사용은 기존 파일 검수에 따르며, 같은 실행의 동시 학습과 학습 도중 중단의 재개는 공통 DAG의 직렬 실행·후보 검수에 의존한다. 별도 잠금·DB 표·상태 폴더는 추가하지 않는다.
 
