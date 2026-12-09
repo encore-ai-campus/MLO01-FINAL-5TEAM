@@ -16,6 +16,20 @@ CSV.GZ → Parquet → 재생기 → Kafka 행동 토픽 → Spark 판정 → Ka
 | `data09/` | Redis 시작 상태 준비, 일 배치 품질 검사와 Soda 계약 |
 | `tests/` | 행동 스키마, 재생 시계, 학습 테이블, 정답 생성 단위 테스트 |
 
+## 운영 상품 이력 적재
+
+공용 PostgreSQL의 기존 카탈로그에는 `data08/load-existing.sql`을 사용한다. 적재 컨테이너에서 `default/rec-catalog-db`의 `REC_CATALOG_DSN`을 환경변수로 연결하고, 검수한 상품 이력 CSV를 `/tmp/data08-product-history.csv`에 둔다.
+
+```sh
+psql -X --no-password --dbname="$REC_CATALOG_DSN" -f data-pipeline/data08/load-existing.sql
+```
+
+적재와 결과 대조만 검증하고 롤백하려면 `-v data08_verify_only=1`을 추가한다. 이 변수는 지정 여부로 판단하므로 롤백 검증이 끝난 실제 적재에서는 지정하지 않는다. 새 로컬 DB는 관리자 연결로 `data08/catalog.sql`을 먼저 적용한다. 기존 로컬 초기화·적재 진입점인 `data08/load.sql`은 두 단계를 순서대로 실행한다. 공용 DB 적재 계정으로 `load.sql`을 실행하지 않는다.
+
+스키마 초기화 SQL과 적재 CSV는 대상 DB의 열 이름·열 순서가 같은 버전을 사용한다. 운영 계정 생성·권한·Secret 설정은 인프라 담당 범위이며, 이 적재 스크립트에서 변경하지 않는다.
+
+`ANALYZE`는 관리자용 `load.sql`에만 둔다. 운영 적재 계정에 유지보수 권한을 추가하지 않으며, 공용 DB 통계 갱신은 인프라의 자동 분석 또는 관리자 작업으로 수행한다.
+
 ## 공통 행동 스키마
 
 [`data06/event_schema.py`](data06/event_schema.py)의 `ACTION_FIELDS`에서 공통 컬럼의 이름·순서·논리 타입을 관리한다. CSV 변환과 Parquet 스키마, Kafka 행동 메시지를 읽는 Spark 스키마가 이 정의를 참조한다. `event_time`은 Parquet에서 UTC 밀리초 타임스탬프로 저장하며, Kafka JSON에서는 ISO 8601 문자열 표현을 사용한다. 기존 Parquet 파일과 이벤트 ID 형식을 지원한다.
