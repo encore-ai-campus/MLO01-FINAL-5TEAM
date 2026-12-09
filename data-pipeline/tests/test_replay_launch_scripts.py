@@ -100,6 +100,17 @@ print(json.dumps({'argv':sys.argv[1:],'no_day_pause':os.getenv('DATA06_REPLAY_NO
         r = subprocess.run(['bash', '-n', str(ROOT / 'scripts/start_rehearsal.sh')], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_operator_control_and_bounded_window_are_forwarded(self):
+        r = self.run_script('start_long_replay.sh', {
+            'DATA06_REPLAY_OPERATOR_CONTROL': '1',
+            'DATA06_REPLAY_START_UTC': '2019-11-01T00:00:00Z',
+            'DATA06_REPLAY_END_UTC': '2019-11-01T06:00:00Z'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = json.loads(r.stdout)['argv']
+        self.assertIn('--operator-control', args)
+        self.assertEqual(args[args.index('--start') + 1], '2019-11-01T00:00:00Z')
+        self.assertEqual(args[args.index('--end') + 1], '2019-11-01T06:00:00Z')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

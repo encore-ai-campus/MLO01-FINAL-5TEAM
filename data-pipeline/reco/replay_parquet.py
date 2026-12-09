@@ -263,6 +263,7 @@ def validate_replay_runtime_options(args):
     """Validate direct CLI/API calls before creating Kafka/Redis clients."""
     remote = getattr(args, 'remote_control', False)
     continuous = getattr(args, 'no_day_pause', False)
+    operator = getattr(args, 'operator_control', False)
     if remote and continuous:
         raise ValueError('Choose --no-day-pause or --remote-control')
     run_id = getattr(args, 'replay_run_id', None)
@@ -270,7 +271,7 @@ def validate_replay_runtime_options(args):
                           os.getenv('REPLAY_REDIS_CLOCK_URL') or '').strip()
     sentinels = os.getenv('DATA06_REDIS_SENTINELS', '').strip()
     master = os.getenv('DATA06_REDIS_SENTINEL_MASTER', '').strip()
-    clock_requested = bool(remote or continuous or run_id or explicit_clock_url)
+    clock_requested = bool(remote or continuous or operator or run_id or explicit_clock_url)
     url = explicit_clock_url or (os.getenv('DATA06_REDIS_URL', '').strip() if clock_requested else '')
     if clock_requested:
         if not isinstance(run_id, str) or not re.fullmatch('[a-z0-9-]+', run_id) or run_id == 'current':
@@ -281,6 +282,8 @@ def validate_replay_runtime_options(args):
             raise ValueError('Replay clock modes require an explicit Redis URL or complete Sentinel configuration')
         if not (getattr(args, 'interactive', False) or remote or continuous):
             raise ValueError('Redis replay clock requires interactive, remote-control or no-day-pause mode')
+    if operator and not (remote or continuous):
+        raise ValueError('Operator control requires a Redis-clock replay mode')
     if remote and getattr(args, 'interactive', False):
         raise ValueError('Remote control cannot use --interactive')
     return url or None, run_id, clock_requested
@@ -342,7 +345,8 @@ def replay_to_kafka(args):
         try:
             redis_status = RedisReplayStatus(client, run_id, positions,
                                             remote_resume=remote_resume, behavior_topic=args.kafka_topic,
-                                            no_day_pause=no_day_pause)
+                                            no_day_pause=no_day_pause,
+                                            operator_control=getattr(args, 'operator_control', False))
             redis_status.assert_run_available()
             consumer = open_consumer(args.kafka_bootstrap)
             try:
@@ -390,6 +394,8 @@ if __name__ == '__main__':
     parser.add_argument('--start', type=utc_time)
     parser.add_argument('--end', type=utc_time)
     parser.add_argument('--interactive', action='store_true')
+    parser.add_argument('--operator-control', action='store_true',
+                        help='Allow durable run-scoped Redis operator pause/resume commands')
     parser.add_argument('--remote-control', action='store_true',
                         default=os.getenv('DATA06_REPLAY_REMOTE_CONTROL', '0') == '1',
                         help='Allow operator resume at daily boundaries without waiting for batch jobs')
