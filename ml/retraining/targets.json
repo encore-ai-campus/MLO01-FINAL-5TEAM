@@ -6,5 +6,5 @@
   "T-RET-05": {"maximum_recall_drop": 0.01, "ndcg_ci_floor_exclusive": 0},
   "T-RET-06": {"max_active_runs": 1},
   "T-RET-07": {"normal_replay_hours": 168, "demo_replay_hours": 6},
-  "T-RET-08": {"ndcg_ci_floor_exclusive": 0, "minimum_ndcg_gain": null, "maximum_auxiliary_drop": null}
+  "T-RET-08": {"ndcg_ci_floor_exclusive": 0, "minimum_ndcg_gain": 0, "maximum_auxiliary_drop": 0}
 }
