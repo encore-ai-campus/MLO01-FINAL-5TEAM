@@ -170,6 +170,8 @@ class RemoteResumeTests(unittest.TestCase):
             self.assertIsNone(status.prepare_remote_replay(source, 10, None, None))
             self.client.hset(status.resume_checkpoint_key,
                              mapping={'state': 'waiting', 'boundary': canonical(self.ctx)})
+            from reco.replay_boundaries import record_boundary
+            record_boundary(self.client, self.ctx, kind='day_boundary')
             self.put(signal_for(self.ctx))
             with self.assertRaisesRegex(RuntimeError, 'receiver crash'):
                 self.control.poll(self.clock, after_accept=lambda: (_ for _ in ()).throw(RuntimeError('receiver crash')))

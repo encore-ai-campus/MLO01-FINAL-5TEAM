@@ -1,0 +1,11 @@
+{
+  "base_dev": "d5db9b57a8f1363666a5182466e43e6cefc1b12d",
+  "tests": 48,
+  "exit_code": 0,
+  "new_start_guard_tests": 8,
+  "reuse_rejected_before_source_read": true,
+  "missing_options_rejected_before_producer": true,
+  "saved_remote_boundary_resume_preserved": true,
+  "real_team_kafka_test": false,
+  "real_team_redis_test": false
+}

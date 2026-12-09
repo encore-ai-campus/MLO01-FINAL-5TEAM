@@ -144,3 +144,11 @@ failover, production image build, full-month replay, or performance measurements
 python -m unittest tests.test_replay_boundaries tests.test_replay_resume \
   tests.test_replay_parquet -v
 ```
+
+## Verified VM deployment
+
+The code release was actually applied on 2026-12-09. See [VM_DEPLOYMENT.md](VM_DEPLOYMENT.md). Four workers and four Spark executors match all 40 runtime files; 18 VM smoke tests passed. Existing replay/run state and other 49 Deployments were preserved. New full replay and actual daily-batch integration were not started.
+
+## Startup guard follow-up
+
+Reused execution IDs and incomplete direct CLI clock settings now fail before source emission. Valid saved remote-boundary recovery remains supported. See [START_GUARDS.md](START_GUARDS.md).

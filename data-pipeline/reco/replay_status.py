@@ -56,6 +56,25 @@ class RedisReplayStatus:
         self.error = None
         self.thread = None
 
+    def assert_run_available(self):
+        """Reject a reused run before reading/sending the source's first event."""
+        ledger = f'rec:replay:boundaries:{self.run_id}'
+        if not self.client.exists(ledger):
+            return
+        if self.remote_resume:
+            state = self.client.hgetall(self.resume_checkpoint_key)
+            if state.get('state') == 'waiting':
+                from reco.replay_resume import boundary_context
+                saved = json.loads(state['boundary'])
+                context = boundary_context(saved['replay_run_id'], saved['boundary_time_utc'],
+                                           saved['behavior_topic'], saved['behavior_end_offsets'])
+                previous = self.client.hget(ledger, context['boundary_time_utc'])
+                if (saved == context and context['replay_run_id'] == self.run_id
+                        and context['behavior_topic'] == self.behavior_topic and previous
+                        and json.loads(previous).get('boundary_id') == context['boundary_id']):
+                    return
+        raise ValueError('Replay run already has boundary records; use a new run ID or a saved remote boundary')
+
     def prepare_remote_replay(self, source, speed, start, end):
         """Restart only from a durable, fully acknowledged daily stop.
 
@@ -64,6 +83,7 @@ class RedisReplayStatus:
         """
         from pathlib import Path
         from reco.replay_resume import canonical, boundary_context
+        self.assert_run_available()
         path = Path(source).resolve()
         stat = path.stat()
         config = canonical(dict(source=str(path), size=stat.st_size, mtime_ns=stat.st_mtime_ns,
@@ -109,6 +129,8 @@ class RedisReplayStatus:
         if not self.lock.acquire(blocking=False):
             raise RuntimeError('A replay clock writer already owns Redis DB 0')
         try:
+            # Recheck under the writer lock, closing the startup-check race.
+            self.assert_run_available()
             self._initialize()
         except BaseException:
             self.lock.release()
