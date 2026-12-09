@@ -91,8 +91,8 @@ async def _read_state(request, query, *, include_identity=False):
             return _result("unavailable")
         current = await read_current_session(store, query.raw_session_id, replay_run_id=query.replay_run_id)
         if not current:
-            # The screen server can distinguish a recent ACK from an old checkpoint.
-            # Missing state alone must not bypass reflection of a newly accepted action.
+            # Without a processed position, an expired session and a delayed
+            # unprocessed action are indistinguishable. Receipt TTL is not proof.
             return {**_result("pending"), "reason": "session_missing"}
         if not current["processed_position"]:
             return _result("pending")

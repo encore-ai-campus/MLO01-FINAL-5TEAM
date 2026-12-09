@@ -14,7 +14,6 @@ from .projection import redis_client
 from .recommendations import UpstreamRejected, internal_request, screen_inputs, session_scope
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .purchase import purchase_marker
-from .screen_events import valid_uuid4
 from .views import api_error
 
 
@@ -63,33 +62,6 @@ def _marker_clear(query):
         return False
 
 
-def _inactive_checkpoint(request, query, row):
-    """Stop waiting only when neither a serving session nor a recent receipt remains.
-
-    This grants no personalization or coupon proof. A later page checks the server
-    again, so an action reflected after the receipt retention window can recover.
-    """
-    if query["pending"] or row.get("status") != "pending" or row.get("reason") != "session_missing":
-        return False
-    position = query["last_action_position"]
-    event_id = request.headers.get("X-Action-Event-ID", "")
-    if (not position or position["run_id"] != query["replay_run_id"]
-            or not event_id.startswith("web:") or not valid_uuid4(event_id[4:])):
-        return False
-    # A fresh accepted action (including purchase items) retains this key for
-    # RETRY_SECONDS. Even a pinned wire without its ACK still requires waiting.
-    key = f"web:view:{query['raw_session_id']}:{event_id}"
-    if redis_client().exists(key):
-        return False
-    # A purchase may have completed while the API was checking its session.
-    if not _marker_clear(query):
-        return False
-    purchase = query.get("last_purchase_position")
-    return not purchase or (purchase["run_id"] == position["run_id"]
-                            and purchase["partition"] == position["partition"]
-                            and purchase["offset"] <= position["offset"])
-
-
 @require_GET
 @never_cache
 def reflection(request):
@@ -106,8 +78,9 @@ def reflection(request):
         if fields.get("page") != "detail" and not _marker_clear(query):
             return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
-        if fields.get("page") != "detail" and _inactive_checkpoint(request, query, row):
-            return JsonResponse({**result, "status": "no_session"})
+        # Only the API's processed position can establish application/expiry.
+        # A client event ID or an expired 600-second receipt cannot prove that
+        # this checkpoint was processed before its current-session record vanished.
         if row.get("status") not in {"pending", "applied", "no_session", "unavailable"}:
             return JsonResponse(result)
         result["status"] = row["status"]

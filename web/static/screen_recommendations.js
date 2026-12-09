@@ -589,7 +589,7 @@
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "방금 본 상품과 관련된 추천",
+    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
       previous: "추천 상품", popular: "지금 인기 있는 상품" };
     target.querySelector("[data-shelf-title]").textContent = titles[kind];
     target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
@@ -632,7 +632,7 @@
     if (relatedShelf && !cards.length) {
       display(visit, [], "updated", result.request_id, null, target);
       target.hidden = true;
-      displayRecent([], false);
+      displayRecent(result.recent_viewed_products, true);
       return;
     }
     const meta = result.request_id ? {

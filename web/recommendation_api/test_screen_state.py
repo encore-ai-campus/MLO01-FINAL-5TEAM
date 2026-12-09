@@ -119,6 +119,34 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
             res_expired = await screen_state._state(req, self._query(offset=5))
         self.assertEqual(res_expired["status"], "no_session")
 
+    async def test_missing_session_or_unprocessed_old_position_cannot_skip_reflection(self):
+        store = AsyncMock()
+        request = self._request(store)
+        query = self._query(offset=5, replay_at="2019-11-03T15:20:01Z")
+        with patch.object(screen_state, "read_current_session", AsyncMock(return_value=None)):
+            missing = await screen_state._state(request, query)
+        self.assertEqual(missing, {
+            "status": "pending", "session_id": None, "writer_run_id": None,
+            "can_check_coupon": False, "reason": "session_missing",
+        })
+        current = {"session_id": "web:s1", "processed_position": {
+            "run_id": "run-183", "partition": 0, "offset": 4},
+            "last_accepted_at": "2019-11-03T14:20:00Z", "purchased": False}
+        with patch.object(screen_state, "read_current_session", AsyncMock(return_value=current)):
+            behind = await screen_state._state(request, query)
+            current["processed_position"]["offset"] = 5
+            expired = await screen_state._state(request, query)
+            query.last_purchase_position = screen_state.ScreenPosition(run_id="run-183", partition=0, offset=6)
+            purchase_pending = await screen_state._state(request, query)
+        for row in (behind, purchase_pending):
+            self.assertEqual(row, {
+                "status": "pending", "session_id": None, "writer_run_id": None, "can_check_coupon": False,
+            })
+        self.assertEqual(expired, {
+            "status": "no_session", "session_id": None, "writer_run_id": None, "can_check_coupon": False,
+        })
+        store.hmget.assert_not_awaited()
+
     async def test_purchase_checkpoint_allows_new_session_after_31_replay_minutes(self):
         store = AsyncMock()
         request = self._request(store)
