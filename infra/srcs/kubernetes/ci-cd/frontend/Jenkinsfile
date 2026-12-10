@@ -132,6 +132,17 @@ pipeline {
                             fi
                         '''
                     }
+
+                    script {
+                        if (env.ARGOCD_DEPLOY_ENABLED == 'true') {
+                            withCredentials([
+                                sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', keyFileVariable: 'ARGO_SSH_KEY', usernameVariable: 'ARGO_SSH_USER'),
+                                file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                            ]) {
+                                sh 'sh infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh frontend "$STOREFRONT_PUBLISH_IMAGE"'
+                            }
+                        }
+                    }
                 }
             }
 

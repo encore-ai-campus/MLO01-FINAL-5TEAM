@@ -16,7 +16,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-v1
+          image: seonghyeonjo2/final-project:web-sha-4e1e28e@sha256:21fabeec651452b5826efacec65202af320e19bd3194fd462bead712daf929f0
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -43,7 +43,7 @@ spec:
               mountPath: /srv/static
               readOnly: true
         - name: django
-          image: seonghyeonjo2/final-project:web-v1
+          image: seonghyeonjo2/final-project:web-sha-4e1e28e@sha256:21fabeec651452b5826efacec65202af320e19bd3194fd462bead712daf929f0
           ports:
             - name: gunicorn
               containerPort: 8000
@@ -53,6 +53,8 @@ spec:
           env:
             - name: RECOMMENDATION_API_HOST
               value: backend:80
+            - name: DATA06_INTEREST_STORAGE_FORMAT
+              value: compressed
           volumeMounts:
             - name: recommendation-token
               mountPath: /run/secrets

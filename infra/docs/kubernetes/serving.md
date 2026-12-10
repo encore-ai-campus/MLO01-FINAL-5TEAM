@@ -49,7 +49,7 @@ kubectl apply -f srcs/kubernetes/onprem/conversion-models-pvc.yaml
 kubectl -n default get pvc conversion-models
 ```
 
-`infra/`에서 `kubectl -n "$NS" apply -f srcs/kubernetes/backend/`를 실행합니다. `kubectl -n "$NS" rollout status deployment/backend`로 파드가 준비되었는지 확인합니다. 백엔드의 준비 검사는 TCP 8000 포트 연결을 확인합니다. 추천·모델 로딩 결과는 실제 쇼핑몰 요청으로 확인합니다.
+`infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/backend/`를 실행합니다. `kubectl -n "$NS" rollout status deployment/backend`로 파드가 준비되었는지 확인합니다. 백엔드의 준비 검사는 TCP 8000 포트 연결을 확인합니다. 추천·모델 로딩 결과는 실제 쇼핑몰 요청으로 확인합니다.
 
 [백엔드 HPA](../../srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 2~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `1400m`의 60%인 `840m`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa backend -w`로 사용률과 복제 수를 확인합니다.
 
@@ -69,7 +69,7 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 새 DB 연결에서 첫 주소에 접속할 수 없으면 PostgreSQL 드라이버가 다음 주소를 시도합니다. 기존 배포의 Secret을 변경했다면 같은 네임스페이스에서 `kubectl -n "$NS" rollout restart deployment/frontend deployment/cart-worker`로 두 앱의 환경변수를 갱신합니다. 장애 전환 후에는 새 장바구니 쓰기가 성공하는지 확인합니다. 끊긴 연결에서 이미 실행 중이던 요청은 실패할 수 있습니다.
 
-앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -f srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
+앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
 
 [프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
@@ -90,3 +90,9 @@ kubectl -n "$NS" logs -f deployment/cloudflared
 로그에 나온 임시 주소의 `/store/`에서 상품 목록이 열리는지 확인합니다. 터널이 새로 시작되면 현재 주소를 다시 확인합니다. 프론트 Service를 삭제하고 다시 만들어 ClusterIP가 바뀌었다면 `kubectl -n "$NS" rollout restart deployment/cloudflared`로 Service 환경변수를 갱신합니다.
 
 프론트·백엔드 HPA의 CPU 사용률은 [Metrics Server 설치와 확인](monitoring.md#프론트백엔드-hpa-공용-metrics-server)을 참고합니다.
+
+## Jenkins에서 Argo CD로 이미지 배포
+
+Argo CD 설치 후 두 Application을 등록합니다. 각 Application의 첫 동기화 전 Argo CD Diff에서 시연 환경의 설정 차이를 확인합니다. 백엔드는 기존 추천 판정 ConfigMap과 모델 PVC를 사용합니다.
+
+배포를 허용할 Jenkins 잡 환경에 ARGOCD_DEPLOY_ENABLED=true를 설정합니다. argocd-deploy-ssh에 배포 계정의 SSH 키를, argocd-deploy-known-hosts에 검증한 호스트 키를 Secret file로 등록합니다. 컨트롤 플레인의 배포 계정은 Argo CD CLI로 로그인해 있어야 하며 frontend와 backend Application을 조회, 갱신, 동기화할 권한이 필요합니다. Jenkins는 Docker Hub 게시가 성공하면 해당 Application의 태그를 변경하고 동기화합니다.

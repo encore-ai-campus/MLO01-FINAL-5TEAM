@@ -15,7 +15,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: fastapi
-          image: seonghyeonjo2/final-project:api-v1
+          image: seonghyeonjo2/final-project:api-sha-4e1e28e@sha256:36868579f563920397a67917b1ab148e7a40071f964703969e0f51c955ab8ab0
           ports:
             - name: http
               containerPort: 8000
@@ -25,6 +25,10 @@ spec:
           env:
             - name: CONVERSION_MODEL_DIR
               value: /models/conversion
+            - name: REC_RANKING_SELECTION_FILE
+              value: /etc/recommendation/selection/serving-selection.json
+            - name: REC_RANKING_SELECTION_SHA256
+              value: 4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089
           resources:
             requests:
               cpu: 1400m
@@ -33,6 +37,9 @@ spec:
             tcpSocket:
               port: http
           volumeMounts:
+            - name: ranking-selection
+              mountPath: /etc/recommendation/selection
+              readOnly: true
             - name: recommendation-token
               mountPath: /run/secrets
               readOnly: true
@@ -40,6 +47,9 @@ spec:
               mountPath: /models/conversion
               readOnly: true
       volumes:
+        - name: ranking-selection
+          configMap:
+            name: rec-ranking-selection-4afea8b648fa
         - name: recommendation-token
           secret:
             secretName: recommendation-token
