@@ -12,3 +12,26 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: default
+
+  # Preserve release inputs chosen on the running on-premises cluster.
+  ignoreDifferences:
+    - kind: ConfigMap
+      name: airflow-config
+      namespace: default
+      jsonPointers:
+        - /data/ML_RETRAINING_OUTPUT_ROOT
+        - /data/ML_TRAINING_GIT_COMMIT
+    - kind: ConfigMap
+      name: airflow-training
+      namespace: default
+      jsonPointers:
+        - /data/ML_RECOMMENDATION_INPUT_MANIFEST
+        - /data/ML_RECOMMENDATION_INPUT_SHA256
+        - /data/ML_CONVERSION_RUN_SPEC
+        - /data/ML_CONVERSION_SAMPLES
+        - /data/ML_CONVERSION_SNAPSHOT
+        - /data/ML_CONVERSION_SPEC_SHA256
+        - /data/MLFLOW_EXPERIMENT_ID
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true

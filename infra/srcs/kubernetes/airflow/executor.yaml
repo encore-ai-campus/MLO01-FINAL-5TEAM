@@ -64,7 +64,8 @@ data:
               memory: 7Gi
           volumeMounts:
             - name: dags
-              mountPath: /opt/team-dags
+              mountPath: /opt/team-dags/common_model_retraining.py
+              subPath: common_model_retraining.py
               readOnly: true
             - name: shared
               mountPath: /opt/airflow/shared

@@ -8,7 +8,7 @@ data:
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow:8080/execution/
   AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/shared/logs
   MLO_TRAINING_WORKER: ml.retraining.recommendation_worker:create_worker
-  ML_RECOMMENDATION_INPUT_FACTORY: ml.retraining.recommendation_inputs:create_inputs
+  ML_RECOMMENDATION_INPUT_FACTORY: ml.retraining.service_validation:create_recommendation_inputs
   ML_RETRAINING_OUTPUT_ROOT: /opt/airflow/shared/retraining
   ML_TRAINING_GIT_COMMIT: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa
 ---
@@ -28,11 +28,12 @@ data:
   # Fill these from the approved training input and the running MLflow/serving deployment.
   ML_RECOMMENDATION_INPUT_MANIFEST: ""
   ML_RECOMMENDATION_INPUT_SHA256: ""
-  MODEL_PREFIX: ""
+  MODEL_PREFIX: models/retraining
   MLFLOW_TRACKING_URI: "http://mlflow:5000"
   MLFLOW_EXPERIMENT_ID: ""
-  # Set module:function once the purchase conversion adapter is available in the image.
-  ML_CONVERSION_WORKER_FACTORY: ""
+  ML_CONVERSION_WORKER_FACTORY: ml.retraining.conversion_worker:create_worker
+  ML_CONVERSION_VALIDATION_FACTORY: ml.retraining.service_validation:create_conversion_validation
+  ML_SHARED_QUALITY_CHECKER_ROOT: /opt/mlo/data-pipeline
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -88,7 +89,7 @@ spec:
         runAsGroup: 1000
       initContainers:
         - name: migrate
-          image: &image seonghyeonjo2/final-project:airflow-v1
+          image: &image seonghyeonjo2/final-project:airflow-v1.6@sha256:d3934ab6588408c597f861b4a1c8ec12f02d0e2507fd3461643667ab02d54437
           imagePullPolicy: IfNotPresent
           args:
             - sh
@@ -136,7 +137,8 @@ spec:
           volumeMounts:
             - *auth
             - *shared
-            - &dags {name: dags, mountPath: /opt/team-dags, readOnly: true}
+            - &dags {name: dags, mountPath: /opt/team-dags/common_model_retraining.py, subPath: common_model_retraining.py, readOnly: true}
+            - &backupDag {name: dags, mountPath: /opt/team-dags/rustfs_d_backup_daily.py, subPath: rustfs_d_backup_daily.py, readOnly: true}
         - name: scheduler
           image: *image
           imagePullPolicy: IfNotPresent
@@ -163,6 +165,7 @@ spec:
             - *dags
             - {name: executor, mountPath: /opt/airflow/executor, readOnly: true}
             - {name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+            - *backupDag
         - name: dag-processor
           image: *image
           imagePullPolicy: IfNotPresent
@@ -173,7 +176,13 @@ spec:
           volumeMounts:
             - *dags
             - *shared
+            - *backupDag
+            - {name: backup-discord, mountPath: /run/backup-discord, readOnly: true}
       volumes:
+        - name: backup-discord
+          secret:
+            secretName: airflow-backup-discord
+            items: [{key: url, path: url}]
         - name: dags
           configMap: {name: airflow-dag}
         - name: executor
