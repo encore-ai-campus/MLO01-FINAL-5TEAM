@@ -450,7 +450,7 @@
 - **클라이언트 폴링:** 간격 `300ms`(`REFLECTION_POLL_INTERVAL_MS`), 최대 대기 `10000ms`(`REFLECTION_TIMEOUT_MS`)
 - **화면별 동작 차이:**
   - `home` 화면은 반영 확인 폴링 후 `applied`일 때만 개인화 추천과 쿠폰을 조회합니다(`applied`가 아니면 추천을 요청하지 않습니다).
-  - `list` 화면은 반영 확인 폴링 후 `applied`일 때 쿠폰을 조회하며, 추천은 시간 초과(이전 캐시 미존재 시)·`no_session`이면 인기 모드로 요청하고 `applied`·`unavailable`에서도 요청합니다(목록 화면은 서버에서 항상 인기 목록으로 처리).
+  - `list` 화면은 **진입 시 반영 확인과 관계없이 바로 인기 목록(`X-Recommendation-Mode: popular`)을 요청**합니다. 반영 확인은 `applied`일 때 쿠폰 조회 여부를 정할 때만 사용하며, 그 결과(시간 초과, `no_session`, `applied`, `unavailable`)에 따라 추천을 다시 요청하지 않습니다.
   - `cart` 화면은 반영 확인 폴링 후 `applied`일 때 쿠폰만 조회하며, 추천 영역은 없습니다.
   - `detail` 화면은 **반영 확인을 기다리지 않고 바로 추천(`GET /api/recommendations/`)을 요청**하며, 쿠폰은 조회하지 않습니다. `GET /api/screen/reflection/`을 직접 호출할 때도 `page == "detail"`이면 구매 위치 마커 확인을 생략하고 `coupon_token`을 항상 `null`로 반환합니다.
   - Django는 시계·마커·내부 API 통신 오류 시에도 HTTP `200`에 `status: "unavailable"`을 반환합니다.
