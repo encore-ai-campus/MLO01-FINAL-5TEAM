@@ -45,7 +45,7 @@
 | Header | `X-Recommendation-Mode` | 선택 | `"popular"` 지정 시 인기 목록 모드 |
 | Header | `X-Recommendation-Purpose` | 선택 | `"home_popular"` 지정 시 홈 인기 영역 모드 |
 
-- **쿠키·문맥 조합 규칙:** `X-Recommendation-Context`와 `X-Action-Checkpoint`를 둘 다 생략하면 빈 문맥(`{}`)으로 호출할 수 있습니다. 하나만 보내거나 서명·쿠키(`deskroom_session`, `web_session_id`)가 누락되면 `403`, 체크포인트 형식이 틀리면 `400`을 반환합니다. `X-Action-Checkpoint`는 `{"pending": bool, "last_action_position": {"run_id": str | null, "partition": int, "offset": int} | null}` 키만 허용합니다.
+- **쿠키·문맥 조합 규칙:** `X-Recommendation-Context`와 `X-Action-Checkpoint`를 둘 다 생략하면 빈 문맥(`{}`)으로 호출할 수 있습니다. `X-Recommendation-Context`가 없거나 서명·쿠키(`deskroom_session`, `web_session_id`)가 누락되면 `403`을 반환합니다. `X-Recommendation-Context`와 쿠키가 유효한 상태에서 `X-Action-Checkpoint`가 빠지거나 1024자를 넘거나 형식이 틀리면 `400`을 반환합니다. `X-Action-Checkpoint`는 `{"pending": bool, "last_action_position": {"run_id": str | null, "partition": int, "offset": int} | null}` 키만 허용합니다.
 - **홈 인기 영역(`X-Recommendation-Purpose`):** 값은 `"home_popular"`만 허용하며, 다른 값이면 `400`을 반환합니다. `home` 화면이 아니거나 `X-Recommendation-Mode: popular`가 아니면 `403`을 반환합니다. 응답에서는 `price > 0`인 유한 숫자 가격 상품만 남겨 반환합니다.
 - **화면별 내부 분기 및 변환:**
   - `page == "detail"`이면 `POST /internal/recommendations/detail`을 호출합니다. 이때 구매 위치 마커(`last_purchase_position`)를 조회해 함께 전달하며, `no_replay` 상태에서는 최근 30일 구매 상품(`CartAction`)을 `excluded_ids`에 추가합니다.
@@ -449,8 +449,10 @@
 - **요청 쿠키·헤더:** `deskroom_session`, `web_session_id`, `X-Recommendation-Context`, `X-Action-Checkpoint`
 - **클라이언트 폴링:** 간격 `300ms`(`REFLECTION_POLL_INTERVAL_MS`), 최대 대기 `10000ms`(`REFLECTION_TIMEOUT_MS`)
 - **화면별 동작 차이:**
-  - `home`·`list`·`cart` 화면은 반영 확인 폴링 후 `applied`일 때 추천·쿠폰 조회로 이어집니다.
-  - `detail` 화면은 **반영 확인을 기다리지 않고 바로 추천(`GET /api/recommendations/`)을 요청**합니다. `GET /api/screen/reflection/`을 직접 호출할 때도 `page == "detail"`이면 구매 위치 마커 확인을 생략하고 `coupon_token`을 항상 `null`로 반환합니다.
+  - `home` 화면은 반영 확인 폴링 후 `applied`일 때만 개인화 추천과 쿠폰을 조회합니다(`applied`가 아니면 추천을 요청하지 않습니다).
+  - `list` 화면은 반영 확인 폴링 후 `applied`일 때 쿠폰을 조회하며, 추천은 시간 초과(이전 캐시 미존재 시)·`no_session`이면 인기 모드로 요청하고 `applied`·`unavailable`에서도 요청합니다(목록 화면은 서버에서 항상 인기 목록으로 처리).
+  - `cart` 화면은 반영 확인 폴링 후 `applied`일 때 쿠폰만 조회하며, 추천 영역은 없습니다.
+  - `detail` 화면은 **반영 확인을 기다리지 않고 바로 추천(`GET /api/recommendations/`)을 요청**하며, 쿠폰은 조회하지 않습니다. `GET /api/screen/reflection/`을 직접 호출할 때도 `page == "detail"`이면 구매 위치 마커 확인을 생략하고 `coupon_token`을 항상 `null`로 반환합니다.
   - Django는 시계·마커·내부 API 통신 오류 시에도 HTTP `200`에 `status: "unavailable"`을 반환합니다.
 
 | 응답 필드 | 자료형 | 설명 |
