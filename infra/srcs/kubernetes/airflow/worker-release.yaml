@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-worker-release
+data:
+  image: seonghyeonjo2/final-project:airflow-v1
+  gitCommit: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa

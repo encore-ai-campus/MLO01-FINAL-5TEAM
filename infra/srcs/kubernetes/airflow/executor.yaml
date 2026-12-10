@@ -48,6 +48,9 @@ data:
         - name: base
           image: seonghyeonjo2/final-project:airflow-v1
           imagePullPolicy: IfNotPresent
+          env:
+            - name: ML_TRAINING_GIT_COMMIT
+              value: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa
           envFrom:
             - configMapRef:
                 name: airflow-config

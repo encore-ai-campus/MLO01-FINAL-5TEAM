@@ -40,7 +40,7 @@ Fernet 키는 `cryptography.fernet.Fernet.generate_key()` 형식으로 준비하
 서버·워커 파드의 모든 이미지 참조와 외부 DB·PVC를 준비한 뒤 `NS`에 대상 네임스페이스를 지정합니다.
 
 ```sh
-kubectl -n "$NS" apply -f srcs/kubernetes/airflow/
+kubectl -n "$NS" apply -k srcs/kubernetes/airflow/
 kubectl -n "$NS" rollout status deployment/airflow
 kubectl -n "$NS" logs deployment/airflow -c dag-processor
 kubectl -n "$NS" port-forward service/airflow 8080:8080
@@ -63,3 +63,9 @@ kubectl -n "$NS" exec -i deployment/airflow -c api -- sh -ec \
   'exec airflow dags trigger common_model_retraining --run-id "$1" --conf "$(cat)"' sh "$RUN_ID" < request.json
 kubectl -n "$NS" get pods -l app=airflow-task
 ```
+
+## Jenkins에서 학습 이미지 배포
+
+ML Jenkins 잡은 모델 테스트를 통과한 이미지를 Docker Hub에 ml-train-sha-<전체 커밋> 태그로 게시합니다. ARGOCD_DEPLOY_ENABLED=true인 잡은 기존 배포용 SSH 자격 증명으로 Argo CD의 airflow Application을 동기화합니다. 배포 계정에는 airflow Application 조회·갱신·동기화 권한이 필요합니다.
+
+Argo CD는 airflow-executor ConfigMap의 작업 파드 템플릿에서 이미지와 ML_TRAINING_GIT_COMMIT을 갱신합니다. 변경이 마운트에 반영된 뒤 생성하는 태스크 파드에 새 버전이 적용됩니다. Airflow 서버 이미지와 이미 생성된 태스크 파드의 이미지 버전은 유지됩니다.
