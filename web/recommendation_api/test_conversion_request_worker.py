@@ -5,10 +5,11 @@ from concurrent.futures import wait
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 from confluent_kafka import KafkaException, TopicPartition
 
-from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics
+from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics, Partition, parse_args
 
 
 class FakeMessage:
@@ -51,6 +52,7 @@ class FakeConsumer:
         self.committed_offsets = dict(committed_offsets)
         self.watermarks = dict(watermarks)
         self.watermark_error = None
+        self.last_watermark_timeout = None
         self.assigned_partitions = []
         self.commits = []
         self.commit_calls = []
@@ -60,6 +62,7 @@ class FakeConsumer:
                 for part in partitions]
 
     def get_watermark_offsets(self, part, timeout=5):
+        self.last_watermark_timeout = timeout
         if self.watermark_error is not None:
             raise self.watermark_error
         return self.watermarks.get(part.partition)
@@ -129,6 +132,7 @@ def _make_args():
         retry_initial_seconds=0.01,
         retry_max_seconds=0.05,
         commit_interval_seconds=0.5,
+        watermark_timeout_seconds=0.5,
         shutdown_seconds=5.0,
     )
 
@@ -219,13 +223,60 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         snap = _metric_snapshot(worker.metrics)
         self.assertEqual(snap['rec_conversion_request_lag{partition="0"}'], 2.0)
 
-        # Broker watermark lookup error marks lag_available = 0 cleanly.
-        consumer.watermark_error = KafkaException('broker timeout')
-        worker.next_watermark = 0.0
-        worker.last_metrics = 0.0
+    def test_watermark_availability_expires_and_recovers(self):
+        with patch('conversion_request_worker.monotonic', return_value=100.0) as clock:
+            worker, consumer, _, _ = self._new_worker(committed=10, watermarks=(0, 15))
+            available = 'rec_conversion_request_lag_available{partition="0"}'
+            lag = 'rec_conversion_request_lag{partition="0"}'
+
+            consumer.watermark_error = KafkaException('broker timeout')
+            clock.return_value = 104.0
+            worker.update_metrics()
+            snap = _metric_snapshot(worker.metrics)
+            self.assertEqual(consumer.last_watermark_timeout, 0.5)
+            self.assertEqual((snap[available], snap[lag]), (1.0, 5.0))
+
+            consumer.watermark_error = None
+            consumer.watermarks[0] = None
+            clock.return_value = 105.0
+            worker.update_metrics()
+            snap = _metric_snapshot(worker.metrics)
+            self.assertEqual((snap[available], snap[lag]), (0.0, 5.0))
+
+            consumer.watermarks[0] = (0, 18)
+            clock.return_value = 106.0
+            worker.update_metrics()
+            snap = _metric_snapshot(worker.metrics)
+            self.assertEqual((snap[available], snap[lag]), (1.0, 8.0))
+
+    def test_watermark_recovery_checks_kafka_retention(self):
+        with patch('conversion_request_worker.monotonic', return_value=100.0) as clock:
+            worker, consumer, _, _ = self._new_worker(committed=10, watermarks=(0, 15))
+            consumer.watermark_error = KafkaException('broker timeout')
+            clock.return_value = 101.0
+            worker.update_metrics()
+
+            consumer.watermark_error = None
+            consumer.watermarks[0] = (11, 15)
+            clock.return_value = 102.0
+            with self.assertRaisesRegex(RuntimeError, 'expired from Kafka retention'):
+                worker.update_metrics()
+            self.assertEqual(worker.partitions[0].last_watermark_success, 100.0)
+
+    def test_partition_without_watermark_sample_is_unavailable(self):
+        worker, _, _, _ = self._new_worker()
+        worker.partitions[1] = Partition(1, committed=10)
         worker.update_metrics()
-        snap = _metric_snapshot(worker.metrics)
-        self.assertEqual(snap['rec_conversion_request_lag_available{partition="0"}'], 0.0)
+        self.assertEqual(_metric_snapshot(worker.metrics)['rec_conversion_request_lag_available{partition="1"}'], 0.0)
+
+    def test_watermark_timeout_accepts_environment_and_cli_override(self):
+        with patch.dict('os.environ', {}, clear=True):
+            args = ['--bootstrap-servers', 'broker:9092']
+            self.assertEqual(parse_args(args).watermark_timeout_seconds, 0.5)
+            with patch.dict('os.environ', {'CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS': '0.75'}):
+                self.assertEqual(parse_args(args).watermark_timeout_seconds, 0.75)
+                self.assertEqual(parse_args(args + ['--watermark-timeout-seconds', '0.25']).watermark_timeout_seconds,
+                                 0.25)
 
     def test_prefix_commit_holds_until_earlier_retry_succeeds(self):
         outcomes = {
@@ -334,7 +385,9 @@ class ConversionRequestWorkerTests(unittest.TestCase):
 
         worker.next_watermark = 10**12
         worker.last_metrics = 0.0
-        worker.update_metrics()
+        pending = worker.partitions[0].pending[10]
+        with patch('conversion_request_worker.monotonic', return_value=pending.received_at + 1.0):
+            worker.update_metrics()
         snap = _metric_snapshot(worker.metrics)
         self.assertEqual(snap['rec_conversion_request_committed_offset{partition="0"}'], 10.0)
         self.assertEqual(snap['rec_conversion_request_committed_offset{partition="1"}'], 21.0)

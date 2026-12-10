@@ -30,6 +30,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, Topi
 
 LOGGER = logging.getLogger('conversion_request_worker')
 PREFIX = 'rec_conversion_request_'
+WATERMARK_STALE_SECONDS = 5.0
 _TCP_QUICKACK = getattr(socket, 'TCP_QUICKACK', None)
 
 
@@ -255,7 +256,7 @@ class Partition:
     pending: OrderedDict = field(default_factory=OrderedDict)
     paused: bool = False
     high: int = 0
-    lag_available: int = 0
+    last_watermark_success: float | None = None
 
     def completed_offset(self):
         position = self.committed
@@ -297,7 +298,8 @@ class ConversionRequestWorker:
             if start < low or start > high:
                 raise RuntimeError('Committed position is outside retention; operator recovery is required')
             part.offset = start
-            self.partitions[part.partition] = Partition(part.partition, start, high=high, lag_available=1)
+            self.partitions[part.partition] = Partition(
+                part.partition, start, high=high, last_watermark_success=monotonic())
             self.order.append(part.partition)
         consumer.assign(partitions)
         self.metrics.increment('rebalances_total')
@@ -493,24 +495,27 @@ class ConversionRequestWorker:
             self.next_watermark = now + max(0.2, 1.0 / len(states))
             try:
                 values = self.consumer.get_watermark_offsets(
-                    TopicPartition(self.args.topic, state.number), timeout=0.1)
-                if values is None:
-                    state.lag_available = 0
-                else:
-                    low, high = values
-                    floor = max(state.committed, (next(reversed(state.pending)) + 1) if state.pending else 0)
-                    state.high = max(high, floor)
-                    state.lag_available = 1
-                    if state.committed < low:
-                        raise RuntimeError('Unfinished requests expired from Kafka retention')
+                    TopicPartition(self.args.topic, state.number), timeout=self.args.watermark_timeout_seconds)
             except KafkaException:
-                state.lag_available = 0
+                values = None
+            now = monotonic()
+            if values is not None:
+                low, high = values
+                if state.committed < low:
+                    raise RuntimeError('Unfinished requests expired from Kafka retention')
+                floor = max(state.committed, (next(reversed(state.pending)) + 1) if state.pending else 0)
+                state.high = max(high, floor)
+                state.last_watermark_success = now
         if now - self.last_metrics < 0.5:
             return
         self.last_metrics = now
         self.metrics.snapshot({
             'lag': {state.number: max(0, state.high - state.committed) for state in states},
-            'lag_available': {state.number: state.lag_available for state in states},
+            'lag_available': {
+                state.number: int(state.last_watermark_success is not None
+                                  and now - state.last_watermark_success < WATERMARK_STALE_SECONDS)
+                for state in states
+            },
             'committed_offset': {state.number: state.committed for state in states},
             'buffered': {state.number: len(state.pending) for state in states},
             'oldest_pending_seconds': {state.number: max((now - r.received_at for r in state.pending.values()
@@ -627,6 +632,8 @@ def parse_args(argv=None):
     parser.add_argument('--shutdown-seconds', type=float, default=10)
     parser.add_argument('--metrics-host', default='127.0.0.1')
     parser.add_argument('--metrics-port', type=int, default=9108)
+    parser.add_argument('--watermark-timeout-seconds', type=float,
+                        default=_env_float(parser, 'CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS', 0.5))
     args = parser.parse_args(argv)
     if not args.bootstrap_servers or not args.group_id.strip():
         parser.error('Kafka bootstrap servers and a stable consumer group are required')
@@ -636,7 +643,7 @@ def parse_args(argv=None):
     if not 1 <= args.concurrency <= args.max_buffered or args.max_partition_buffered < 1:
         parser.error('Require 1 <= concurrency <= max-buffered and positive partition capacity')
     intervals = (args.api_timeout_seconds, args.retry_initial_seconds, args.retry_max_seconds,
-                 args.commit_interval_seconds, args.shutdown_seconds)
+                 args.commit_interval_seconds, args.shutdown_seconds, args.watermark_timeout_seconds)
     if any(not math.isfinite(value) or value <= 0 for value in intervals):
         parser.error('Timeout, retry, commit and shutdown intervals must be finite and positive')
     if args.retry_max_seconds < args.retry_initial_seconds or not 0 <= args.metrics_port <= 65535:
