@@ -165,6 +165,8 @@ Plane MLO01T5R-226의 네 확률 경계·세션당 1회 표시 검증 결과와 
 
 ## 예측 요청 처리 작업 (#198)
 
+끝 위치 조회는 구독·poll을 하지 않는 별도 Kafka Consumer와 전용 스레드에서 수행한다. 메인 소비 루프는 스냅샷만 읽으므로 조회 지연이 HTTP 작업 회수·배분이나 Kafka poll을 막지 않는다. 조회 제한은 기본 2초이며 `CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS` 또는 `--watermark-timeout-seconds`로 설정한다. 실패한 조회는 해당 파티션의 `lag_available=0`으로 표시한다. 성공 결과도 `max(5초, 파티션 수 × (조회 제한 + max(0.2초, 1초 / 파티션 수)) + 1초)`보다 오래되면 측정 불가로 표시한다. 재할당 전 결과는 버리고, 미완료 위치가 보관 범위보다 오래되면 기존대로 종료한다. `ConversionRequestWorker`에 consumer mock만 주입하는 기존 호출은 동기 조회 시험 경로를 유지하며, 실행 진입점은 항상 별도 조회 Consumer를 전달한다.
+
 `recommendation_api/conversion_request_worker.py`는 `rec_conversion_request`를 읽어 내부 인증으로 구매 전환 예측 API를 호출하는 별도 프로세스다. Redis나 모델을 직접 읽지 않는다. 기본 동시 HTTP 요청은 8개, 전체 미완료·미커밋 기록은 256개, 파티션별 기록은 64개로 제한하며, 각 HTTP 작업 스레드는 Keep-Alive 연결을 재사용하고 끊어지면 1회 재연결한다. 한도가 차면 해당 소비를 일시정지하되 Kafka poll은 계속한다. 동시 요청 수·버퍼 상한·커밋 간격은 `CONVERSION_WORKER_CONCURRENCY`, `CONVERSION_WORKER_MAX_BUFFERED`, `CONVERSION_WORKER_MAX_PARTITION_BUFFERED`, `CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS`(그 외 토픽·그룹·API 타임아웃도 `CONVERSION_WORKER_*` 선택 환경변수 지원) 또는 CLI 인자로 API·DB 풀의 실제 처리량에 맞게 조정한다.
 
 ```sh

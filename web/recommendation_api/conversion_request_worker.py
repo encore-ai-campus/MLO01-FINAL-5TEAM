@@ -256,6 +256,7 @@ class Partition:
     paused: bool = False
     high: int = 0
     lag_available: int = 0
+    watermark_at: float = field(default_factory=monotonic)
 
     def completed_offset(self):
         position = self.committed
@@ -267,8 +268,77 @@ class Partition:
         return position
 
 
+class WatermarkReader:
+    """Own a non-subscribing consumer on one thread; publish bounded snapshots.
+
+    Partition objects are identity tokens only. The reader never changes worker
+    state, and results from an earlier assignment cannot replace current ones.
+    """
+
+    def __init__(self, consumer, topic, timeout):
+        self.consumer, self.topic, self.timeout = consumer, topic, timeout
+        self.lock = Lock()
+        self.wake = Event()
+        self.stop = Event()
+        self.targets = {}
+        self.results = {}
+        self.thread = Thread(target=self.run, name='conversion-watermarks', daemon=True)
+
+    def set_partitions(self, states):
+        with self.lock:
+            self.targets = {state.number: state for state in states}
+            self.results = {number: result for number, result in self.results.items()
+                            if self.targets.get(number) is result[0]}
+        self.wake.set()
+        # Assignment is reached only after startup succeeds. A metrics bind
+        # failure before run() must not leave an orphaned background thread.
+        if self.thread.ident is None:
+            self.thread.start()
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.results)
+
+    def run(self):
+        cursor = 0
+        try:
+            while not self.stop.is_set():
+                self.wake.clear()
+                with self.lock:
+                    targets = list(self.targets.items())
+                if not targets:
+                    self.wake.wait(0.2)
+                    continue
+                number, state = targets[cursor % len(targets)]
+                cursor += 1
+                started_at = monotonic()
+                try:
+                    values = self.consumer.get_watermark_offsets(
+                        TopicPartition(self.topic, number), timeout=self.timeout)
+                except Exception as error:
+                    # A failed lookup must not kill the reader and leave a
+                    # healthy-looking snapshot indefinitely.
+                    LOGGER.warning('watermark unavailable partition=%s error=%s',
+                                   number, type(error).__name__)
+                    values = None
+                with self.lock:
+                    if self.targets.get(number) is state:
+                        self.results[number] = (state, values, started_at)
+                self.wake.wait(max(0.2, 1.0 / len(targets)))
+        finally:
+            self.consumer.close()
+
+    def close(self):
+        self.stop.set()
+        self.wake.set()
+        if self.thread.ident is not None:
+            self.thread.join()
+        else:
+            self.consumer.close()
+
+
 class ConversionRequestWorker:
-    def __init__(self, consumer, producer, api, args, *, metrics=None):
+    def __init__(self, consumer, producer, api, args, *, metrics=None, watermark_consumer=None):
         self.consumer, self.producer, self.api, self.args = consumer, producer, api, args
         self.metrics = metrics or Metrics()
         self.partitions = {}
@@ -279,6 +349,11 @@ class ConversionRequestWorker:
         self.last_commit = self.last_metrics = 0.0
         self.next_watermark = 0.0
         self.watermark_cursor = 0
+        self.watermark_timeout = getattr(args, 'watermark_timeout_seconds', 2.0)
+        # Direct callers injecting only a mock consumer retain the synchronous
+        # test seam. The executable always supplies a separate Kafka consumer.
+        self.watermarks = (WatermarkReader(watermark_consumer, args.topic, self.watermark_timeout)
+                           if watermark_consumer is not None else None)
 
     def assigned(self, consumer, partitions):
         previous = consumer.committed(partitions, timeout=5)
@@ -300,6 +375,8 @@ class ConversionRequestWorker:
             self.partitions[part.partition] = Partition(part.partition, start, high=high, lag_available=1)
             self.order.append(part.partition)
         consumer.assign(partitions)
+        if self.watermarks is not None:
+            self.watermarks.set_partitions(self.partitions.values())
         self.metrics.increment('rebalances_total')
         LOGGER.info('assigned partitions=%s', [part.partition for part in partitions])
 
@@ -316,6 +393,8 @@ class ConversionRequestWorker:
         for part in partitions:
             self.partitions.pop(part.partition, None)
         self.order = deque(number for number in self.order if number in self.partitions)
+        if self.watermarks is not None:
+            self.watermarks.set_partitions(self.partitions.values())
         # Futures/delivery callbacks keep the OLD Partition object. Their results
         # can never finish records in a later assignment of the same partition.
 
@@ -484,25 +563,30 @@ class ConversionRequestWorker:
 
     def update_metrics(self):
         now = monotonic()
-        # Refresh one partition at a time so broker outages do not stop polling for
-        # a whole timeout per partition. The unavailability gauge marks stale lag.
         states = list(self.partitions.values())
-        if states and now >= self.next_watermark:
+        if self.watermarks is not None:
+            results = self.watermarks.snapshot()
+            # Allow a full worst-case sweep plus scheduling margin. Even if the
+            # reader stalls, old successful samples eventually become unavailable.
+            max_age = max(5.0, len(states) * (self.watermark_timeout +
+                                           max(0.2, 1.0 / max(1, len(states)))) + 1.0)
+            for state in states:
+                result = results.get(state.number)
+                if result is not None and result[0] is state:
+                    _, values, sampled_at = result
+                    self.apply_watermark(state, values)
+                    state.watermark_at = sampled_at
+                if now - state.watermark_at > max_age:
+                    state.lag_available = 0
+        elif states and now >= self.next_watermark:
+            # Compatibility for callers supplying only a consumer test double.
             state = states[self.watermark_cursor % len(states)]
             self.watermark_cursor += 1
             self.next_watermark = now + max(0.2, 1.0 / len(states))
             try:
                 values = self.consumer.get_watermark_offsets(
-                    TopicPartition(self.args.topic, state.number), timeout=0.1)
-                if values is None:
-                    state.lag_available = 0
-                else:
-                    low, high = values
-                    floor = max(state.committed, (next(reversed(state.pending)) + 1) if state.pending else 0)
-                    state.high = max(high, floor)
-                    state.lag_available = 1
-                    if state.committed < low:
-                        raise RuntimeError('Unfinished requests expired from Kafka retention')
+                    TopicPartition(self.args.topic, state.number), timeout=self.watermark_timeout)
+                self.apply_watermark(state, values)
             except KafkaException:
                 state.lag_available = 0
         if now - self.last_metrics < 0.5:
@@ -518,11 +602,22 @@ class ConversionRequestWorker:
             'in_flight': {None: len(self.futures)},
         })
 
+    def apply_watermark(self, state, values):
+        if values is None:
+            state.lag_available = 0
+            return
+        low, high = values
+        floor = max(state.committed, (next(reversed(state.pending)) + 1) if state.pending else 0)
+        state.high = max(high, floor)
+        state.lag_available = 1
+        if state.committed < low:
+            raise RuntimeError('Unfinished requests expired from Kafka retention')
+
     def run(self):
         stopping_at = None
-        self.consumer.subscribe([self.args.topic], on_assign=self.assigned,
-                                on_revoke=self.revoked, on_lost=self.lost)
         try:
+            self.consumer.subscribe([self.args.topic], on_assign=self.assigned,
+                                    on_revoke=self.revoked, on_lost=self.lost)
             while True:
                 now = monotonic()
                 if self.stop.is_set() and stopping_at is None:
@@ -570,6 +665,8 @@ class ConversionRequestWorker:
                 try:
                     self.consumer.close()
                 finally:
+                    if self.watermarks is not None:
+                        self.watermarks.close()
                     self.partitions.clear()
                     self.executor.shutdown(wait=True, cancel_futures=True)
                     close_api = getattr(self.api, 'close', None)
@@ -625,6 +722,8 @@ def parse_args(argv=None):
     parser.add_argument('--commit-interval-seconds', type=float,
                         default=_env_float(parser, 'CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS', 0.5))
     parser.add_argument('--shutdown-seconds', type=float, default=10)
+    parser.add_argument('--watermark-timeout-seconds', type=float,
+                        default=_env_float(parser, 'CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS', 2.0))
     parser.add_argument('--metrics-host', default='127.0.0.1')
     parser.add_argument('--metrics-port', type=int, default=9108)
     args = parser.parse_args(argv)
@@ -636,7 +735,7 @@ def parse_args(argv=None):
     if not 1 <= args.concurrency <= args.max_buffered or args.max_partition_buffered < 1:
         parser.error('Require 1 <= concurrency <= max-buffered and positive partition capacity')
     intervals = (args.api_timeout_seconds, args.retry_initial_seconds, args.retry_max_seconds,
-                 args.commit_interval_seconds, args.shutdown_seconds)
+                 args.commit_interval_seconds, args.shutdown_seconds, args.watermark_timeout_seconds)
     if any(not math.isfinite(value) or value <= 0 for value in intervals):
         parser.error('Timeout, retry, commit and shutdown intervals must be finite and positive')
     if args.retry_max_seconds < args.retry_initial_seconds or not 0 <= args.metrics_port <= 65535:
@@ -659,7 +758,15 @@ def main(argv=None):
                          'enable.idempotence': True, 'allow.auto.create.topics': False,
                          'message.timeout.ms': 10000, 'queue.buffering.max.messages': args.max_buffered,
                          'message.max.bytes': 2097152})
-    worker = ConversionRequestWorker(consumer, producer, api, args)
+    # Never subscribe, assign or poll this connection: no FetchRequest can hold
+    # up its ListOffsets requests. Only the reader thread queries/closes it.
+    watermark_consumer = Consumer({
+        'bootstrap.servers': args.bootstrap_servers, 'group.id': args.group_id,
+        'enable.auto.commit': False, 'allow.auto.create.topics': False,
+        'socket.timeout.ms': max(5000, math.ceil(args.watermark_timeout_seconds * 1000)),
+    })
+    worker = ConversionRequestWorker(consumer, producer, api, args,
+                                     watermark_consumer=watermark_consumer)
     server = worker.metrics.serve(args.metrics_host, args.metrics_port)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: worker.stop.set())
