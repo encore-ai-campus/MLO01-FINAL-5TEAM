@@ -4,7 +4,7 @@
 |---|---|
 | 대상 서비스 | 전자상거래 실시간 상품 추천 및 구매 전환 예측 서비스 |
 | 관련 요구사항 | 추천·구매 전환 예측 API, 노출·클릭·예측 기록, 저장소 장애 대응, 쿠폰 안내 |
-| 기준일 | 2026-12-09 (최신 `dev` 코드 기준) |
+| 기준일 | 2026-12-10 (최신 `dev` 코드 기준) |
 
 ---
 
@@ -50,6 +50,7 @@
 - **화면별 내부 분기 및 변환:**
   - `page == "detail"`이면 `POST /internal/recommendations/detail`을 호출합니다. 이때 구매 위치 마커(`last_purchase_position`)를 조회해 함께 전달하며, `no_replay` 상태에서는 최근 30일 구매 상품(`CartAction`)을 `excluded_ids`에 추가합니다.
   - 그 외 화면(`home`, `list`)은 `POST /internal/recommendations`를 호출합니다.
+  - 서명된 문맥의 화면이 `list`이면 `X-Recommendation-Mode` 헤더가 없어도 항상 인기 목록 모드(`popular_only: true`, `screen_requested_popular`)로 요청합니다.
   - 내부 응답의 `screen_session_id`와 `screen_writer_run_id`는 제거하고 HMAC-SHA256 기반 `session_scope`로 치환합니다.
   - `raw_session_id`가 있는 웹 요청이면 `items`와 `recent_viewed_products`에 카탈로그 표시 정보(`label`, `category_display`, `category_icon`, `category_code`, `category_id`, `price`, `price_unit`)를 채워 반환합니다.
 
@@ -120,7 +121,7 @@
 | `retriever_version` | `string` | 고정된 상품 관계 테이블 버전 |
 | `ranker_version` | `string \| null` | 랭커 SHA-256(`keep_rules`는 `null`) |
 | `ranking_mode` | `string` | 순위 계산 방식 |
-| `recommendation_basis` | `string` | 추천 근거(`"product_relations"` 등) |
+| `recommendation_basis` | `string` | 추천 근거(`"personalized"` 또는 `"ranked"`) |
 | `candidate_count` | `integer` | 투입된 후보 수(최대 100) |
 | `feature_count` | `integer` | 모델 입력 피처 수(`18`) |
 | `recommendations` | `string[]` | 추천 상품 ID 목록 |
@@ -134,8 +135,8 @@
 | `occurred_at` | `string` | 세션 마지막 행동 시각 |
 | `session` | `object` | `{"as_of": str, "available_at": str}` |
 
-- **`items[]` 필드:** `item_id`, `rank`, `reason`, `related_product_ids`(관련 기준 상품 ID 배열), `brand`, `category`, `price`(원본 가격 `0`은 `null`). `reason`은 `"이번 세션에서 관심을 보인 상품"`, `"이전 세션에서 관심을 보인 상품"`, `"최근 관심 상품과 함께 관심받은 상품"`, `"최근 구매 인기 상품"`, `"추천 정보가 부족해 상품 목록에서 보충"` 5종 중 하나입니다.
-- **홈·목록 관련 상품 전용 및 빈 목록 규칙:** `source == "web"`이면서 `raw_session_id`가 있고 `page`가 `"home"` 또는 `"list"`이면 최근 조회(없으면 장바구니) 상품 1개의 관련 상품만 남깁니다(`recommendation_basis: "product_relations"`). 관련 상품이 0건이어도 인기 대체 추천으로 넘기지 않고 `status: "ok"`, `is_fallback: false`, `recommendations: []`, `items: []`을 반환합니다.
+- **`items[]` 필드:** `item_id`, `rank`, `reason`, `personalization_sources`(근거 목록: `"session_interest"`, `"prior_visit_interest"`, `"cf"`), `related_product_ids`(관련 기준 상품 ID 배열), `brand`, `category`, `price`(원본 가격 `0`은 `null`). `reason`은 `"이번 세션에서 관심을 보인 상품"`, `"이전 세션에서 관심을 보인 상품"`, `"최근 관심 상품과 함께 관심받은 상품"`, `"최근 구매 인기 상품"`, `"추천 정보가 부족해 상품 목록에서 보충"` 5종 중 하나입니다.
+- **홈 개인화 근거 필터 및 빈 목록 규칙:** `source == "web"`이면서 `raw_session_id`가 있고 `page`가 `"home"`(또는 `"list"` 직접 호출)이면 이번 세션 관심(`session_interest`), 이전 방문 관심(`prior_visit_interest`), 함께 관심받은 관계(`cf`) 중 하나라도 근거가 있는 상품만 남기고 `recommendation_basis: "personalized"`를 반환합니다. 근거 있는 상품이 없으면 인기 대체 추천으로 넘기지 않고 `status: "ok"`, `is_fallback: false`, `recommendations: []`, `items: []`을 반환합니다.
 - **조건부 응답 필드:** 비재생 `raw_session_id` 요청에는 내부용 `screen_session_id`·`screen_writer_run_id`가 포함되며(Django가 제거 후 `session_scope`로 변환), `source == "replay"`에는 `session_id`·`feature_record`가 포함됩니다.
 - **순위 선택 파일 검증 규칙:** `REC_RANKING_SELECTION_FILE`과 `REC_RANKING_SELECTION_SHA256`으로 검수된 선택 파일을 대조해 `keep_rules`(`ranking_mode: "cart_recent_purchase_popularity"`, `ranker_version: null`) 또는 `recommend_hybrid`(`ranking_mode: "protected_interest_then_lightgbm"`)로 응답합니다. 파일 누락·해시/모델/정책/관계표 불일치 시 새 묶음 로드를 거부하고, 초기 기동 실패 시 `bundle_unavailable` 대체 추천과 모델 버전 조회 `503`을 반환합니다(갱신 중 실패 시 직전 검증 묶음 유지).
 
@@ -148,7 +149,7 @@
   "retriever_version": "cf-b1856bfc664063fb2ea4",
   "ranker_version": "6595e06b00000000000000000000000000000000000000000000000000000000",
   "ranking_mode": "protected_interest_then_lightgbm",
-  "recommendation_basis": "product_relations",
+  "recommendation_basis": "personalized",
   "candidate_count": 100,
   "feature_count": 18,
   "recommendations": ["1005115", "1004856"],
@@ -156,8 +157,9 @@
     {
       "item_id": "1005115",
       "rank": 1,
-      "reason": "최근 관심 상품과 함께 관심받은 상품",
-      "related_product_ids": ["1004767"],
+      "reason": "이번 세션에서 관심을 보인 상품",
+      "personalization_sources": ["session_interest"],
+      "related_product_ids": [],
       "brand": "apple",
       "category": "electronics.smartphone",
       "price": 916.25
@@ -166,6 +168,7 @@
       "item_id": "1004856",
       "rank": 2,
       "reason": "최근 관심 상품과 함께 관심받은 상품",
+      "personalization_sources": ["cf"],
       "related_product_ids": ["1004767"],
       "brand": "samsung",
       "category": "electronics.smartphone",
@@ -506,13 +509,13 @@
 | `status` | 판정 조건 |
 |---|---|
 | `no_session` | 행동 위치 없고 `pending=false`, 또는 세션 ID 없음·30분 초과 |
-| `pending` | 세션 레코드 없음, 실행/파티션 불일치, 처리 위치 미도달 |
+| `pending` | 세션 레코드 없음(`reason: "session_missing"`), 실행/파티션 불일치, 처리 위치 미도달 |
 | `applied` | 행동·구매 위치 모두 반영 완료 및 `rec:redis:recovered` 확인 |
 | `unavailable` | 상태·실행 ID 모순, 시간 역전(`age < 0`), Redis 미준비·타임아웃 |
 
-`can_check_coupon`은 `status == "applied"`이고 현재 세션 해시의 `session_id`·`processed_position`·`purchased`를 다시 읽어 `purchased == "0"`이 명시적으로 확인된 경우에만 `true`입니다.
+`can_check_coupon`은 `status == "applied"`이고 현재 세션 해시의 `session_id`·`processed_position`·`purchased`를 다시 읽어 `purchased == "0"`이 명시적으로 확인된 경우에만 `true`입니다. 현재 세션 기록이 아직 없으면 `status: "pending"`과 함께 `"reason": "session_missing"`을 반환해 세션 만료(`no_session`)와 구분합니다.
 
-- **응답 (`HTTP 200`):** `{"request_id": "<uuid>", "status": "applied", "session_id": "web:...", "writer_run_id": "...", "can_check_coupon": true}`
+- **응답 (`HTTP 200`):** `{"request_id": "<uuid>", "status": "applied", "session_id": "web:...", "writer_run_id": "...", "can_check_coupon": true}` (세션 기록 없음 시 `"status": "pending", "reason": "session_missing"` 포함)
 - **오류 응답:** `401` (`Internal service authentication required`), `422` (`Invalid X-Request-ID` 또는 `ScreenQuery` 검증 실패)
 
 ---
