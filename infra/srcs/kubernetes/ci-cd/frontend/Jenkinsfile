@@ -1,10 +1,5 @@
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'onprem'
-            yamlFile 'infra/srcs/kubernetes/ci-cd/frontend/web-agent.yaml'
-        }
-    }
+    agent none
 
     options {
         skipDefaultCheckout(true)
@@ -27,62 +22,73 @@ pipeline {
     }
 
     stages {
-        stage('Checkout') {
-            steps {
-                checkout scm
-                script {
-                    env.STOREFRONT_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+        stage('소스 체크아웃 및 테스트') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/frontend/web-agent.yaml'
                 }
-                echo "Testing storefront commit ${env.STOREFRONT_COMMIT}"
-                sh '''
-                    if [ ! -f web/manage.py ] || [ ! -f web/requirements.txt ]; then
-                        echo "The checked-out branch must contain the Django web source."
-                        exit 1
-                    fi
-                '''
             }
-        }
 
-        stage('상품 화면 및 오류 테스트') {
-            environment {
-                POSTGRES_PORT = '1'
-            }
-            steps {
-                container('python') {
-                    dir('web') {
+            stages {
+                stage('Checkout') {
+                    steps {
+                        checkout scm
+                        script {
+                            env.STOREFRONT_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        }
+                        echo "Testing storefront commit ${env.STOREFRONT_COMMIT}"
                         sh '''
-                            python -m venv .venv-storefront
-                            .venv-storefront/bin/python -m pip install --disable-pip-version-check -r requirements.txt
-                            .venv-storefront/bin/python manage.py check
-                            .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
-                                test_storefront_ci.StorefrontCatalogViewTests \\
-                                store.test_storefront_display.StorefrontDisplayTests \\
-                                store.test_cart_and_deploy.CartAndDeployTests.test_web_session_cookie_attributes_and_db_outage_and_script_escape
+                            if [ ! -f web/manage.py ] || [ ! -f web/requirements.txt ]; then
+                                echo "The checked-out branch must contain the Django web source."
+                                exit 1
+                            fi
                         '''
                     }
                 }
-            }
-        }
 
-        stage('PostgreSQL 상품 조회 통합 테스트') {
-            steps {
-                container('python') {
-                    dir('web') {
-                        sh '''
-                            for attempt in $(seq 1 30); do
-                                if .venv-storefront/bin/python -c 'import os, psycopg; psycopg.connect(host=os.environ["POSTGRES_HOST"], port=os.environ["POSTGRES_PORT"], dbname=os.environ["POSTGRES_DB"], user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"], connect_timeout=2).close()' 2>/dev/null; then
-                                    break
-                                fi
-                                if [ "$attempt" -eq 30 ]; then
-                                    echo "The PostgreSQL sidecar did not accept an authenticated connection."
-                                    exit 1
-                                fi
-                                sleep 2
-                            done
-                            .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
-                                test_storefront_ci.StorefrontPostgresTests \\
-                                store.test_storefront_display.CartPriceSnapshotTests
-                        '''
+                stage('상품 화면 및 오류 테스트') {
+                    environment {
+                        POSTGRES_PORT = '1'
+                    }
+                    steps {
+                        container('python') {
+                            dir('web') {
+                                sh '''
+                                    python -m venv .venv-storefront
+                                    .venv-storefront/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+                                    .venv-storefront/bin/python manage.py check
+                                    .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
+                                        test_storefront_ci.StorefrontCatalogViewTests \\
+                                        store.test_storefront_display.StorefrontDisplayTests \\
+                                        store.test_cart_and_deploy.CartAndDeployTests.test_web_session_cookie_attributes_and_db_outage_and_script_escape
+                                '''
+                            }
+                        }
+                    }
+                }
+
+                stage('PostgreSQL 상품 조회 통합 테스트') {
+                    steps {
+                        container('python') {
+                            dir('web') {
+                                sh '''
+                                    for attempt in $(seq 1 30); do
+                                        if .venv-storefront/bin/python -c 'import os, psycopg; psycopg.connect(host=os.environ["POSTGRES_HOST"], port=os.environ["POSTGRES_PORT"], dbname=os.environ["POSTGRES_DB"], user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"], connect_timeout=2).close()' 2>/dev/null; then
+                                            break
+                                        fi
+                                        if [ "$attempt" -eq 30 ]; then
+                                            echo "The PostgreSQL sidecar did not accept an authenticated connection."
+                                            exit 1
+                                        fi
+                                        sleep 2
+                                    done
+                                    .venv-storefront/bin/python manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \\
+                                        test_storefront_ci.StorefrontPostgresTests \\
+                                        store.test_storefront_display.CartPriceSnapshotTests
+                                '''
+                            }
+                        }
                     }
                 }
             }

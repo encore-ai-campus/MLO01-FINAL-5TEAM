@@ -1,10 +1,5 @@
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'onprem'
-            yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-agent.yaml'
-        }
-    }
+    agent none
 
     options {
         skipDefaultCheckout(true)
@@ -17,55 +12,66 @@ pipeline {
     }
 
     stages {
-        stage('Checkout') {
-            steps {
-                checkout scm
-                script {
-                    env.API_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
-                }
-                echo "Testing backend commit ${env.API_COMMIT}"
-            }
-        }
-
-        stage('상품 추천 테스트') {
-            steps {
-                container('python') {
-                    sh '''
-                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh \\
-                            test_common_online_features test_ranking_selection test_fallback_popularity
-                    '''
+        stage('소스 체크아웃 및 테스트') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-agent.yaml'
                 }
             }
-        }
 
-        stage('구매 전환 예측 테스트') {
-            environment {
-                CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
-            }
-            steps {
-                container('python') {
-                    sh '''
-                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
-                            test_conversion_bundle test_prediction_feedback \\
-                            test_conversion_pg_failover.ConversionPgFailoverTests.test_commit_loss_and_concurrent_replays_preserve_original_prediction \\
-                            test_conversion_pg_failover.ConversionPgFailoverTests.test_published_marker_retries_without_republishing_feedback
-                    '''
+            stages {
+                stage('Checkout') {
+                    steps {
+                        checkout scm
+                        script {
+                            env.API_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        }
+                        echo "Testing backend commit ${env.API_COMMIT}"
+                    }
                 }
-            }
-        }
 
-        stage('화면 상태·쿠폰 테스트') {
-            environment {
-                CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
-            }
-            steps {
-                container('python') {
-                    sh '''
-                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
-                            test_screen_state test_conversion_pg_coupon \\
-                            test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_read_only_retry_and_only_one_http_claim \\
-                            test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_commit_loss_does_not_issue_coupon_twice
-                    '''
+                stage('상품 추천 테스트') {
+                    steps {
+                        container('python') {
+                            sh '''
+                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh \\
+                                    test_common_online_features test_ranking_selection test_fallback_popularity
+                            '''
+                        }
+                    }
+                }
+
+                stage('구매 전환 예측 테스트') {
+                    environment {
+                        CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
+                    }
+                    steps {
+                        container('python') {
+                            sh '''
+                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
+                                    test_conversion_bundle test_prediction_feedback \\
+                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_commit_loss_and_concurrent_replays_preserve_original_prediction \\
+                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_published_marker_retries_without_republishing_feedback
+                            '''
+                        }
+                    }
+                }
+
+                stage('화면 상태·쿠폰 테스트') {
+                    environment {
+                        CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
+                    }
+                    steps {
+                        container('python') {
+                            sh '''
+                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
+                                    test_screen_state test_conversion_pg_coupon \\
+                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_read_only_retry_and_only_one_http_claim \\
+                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_commit_loss_does_not_issue_coupon_twice
+                            '''
+                        }
+                    }
                 }
             }
         }
