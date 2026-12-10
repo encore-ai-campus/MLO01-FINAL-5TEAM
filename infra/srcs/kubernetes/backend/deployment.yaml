@@ -20,7 +20,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: fastapi
-          image: seonghyeonjo2/final-project:api-rank-7a331d3-4d48f336@sha256:f8c94021fbd1652b67e69d82158b27084eb5262cdff739f12eb876134329750d
+          image: seonghyeonjo2/final-project:api-sha-dae034e@sha256:b2dcf036e8c5218315bf094772fb3ee9917cc723893a8a82dfdfc52ddcbd8f11
           ports:
             - name: http
               containerPort: 8000
@@ -30,10 +30,13 @@ spec:
           env:
             - name: CONVERSION_MODEL_DIR
               value: /models/conversion
+            # New bundles carry their own verified ranking selection.
+            - name: REC_LEGACY_SELECTION_MODEL_VERSION
+              value: rec-2026.12.03-1
             - name: REC_RANKING_SELECTION_FILE
               value: /etc/recommendation/selection/serving-selection.json
             - name: REC_RANKING_SELECTION_SHA256
-              value: 4d48f33619017c1e5f11641cd86dfbe3661143b055d0e6456c35a20236e1c0d8
+              value: 4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089
           resources:
             requests:
               cpu: 1400m
@@ -66,7 +69,7 @@ spec:
       volumes:
         - name: ranking-selection
           configMap:
-            name: rec-ranking-selection-4d48f3361901
+            name: rec-ranking-selection-4afea8b648fa
         - name: recommendation-token
           secret:
             secretName: recommendation-token

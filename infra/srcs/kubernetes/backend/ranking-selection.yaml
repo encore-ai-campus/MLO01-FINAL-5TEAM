@@ -1,17 +1,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: rec-ranking-selection-4d48f3361901
+  name: rec-ranking-selection-4afea8b648fa
 immutable: true
-data:
-  serving-selection.json: |
-    {
-      "scope": "evaluated_serving_ranking_selection",
-      "decision": "recommend_hybrid",
-      "mode": "hybrid",
-      "ranking_mode": "protected_interest_then_lightgbm",
-      "comparison_sha256": "72107813319d6a859a5ba217c8982c44eca7c37ca9ec39e74c63360d880cbe54",
-      "model_sha256": "3ed180deac588071064ec6a6902191990957fa68485d2200a0b14845166d4ee1",
-      "policy_sha256": "2a8408afdfcfe18b8f0414f8dc447a19493ae933ae962dc06b34e5dd3af33533",
-      "retriever_version": "cf-ml-6586a535a9df463e542a37d65125e03a04b1e0d4b0684337471676cee3ae45a7"
-    }
+binaryData:
+  serving-selection.json: ewogICJzY29wZSI6ICJldmFsdWF0ZWRfc2VydmluZ19yYW5raW5nX3NlbGVjdGlvbiIsCiAgImRlY2lzaW9uIjogImtlZXBfcnVsZXMiLAogICJtb2RlIjogInJ1bGVzIiwKICAicmFua2luZ19tb2RlIjogImNhcnRfcmVjZW50X3B1cmNoYXNlX3BvcHVsYXJpdHkiLAogICJjb21wYXJpc29uX3NoYTI1NiI6ICIzMjUwMzA2YTM4ZGRmY2IzYzkzMzRiYmVlZDlhYzU3ZmFjNzJkYzFjZWZhODk4NDQwN2NjZDJkZjJiZTNkMjlhIiwKICAibW9kZWxfc2hhMjU2IjogIjY1OTVlMDZiYWFjZmQ3NmIwMjU4ZDQ0MjkzNzFhY2IxZWNkMjE0ZmQ2MGY3YmQ5M2U3NTU3ODUzNGFkYWYyNjYiLAogICJwb2xpY3lfc2hhMjU2IjogIjIyMWE0YTFhNTgzYTgyNjc2OWI0NzhmOTljYmQ1YWM0NjhlNDRmMmEzMjdlMjUzMzA4ZGI5Yzg0ODA1Y2ZjYTIiLAogICJyZXRyaWV2ZXJfdmVyc2lvbiI6ICJjZi1iMTg1NmJmYzY2NDA2M2ZiMmVhNCIKfQo=
