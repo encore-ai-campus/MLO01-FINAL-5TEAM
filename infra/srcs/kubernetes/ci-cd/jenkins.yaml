@@ -1,0 +1,250 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ci-cd
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: onprem-jenkins-home
+spec:
+  capacity:
+    storage: 10Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: ci-cd
+    name: jenkins-home
+  local:
+    path: /var/lib/jenkins-ci
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - k8s-02
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jenkins-home
+  namespace: ci-cd
+spec:
+  storageClassName: ""
+  volumeName: onprem-jenkins-home
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jenkins-controller
+  namespace: ci-cd
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jenkins-agent
+  namespace: ci-cd
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jenkins-controller
+  namespace: ci-cd
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jenkins-controller
+  namespace: ci-cd
+subjects:
+  - kind: ServiceAccount
+    name: jenkins-controller
+    namespace: ci-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jenkins-controller
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jenkins-config
+  namespace: ci-cd
+data:
+  plugins.txt: |
+    configuration-as-code:2153.v419360f1db_66
+    git:5.11.0
+    kubernetes:4560.vc25b_83890c34
+    workflow-aggregator:608.v67378e9d3db_1
+  jenkins.yaml: |
+    jenkins:
+      numExecutors: 0
+      securityRealm:
+        local:
+          allowsSignup: false
+          users:
+            - id: admin
+              password: "${JENKINS_ADMIN_PASSWORD}"
+      authorizationStrategy:
+        loggedInUsersCanDoAnything:
+          allowAnonymousRead: false
+      clouds:
+        - kubernetes:
+            name: onprem
+            namespace: ci-cd
+            jenkinsUrl: http://jenkins.ci-cd.svc.cluster.local:8080/
+            webSocket: true
+            containerCapStr: "2"
+            templates:
+              - name: onprem-ci
+                label: onprem-ci
+                yaml: |
+                  apiVersion: v1
+                  kind: Pod
+                  spec:
+                    serviceAccountName: jenkins-agent
+                    automountServiceAccountToken: false
+                    securityContext:
+                      runAsNonRoot: true
+                      runAsUser: 1000
+                      runAsGroup: 1000
+                    containers:
+                      - name: jnlp
+                        image: jenkins/inbound-agent:jdk21
+                        workingDir: /home/jenkins/agent
+                        resources:
+                          requests:
+                            cpu: 250m
+                            memory: 512Mi
+                          limits:
+                            memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jenkins
+  namespace: ci-cd
+spec:
+  selector:
+    app: jenkins
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jenkins
+  namespace: ci-cd
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jenkins
+  template:
+    metadata:
+      labels:
+        app: jenkins
+    spec:
+      serviceAccountName: jenkins-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: install-plugins
+          image: jenkins/jenkins:2.580.3-jdk21
+          command: [jenkins-plugin-cli]
+          args:
+            - --plugin-file
+            - /etc/jenkins/plugins.txt
+            - --plugin-download-directory
+            - /var/jenkins_home/plugins
+            - --latest=true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: home
+              mountPath: /var/jenkins_home
+            - name: config
+              mountPath: /etc/jenkins
+              readOnly: true
+      containers:
+        - name: jenkins
+          image: jenkins/jenkins:2.580.3-jdk21
+          env:
+            - name: JAVA_OPTS
+              value: "-Djenkins.install.runSetupWizard=false -XX:MaxRAMPercentage=60"
+            - name: CASC_JENKINS_CONFIG
+              value: /etc/jenkins/jenkins.yaml
+            - name: JENKINS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-admin
+                  key: password
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          startupProbe:
+            httpGet:
+              path: /login
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: home
+              mountPath: /var/jenkins_home
+            - name: config
+              mountPath: /etc/jenkins
+              readOnly: true
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: jenkins-home
+        - name: config
+          configMap:
+            name: jenkins-config
