@@ -25,6 +25,7 @@ spec:
       name: airflow-training
       namespace: default
       jsonPointers:
+        - /data/ML_SHARED_QUALITY_CHECKER_ROOT
         - /data/ML_RECOMMENDATION_INPUT_MANIFEST
         - /data/ML_RECOMMENDATION_INPUT_SHA256
         - /data/ML_CONVERSION_RUN_SPEC
