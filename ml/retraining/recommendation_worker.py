@@ -262,6 +262,9 @@ class RecommendationWorker:
         # Keep the existing DB/MLflow equality check. The component times and
         # source bindings above must agree before deriving the bundle-level tag.
         check_relation_cutoff(relation, receipt)
+        from ml.retraining.ranking_selection import selection_artifacts
+        ranking_files = selection_artifacts({**context, "candidate_version": candidate}, report,
+            (root / "candidate/ranker.txt").read_bytes(), policy_bytes, relation["retriever_version"])
         bundle = root / "registration"
         if not bundle.exists():
             with TemporaryDirectory(dir=root) as temp:
@@ -271,9 +274,14 @@ class RecommendationWorker:
                 (staged / "policy.json").write_bytes(policy_bytes)
                 write_json(staged / "price-model.json", model_report)
                 write_json(staged / "receipt.json", receipt)
+                for name, data in ranking_files.items():
+                    (staged / name).write_bytes(data)
                 staged.rename(bundle)
         pin(bundle / "price-model.json", model_report)
         pin(bundle / "receipt.json", receipt)
+        for name, data in ranking_files.items():
+            if not (bundle / name).is_file() or (bundle / name).read_bytes() != data:
+                raise ValueError("Frozen ranking selection changed: " + name)
         training_files("rec_model", bundle, receipt, relation)
         return bundle, receipt, relation
 

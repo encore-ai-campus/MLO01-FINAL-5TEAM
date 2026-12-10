@@ -35,6 +35,7 @@ class ModelVersionAuthenticationTests(unittest.TestCase):
         self.token_file = Path(self.tmp.name, "token")
         self.token_file.write_text("local-test-token\n", encoding="utf-8")
         self.requests = []
+        self.replies = []
         self.reply = {"conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64}
         self.redirect = False
         test = self
@@ -55,7 +56,8 @@ class ModelVersionAuthenticationTests(unittest.TestCase):
                     self.send_response(401)
                     self.end_headers()
                     return
-                body = json.dumps(test.reply).encode()
+                reply = test.replies.pop(0) if test.replies else test.reply
+                body = json.dumps(reply).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -140,3 +142,109 @@ class ModelVersionAuthenticationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dag._read_serving_version("../unrelated")
         self.assertEqual(self.requests, [])
+
+    def test_post_publish_waits_for_periodic_api_reload_and_transient_503(self):
+        versions = ModuleType("mlops.model_versions")
+        versions.configured_publisher = lambda _: self.publisher()
+        clock = [100.0]
+        def pause(seconds):
+            clock[0] += seconds
+        old = {"conversion_model_version": "conversion-old", "bundle_sha256": "b" * 64}
+        ready = {"conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64}
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.object(self.dag, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(self.dag, "sleep", side_effect=pause), \
+                patch.object(self.dag, "_read_serving_version", side_effect=[
+                    old, HTTPError("http://fixture", 503, "loading", None, None), ready,
+                ]) as probe:
+            worker = self.dag.PublishingWorker(object())
+            self.assertTrue(worker.serving_version_is_healthy(
+                {"model": "conversion_model", "current_version": "conversion-old"}, "conversion-fixture"))
+        self.assertEqual(probe.call_count, 3)
+        self.assertEqual(clock[0], 102.0)
+        self.assertTrue(all(call.kwargs["timeout"] <= 5 for call in probe.call_args_list))
+
+    def test_old_api_expires_at_deadline_and_does_not_accept_a_fallback(self):
+        versions = ModuleType("mlops.model_versions")
+        versions.configured_publisher = lambda _: self.publisher()
+        clock = [0.0]
+        def pause(seconds):
+            clock[0] += seconds
+        context = {"model": "conversion_model", "current_version": "conversion-old"}
+        old = {"conversion_model_version": "conversion-old", "bundle_sha256": "b" * 64}
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.dict(os.environ, {"MODEL_VERSION_WAIT_SECONDS": "2.5", "MODEL_VERSION_POLL_SECONDS": "1"}), \
+                patch.object(self.dag, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(self.dag, "sleep", side_effect=pause), \
+                patch.object(self.dag, "_read_serving_version", return_value=old) as probe:
+            worker = self.dag.PublishingWorker(object())
+            self.assertFalse(worker.serving_version_is_healthy(context, "conversion-fixture"))
+            self.assertEqual(probe.call_count, 3)
+            self.assertEqual(clock[0], 2.5)
+        fallback = {"conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64,
+                    "is_fallback": True}
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.object(self.dag, "_read_serving_version", return_value=fallback), \
+                patch.object(self.dag, "sleep") as pause:
+            self.assertFalse(worker.serving_version_is_healthy(context, "conversion-fixture"))
+            pause.assert_not_called()
+
+    def test_publication_change_and_wrong_loaded_bundle_fail_without_retry(self):
+        versions = ModuleType("mlops.model_versions")
+        publisher = self.publisher()
+        versions.configured_publisher = lambda _: publisher
+        worker = self.dag.PublishingWorker(object())
+        context = {"model": "conversion_model", "current_version": "conversion-old"}
+        ready = {"conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64}
+        for changed in ({"bundle_sha256": "b" * 64}, {"conversion_model_version": "unrelated"}):
+            with self.subTest(changed=changed), patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                    patch.object(self.dag, "_read_serving_version", return_value={**ready, **changed}), \
+                    patch.object(self.dag, "sleep") as pause:
+                self.assertFalse(worker.serving_version_is_healthy(context, "conversion-fixture"))
+                pause.assert_not_called()
+        publisher.current = lambda: {"conversion_model_version": "rolled-back"}
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.object(self.dag, "_read_serving_version") as probe:
+            self.assertFalse(worker.serving_version_is_healthy(context, "conversion-fixture"))
+            probe.assert_not_called()
+
+    def test_invalid_poll_configuration_is_rejected_without_http(self):
+        versions = ModuleType("mlops.model_versions")
+        versions.configured_publisher = lambda _: self.publisher()
+        for setting in ("0", "-1", "nan", "inf"):
+            with self.subTest(setting=setting), patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                    patch.dict(os.environ, {"MODEL_VERSION_WAIT_SECONDS": setting}), \
+                    patch.object(self.dag, "_read_serving_version") as probe:
+                with self.assertRaises(ValueError):
+                    self.dag.PublishingWorker(object()).serving_version_is_healthy(
+                        {"model": "conversion_model", "current_version": "conversion-old"}, "conversion-fixture")
+                probe.assert_not_called()
+
+    def test_real_http_old_version_then_new_version_is_observed_without_rollback(self):
+        versions = ModuleType("mlops.model_versions")
+        versions.configured_publisher = lambda _: self.publisher()
+        self.replies = [
+            {"conversion_model_version": "conversion-old", "bundle_sha256": "b" * 64},
+            {"conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64},
+        ]
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.dict(os.environ, {"MODEL_VERSION_WAIT_SECONDS": "2", "MODEL_VERSION_POLL_SECONDS": "0.01"}):
+            self.assertTrue(self.dag.PublishingWorker(object()).serving_version_is_healthy(
+                {"model": "conversion_model", "current_version": "conversion-old"}, "conversion-fixture"))
+        self.assertEqual(len(self.requests), 2)
+        self.assertTrue(all(token == "Bearer local-test-token" for _, token in self.requests))
+
+    def test_publication_change_during_a_successful_http_response_is_not_healthy(self):
+        versions = ModuleType("mlops.model_versions")
+        publisher = self.publisher()
+        pointer = publisher.current()
+        remaining = [pointer, {**pointer, "conversion_model_version": "rolled-back"}]
+        publisher.current = lambda: remaining.pop(0)
+        versions.configured_publisher = lambda _: publisher
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.object(self.dag, "_read_serving_version", return_value={
+                    "conversion_model_version": "conversion-fixture", "bundle_sha256": "a" * 64,
+                }):
+            self.assertFalse(self.dag.PublishingWorker(object()).serving_version_is_healthy(
+                {"model": "conversion_model", "current_version": "conversion-old"}, "conversion-fixture"))
+        self.assertEqual(remaining, [])

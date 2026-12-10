@@ -169,6 +169,10 @@ class RecommendationWorkerTests(unittest.TestCase):
         with patch("ml.retraining.recommendation_worker.recommendation_decision", return_value="candidate"):
             bundle, receipt, relation = self.worker.registration_inputs(self.context, candidate)
             self.assertEqual(self.worker.registration_inputs(self.context, candidate), (bundle, receipt, relation))
+        from ml.retraining.ranking_selection import validate_selection_artifacts
+        files = {name: (bundle / name).read_bytes() for name in
+                 ("ranker.txt", "policy.json", "serving-selection.json", "ranking-comparison.json")}
+        self.assertEqual(validate_selection_artifacts(files, relation["retriever_version"])["rec_model_version"], candidate)
         self.assertEqual(receipt["model_sha256"], sha256((bundle / "ranker.txt").read_bytes()).hexdigest())
         self.assertEqual(receipt["input_tables"], self.context["delta_versions"])
         self.assertEqual(receipt["train_cutoff_at"], "2019-11-14T00:00:53+00:00")
@@ -213,7 +217,9 @@ class RecommendationWorkerTests(unittest.TestCase):
     def test_registration_calls_existing_function_without_production_change(self):
         candidate = self.trained()
         result = {"rec_model_version": candidate, "production_before": "2", "production_after": "2"}
-        with patch.dict(os.environ, {"MLFLOW_TRACKING_URI": "http://unused.invalid", "MODEL_BUCKET": "synthetic",
+        # This boundary test mocks all MLflow calls; it needs no installed service client.
+        with patch.dict("sys.modules", {"mlflow": Mock()}), \
+                patch.dict(os.environ, {"MLFLOW_TRACKING_URI": "http://unused.invalid", "MODEL_BUCKET": "synthetic",
                                      "MLFLOW_EXPERIMENT_ID": "1"}), \
                 patch("ml.retraining.recommendation_worker.recommendation_decision", return_value="candidate"), \
                 patch("mlflow.set_tracking_uri"), patch("mlflow.set_registry_uri"), patch("mlflow.MlflowClient"), \

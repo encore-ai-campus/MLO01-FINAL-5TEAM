@@ -36,6 +36,11 @@ def _read_components(store, version, raw_manifest):
     required = ("ranker.txt", "feature_schema.json", "policy.json")
     if not isinstance(checksums, dict) or any(key not in checksums for key in required):
         raise BundleUnavailable("Missing checksums for model, feature schema or policy")
+    selection_files = ("serving-selection.json", "ranking-comparison.json")
+    if any(key in checksums for key in selection_files):
+        if not all(key in checksums for key in selection_files):
+            raise BundleUnavailable("Ranking selection and comparison must be published together")
+        required += selection_files
     if version.feature_schema_version != runtime_input_code_version():
         raise BundleUnavailable("Recommendation input version differs from the packaged calculation code")
     # Validate registration even when online stores are not configured yet.

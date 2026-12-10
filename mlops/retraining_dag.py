@@ -1,5 +1,7 @@
 """Team DAG factory. Both model paths use one snapshot, quality attempt and replay cutoff."""
+import math
 import os
+from time import monotonic, sleep
 from datetime import datetime, timezone
 from importlib import import_module
 
@@ -8,7 +10,7 @@ from ml.retraining.airflow_tasks import add_model_tasks
 from ml.retraining.steps import load_targets
 
 
-def _read_serving_version(name):
+def _read_serving_version(name, *, timeout=30):
     """Read the serving snapshot with the same token as internal API callers."""
     import json
     from pathlib import Path
@@ -34,7 +36,7 @@ def _read_serving_version(name):
     request = Request(base + "/internal/model-version/" + name,
                       headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
     # Never forward the internal token to a redirect target.
-    with build_opener(NoRedirect()).open(request, timeout=30) as response:
+    with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -84,15 +86,66 @@ class PublishingWorker:
             live_feature=self.training.live_feature_version(context))
 
     def serving_version_is_healthy(self, context, candidate):
+        """Wait for the API's periodic reload while this candidate still owns publication."""
+        from urllib.error import HTTPError, URLError
         from mlops.model_versions import configured_publisher
+
+        wait = float(os.environ.get("MODEL_VERSION_WAIT_SECONDS", "30"))
+        interval = float(os.environ.get("MODEL_VERSION_POLL_SECONDS", "1"))
+        if not all(math.isfinite(value) and value > 0 for value in (wait, interval)):
+            raise ValueError("Model version wait and poll intervals must be finite and positive")
         name = context["model"]
-        result = _read_serving_version(name)
         publisher = configured_publisher(name)
-        pointer = publisher.current()
-        production = publisher.registry.get_model_version_by_alias(publisher.registered, "production")
-        return (result[f"{name}_version"] == pointer[publisher.version_field] == production.tags["deploy_version"] == candidate
-                and result["bundle_sha256"] == pointer["bundle_sha256"] == production.tags["bundle_sha256"]
-                and str(production.version) == pointer["mlflow_version"])
+        deadline = monotonic() + wait
+        previous = context.get("current_version")
+
+        def published_candidate():
+            pointer = publisher.current()
+            production = publisher.registry.get_model_version_by_alias(publisher.registered, "production")
+            if (pointer.get(publisher.version_field) != candidate
+                    or production.tags.get("deploy_version") != candidate
+                    or not pointer.get("bundle_sha256")
+                    or pointer.get("bundle_sha256") != production.tags.get("bundle_sha256")
+                    or str(production.version) != pointer.get("mlflow_version")):
+                return None
+            return pointer
+
+        while True:
+            # A rollback or another publisher must not be mistaken for slow API refresh.
+            if deadline - monotonic() <= 0:
+                return False
+            pointer = published_candidate()
+            if pointer is None:
+                return False
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                result = _read_serving_version(name, timeout=min(5, remaining))
+            except HTTPError as error:
+                if error.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                result = None
+            except (URLError, TimeoutError, ConnectionError):
+                result = None
+            if result is not None:
+                if not isinstance(result, dict) or result.get("is_fallback") is True:
+                    return False
+                actual = result.get(f"{name}_version")
+                if actual == candidate:
+                    confirmed = published_candidate()
+                    return (confirmed is not None and monotonic() < deadline
+                            and result.get("bundle_sha256") == confirmed["bundle_sha256"])
+                # A fully identified old bundle may still be loaded until the next poll.
+                # Calls without a previous version remain a single-snapshot check.
+                if (previous is None or actual != previous or not result.get("bundle_sha256")):
+                    return False
+            if previous is None:
+                return False
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            sleep(min(interval, remaining))
 
 
 def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=None):

@@ -195,6 +195,7 @@ class PackagedInputVersionTests(unittest.IsolatedAsyncioTestCase):
         selection_path = Path(self.enterContext(TemporaryDirectory())) / 'selection.json'
         selection_path.write_bytes(selection_bytes)
         self.enterContext(patch.dict(os.environ, {
+            'REC_LEGACY_SELECTION_MODEL_VERSION': 'A',
             'REC_RANKING_SELECTION_FILE': str(selection_path),
             'REC_RANKING_SELECTION_SHA256': sha256(selection_bytes).hexdigest(),
         }))

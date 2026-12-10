@@ -1,9 +1,6 @@
 FROM scratch AS team_model
 ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#87246a591425513b41c2f8a2736f5d76d98ff163 /
 
-FROM scratch AS ranking_selection
-ADD https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git#e73075294125615490ee59607aa2ca16955e8e20 /
-
 FROM python:3.12-slim
 ENV PYTHONPATH=/opt/team:/opt/team/data-pipeline:/opt/team/data-pipeline/data06
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
@@ -22,7 +19,7 @@ COPY --from=team_model /libs/features/purchase_sequence.py /libs/features/recomm
 COPY --from=team_model /data-pipeline/audit_2pct.py /opt/team/data-pipeline/
 COPY --from=team_model /data-pipeline/reco /opt/team/data-pipeline/reco
 COPY --from=team_model /ml/rec_model/hybrid_replay.py /ml/rec_model/artifact_readiness.py /ml/rec_model/price_policy.py /opt/team/ml/rec_model/
-COPY --from=ranking_selection /ml/rec_model/serving_selection.py /opt/team/ml/rec_model/
+COPY --from=recommendation_model /serving_selection.py /opt/team/ml/rec_model/
 # Keep request arguments and the serving adapter from the same checkout.
 COPY --from=recommendation_model /inference.py /opt/team/ml/rec_model/
 COPY --from=team_model /ml/rec_model/candidates /opt/team/ml/rec_model/candidates

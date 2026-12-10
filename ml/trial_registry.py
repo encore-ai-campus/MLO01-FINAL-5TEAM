@@ -120,6 +120,15 @@ def recommendation_files(folder, receipt, relation, report_bytes):
     contents['feature_schema.json'] = encode(schema)
     settings = {'ranker_version': digest(contents['ranker.txt']), 'policy_version': digest(contents['policy.json']),
                 'feature_schema_version': receipt['feature_version'], 'retriever_version': relation['retriever_version']}
+    from ml.retraining.ranking_selection import SELECTION_FILES, validate_selection_artifacts
+    present = {key for key in SELECTION_FILES if (folder / key).exists()}
+    if present:
+        if present != SELECTION_FILES:
+            raise ValueError('Incomplete bundled ranking selection')
+        contents.update({key: (folder / key).read_bytes() for key in sorted(present)})
+        selection = validate_selection_artifacts(contents, settings['retriever_version'])
+        if selection['rec_model_version'] != receipt['deploy_version']:
+            raise ValueError('Ranking selection refers to another deployment version')
     return contents, settings
 
 
@@ -182,8 +191,11 @@ def read_trial(s3, bucket, pointer, relation_status=None):
         raise ValueError('Matching verified recommendation relation is required')
     prefix = pointer['bundle_key'].rsplit('/', 1)[0]
     required = {'ranker.txt', 'policy.json', 'price-model.json', 'feature_schema.json'}
-    if set(meta['checksums']) != required:
+    from ml.retraining.ranking_selection import SELECTION_FILES, validate_selection_artifacts
+    declared = set(meta['checksums'])
+    if declared not in (required, required | SELECTION_FILES):
         raise ValueError('Incomplete recommendation manifest')
+    required = declared
     files = {}
     for key in required:
         files[key], _ = object_bytes(s3, bucket, f'{prefix}/{key}')
@@ -199,6 +211,10 @@ def read_trial(s3, bucket, pointer, relation_status=None):
             or meta['settings']['ranker_version'] != digest(files['ranker.txt'])
             or meta['settings']['policy_version'] != digest(files['policy.json'])):
         raise ValueError('Incompatible recommendation policy or input schema')
+    if SELECTION_FILES <= files.keys():
+        selection = validate_selection_artifacts(files, meta['settings']['retriever_version'])
+        if selection['rec_model_version'] != pointer['rec_model_version']:
+            raise ValueError('Ranking selection refers to another deployment version')
     return read_ranker(files['ranker.txt'], features)
 
 

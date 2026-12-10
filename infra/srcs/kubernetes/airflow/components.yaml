@@ -22,6 +22,9 @@ data:
   AWS_DEFAULT_REGION: us-east-1
   MODEL_VERSION_API: http://backend
   MODEL_VERSION_TOKEN_FILE: /run/secrets/recommendation_token
+  # Cover the API's five-second bundle refresh before treating stale API reads as failure.
+  MODEL_VERSION_WAIT_SECONDS: "30"
+  MODEL_VERSION_POLL_SECONDS: "1"
   # Fill these from the approved training input and the running MLflow/serving deployment.
   ML_RECOMMENDATION_INPUT_MANIFEST: ""
   ML_RECOMMENDATION_INPUT_SHA256: ""

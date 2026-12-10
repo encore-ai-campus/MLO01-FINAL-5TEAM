@@ -26,13 +26,18 @@ def checksum(value):
     return value
 
 
-def read_selection(path, expected_sha256):
-    """The deployment caller supplies the checksum of the reviewed selection file."""
-    data = Path(path).read_bytes()
+def read_selection_bytes(data, expected_sha256):
+    """Read the reviewed choice from checksum-verified bundle or bootstrap bytes."""
+    require(isinstance(data, bytes), 'Expected selection bytes')
     require(sha256(data).hexdigest() == checksum(expected_sha256), 'Selection checksum differs')
     result = json.loads(data)
     require(isinstance(result, dict), 'Expected a selection object')
     return result
+
+
+def read_selection(path, expected_sha256):
+    """Read the explicitly pinned legacy bootstrap file."""
+    return read_selection_bytes(Path(path).read_bytes(), expected_sha256)
 
 
 def selected_mode(selection, policy, *, model_sha256, policy_sha256, retriever_version):
