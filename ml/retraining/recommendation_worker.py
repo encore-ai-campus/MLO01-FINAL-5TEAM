@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 from ml.retraining.recommendation_stages import (
     COMPARISON_RECOMMENDATION_LIMIT, RecommendationStages, digest_json, file_sha, verified_candidate, write_json,
 )
-from ml.retraining.steps import recommendation_decision, training_commit, utc, validate_training_input
+from ml.retraining.steps import recommendation_decision, utc, validate_training_input
+from ml.retraining.evaluation_provenance import input_commit
 
 
 def comparison_policy(publication):
@@ -53,7 +54,7 @@ def pin(path, value):
     return value
 
 
-def registration_evidence(root, context, identity, training, relation):
+def registration_evidence(root, context, identity, training, relation, *, persist=True):
     """Bind all fitted bundle components before deriving the common MLflow time."""
     from ml.rec_model.relation_provenance import relation_times
     selected = json.loads((root / "selection.json").read_bytes())
@@ -62,7 +63,7 @@ def registration_evidence(root, context, identity, training, relation):
                                             "delta_versions", "cutoff_utc")}
     expected = {**binding, "selection_sha256": digest_json(selected),
                 "sample_user_list_sha256": selected["sample_user_list_sha256"],
-                "code_version": training_commit(context)}
+                "code_version": input_commit(context)}
     if any(training.get(key) != value for key, value in expected.items()):
         raise ValueError("Ranker registration evidence differs from the frozen input")
     source = json.loads((root / "relation-source.json").read_bytes())
@@ -106,7 +107,7 @@ def registration_evidence(root, context, identity, training, relation):
                 "relation": {**relation, "source_sha256": digest_json(source)},
                 "bundle_last_input_time_utc": max(training_end, validation_end, relation_end).isoformat(),
                 "independent_evaluation_included": False}
-    return pin(root / "registration-inputs.json", evidence)
+    return pin(root / "registration-inputs.json", evidence) if persist else evidence
 
 
 class PolicyInputs:
@@ -142,7 +143,7 @@ class RecommendationWorker:
         if (context.get("model") != "rec_model" or not isinstance(run, str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]+", run)):
             raise ValueError("Expected a recommendation request with a valid run_id")
-        training_commit(context)
+        input_commit(context)
         path = self.output_root / run / "rec_model"
         path.mkdir(parents=True, exist_ok=True)
         pin(path / "request.json", context)
@@ -228,7 +229,7 @@ class RecommendationWorker:
             raise ValueError("Only an eligible evaluated candidate may be registered")
         from ml.trial_registry import recommendation_contract, training_files, tags_for, check_relation_cutoff
         names, price_policy = recommendation_contract()
-        version, training, _ = verified_candidate(root / "candidate", names, {"code_version": training_commit(context)})
+        version, training, _ = verified_candidate(root / "candidate", names, {"code_version": input_commit(context)})
         if version != identity:
             raise ValueError("Training artifact identity changed")
         publication = json.loads((root / "publication.json").read_bytes())
@@ -253,6 +254,10 @@ class RecommendationWorker:
                    "model_sha256": training["ranker_sha256"], "metrics": metrics}
         if actual_source.get("input_format") is not None:
             receipt.update(input_format=actual_source["input_format"], quality_receipt=actual_source["quality_receipt"])
+        saved_evaluation = self.evaluation_evidence(context, candidate)
+        if saved_evaluation is not None:
+            model_report["training_input"]["saved_evaluation"] = saved_evaluation
+            receipt["evaluation_provenance"] = saved_evaluation
         tags_for("rec_model", receipt)
         # Keep the existing DB/MLflow equality check. The component times and
         # source bindings above must agree before deriving the bundle-level tag.
@@ -271,6 +276,10 @@ class RecommendationWorker:
         pin(bundle / "receipt.json", receipt)
         training_files("rec_model", bundle, receipt, relation)
         return bundle, receipt, relation
+
+    def evaluation_evidence(self, context, candidate):
+        """Normal same-image training keeps the existing registration format."""
+        return None
 
     def register_candidate(self, context, candidate):
         bundle, receipt, relation = self.registration_inputs(context, candidate)
@@ -355,6 +364,14 @@ class ConfiguredWorker:
             raise AttributeError(method)
         def call(context, *args):
             model = context["model"]
+            if model == 'rec_model':
+                registration = (os.environ.get('ML_RECOMMENDATION_REGISTRATION_RESUME_SPEC'),
+                                os.environ.get('ML_RECOMMENDATION_REGISTRATION_RESUME_SHA256'))
+                if any(registration):
+                    if not all(registration):
+                        raise ValueError('Saved registration requires both spec path and SHA-256')
+                    from ml.retraining.saved_registration import configured_call
+                    return configured_call(method, context, args, self.input_factory, self.output_root, *registration)
             if method == 'compare' and model == 'rec_model':
                 configured = (os.environ.get('ML_RECOMMENDATION_EVALUATION_RESUME_SPEC'),
                               os.environ.get('ML_RECOMMENDATION_EVALUATION_RESUME_SHA256'))
