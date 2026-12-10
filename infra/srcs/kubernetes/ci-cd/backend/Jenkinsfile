@@ -16,14 +16,106 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
-                sh 'git log -1 --format=%h'
+                script {
+                    env.API_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                }
+                echo "Testing backend commit ${env.API_COMMIT}"
             }
         }
 
         stage('상품 추천 테스트') {
             steps {
                 container('python') {
-                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/run-recommendation-tests.sh'
+                    sh '''
+                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh \\
+                            test_common_online_features test_ranking_selection test_fallback_popularity
+                    '''
+                }
+            }
+        }
+
+        stage('구매 전환 예측 테스트') {
+            environment {
+                CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
+            }
+            steps {
+                container('python') {
+                    sh '''
+                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
+                            test_conversion_bundle test_prediction_feedback \\
+                            test_conversion_pg_failover.ConversionPgFailoverTests.test_commit_loss_and_concurrent_replays_preserve_original_prediction \\
+                            test_conversion_pg_failover.ConversionPgFailoverTests.test_published_marker_retries_without_republishing_feedback
+                    '''
+                }
+            }
+        }
+
+        stage('화면 상태·쿠폰 테스트') {
+            environment {
+                CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
+            }
+            steps {
+                container('python') {
+                    sh '''
+                        sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
+                            test_screen_state test_conversion_pg_coupon \\
+                            test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_read_only_retry_and_only_one_http_claim \\
+                            test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_commit_loss_does_not_issue_coupon_twice
+                    '''
+                }
+            }
+        }
+
+        stage('API 이미지 빌드·HTTP 검증·게시') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-build-agent.yaml'
+                }
+            }
+
+            steps {
+                checkout scm
+                sh 'git checkout --detach "$API_COMMIT"'
+
+                script {
+                    def shortSha = env.API_COMMIT.substring(0, 7)
+                    env.API_PUBLISH_IMAGE = "seonghyeonjo2/final-project:api-sha-${shortSha}"
+                }
+
+                container('docker') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/build-and-check-image.sh'
+
+                    withCredentials([usernamePassword(
+                        credentialsId: 'dockerhub-push',
+                        usernameVariable: 'DOCKERHUB_USERNAME',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )]) {
+                        sh '''
+                            set +x
+                            set -eu
+
+                            docker image inspect "$API_PUBLISH_IMAGE" >/dev/null
+                            printf '%s' "$DOCKERHUB_TOKEN" |
+                                docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+                            trap 'docker logout >/dev/null 2>&1 || true' EXIT
+
+                            if result=$(docker buildx imagetools inspect "$API_PUBLISH_IMAGE" 2>&1); then
+                                printf '이미 게시된 태그를 유지합니다: %s\\n' "$API_PUBLISH_IMAGE"
+                            elif printf '%s\\n' "$result" | grep -Eqi 'manifest unknown|no such manifest|: not found$'; then
+                                docker push "$API_PUBLISH_IMAGE"
+                            else
+                                printf '%s\\n' "$result" >&2
+                                exit 1
+                            fi
+                        '''
+                    }
+                }
+            }
+
+            post {
+                always {
+                    archiveArtifacts artifacts: '.api-image-ci-*/results/*.log', allowEmptyArchive: true
                 }
             }
         }
