@@ -1,0 +1,14 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: frontend
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git
+    targetRevision: 'infra;#239'
+    path: infra/srcs/kubernetes/frontend
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default

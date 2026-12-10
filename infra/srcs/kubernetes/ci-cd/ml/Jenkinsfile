@@ -1,0 +1,119 @@
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'onprem'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/ml/ml-build-agent.yaml'
+        }
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.ML_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    env.ML_IMAGE = 'seonghyeonjo2/final-project:ml-train-sha-' + env.ML_COMMIT
+                }
+            }
+        }
+
+        stage('ML 추천·구매 전환 테스트') {
+            steps {
+                container('python') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/ml/run-tests.sh'
+                }
+            }
+        }
+
+        stage('ML 학습 이미지 빌드') {
+            steps {
+                container('docker') {
+                    sh '''
+                        set -eu
+
+                        for attempt in $(seq 1 30); do
+                            if docker info >/dev/null 2>&1; then
+                                break
+                            fi
+                            if [ "$attempt" -eq 30 ]; then
+                                echo 'Docker daemon did not become ready.' >&2
+                                exit 1
+                            fi
+                            sleep 2
+                        done
+
+                        docker build --platform linux/amd64 --target airflow \
+                            --tag final-project/airflow:3.4.0-ubuntu24.04 \
+                            infra/srcs/support/compatibility
+
+                        docker build --platform linux/amd64 \
+                            --file mlops/deploy/airflow/Dockerfile \
+                            --tag "team5/ml-training-base:$ML_COMMIT" .
+
+                        docker build --platform linux/amd64 \
+                            --build-arg "ML_BASE_IMAGE=team5/ml-training-base:$ML_COMMIT" \
+                            --label "org.opencontainers.image.revision=$ML_COMMIT" \
+                            --tag "$ML_IMAGE" infra/srcs/kubernetes/ci-cd/ml
+
+                        docker run --rm --network=none "$ML_IMAGE" python -c \
+                            'import pyarrow, sklearn; from ml.retraining import conversion_worker, recommendation_worker'
+                        docker image inspect --format '{{.Id}}' "$ML_IMAGE"
+                        echo "Built $ML_IMAGE"
+                    '''
+                }
+            }
+        }
+
+        stage('ML 학습 이미지 게시') {
+            steps {
+                container('docker') {
+                    withCredentials([usernamePassword(
+                        credentialsId: 'dockerhub-push',
+                        usernameVariable: 'DOCKERHUB_USERNAME',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )]) {
+                        sh '''
+                            set +x
+                            set -eu
+
+                            printf '%s\\n' "$DOCKERHUB_TOKEN" |
+                                docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+                            trap 'docker logout >/dev/null 2>&1 || true' EXIT
+
+                            if result=$(docker buildx imagetools inspect "$ML_IMAGE" 2>&1); then
+                                echo "Image already published: $ML_IMAGE"
+                            elif printf '%s\\n' "$result" | grep -Eqi 'manifest unknown|no such manifest|: not found$'; then
+                                docker push "$ML_IMAGE"
+                            else
+                                printf '%s\\n' "$result" >&2
+                                exit 1
+                            fi
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Airflow 학습 이미지 배포') {
+            when {
+                environment name: 'ARGOCD_DEPLOY_ENABLED', value: 'true'
+            }
+            steps {
+                container('docker') {
+                    withCredentials([
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', keyFileVariable: 'ARGO_SSH_KEY', usernameVariable: 'ARGO_SSH_USER'),
+                        file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                    ]) {
+                        sh 'sh infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh airflow "$ML_IMAGE"'
+                    }
+                }
+            }
+        }
+    }
+}

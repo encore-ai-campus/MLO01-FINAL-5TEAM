@@ -1,0 +1,49 @@
+# Jenkins Kubernetes agent template for the isolated storefront build and browser test.
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app.kubernetes.io/name: jenkins-web-browser-ci
+spec:
+  restartPolicy: Never
+  serviceAccountName: jenkins-agent
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:jdk21
+      workingDir: /home/jenkins/agent
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          memory: 1Gi
+    - name: docker
+      image: docker:29-dind
+      args: ["dockerd", "--host=unix:///var/run/docker.sock"]
+      workingDir: /home/jenkins/agent
+      securityContext:
+        privileged: true
+        runAsNonRoot: false
+        runAsUser: 0
+        runAsGroup: 0
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1Gi
+          ephemeral-storage: 3Gi
+        limits:
+          memory: 4Gi
+          ephemeral-storage: 10Gi
+      volumeMounts:
+        - name: docker-data
+          mountPath: /var/lib/docker
+  volumes:
+    - name: docker-data
+      emptyDir:
+        sizeLimit: 8Gi
