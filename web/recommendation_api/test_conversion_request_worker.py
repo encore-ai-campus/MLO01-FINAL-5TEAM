@@ -4,11 +4,14 @@ import argparse
 from concurrent.futures import wait
 from pathlib import Path
 import re
+from threading import Event
+from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 from confluent_kafka import KafkaException, TopicPartition
 
-from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics
+from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics, parse_args
 
 
 class FakeMessage:
@@ -182,6 +185,124 @@ def _parse_alert_rules(path):
 
 
 class ConversionRequestWorkerTests(unittest.TestCase):
+    def _background_worker(self):
+        consumer = FakeConsumer({0: 10}, {0: (0, 10)})
+        reader = FakeConsumer({}, {0: (0, 15)})
+        reader.close = lambda: None
+        worker = ConversionRequestWorker(consumer, FakeProducer(), ScriptedApi({}),
+                                         _make_args(), watermark_consumer=reader)
+        self.addCleanup(worker.executor.shutdown, wait=True)
+        self.addCleanup(worker.watermarks.close)
+        worker.assigned(consumer, [TopicPartition('rec_conversion_request', 0)])
+        return worker, reader
+
+    def _wait_sample(self, worker, predicate):
+        deadline = monotonic() + 4
+        while monotonic() < deadline:
+            sample = worker.watermarks.snapshot().get(0)
+            if sample is not None and predicate(sample):
+                return sample
+            sleep(0.01)
+        self.fail('Background watermark sample did not arrive')
+
+    def test_background_slow_lookup_does_not_block_metrics_and_recovers_after_failure(self):
+        worker, reader = self._background_worker()
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+        observed_timeouts = []
+
+        def delayed(part, timeout):
+            observed_timeouts.append(timeout)
+            entered.set()
+            release.wait(2)
+            sleep(0.15)  # A successful broker query taking longer than the old 0.1s limit.
+            if reader.watermark_error:
+                raise reader.watermark_error
+            return reader.watermarks[part.partition]
+
+        reader.get_watermark_offsets = delayed
+        self.assertTrue(entered.wait(2))
+        started = monotonic()
+        worker.update_metrics()
+        self.assertLess(monotonic() - started, 0.1)
+        self.assertEqual(worker.partitions[0].lag_available, 1)
+        release.set()
+        self._wait_sample(worker, lambda sample: sample[2] >= started)
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 1)
+        self.assertTrue(all(value == 2.0 for value in observed_timeouts))
+
+        reader.watermark_error = KafkaException('broker unavailable')
+        self._wait_sample(worker, lambda sample: sample[1] is None)
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 0)
+        reader.watermark_error = None
+        self._wait_sample(worker, lambda sample: sample[1] == (0, 15))
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 1)
+
+    def test_background_none_and_stale_samples_are_unavailable(self):
+        worker, reader = self._background_worker()
+        reader.watermarks[0] = None
+        self._wait_sample(worker, lambda sample: sample[1] is None)
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 0)
+        reader.watermarks[0] = (0, 15)
+        self._wait_sample(worker, lambda sample: sample[1] == (0, 15))
+        worker.watermarks.close()
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 1)
+        with patch('conversion_request_worker.monotonic', return_value=monotonic() + 60):
+            worker.update_metrics()
+        self.assertEqual(worker.partitions[0].lag_available, 0)
+
+    def test_background_retention_expiry_still_stops_worker(self):
+        worker, reader = self._background_worker()
+        reader.watermarks[0] = (11, 15)
+        self._wait_sample(worker, lambda sample: sample[1] == (11, 15))
+        with self.assertRaisesRegex(RuntimeError, 'expired from Kafka retention'):
+            worker.update_metrics()
+
+    def test_background_late_result_is_discarded_after_reassignment(self):
+        worker, reader = self._background_worker()
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def delayed(part, timeout):
+            entered.set()
+            release.wait(2)
+            return (11, 99)
+
+        reader.get_watermark_offsets = delayed
+        self.assertTrue(entered.wait(2))
+        old_state = worker.partitions[0]
+        worker.forget([TopicPartition('rec_conversion_request', 0)])
+        worker.assigned(worker.consumer, [TopicPartition('rec_conversion_request', 0)])
+        release.set()
+        worker.watermarks.close()
+        self.assertIsNot(worker.partitions[0], old_state)
+        self.assertNotIn(0, worker.watermarks.snapshot())
+        worker.update_metrics()
+        self.assertEqual(worker.partitions[0].high, 10)
+
+    def test_background_consumer_is_closed_on_its_reader_thread(self):
+        worker, reader = self._background_worker()
+        from threading import current_thread
+        closed_on = []
+        reader.close = lambda: closed_on.append(current_thread().name)
+        worker.watermarks.close()
+        self.assertEqual(closed_on, ['conversion-watermarks'])
+        self.assertFalse(worker.watermarks.thread.is_alive())
+
+    def test_watermark_timeout_configuration(self):
+        with patch.dict('os.environ', {'CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS': '3.5'}):
+            self.assertEqual(parse_args(['--bootstrap-servers', 'test:9092']).watermark_timeout_seconds, 3.5)
+            self.assertEqual(parse_args(['--bootstrap-servers', 'test:9092',
+                                        '--watermark-timeout-seconds', '2']).watermark_timeout_seconds, 2)
+        for value in ('0', '-1', 'nan', 'inf'):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                parse_args(['--bootstrap-servers', 'test:9092', '--watermark-timeout-seconds', value])
+
     def _new_worker(self, committed=10, watermarks=(0, 10), outcomes=None):
         consumer = FakeConsumer({0: committed}, {0: watermarks})
         producer = FakeProducer()
