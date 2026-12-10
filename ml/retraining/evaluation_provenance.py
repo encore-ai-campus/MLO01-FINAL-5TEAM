@@ -29,7 +29,8 @@ def input_commit(context):
         return training_commit(context)
     # Never suppress or alter the runtime image check for the new executable.
     training_commit({'code_version': scope['evaluation_code_version']})
-    if (context.get('code_version') != scope['training_code_version']
+    if ('code_version' not in context
+            or context['code_version'] not in (None, scope['training_code_version'])
             or object_sha(context) not in scope['context_hashes']):
         raise ValueError('Historical input context differs from the verified training provenance')
     return scope['training_code_version']
@@ -49,9 +50,14 @@ def saved_input_scope(context, evaluation_code_version):
 
     def collect(value):
         if isinstance(value, dict):
-            if value.get('model') == 'rec_model' and value.get('code_version') == training:
-                allowed.add(object_sha(value))
-                allowed.add(object_sha({**value, 'targets': context['targets']}))
+            if (value.get('model') == 'rec_model' and 'code_version' in value
+                    and value['code_version'] in (None, training)):
+                # An original null meant "use the training image commit". Authorize
+                # only that exact saved request and run_inputs' resolved form;
+                # never resolve historical nulls to the new evaluation image.
+                for original in (value, {**value, 'code_version': training}):
+                    allowed.add(object_sha(original))
+                    allowed.add(object_sha({**original, 'targets': context['targets']}))
             for child in value.values():
                 collect(child)
         elif isinstance(value, (list, tuple)):
