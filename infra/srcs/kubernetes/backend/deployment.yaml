@@ -42,20 +42,12 @@ spec:
             requests:
               cpu: 1400m
               memory: 1.6Gi
+          # Keep transport readiness independent of optional recommendation bundles.
           readinessProbe:
-            exec:
-              command:
-                - python
-                - -c
-                - |
-                  from pathlib import Path
-                  from urllib.request import Request, urlopen
-                  token = Path("/run/secrets/recommendation_token").read_text().strip()
-                  req = Request("http://127.0.0.1:8000/internal/model-version/rec_model",
-                                headers={"Authorization": "Bearer " + token})
-                  with urlopen(req, timeout=2) as response:
-                      response.read()
-            timeoutSeconds: 4
+            httpGet:
+              path: /metrics
+              port: http
+            timeoutSeconds: 2
             periodSeconds: 10
           volumeMounts:
             - name: ranking-selection
