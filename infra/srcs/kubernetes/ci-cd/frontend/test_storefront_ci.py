@@ -228,7 +228,7 @@ class StorefrontPostgresTests(TestCase):
                 listing = self.catalog(at, category=self.CATEGORY)
                 card = next(card for card in listing.context["products"] if card["id"] == "900101")
                 self.assertEqual(card["price"], price)
-                self.assertContains(listing, f"<strong>{price:,}</strong>", html=True)
+                self.assertContains(listing, f"<strong>${price:,}</strong>", html=True)
                 detail_url = reverse("store-product", args=["900101"]) + listing.context["time_query"]
                 self.assertContains(listing, f'href="{escape(detail_url)}"')
 
@@ -236,7 +236,7 @@ class StorefrontPostgresTests(TestCase):
                 self.assertEqual(detail.status_code, 200)
                 self.assertEqual(detail.context["product"], card)
                 self.assertContains(
-                    detail, f'<strong class="detail-final-price">{price:,}<span class="currency"></span></strong>',
+                    detail, f'<strong class="detail-final-price">${price:,}</strong>',
                     html=True,
                 )
 
