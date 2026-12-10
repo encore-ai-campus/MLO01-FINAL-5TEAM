@@ -111,7 +111,7 @@ def _validate_bundle_contract(components, version):
 
 def prepare_ranking_assets(components, *, version=None):
     """Validate the same ordered feature and price contract used by ML's registry."""
-    from ml.rec_model.serving_selection import read_selection, selected_mode
+    from ml.rec_model.serving_selection import read_selection, read_selection_bytes, selected_mode
 
     try:
         model_data, policy_data, policy, features = _validate_bundle_contract(components, version)
@@ -123,30 +123,52 @@ def prepare_ranking_assets(components, *, version=None):
         )
         raise
 
-    selection_path = os.getenv('REC_RANKING_SELECTION_FILE', '').strip()
-    selection_sha256 = os.getenv('REC_RANKING_SELECTION_SHA256', '').strip()
-    if not selection_path and not selection_sha256:
-        _reject_selection(
-            "missing_selection_config",
-            version,
-            "REC_RANKING_SELECTION_FILE and REC_RANKING_SELECTION_SHA256 are empty",
-        )
-        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
-    if not selection_path:
-        _reject_selection("missing_selection_file_config", version, "REC_RANKING_SELECTION_FILE is empty")
-        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
-    if not selection_sha256:
-        _reject_selection("missing_selection_sha256_config", version, "REC_RANKING_SELECTION_SHA256 is empty")
-        raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
     if version is None:
         _reject_selection("missing_pinned_bundle_version", version, "pinned bundle version is required")
         raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
 
-    try:
-        selection = read_selection(selection_path, selection_sha256)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        _reject_selection(_selection_read_reason(exc), version, exc)
-        raise
+    if "serving-selection.json" in components:
+        selection_source = "bundle"
+        try:
+            selection_data = components["serving-selection.json"]
+            selection_sha256 = sha256(selection_data).hexdigest()
+            selection = read_selection_bytes(selection_data, selection_sha256)
+            if selection.get("rec_model_version") != version.rec_model_version:
+                raise ValueError('Selection deployment version differs')
+            comparison = components["ranking-comparison.json"]
+            if selection["comparison_sha256"] != sha256(comparison).hexdigest():
+                raise ValueError('Selection comparison checksum differs')
+        except (KeyError, TypeError, ValueError) as exc:
+            _reject_selection("selection_bundle_invalid", version, exc)
+            raise ValueError('Invalid bundled ranking selection') from exc
+    else:
+        selection_source = "legacy_bootstrap"
+        selection_path = os.getenv('REC_RANKING_SELECTION_FILE', '').strip()
+        selection_sha256 = os.getenv('REC_RANKING_SELECTION_SHA256', '').strip()
+        if not selection_path and not selection_sha256:
+            _reject_selection(
+                "missing_selection_config",
+                version,
+                "REC_RANKING_SELECTION_FILE and REC_RANKING_SELECTION_SHA256 are empty",
+            )
+            raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+        if not selection_path:
+            _reject_selection("missing_selection_file_config", version, "REC_RANKING_SELECTION_FILE is empty")
+            raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+        if not selection_sha256:
+            _reject_selection("missing_selection_sha256_config", version, "REC_RANKING_SELECTION_SHA256 is empty")
+            raise ValueError('A reviewed ranking selection file, checksum and pinned bundle are required')
+        legacy_version = os.getenv('REC_LEGACY_SELECTION_MODEL_VERSION', '').strip()
+        if not legacy_version or version.rec_model_version != legacy_version:
+            _reject_selection("legacy_selection_version_mismatch", version,
+                              "A bundled selection is required outside the explicit legacy model version")
+            raise ValueError('A bundled selection is required outside the explicit legacy model version')
+
+        try:
+            selection = read_selection(selection_path, selection_sha256)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            _reject_selection(_selection_read_reason(exc), version, exc)
+            raise
 
     model_sha256 = sha256(model_data).hexdigest()
     policy_sha256 = sha256(policy_data).hexdigest()
@@ -166,8 +188,8 @@ def prepare_ranking_assets(components, *, version=None):
             "LightGBM feature order differs from the published schema",
         )
         raise ValueError("LightGBM feature order differs from the published schema")
-    logger.info('ranking_selection_loaded decision=%s selection_sha256=%s rec_model_version=%s',
-                selection['decision'], selection_sha256, version.rec_model_version)
+    logger.info('ranking_selection_loaded decision=%s selection_sha256=%s rec_model_version=%s source=%s',
+                selection['decision'], selection_sha256, version.rec_model_version, selection_source)
     return assets
 
 

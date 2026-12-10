@@ -83,6 +83,10 @@ class SavedRegistrationTests(unittest.TestCase):
                 self.assertEqual(proof['evaluation_code_version'], self.commit)
                 self.assertEqual(proof['registration_code_version'], self.commit)
                 self.assertEqual((bundle/'ranker.txt').read_bytes(), (self.root/'candidate/ranker.txt').read_bytes())
+                from ml.retraining.ranking_selection import validate_selection_artifacts
+                parts = {name: (bundle/name).read_bytes() for name in
+                         ('ranker.txt', 'policy.json', 'serving-selection.json', 'ranking-comparison.json')}
+                self.assertEqual(validate_selection_artifacts(parts, relation['retriever_version'])['rec_model_version'], candidate)
                 self.assertEqual(json.loads((bundle/'price-model.json').read_bytes())['training_input']['saved_evaluation'], proof)
                 self.assertEqual(worker.compare(context, candidate)['candidate_version'], candidate)
         self.assertEqual(before, {name: (self.origin/name).read_bytes() for name in before})

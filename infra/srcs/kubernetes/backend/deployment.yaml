@@ -26,6 +26,10 @@ spec:
           env:
             - name: CONVERSION_MODEL_DIR
               value: /models/conversion
+            # Bootstrap/rollback only for the existing legacy bundle. New bundles
+            # carry serving-selection.json and ignore this mounted selection.
+            - name: REC_LEGACY_SELECTION_MODEL_VERSION
+              value: rec-2026.12.03-1
             - name: REC_RANKING_SELECTION_FILE
               value: /etc/recommendation/selection/serving-selection.json
             - name: REC_RANKING_SELECTION_SHA256
@@ -48,6 +52,8 @@ spec:
               mountPath: /models/conversion
               readOnly: true
       volumes:
+        # Keep the legacy file for first rollout and rollback; do not rewrite it
+        # for each trained candidate. Its selection is bound to the version above.
         - name: ranking-selection
           configMap:
             name: rec-ranking-selection-4afea8b648fa

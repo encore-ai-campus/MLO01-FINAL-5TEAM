@@ -46,6 +46,7 @@ class SelectionFixture:
         self.valid_bytes = json.dumps(self.selection, sort_keys=True).encode()
         self.path.write_bytes(self.valid_bytes)
         self.enterContext(patch.dict(os.environ, {
+            'REC_LEGACY_SELECTION_MODEL_VERSION': self.version.rec_model_version,
             'REC_RANKING_SELECTION_FILE': str(self.path),
             'REC_RANKING_SELECTION_SHA256': sha256(self.valid_bytes).hexdigest(),
         }))
