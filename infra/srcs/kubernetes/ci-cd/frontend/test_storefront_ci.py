@@ -38,6 +38,10 @@ class StorefrontCatalogViewTests(SimpleTestCase):
 
     def setUp(self):
         self.catalog_url = reverse("store-catalog")
+        self.enterContext(patch(
+            "store.product_display.product_display_names",
+            return_value={"9001": "CI display name"},
+        ))
         self.products = [
             SimpleNamespace(pk="9001", category=self.CATEGORY, price=2400),
             SimpleNamespace(pk="9002", category=self.CATEGORY, price=900),
@@ -81,6 +85,8 @@ class StorefrontCatalogViewTests(SimpleTestCase):
         self.assertContains(listing, "<strong>2,400</strong>", html=True)
         product = listing.context["products"][0]
         self.assertEqual((product["id"], product["price"]), ("9001", 2400))
+        self.assertEqual(product["label"], "CI display name")
+        self.assertContains(listing, "CI display name")
         detail_url = reverse("store-product", args=["9001"]) + listing.context["time_query"]
         self.assertContains(listing, f'href="{escape(detail_url)}"')
 

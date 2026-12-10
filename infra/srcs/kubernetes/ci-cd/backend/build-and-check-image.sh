@@ -44,6 +44,7 @@ build_tag="team5-api-ci:$API_COMMIT-${artifact_dir##*-}"
 docker build --platform linux/amd64 \
     --label "org.opencontainers.image.revision=$API_COMMIT" \
     --build-context feature_reader=./data-pipeline/data06 \
+    --build-context recommendation_model=./ml/rec_model \
     --tag "$build_tag" ./web/recommendation_api
 image_id=$(docker image inspect --format '{{.Id}}' "$build_tag")
 
