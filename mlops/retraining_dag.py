@@ -84,6 +84,13 @@ class PublishingWorker:
         configured_publisher(context["model"]).change(
             "rollback", context["run_id"], candidate, target_version=previous,
             live_feature=self.training.live_feature_version(context))
+        # A restored pointer is not yet proof that the API reloaded the old bundle.
+        # Keep the failed candidate as the temporary API version allowed while polling.
+        rollback_context = {**context, "current_version": candidate}
+        if self.serving_version_is_healthy(rollback_context, previous) is not True:
+            raise RuntimeError(
+                "Rollback API did not confirm the previous model version and bundle checksum"
+            )
 
     def serving_version_is_healthy(self, context, candidate):
         """Wait for the API's periodic reload while this candidate still owns publication."""

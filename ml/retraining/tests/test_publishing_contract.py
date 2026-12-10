@@ -206,7 +206,8 @@ class PublishingContractTests(unittest.TestCase):
             with self.subTest(model=model):
                 spec, policy, training = self.inputs(model)
                 worker = self.publisher_type(training)
-                worker.serving_version_is_healthy = Mock(side_effect=[RuntimeError("API unavailable"), False])
+                worker.serving_version_is_healthy = Mock(
+                    side_effect=[RuntimeError("API unavailable"), True, False, True])
                 publisher = Mock()
                 pointer = {}
                 publisher.current.side_effect = lambda: pointer
@@ -238,6 +239,44 @@ class PublishingContractTests(unittest.TestCase):
                 self.publisher_type(training).release_candidate(spec, "synthetic-new")
                 lock.assert_called_once_with("synthetic-bucket", model, spec["run_id"])
                 publisher.release_owned_candidate.assert_called_once_with(spec["run_id"], "synthetic-new")
+
+
+    def test_unconfirmed_rollback_fails_then_retry_confirms_without_repromoting(self):
+        for model in ("rec_model", "conversion_model"):
+            with self.subTest(model=model):
+                spec, policy, training = self.inputs(model)
+                worker = self.publisher_type(training)
+                worker.serving_version_is_healthy = Mock(side_effect=[False, False, False, True])
+                publisher = Mock()
+                pointer = {}
+                publisher.current.side_effect = lambda: pointer
+
+                def change(action, run_id, expected, **kw):
+                    pointer["publication"] = {"intent": {
+                        "action": action, "run_id": run_id,
+                        "expected": expected, "target_version": kw["target_version"],
+                    }}
+
+                publisher.change.side_effect = change
+                with patch("mlops.model_versions.configured_publisher", return_value=publisher):
+                    with self.assertRaisesRegex(RuntimeError, "Rollback API"):
+                        add_model_tasks(model, spec, quality(), policy, worker)
+                    context = training.train.call_args.args[0]
+                    result = self.functions["apply"](
+                        context, {"decision": "candidate", "candidate": "synthetic-new"})
+                self.assertEqual(result, "rolled_back")
+                self.assertEqual(
+                    [call.args[0] for call in publisher.change.call_args_list],
+                    ["promote", "rollback", "rollback"])
+                checks = worker.serving_version_is_healthy.call_args_list
+                self.assertEqual([call.args[1] for call in checks], [
+                    "synthetic-new", spec["current_version"],
+                    "synthetic-new", spec["current_version"],
+                ])
+                self.assertEqual(checks[1].args[0]["current_version"], "synthetic-new")
+                self.assertEqual(context["current_version"], spec["current_version"])
+                training.train.assert_called_once()
+                training.register_candidate.assert_called_once()
 
 
 if __name__ == "__main__":

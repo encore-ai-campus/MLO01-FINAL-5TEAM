@@ -9,7 +9,7 @@ from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 
@@ -248,3 +248,73 @@ class ModelVersionAuthenticationTests(unittest.TestCase):
             self.assertFalse(self.dag.PublishingWorker(object()).serving_version_is_healthy(
                 {"model": "conversion_model", "current_version": "conversion-old"}, "conversion-fixture"))
         self.assertEqual(remaining, [])
+
+
+    def rollback_publisher(self, name):
+        field = f"{name}_version"
+        previous = f"{name}-previous"
+        pointer = {field: previous, "bundle_sha256": "a" * 64, "mlflow_version": "7"}
+        production = SimpleNamespace(
+            version=7, tags={"deploy_version": previous, "bundle_sha256": "a" * 64})
+        publisher = SimpleNamespace(
+            current=lambda: pointer, version_field=field, registered=name,
+            registry=SimpleNamespace(get_model_version_by_alias=lambda *_: production),
+            change=Mock(return_value=pointer),
+        )
+        versions = ModuleType("mlops.model_versions")
+        versions.configured_publisher = lambda _: publisher
+        training = SimpleNamespace(live_feature_version=lambda _: "1")
+        context = {"model": name, "run_id": "rollback-fixture", "current_version": previous}
+        return versions, publisher, self.dag.PublishingWorker(training), context
+
+    def test_rollback_waits_for_real_http_previous_version_and_checksum(self):
+        for name in ("rec_model", "conversion_model"):
+            with self.subTest(model=name):
+                versions, publisher, worker, context = self.rollback_publisher(name)
+                previous = context["current_version"]
+                candidate = f"{name}-failed"
+                self.reply = publisher.current()
+                self.replies = [
+                    {f"{name}_version": candidate, "bundle_sha256": "b" * 64},
+                    dict(self.reply),
+                ]
+                before = len(self.requests)
+                with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                        patch.dict(os.environ, {
+                            "MODEL_VERSION_WAIT_SECONDS": "2", "MODEL_VERSION_POLL_SECONDS": "0.01"}):
+                    worker.rollback(context, candidate, previous)
+                publisher.change.assert_called_once_with(
+                    "rollback", context["run_id"], candidate, target_version=previous, live_feature="1")
+                self.assertEqual(len(self.requests) - before, 2)
+                self.assertTrue(all(
+                    path == f"/internal/model-version/{name}" and token == "Bearer local-test-token"
+                    for path, token in self.requests[before:]))
+                self.assertEqual(context["current_version"], previous)
+
+    def test_rollback_stale_api_expires_without_reporting_success(self):
+        versions, publisher, worker, context = self.rollback_publisher("rec_model")
+        self.reply = {"rec_model_version": "rec_model-failed", "bundle_sha256": "b" * 64}
+        with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.dict(os.environ, {
+                    "MODEL_VERSION_WAIT_SECONDS": "0.05", "MODEL_VERSION_POLL_SECONDS": "0.005"}):
+            with self.assertRaisesRegex(RuntimeError, "Rollback API"):
+                worker.rollback(context, "rec_model-failed", context["current_version"])
+        publisher.change.assert_called_once()
+        self.assertGreater(len(self.requests), 1)
+
+    def test_rollback_wrong_checksum_or_production_alias_cannot_pass(self):
+        for mismatch in ("api_checksum", "alias_version", "alias_checksum"):
+            with self.subTest(mismatch=mismatch):
+                versions, publisher, worker, context = self.rollback_publisher("rec_model")
+                self.reply = dict(publisher.current())
+                production = publisher.registry.get_model_version_by_alias()
+                if mismatch == "api_checksum":
+                    self.reply["bundle_sha256"] = "b" * 64
+                elif mismatch == "alias_version":
+                    production.version = 8
+                else:
+                    production.tags["bundle_sha256"] = "b" * 64
+                with patch.dict(sys.modules, {"mlops.model_versions": versions}):
+                    with self.assertRaisesRegex(RuntimeError, "Rollback API"):
+                        worker.rollback(context, "rec_model-failed", context["current_version"])
+                publisher.change.assert_called_once()
