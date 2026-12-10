@@ -7,7 +7,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git
-    targetRevision: 'infra;#239'
+    targetRevision: dev
     path: infra/srcs/kubernetes/backend
   destination:
     server: https://kubernetes.default.svc
