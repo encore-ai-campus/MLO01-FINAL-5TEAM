@@ -3,6 +3,11 @@ kind: Deployment
 metadata:
   name: backend
 spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 100%
   selector:
     matchLabels:
       app: backend
@@ -16,7 +21,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: fastapi
-          image: seonghyeonjo2/final-project:api-sha-4e1e28e@sha256:36868579f563920397a67917b1ab148e7a40071f964703969e0f51c955ab8ab0
+          image: seonghyeonjo2/final-project:api-sha-dae034e@sha256:b2dcf036e8c5218315bf094772fb3ee9917cc723893a8a82dfdfc52ddcbd8f11
           ports:
             - name: http
               containerPort: 8000
@@ -26,8 +31,7 @@ spec:
           env:
             - name: CONVERSION_MODEL_DIR
               value: /models/conversion
-            # Bootstrap/rollback only for the existing legacy bundle. New bundles
-            # carry serving-selection.json and ignore this mounted selection.
+            # New bundles carry their own verified ranking selection.
             - name: REC_LEGACY_SELECTION_MODEL_VERSION
               value: rec-2026.12.03-1
             - name: REC_RANKING_SELECTION_FILE
@@ -39,8 +43,20 @@ spec:
               cpu: 1400m
               memory: 1.6Gi
           readinessProbe:
-            tcpSocket:
-              port: http
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  from pathlib import Path
+                  from urllib.request import Request, urlopen
+                  token = Path("/run/secrets/recommendation_token").read_text().strip()
+                  req = Request("http://127.0.0.1:8000/internal/model-version/rec_model",
+                                headers={"Authorization": "Bearer " + token})
+                  with urlopen(req, timeout=2) as response:
+                      response.read()
+            timeoutSeconds: 4
+            periodSeconds: 10
           volumeMounts:
             - name: ranking-selection
               mountPath: /etc/recommendation/selection
@@ -52,8 +68,6 @@ spec:
               mountPath: /models/conversion
               readOnly: true
       volumes:
-        # Keep the legacy file for first rollout and rollback; do not rewrite it
-        # for each trained candidate. Its selection is bound to the version above.
         - name: ranking-selection
           configMap:
             name: rec-ranking-selection-4afea8b648fa
