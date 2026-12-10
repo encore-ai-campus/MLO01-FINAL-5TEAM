@@ -123,13 +123,20 @@ def webhook_url(value):
 
 def send_outbox(state, endpoint, http):
     pending = state.value["outbox"]
+    # Old versions may have queued normal pod events before a rollout.
+    lifecycle_prefixes = ("```diff\n+ 파드 생성 · ", "```diff\n- 파드 삭제 · ",
+                          "➕ **파드 생성** · ", "➖ **파드 삭제** · ")
+    remaining = [message for message in pending if not message.startswith(lifecycle_prefixes)]
+    if remaining != pending:
+        pending[:] = remaining
+        state.save()
     while pending:
         batch = []
         for message in pending:
             if len("\n\n".join(batch + [message])) > 1850:
                 break
             batch.append(message)
-        payload = {"content": "\n\n".join(batch), "allowed_mentions": {"parse": []}}
+        payload = {"username": "K8s 운영", "content": "\n\n".join(batch), "allowed_mentions": {"parse": []}}
         request = Request(
             endpoint, data=json.dumps(payload).encode(), method="POST",
             headers={"Content-Type": "application/json", "User-Agent": "team5-kubernetes-notifier"},
@@ -168,30 +175,26 @@ def pod_failures(obj):
             yield f"{name}:waiting:{phase}:{occurrence}", f"{name} · {reason}"
 
 
-def pod_lifecycle_notice(namespace, name, deleted=False):
-    event = "- 파드 삭제" if deleted else "+ 파드 생성"
-    return f"```diff\n{event} · {namespace}/{name}\n```"
-
-
 def pod_update(obj, previous, kind, add, announce):
     meta = obj["metadata"]
-    if meta.get("labels", {}).get("app") == "team5-discord-notifier":
+    labels = meta.get("labels", {})
+    if labels.get("app") == "team5-discord-notifier":
         return None
     name = meta["name"]
     namespace = meta["namespace"]
-    identity = f"`{namespace}/{name}`"
-    if announce and not previous and kind != "DELETED":
-        add(pod_lifecycle_notice(namespace, name))
+    owner = next(iter(meta.get("ownerReferences", [])), {})
+    workload = labels.get("app.kubernetes.io/name") or labels.get("app") or owner.get("name") or name
 
     seen = list((previous or {}).get("seen", []))
     for key, detail in pod_failures(obj):
         if key not in seen:
             if announce:
-                add(f"🔴 **파드 오류** · {identity}\n{detail}")
+                add(f"🔴 **[{workload}] 파드 오류**\n"
+                    f"상세 · {detail}\n"
+                    f"대상 · `{namespace}/{name}`\n"
+                    f"확인 · `kubectl -n {namespace} describe pod {name}`")
             seen.append(key)
     if kind == "DELETED":
-        if announce and previous:
-            add(pod_lifecycle_notice(namespace, name, deleted=True))
         return None
     return {"name": name, "namespace": namespace, "seen": seen[-32:]}
 
@@ -248,10 +251,6 @@ def sync_feed(api, state, feed):
         result = handler(obj, existing.get(uid), "SYNC", state.add, announce=checkpoint is not None)
         if result is not None:
             objects[uid] = result
-    if feed == "pods":
-        for uid in existing.keys() - objects.keys():
-            deleted = existing[uid]
-            state.add(pod_lifecycle_notice(deleted["namespace"], deleted["name"], deleted=True))
     state.value[feed] = {"version": snapshot["metadata"]["resourceVersion"], "objects": objects}
     state.save()
 
