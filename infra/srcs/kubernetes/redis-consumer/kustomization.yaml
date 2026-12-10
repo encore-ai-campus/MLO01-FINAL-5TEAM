@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - recovery-watcher.yaml
+  - recovery-db0-cronjob.yaml
+configMapGenerator:
+  - name: redis-saved-restart
+    files:
+      - verify-saved-restart.py
+  - name: redis-db0-recovery-tool
+    files:
+      - recover-lost-db0.py

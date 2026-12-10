@@ -1,0 +1,43 @@
+{
+  "date_kst": "2026-12-11",
+  "run_id": "rehearsal-20261209",
+  "delta_refined_version": 52,
+  "delta_contains_session_cleanup_boundary": false,
+  "kafka": {
+    "topic": "rec_behavior_clean",
+    "records_with_cleanup_boundary": 313,
+    "read_through_pinned_offsets": true
+  },
+  "isolated_cleanup": {
+    "cleanup_removed_sessions": 24,
+    "keys_removed": 119,
+    "gc_index_before": 72,
+    "gc_index_after": 48,
+    "max_kafka_cutoff_ms": 1572569940000
+  },
+  "production_comparison": {
+    "changed_available_at": 3,
+    "feature_matched": 83,
+    "feature_missing": 269,
+    "feature_value_mismatch": 3,
+    "missing_daily_interest": 44,
+    "missing_session_state": 225,
+    "other_matched": 2,
+    "user_state_matched": 71
+  },
+  "available_at": {
+    "feature_matched": 83,
+    "feature_missing": 269,
+    "feature_value_mismatch": 3,
+    "isolated_missing_available_at": 3,
+    "other_matched": 2,
+    "production_available_at_equals_current_clock": 3,
+    "user_state_matched": 71
+  },
+  "conclusion": {
+    "session_gc_index_matches": true,
+    "remaining_ttl_absences_independently_explained": false,
+    "production_manifest_published": false,
+    "production_redis_restarted": false
+  }
+}

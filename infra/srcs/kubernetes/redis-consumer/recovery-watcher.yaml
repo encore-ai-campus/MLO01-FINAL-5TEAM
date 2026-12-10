@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-recovery-watcher
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: redis-recovery-watcher
+  template:
+    metadata:
+      labels:
+        app: redis-recovery-watcher
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: watcher
+          image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
+          securityContext:
+            runAsUser: 185
+            runAsGroup: 0
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              db0=/state/recovery/active/db0.json
+              db1=/state/recovery/active/db1.json
+              echo "Waiting for approved Redis DB0 and DB1 recovery manifests"
+              while :; do
+                if [ -s /state/recovery/active/prepared-restart.json ]; then
+                  exec python -u /opt/redis-recovery/verify-saved-restart.py
+                fi
+                if [ -s "$db0" ] && [ -s "$db1" ]; then
+                  break
+                fi
+                sleep 2
+              done
+              echo "Starting Redis recovery verification"
+              exec python -u /opt/data06/redis_recovery_ready.py --watch \
+                --manifest "$db0" --manifest "$db1" --report /tmp/redis-recovery-check.json
+          env:
+            - name: DATA06_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: frontend-env
+                  key: REDIS_URL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: recovery-tool
+              mountPath: /opt/redis-recovery
+              readOnly: true
+            - name: state
+              mountPath: /state
+              readOnly: true
+      volumes:
+        - name: recovery-tool
+          configMap:
+            name: redis-saved-restart
+        - name: state
+          persistentVolumeClaim:
+            claimName: delta-state
+            readOnly: true

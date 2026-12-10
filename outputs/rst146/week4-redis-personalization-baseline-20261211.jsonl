@@ -1,0 +1,6 @@
+{"probe": [1, 43, "home"], "status": 200, "is_fallback": false, "reason": null, "basis": "personalized", "items": 0}
+{"probe": [1, 43, "detail"], "status": 200, "is_fallback": true, "reason": "detail_no_neighbors", "basis": null, "items": 10}
+{"probe": [1, 44, "home"], "status": 200, "is_fallback": false, "reason": null, "basis": "personalized", "items": 0}
+{"probe": [1, 44, "detail"], "status": 200, "is_fallback": true, "reason": "detail_no_neighbors", "basis": null, "items": 10}
+{"probe": [3, 49, "home"], "status": 200, "is_fallback": false, "reason": null, "basis": "personalized", "items": 0}
+{"probe": [3, 49, "detail"], "status": 200, "is_fallback": true, "reason": "detail_no_neighbors", "basis": null, "items": 10}

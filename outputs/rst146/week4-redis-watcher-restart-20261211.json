@@ -1,0 +1,43 @@
+{
+  "date_kst": "2026-12-11",
+  "run_id": "rehearsal-20261209",
+  "watcher_deployment": {
+    "startup_argument_fixed": true,
+    "ready_replicas": 1,
+    "active_operational_manifests": false
+  },
+  "isolated_restart": {
+    "isolated": true,
+    "run_id_changed": true,
+    "stale_manifest_rejected_for_both": true,
+    "db0_features_compared": 474,
+    "db0_features_matched": 474,
+    "both_ready_after_independent_check": true,
+    "db1_preserved_empty_live_data": true,
+    "elapsed_seconds": 2.045,
+    "delta_versions": {
+      "refined": 52,
+      "silver_behavior": 52
+    }
+  },
+  "production_db0_read_only": {
+    "compared_keys": 547,
+    "different_session_features_hash": 3,
+    "different_session_gc_zset": 1,
+    "feature_matched": 83,
+    "feature_missing": 388,
+    "feature_value_mismatch": 3,
+    "missing_with_ttl": 388,
+    "other_matched": 1,
+    "other_value_mismatch": 1,
+    "user_state_matched": 71
+  },
+  "production_db1_read_only": {
+    "total_keys": 1,
+    "only_current_ready_marker": true,
+    "aof_last_write_status": "ok",
+    "aof_pending_bio_fsync": 0
+  },
+  "production_redis_restarted": false,
+  "production_recommendation_recovery_measured": false
+}

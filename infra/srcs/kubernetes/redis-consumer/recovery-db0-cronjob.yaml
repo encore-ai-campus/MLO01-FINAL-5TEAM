@@ -1,0 +1,117 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: redis-db0-recovery
+  namespace: default
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          imagePullSecrets:
+            - name: team5-dockerhub
+          containers:
+            - name: recovery
+              image: seonghyeonjo2/final-project:spark-stream-sha-38d0e69@sha256:d1ac1ad1593233ff98f5f6bcf374966c84374a7a6201fa3aaff854e369098000
+              securityContext:
+                runAsUser: 185
+                runAsGroup: 0
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  source=/state/recovery/active/rebuild-db0.json
+                  plan=/tmp/rebuild-db0.json
+                  runner=/opt/redis-recovery/recover-lost-db0.py
+                  if [ ! -s "$source" ]; then
+                    echo "No approved DB 0 reconstruction plan"
+                    exit 0
+                  fi
+                  umask 077
+                  cp "$source" "$plan"
+                  if python "$runner" --plan "$plan" --probe; then
+                    exec "$SPARK_HOME/bin/spark-submit" --master 'local[1]' --driver-memory 1200m \
+                      "$runner" --plan "$plan" --scheduled --wait-seconds 5 --receipt /tmp/db0-rebuild.json
+                  else
+                    status=$?
+                    if [ "$status" -eq 10 ]; then exit 0; fi
+                    exit "$status"
+                  fi
+              envFrom:
+                - configMapRef:
+                    name: redis-consumer-run
+              env:
+                - name: DATA06_REDIS_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: frontend-env
+                      key: REDIS_URL
+                - name: DATA06_BRONZE_DELTA_URI
+                  valueFrom:
+                    configMapKeyRef:
+                      name: delta-storage
+                      key: DATA06_BRONZE_DELTA_URI
+                - name: DATA06_SILVER_DELTA_URI
+                  valueFrom:
+                    configMapKeyRef:
+                      name: delta-storage
+                      key: DATA06_SILVER_DELTA_URI
+                - name: DATA06_GOLD_DELTA_URI
+                  valueFrom:
+                    configMapKeyRef:
+                      name: delta-storage
+                      key: DATA06_GOLD_DELTA_URI
+                - name: DATA06_CHECKPOINT_ROOT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: delta-storage
+                      key: DATA06_CHECKPOINT_ROOT
+                - name: HADOOP_CONF_DIR
+                  value: /opt/hadoop/conf
+              resources:
+                requests:
+                  cpu: 400m
+                  memory: 2150Mi
+                limits:
+                  memory: 2600Mi
+              volumeMounts:
+                - name: recovery-tool
+                  mountPath: /opt/redis-recovery
+                  readOnly: true
+                - name: state
+                  mountPath: /state
+                  readOnly: true
+                - name: hadoop-conf
+                  mountPath: /opt/hadoop/conf
+                  readOnly: true
+                - name: rustfs-credentials
+                  mountPath: /etc/delta-credentials
+                  readOnly: true
+          volumes:
+            - name: recovery-tool
+              configMap:
+                name: redis-db0-recovery-tool
+            - name: state
+              persistentVolumeClaim:
+                claimName: delta-state
+                readOnly: true
+            - name: hadoop-conf
+              configMap:
+                name: delta-storage
+                items:
+                  - key: core-site.xml
+                    path: core-site.xml
+            - name: rustfs-credentials
+              secret:
+                secretName: delta-rustfs-credentials
+                items:
+                  - key: rustfs-spark.jceks
+                    path: rustfs-spark.jceks

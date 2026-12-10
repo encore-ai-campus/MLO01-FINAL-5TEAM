@@ -1,0 +1,8 @@
+2026-12-10T16:49:12+00:00
+4 objects imported automatically (use -v 2 for details).
+
+{'ping': True, 'replay_status': 'operator_paused', 'replay_run_id': 'rehearsal-20261209', 'aof_enabled': 1, 'aof_last_write_status': 'ok', 'ready_marker_matches': True, 'shutdown_acl_check': 'OK'}
+NAME             READY   UP-TO-DATE   AVAILABLE   AGE
+frontend         2/2     2            2           5d8h
+backend          2/2     2            2           3d13h
+redis-consumer   1/1     1            1           3d14h
