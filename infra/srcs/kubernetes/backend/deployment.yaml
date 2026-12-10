@@ -11,6 +11,7 @@ spec:
       labels:
         app: backend
     spec:
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
       containers:
