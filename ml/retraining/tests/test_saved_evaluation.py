@@ -1,6 +1,7 @@
 """Saved evaluation preserves training provenance and cannot publish or refit."""
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,10 @@ class SavedEvaluationTests(unittest.TestCase):
         self.addCleanup(self.case.doCleanups)
         from ml.retraining.steps import load_targets
         self.case.context['targets'] = load_targets()
+        self.prepare_plan()
+
+    def prepare_plan(self):
+        """Create local fixture artifacts with the same proof gates as a saved run."""
         stage, identity, export = self.case.train()
         self.origin = stage.directory.parent
         root = self.origin / 'rec_model'
@@ -240,15 +245,25 @@ class SavedEvaluationTests(unittest.TestCase):
 
 
 class BoundHistoricalInputTests(unittest.TestCase):
-    def test_actual_common_and_frozen_input_gates_keep_the_same_original_context(self):
+    def common_case(self, *, nullable=False):
         from ml.retraining.tests import test_model_inputs
-        from ml.retraining.model_inputs import verify_model_context
-        from ml.retraining.frozen_input import source_context
-        from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
+        from ml.retraining.model_inputs import model_run_inputs
         case = test_model_inputs.CommonModelInputTests('runTest')
         case.setUp()
         self.addCleanup(case.doCleanups)
-        context = case.contexts()['rec_model']
+        request = case.projected('rec_model')
+        training = request['code_version']
+        if nullable:
+            request['code_version'] = None
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': training}):
+            context = model_run_inputs(request, case.audit, case.targets)
+        return case, context
+
+    def test_actual_common_and_frozen_input_gates_keep_the_same_original_context(self):
+        from ml.retraining.model_inputs import verify_model_context
+        from ml.retraining.frozen_input import source_context
+        from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
+        case, context = self.common_case()
         before = deepcopy(context)
         with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), saved_input_scope(context, NEW):
             verify_model_context(context)
@@ -258,6 +273,125 @@ class BoundHistoricalInputTests(unittest.TestCase):
             inputs.verify_inputs(context)
             self.assertEqual(original['code_version'], context['code_version'])
         self.assertEqual(context, before)
+
+    def test_saved_null_common_request_passes_both_input_gates_without_changing_original(self):
+        from ml.retraining.model_inputs import verify_model_context
+        from ml.retraining.frozen_input import source_context
+        case, context = self.common_case(nullable=True)
+        before = deepcopy(context)
+        common = context['ml_input_binding']['common_request']
+        self.assertIsNone(common['code_version'])
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), saved_input_scope(context, NEW):
+            self.assertEqual(input_commit(common), context['code_version'])
+            verify_model_context(context)
+            original = source_context(context)
+            inputs = case.rec_path
+            from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
+            adapter = FrozenRecommendationInputs(inputs, saved.checksum(inputs), case.root/'common-runs')
+            adapter._selected_input(context)
+            adapter.verify_inputs(context)
+            self.assertEqual(original['code_version'], context['code_version'])
+        self.assertEqual(context, before)
+
+    def test_only_exact_saved_null_and_its_resolved_context_are_authorized(self):
+        from ml.retraining.steps import run_inputs
+        case, context = self.common_case(nullable=True)
+        common = context['ml_input_binding']['common_request']
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}), saved_input_scope(context, NEW):
+            resolved = run_inputs(common, case.audit, context['targets'])
+            self.assertEqual(input_commit(resolved), context['code_version'])
+            changes = ({'run_id': 'other'}, {'snapshot_id': 'other'}, {'model': 'conversion_model'},
+                {'code_version': 'c' * 40}, {'code_version': []},
+                {'cutoff_utc': '2019-11-16T00:00:00Z'}, {'sample_version': 'other'},
+                {'current_version': 'other'}, {'delta_versions': {'silver_behavior': 99}},
+                {'evaluation_period_utc': ['2019-11-28T00:00:00Z', '2019-11-30T00:00:00Z']},
+                {'targets': {**context['targets'], 'T-RET-06': {'max_active_runs': 2}}})
+            for change in changes:
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Historical input'):
+                    input_commit({**common, **change})
+            missing = {key: value for key, value in common.items() if key != 'code_version'}
+            with self.assertRaisesRegex(ValueError, 'Historical input'):
+                input_commit(missing)
+            with self.assertRaisesRegex(ValueError, 'Historical input'):
+                input_commit({**context, 'code_version': None})
+            with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': 'c' * 40}):
+                with self.assertRaisesRegex(ValueError, 'image Git commit'):
+                    input_commit(common)
+        # Outside the verified saved scope the original normal-image rule remains.
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}):
+            self.assertEqual(input_commit(common), NEW)
+            with self.assertRaisesRegex(ValueError, 'image Git commit'):
+                input_commit(context)
+
+    def test_null_scope_is_reset_after_exception(self):
+        _, context = self.common_case(nullable=True)
+        common = context['ml_input_binding']['common_request']
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': NEW}):
+            with self.assertRaisesRegex(RuntimeError, 'forced'):
+                with saved_input_scope(context, NEW):
+                    self.assertEqual(input_commit(common), context['code_version'])
+                    raise RuntimeError('forced')
+            self.assertEqual(input_commit(common), NEW)
+
+
+class NullableCommonSavedCheckTests(SavedEvaluationTests):
+    """The whole saved-run suite also covers the real nested-null request shape."""
+
+    def setUp(self):
+        common, context = BoundHistoricalInputTests.common_case(self, nullable=True)
+        from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
+        from ml.retraining.model_inputs import model_run_inputs
+        from ml.retraining.steps import utc
+        data = fixtures.FrozenInputTests('runTest')
+        data.setUp()
+        self.addCleanup(data.doCleanups)
+        # Reuse the existing rankable fixture and production policy. Only align
+        # its synthetic timestamps to the common fixture's three frozen periods.
+        split = utc(common.rec['validation_start_utc']).timestamp()
+        cutoff = utc(context['cutoff_utc']).timestamp()
+
+        def shifted(value, user):
+            delta = (cutoff - data.fixture.cutoff if 53 <= int(user) <= 56
+                     else split - data.fixture.split)
+            return datetime.fromtimestamp(utc(value).timestamp() + delta, timezone.utc).isoformat()
+
+        for row in data.events:
+            row['event_time_utc'] = shifted(row['event_time_utc'], row['user_id'])
+        for row in data.requests:
+            for key in ('read_at_utc', 'truth_final_at_utc', 'last_raw_session_event_utc'):
+                row[key] = shifted(row[key], row['user_id'])
+        data.save_rows('events.jsonl', data.events)
+        data.save_rows('requests.jsonl', data.requests)
+        sample = json.loads((data.root/'sample.json').read_bytes())
+        write_json(data.root/'sample.json', {**sample, 'version': context['sample_version']})
+        for key, name in (('events', 'events.jsonl'), ('requests', 'requests.jsonl'),
+                          ('sample_manifest', 'sample.json')):
+            path = data.root/name
+            common.rec[key] = {'path': str(path), 'sha256': saved.checksum(path)}
+        common.rec['selection'].update(sample_user_list_sha256=data.spec['selection']['sample_user_list_sha256'],
+            last_training_event_utc=data.requests[39]['last_raw_session_event_utc'])
+        common.rec['current_bundle'] = {**data.spec['current_bundle'],
+            'version': context['current_version'],
+            'ready_at_utc': datetime.fromtimestamp(cutoff - 1, timezone.utc).isoformat()}
+        common.rec['candidate_relation_ready_at_utc'] = datetime.fromtimestamp(cutoff + 1, timezone.utc).isoformat()
+        write_json(common.rec_path, common.rec)
+        os.environ['ML_RECOMMENDATION_INPUT_SHA256'] = saved.checksum(common.rec_path)
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': context['code_version']}):
+            context = model_run_inputs(context['ml_input_binding']['common_request'], common.audit, common.targets)
+        inputs = FrozenRecommendationInputs(common.rec_path, saved.checksum(common.rec_path), common.root/'common-runs')
+
+        def train():
+            with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': context['code_version']}):
+                selected = inputs.training_input(context)
+                directory = inputs.output_root/context['run_id']/'rec_model'
+                export = inputs.build_relations(context, selected, directory/'relations')
+                version = json.loads((export/'manifest.json').read_bytes())['retriever_version']
+                stage = saved.RecommendationStages(directory, inputs, repeats=20)
+                return stage, stage.train(context, selected, version), export
+
+        self.case = SimpleNamespace(root=common.root, context=context, inputs=inputs, spec=common.rec, train=train)
+        with patch.dict(os.environ, {'ML_TRAINING_GIT_COMMIT': context['code_version']}):
+            self.prepare_plan()
 
 
 if __name__ == '__main__':
