@@ -28,12 +28,14 @@ def prepare_replay_namespace(client, run_id):
 
 class RedisReplayStatus:
     def __init__(self, client, run_id, positions, *, interval=1.0, boundary_delay=6.0,
-                 remote_resume=False, behavior_topic=None, no_day_pause=False, operator_control=False):
+                 remote_resume=False, behavior_topic=None, no_day_pause=False, operator_control=False,
+                 durable_progress=None):
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             raise ValueError('Replay status must use a connection fixed to Redis database 0')
         self.client = client
         self.run_id = run_id
         self.positions = positions
+        self.durable_progress = durable_progress
         self.interval = interval
         self.boundary_delay = boundary_delay
         if no_day_pause and remote_resume:
@@ -63,6 +65,12 @@ class RedisReplayStatus:
         ledger = f'rec:replay:boundaries:{self.run_id}'
         if not self.client.exists(ledger):
             return
+        if self.durable_progress is not None:
+            contract = self.durable_progress.get('contract', {})
+            if (contract.get('execution_key') == self.run_id
+                    and contract.get('action_topic') == self.behavior_topic):
+                return
+            raise ValueError('Durable Kafka progress belongs to another replay')
         if self.remote_resume:
             state = self.client.hgetall(self.resume_checkpoint_key)
             if state.get('state') == 'waiting':
@@ -88,16 +96,21 @@ class RedisReplayStatus:
         self.assert_run_available()
         path = Path(source).resolve()
         stat = path.stat()
-        config = canonical(dict(source=str(path), size=stat.st_size, mtime_ns=stat.st_mtime_ns,
+        settings = dict(source=str(path), size=stat.st_size, mtime_ns=stat.st_mtime_ns,
                                 speed=float(speed), start=start.isoformat() if start else None,
                                 end=end.isoformat() if end else None, behavior_topic=self.behavior_topic,
-                                mode='operator_resume_at_boundary'))
+                                mode='operator_resume_at_boundary')
+        if self.durable_progress is not None:
+            settings['durable_transport'] = self.durable_progress['contract']
+        config = canonical(settings)
         if self.client.hsetnx(self.resume_checkpoint_key, 'config', config):
             self.client.hset(self.resume_checkpoint_key, 'state', 'running')
             return None
         state = self.client.hgetall(self.resume_checkpoint_key)
         if state.get('config') != config:
             raise ValueError('Remote replay input/speed/range changed; use a new run ID')
+        if state.get('state') != 'waiting' and self.durable_progress is not None:
+            return None
         if state.get('state') != 'waiting':
             raise RuntimeError('Restart requires a saved daily boundary; mid-day source cursor recovery is not supported')
         saved = json.loads(state['boundary'])
@@ -128,7 +141,9 @@ class RedisReplayStatus:
     def start(self, clock):
         self.clock = clock
         clock.remote_batch_control = self.remote_resume
-        if not self.lock.acquire(blocking=False):
+        acquired = (self.lock.acquire(blocking=True, blocking_timeout=35)
+                    if self.durable_progress is not None else self.lock.acquire(blocking=False))
+        if not acquired:
             raise RuntimeError('A replay clock writer already owns Redis DB 0')
         try:
             # Recheck under the writer lock, closing the startup-check race.
