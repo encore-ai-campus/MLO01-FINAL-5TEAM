@@ -41,7 +41,7 @@ COPY data-pipeline/data06/feedback_storage.py /opt/data06/
 COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
 COPY data-pipeline/data06/spark_memory.py /opt/data06/
 COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
-COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py data-pipeline/reco/replay_resume.py data-pipeline/reco/replay_boundaries.py data-pipeline/reco/replay_control.py /opt/data06/reco/
+COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py data-pipeline/reco/kafka_replay.py data-pipeline/reco/replay_resume.py data-pipeline/reco/replay_boundaries.py data-pipeline/reco/replay_control.py /opt/data06/reco/
 COPY data-pipeline/scripts/start_replay.sh data-pipeline/scripts/start_rehearsal.sh data-pipeline/scripts/start_long_replay.sh /opt/data06/scripts/
 
 COPY data-pipeline/data06/session_feature_tables.py data-pipeline/data06/migrate_session_feature.py /opt/data06/

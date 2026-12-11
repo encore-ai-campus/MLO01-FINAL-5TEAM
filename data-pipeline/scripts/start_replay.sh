@@ -36,6 +36,8 @@ extra_args=()
 if [ "${DATA06_REPLAY_OPERATOR_CONTROL:-0}" = 1 ]; then extra_args+=(--operator-control); fi
 if [ -n "${DATA06_REPLAY_START_UTC:-}" ]; then extra_args+=(--start "$DATA06_REPLAY_START_UTC"); fi
 if [ -n "${DATA06_REPLAY_END_UTC:-}" ]; then extra_args+=(--end "$DATA06_REPLAY_END_UTC"); fi
+if [ -n "${DATA06_REPLAY_PROGRESS_TOPIC:-}" ]; then extra_args+=(--kafka-progress-topic "$DATA06_REPLAY_PROGRESS_TOPIC"); fi
+extra_args+=(--kafka-delivery-timeout-ms "${DATA06_REPLAY_DELIVERY_TIMEOUT_MS:-120000}")
 exec python3 -u -m reco.replay_parquet "${REPLAY_PARQUET_PATH:-/input/events.parquet}" \
   --kafka-bootstrap "$KAFKA_BOOTSTRAP_SERVERS" --kafka-topic "$ACTION_TOPIC" \
   --kafka-user-key --kafka-in-flight 256 --speed "$replay_launch_speed" \

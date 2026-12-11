@@ -6,7 +6,7 @@ import re
 import sys
 import threading
 from collections import deque
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
@@ -26,6 +26,7 @@ class ReplayClock:
         self.decision_id_retention_seconds = decision_id_retention_seconds
         self.speed = validate_replay_speed(speed, self.decision_id_retention_seconds)
         self.paused = False
+        self.transport_blocked = False
         self.stopped = False
         self.batch_wait = False
         self.batch_recorded = False
@@ -33,7 +34,7 @@ class ReplayClock:
         self.ceiling = None
 
     def _position(self, now):
-        position = (self.event_anchor if self.paused or self.batch_wait else
+        position = (self.event_anchor if self.paused or self.batch_wait or self.transport_blocked else
                     self.event_anchor + (now - self.wall_anchor) * self.speed)
         return min(position, self.ceiling) if self.ceiling is not None else position
 
@@ -77,7 +78,21 @@ class ReplayClock:
             return {'replay_time': datetime.fromtimestamp(self._position(self.now()), timezone.utc).isoformat(),
                     'speed': self.speed, 'paused': self.paused, 'stopped': self.stopped}
 
-    def emit_at(self, event_time, emit):
+    @contextmanager
+    def transport_hold(self):
+        # Keep the heartbeat/lease thread runnable during a slow Kafka request.
+        with self.changed:
+            self._reanchor()
+            self.transport_blocked = True
+        try:
+            yield
+        finally:
+            with self.changed:
+                self.wall_anchor = self.now()
+                self.transport_blocked = False
+                self.changed.notify_all()
+
+    def emit_at(self, event_time, emit, *, blocking_sink=False):
         with self.changed:
             while not self.stopped:
                 if self.paused or self.batch_wait:
@@ -85,10 +100,16 @@ class ReplayClock:
                     continue
                 remaining = (event_time - self._position(self.now())) / self.speed
                 if remaining <= 0:
+                    if blocking_sink:
+                        break
                     emit()
                     return True
                 self.changed.wait(timeout=min(remaining, 60))
-            return False
+            else:
+                return False
+        # Network waits must not hold the replay-clock lock for 30+ seconds.
+        emit()
+        return True
 
     def day_limit(self, boundary):
         with self.changed:
@@ -176,7 +197,7 @@ def control_from_stdin(clock, commands):
 
 
 def replay(source, output, speed, max_events=None, start=None, end=None, interactive=False, *, sink=None,
-           decision_id_retention_seconds=None, redis_status=None):
+           decision_id_retention_seconds=None, redis_status=None, resume_cursor=None, initial_count=0):
     from reco.replay_status import DAY_SECONDS
     speed = validate_replay_speed(speed, decision_id_retention_seconds)
     if max_events is not None and max_events < 1:
@@ -186,41 +207,62 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
     if (output is None) == (sink is None):
         raise ValueError('Choose exactly one output or event sink')
     clock = None
-    count = 0
-    end_reason = 'source_exhausted'
+    count = initial_count
+    end_reason = 'max_events' if max_events is not None and initial_count >= max_events else 'source_exhausted'
     restored = None
     if redis_status is not None:
         redis_status.assert_run_available()
     if redis_status is not None and getattr(redis_status, 'remote_resume', False):
         restored = redis_status.prepare_remote_replay(source, speed, start, end)
     restored_at = utc_time(restored['boundary_time_utc']).timestamp() if restored else None
+    cursor_at = utc_time(resume_cursor[0]).timestamp() if resume_cursor else None
     output_context = Path(output).open('x', encoding='utf-8', newline='\n') if output is not None else nullcontext()
     with ExitStack() as stack:
         stream = stack.enter_context(output_context)
+        def initialize_clock(at):
+            nonlocal clock, boundary
+            clock = ReplayClock(at, speed, decision_id_retention_seconds=decision_id_retention_seconds)
+            if getattr(sink, 'blocking', False):
+                sink.clock = clock
+            if redis_status is not None:
+                boundary = (int(at) // DAY_SECONDS + 1) * DAY_SECONDS
+                clock.day_limit(boundary)
+                redis_status.last_event_time = resume_cursor[0] if resume_cursor else None
+                redis_status.emitted = count
+                if getattr(sink, 'blocking', False):
+                    with clock.transport_hold():
+                        redis_status.start(clock)
+                else:
+                    redis_status.start(clock)
+                stack.callback(redis_status.close)
+                if restored is not None:
+                    clock.wait_at_boundary(restored_at, boundary)
+                    redis_status.wait_remote_boundary(restored)
+            log({'stage': 'started', **clock.status()})
+            if interactive:
+                threading.Thread(target=control_from_stdin, args=(clock, sys.stdin), daemon=True).start()
+        boundary = None
+        if cursor_at is not None:
+            initialize_clock(restored_at if restored_at is not None else cursor_at)
         for event in events_in_order(source):
             event_time = event[fields.EVENT_TIME]
+            if resume_cursor is not None:
+                from reco.kafka_replay import source_position
+                position = source_position({**event, fields.EVENT_TIME: event_time.isoformat()})
+                if (event_time.timestamp(), position[1], position[2]) <= (cursor_at, resume_cursor[1], resume_cursor[2]):
+                    continue
             if restored_at is not None and event_time.timestamp() < restored_at:
                 continue
             if start is not None and event_time < start:
                 continue
+            if max_events is not None and count >= max_events:
+                end_reason = 'max_events'
+                break
             if end is not None and event_time >= end:
                 end_reason = 'end_limit'
                 break
             if clock is None:
-                clock = ReplayClock(restored_at if restored_at is not None else event_time.timestamp(), speed,
-                                    decision_id_retention_seconds=decision_id_retention_seconds)
-                if redis_status is not None:
-                    boundary = (restored_at + DAY_SECONDS if restored_at is not None else
-                                (int(event_time.timestamp()) // DAY_SECONDS + 1) * DAY_SECONDS)
-                    clock.day_limit(boundary)
-                    redis_status.start(clock)
-                    stack.callback(redis_status.close)
-                    if restored is not None:
-                        clock.wait_at_boundary(restored_at, boundary)
-                        redis_status.wait_remote_boundary(restored)
-                log({'stage': 'started', **clock.status()})
-                if interactive:
-                    threading.Thread(target=control_from_stdin, args=(clock, sys.stdin), daemon=True).start()
+                initialize_clock(restored_at if restored_at is not None else event_time.timestamp())
             if redis_status is not None:
                 while event_time.timestamp() >= boundary and clock.wait_at_boundary(
                         boundary, boundary + DAY_SECONDS, pause=not getattr(redis_status, 'no_day_pause', False)):
@@ -235,7 +277,9 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
                 else:
                     sink(row)
 
-            if not clock.emit_at(event_time.timestamp(), emit):
+            emitted = (clock.emit_at(event_time.timestamp(), emit, blocking_sink=True)
+                       if getattr(sink, 'blocking', False) else clock.emit_at(event_time.timestamp(), emit))
+            if not emitted:
                 end_reason = 'stopped'
                 break
             count += 1
@@ -245,9 +289,13 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
             if max_events is not None and count >= max_events:
                 end_reason = 'max_events'
                 break
+        if sink is not None and getattr(sink, 'blocking', False):
+            sink.flush()
         if redis_status is not None and clock is not None and count and not clock.stopped:
             final_boundary = (int(utc_time(redis_status.last_event_time).timestamp()) // DAY_SECONDS + 1) * DAY_SECONDS
             redis_status.record_final(final_boundary, end_reason, end)
+    if sink is not None and getattr(sink, 'blocking', False):
+        sink.replay_end_reason = end_reason
     log({'stage': 'finished', 'emitted': count, **(clock.status() if clock else {})})
     return count
 
@@ -291,6 +339,9 @@ def validate_replay_runtime_options(args):
 
 def replay_to_kafka(args):
     clock_url, run_id, clock_requested = validate_replay_runtime_options(args)
+    if getattr(args, 'kafka_progress_topic', None):
+        from reco.kafka_replay import replay_reliably
+        return replay_reliably(args, clock_url, run_id, clock_requested)
     from confluent_kafka import KafkaException, Producer
 
     retention = getattr(args, 'decision_id_retention_seconds', None)
@@ -360,7 +411,8 @@ def replay_to_kafka(args):
     try:
         producer = Producer({'bootstrap.servers': args.kafka_bootstrap, 'acks': 'all', 'enable.idempotence': True,
                              'partitioner': 'murmur2_random',
-                             'linger.ms': 5 if args.kafka_in_flight > 1 else 0, 'delivery.timeout.ms': 30000})
+                             'linger.ms': 5 if args.kafka_in_flight > 1 else 0,
+                             'delivery.timeout.ms': getattr(args, 'kafka_delivery_timeout_ms', 120000)})
         count = replay(args.source, None, args.speed, args.max_events, args.start, args.end,
                        args.interactive, sink=send, decision_id_retention_seconds=retention,
                        redis_status=redis_status)
@@ -383,6 +435,13 @@ if __name__ == '__main__':
     destination.add_argument('--kafka-bootstrap')
     parser.add_argument('--kafka-topic')
     parser.add_argument('--kafka-in-flight', type=int, default=1)
+    parser.add_argument('--kafka-progress-topic', default=os.getenv('DATA06_REPLAY_PROGRESS_TOPIC'),
+                        help='Dedicated, one-partition compacted topic for transactional source cursor')
+    parser.add_argument('--kafka-progress-key', help='Execution key for replay without a Redis clock')
+    parser.add_argument('--kafka-delivery-timeout-ms', type=int,
+                        default=int(os.getenv('DATA06_REPLAY_DELIVERY_TIMEOUT_MS', '120000')))
+    parser.add_argument('--kafka-request-timeout-ms', type=int, default=30000)
+    parser.add_argument('--kafka-retry-backoff-seconds', type=float, default=2)
     parser.add_argument('--kafka-user-key', action='store_true', help='Partition action events by user ID')
     configured_speed = os.getenv('DATA06_REPLAY_SPEED')
     parser.add_argument('--speed', type=float, default=configured_speed or '1.0')
