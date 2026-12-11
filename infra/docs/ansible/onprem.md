@@ -34,6 +34,20 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/postgresql/onprem.yml
 
 pgBackRest 백업은 별도로 활성화합니다. [변수 예시](../../srcs/ansible/inventories/onprem/backup-vars.example.yml)에 따라 HTTPS 객체 저장소와 인증 정보를 준비한 뒤 [백업 플레이북](../../srcs/ansible/playbooks/postgresql/backup.yml)을 실행합니다. 이 진입점은 DB 구축에 필요한 관리자·복제 변수도 전달받습니다. 초기 전체 백업을 확인한 뒤 한국 시각 자정에 현재 주 DB가 백업을 수행합니다.
 
+## HAProxy 주 DB 전환 설정 유지
+
+일반 프로필(`haproxy_cdc_profile: false`)의 쓰기 포트 5000은 `/primary`를 검사하며, 역할 기본값과 템플릿에 다음 설정을 보관합니다.
+
+```text
+default-server inter 1s fastinter 500ms fall 1 rise 1 init-state fully-down on-marked-down shutdown-sessions
+```
+
+`haproxy_write_check_interval`, `haproxy_write_check_fast_interval`, `haproxy_write_check_fall`, `haproxy_write_check_rise`가 각각 `1s`, `500ms`, `1`, `1`입니다. 주 DB에서 제외된 서버의 기존 TCP 연결도 닫아 앱이 새 쓰기 경로로 재접속하게 합니다. 연결 종료 시 진행 중 요청이 실패할 수 있으므로 쓰기 재시도는 같은 이벤트 ID를 사용합니다. 읽기 포트 5001은 기존 `haproxy_check_interval: 2s`, `haproxy_check_fall: 3`, `haproxy_check_rise: 2`를 사용합니다. CDC 프로필은 기존 분기를 사용합니다.
+
+12월 11일 서버 3대에 적용한 쓰기 설정을 소스에 반영했으므로, 위 PostgreSQL 플레이북으로 재배포할 때도 이 기본값으로 렌더링됩니다. 인벤토리에서 `haproxy_write_check_*`를 재정의하면 그 값이 우선합니다. 현재 서버 수정 전 사본은 각 VM의 `/etc/haproxy-postgresql/haproxy.cfg.before-infra02-retry`입니다.
+
+격리 재시험에서는 2배속 재생 중 주 DB를 두 차례 계획 전환했습니다. 화면 행동 10건의 예측 누락·중복은 0건이고, 장바구니 두 개에 같은 이벤트 ID로 재시도한 뒤 각각 수량 1개를 확인했습니다. 백그라운드 피드백 복구의 일시적인 `PoolTimeout` 경고 1건은 남았습니다. 상세 원본은 저장소 루트 `outputs/rst146/week4-isolated-pg-retry-20261211.json`과 `week4-isolated-pg-retry-api-20261211.log`에 보관합니다.
+
 ## Kafka와 Redis 설치
 
 `infra/srcs/ansible/`에서 필요한 서비스의 플레이북을 선택합니다. Kafka와 Redis는 각 VM의 운영체제 서비스로 실행합니다.
