@@ -4,7 +4,7 @@
 |---|---|
 | 대상 서비스 | 전자상거래 실시간 상품 추천 및 구매 전환 예측 서비스 |
 | 관련 요구사항 | 추천·구매 전환 예측 API, 노출·클릭·예측 기록, 저장소 장애 대응, 쿠폰 안내 |
-| 기준일 | 2026-12-10 (최신 `dev` 코드 기준) |
+| 기준일 | 2026-12-11 (`dev` `699a3c2c84ff3321960e1e4cd52a847d3be87370` 코드 대조) |
 
 ---
 
@@ -51,8 +51,67 @@
   - `page == "detail"`이면 `POST /internal/recommendations/detail`을 호출합니다. 이때 구매 위치 마커(`last_purchase_position`)를 조회해 함께 전달하며, `no_replay` 상태에서는 최근 30일 구매 상품(`CartAction`)을 `excluded_ids`에 추가합니다.
   - 그 외 화면(`home`, `list`)은 `POST /internal/recommendations`를 호출합니다.
   - 서명된 문맥의 화면이 `list`이면 `X-Recommendation-Mode` 헤더가 없어도 항상 인기 목록 모드(`popular_only: true`, `screen_requested_popular`)로 요청합니다.
-  - 내부 응답의 `screen_session_id`와 `screen_writer_run_id`는 제거하고 HMAC-SHA256 기반 `session_scope`로 치환합니다.
+  - 내부 응답의 `screen_session_id`와 `screen_writer_run_id`는 제거합니다. 요청에 `raw_session_id`가 있고 내부 응답에 두 값이 모두 있을 때만 HMAC-SHA256 기반 `session_scope`를 추가합니다.
   - `raw_session_id`가 있는 웹 요청이면 `items`와 `recent_viewed_products`에 카탈로그 표시 정보(`label`, `category_display`, `category_icon`, `category_code`, `category_id`, `price`, `price_unit`)를 채워 반환합니다.
+
+#### 정상 처리 응답 (`HTTP 200`, 화면 API)
+
+내부 API의 응답 필드를 기본으로 유지하되, 유효한 화면 문맥(`raw_session_id` 포함)이 있는 요청은 아래처럼 변환합니다. HTTP `200`은 개인화 성공만 뜻하지 않습니다. `status`·`is_fallback`·`fallback_reason`을 함께 확인하며, 상세 화면의 `unavailable`과 정상 빈 목록도 HTTP `200`으로 전달됩니다.
+
+| 필드 | 화면 API 자료형 | 내부 응답과의 차이 |
+|---|---|---|
+| `request_id` | `string (uuid)` | 요청 추적 ID 유지 |
+| `status` | `"ok" \| "fallback" \| "unavailable"` | 내부 처리 상태 유지 |
+| `is_fallback` | `boolean` | 대체 처리 여부 유지 |
+| `fallback_reason` | `string` (조건부) | 대체 추천·상세 `unavailable`의 사유 유지. 정상 응답에는 없을 수 있음 |
+| `session_scope` | `string` (조건부) | 요청의 `raw_session_id`와 내부 응답의 `screen_session_id`·`screen_writer_run_id`가 모두 있을 때 추가. 조건 불충족 시 생략 |
+| `recommendations` | `string[]` | 추천 상품 ID 목록 유지. 홈 인기 영역에서는 표시 가능한 가격으로 걸러진 목록 |
+| `items` | `object[]` | 기존 순위·근거 필드를 유지하고 `item_id` 및 표시 정보를 채운 추천 카드 |
+| `recent_viewed_products` | `object[]` | 내부의 상품 ID 목록을 최근 조회 카드 목록으로 변환. 원본 앞 20개에서 중복 ID 제거 |
+| `screen_session_id`, `screen_writer_run_id` | 반환하지 않음 | Django가 제거하는 내부 식별자 |
+
+- **표시 정보:** `label`, `category_display`, `category_icon`, `category_code`, `category_id`, `price`(`number | null`), `price_unit`. 카탈로그를 조회할 수 없으면 내부 응답 메타데이터로 보완합니다.
+- **최근 조회 카드:** 식별자는 `id`이며, 위 표시 정보 외에 `category`, `brand`, `brand_display`, `source_price`, `historical` 등을 포함합니다. 추천 카드의 `item_id`와 구분합니다.
+- **빈 문맥 호출:** `raw_session_id`가 없으면 카드 변환과 `session_scope` 추가를 하지 않습니다. 이때 `recent_viewed_products`의 존재 여부·형식은 내부 응답을 따릅니다.
+
+다음은 표시 정보가 채워진 정상 화면 응답의 **주요 필드 발췌 예시**입니다. 설명용 값이며, 모델·피처 버전 등 나머지 내부 응답 필드는 생략했습니다.
+
+```json
+{
+  "request_id": "8e17b959-a57d-4d2a-9f11-5ec5327336eb",
+  "status": "ok",
+  "is_fallback": false,
+  "session_scope": "b7f2c1a04d9e8f1234567890abcdef1234567890abcdef1234567890abcdef12",
+  "recommendations": ["1004856"],
+  "items": [
+    {
+      "item_id": "1004856",
+      "rank": 1,
+      "reason": "최근 관심 상품과 함께 관심받은 상품",
+      "label": "samsung · 스마트폰",
+      "category_display": "스마트폰",
+      "category_icon": "category-icons/device-mobile.svg",
+      "category_code": "electronics.smartphone",
+      "category_id": "2053013555631882655",
+      "price": 130.76,
+      "price_unit": ""
+    }
+  ],
+  "recent_viewed_products": [
+    {
+      "id": "1004767",
+      "label": "xiaomi · 스마트폰",
+      "category_display": "스마트폰",
+      "category_icon": "category-icons/device-mobile.svg",
+      "category_code": "electronics.smartphone",
+      "category_id": "2053013555631882655",
+      "price": 199.1,
+      "price_unit": "",
+      "historical": true
+    }
+  ]
+}
+```
 
 #### 오류 응답 (`GET /api/recommendations/`)
 
@@ -77,9 +136,9 @@
 | `request_purpose` | `"home_popular" \| null` | `null` | 홈 인기 영역 요청 표시 |
 | `session_id` | `string \| null` | `null` | 필요 시 전달하는 세션 ID |
 | `raw_session_id` | `string \| null` | `null` | `1..256`자 브라우저 원본 세션 키 |
-| `user_id` | `string \| null` | `null` | `1..256`자(`replay`는 숫자 문자열) |
-| `pending` | `boolean \| null` | `null` | 대기 행동 유무(`web`은 `false` 필수) |
-| `last_action_position` | `object \| null` | `null` | 마지막 행동 Kafka 위치 |
+| `user_id` | `string \| null` | `null` | 문자열이면 `1..256`자. `replay` 개인화에는 ASCII 숫자 문자열이 필요하며, 누락·비숫자 문자열은 개인화 판정에서 `no_session` 대체 추천 |
+| `pending` | `boolean \| null` | `null` | 대기 행동 유무. `web`·`loadtest` 개인화는 `false`일 때만 진행하며, `true`·`null`·생략은 `action_pending` 대체 추천. `replay`는 `false`·`null`·생략 허용 |
+| `last_action_position` | `object \| null` | `null` | 마지막 행동 Kafka 위치. `web`·`loadtest` 개인화 판정에서 누락·실행 ID/파티션/위치 불일치는 `action_not_applied` 대체 추천. `replay`는 생략 가능 |
 | `page` | `string \| null` | `null` | 화면 구분(`home`, `list` 등) |
 | `category_key` | `string \| null` | `null` | 카테고리 대체 인기 순위 키 |
 | `current_product_id` | `integer \| null` | `null` | 현재 보고 있는 양의 정수 상품 ID |
@@ -89,6 +148,8 @@
 | `clock_failure_reason` | `"redis_timeout" \| null` | `null` | 시계 조회 타임아웃 전달 필드 |
 | `replay_run_id` | `string \| null` | `null` | 재생 실행 ID (`no_replay`는 `null`) |
 | `replay_at` | `string (UTC) \| null` | `null` | 타임존 포함 기준 시각 |
+
+위의 개인화 조건은 요청 스키마의 필수 입력 조건과 다릅니다. **스키마 검증을 통과하고 해당 개인화 판정까지 도달했을 때**, 조건 불충족은 `422`가 아니라 HTTP `200`, `status: "fallback"`, `is_fallback: true`와 `fallback_reason`(`action_pending`, `action_not_applied`, `no_session`)으로 반환됩니다. 자료형·문자열 길이 등 스키마 위반은 여전히 `422`이며, 앞선 시계·모델·저장소 검증에서 다른 대체 사유가 먼저 결정될 수 있습니다.
 
 `replay_at`은 `replay_clock_at`·`replay_time_utc` 별칭도 허용합니다. `request_purpose: "home_popular"`를 보낼 때는 `page == "home"`, `popular_only == true`, `source == "web"`, 비어 있지 않은 `raw_session_id`를 모두 만족해야 하며, 어긋나면 `422`(`Invalid home popularity context`)를 반환합니다.
 
@@ -136,9 +197,9 @@
 | `session` | `object` | `{"as_of": str, "available_at": str}` |
 
 - **`items[]` 필드:** `item_id`, `rank`, `reason`, `personalization_sources`(근거 목록: `"session_interest"`, `"prior_visit_interest"`, `"cf"`), `related_product_ids`(관련 기준 상품 ID 배열), `brand`, `category`, `price`(원본 가격 `0`은 `null`). `reason`은 `"이번 세션에서 관심을 보인 상품"`, `"이전 세션에서 관심을 보인 상품"`, `"최근 관심 상품과 함께 관심받은 상품"`, `"최근 구매 인기 상품"`, `"추천 정보가 부족해 상품 목록에서 보충"` 5종 중 하나입니다.
-- **홈 개인화 근거 필터 및 빈 목록 규칙:** `source == "web"`이면서 `raw_session_id`가 있고 `page`가 `"home"`(또는 `"list"` 직접 호출)이면 이번 세션 관심(`session_interest`), 이전 방문 관심(`prior_visit_interest`), 함께 관심받은 관계(`cf`) 중 하나라도 근거가 있는 상품만 남기고 `recommendation_basis: "personalized"`를 반환합니다. 근거 있는 상품이 없으면 인기 대체 추천으로 넘기지 않고 `status: "ok"`, `is_fallback: false`, `recommendations: []`, `items: []`을 반환합니다.
+- **홈 개인화 근거 필터 및 빈 목록 규칙:** `source == "web"`이면서 `raw_session_id`가 있고 `page`가 `"home"`(또는 `"list"` 직접 호출)이면 이번 세션 관심(`session_interest`), 이전 세션 관심(`prior_visit_interest`), 함께 관심받은 관계(`cf`) 중 하나라도 근거가 있는 상품만 남기고 `recommendation_basis: "personalized"`를 반환합니다. 근거 있는 상품이 없으면 인기 대체 추천으로 넘기지 않고 `status: "ok"`, `is_fallback: false`, `recommendations: []`, `items: []`을 반환합니다.
 - **조건부 응답 필드:** 비재생 `raw_session_id` 요청에는 내부용 `screen_session_id`·`screen_writer_run_id`가 포함되며(Django가 제거 후 `session_scope`로 변환), `source == "replay"`에는 `session_id`·`feature_record`가 포함됩니다.
-- **순위 선택 파일 검증 규칙:** `REC_RANKING_SELECTION_FILE`과 `REC_RANKING_SELECTION_SHA256`으로 검수된 선택 파일을 대조해 `keep_rules`(`ranking_mode: "cart_recent_purchase_popularity"`, `ranker_version: null`) 또는 `recommend_hybrid`(`ranking_mode: "protected_interest_then_lightgbm"`)로 응답합니다. 파일 누락·해시/모델/정책/관계표 불일치 시 새 묶음 로드를 거부하고, 초기 기동 실패 시 `bundle_unavailable` 대체 추천과 모델 버전 조회 `503`을 반환합니다(갱신 중 실패 시 직전 검증 묶음 유지).
+- **순위 선택 파일 검증 규칙:** 모델 묶음 안의 `serving-selection.json`을 우선 읽고, 고정된 배포 버전 및 같은 묶음의 `ranking-comparison.json` 체크섬을 대조합니다. 이 파일이 없는 예전 모델에 한해서만 `REC_RANKING_SELECTION_FILE`·`REC_RANKING_SELECTION_SHA256` 호환 경로를 사용하며, 고정된 모델 버전이 `REC_LEGACY_SELECTION_MODEL_VERSION`과 일치해야 합니다. 묶음 안의 선택 파일이 잘못됐으면 환경 변수 경로로 우회하지 않고 로드를 거부합니다. 따라서 환경 변수만 바꿔 묶음에 포함된 순위 선택을 덮어쓸 수 없습니다. 검증된 선택에 따라 `keep_rules`(`ranking_mode: "cart_recent_purchase_popularity"`, `ranker_version: null`) 또는 `recommend_hybrid`(`ranking_mode: "protected_interest_then_lightgbm"`)로 응답합니다. 파일 누락·체크섬/모델/정책/상품 관계 테이블 불일치 시 새 묶음 로드를 거부하고, 초기 기동 실패 시 `bundle_unavailable` 대체 추천과 모델 버전 조회 `503`을 반환합니다(갱신 중 실패 시 직전 검증 묶음 유지).
 
 ```json
 {
@@ -254,7 +315,7 @@
 | `current_product_id` | `integer` (`1..2^63-1`) | 필수 | 기준 상품 ID |
 | `raw_session_id` | `string` (`^web-<uuid4>$`) | 필수 | 브라우저 원본 세션 키 |
 | `last_purchase_position` | `object \| null` | 선택(기본 `null`) | 마지막 구매 Kafka 위치 |
-| `user_id` | `string \| null` | 선택(기본 `null`) | 로그인 사용자 ID |
+| `user_id` | `string \| null` | 선택(기본 `null`) | 로그인한 사용자 ID |
 | `excluded_ids` | `integer[]` | 선택(기본 `[]`) | 추가 제외 상품 ID 목록 |
 | `limit` | `integer` (`1..10`) | 선택(기본 `10`) | 반환 개수 |
 | `replay_status` | `string \| null` | 선택 | 재생 시계 상태 |
@@ -282,7 +343,7 @@
 
 - **상세 전용 대체·장애 규칙:**
   - **이웃 없음 (`detail_no_neighbors`):** 관계 테이블에 이웃이 없을 때만 `status: "fallback"`, `is_fallback: true`로 대체 인기 목록을 반환합니다(구매 이력·`excluded_ids`·현재 상품 제외는 유지).
-  - **그 외 모든 장애·실패:** 모델 묶음 미로드(`bundle_unavailable`), Redis 미준비(`redis_not_ready`), 입력/조회 오류(`detail_inputs_unavailable`, `feature_store_unavailable`, `anchor_product_unavailable`), 타임아웃 등에서는 **인기 목록으로 대체하지 않고** `status: "unavailable"`, `is_fallback: true`, `recommendations: []`, `items: []`를 반환합니다.
+  - **그 외 모든 장애·실패:** 모델 묶음 미로드(`bundle_unavailable`), Redis 미준비(`redis_not_ready`), 입력/조회 오류(`detail_inputs_unavailable`, `feature_store_unavailable`, `anchor_product_unavailable`), 타임아웃 등에서는 **인기 목록으로 대체하지 않고** HTTP `200`에 `status: "unavailable"`, `is_fallback: true`, `recommendations: []`, `items: []`를 반환하며, **`fallback_reason`에도 해당 장애·실패 사유를 포함**합니다. 상세 화면의 대체 사유를 집계할 때는 `status == "fallback"`만 고르지 말고 `unavailable` 응답의 `fallback_reason`도 포함해야 합니다.
 
 - **오류 응답 (`POST /internal/recommendations/detail`):** `401`(인증 실패), `422`(`Invalid X-Request-ID`, `Invalid recommendation request`, 빈 본문 시 `Detail product context required`), `499`(클라이언트 연결 단절).
 
@@ -306,11 +367,11 @@
 ### 3.1 요청 헤더 및 본문
 
 - **헤더:** `Authorization: Bearer <token>` (필수), `X-Request-ID: <uuid>` (선택)
-- **스키마 버전 호환:** `schema_version`은 `"2"`가 기본입니다. `"1"`은 시각 필드 4종(`event_time_utc`→`occurred_at`, `replay_time_utc`→`replay_clock_at`, `input_time_utc`→`input_occurred_at`, `produced_at_utc`→`produced_at`)을 자동 변환하며, v1·v2 필드를 섞어 보내면 `422`로 거절합니다.
+- **스키마 버전 호환:** `schema_version`은 **필수이며 기본값이 없습니다**. 현재 형식은 `"2"`이고, 필드를 생략하면 `422`로 거절합니다. `"1"`은 시각 필드 4종(`event_time_utc`→`occurred_at`, `replay_time_utc`→`replay_clock_at`, `input_time_utc`→`input_occurred_at`, `produced_at_utc`→`produced_at`)을 자동 변환하며, v1·v2 필드를 섞어 보내면 `422`로 거절합니다.
 
 | 구분 | 필드 | 자료형 / 제약 | 설명 |
 |---|---|---|---|
-| 봉투(필수) | `schema_version` | `"2"` (또는 `"1"`) | 스키마 버전 |
+| 봉투(필수) | `schema_version` | `"2"` (또는 `"1"`) | 기본값 없음. 생략 시 `422` |
 | 봉투(필수) | `source` | `"web" \| "loadtest" \| "replay" \| "test"` | 요청 출처 |
 | 봉투(필수) | `replay_run_id` | `string \| null` | `replay` 출처는 비공백 필수 |
 | 봉투(필수) | `user_id` | `string \| null` | 사용자 ID |
@@ -590,11 +651,11 @@ Redis 재확인 실패 시에는 `"status": "unavailable"`과 `"prediction_id": 
 
 ## 6. 대체 추천·과부하·장애 복구 규칙
 
-### 6.1 대체 인기 목록 선택 및 빈 목록 0건 보장
+### 6.1 대체 인기 목록을 고를 때의 빈 목록 방지
 
 1. **목록 출처:** FastAPI 시작 시 이미지 내장 기본본(`fallback_base.json`, SHA-256 검증)을 로드하고, 백그라운드에서 60초마다 S3/RustFS `fallback/<run_id>/manifest.json`의 최신 유효 목록(`data_cutoff <= replay_at`)을 검증 후 교체합니다.
 2. **상품 채움 순서:** `category_key` 카테고리 순위(최대 50개) → `overall` 순위(최대 200개) 순으로 `current_product_id`, 구매 이력, `excluded_ids`를 제외하고 최대 `limit`개를 채웁니다.
-3. **빈 목록 0건 보장:** 선택된 재생 목록에서 제외 후 0건이 되면 이미지 기본본(`base`)으로 다시 시도하고, 기본본까지 모두 제외된 경우에만 `fallback_exclusions_relaxed` 경고를 남기고 1개를 반환합니다. (단, 상세 API의 `detail_no_neighbors` 외 장애에서는 인기 목록으로 대체하지 않고 `status: "unavailable"`, 빈 목록을 반환합니다.)
+3. **대체 인기 목록 선택 단계의 빈 목록 방지:** 선택된 재생 목록에서 제외 후 0건이 되면 이미지 기본본(`base`)으로 다시 시도하고, 기본본까지 모두 제외된 경우에만 `fallback_exclusions_relaxed` 경고를 남기고 1개를 반환합니다. 이 규칙은 대체 인기 목록을 고르는 단계에 한정되며 모든 API 응답의 비어 있지 않음을 보장하지 않습니다. 홈 개인화 근거 없음(2.2절), 상세의 `unavailable`(2.3절)은 빈 목록을 반환합니다. 상세의 `detail_no_neighbors` 인기 대체에서도 구매·현재 상품 제외를 다시 적용하고, 화면 API의 홈 인기 영역은 유효한 가격만 남기므로 최종 목록이 비어 있을 수 있습니다.
 
 ### 6.2 `fallback_reason` 전체 목록 (`FallbackReason` 30종 + 예외명)
 
