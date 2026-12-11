@@ -9,12 +9,13 @@ import sys
 from threading import Lock
 from types import SimpleNamespace
 import unittest
+from hashlib import sha256
 from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
 
 from ml.retraining.airflow_tasks import add_model_tasks, claim_training_cutoff
-from ml.retraining.steps import load_targets, run_inputs, validate_training_input
+from ml.retraining.steps import load_targets, run_inputs, utc, validate_training_input
 from ml.retraining.tests.test_steps import quality, request, selection
 
 
@@ -36,6 +37,9 @@ class ConditionalObjects:
 
     def get_object(self, *, Bucket, Key):
         with self.lock:
+            if (Bucket, Key) not in self.objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"},
+                                   "ResponseMetadata": {"HTTPStatusCode": 404}}, "GetObject")
             return {"Body": io.BytesIO(self.objects[Bucket, Key]), "ETag": '"test"'}
 
 
@@ -199,6 +203,180 @@ class CutoffClaimsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.replay_claim("new", "new")
         self.assertEqual(self.objects.objects, before)
+
+    def authorized_legacy_replay(self, model="rec_model"):
+        from ml.conversion_model.models.logistic.bundle_registry import encode
+        legacy = self.prepare(model, "legacy")
+        context = {**deepcopy(legacy), "run_id": "approved", "replay_run_id": "demo"}
+        selected = {**selection(context), "replay_run_id": "demo"}
+        cutoff = utc(context["cutoff_utc"]).isoformat()
+        key = f"models/{model}/training-cutoffs/{cutoff}.json"
+        raw = self.objects.objects[("synthetic", key)]
+        frozen = {**context, "cutoff_utc": cutoff}
+        approval = {"format": "legacy-replay-approval-v1", "legacy_key": key,
+                    "legacy_sha256": sha256(raw).hexdigest(), "model": model,
+                    "replay_run_id": "demo", "run_id": "approved",
+                    "request_selection_sha256": sha256(encode({"request": frozen, "selection": selected})).hexdigest()}
+        approval_key = f"models/{model}/training-cutoffs/legacy-replay-approvals/demo/{cutoff}.json"
+        # A separately reviewed fixture; the worker must never create this object.
+        self.objects.objects[("synthetic", approval_key)] = encode(approval)
+        return context, selected, key, approval_key, legacy
+
+    def test_approved_replay_preserves_legacy_and_legacy_retry_for_each_model(self):
+        for model in ("rec_model", "conversion_model"):
+            context, selected, key, _, legacy = self.authorized_legacy_replay(model)
+            before = dict(self.objects.objects)
+            claim_training_cutoff(context, selected)
+            self.assertTrue(all(self.objects.objects[k] == v for k, v in before.items()))
+            after = dict(self.objects.objects)
+            claim_training_cutoff(context, selected)
+            claim_training_cutoff(legacy, selection(legacy))
+            with self.assertRaises(ValueError):
+                claim_training_cutoff({**legacy, "run_id": "other"}, selection(legacy))
+            self.assertEqual(self.objects.objects, after)
+            self.assertEqual(json.loads(self.objects.objects[("synthetic", key)])["request"]["run_id"], "legacy")
+
+    def test_approval_is_bound_to_every_request_and_selection_byte(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        before = dict(self.objects.objects)
+        for field, value in (("run_id", "second"), ("code_version", "b" * 40),
+                             ("current_version", "changed"), ("snapshot_id", "changed"),
+                             ("previous_cutoff_utc", "2019-11-01T00:00:00Z")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                claim_training_cutoff({**context, field: value}, selected)
+        with self.assertRaises(ValueError):
+            claim_training_cutoff(context, {**selected, "sample_version": "changed"})
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approval_requires_exact_schema_and_old_raw_hash(self):
+        from ml.conversion_model.models.logistic.bundle_registry import encode
+        context, selected, key, approval_key, _ = self.authorized_legacy_replay()
+        raw = self.objects.objects[("synthetic", approval_key)]
+        record = json.loads(raw)
+        for field, value in (("format", "other"), ("legacy_sha256", "0" * 64),
+                             ("legacy_key", "other"), ("model", "conversion_model"),
+                             ("replay_run_id", "other"), ("run_id", "other"),
+                             ("request_selection_sha256", "0" * 64), ("extra", True)):
+            self.objects.objects[("synthetic", approval_key)] = encode({**record, field: value})
+            before = dict(self.objects.objects)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                claim_training_cutoff(context, selected)
+            self.assertEqual(self.objects.objects, before)
+        self.objects.objects[("synthetic", approval_key)] = raw
+        self.objects.objects[("synthetic", key)] += b" "
+        with self.assertRaises(ValueError):
+            claim_training_cutoff(context, selected)
+
+    def test_request_cannot_supply_its_own_approval(self):
+        context, selected, _, approval_key, _ = self.authorized_legacy_replay()
+        approval = json.loads(self.objects.objects.pop(("synthetic", approval_key)))
+        before = dict(self.objects.objects)
+        with self.assertRaisesRegex(ValueError, "Missing explicit"):
+            claim_training_cutoff({**context, "legacy_replay_approval": approval}, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approval_does_not_allow_relabelled_original_run(self):
+        context, selected, _, _, legacy = self.authorized_legacy_replay()
+        before = dict(self.objects.objects)
+        with self.assertRaisesRegex(ValueError, "relabelled"):
+            claim_training_cutoff({**context, "run_id": legacy["run_id"]}, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approval_read_access_error_is_not_treated_as_absent_or_allowed(self):
+        context, selected, _, approval_key, _ = self.authorized_legacy_replay()
+        original = self.objects.get_object
+        for code, status in (("AccessDenied", 403), ("InternalError", 500), ("NoSuchBucket", 404)):
+            def read(**kw):
+                if kw["Key"] == approval_key:
+                    raise ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetObject")
+                return original(**kw)
+            before = dict(self.objects.objects)
+            with self.subTest(code=code), patch.object(self.objects, "get_object", side_effect=read):
+                with self.assertRaises(ClientError):
+                    claim_training_cutoff(context, selected)
+            self.assertEqual(self.objects.objects, before)
+
+    def test_legacy_read_failure_cannot_trigger_fallback_write(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        before = dict(self.objects.objects)
+        with patch.object(self.objects, "get_object", side_effect=ConnectionError("read lost")):
+            with self.assertRaises(ConnectionError):
+                claim_training_cutoff(context, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approved_replay_write_response_loss_retries_without_second_claim(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        original = self.objects.put_object
+        def write(**kw):
+            original(**kw)
+            if "/replays/" in kw["Key"]:
+                raise ConnectionError("lost response")
+        with patch.object(self.objects, "put_object", side_effect=write):
+            with self.assertRaises(ConnectionError):
+                claim_training_cutoff(context, selected)
+        before = dict(self.objects.objects)
+        claim_training_cutoff(context, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approved_replay_competing_runs_keep_only_approved_owner(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        def claim(index):
+            changed = context if index == 0 else {**context, "run_id": f"other-{index}"}
+            try:
+                claim_training_cutoff(changed, selected)
+                return index
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            winners = [x for x in pool.map(claim, range(16)) if x is not None]
+        self.assertEqual(winners, [0])
+        self.assertEqual(len([k for _, k in self.objects.objects if "/replays/" in k]), 1)
+
+    def test_approved_replay_cannot_replace_existing_scoped_owner(self):
+        context, selected, key, _, _ = self.authorized_legacy_replay()
+        scoped = key.replace("/training-cutoffs/", "/training-cutoffs/replays/demo/")
+        self.objects.objects[("synthetic", scoped)] = b'{"owner":"another"}'
+        before = dict(self.objects.objects)
+        with self.assertRaises(ValueError):
+            claim_training_cutoff(context, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_legacy_mutation_after_approval_is_reported_without_restoration(self):
+        context, selected, key, _, _ = self.authorized_legacy_replay()
+        original = self.objects.put_object
+        changed = b'{"external":"change"}'
+        def write(**kw):
+            original(**kw)
+            if "/replays/" in kw["Key"]:
+                self.objects.objects[("synthetic", key)] = changed
+        with patch.object(self.objects, "put_object", side_effect=write):
+            with self.assertRaisesRegex(ValueError, "Legacy training claim changed"):
+                claim_training_cutoff(context, selected)
+        self.assertEqual(self.objects.objects[("synthetic", key)], changed)
+
+    def test_equivalent_cutoff_spelling_reuses_approved_claim(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        claim_training_cutoff(context, selected)
+        before = dict(self.objects.objects)
+        claim_training_cutoff({**context, "cutoff_utc": utc(context["cutoff_utc"]).isoformat()}, selected)
+        self.assertEqual(self.objects.objects, before)
+
+    def test_approved_claim_through_prepare_still_never_starts_training(self):
+        for model in ("conversion_model", "rec_model"):
+            context, selected, _, approval_key, _ = self.authorized_legacy_replay(model)
+            functions, worker, _ = self.graph(model)
+            worker.training_input.return_value = selected
+            worker.training_input.side_effect = None
+            self.assertEqual(functions["prepare"](context), selected)
+            worker.train.assert_not_called()
+            worker.build_relations.assert_not_called()
+            self.objects.objects.pop(("synthetic", approval_key))
+            before = dict(self.objects.objects)
+            with self.assertRaisesRegex(ValueError, "Missing explicit"):
+                functions["prepare"](context)
+            worker.train.assert_not_called()
+            worker.build_relations.assert_not_called()
+            self.assertEqual(self.objects.objects, before)
 
     def test_scoped_claim_cannot_be_bypassed_by_omitting_replay_identity(self):
         self.replay_claim("demo", "first")
