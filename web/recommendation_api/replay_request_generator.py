@@ -36,18 +36,6 @@ INTERACTIVE_SOURCES = frozenset({"web", "loadtest", "test"})
 DECIMAL_USER_ID = re.compile(r"[0-9]+")
 
 
-def _utc_timestamp(value: Any) -> str:
-    if isinstance(value, datetime):
-        parsed = value
-    elif isinstance(value, str):
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    else:
-        raise ValueError("Expected an ISO-8601 timestamp with timezone")
-    if parsed.utcoffset() is None:
-        raise ValueError("Expected a timezone-aware timestamp")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def _parse_utc(value: Any) -> datetime:
     if isinstance(value, datetime):
         parsed = value
@@ -58,6 +46,13 @@ def _parse_utc(value: Any) -> datetime:
     if parsed.utcoffset() is None:
         raise ValueError("Expected a timezone-aware timestamp")
     return parsed.astimezone(timezone.utc)
+
+
+def _utc_timestamp(value: Any) -> str:
+    parsed = _parse_utc(value)
+    # Keep the existing millisecond format whenever it represents the instant exactly.
+    precision = "microseconds" if parsed.microsecond % 1000 else "milliseconds"
+    return parsed.isoformat(timespec=precision).replace("+00:00", "Z")
 
 
 def _positive_int(value: Any, *, field_name: str) -> int:
@@ -228,7 +223,7 @@ async def resolve_replay_at(redis_client: Any, event: CleanViewEvent) -> str:
                     best = clock_dt
         except Exception:
             pass
-    return best.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return _utc_timestamp(best)
 
 
 class RecommendationApiClient:
