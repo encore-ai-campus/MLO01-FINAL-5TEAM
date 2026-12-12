@@ -56,7 +56,7 @@ def claim_training_cutoff(context, selected):
     """
     import boto3
     from ml.conversion_model.models.logistic.bundle_registry import encode
-    from ml.trial_registry import object_bytes, put_once
+    from ml.trial_registry import ExistingObjectConflict, object_bytes, put_once
 
     model = context["model"]
     if model not in {"conversion_model", "rec_model"}:
@@ -78,7 +78,7 @@ def claim_training_cutoff(context, selected):
     if replay is not None:
         try:
             put_once(client, bucket, key, encode({"format": "replay-scoped-v1"}))
-        except ValueError:
+        except ExistingObjectConflict:
             legacy_raw = _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay)
         key = f"{prefix}/{model}/training-cutoffs/replays/{replay}/{cutoff}.json"
     # Changing the training run/snapshot/sample within one replay cannot bypass

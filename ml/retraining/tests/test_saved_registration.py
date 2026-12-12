@@ -22,8 +22,9 @@ class SavedRegistrationTests(unittest.TestCase):
 
     def setUp(self):
         self.base = self.fixture_class('runTest')
-        self.base.setUp()
+        # The nested setup can reject the code receipt after replacing the ML input settings.
         self.addCleanup(self.base.doCleanups)
+        self.base.setUp()
         self.case = self.base.case
         self.context = self.case.context
         # Packaging tests isolate the registration branch. The real four-request

@@ -304,6 +304,47 @@ class CutoffClaimsTests(unittest.TestCase):
                 claim_training_cutoff(context, selected)
         self.assertEqual(self.objects.objects, before)
 
+    def test_first_read_value_error_stops_even_with_valid_approval(self):
+        original = self.objects.get_object
+        for model in ("conversion_model", "rec_model"):
+            with self.subTest(model=model):
+                context, selected, key, _, _ = self.authorized_legacy_replay(model)
+                before = dict(self.objects.objects)
+                reads = []
+
+                def read(**kwargs):
+                    response = original(**kwargs)
+                    if not reads:
+                        response["Body"].close()
+                    reads.append(kwargs["Key"])
+                    return response
+
+                with patch.object(self.objects, "get_object", side_effect=read):
+                    with self.assertRaises(ValueError):
+                        claim_training_cutoff(context, selected)
+                self.assertEqual(reads, [key])
+                self.assertEqual(self.objects.objects, before)
+
+    def test_write_value_error_does_not_read_approval(self):
+        context, selected, _, _, _ = self.authorized_legacy_replay()
+        before = dict(self.objects.objects)
+        with patch.object(self.objects, "put_object", side_effect=ValueError("invalid write")), \
+                patch.object(self.objects, "get_object", wraps=self.objects.get_object) as read:
+            with self.assertRaisesRegex(ValueError, "invalid write"):
+                claim_training_cutoff(context, selected)
+            read.assert_not_called()
+        self.assertEqual(self.objects.objects, before)
+
+    def test_successful_write_with_wrong_readback_is_not_a_conflict(self):
+        context, selected, key, _, _ = self.authorized_legacy_replay()
+        before = dict(self.objects.objects)
+        with patch.object(self.objects, "put_object", return_value={}), \
+                patch.object(self.objects, "get_object", wraps=self.objects.get_object) as read:
+            with self.assertRaises(ValueError):
+                claim_training_cutoff(context, selected)
+            read.assert_called_once_with(Bucket="synthetic", Key=key)
+        self.assertEqual(self.objects.objects, before)
+
     def test_approved_replay_write_response_loss_retries_without_second_claim(self):
         context, selected, _, _, _ = self.authorized_legacy_replay()
         original = self.objects.put_object
