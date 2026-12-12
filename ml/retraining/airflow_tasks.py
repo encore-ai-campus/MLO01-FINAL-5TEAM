@@ -2,6 +2,7 @@
 
 import json
 import os
+from hashlib import sha256
 
 from ml.retraining.resource_usage import record_stage
 
@@ -9,6 +10,42 @@ from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
     replay_identity, utc, validate_training_input,
 )
+
+
+def _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay):
+    """Read an independently published, exact approval; never mint or migrate it."""
+    from ml.conversion_model.models.logistic.bundle_registry import encode
+    from ml.trial_registry import object_bytes
+
+    raw, _ = object_bytes(client, bucket, key)
+    legacy = json.loads(raw)
+    if (not isinstance(legacy, dict) or set(legacy) != {"request", "selection"}
+            or not isinstance(legacy["request"], dict) or not isinstance(legacy["selection"], dict)):
+        raise ValueError("Expected an immutable legacy training claim")
+    old = legacy["request"]
+    if ("replay_run_id" in old or "replay_run_id" in legacy["selection"]
+            or old.get("model") != frozen["model"]
+            or utc(old["cutoff_utc"]) != utc(frozen["cutoff_utc"])
+            or not isinstance(old.get("run_id"), str) or not old["run_id"]
+            or old["run_id"] == frozen["run_id"]):
+        raise ValueError("Legacy training identity cannot be relabelled as a replay")
+    base, filename = key.rsplit("/", 1)
+    approval_key = f"{base}/legacy-replay-approvals/{replay}/{filename}"
+    expected = encode({
+        "format": "legacy-replay-approval-v1", "legacy_key": key,
+        "legacy_sha256": sha256(raw).hexdigest(), "model": frozen["model"],
+        "replay_run_id": replay, "run_id": frozen["run_id"],
+        "request_selection_sha256": sha256(encode({"request": frozen, "selection": selected})).hexdigest(),
+    })
+    try:
+        approved, _ = object_bytes(client, bucket, approval_key)
+    except client.exceptions.ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") not in {"NoSuchKey", "NotFound"}:
+            raise
+        raise ValueError("Missing explicit legacy replay approval") from exc
+    if approved != expected:
+        raise ValueError("Legacy replay approval differs from the exact training request")
+    return raw
 
 
 def claim_training_cutoff(context, selected):
@@ -19,7 +56,7 @@ def claim_training_cutoff(context, selected):
     """
     import boto3
     from ml.conversion_model.models.logistic.bundle_registry import encode
-    from ml.trial_registry import put_once
+    from ml.trial_registry import ExistingObjectConflict, object_bytes, put_once
 
     model = context["model"]
     if model not in {"conversion_model", "rec_model"}:
@@ -33,17 +70,22 @@ def claim_training_cutoff(context, selected):
     if frozen.get("previous_cutoff_utc") is not None:
         frozen["previous_cutoff_utc"] = utc(frozen["previous_cutoff_utc"]).isoformat()
     replay = replay_identity(context, selected)
-    # Keep the original key as an immutable format guard. A legacy claim blocks
-    # conversion to replay-scoped records; scoped records block legacy callers.
-    # Neither migration nor record deletion is performed by the worker.
+    # Preserve the format guard and legacy claims. A specific, independently
+    # published approval may permit coexistence, never implicit migration.
     key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
     client = boto3.client("s3")
+    legacy_key, legacy_raw = key, None
     if replay is not None:
-        put_once(client, bucket, key, encode({"format": "replay-scoped-v1"}))
+        try:
+            put_once(client, bucket, key, encode({"format": "replay-scoped-v1"}))
+        except ExistingObjectConflict:
+            legacy_raw = _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay)
         key = f"{prefix}/{model}/training-cutoffs/replays/{replay}/{cutoff}.json"
     # Changing the training run/snapshot/sample within one replay cannot bypass
     # the immutable model/cutoff claim. The publishing prefix stays unchanged.
     put_once(client, bucket, key, encode({"request": frozen, "selection": selected}))
+    if legacy_raw is not None and object_bytes(client, bucket, legacy_key)[0] != legacy_raw:
+        raise ValueError("Legacy training claim changed; stop without overwriting records")
 
 
 def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):
