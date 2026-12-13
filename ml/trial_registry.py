@@ -157,14 +157,22 @@ def training_files(name, folder, receipt, relation, *, report_bytes=None):
     return files, settings
 
 
+class ExistingObjectConflict(ValueError):
+    """A conditional write conflicted and the stored bytes differ."""
+
+
 def put_once(s3, bucket, key, data):
     try:
         s3.put_object(Bucket=bucket, Key=key, Body=data, IfNoneMatch='*')
+        created = True
     except s3.exceptions.ClientError as exc:
         if exc.response['ResponseMetadata']['HTTPStatusCode'] not in (409, 412):
             raise
+        created = False
     if object_bytes(s3, bucket, key)[0] != data:
-        raise ValueError(f'Existing S3 object differs: {key}')
+        if created:
+            raise ValueError(f'S3 readback differs after write: {key}')
+        raise ExistingObjectConflict(f'Existing S3 object differs: {key}')
 
 
 def read_trial(s3, bucket, pointer, relation_status=None):
