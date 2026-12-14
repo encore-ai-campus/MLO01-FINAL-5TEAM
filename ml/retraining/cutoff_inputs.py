@@ -31,7 +31,12 @@ def validate_publication(model, publication, current_version):
 
 
 def per_cutoff(request):
+    required = os.environ.get("ML_REQUIRE_CUTOFF_MANIFESTS", "0")
+    if required not in {"0", "1"}:
+        raise ValueError("ML_REQUIRE_CUTOFF_MANIFESTS must be 0 or 1")
     if not ENVELOPE.intersection(request):
+        if required == "1":
+            raise ValueError("Both cutoff manifests and their input check are required")
         return False
     if request.get("input_mode") != MODE:
         raise ValueError("Incomplete or unknown per-cutoff input mode")
@@ -125,7 +130,7 @@ def verify_attempt(request, audit):
         raise ValueError("Quality audit attempt differs from the replay request")
 
 
-def _identity(request):
+def _identity(request, *, service_model=None):
     from ml.retraining.model_inputs import checked_manifest
     refs = request.get("input_manifests")
     if (not per_cutoff(request) or not isinstance(refs, dict) or set(refs) != set(MODELS)
@@ -135,7 +140,9 @@ def _identity(request):
     delta_versions(request)
     if type(request.get("audit_attempt")) is not int or request["audit_attempt"] < 1:
         raise ValueError("A positive quality audit attempt is required")
-    for model, ref in refs.items():
+    models = (service_model,) if service_model else MODELS
+    for model in models:
+        ref = refs[model]
         path = artifact_path(ref)
         spec = checked_manifest(ref)
         source = spec["request" if model == "conversion_model" else "binding"]
@@ -159,6 +166,30 @@ def _identity(request):
     return {key: request[key] for key in (*IDENTITY, "audit_attempt", "input_manifests")}
 
 
+def service_manifest(context):
+    """Do not depend on the peer's files when checking or restoring a published version."""
+    model = context["model"]
+    if model not in MODELS:
+        raise ValueError("Unknown service model")
+    return _identity(context, service_model=model)["input_manifests"][model]
+
+
+def _check_counts(model, counts, targets):
+    if model == "conversion_model":
+        field, keys = "conversion_sessions_per_label", ("purchase_visits", "nonpurchase_visits")
+    else:
+        field, keys = "rec_purchase_requests", ("requests_with_truth",)
+    minimum = targets["T-RET-02"][field]
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError(f"Invalid T-RET-02.{field}")
+    if not isinstance(counts, dict) or set(counts) != set(keys):
+        raise ValueError(f"Missing evaluation counts for {model}")
+    for key in keys:
+        value = counts[key]
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"{model}: {key}={value!r} below T-RET-02.{field}={minimum}")
+
+
 def checked_pair(request, *, audit=None, targets=None):
     """Check both references before either model is released, including on retries."""
     from ml.retraining.model_inputs import checked_manifest
@@ -178,11 +209,15 @@ def checked_pair(request, *, audit=None, targets=None):
         if (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)
                 or (actual is not None and object_sha(actual) != expected)):
             raise ValueError(f"The paired input check used different {name}")
+    if targets is None:
+        from ml.retraining.steps import load_targets
+        targets = load_targets()
     for model, check in record["checks"].items():
         if (not isinstance(check, dict) or check.get("status") != "pass"
                 or not isinstance(check.get("selection_sha256"), str)
                 or not re.fullmatch("[0-9a-f]{64}", check["selection_sha256"])):
             raise ValueError(f"Missing successful input check for {model}")
+        _check_counts(model, check.get("evaluation_counts"), targets)
         if "models" in request or request.get("model") == model:
             overrides = request["models"][model] if "models" in request else {}
             if check.get("code_version") != input_commit({**request, **overrides}):
@@ -192,6 +227,7 @@ def checked_pair(request, *, audit=None, targets=None):
 
 def verify_selection(record, model, selected):
     if (selected["sample_user_list_sha256"] != record["sample_user_list_sha256"]
+            or selected.get("evaluation_counts") != record["checks"][model]["evaluation_counts"]
             or object_sha(selected) != record["checks"][model]["selection_sha256"]):
         raise ValueError(f"{model} selection differs from the successful input check")
 
@@ -221,15 +257,16 @@ def prepare_input_check(request, audit, targets, output):
                 conversion_window(context["cutoff_utc"], context["evaluation_period_utc"])
             else:
                 recommendation_window(context, context["evaluation_period_utc"])
-                # The paired preflight must check the same comparison inputs as the live worker.
-                context["input_mode"] = MODE
+            context["input_mode"] = MODE
             worker = configured.build(model, request["input_manifests"][model], tmp)
             selected = worker.training_input(context)
+            counts = selected.get("evaluation_counts")
+            _check_counts(model, counts, targets)
             roster = selected["sample_user_list_sha256"]
             if record.setdefault("sample_user_list_sha256", roster) != roster:
                 raise ValueError("The model preparations selected different sample users")
             record["checks"][model] = {"status": "pass", "selection_sha256": object_sha(selected),
-                                       "code_version": input_commit(context)}
+                                       "evaluation_counts": counts, "code_version": input_commit(context)}
     _identity(request)
     output = scoped_path(output)
     pin(output, record)
@@ -238,7 +275,7 @@ def prepare_input_check(request, audit, targets, output):
 
 def prepare_cutoff_request(request, sources, s3, bucket, *, targets=None):
     """Build a triggerable common request last. Never publish to Airflow or claim a cutoff."""
-    from ml.retraining.quality_inputs import load_quality_audit
+    from mlops.quality_publication import load_audit
     from ml.retraining.recommendation_worker import pin
     from ml.retraining.steps import load_targets
 
@@ -251,7 +288,9 @@ def prepare_cutoff_request(request, sources, s3, bucket, *, targets=None):
     pending = {**request, "input_mode": MODE, "input_manifests": {}}
     per_cutoff(pending)
     targets = load_targets() if targets is None else targets
-    audit = load_quality_audit(s3, bucket, request)
+    # The producer reads the original replay audit before the envelope exists.
+    # The DAG consumer must still validate the completed request via load_quality_audit.
+    audit = load_audit(s3, bucket, request)
     verify_attempt(request, audit)
     common = {k: v for k, v in request.items() if k != "models"}
     specs = {}

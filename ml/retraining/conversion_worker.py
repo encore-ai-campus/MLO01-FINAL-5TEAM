@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ml.conversion_model.storage import digest, read_json, staging_directory
 from ml.retraining import conversion_trial as trial
-from ml.retraining.cutoff_inputs import validate_publication
+from ml.retraining.cutoff_inputs import MODE, validate_publication
 from ml.retraining.recommendation_worker import digest_json, factory, pin
 from ml.retraining.steps import conversion_run_decision, run_inputs, training_commit
 
@@ -81,6 +81,14 @@ class ConversionWorker:
         pin(root / "baseline.json", hashes)
         selected = {**prepared.evidence, "sample_user_list_sha256": prepared.sample.identity()["user_list_sha256"],
                     "snapshot_sha256": prepared.fingerprints, **source, "code_version": frozen["code_version"]}
+        if frozen.get("input_mode") == MODE:
+            labels = {}
+            for row in prepared.evaluation:
+                if labels.setdefault(row["visit_id"], row["label"]) != row["label"]:
+                    raise ValueError("Conflicting evaluation labels for one session")
+            purchases = sum(labels.values())
+            selected["evaluation_counts"] = {"purchase_visits": purchases,
+                                             "nonpurchase_visits": len(labels) - purchases}
         pin(root / "selection.json", selected)
         summary = trial.input_summary(prepared)
         summary.update(worker_quality_gate_checked=True, ready_for_worker=True,

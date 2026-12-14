@@ -151,7 +151,8 @@ class FrozenRecommendationInputs:
             raise ValueError("Shared sample version differs")
         return users
 
-    def _selected_input(self, context):
+    def _selected_input(self, context, rows=None):
+        from ml.retraining.cutoff_inputs import MODE
         from ml.retraining.recommendation_stages import sample_ids
         from ml.retraining.frozen_input import source_context, bind_selection
         self.bound(context)
@@ -161,6 +162,11 @@ class FrozenRecommendationInputs:
         selected = bind_selection(context, selected)
         validate_training_input(context, selected)
         sample_ids(self, context, selected["sample_user_list_sha256"])
+        if context.get("input_mode") == MODE:
+            if rows is None:
+                rows = self.requests()
+            selected["evaluation_counts"] = {"requests_with_truth": sum(
+                1 for row in rows if row["split"] == "evaluation" and row["eligible_purchase_ids"])}
         return selected
 
     def training_input(self, context):
@@ -169,9 +175,10 @@ class FrozenRecommendationInputs:
         from ml.retraining.cutoff_inputs import MODE
         from ml.retraining.recommendation_stages import checked_fit_timing, validate_training_time
         from ml.retraining.steps import development_window
-        selected = self._selected_input(context)
+        rows = self.requests()
+        selected = self._selected_input(context, rows)
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
-        training, validation, split = self.fit_queries(context, selected, preflight=context.get("input_mode") == MODE)
+        training, validation, split = self._fit_queries(context, rows, preflight=context.get("input_mode") == MODE)
         timing = checked_fit_timing(training, validation, instant(split), instant(context["cutoff_utc"]),
                                     FEATURES, PRICE_POLICY, set(self.sample_users(context)))
         validate_training_time(selected, timing)
@@ -307,6 +314,9 @@ class FrozenRecommendationInputs:
         from ml.retraining.steps import recommendation_window
 
         policy = self.spec["publication"]["policy"]
+        for key in ("cf_block_items", "cf_max_items", "cf_min_users", "neighbors_per_item"):
+            if type(policy.get(key)) is not int or policy[key] <= 0:
+                raise ValueError(f"{key} must be a positive integer")
         weights = policy.get("cf_weights")
         if (not isinstance(weights, list) or len(weights) != 3
                 or any(type(w) not in (int, float) or not isfinite(w) or w < 0 for w in weights)
@@ -351,12 +361,15 @@ class FrozenRecommendationInputs:
                 raise ValueError("Recommendation bundle or relation not ready before request")
 
     def fit_queries(self, context, selected, *, preflight=False):
-        from ml.retraining.request_replay import RequestReplay
-        if selected != self._selected_input(context):
+        rows = self.requests()
+        if selected != self._selected_input(context, rows):
             raise ValueError("Selected training input changed")
+        return self._fit_queries(context, rows, preflight=preflight)
+
+    def _fit_queries(self, context, rows, *, preflight):
+        from ml.retraining.request_replay import RequestReplay
         events = self.history(context)
         partitions = {"training": [], "validation": []}
-        rows = self.requests()
         if preflight:
             self._check_comparison(context, events, rows)
         rows = [row for row in rows if row["split"] in partitions]

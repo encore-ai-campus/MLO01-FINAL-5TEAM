@@ -24,9 +24,29 @@ class CutoffInputsTests(unittest.TestCase):
 
     def setUp(self):
         case = test_conversion_worker.ConversionWorkerTest()
-        case.setUp()
+        # Extend only the synthetic fixture with both evaluation labels for either cutoff.
+        fixture = test_conversion_worker.fixture
+
+        def paired_snapshot(folder):
+            sample = fixture(folder)
+            for name in ("observations", "visits", "truth"):
+                path = folder / f"{name}.jsonl"
+                rows = path.read_text(encoding="utf8").splitlines()
+                date = "2019-11-28" if "2019-11-27T" in rows[-1] else "2019-10-28"
+                for idx in (2, 3):
+                    row = rows[idx].replace("2019-10-01", date)
+                    for key in ("session", "p", "e"):
+                        row = row.replace(f'"{key}-{idx}"', f'"{key}-eval-{idx}"')
+                    rows.append(row)
+                path.write_bytes(("\n".join(rows) + "\n").encode())
+            return sample
+
+        with patch.object(test_conversion_worker, "fixture", paired_snapshot):
+            case.setUp()
         self.addCleanup(case.doCleanups)
         self.root, self.targets = case.root, case.targets
+        self.targets["T-RET-02"] = {"rec_purchase_requests": 1, "conversion_sessions_per_label": 1}
+        self.enterContext(patch("ml.retraining.steps.load_targets", return_value=self.targets))
         self.output = self.root / "runs"
         self.enterContext(patch.dict(os.environ, {
             "ML_RETRAINING_OUTPUT_ROOT": str(self.output),
@@ -53,6 +73,8 @@ class CutoffInputsTests(unittest.TestCase):
                     "feature_version": "synthetic"}, "validation_start_utc": "2019-10-21T00:00:00Z"}
         test_model_inputs.CommonModelInputTests.add_recommendation_rows(self)
         # One version and one actual user set for both synthetic inputs.
+        self.fit_files = {key: self.rec[key] for key in ("events", "requests")}
+        self.add_evaluation({"rec_model": self.rec})
         users = self.root / "shared.txt"
         users.write_bytes(b"1\n2\nsynthetic-a\nsynthetic-b\n")
         sample = self.root / "shared.json"
@@ -69,6 +91,8 @@ class CutoffInputsTests(unittest.TestCase):
 
     def request(self, day=27, *, raw=False, month=10):
         source = self.source
+        if (month, day) != (10, 27):
+            self.add_evaluation({"rec_model": self.rec}, date=f"2019-{month:02d}-{day}")
         source.update(run_id=f"replay-{day}", cutoff_utc=f"2019-{month:02d}-{day}T00:00:00Z", audit_attempt=1)
         if day == 28:
             source["previous_cutoff_utc"] = f"2019-{month:02d}-27T00:00:00Z"
@@ -106,6 +130,67 @@ class CutoffInputsTests(unittest.TestCase):
             common["input_manifests"][model] = ref(path)
         common["input_check"] = prepare_input_check(common, self.audit, self.targets, self.root / f"check-{day}.json")
         return common
+
+    def test_required_mode_rejects_absent_envelope_before_opening_fixed_files(self):
+        common, _, objects = self.request(raw=True)
+        for value in ("1", "typo"):
+            with patch.dict(os.environ, ML_REQUIRE_CUTOFF_MANIFESTS=value):
+                self.assert_refused(common)
+        with patch.dict(os.environ, ML_REQUIRE_CUTOFF_MANIFESTS="1"):
+            built = self.request()
+            for model in MODELS:
+                context = model_run_inputs(self.projected(model, built), self.audit, self.targets)
+                self.assertTrue(self.worker.training_input(context)["evaluation_counts"])
+        with patch.dict(os.environ, ML_REQUIRE_CUTOFF_MANIFESTS="0"):
+            self.assertEqual(load_quality_audit(objects, "fixture", common), self.audit)
+            from ml.retraining.cutoff_inputs import per_cutoff
+            self.assertFalse(per_cutoff(common))
+
+    def test_insufficient_truth_blocks_both_models_before_request(self):
+        common, sources, objects = self.request(raw=True)
+        for field in ("conversion_sessions_per_label", "rec_purchase_requests"):
+            with self.subTest(field=field):
+                targets = deepcopy(self.targets)
+                targets["T-RET-02"][field] = 100
+                with self.assertRaisesRegex(ValueError, field):
+                    prepare_cutoff_request(common, sources, objects, "fixture", targets=targets)
+                for file in ("check.json", "request.json"):
+                    self.assertFalse((self.output / common["run_id"] / "inputs" / file).exists())
+        self.train.assert_not_called()
+
+    def test_counts_are_required_even_if_the_receipt_is_rehashed(self):
+        common = self.request(day=28)
+        receipt = read_json(Path(common["input_check"]["path"]))
+        for model, key in (("conversion_model", "purchase_visits"), ("conversion_model", "nonpurchase_visits"),
+                           ("rec_model", "requests_with_truth")):
+            self.assertEqual(receipt["checks"][model]["evaluation_counts"][key], 1)
+            for value in (0, True, 1.0, None):
+                with self.subTest(model=model, key=key, value=value):
+                    bad = deepcopy(receipt)
+                    counts = bad["checks"][model]["evaluation_counts"]
+                    if value is None:
+                        del counts[key]
+                    else:
+                        counts[key] = value
+                    path = self.root / "wrong-counts.json"
+                    write_json(path, bad)
+                    self.assert_refused({**common, "input_check": ref(path)})
+
+    def test_no_purchase_truth_cannot_be_replaced_by_training_requests(self):
+        common, sources, objects = self.request(raw=True)
+        self.add_evaluation(sources, eligible_purchase_ids=[])
+        with self.assertRaisesRegex(ValueError, "requests_with_truth=0"):
+            prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+        self.assertFalse((self.output / common["run_id"] / "inputs/request.json").exists())
+
+    def test_invalid_relation_size_blocks_purchase_before_preparation(self):
+        common, sources, objects = self.request(raw=True)
+        for field in ("cf_block_items", "cf_max_items", "cf_min_users", "neighbors_per_item"):
+            for i, value in enumerate((0, -1, True, 1.5, "1", None)):
+                with self.subTest(field=field, value=value):
+                    bad = deepcopy(sources)
+                    bad["rec_model"]["publication"]["policy"][field] = value
+                    self.assert_no_release(common, bad, objects, field + str(i))
 
     def test_invalid_publication_blocks_both_before_writing_manifests(self):
         request, sources, objects = self.request(raw=True)
@@ -145,6 +230,7 @@ class CutoffInputsTests(unittest.TestCase):
                 self.assert_refused(bad)
                 self.train.assert_not_called()
 
+    @patch.dict(os.environ, ML_REQUIRE_CUTOFF_MANIFESTS="1")
     def test_generate_and_consume_two_cutoffs_without_changing_settings(self):
         for day in (27, 28):
             request, supplied, objects = self.request(day, raw=True)
@@ -168,21 +254,24 @@ class CutoffInputsTests(unittest.TestCase):
             self.assertTrue(all(b"\r" not in p.read_bytes() for p in folder.glob("*.json")))
         self.train.assert_not_called()
 
-    def add_evaluation(self, supplied, **overrides):
-        """Synthetic held-out request with a visible event and no eligible purchase."""
+    def add_evaluation(self, supplied, date="2019-10-27", **overrides):
+        """Synthetic held-out request with a visible view and a subsequent purchase."""
         rows = {}
         for key in ("events", "requests"):
-            rows[key] = [json.loads(line) for line in Path(self.rec[key]["path"]).read_text().splitlines()]
-        read = "2019-10-27T00:10:00Z"
+            rows[key] = [json.loads(line) for line in Path(self.fit_files[key]["path"]).read_text().splitlines()]
+        read = date + "T00:10:00Z"
         rows["events"].append({**rows["events"][-1], "event_id": "held-out", "session_id": "eval",
                                "raw_session_id": "eval", "event_time_utc": read, "source_row": len(rows["events"]),
                                "event_type": "view", "product_id": "40"})
         rows["requests"].append({**rows["requests"][-1], "split": "evaluation", "request_id": "ev",
                                  "session_id": "eval", "event_id": "held-out", "read_at_utc": read,
-                                 "last_raw_session_event_utc": read, "truth_final_at_utc": "2019-10-27T00:11:00Z",
-                                 "eligible_purchase_ids": [], "visible_event_count": len(rows["events"]), **overrides})
+                                 "last_raw_session_event_utc": read, "truth_final_at_utc": date + "T00:11:00Z",
+                                 "eligible_purchase_ids": ["41"], "visible_event_count": len(rows["events"]), **overrides})
+        rows["events"].append({**rows["events"][-1], "event_id": "held-purchase", "event_type": "purchase",
+                               "source_row": len(rows["events"]), "product_id": "41",
+                               "event_time_utc": date + "T00:10:01Z"})
         for key, values in rows.items():
-            path = self.root / ("with-evaluation-" + key + ".jsonl")
+            path = self.root / (date + "-evaluation-" + key + ".jsonl")
             path.write_bytes(b"".join((json.dumps(row) + "\n").encode() for row in values))
             supplied["rec_model"][key] = ref(path)
 
@@ -212,6 +301,7 @@ class CutoffInputsTests(unittest.TestCase):
 
     def test_relation_policy_precedes_both_workers_even_without_held_out_queries(self):
         common, sources, objects = self.request(raw=True)
+        sources["rec_model"].update(self.fit_files)
         for key, changes in (
             ("weights_missing", {}), ("short", {"cf_weights": [1, 2]}),
             ("boolean", {"cf_weights": [True, 0, 0]}), ("zero", {"cf_weights": [0, 0, 0]}),
@@ -445,6 +535,25 @@ class CutoffInputsTests(unittest.TestCase):
                 model_run_inputs(self.projected(model, common), self.audit, self.targets)
         self.assertFalse(self.output.exists())
 
+    def assert_rollback(self, worker, context):
+        # Exercise the team's rollback call and API confirmation without touching live services.
+        import importlib
+        import sys
+        with patch.dict(sys.modules, {"airflow.sdk": Mock()}):
+            dag = importlib.import_module("mlops.retraining_dag")
+        previous = context["current_version"]
+        field = context["model"] + "_version"
+        publisher = Mock(version_field=field)
+        publisher.current.return_value = {field: previous, "mlflow_version": "1", "bundle_sha256": "a" * 64}
+        publisher.registry.get_model_version_by_alias.return_value = Mock(
+            version="1", tags={"deploy_version": previous, "bundle_sha256": "a" * 64})
+        with patch("mlops.model_versions.configured_publisher", return_value=publisher), \
+                patch.object(dag, "_read_serving_version", return_value=publisher.current.return_value) as api:
+            dag.PublishingWorker(worker).rollback(context, "trial", previous)
+            publisher.change.assert_called_once_with("rollback", context["run_id"], "trial",
+                target_version=previous, live_feature=worker.live_feature_version(context))
+            api.assert_called_once()
+
     def test_service_factories_read_each_cutoff_without_fixed_manifests(self):
         settings = {
             "ML_CONVERSION_VALIDATION_FACTORY": "ml.retraining.service_validation:create_conversion_validation",
@@ -478,7 +587,21 @@ class CutoffInputsTests(unittest.TestCase):
                     selected = worker.training_input(context)
                     field = "spec_sha256" if model == "conversion_model" else "input_manifest_sha256"
                     self.assertEqual(selected[field], built["input_manifests"][model]["sha256"])
-                    self.assertEqual(worker.live_feature_version(context), f"synthetic-{model}-{day}")
+                    other = next(m for m in MODELS if m != model)
+                    path = Path(built["input_manifests"][other]["path"])
+                    backup = path.with_suffix(".unavailable")
+                    path.rename(backup)
+                    try:
+                        self.assertEqual(worker.live_feature_version(context), f"synthetic-{model}-{day}")
+                        self.assert_rollback(worker, context)
+                        with self.assertRaises((OSError, ValueError)):
+                            worker.training_input(context)
+                        broken = deepcopy(context)
+                        broken["input_manifests"][model]["sha256"] = "0" * 64
+                        with self.assertRaises(ValueError):
+                            worker.live_feature_version(broken)
+                    finally:
+                        backup.rename(path)
         self.train.assert_not_called()
 
     def test_missing_fixed_paths_do_not_expand_the_output_boundary(self):
@@ -503,10 +626,11 @@ class CutoffInputsTests(unittest.TestCase):
             self.assert_refused(common)
 
     def test_nested_reference_cannot_escape_and_authentication_cannot_be_overridden(self):
+        original = self.rec["events"]["path"]
         self.rec["events"]["path"] = str(self.root.parent / "other.jsonl")
         with self.assertRaisesRegex(ValueError, "shared ML mount"):
             self.request()
-        self.rec["events"]["path"] = str(self.root / "rec-events.jsonl")
+        self.rec["events"]["path"] = original
         self.rec["service_validation"] = {"model_info_url": "https://other.invalid"}
         with patch.dict(os.environ, {"MODEL_VERSION_API": "https://team.invalid"}), \
                 self.assertRaisesRegex(ValueError, "authentication"):

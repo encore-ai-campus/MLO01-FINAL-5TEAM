@@ -388,9 +388,12 @@ class ConfiguredWorker:
         if method not in self.METHODS:
             raise AttributeError(method)
         def call(context, *args):
-            from ml.retraining.cutoff_inputs import checked_pair, per_cutoff, verify_selection
+            from ml.retraining.cutoff_inputs import checked_pair, per_cutoff, service_manifest, verify_selection
             model = context["model"]
             if per_cutoff(context):
+                if method in ("live_feature_version", "serving_validation_passed", "published_recommendation_passed"):
+                    worker = self.build(model, service_manifest(context), self.output_root)
+                    return getattr(worker, method)(context, *args)
                 record = checked_pair(context, targets=context["targets"])
                 # Never reuse a legacy environment worker or dispatch to a saved evaluation.
                 worker = self.build(model, record["input_manifests"][model], self.output_root)
