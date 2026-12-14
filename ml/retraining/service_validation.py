@@ -15,9 +15,14 @@ def checked_json(artifact):
     if not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"}:
         raise ValueError("Expected an evidence path and SHA-256")
     path = Path(artifact["path"])
-    if digest(path) != artifact["sha256"]:
+    payload = path.read_bytes()
+    if sha256(payload).hexdigest() != artifact["sha256"]:
         raise ValueError("Service evidence checksum differs")
-    value = read_json(path)
+    try:
+        value = json.loads(payload.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        # This is local validation evidence, not the publisher's current.json.
+        raise ValueError("Invalid service evidence JSON") from error
     if not isinstance(value, dict):
         raise ValueError("Expected a service evidence object")
     return value
@@ -85,6 +90,18 @@ class ServiceValidation:
     def live_feature_version(self, context):
         return self.runtime(context)["live_feature_version"]
 
+    def recommendation_request(self, context):
+        """Require the real request from this run's verified probe, never a synthetic session."""
+        from ml.retraining.recommendation_health import validate_request
+        record = checked_json(self.settings["probe_inputs"])
+        if (context["model"] != "rec_model" or record.get("model") != context["model"]
+                or record.get("run_id") != context["run_id"]
+                or record.get("feature_version") != self.live_feature_version(context)):
+            raise ValueError("Recommendation probe belongs to another run or feature version")
+        payload = record.get("post_switch_request")
+        validate_request(payload, context.get("replay_run_id"))
+        return payload
+
     def model(self, publisher, pointer):
         if self._loader is not None:
             return self._loader(pointer)
@@ -142,7 +159,7 @@ class ServiceValidation:
                 "score_sha256": sha256(values.astype("<f8").tobytes()).hexdigest()}
 
     def serving_validation_passed(self, context, candidate, registration):
-        """False preserves defer; publication and post-switch HTTP checks stay with infra."""
+        """Validate before publication. The ML apply task checks the live response after promotion."""
         from mlops.model_versions import feature
         version_field = context["model"] + "_version"
         self.last_result = {"run_id": context["run_id"], "model": context["model"],
@@ -216,7 +233,13 @@ class CheckedRecommendationInputs:
     def serving_validation_passed(self, context, candidate, registration):
         self.source.bound(context)
         self.source.verify_inputs(context)
+        self.validation.recommendation_request(context)
         return self.validation.serving_validation_passed(context, candidate, registration)
+
+    def published_recommendation_passed(self, context, candidate):
+        from ml.retraining.recommendation_health import check_published
+        self.source.bound(context)
+        return check_published(context, candidate, self.validation.recommendation_request(context))
 
 
 def create_recommendation_inputs():

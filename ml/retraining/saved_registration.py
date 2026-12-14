@@ -13,7 +13,8 @@ from ml.retraining.recommendation_worker import RecommendationWorker, comparison
 from ml.retraining.steps import population_digest, recommendation_decision, recommendation_window
 
 FORMAT = 'saved-recommendation-registration-v1'
-METHODS = {'compare', 'register_candidate', 'live_feature_version', 'serving_validation_passed'}
+METHODS = {'compare', 'register_candidate', 'live_feature_version', 'serving_validation_passed',
+           'published_recommendation_passed'}
 
 
 def completed_evaluation(spec, root):

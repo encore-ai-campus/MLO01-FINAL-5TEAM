@@ -52,7 +52,7 @@ python -m ml.retraining.saved_registration check \
 | `ML_RECOMMENDATION_REGISTRATION_RESUME_SPEC` | 현재 등록 실행 코드 증빙이 연결된 새 명세 경로 |
 | `ML_RECOMMENDATION_REGISTRATION_RESUME_SHA256` | 그 파일의 원본 SHA-256 |
 
-두 값은 해당 실행의 등록·적용 작업에만 기존 운영 기능으로 전달한다. 둘 중 하나만 있거나 평가 재개 환경변수와 함께 있으면 거부한다. 미설정이면 기존 경로를 유지하며 공용 DAG는 수정하지 않는다. 저장 등록 모드에서는 `compare`는 검증한 결과만 반환하고, `register_candidate`·`live_feature_version`·`serving_validation_passed`만 이어서 사용할 수 있다. 입력 준비·관계표 생성·학습을 호출하면 실패한다.
+두 값은 해당 실행의 등록·적용 작업에만 기존 운영 기능으로 전달한다. 둘 중 하나만 있거나 평가 재개 환경변수와 함께 있으면 거부한다. 미설정이면 기존 경로를 유지하며 공용 DAG는 수정하지 않는다. 저장 등록 모드에서는 `compare`는 검증한 결과만 반환하고, `register_candidate`·`live_feature_version`·`serving_validation_passed`를 사용한다. 교체 후 버전·체크섬이 확인되면 `published_recommendation_passed`로 실제 정상 추천과 순위 방식을 확인한다. 입력 준비·관계표 생성·학습을 호출하면 실패한다.
 
 실제 등록 승인을 받은 뒤 기존 `register_trial`을 사용한다. 등록 묶음의 평가 출처에는 학습·평가·등록 실행 증빙을 남긴다. 원 모델·학습 기록·평가 결과를 덮어쓰지 않고 새 등록 입력만 원 실행의 기존 등록 경로에 추가한다. 서비스 검수·전환·복구에는 각각 실제 증빙과 승인이 필요하다.
 

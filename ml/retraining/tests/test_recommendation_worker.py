@@ -55,6 +55,9 @@ class WorkerInputs(FixtureQueries):
     def serving_validation_passed(self, context, candidate, registration):
         return self.preflight
 
+    def published_recommendation_passed(self, context, candidate):
+        raise AssertionError("A preflight must not issue live requests")
+
 
 class RecommendationWorkerTests(unittest.TestCase):
     def setUp(self):
@@ -285,6 +288,7 @@ class RecommendationServingContractTests(unittest.TestCase):
         self.context = request("rec_model")
         self.candidate = "rec-2026.12.02-1"
         self.source = SimpleNamespace(live_feature_version=Mock(return_value="feature-v2"),
+                                      published_recommendation_passed=Mock(return_value=True),
                                       serving_validation_passed=Mock(return_value=True))
         self.worker = RecommendationWorker(self.source, self.root)
         root = self.worker.directory(self.context)
@@ -299,6 +303,11 @@ class RecommendationServingContractTests(unittest.TestCase):
         self.publisher.current.side_effect = lambda: self.pointer
         self.configured = self.enterContext(patch("mlops.model_versions.configured_publisher",
                                                  return_value=self.publisher))
+
+    def test_file_only_adapter_defers_before_attempting_a_switch(self):
+        del self.source.published_recommendation_passed
+        self.assertFalse(self.worker.serving_validation_passed(self.context, self.candidate))
+        self.source.serving_validation_passed.assert_not_called()
 
     def test_matching_actual_current_candidate_and_live_features_pass(self):
         self.assertTrue(self.worker.serving_validation_passed(self.context, self.candidate))
