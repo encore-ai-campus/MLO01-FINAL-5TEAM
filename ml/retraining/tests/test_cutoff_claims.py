@@ -6,6 +6,8 @@ import io
 import json
 import os
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from types import SimpleNamespace
 import unittest
@@ -221,6 +223,121 @@ class CutoffClaimsTests(unittest.TestCase):
         # A separately reviewed fixture; the worker must never create this object.
         self.objects.objects[("synthetic", approval_key)] = encode(approval)
         return context, selected, key, approval_key, legacy
+
+    def approval_command(self, evidence, key, *extra):
+        from ml.retraining.replay_approval import main
+        with TemporaryDirectory() as folder, io.StringIO() as output:
+            path = Path(folder) / "prepared.json"
+            path.write_bytes(evidence if isinstance(evidence, bytes) else json.dumps(evidence).encode())
+            with patch("sys.stdout", output):
+                main(["--prepared", str(path), "--legacy-key", key, "--replay-run-id", "demo",
+                      "--run-id", "approved", *extra])
+            return json.loads(output.getvalue())
+
+    def approval_fixture(self, model="rec_model"):
+        context, selected, key, target, _ = self.authorized_legacy_replay(model)
+        expected = self.objects.objects.pop(("synthetic", target))
+        return {"request": context, "selection": selected}, key, target, expected
+
+    def test_preview_and_explicit_publication_match_both_real_prepare_callbacks(self):
+        for model in ("rec_model", "conversion_model"):
+            with self.subTest(model=model):
+                evidence, key, target, expected = self.approval_fixture(model)
+                before = dict(self.objects.objects)
+                view = self.approval_command(evidence, key)
+                self.assertEqual(view["status"], "preview")
+                self.assertEqual(view["key"], target)
+                self.assertEqual(self.objects.objects, before)
+                args = ["--publish-reviewed-sha256", view["review_sha256"]]
+                for _ in range(2):
+                    self.assertEqual(self.approval_command(evidence, key, *args)["status"], "verified")
+                    self.assertEqual(self.objects.objects, {**before, ("synthetic", target): expected})
+                tasks, worker, _ = self.graph(model)
+                worker.training_input.side_effect = lambda context: evidence["selection"]
+                self.assertEqual(tasks["prepare"](evidence["request"]), evidence["selection"])
+                worker.train.assert_not_called()
+                worker.build_relations.assert_not_called()
+
+    def test_one_changed_approval_field_blocks_prepare_for_each_model(self):
+        for model in ("rec_model", "conversion_model"):
+            evidence, key, target, _ = self.approval_fixture(model)
+            preview = self.approval_command(evidence, key)
+            self.approval_command(evidence, key, "--publish-reviewed-sha256", preview["review_sha256"])
+            record = self.objects.objects["synthetic", target]
+            self.objects.objects["synthetic", target] = record.replace(b'"approved"', b'"other"')
+            before = dict(self.objects.objects)
+            tasks, worker, _ = self.graph(model)
+            worker.training_input.side_effect = lambda context: evidence["selection"]
+            with self.assertRaisesRegex(ValueError, "differs from the exact training request"):
+                tasks["prepare"](evidence["request"])
+            self.assertEqual(before, self.objects.objects)
+            worker.train.assert_not_called()
+            worker.build_relations.assert_not_called()
+
+    def test_changed_preview_never_authorizes_writes(self):
+        evidence, key, _, _ = self.approval_fixture()
+        preview = self.approval_command(evidence, key)
+        args = ["--publish-reviewed-sha256", preview["review_sha256"]]
+        with patch.object(self.objects, "put_object") as put:
+            for section, field, value in (("request", "current_version", "changed"),
+                                          ("selection", "last_training_event_utc", "2019-11-14T12:00:00Z")):
+                changed = deepcopy(evidence)
+                changed[section][field] = value
+                with self.assertRaisesRegex(ValueError, "Preview changed"):
+                    self.approval_command(changed, key, *args)
+            self.objects.objects["synthetic", key] += b"\n"
+            with self.assertRaisesRegex(ValueError, "Preview changed"):
+                self.approval_command(evidence, key, *args)
+            put.assert_not_called()
+
+    def test_command_rejects_inconsistent_or_ambiguous_input_before_storage(self):
+        evidence, key, _, _ = self.approval_fixture()
+        self.client.reset_mock()
+        with self.assertRaises(ValueError):
+            self.approval_command(evidence, key + ".other")
+        with self.assertRaises(ValueError):
+            self.approval_command(b'{"request":{},"request":{},"selection":{}}', key)
+        for section, field, value in (("request", "run_id", "different"),
+                                      ("request", "replay_run_id", "../demo"),
+                                      ("selection", "replay_run_id", "different"),
+                                      ("selection", "sample_bps", 100)):
+            changed = deepcopy(evidence)
+            changed[section][field] = value
+            with self.assertRaises(ValueError):
+                self.approval_command(changed, key)
+        self.client.assert_not_called()
+
+    def test_approval_publication_cannot_overwrite_a_conflict_or_hide_denial(self):
+        from ml.trial_registry import ExistingObjectConflict
+        evidence, key, target, _ = self.approval_fixture()
+        review = self.approval_command(evidence, key)["review_sha256"]
+        args = ["--publish-reviewed-sha256", review]
+        denied = ClientError({"Error": {"Code": "AccessDenied"},
+                              "ResponseMetadata": {"HTTPStatusCode": 403}}, "PutObject")
+        with patch.object(self.objects, "put_object", side_effect=denied):
+            with self.assertRaises(ClientError):
+                self.approval_command(evidence, key, *args)
+        self.assertNotIn(("synthetic", target), self.objects.objects)
+        self.objects.objects["synthetic", target] = b"conflicting immutable evidence"
+        before = dict(self.objects.objects)
+        with self.assertRaises(ExistingObjectConflict):
+            self.approval_command(evidence, key, *args)
+        self.assertEqual(before, self.objects.objects)
+
+    def test_original_change_during_publication_stops_and_does_not_repair(self):
+        evidence, key, target, expected = self.approval_fixture()
+        review = self.approval_command(evidence, key)["review_sha256"]
+        original = self.objects.put_object
+
+        def changed(**kwargs):
+            original(**kwargs)
+            self.objects.objects["synthetic", key] = b"external change"
+
+        with patch.object(self.objects, "put_object", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "changed during publication"):
+                self.approval_command(evidence, key, "--publish-reviewed-sha256", review)
+        self.assertEqual(self.objects.objects["synthetic", key], b"external change")
+        self.assertEqual(self.objects.objects["synthetic", target], expected)
 
     def test_approved_replay_preserves_legacy_and_legacy_retry_for_each_model(self):
         for model in ("rec_model", "conversion_model"):
