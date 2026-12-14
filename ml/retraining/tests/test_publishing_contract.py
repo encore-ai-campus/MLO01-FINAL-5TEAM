@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -85,6 +86,35 @@ class PublishingContractTests(unittest.TestCase):
                 worker.rollback.assert_not_called()
                 release.assert_called_once_with(training.train.call_args.args[0], "synthetic-new")
                 self.assertTrue(any("missing_recommendation_probe" in str(c) for c in output.call_args_list))
+
+    def test_configured_file_adapter_defers_before_packaging_or_registration(self):
+        from ml.retraining.recommendation_inputs import FrozenRecommendationInputs
+        from ml.retraining.recommendation_worker import ConfiguredWorker, RecommendationWorker
+
+        spec, policy, stages = self.inputs("rec_model")
+        inputs = object.__new__(FrozenRecommendationInputs)
+        with TemporaryDirectory() as directory, \
+                patch("ml.retraining.recommendation_worker.factory", return_value=inputs), \
+                patch.object(RecommendationWorker, "registration_inputs", return_value=({}, {}, {})) as package, \
+                patch.object(RecommendationWorker, "directory", return_value=Path(directory)), \
+                patch.dict(os.environ, {"MLFLOW_TRACKING_URI": "http://unused.invalid", "MODEL_BUCKET": "test",
+                                        "MLFLOW_EXPERIMENT_ID": "1"}), \
+                patch.dict(sys.modules, {"mlflow": Mock()}), patch("boto3.client"), \
+                patch("ml.trial_registry.register_trial", return_value={"rec_model_version": "synthetic-new",
+                      "production_before": "1", "production_after": "1"}) as register, patch("builtins.print") as output:
+            configured = ConfiguredWorker("ml.retraining.recommendation_inputs:create_inputs", directory)
+            for name in ("training_input", "build_relations", "train", "compare"):
+                setattr(configured, name, getattr(stages, name))
+            worker = self.publisher_type(configured)
+            worker.serving_validation_passed = Mock(return_value=False)
+            release = Mock()
+            decision = add_model_tasks("rec_model", spec, quality(), policy, worker, release_candidate=release)
+            self.assertEqual(decision, "defer")
+            package.assert_not_called()
+            register.assert_not_called()
+            worker.serving_validation_passed.assert_not_called()
+            release.assert_called_once_with(stages.train.call_args.args[0], "synthetic-new")
+            self.assertTrue(any("missing_recommendation_probe" in str(c) for c in output.call_args_list))
 
     def test_purchase_does_not_require_a_recommendation_probe(self):
         spec, policy, worker = self.inputs("conversion_model")
@@ -213,6 +243,39 @@ class PublishingContractTests(unittest.TestCase):
                     add_model_tasks(model, spec, quality(), policy, worker, release_candidate=release)
                 release.assert_called_once()
                 worker.switch.assert_not_called()
+
+    def test_corrupt_local_registration_defers_and_releases_only_owned_candidate(self):
+        from ml.retraining.conversion_worker import ConversionWorker
+        from ml.retraining.recommendation_worker import RecommendationWorker
+
+        for model in ("rec_model", "conversion_model"):
+            for payload in (b"{", b"\xff", b"[]", b"null"):
+                with self.subTest(model=model, payload=payload), TemporaryDirectory() as directory:
+                    spec, policy, training = self.inputs(model)
+                    root = Path(directory)
+                    (root / "registration-result.json").write_bytes(payload)
+                    if model == "rec_model":
+                        actual = RecommendationWorker(Mock(), root)
+                        actual.inputs.live_feature_version.return_value = "live"
+                        (root / "publication.json").write_bytes(b'{"feature_version":"live"}')
+                    else:
+                        actual = object.__new__(ConversionWorker)
+                        actual.validation = Mock()
+                        actual.validation.live_feature_version.return_value = "live"
+                    actual.identity = Mock(return_value=(root, {"input_version": "live"}))
+                    training.serving_validation_passed.side_effect = actual.serving_validation_passed
+                    worker = self.publisher_type(training)
+                    publisher = Mock(bucket="test-bucket", registered=model)
+                    publisher.current.return_value = {}
+                    with patch("ml.trial_registry.candidate_lock"), \
+                            patch("mlops.model_versions.configured_publisher", return_value=publisher):
+                        outcome = add_model_tasks(model, spec, quality(), policy, worker,
+                                                  release_candidate=worker.release_candidate)
+                    self.assertEqual(outcome, "defer")
+                    publisher.release_owned_candidate.assert_called_once_with(spec["run_id"], "synthetic-new")
+                    publisher.change.assert_not_called()
+                    training.serving_validation_passed.assert_called_once()
+                    self.assertEqual((root / "registration-result.json").read_bytes(), payload)
 
     def test_actual_workers_early_runtime_evidence_errors_reach_defer_and_release(self):
         from ml.conversion_model.storage import digest, write_json

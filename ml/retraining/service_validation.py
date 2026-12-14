@@ -1,5 +1,6 @@
 """Read-only pre-publication candidate checks through existing bundle interfaces."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -11,6 +12,23 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from ml.conversion_model.storage import digest, read_json
 
 
+@contextmanager
+def local_evidence():
+    """Defer broken local inputs without swallowing publisher read failures."""
+    try:
+        yield
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError("Invalid local service evidence JSON") from error
+
+
+def _current_pointer(publisher):
+    # Do not let the validation handler turn an unreadable service pointer into a defer.
+    try:
+        return publisher.current()
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise RuntimeError("Cannot decode current.json during service validation") from error
+
+
 def checked_json(artifact):
     if not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"}:
         raise ValueError("Expected an evidence path and SHA-256")
@@ -18,11 +36,8 @@ def checked_json(artifact):
     payload = path.read_bytes()
     if sha256(payload).hexdigest() != artifact["sha256"]:
         raise ValueError("Service evidence checksum differs")
-    try:
+    with local_evidence():
         value = json.loads(payload.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        # This is local validation evidence, not the publisher's current.json.
-        raise ValueError("Invalid service evidence JSON") from error
     if not isinstance(value, dict):
         raise ValueError("Expected a service evidence object")
     return value
@@ -171,7 +186,7 @@ class ServiceValidation:
             runtime = self.runtime(context)
             publisher = self.publisher(context)
             self.last_result["stage"] = "current_service"
-            current = publisher.current()
+            current = _current_pointer(publisher)
             meta = self._metadata()
             if not isinstance(current, dict) or not isinstance(meta, dict):
                 raise ValueError("Expected current pointer and API metadata objects")
@@ -203,7 +218,7 @@ class ServiceValidation:
             self.last_result["stage"] = "candidate_prediction"
             observed = self.probe(context, self.model(publisher, pointer))
             self.last_result["stage"] = "current_recheck"
-            if (publisher.current() != current or self._metadata() != meta
+            if (_current_pointer(publisher) != current or self._metadata() != meta
                     or self.runtime(context) != runtime):
                 raise ValueError("Current service or runtime input changed during verification")
             self.last_result.update(status="pass", stage="completed", live_feature_version=runtime["live_feature_version"],

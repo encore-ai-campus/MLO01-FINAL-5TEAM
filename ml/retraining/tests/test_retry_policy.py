@@ -46,6 +46,18 @@ class RetryPolicyTests(unittest.TestCase):
             with self.subTest(phase=phase, error=error):
                 self.assertIs(transient_relation_error(phase, error, broken), expected)
 
+    def test_admin_shutdown_retries_relation_only_without_masking_bad_credentials(self):
+        shutdown = psycopg.errors.AdminShutdown()
+        self.assertEqual(shutdown.sqlstate, "57P01")
+        for phase in ("connect", "load", "commit"):
+            self.assertTrue(transient_relation_error(phase, shutdown, True))
+        self.assertFalse(transient_relation_error("quality", shutdown, True))
+        auth = psycopg.errors.InvalidPassword()
+        self.assertEqual(auth.sqlstate, "28P01")
+        self.assertFalse(transient_relation_error("connect", auth, False))
+        shutdown.__context__ = auth
+        self.assertFalse(transient_relation_error("load", shutdown, True))
+
     def test_last_timeout_must_not_hide_an_earlier_authentication_failure(self):
         # psycopg 3.3 raises the type of the last failed address for the whole group.
         timeout = "connection timeout expired"

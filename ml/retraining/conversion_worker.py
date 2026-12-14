@@ -211,11 +211,13 @@ class ConversionWorker:
         return value
 
     def serving_validation_passed(self, context, candidate):
-        root, training = self.identity(context, candidate)
-        if self.validation is None or self.validation.live_feature_version(context) != training["input_version"]:
-            return False
-        result = read_json(root/"registration-result.json")
-        if result.get("conversion_model_version") != candidate:
+        from ml.retraining.service_validation import local_evidence
+        with local_evidence():
+            root, training = self.identity(context, candidate)
+            if self.validation is None or self.validation.live_feature_version(context) != training["input_version"]:
+                return False
+            result = read_json(root / "registration-result.json")
+        if not isinstance(result, dict) or result.get("conversion_model_version") != candidate:
             raise ValueError("Service validation refers to a different registered candidate")
         from mlops.model_versions import configured_publisher, feature
         current = configured_publisher("conversion_model").current()

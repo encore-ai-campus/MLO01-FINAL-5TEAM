@@ -1,6 +1,10 @@
 """Report retry eligibility to the shared scheduler without retrying locally."""
 
 
+class MissingRecommendationProbe(Exception):
+    """No live response check is available on the selected input adapter."""
+
+
 class RetryableRelationError(RuntimeError):
     """The same pinned relation export can be submitted again."""
 
@@ -30,7 +34,7 @@ def transient_relation_error(phase, error, broken):
             if phase != "connect":
                 return False
         elif error.sqlstate:
-            if error.sqlstate not in {"08006", "08007"}:
+            if error.sqlstate not in {"08006", "08007", "57P01"}:
                 return False
         elif phase == "connect" or not broken or str(error).strip().partition("\n")[0] not in {
             "the connection is lost",
@@ -142,6 +146,8 @@ def run_registration_task(worker, context, candidate):
 
     try:
         worker.register_candidate(context, candidate)
+    except MissingRecommendationProbe:
+        raise
     except Exception as error:
         if _registration_transport_error(error):
             raise

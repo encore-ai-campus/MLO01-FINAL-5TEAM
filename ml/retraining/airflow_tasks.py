@@ -153,17 +153,18 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @record_stage('register')
         def register(context, result):
             if result["decision"] == "candidate":
-                # No version-only approval for a recommendation worker that
-                # cannot verify a real response. Leave the comparison intact.
-                if model == "rec_model" and not callable(getattr(worker, "published_recommendation_passed", None)):
+                from ml.retraining.retry_policy import MissingRecommendationProbe, run_registration_task
+                try:
+                    if model == "rec_model" and not callable(getattr(worker, "published_recommendation_passed", None)):
+                        raise MissingRecommendationProbe
+                    run_registration_task(worker, context, result["candidate"])
+                except MissingRecommendationProbe:
                     print("ML_SERVICE_CHECK " + json.dumps({
                         "run_id": context["run_id"], "model": model,
                         "candidate_version": result["candidate"], "status": "defer",
                         "stage": "register", "reason": "missing_recommendation_probe",
                     }, sort_keys=True))
                     return {**result, "decision": "defer"}
-                from ml.retraining.retry_policy import run_registration_task
-                run_registration_task(worker, context, result["candidate"])
             return result
 
         @task(retries=2, retry_delay=10)
@@ -178,8 +179,8 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             try:
                 passed = worker.serving_validation_passed(context, candidate) is True
             except (json.JSONDecodeError, UnicodeDecodeError):
-                # The publisher reads current.json before validation. A failed read
-                # can follow a committed switch. Let apply retry with the same owner.
+                # Local evidence decoding is handled at its source. The publisher
+                # may be reading current.json after a committed switch.
                 raise
             except (KeyError, TypeError, ValueError, FileNotFoundError) as error:
                 # Evidence can fail before the service adapter is entered (or
