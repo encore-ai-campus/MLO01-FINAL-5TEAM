@@ -39,6 +39,24 @@ def _parse_metrics(body_text):
     return samples
 
 
+class StageMetricsTests(unittest.TestCase):
+    def test_interrupted_stages_are_timed_with_bounded_labels(self):
+        from serving_metrics import measure_stage, ServingMetrics
+
+        request = SimpleNamespace(state=SimpleNamespace())
+        with self.assertRaises(TimeoutError), measure_stage(request, "relations"):
+            raise TimeoutError()
+        state = vars(request.state)
+        state["stage_seconds"]["untrusted_id"] = 3
+        metrics = ServingMetrics()
+        key = ("rec_api_recommendation_stage_duration_seconds_count", frozenset({("stage", "relations")}))
+        before = _parse_metrics(metrics.render()[0].decode()).get(key, 0)
+        metrics.observe_request("/internal/recommendations", 503, 0.2, state)
+        data = metrics.render()[0].decode()
+        self.assertEqual(_parse_metrics(data)[key] - before, 1)
+        self.assertNotIn("untrusted_id", data)
+
+
 class ServingMetricsHttpTests(unittest.TestCase):
     def setUp(self):
         super().setUp()

@@ -10,11 +10,14 @@
 <article class="detail-layout" data-historical="{{ product.historical|yesno:'true,false' }}" aria-labelledby="detail-title">
   <span class="category-thumbnail category-thumbnail-detail"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="64" height="64" decoding="async"></span>
   <div class="detail-info">
-    <p class="product-meta">{{ product.category_display }}</p><h1 id="detail-title">{{ product.label }}</h1>
+    <div class="detail-meta">
+      {% if product.brand and product.brand != 'unknown' %}<span class="brand-name">{{ product.brand }}</span>{% endif %}
+      <p class="product-meta">{{ product.category_display }}</p>
+    </div>
+    <h1 id="detail-title">{{ product.label }}</h1>
     <div class="detail-price-box">
       <span class="price-label">판매가</span><strong class="detail-final-price">{% if product.price != None %}{% if product.price_unit != '원' %}${% endif %}{{ product.price|intcomma }}{% if product.price_unit == '원' %}<span class="currency">원</span>{% endif %}{% else %}가격 정보 없음{% endif %}</strong>
     </div>
-    <dl class="detail-specs"><dt>상품 번호</dt><dd>{{ product.id }}</dd></dl>
     <div class="detail-actions">
       <button type="button" class="add-button" data-store-add="{{ product.id }}" data-default-label="장바구니 담기"{% if cart_unavailable %} disabled{% endif %}><span data-add-label>장바구니 담기</span></button>
       {% if past_catalog %}

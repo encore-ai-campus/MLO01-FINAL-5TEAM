@@ -350,7 +350,14 @@
     if (event.key === scopeKey || event.key === null) queueScopeCurrent();
   });
 
+  function productLabel(label, id) {
+    const text = typeof label === "string" ? label.trim() : "";
+    if (id && (text === String(id) || text === "상품 " + id || text === "상품 #" + id)) return "상품";
+    return text.replace(/(?:^|\s+)#\d{4,}$/, "") || "상품";
+  }
+
   window.Deskroom = {
+    productLabel,
     SYNC_KEY,
     uuidPattern,
     won,

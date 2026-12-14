@@ -389,7 +389,20 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
   const feedbackObs = app.observers.at(-1);
   const card1 = app.shelfItems.children[0];
   const card2 = app.shelfItems.children[1];
-  // 2개 카드만 노출
+  await until(() => !app.banner.hidden);
+  app.expose(card1);
+  app.expose(card2);
+  feedbackObs.trigger([{ target: card2, isIntersecting: false }]);
+  card1.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(impressions.length, 0);
+  assert.equal(clicks.length, 0);
+  assert.equal(app.measures.filter(m => m.name.endsWith("first_card_visible")).length, 0);
+  app.banner.querySelector("[data-dismiss-coupon]").dispatchEvent("click");
+  await until(() => impressions.length === 1);
+  assert.equal(impressions[0].product_id, "1001");
+  assert.equal(app.measures.filter(m => m.name.endsWith("first_card_visible")).length, 1);
+  // 닫은 뒤 같은 카드가 재노출돼도 두 상품만 기록한다.
   feedbackObs.trigger([{ target: card1, isIntersecting: true }, { target: card2, isIntersecting: true }]);
   // 스크롤 아웃 후 재노출돼도 중복 전송되지 않아야 한다
   feedbackObs.trigger([{ target: card2, isIntersecting: false }]);
@@ -517,7 +530,7 @@ test("반영 대기 시간 초과로 직전 개인화 목록을 표시하면 원
   assert.notEqual(click.body.log_id, impression.body.log_id);
 });
 
-test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가격을 분리하고 원본 가격 단위를 유지한다", async () => {
+test("추천 카드는 상품 번호를 숨기고 상세 링크·상품명·가격 단위를 유지한다", async () => {
   const app = setupScreen(async url => {
     if (url === "/api/screen/reflection/") {
       return { ok: true, async json() { return { status: "no_session" }; } };
@@ -533,9 +546,9 @@ test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가�
           recommendations: ["1001", "1002", "1003"],
           items: [
             { product_id: "1001", brand: "samsung", category_code: "electronics.smartphone",
-              label: "Samsung 슬림 스마트폰", category_display: "스마트폰", price: 199.5, price_unit: "" },
+              label: "Samsung 슬림 스마트폰 128GB #1001", category_display: "스마트폰", price: 199.5, price_unit: "" },
             { product_id: "1002", brand: "xiaomi", category_code: "electronics.audio.headphone",
-              label: "Xiaomi 무선 헤드폰", category_display: "헤드폰", price: 0, price_unit: "" },
+              label: "Xiaomi 무선 헤드폰 #12341002", category_display: "헤드폰", price: 0, price_unit: "" },
             { product_id: "1003", label: "샘플 이어폰", category_display: "이어폰", price: 1200, price_unit: "원" },
           ],
         };
@@ -551,11 +564,14 @@ test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가�
   assert.equal(app.shelfItems.children.length, 3);
   const [first, second, third] = app.shelfItems.children;
   assert.match(first.children[0].textContent, /Samsung 슬림 스마트폰/);
-  assert.match(first.children[0].textContent, /상품 #1001/);
+  assert.match(first.children[0].textContent, /128GB/);
+  assert.doesNotMatch(first.children[0].textContent, /1001/);
+  assert.equal(first.children[0].href, "/store/products/1001/");
   assert.doesNotMatch(first.children[0].textContent, /electronics\.smartphone|199\.50/);
   assert.equal(first.children[1].textContent, "$199.50");
   assert.match(second.children[0].textContent, /Xiaomi 무선 헤드폰/);
-  assert.match(second.children[0].textContent, /상품 #1002/);
+  assert.doesNotMatch(second.children[0].textContent, /1002/);
+  assert.equal(second.children[0].href, "/store/products/1002/");
   assert.equal(second.children[1].textContent, "가격 정보 없음");
   assert.equal(third.children[1].textContent, "1,200원");
 });
@@ -1121,6 +1137,9 @@ test("같은 상품의 인기·개인화 카드는 응답 순서와 관계없이
     const personal = app.shelfItems.children[0];
     app.expose(popular);
     app.expose(personal);
+    await setImmediate();
+    assert.equal(feedback.length, 0);
+    app.banner.querySelector("[data-dismiss-coupon]").dispatchEvent("click");
     await until(() => feedback.filter(item => item.url.endsWith("/impression/")).length === 2 && app.feedbackState().pending === 0);
     popular.children[0].dispatchEvent("click");
     personal.children[0].dispatchEvent("click");

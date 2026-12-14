@@ -1,6 +1,8 @@
 """Prometheus metrics for the internal recommendation and conversion API."""
 
 import os
+from contextlib import contextmanager
+from time import perf_counter
 from pathlib import Path
 import re
 import sys
@@ -65,6 +67,19 @@ def fallback_reason_label(reason):
     return 'other'
 
 
+@contextmanager
+def measure_stage(request, stage):
+    """Store only the fixed stage names used by the serving code."""
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        timings = getattr(request.state, 'stage_seconds', None)
+        if timings is None:
+            request.state.stage_seconds = timings = {}
+        timings[stage] = timings.get(stage, 0.0) + perf_counter() - started
+
+
 class ServingMetrics:
     """Own and render Prometheus metrics for recommendation and conversion serving."""
 
@@ -79,6 +94,11 @@ class ServingMetrics:
             ('endpoint', 'status_class'),
             buckets=DURATION_BUCKETS,
             registry=self.registry,
+        )
+        self.stage_duration = Histogram(
+            'rec_api_recommendation_stage_duration_seconds',
+            'Time spent in each executed recommendation stage, including interrupted stages.',
+            ('stage',), buckets=DURATION_BUCKETS, registry=self.registry,
         )
         self.recommendations_total = Counter(
             'rec_api_recommendations_total',
@@ -102,6 +122,10 @@ class ServingMetrics:
             endpoint=endpoint,
             status_class=status_class_label(status),
         ).observe(max(0.0, float(elapsed_seconds)))
+        if endpoint == 'recommendations' and isinstance(state, dict):
+            for stage, duration in state.get('stage_seconds', {}).items():
+                if stage in ('session', 'relations', 'candidate_inputs', 'ranking', 'detail_purchases', 'detail_catalog'):
+                    self.stage_duration.labels(stage=stage).observe(duration)
         if endpoint != 'recommendations' or status != 200 or not isinstance(state, dict):
             return
         # This separately requested home shelf is intentional popularity, not

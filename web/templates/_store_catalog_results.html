@@ -11,8 +11,8 @@
     {% else %}<span aria-current="page">{{ category_title|default:'전체 상품' }}</span>{% endif %}
   </nav>
   <div class="catalog-header">
-    <h1 id="store-catalog-heading">{{ category_title|default:'전체 상품' }}</h1>
-    {% if category or selected_department %}<a class="catalog-all-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기</a>{% endif %}
+    <h1 id="store-catalog-heading">{% if search_query %}“{{ search_query }}” 검색 결과{% else %}{{ category_title|default:'전체 상품' }}{% endif %}</h1>
+    {% if search_query or category or selected_department %}<a class="catalog-all-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기</a>{% endif %}
   </div>
   <div class="catalog-layout">
     <aside class="catalog-sidebar" aria-label="상품 분류와 필터">
@@ -39,6 +39,7 @@
           </nav>
           <form id="catalog-filter-form" class="catalog-filter-form" method="get" action="{% url 'store-catalog' %}">
             {% if catalog_at %}<input type="hidden" name="at" value="{{ catalog_at }}">{% endif %}
+            {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
             {% if selected_department %}<input type="hidden" name="department" value="{{ selected_department }}">{% endif %}
             <label>상품 카테고리 <select name="category"><option value="">{% if selected_department %}{{ active_department.label }} 전체{% else %}전체 카테고리{% endif %}</option>
               {% for group in category_option_groups %}
@@ -59,7 +60,7 @@
       </details>
     </aside>
     <div class="catalog-main">
-      <div data-catalog-recommendations>{% if include_recommendations %}{% include "_store_recommendation_shelf.html" %}{% endif %}</div>
+      <div data-catalog-recommendations>{% if include_recommendations and not search_query %}{% include "_store_recommendation_shelf.html" %}{% endif %}</div>
       <section class="catalog-products" aria-labelledby="catalog-products-heading">
         <div class="catalog-products-toolbar">
           <div><h2 id="catalog-products-heading">상품 목록</h2><p class="product-count" aria-live="polite">{{ total_products|intcomma }}개 상품</p></div>
@@ -75,10 +76,9 @@
             <article class="product-card">
               <a class="product-card-link" href="{% url 'store-product' product.id %}{{ time_query }}">
                 <span class="category-thumbnail"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
-                <div class="product-info">
+                <div class="product-info"{% if product.brand and product.brand != 'unknown' %} data-brand="{{ product.brand }}"{% endif %}>
                   <p class="product-meta">{{ product.category_display }}</p>
                   <h3>{{ product.label }}</h3>
-                  <p class="product-number">상품 #{{ product.id }}</p>
                   <p class="product-price">{% if product.price != None %}<strong>{% if product.price_unit != '원' %}${% endif %}{{ product.price|intcomma }}</strong>{% if product.price_unit == '원' %}<span class="currency">원</span>{% endif %}{% else %}가격 정보 없음{% endif %}</p>
                 </div>
               </a>

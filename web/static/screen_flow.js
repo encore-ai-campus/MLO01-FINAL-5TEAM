@@ -106,6 +106,7 @@
       catch { useMemoryQueue(); }
     }
     purchaseWait?.check(state);
+    if (screen === "cart") window.Deskroom.syncCartPurchase?.();
   }
 
   function size(item) {
@@ -471,18 +472,43 @@
     return body.items.every(row => quantities.get(row.product_id) === row.quantity);
   }
 
-  function reservePurchase(mode, revision, lines, restore) {
+  // 히스토리가 없는 탭도 같은 장바구니의 미확정 구매를 표시한다.
+  function unresolvedCart(state) {
+    return state.pending.find(item => item.kind === "purchase" && item.body.mode === "cart")
+      ?? state.purchases?.find(item => item.body.mode === "cart" && item.outcome === "unknown");
+  }
+
+  function cartPurchaseState(previousId) {
+    if (screen !== "cart" || !queueScopeCurrent() || cookieSession() !== session) return null;
+    const state = load();
+    const pending = unresolvedCart(state);
+    if (pending) return { body: pending.body, outcome: pending.outcome ?? "unknown" };
+    const done = state.purchases?.find(item => item.body.checkout_id === previousId);
+    if (!done) return null;
+    return { body: done.body, outcome: done.completeUrl ? "completed" : done.outcome };
+  }
+
+  function reservePurchase(mode, revision, lines, restore, reviewId) {
     if (!queueScopeCurrent()) throw new Error(purchaseFailure);
     const state = load();
     expire(state);
-    const prior = pagePurchase();
+    // 클릭과 상태 잠금 사이에 다른 탭이 구매를 시작하거나 완료해도 클릭의 의미를 바꾸지 않는다.
+    const reviewing = mode === "cart" && !restore && reviewId !== undefined;
+    const unresolved = reviewing ? unresolvedCart(state) : null;
+    if (reviewing && (unresolved?.body.checkout_id ?? null) !== reviewId) {
+      // 초기 잠금 대기 중 같은 상품·수량·버전의 구매가 먼저 예약된 경우만 합류한다.
+      if (reviewId || !unresolved || !samePurchase(unresolved.body, mode, revision, lines)) {
+        throw new Error(purchaseFailure);
+      }
+    }
+    const prior = unresolved?.body ?? pagePurchase();
     const pending = state.pending.filter(item => item.kind === "purchase");
     const previous = state.purchases ?? [];
     // 새로고침 시 DB 장바구니가 이미 비워졌어도 해당 화면의 구매 원문을 이어서 확인한다.
     const unfinished = prior && pending.some(item => item.body.checkout_id === prior.checkout_id);
     const completed = prior && previous.some(item => item.body.checkout_id === prior.checkout_id &&
       (item.completeUrl || item.outcome === "completed"));
-    const reusePrior = prior && (restore || unfinished || completed || samePurchase(prior, mode, revision, lines) ||
+    const reusePrior = prior && (restore || unresolved || unfinished || completed || samePurchase(prior, mode, revision, lines) ||
       (mode === "cart" && !lines.length));
     const matches = body => reusePrior ? body.checkout_id === prior.checkout_id : samePurchase(body, mode, revision, lines);
     const existing = pending.find(item => matches(item.body));
@@ -548,10 +574,10 @@
     });
   }
 
-  async function purchase(mode, revision, lines, restore = false) {
+  async function purchase(mode, revision, lines, restore = false, reviewId) {
     await opening;
     if (!active || !queueScopeCurrent() || cookieSession() !== session || !purchaseUrl || purchaseWait) throw new Error(purchaseFailure);
-    const group = await lock("state", () => reservePurchase(mode, revision, lines, restore));
+    const group = await lock("state", () => reservePurchase(mode, revision, lines, restore, reviewId));
     history.replaceState({ ...history.state, deskroomPurchase: group.body,
       deskroomPurchaseScopeGeneration: window.Deskroom.queueScopeGeneration() }, "");
     const result = await waitForPurchase(group);
@@ -580,11 +606,12 @@
     });
   }
 
-  window.Deskroom.behavior = { addCart, purchase, pagePurchase, leavePurchase, queueState };
+  window.Deskroom.behavior = { addCart, purchase, pagePurchase, cartPurchaseState, leavePurchase, queueState };
   window.addEventListener("storage", event => {
     if (event.key !== key || !active || !queueScopeCurrent() || cookieSession() !== session) return;
     const state = load();
     purchaseWait?.check(state);
+    if (screen === "cart") window.Deskroom.syncCartPurchase?.();
     // Failure counters alone must not let peers bypass the retry backoff indefinitely.
     let previous;
     try { previous = JSON.parse(event.oldValue); } catch { /* A new queue should wake idle peers. */ }

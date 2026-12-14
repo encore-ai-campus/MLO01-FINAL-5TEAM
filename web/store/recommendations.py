@@ -2,7 +2,8 @@ import json
 import logging
 from math import isfinite
 import os
-from contextlib import closing
+from select import select
+from threading import local
 from datetime import timedelta
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -22,7 +23,7 @@ from django.views.decorators.http import require_GET
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .catalog_history import cards_for_product_ids, make_card
 from .models import CartAction
-from .product_display import apply_display_names
+from .product_display import apply_display_names, matches_catalog_category
 from .screen_events import SESSION_COOKIE, valid_uuid4
 from .views import guest_id
 
@@ -98,12 +99,44 @@ class UpstreamRejected(Exception):
         self.status = status
 
 
+# One idle upstream socket per WSGI thread. Never share in-flight responses.
+_upstream = local()
+_KEEPALIVE_PATHS = frozenset({
+    "/internal/recommendations", "/internal/recommendations/detail", "/internal/screen/reflection",
+})
+
+
+def _take_idle(host):
+    cached = getattr(_upstream, "idle", None)
+    if cached is None:
+        return None
+    _upstream.idle = None
+    owner, address, since, client = cached
+    if (owner == os.getpid() and address == host and perf_counter() - since < 2
+            and client.sock is not None):
+        try:
+            if not select([client.sock], [], [], 0)[0]:
+                client.sock.settimeout(2)
+                return client
+        except (OSError, ValueError):
+            pass
+    client.close()
+    return None
+
+
 def internal_request(path, request_id, context, *, timeout):
     token = Path("/run/secrets/recommendation_token").read_text(encoding="ascii").strip()
     if not token:
         raise ValueError("The recommendation service token is empty")
+    host = settings.RECOMMENDATION_API_HOST
     headers = {"Authorization": f"Bearer {token}", "X-Request-ID": request_id}
-    with closing(HTTPConnection(settings.RECOMMENDATION_API_HOST, timeout=2)) as client:
+    reusable = path in _KEEPALIVE_PATHS
+    client = _take_idle(host) if reusable else None
+    reused = client is not None
+    if client is None:
+        client = HTTPConnection(host, timeout=2)
+    started = perf_counter()
+    try:
         if context:
             headers["Content-Type"] = "application/json"
             client.request("POST", path, body=json.dumps(context), headers=headers)
@@ -114,9 +147,18 @@ def internal_request(path, request_id, context, *, timeout):
         if response.status != 200:
             raise UpstreamRejected(response.status)
         payload = json.load(response)
-    if not isinstance(payload, dict) or payload.get("request_id") != request_id:
-        raise ValueError("Invalid internal API response")
-    return payload
+        if not isinstance(payload, dict) or payload.get("request_id") != request_id:
+            raise ValueError("Invalid internal API response")
+        if reusable and getattr(response, "will_close", True) is False and client.sock is not None:
+            _upstream.idle = (os.getpid(), host, perf_counter(), client)
+            client = None
+        return payload
+    finally:
+        # No automatic replay of an ambiguous POST, especially a coupon claim.
+        if client is not None:
+            client.close()
+        logger.debug("upstream request_id=%s elapsed_ms=%.2f reused=%s",
+                     request_id, (perf_counter() - started) * 1000, reused)
 
 
 def _display_cards(payload, at):
@@ -234,13 +276,21 @@ def recommendations(request):
         if "raw_session_id" in context and sid and writer:
             payload["session_scope"] = session_scope(context, writer, sid)
         if "raw_session_id" in context:
+            display_started = perf_counter()
             _display_cards(payload, display_at)
-        if context.get("request_purpose") == "home_popular":
-            # This independent home shelf displays only usable sale prices.
-            # Keep recommendation feedback/fallback metadata unchanged.
-            payload["items"] = [row for row in payload.get("items", [])
-                                if type(row.get("price")) in (int, float)
-                                and isfinite(row["price"]) and row["price"] > 0]
+            logger.debug("display_cards request_id=%s elapsed_ms=%.2f", request_id,
+                         (perf_counter() - display_started) * 1000)
+        category = context.get("category_key") if context.get("page") == "list" else None
+        if category or context.get("request_purpose") == "home_popular":
+            # The generic fallback can fill a short category ranking with overall
+            # bestsellers. Check the final catalog metadata before showing cards.
+            payload["items"] = [
+                row for row in payload.get("items", [])
+                if type(row.get("price")) in (int, float) and isfinite(row["price"]) and row["price"] > 0
+                and (not category or matches_catalog_category(
+                    row.get("category_code") or str(row.get("category_id") or "unknown"), category,
+                ))
+            ]
             visible = {str(row["item_id"]) for row in payload["items"]}
             payload["recommendations"] = [pid for pid in payload.get("recommendations", [])
                                           if str(pid) in visible]
