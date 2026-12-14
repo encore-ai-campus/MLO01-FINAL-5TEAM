@@ -102,6 +102,21 @@ def claim_training_cutoff(context, selected):
         raise ValueError("Legacy training claim changed; stop without overwriting records")
 
 
+def require_both_preparations(selected):
+    """Link only the two ML groups when they share an Airflow DAG.
+
+    A serial executor does not imply that a failed preparation blocks its
+    sibling. Install both cross-dependencies when the second group is built.
+    """
+    operator = getattr(selected, "operator", None)
+    if operator is None:
+        return  # Direct Python invocation without an Airflow graph.
+    tasks = operator.dag.task_dict
+    if {"conversion_model.prepare", "rec_model.prepare"} <= tasks.keys():
+        tasks["conversion_model.train"].set_upstream(tasks["rec_model.prepare"])
+        tasks["rec_model.relations"].set_upstream(tasks["conversion_model.prepare"])
+
+
 def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):
     """Build one model path. request/audit can be upstream XComs. worker's methods run in the task worker."""
     from airflow.sdk import get_current_context, task, task_group
@@ -232,6 +247,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         selected = prepare(frozen)
         table = relations(frozen, selected) if model == "rec_model" else None
         candidate = train(frozen, selected, table)
+        require_both_preparations(selected)
         return apply(frozen, register(frozen, compare(frozen, candidate)))
 
     return path()

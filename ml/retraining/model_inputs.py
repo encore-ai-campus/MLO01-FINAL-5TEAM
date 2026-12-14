@@ -93,7 +93,12 @@ def assemble(common, request, audit, ref, spec):
 
 def model_run_inputs(request, audit, targets):
     """Do not change the shared snapshot/audit; add only checked model-specific metadata."""
+    from ml.retraining.cutoff_inputs import checked_pair, per_cutoff, verify_attempt
     common = run_inputs(request, audit, targets)
+    if per_cutoff(request):
+        checked_pair(request, audit=audit, targets=targets)
+        verify_attempt(request, audit)
+        return common
     ref = configured_manifest(common["model"])
     if ref is None:
         return common

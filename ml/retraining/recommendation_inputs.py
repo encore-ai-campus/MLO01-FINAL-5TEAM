@@ -166,11 +166,12 @@ class FrozenRecommendationInputs:
     def training_input(self, context):
         from reco.core import FEATURES
         from ml.rec_model.price_policy import PRICE_POLICY
+        from ml.retraining.cutoff_inputs import MODE
         from ml.retraining.recommendation_stages import checked_fit_timing, validate_training_time
         from ml.retraining.steps import development_window
         selected = self._selected_input(context)
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
-        training, validation, split = self.fit_queries(context, selected)
+        training, validation, split = self.fit_queries(context, selected, preflight=context.get("input_mode") == MODE)
         timing = checked_fit_timing(training, validation, instant(split), instant(context["cutoff_utc"]),
                                     FEATURES, PRICE_POLICY, set(self.sample_users(context)))
         validate_training_time(selected, timing)
@@ -295,13 +296,70 @@ class FrozenRecommendationInputs:
                         "browser_purchases": purchased, "interest_batches": batches, "feature_read_at": clock})
         return query
 
-    def fit_queries(self, context, selected):
+    def _check_comparison(self, context, events, rows):
+        """Check the current side of a cutoff comparison before either worker starts."""
+        from math import isfinite
+        from reco.cf import training_bounds
+        from reco.core import FEATURES
+        from ml.rec_model.price_policy import PRICE_POLICY
+        from ml.retraining.recommendation_stages import checked_query, read_booster
+        from ml.retraining.request_replay import RequestReplay
+        from ml.retraining.steps import recommendation_window
+
+        policy = self.spec["publication"]["policy"]
+        weights = policy.get("cf_weights")
+        if (not isinstance(weights, list) or len(weights) != 3
+                or any(type(w) not in (int, float) or not isfinite(w) or w < 0 for w in weights)
+                or not any(weights)):
+            raise ValueError("Expected three nonnegative CF action weights with at least one positive weight")
+        training_bounds(instant(context["cutoff_utc"]), policy)
+
+        bundle = self.spec.get("current_bundle")
+        if (not isinstance(bundle, dict) or bundle.get("version") != context["current_version"]
+                or bundle.get("mode") not in ("rules", "hybrid")
+                or not isinstance(bundle.get("retriever_version"), str)
+                or not bundle["retriever_version"].strip()
+                or bundle["retriever_version"] not in self.spec["relations"]
+                or not bundle.get("ready_at_utc")
+                or (bundle["mode"] == "hybrid" and not isinstance(bundle.get("ranker"), dict))):
+            raise ValueError("Missing or inconsistent current recommendation bundle")
+        if bundle["mode"] == "hybrid" and not {"path", "sha256"} <= bundle["ranker"].keys():
+            raise ValueError("Missing current ranker reference")
+        current = self.current_bundle(context)
+        if current["mode"] == "hybrid":
+            read_booster(Path(current["ranker_path"]), current["ranker_sha256"], FEATURES)
+        version = current["retriever_version"]
+        self.relation(version, context)
+        start, end = (t.timestamp() for t in recommendation_window(context, self.evaluation_period(context)))
+        users = set(self.sample_users(context))
+        replay = RequestReplay(events, policy)
+        ready = None
+        for row in rows:
+            if row["split"] != "evaluation":
+                continue
+            if ready is None:
+                if not self.spec.get("candidate_relation_ready_at_utc"):
+                    raise ValueError("Missing candidate relation readiness")
+                ready = instant(self.spec["candidate_relation_ready_at_utc"])
+                if ready < instant(context["cutoff_utc"]):
+                    raise ValueError("Candidate relation availability precedes cutoff")
+            query = self.query(row, events, version, context, replay=replay)
+            checked_query(query, FEATURES, PRICE_POLICY, users)
+            if not start <= query["as_of"] <= query["truth_final_at"] < end:
+                raise ValueError("Evaluation request or truth outside frozen window")
+            if max(current["ready_at"], ready) >= query["as_of"]:
+                raise ValueError("Recommendation bundle or relation not ready before request")
+
+    def fit_queries(self, context, selected, *, preflight=False):
         from ml.retraining.request_replay import RequestReplay
         if selected != self._selected_input(context):
             raise ValueError("Selected training input changed")
         events = self.history(context)
         partitions = {"training": [], "validation": []}
-        rows = [row for row in self.requests() if row["split"] in partitions]
+        rows = self.requests()
+        if preflight:
+            self._check_comparison(context, events, rows)
+        rows = [row for row in rows if row["split"] in partitions]
         replay = RequestReplay(events, self.spec["publication"]["policy"])
         queries = self.ordered_queries(rows, events, context, replay)
         for row, query in zip(rows, queries):
@@ -387,6 +445,8 @@ class FrozenRecommendationInputs:
                 and evidence.get("checked_at_utc") is not None)
 
 
-def create_inputs():
+def create_inputs(*, manifest=None, output_root=None):
+    if manifest is not None:
+        return FrozenRecommendationInputs(manifest["path"], manifest["sha256"], output_root)
     return FrozenRecommendationInputs(os.environ["ML_RECOMMENDATION_INPUT_MANIFEST"],
         os.environ["ML_RECOMMENDATION_INPUT_SHA256"], os.environ["ML_RETRAINING_OUTPUT_ROOT"])

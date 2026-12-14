@@ -6,11 +6,11 @@ Publication, shared locks and rollback belong to the existing infrastructure wor
 import json
 import os
 import re
-from datetime import datetime
 from pathlib import Path
 
 from ml.conversion_model.storage import digest, read_json, staging_directory
 from ml.retraining import conversion_trial as trial
+from ml.retraining.cutoff_inputs import validate_publication
 from ml.retraining.recommendation_worker import digest_json, factory, pin
 from ml.retraining.steps import conversion_run_decision, run_inputs, training_commit
 
@@ -50,9 +50,11 @@ class ConversionWorker:
             runtime_spec = {**spec, "request": {k: v for k, v in frozen.items() if k != "targets"},
                             "quality_audit": binding["common_audit"]}
         else:
+            from ml.retraining.cutoff_inputs import ENVELOPE, per_cutoff
             expected = run_inputs(spec["request"], spec["quality_audit"], frozen["targets"])
             expected["code_version"] = training_commit(expected)
-            if expected != frozen:
+            source_request = {k: v for k, v in frozen.items() if k not in ENVELOPE} if per_cutoff(frozen) else frozen
+            if expected != source_request:
                 raise ValueError("Conversion spec differs from the common DAG context")
             runtime_spec = spec
         from ml.retraining.frozen_input import source_context
@@ -69,12 +71,12 @@ class ConversionWorker:
                                  confirmations=self.confirmations, visit_close_basis=self.visit_close_basis)
         prepared.context = frozen
         fixed, hashes = trial.baseline_models(spec)
+        if "worker_inputs" in spec:
+            trial.check_comparison_inputs(fixed, prepared.evaluation)
         publication = spec["publication"]
-        version = publication.get("deploy_version")
-        if (not isinstance(version, str) or not re.fullmatch(r"conversion-\d{4}\.\d{2}\.\d{2}-[1-9]\d*", version)
-                or version == frozen["current_version"] or publication.get("feature_version") != prepared.source.input_version):
+        validate_publication("conversion_model", publication, frozen["current_version"])
+        if publication["feature_version"] != prepared.source.input_version:
             raise ValueError("Expected a distinct conversion deploy version with the actual input definition")
-        datetime.strptime(version.split("-")[1], "%Y.%m.%d")
         pin(root / "publication.json", publication)
         pin(root / "baseline.json", hashes)
         selected = {**prepared.evidence, "sample_user_list_sha256": prepared.sample.identity()["user_list_sha256"],
@@ -229,9 +231,21 @@ class ConversionWorker:
         return self.validation.serving_validation_passed(context, candidate, result) is True
 
 
-def create_worker():
+def create_worker(*, manifest=None, output_root=None):
     """Called lazily by ConfiguredWorker inside a task; no DB or registration call."""
     validation = os.environ.get("ML_CONVERSION_VALIDATION_FACTORY")
+    if manifest is not None:
+        from ml.retraining.cutoff_inputs import verified_file
+        from ml.retraining.model_inputs import checked_manifest
+        inputs = checked_manifest(manifest)["worker_inputs"]
+        snapshot = Path(inputs["snapshot"])
+        if not snapshot.is_absolute() or ".." in snapshot.parts:
+            raise ValueError("The cutoff snapshot must use an absolute path")
+        return ConversionWorker(manifest["path"], snapshot, verified_file(inputs["samples"]), output_root,
+            spec_sha256=manifest["sha256"], team_labels=verified_file(inputs["team_labels"]),
+            confirmations=verified_file(inputs["confirmations"]) if "confirmations" in inputs else None,
+            visit_close_basis=os.environ.get("ML_CONVERSION_VISIT_CLOSE_BASIS", "first_closed_second"),
+            validation=factory(validation, manifest=manifest) if validation else None)
     return ConversionWorker(os.environ["ML_CONVERSION_RUN_SPEC"], os.environ["ML_CONVERSION_SNAPSHOT"],
         os.environ["ML_CONVERSION_SAMPLES"], os.environ["ML_RETRAINING_OUTPUT_ROOT"],
         spec_sha256=os.environ["ML_CONVERSION_SPEC_SHA256"], team_labels=os.environ.get("ML_CONVERSION_TEAM_LABELS"),

@@ -257,12 +257,15 @@ class CheckedRecommendationInputs:
         return check_published(context, candidate, self.validation.recommendation_request(context))
 
 
-def create_recommendation_inputs():
+def create_recommendation_inputs(*, manifest=None, output_root=None):
     from ml.retraining.recommendation_inputs import create_inputs
-    return CheckedRecommendationInputs(create_inputs())
+    return CheckedRecommendationInputs(create_inputs(manifest=manifest, output_root=output_root))
 
 
-def create_conversion_validation():
+def create_conversion_validation(*, manifest=None):
+    if manifest is not None:
+        from ml.retraining.model_inputs import checked_manifest
+        return ServiceValidation(checked_manifest(manifest)["service_validation"])
     path = Path(os.environ["ML_CONVERSION_RUN_SPEC"])
     if digest(path) != os.environ["ML_CONVERSION_SPEC_SHA256"]:
         raise ValueError("Purchase run spec changed before service verification")
