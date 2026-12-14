@@ -1,4 +1,4 @@
-"""상품별 브로커 수신 위치를 확보한 뒤에만 구매 수량을 확정한다."""
+"""분석 대상은 상품별 브로커 수신 위치를 확보한 뒤 구매 수량을 확정한다."""
 import json
 from contextlib import contextmanager
 from hashlib import sha256
@@ -89,7 +89,7 @@ local done = redis.call('HGET', KEYS[1], 'completed')
 if done then return done end
 redis.call('HSET', KEYS[1], 'completed', ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
-mark_purchase(KEYS[3], ARGV[4], ARGV[3])
+if ARGV[4] ~= '' then mark_purchase(KEYS[3], ARGV[4], ARGV[3]) end
 if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
 return ARGV[2]
 """
@@ -197,14 +197,14 @@ def reject_purchase(guest, items, store, group, active, token, error, status, de
     run_db_retry(reject, deadline=deadline)
 
 
-def prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
+def prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *, publish=True):
     return run_db_retry(
-        lambda: _prepare(payload, guest, user_id, clock, store, keys, signature, deadline),
+        lambda: _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, publish=publish),
         deadline=deadline,
     )
 
 
-def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
+def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *, publish=True):
     items, mode = payload["items"], payload["mode"]
     ids = [item["product_id"] for item in items]
     with db_budget(deadline):
@@ -254,9 +254,11 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
                 raise PurchaseError("해당 시점의 구매 가능한 상품이 없습니다.", 404)
             if not card["category_id"] or card["source_price"] is None:
                 raise PurchaseError("구매 기록에 필요한 상품 정보가 없습니다.", 422)
-            event = screen_event(item, payload["raw_session_id"])
-            wire = json.dumps(behavior_message(user_id, event, clock, card, "purchase"),
-                              ensure_ascii=False, allow_nan=False)
+            wire = None
+            if publish:
+                event = screen_event(item, payload["raw_session_id"])
+                wire = json.dumps(behavior_message(user_id, event, clock, card, "purchase"),
+                                  ensure_ascii=False, allow_nan=False)
             pk, count = rows.get(pid, (None, 0))
             frozen.append({"card": card, "line_id": pk, "start_quantity": count,
                            "quantity": item["quantity"], "wire": wire})
@@ -327,6 +329,8 @@ def _apply_purchase(guest, items, bundle, store, group, token, deadline):
 
 
 def response_for(receipt):
+    if receipt.get("code") == "purchase_completed":
+        return JsonResponse(receipt)
     return JsonResponse({field: receipt[field] for field in ("checkout_id", "receipts", "complete_url")})
 
 
@@ -463,7 +467,8 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         remaining_seconds(deadline)
         state = reserve(store, keys, signature, payload["mode"])
         if state[0] in ("missing", "recheck"):
-            state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline)
+            state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline,
+                            publish=topic is not None)
         if state[0] == "completed":
             return JsonResponse({"code": "purchase_completed", "checkout_id": checkout_id,
                                  "message": "구매는 완료되었습니다."})
@@ -471,7 +476,20 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
             return response_for(json.loads(state[1]))
         _, token, encoded_bundle = state
         bundle = json.loads(encoded_bundle)
-        purchase_run_id = json.loads(bundle["items"][0]["wire"])["replay_run_id"]
+        # 동의 철회 뒤 재시도나 분석 제외 상태에서 예약한 구매도 다시 발행하지 않는다.
+        first_wire = bundle["items"][0]["wire"]
+        original = json.loads(first_wire) if first_wire else None
+        if topic is None or original is None or original["user_id"] not in (None, user_id):
+            apply_purchase(guest, items, bundle, store, group, token, deadline)
+            receipt = {"code": "purchase_completed", "checkout_id": checkout_id,
+                       "message": "구매는 완료되었습니다."}
+            args = (3, group, keys[1], purchase_marker(raw, clock.run_id), token,
+                    json.dumps(receipt), PURCHASE_SECONDS, "")
+            done = purchase_eval(store, FINISH, args, deadline)
+            if not done:
+                raise ScreenUnavailable
+            return response_for(json.loads(done))
+        purchase_run_id = original["replay_run_id"]
         fields = [f"ack:{i}" for i in range(len(items))]
         receipts = []
         saved_acks = store.hmget(group, fields)
@@ -550,6 +568,7 @@ def load_receipt(guest, raw_session_id, checkout_id):
     except RedisError:
         value = None
     if value:
-        return json.loads(value)
+        receipt = json.loads(value)
+        return receipt if "items" in receipt else None
 
     return None

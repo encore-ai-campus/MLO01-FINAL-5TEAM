@@ -8,6 +8,20 @@ from django.utils import timezone
 CART_QUANTITY_LIMIT = 99
 
 
+class UserAccount(models.Model):
+    login_id = models.CharField(max_length=80, unique=True)
+    password_hash = models.CharField(max_length=128)
+    is_analysis_consented = models.BooleanField(default=False)
+    is_team_test = models.BooleanField(default=False)
+    is_withdrawn = models.BooleanField(default=False)
+    is_deletion_requested = models.BooleanField(default=False)
+    token_hash = models.CharField(max_length=64, null=True, unique=True)
+    expires_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = '"web"."user_account"'
+
+
 class Product(models.Model):
     id = models.SlugField(primary_key=True)
     catalog_id = models.BigIntegerField(unique=True)

@@ -1768,3 +1768,31 @@ test("CSRF 갱신 중 세션이 바뀌면 옛 행동을 재전송하지 않는�
     assert.equal(app.state().rejected, 0);
   } finally { tab.close(); }
 });
+
+test("분석 제외 계정은 상세 조회·담기 행동을 보내지 않고 장바구니만 저장한다", async () => {
+  const app = sharedBrowser(body => ({event_id: body.event_id, replayed: false, cart: {revision: 1}}));
+  const page = app.page({screen: "detail", dataset: {
+    authState: "auth", analysisDisabled: "true", cartBehaviorUrl: "/api/behavior/cart/",
+  }});
+  try {
+    const saved = await page.behavior.addCart({event_id: randomUUID(), product_id: "1003461"}, true);
+    assert.equal(saved.cart.revision, 1);
+    assert.equal((await page.behavior.queueState()).pending, 0);
+    assert.deepEqual(app.calls.map(row => row.url), ["/api/cart/add/"]);
+  } finally {
+    page.close();
+  }
+});
+
+test("로그인 상태를 확인할 수 없는 화면은 이전 로그인 대기열을 초기화하지 않는다", async () => {
+  const app = sharedBrowser(ack);
+  const signedIn = app.page({dataset: {authState: "auth"}});
+  await signedIn.window.Deskroom.queueScopeReady;
+  const before = app.scope();
+  signedIn.close();
+  const outage = app.page({dataset: {authState: undefined, analysisDisabled: "true"}});
+  await outage.window.Deskroom.queueScopeReady;
+  assert.equal(app.scope().generation, before.generation);
+  assert.equal(app.scope().auth_state, "auth");
+  outage.close();
+});

@@ -10,6 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from redis.exceptions import RedisError
 
+from .accounts import realtime_allowed
 from .projection import redis_client
 from .recommendations import UpstreamRejected, internal_request, screen_inputs, session_scope
 from .replay_clock import ReplayClockUnavailable, read_clock
@@ -73,6 +74,8 @@ def reflection(request):
         return api_error("행동 수신 확인 값을 확인해 주세요.", 400)
 
     result = {"status": "unavailable", "session_scope": None, "coupon_token": None}
+    if not realtime_allowed(request):
+        return JsonResponse(result)
     try:
         query = _clock_and_query(request, fields)
         if fields.get("page") != "detail" and not _marker_clear(query):
@@ -100,6 +103,8 @@ def reflection(request):
 @require_POST
 @never_cache
 def coupon(request):
+    if not realtime_allowed(request):
+        return api_error("쿠폰을 확인할 수 없습니다.", 403)
     try:
         fields = _page(request)
         proof = request.headers.get("X-Coupon-Context") or ""
