@@ -43,10 +43,11 @@ class TestExperimentOrder(unittest.TestCase):
         self.client.tracking_uri = 'http://unit-test.invalid'
         self.client.get_registered_model.side_effect = lambda *a: SimpleNamespace(tags={}, aliases=dict(self.aliases))
         self.client.create_experiment.side_effect = self.create_experiment
+        self.client.get_experiment_by_name.return_value = SimpleNamespace(experiment_id='experiment')
         self.client.create_run.side_effect = self.create_run
-        self.client.get_run.return_value = SimpleNamespace(
-            data=SimpleNamespace(tags={'trial_id': 'test'}, metrics=self.receipt['metrics']),
-            info=SimpleNamespace(artifact_uri='file:///unit-test'))
+        self.client.search_runs.return_value = []
+        self.client.log_metric.side_effect = lambda run, key, value: self.run.data.metrics.update({key: value})
+        self.client.set_terminated.side_effect = lambda run, status='FINISHED': setattr(self.run.info, 'status', status)
         self.version = SimpleNamespace(version='1', run_id='run', tags=registry.tags_for('conversion_model', self.receipt))
         self.client.get_model_version_by_alias.return_value = self.version
         self.client.set_registered_model_alias.side_effect = lambda name, alias, value: self.aliases.update({alias: value})
@@ -55,6 +56,7 @@ class TestExperimentOrder(unittest.TestCase):
             self.stack.enter_context(patch('mlflow.' + name, return_value=self.client.tracking_uri))
         self.stack.enter_context(patch.object(registry, 'candidate_lock', return_value=ExitStack()))
         self.ready = self.stack.enter_context(patch.object(registry, 'ready_model_version', return_value=None))
+        self.real_submit = registry.submit_model_version
         self.submit = self.stack.enter_context(patch.object(registry, 'submit_model_version', return_value=self.version))
         self.stack.enter_context(patch.object(registry, 'check_registered_artifacts', return_value=self.score))
 
@@ -84,7 +86,13 @@ class TestExperimentOrder(unittest.TestCase):
 
     def create_run(self, experiment_id, **kw):
         self.order.append('run')
-        return SimpleNamespace(info=SimpleNamespace(run_id='run'))
+        self.run = SimpleNamespace(data=SimpleNamespace(tags=dict(kw['tags']), metrics={}),
+                                   info=SimpleNamespace(run_id='run', experiment_id=experiment_id,
+                                                        artifact_uri='file:///unit-test',
+                                                        lifecycle_stage='active', status='RUNNING'))
+        self.client.get_run.return_value = self.run
+        self.client.search_runs.return_value = [self.run]
+        return self.run
 
     def call_cli(self, shared=True):
         (self.folder / 'receipt.json').write_bytes(registry.encode(self.receipt))
@@ -176,6 +184,209 @@ class TestExperimentOrder(unittest.TestCase):
         self.assertEqual(first, second)
         self.client.create_experiment.assert_not_called()
         self.client.create_run.assert_not_called()
+
+    def test_ready_version_requires_matching_experiment_and_reservation(self):
+        self.call_cli()
+        self.ready.return_value = self.version
+        key = next(k for k in self.objects if k.endswith('/registration/run.json'))
+        for reservation in (None, b'{}'):
+            with self.subTest(reservation=reservation), patch.dict(self.objects):
+                if reservation is None:
+                    del self.objects[key]
+                else:
+                    self.objects[key] = reservation
+                before = dict(self.objects)
+                with self.assertRaisesRegex(ValueError, 'run reservation'):
+                    self.call_cli()
+                self.assertEqual(self.objects, before)
+        with patch.object(self.run.info, 'experiment_id', 'different'):
+            with self.assertRaisesRegex(ValueError, 'provenance differs'):
+                self.call_cli()
+        for experiment in (None, SimpleNamespace(experiment_id='different')):
+            self.client.get_experiment_by_name.return_value = experiment
+            with self.assertRaisesRegex(ValueError, 'experiment not found|run reservation'):
+                self.call_cli()
+        self.client.create_experiment.assert_called_once()
+        self.client.create_run.assert_called_once()
+        self.client.set_registered_model_alias.assert_called_once()
+        self.submit.assert_called_once()
+
+    def test_worker_never_reuses_a_version_from_another_experiment(self):
+        def register(experiment):
+            return registry.register_trial(self.s3, 'unit-bucket', 'test', self.client, experiment,
+                                           'conversion_model', self.folder, self.receipt, shared=True)
+
+        original = register('worker')
+        self.ready.return_value = self.version
+        self.assertEqual(register('worker'), original)
+        with self.assertRaisesRegex(ValueError, 'run reservation'):
+            register('other')
+        self.client.get_experiment_by_name.assert_not_called()
+        self.client.create_run.assert_called_once()
+        self.submit.assert_called_once()
+
+    def test_finished_run_must_match_every_provenance_tag(self):
+        self.call_cli()
+        self.ready.return_value = self.version
+        saved = dict(self.objects)
+        for key in (*registry.REQUIRED_TAGS, 'trial_id', 'receipt_sha256', 'bundle_sha256'):
+            with self.subTest(tag=key), patch.dict(self.run.data.tags, {key: 'different'}):
+                with self.assertRaisesRegex(ValueError, 'provenance differs'):
+                    self.call_cli()
+        self.assertEqual(self.objects, saved)
+        self.client.create_run.assert_called_once()
+        self.client.set_registered_model_alias.assert_called_once()
+        self.submit.assert_called_once()
+
+    def test_only_legacy_finished_run_can_lack_both_hash_tags(self):
+        first = self.call_cli()
+        self.ready.return_value = self.version
+        for key in ('receipt_sha256', 'bundle_sha256'):
+            del self.run.data.tags[key]
+            with self.assertRaisesRegex(ValueError, 'provenance differs'):
+                self.call_cli()
+        # Older registrations have the required tags and artifacts, but no run reservation.
+        del self.objects[next(k for k in self.objects if k.endswith('/registration/run.json'))]
+        legacy = dict(self.run.data.tags)
+        self.assertEqual(self.call_cli(), first)
+        self.assertEqual(self.run.data.tags, legacy)
+        self.run.info.status = 'FAILED'
+        with self.assertRaisesRegex(ValueError, 'provenance differs'):
+            self.call_cli()
+        self.client.create_run.assert_called_once()
+        self.submit.assert_called_once()
+
+    def test_lost_run_creation_reply_reuses_the_same_run(self):
+        def create_then_disconnect(*args, **kwargs):
+            self.create_run(*args, **kwargs)
+            raise TimeoutError
+
+        self.client.create_run.side_effect = create_then_disconnect
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        self.assertEqual(self.call_cli()['run_id'], 'run')
+        self.client.create_run.assert_called_once()
+        self.submit.assert_called_once()
+
+    def test_unconfirmed_run_creation_never_creates_twice(self):
+        self.client.create_run.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        with self.assertRaisesRegex(RuntimeError, 'creation is unresolved'):
+            self.call_cli()
+        self.client.create_run.assert_called_once()
+        self.submit.assert_not_called()
+
+    def test_lost_artifact_upload_reuses_run_and_metrics(self):
+        self.client.log_artifacts.side_effect = [TimeoutError, None]
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        self.assertEqual(self.run.info.status, 'FAILED')
+        self.assertEqual(self.call_cli()['run_id'], 'run')
+        self.assertEqual(self.run.info.status, 'FINISHED')
+        self.client.create_run.assert_called_once()
+        self.client.log_metric.assert_called_once_with('run', 'ap', .23)
+        self.submit.assert_called_once()
+
+    def test_conflicting_or_ambiguous_run_stops_before_reuse(self):
+        self.client.log_artifacts.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        self.client.search_runs.return_value = [self.run, self.run]
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            self.call_cli()
+        self.client.search_runs.return_value = [self.run]
+        self.run.data.metrics['ap'] = .1
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            self.call_cli()
+        self.run.data.metrics['ap'] = .23
+        self.run.data.tags['receipt_sha256'] = '0'*64
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            self.call_cli()
+        self.client.create_run.assert_called_once()
+        self.client.log_artifacts.assert_called_once()
+        self.submit.assert_not_called()
+
+    def test_lost_version_creation_reply_finishes_original_run(self):
+        def create_then_disconnect(*args, **kwargs):
+            self.ready.return_value = self.version
+            raise TimeoutError
+
+        self.submit.side_effect = self.real_submit
+        self.client.create_model_version.side_effect = create_then_disconnect
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        self.assertEqual(self.run.info.status, 'FAILED')
+        self.assertEqual(self.call_cli()['mlflow_version'], '1')
+        self.assertEqual(self.run.info.status, 'FINISHED')
+        self.client.create_run.assert_called_once()
+        self.client.create_model_version.assert_called_once()
+        self.client.log_artifacts.assert_called_once()
+
+    def test_unconfirmed_version_creation_keeps_reservation(self):
+        self.submit.side_effect = self.real_submit
+        self.client.create_model_version.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.call_cli()
+        saved = dict(self.objects)
+        with self.assertRaisesRegex(RuntimeError, 'registration is unresolved'):
+            self.call_cli()
+        self.assertEqual(self.objects, saved)
+        self.client.create_run.assert_called_once()
+        self.client.create_model_version.assert_called_once()
+        self.client.log_artifacts.assert_called_once()
+        self.client.set_registered_model_alias.assert_not_called()
+
+    def test_failed_status_update_does_not_hide_authorization_failure(self):
+        self.client.log_artifacts.side_effect = PermissionError
+        self.client.set_terminated.side_effect = TimeoutError
+        with self.assertRaises(PermissionError):
+            self.call_cli()
+        self.submit.assert_not_called()
+
+    def test_registration_retry_checks_both_failures(self):
+        import sys
+        from ml.retraining.retry_policy import run_registration_task
+
+        class Stop(Exception):
+            pass
+
+        worker = SimpleNamespace(register_candidate=lambda *_: self.call_cli())
+        timeout = self.ClientError({'Error': {'Code': 'RequestTimeout'}}, 'PutObject')
+        for upload, cleanup, expected in ((timeout, PermissionError, Stop),
+                                          (TimeoutError, PermissionError, Stop),
+                                          (PermissionError, TimeoutError, Stop),
+                                          (TimeoutError, TimeoutError, TimeoutError)):
+            self.client.log_artifacts.side_effect = upload
+            self.client.set_terminated.side_effect = cleanup
+            with self.subTest(upload=upload, cleanup=cleanup), patch.dict(
+                    sys.modules, {'airflow.sdk.exceptions': SimpleNamespace(AirflowFailException=Stop)}):
+                with self.assertRaises(expected):
+                    run_registration_task(worker, {}, 'candidate')
+        self.submit.assert_not_called()
+        self.client.create_run.assert_called_once()
+        self.client.set_registered_model_alias.assert_not_called()
+
+    def test_recommendation_worker_retry_uses_same_run_and_metric_name(self):
+        receipt = dict(self.receipt, deploy_version='rec-2026.12.04-1', metrics={'recall@10': .5})
+        relation = dict(train_cutoff_at=receipt['train_cutoff_at'], data_cutoff_at='2019-10-21T00:00:00Z')
+        self.version.tags = registry.tags_for('rec_model', receipt)
+        self.client.log_artifacts.side_effect = [TimeoutError, None]
+        self.stack.enter_context(patch.object(registry, 'training_files', side_effect=lambda *a, **kw: ({}, {})))
+        self.stack.enter_context(patch.object(registry, 'read_trial'))
+        self.stack.enter_context(patch.object(registry, 'probe_score', return_value=self.score))
+
+        def register():
+            return registry.register_trial(self.s3, 'unit-bucket', 'test', self.client, 'worker-experiment',
+                                           'rec_model', self.folder, receipt, shared=True, relation=relation,
+                                           relation_status=lambda value: value == relation)
+
+        with self.assertRaises(TimeoutError):
+            register()
+        self.assertEqual(register()['models_uri'], 'models:/rec_recommendation/1')
+        self.client.log_metric.assert_called_once_with('run', 'recall_at_10', .5)
+        self.client.create_run.assert_called_once()
+        self.submit.assert_called_once()
 
     def test_existing_experiment_is_reused(self):
         from mlflow.protos.databricks_pb2 import RESOURCE_ALREADY_EXISTS

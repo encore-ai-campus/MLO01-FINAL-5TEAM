@@ -105,6 +105,17 @@ class ServiceValidationTests(unittest.TestCase):
                 self.assertFalse(self.check())
             self.metadata = original
 
+    def test_unreadable_current_pointer_propagates_on_both_reads(self):
+        for first in (True, False):
+            for error in (json.JSONDecodeError("invalid pointer", "{", 1),
+                          UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid pointer")):
+                with self.subTest(first=first, error=type(error).__name__):
+                    self.publisher.current.side_effect = [error] if first else [self.current, error]
+                    with self.assertRaises(RuntimeError) as raised:
+                        self.check()
+                    self.assertIs(raised.exception.__cause__, error)
+                    self.publisher.release_owned_candidate.assert_not_called()
+
     def test_current_version_change_during_verification_defers(self):
         self.publisher.current.side_effect = [self.current, {**self.current, "conversion_model_version": "changed"}]
         self.assertFalse(self.check())

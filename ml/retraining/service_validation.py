@@ -1,5 +1,6 @@
 """Read-only pre-publication candidate checks through existing bundle interfaces."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -11,13 +12,32 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from ml.conversion_model.storage import digest, read_json
 
 
+@contextmanager
+def local_evidence():
+    """Defer broken local inputs without swallowing publisher read failures."""
+    try:
+        yield
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError("Invalid local service evidence JSON") from error
+
+
+def _current_pointer(publisher):
+    # Do not let the validation handler turn an unreadable service pointer into a defer.
+    try:
+        return publisher.current()
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise RuntimeError("Cannot decode current.json during service validation") from error
+
+
 def checked_json(artifact):
     if not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"}:
         raise ValueError("Expected an evidence path and SHA-256")
     path = Path(artifact["path"])
-    if digest(path) != artifact["sha256"]:
+    payload = path.read_bytes()
+    if sha256(payload).hexdigest() != artifact["sha256"]:
         raise ValueError("Service evidence checksum differs")
-    value = read_json(path)
+    with local_evidence():
+        value = json.loads(payload.decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError("Expected a service evidence object")
     return value
@@ -85,6 +105,18 @@ class ServiceValidation:
     def live_feature_version(self, context):
         return self.runtime(context)["live_feature_version"]
 
+    def recommendation_request(self, context):
+        """Require the real request from this run's verified probe, never a synthetic session."""
+        from ml.retraining.recommendation_health import validate_request
+        record = checked_json(self.settings["probe_inputs"])
+        if (context["model"] != "rec_model" or record.get("model") != context["model"]
+                or record.get("run_id") != context["run_id"]
+                or record.get("feature_version") != self.live_feature_version(context)):
+            raise ValueError("Recommendation probe belongs to another run or feature version")
+        payload = record.get("post_switch_request")
+        validate_request(payload, context.get("replay_run_id"))
+        return payload
+
     def model(self, publisher, pointer):
         if self._loader is not None:
             return self._loader(pointer)
@@ -142,7 +174,7 @@ class ServiceValidation:
                 "score_sha256": sha256(values.astype("<f8").tobytes()).hexdigest()}
 
     def serving_validation_passed(self, context, candidate, registration):
-        """False preserves defer; publication and post-switch HTTP checks stay with infra."""
+        """Validate before publication. The ML apply task checks the live response after promotion."""
         from mlops.model_versions import feature
         version_field = context["model"] + "_version"
         self.last_result = {"run_id": context["run_id"], "model": context["model"],
@@ -154,7 +186,7 @@ class ServiceValidation:
             runtime = self.runtime(context)
             publisher = self.publisher(context)
             self.last_result["stage"] = "current_service"
-            current = publisher.current()
+            current = _current_pointer(publisher)
             meta = self._metadata()
             if not isinstance(current, dict) or not isinstance(meta, dict):
                 raise ValueError("Expected current pointer and API metadata objects")
@@ -186,7 +218,7 @@ class ServiceValidation:
             self.last_result["stage"] = "candidate_prediction"
             observed = self.probe(context, self.model(publisher, pointer))
             self.last_result["stage"] = "current_recheck"
-            if (publisher.current() != current or self._metadata() != meta
+            if (_current_pointer(publisher) != current or self._metadata() != meta
                     or self.runtime(context) != runtime):
                 raise ValueError("Current service or runtime input changed during verification")
             self.last_result.update(status="pass", stage="completed", live_feature_version=runtime["live_feature_version"],
@@ -216,7 +248,13 @@ class CheckedRecommendationInputs:
     def serving_validation_passed(self, context, candidate, registration):
         self.source.bound(context)
         self.source.verify_inputs(context)
+        self.validation.recommendation_request(context)
         return self.validation.serving_validation_passed(context, candidate, registration)
+
+    def published_recommendation_passed(self, context, candidate):
+        from ml.retraining.recommendation_health import check_published
+        self.source.bound(context)
+        return check_published(context, candidate, self.validation.recommendation_request(context))
 
 
 def create_recommendation_inputs():

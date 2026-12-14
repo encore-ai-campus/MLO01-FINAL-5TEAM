@@ -177,7 +177,7 @@ class RecommendationWorker:
         # immutable export on a retry. No data-pipeline source is changed here.
         export = Path(self.inputs.build_relations(context, selected, root / "relations"))
         from ml.rec_model.relation_provenance import read_generation_report, relation_times
-        from ml.rec_model.load_postgres_relations import load_relations
+        from ml.retraining.retry_policy import load_verified_export
         from ml.trial_registry import verify_relation
         manifest = json.loads((export / "manifest.json").read_bytes())
         generation = read_generation_report(export)
@@ -190,9 +190,7 @@ class RecommendationWorker:
         if any(identity["checksums"][k] != manifest["checksums"][k] for k in identity["checksums"]):
             raise ValueError("Relation export checksum mismatch")
         pin(root / "relation-source.json", identity)
-        import psycopg
-        with psycopg.connect(os.environ["REC_POSTGRES_DSN"], connect_timeout=10) as connection:
-            check = load_relations(connection, export)
+        check = load_verified_export(export)
         relation = verify_relation(manifest, check, generation)
         pin(root / "relation.json", relation)
         return relation["retriever_version"]
@@ -290,6 +288,10 @@ class RecommendationWorker:
         return None
 
     def register_candidate(self, context, candidate):
+        # ConfiguredWorker exposes a dispatcher even for file-only adapters.
+        if not callable(getattr(self.inputs, "published_recommendation_passed", None)):
+            from ml.retraining.retry_policy import MissingRecommendationProbe
+            raise MissingRecommendationProbe
         bundle, receipt, relation = self.registration_inputs(context, candidate)
         import boto3
         import mlflow
@@ -313,13 +315,14 @@ class RecommendationWorker:
         return value
 
     def serving_validation_passed(self, context, candidate):
-        root, _ = self.identity(context, candidate)
-        publication = json.loads((root / "publication.json").read_bytes())
-        # Missing actual service evidence is a defer, not a success or an invented version.
-        if publication["feature_version"] != self.inputs.live_feature_version(context):
-            return False
-        result = json.loads((root / "registration-result.json").read_bytes())
-        if result.get("rec_model_version") != candidate:
+        from ml.retraining.service_validation import local_evidence
+        with local_evidence():
+            root, _ = self.identity(context, candidate)
+            publication = json.loads((root / "publication.json").read_bytes())
+            if publication["feature_version"] != self.inputs.live_feature_version(context):
+                return False
+            result = json.loads((root / "registration-result.json").read_bytes())
+        if not isinstance(result, dict) or result.get("rec_model_version") != candidate:
             raise ValueError("Serving validation refers to a different registered candidate")
         # Use the service pointer, not the offline comparison bundle or the
         # proposed feature definition, as evidence of what is currently active.
@@ -346,9 +349,17 @@ class RecommendationWorker:
             return False
         if current_feature != publication["feature_version"]:
             return False
-        relation = json.loads((root / "relation.json").read_bytes())
+        # A file-only preflight cannot confirm the live response after promotion.
+        if not callable(getattr(self.inputs, "published_recommendation_passed", None)):
+            return False
+        with local_evidence():
+            relation = json.loads((root / "relation.json").read_bytes())
         return self.inputs.serving_validation_passed(context, candidate,
             {**result, "retriever_version": relation["retriever_version"]}) is True
+
+    def published_recommendation_passed(self, context, candidate):
+        self.identity(context, candidate)
+        return self.inputs.published_recommendation_passed(context, candidate)
 
 
 def factory(spec):
@@ -361,7 +372,7 @@ def factory(spec):
 class ConfiguredWorker:
     """Construct dependencies only inside a task, never while Airflow parses the DAG."""
     METHODS = {"training_input", "build_relations", "train", "compare", "register_candidate",
-               "serving_validation_passed", "live_feature_version"}
+               "serving_validation_passed", "live_feature_version", "published_recommendation_passed"}
 
     def __init__(self, input_factory, output_root, conversion_factory=None):
         self.input_factory, self.output_root, self.conversion_factory = input_factory, output_root, conversion_factory

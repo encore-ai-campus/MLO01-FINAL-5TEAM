@@ -59,6 +59,9 @@ class SyntheticWorker:
     def serving_version_is_healthy(self, context, candidate):
         return self.case != "rollback"
 
+    def published_recommendation_passed(self, context, candidate):
+        return self.case == "replace"
+
     def rollback(self, context, candidate, previous):
         assert self.case == "rollback" and previous == "synthetic-before"
 

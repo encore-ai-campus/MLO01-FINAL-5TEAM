@@ -162,6 +162,7 @@ class ExistingObjectConflict(ValueError):
 
 
 def put_once(s3, bucket, key, data):
+    """Verify immutable bytes and return whether this call created the object."""
     try:
         s3.put_object(Bucket=bucket, Key=key, Body=data, IfNoneMatch='*')
         created = True
@@ -173,6 +174,7 @@ def put_once(s3, bucket, key, data):
         if created:
             raise ValueError(f'S3 readback differs after write: {key}')
         raise ExistingObjectConflict(f'Existing S3 object differs: {key}')
+    return created
 
 
 def read_trial(s3, bucket, pointer, relation_status=None):
@@ -298,6 +300,45 @@ def candidate_lock(bucket, registry_name, trial_id):
         yield
 
 
+def optional_object(s3, bucket, key):
+    try:
+        return object_bytes(s3, bucket, key)[0]
+    except s3.exceptions.ClientError as exc:
+        if exc.response['Error']['Code'] not in ('NoSuchKey', '404', 'NotFound'):
+            raise
+        return None
+
+
+def _run_reservation(experiment_id, tags):
+    return encode({'experiment_id': experiment_id, 'tags': tags})
+
+
+def registration_run(s3, bucket, prefix, client, experiment_id, tags, metrics):
+    """Reuse an interrupted run. An uncertain create must never issue another create."""
+    from mlflow.entities import ViewType
+
+    query = f"tags.trial_id = '{tags['trial_id']}' AND tags.deploy_version = '{tags['deploy_version']}'"
+    runs = client.search_runs([experiment_id], query, run_view_type=ViewType.ALL, max_results=2)
+    if len(runs) > 1 or getattr(runs, 'token', None):
+        raise ValueError('Ambiguous MLflow registration runs')
+    key = f'{prefix}/registration/run.json'
+    reservation = _run_reservation(experiment_id, tags)
+    if runs:
+        run = runs[0]
+        if (run.info.experiment_id != experiment_id or run.info.lifecycle_stage != 'active'
+                or run.info.status not in ('RUNNING', 'FAILED')
+                or any(run.data.tags.get(k) != v for k, v in tags.items())
+                or any(metrics.get(k) != v for k, v in run.data.metrics.items())):
+            raise ValueError('Interrupted registration run differs from the supplied evidence')
+        # The original run must already own the reservation. Never adopt a similar run.
+        if optional_object(s3, bucket, key) != reservation:
+            raise ValueError('MLflow run reservation differs from the supplied evidence')
+        return run
+    if not put_once(s3, bucket, key, reservation):
+        raise RuntimeError('MLflow run creation is unresolved. Check the reservation and MLflow before retrying.')
+    return client.create_run(experiment_id, tags=tags)
+
+
 def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, receipt, *, relation=None,
                    relation_status=None, shared=False, report_bytes=None, experiment_name=None):
     """Publish a verified trial pointer and candidate under the selected registry ownership policy."""
@@ -347,10 +388,15 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
     expected_files = {**files, 'training-receipt.json': encode(receipt), 'MLmodel': encode({'flavors': {
         'team_service_bundle': {'model': registry_name, 'entrypoint': entry, 'sha256': manifest['bundle_sha256']}}})}
     version = ready_model_version(client, registry_name, manifest['bundle_sha256'], match_tags=scope)
+    metrics = registry_metrics(receipt['metrics'])
+    run_tags = {**tags, 'trial_id': trial_id, 'bundle_sha256': manifest['bundle_sha256'],
+                'receipt_sha256': digest(expected_files['training-receipt.json'])}
     candidate = original_aliases.get('candidate')
     if candidate is not None and (version is None or candidate != str(version.version)):
         raise ValueError('A different candidate already awaits review')
     if version is None:
+        if optional_object(s3, bucket, f'{prefix}/registration/{registry_name}.json') is not None:
+            raise RuntimeError('MLflow registration is unresolved. Check the version reservation before retrying.')
         # Resolve the experiment only after immutable writes and candidate checks.
         # A conflicting conditional S3 write must not leave an empty experiment.
         if experiment_id is None:
@@ -360,11 +406,12 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
                 if exc.error_code != 'RESOURCE_ALREADY_EXISTS':
                     raise
                 experiment_id = client.get_experiment_by_name(experiment_name).experiment_id
-        run = client.create_run(experiment_id, tags={**tags, 'trial_id': trial_id})
+        run = registration_run(s3, bucket, prefix, client, experiment_id, run_tags, metrics)
         run_id = run.info.run_id
         try:
-            for key, value in registry_metrics(receipt['metrics']).items():
-                client.log_metric(run_id, key, value)
+            for key, value in metrics.items():
+                if key not in run.data.metrics:
+                    client.log_metric(run_id, key, value)
             with TemporaryDirectory() as folder:
                 out = Path(folder)
                 for key, data in expected_files.items():
@@ -373,13 +420,33 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
             source = client.get_run(run_id).info.artifact_uri.rstrip('/') + '/model'
             version = submit_model_version(s3, bucket, manifest, client, registry_name, source,
                                            tags={**tags, **scope}, run_id=run_id, match_tags=scope)
-        except Exception:
-            client.set_terminated(run_id, status='FAILED')
+            if version.run_id != run_id:
+                raise ValueError('Registered version belongs to another MLflow run')
+        except Exception as error:
+            try:
+                client.set_terminated(run_id, status='FAILED')
+            except Exception as termination_error:
+                raise error from termination_error
             raise
-        client.set_terminated(run_id)
+    elif experiment_id is None:
+        # A ready version must belong to the named experiment. Never create one on this path.
+        experiment = client.get_experiment_by_name(experiment_name)
+        if experiment is None:
+            raise ValueError('Registered trial experiment not found')
+        experiment_id = experiment.experiment_id
     recorded = client.get_run(version.run_id)
-    if (any(version.tags.get(k) != v for k, v in tags.items()) or recorded.data.metrics != registry_metrics(receipt['metrics'])
-            or recorded.data.tags.get('trial_id') != trial_id):
+    reservation = optional_object(s3, bucket, f'{prefix}/registration/run.json')
+    # Before run reservations, completed runs carried only the common tags and trial ID.
+    if (recorded.info.status == 'FINISHED'
+            and not {'bundle_sha256', 'receipt_sha256'}.intersection(recorded.data.tags)
+            and reservation is None):
+        run_tags = {**tags, 'trial_id': trial_id}
+    elif reservation != _run_reservation(experiment_id, run_tags):
+        raise ValueError('Registered trial provenance differs from the run reservation')
+    if (recorded.info.experiment_id != experiment_id or recorded.info.lifecycle_stage != 'active'
+            or recorded.data.metrics != metrics
+            or any(version.tags.get(k) != v for k, v in tags.items())
+            or any(recorded.data.tags.get(k) != v for k, v in run_tags.items())):
         raise ValueError('Registered trial provenance differs from the supplied evidence')
     manifest['mlflow_version'] = str(version.version)
     manifest['transition_id'] = digest(encode(manifest))
@@ -388,6 +455,11 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
     score = check_registered_artifacts(client, uri, name, expected_files)
     if not math.isfinite(score) or score != probe_score(name, stored):
         raise ValueError('Registered model prediction differs from the trial bundle')
+    if recorded.info.status != 'FINISHED':
+        # The server may have registered a READY version before the worker lost the reply.
+        if recorded.info.status not in ('RUNNING', 'FAILED'):
+            raise ValueError('Cannot resume an unrelated MLflow registration run')
+        client.set_terminated(version.run_id)
     guard = candidate_lock(bucket, registry_name, trial_id) if shared else nullcontext()
     with guard:
         aliases = alias_versions(client.get_registered_model(registry_name))
@@ -396,12 +468,8 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
             raise RuntimeError('Registry aliases changed during verification')
         completion_key = f'{root}/candidate-verified.json'
         completion = encode({'models_uri': uri, 'transition_id': manifest['transition_id']})
-        try:
-            previous, _ = object_bytes(s3, bucket, completion_key)
-        except s3.exceptions.ClientError as exc:
-            if exc.response['Error']['Code'] not in ('NoSuchKey', '404', 'NotFound'):
-                raise
-        else:
+        previous = optional_object(s3, bucket, completion_key)
+        if previous is not None:
             if previous != completion or aliases.get('candidate') != manifest['mlflow_version']:
                 raise ValueError('Completed trial candidate was changed or released')
         if production_before == manifest['mlflow_version']:

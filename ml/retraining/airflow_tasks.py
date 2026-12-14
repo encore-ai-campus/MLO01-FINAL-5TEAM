@@ -134,7 +134,8 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('relations')
         def relations(context, selected):
-            return worker.build_relations(context, selected)
+            from ml.retraining.retry_policy import run_relation_task
+            return run_relation_task(worker, context, selected)
 
         @task
         @record_stage('train')
@@ -166,7 +167,18 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @record_stage('register')
         def register(context, result):
             if result["decision"] == "candidate":
-                worker.register_candidate(context, result["candidate"])
+                from ml.retraining.retry_policy import MissingRecommendationProbe, run_registration_task
+                try:
+                    if model == "rec_model" and not callable(getattr(worker, "published_recommendation_passed", None)):
+                        raise MissingRecommendationProbe
+                    run_registration_task(worker, context, result["candidate"])
+                except MissingRecommendationProbe:
+                    print("ML_SERVICE_CHECK " + json.dumps({
+                        "run_id": context["run_id"], "model": model,
+                        "candidate_version": result["candidate"], "status": "defer",
+                        "stage": "register", "reason": "missing_recommendation_probe",
+                    }, sort_keys=True))
+                    return {**result, "decision": "defer"}
             return result
 
         @task(retries=2, retry_delay=10)
@@ -180,7 +192,11 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             # A successful offline decision makes a candidate eligible for validation.
             try:
                 passed = worker.serving_validation_passed(context, candidate) is True
-            except (KeyError, TypeError, ValueError, OSError) as error:
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # Local evidence decoding is handled at its source. The publisher
+                # may be reading current.json after a committed switch.
+                raise
+            except (KeyError, TypeError, ValueError, FileNotFoundError) as error:
                 # Evidence can fail before the service adapter is entered (or
                 # while a configured worker is constructed). Do not publish;
                 # release only this run's candidate through the existing owner guard.
@@ -197,8 +213,15 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
             # The publisher verifies the expected old version and is retry-safe for this run ID.
             previous = worker.switch(context, candidate)
             try:
-                if worker.serving_version_is_healthy(context, candidate) is True:
-                    return "switched"
+                healthy = worker.serving_version_is_healthy(context, candidate) is True
+                if healthy:
+                    if model != "rec_model":
+                        return "switched"
+                    # An apply retry may resume an already committed promotion
+                    # with a different worker. Missing proof requires rollback.
+                    probe = getattr(worker, "published_recommendation_passed", None)
+                    if callable(probe) and probe(context, candidate) is True:
+                        return "switched"
             except Exception:
                 worker.rollback(context, candidate, previous)
                 raise
