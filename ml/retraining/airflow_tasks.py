@@ -12,12 +12,10 @@ from ml.retraining.steps import (
 )
 
 
-def _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay):
-    """Read an independently published, exact approval; never mint or migrate it."""
+def legacy_replay_approval(key, raw, frozen, selected, replay):
+    """Build the exact immutable object shared by the offline command and the worker."""
     from ml.conversion_model.models.logistic.bundle_registry import encode
-    from ml.trial_registry import object_bytes
 
-    raw, _ = object_bytes(client, bucket, key)
     legacy = json.loads(raw)
     if (not isinstance(legacy, dict) or set(legacy) != {"request", "selection"}
             or not isinstance(legacy["request"], dict) or not isinstance(legacy["selection"], dict)):
@@ -37,6 +35,15 @@ def _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay)
         "replay_run_id": replay, "run_id": frozen["run_id"],
         "request_selection_sha256": sha256(encode({"request": frozen, "selection": selected})).hexdigest(),
     })
+    return approval_key, expected
+
+
+def _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay):
+    """Read an independently published, exact approval; never mint or migrate it."""
+    from ml.trial_registry import object_bytes
+
+    raw, _ = object_bytes(client, bucket, key)
+    approval_key, expected = legacy_replay_approval(key, raw, frozen, selected, replay)
     try:
         approved, _ = object_bytes(client, bucket, approval_key)
     except client.exceptions.ClientError as exc:
@@ -48,16 +55,8 @@ def _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay)
     return raw
 
 
-def claim_training_cutoff(context, selected):
-    """Bind a model/cutoff to one ML run using the existing immutable object writer.
-
-    This is training evidence, not a new scheduler or publication lock. The shared
-    DAG still serializes tasks; retries of this run reuse its verified candidate.
-    """
-    import boto3
-    from ml.conversion_model.models.logistic.bundle_registry import encode
-    from ml.trial_registry import ExistingObjectConflict, object_bytes, put_once
-
+def cutoff_identity(context, selected):
+    """Use one key and UTC representation for preview, publication and training."""
     model = context["model"]
     if model not in {"conversion_model", "rec_model"}:
         raise ValueError("Unknown model")
@@ -70,9 +69,23 @@ def claim_training_cutoff(context, selected):
     if frozen.get("previous_cutoff_utc") is not None:
         frozen["previous_cutoff_utc"] = utc(frozen["previous_cutoff_utc"]).isoformat()
     replay = replay_identity(context, selected)
+    key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
+    return bucket, key, frozen, replay
+
+
+def claim_training_cutoff(context, selected):
+    """Bind a model/cutoff to one ML run using the existing immutable object writer.
+
+    This is training evidence, not a new scheduler or publication lock. The shared
+    DAG still serializes tasks; retries of this run reuse its verified candidate.
+    """
+    import boto3
+    from ml.conversion_model.models.logistic.bundle_registry import encode
+    from ml.trial_registry import ExistingObjectConflict, object_bytes, put_once
+
+    bucket, key, frozen, replay = cutoff_identity(context, selected)
     # Preserve the format guard and legacy claims. A specific, independently
     # published approval may permit coexistence, never implicit migration.
-    key = f"{prefix}/{model}/training-cutoffs/{cutoff}.json"
     client = boto3.client("s3")
     legacy_key, legacy_raw = key, None
     if replay is not None:
@@ -80,7 +93,8 @@ def claim_training_cutoff(context, selected):
             put_once(client, bucket, key, encode({"format": "replay-scoped-v1"}))
         except ExistingObjectConflict:
             legacy_raw = _check_legacy_replay_approval(client, bucket, key, frozen, selected, replay)
-        key = f"{prefix}/{model}/training-cutoffs/replays/{replay}/{cutoff}.json"
+        base, filename = key.rsplit("/", 1)
+        key = f"{base}/replays/{replay}/{filename}"
     # Changing the training run/snapshot/sample within one replay cannot bypass
     # the immutable model/cutoff claim. The publishing prefix stays unchanged.
     put_once(client, bucket, key, encode({"request": frozen, "selection": selected}))
