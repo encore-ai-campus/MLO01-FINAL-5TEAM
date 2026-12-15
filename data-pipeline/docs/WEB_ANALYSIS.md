@@ -15,7 +15,7 @@ python /opt/data06/web_analysis.py --silver "$LIVE_ROOT/silver_behavior_live" --
 제외 뷰는 사유를 구분하지 않는다. 별도 승인된 탈퇴 확정 ID 목록이 있어야 한다. 원본 계정 테이블에 대한 파이프라인 권한은 추가하지 않는다. 미동의·시험 계정은 삭제 목록으로 사용하지 않는다.
 
 1. 재유입을 막고 대상 표의 작성 작업과 조율한다. 현재 버전과 대상 수를 먼저 기록한다.
-2. 별도 유지보수 창에 purge_confirmed_withdrawals를 표별로 호출한다. 제외 뷰와 대조 후 웹 데이터만 Delta DELETE하고 잔여 행 0을 확인한다. 실행별 bronze_behavior_live, silver_behavior_live, bronze_feedback 및 웹 입력이 섞인 이전 행동 표가 대상이다. 일부 표만 성공하면 같은 목록으로 재시도한다.
+2. 별도 유지보수 창에 purge_confirmed_withdrawals를 표별로 호출한다. 제외 뷰와 대조 후 웹 데이터만 Delta DELETE하고 잔여 행 0을 확인한다. 실행별 bronze_behavior_live, silver_behavior_live, feedback_raw, logs 및 웹 입력이 섞인 이전 행동 표가 대상이다. 형식 1·2 웹 피드백은 feedback_raw에 저장된다. 구형 logs의 입력 검사는 web을 거절하므로 기존 web 행이 있는 경우에만 삭제된다. 두 표 모두 source=web과 탈퇴 확정 ID가 일치하는 행만 삭제하며 replay·human_demo·load_test 행은 유지한다. 일부 표만 성공하면 같은 목록으로 재시도한다.
 3. 과거 파생 표와 학습 입력은 삭제 전 버전을 다시 쓰지 않도록 재생성한다. gold_session_feature는 source가 없어 삭제 전 확보한 실행 ID와 행동 위치로 영향 세션을 식별한 뒤 비로그인 이력이 섞인 세션까지 재계산한다. 이 작업은 별도 운영 절차다.
 4. 새 버전으로 분석을 재집계한다. Delta DELETE는 최신 스냅샷에서 제외한다. 과거 파일과 백업은 보존 정책 및 복원 시 재삭제 절차를 별도로 적용한다. 즉시 VACUUM하지 않는다.
 

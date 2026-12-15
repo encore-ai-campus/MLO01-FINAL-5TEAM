@@ -2,6 +2,8 @@
 import argparse
 import subprocess
 
+from feedback_storage import FEEDBACK_TABLES
+
 VIEW_SQL = "SELECT DISTINCT event_user_id FROM web.analysis_excluded_users"
 ID_PATTERN = r"^web-[1-9][0-9]*$"
 
@@ -49,7 +51,7 @@ def purge_confirmed_withdrawals(spark, table, approved_ids, excluded):
     if not ids or not all(isinstance(i, str) and re.fullmatch(ID_PATTERN, i) for i in ids):
         raise ValueError("A confirmed withdrawal list is required")
     if table.rstrip("/").split("/")[-1] not in {
-        "bronze_behavior", "silver_behavior", "bronze_behavior_live", "silver_behavior_live", "bronze_feedback"
+        "bronze_behavior", "silver_behavior", "bronze_behavior_live", "silver_behavior_live", *FEEDBACK_TABLES
     }:
         raise ValueError("Unsupported target")
     if excluded.where(F.col("event_user_id").isin(sorted(ids))).select("event_user_id").distinct().count() != len(ids):
