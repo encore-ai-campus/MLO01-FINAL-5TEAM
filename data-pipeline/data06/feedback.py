@@ -68,12 +68,17 @@ def validate(rows):
         raise ValueError('Invalid feedback record or Kafka key')
 
 
-def write_feedback(batch, path):
-    canonical = normalize_replay_run(feedback_rows(batch))
-    modern = canonical.where('schema_version IS NOT NULL')
+def validate_modern_feedback(modern):
+    # Only replay predictions can identify a visit without a browser session.
+    replay_visit = ((F.col('source') == 'replay') & (F.col('log_type') == 'prediction')
+                    & F.col('raw_session_id').isNull())
+    for field in ('replay_run_id', 'event_id', 'session_id'):
+        replay_visit = replay_visit & F.col(field).rlike(r'\S')
+    replay_visit = replay_visit & (F.trim('replay_run_id') != 'no_replay')
     valid = (F.col('schema_version').isin('1', '2') & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
              & F.col('replay_time_utc').isNotNull()
-             & F.col('produced_at_utc').isNotNull() & F.col('raw_session_id').isNotNull()
+             & F.col('produced_at_utc').isNotNull()
+             & (F.col('raw_session_id').rlike(r'\S') | replay_visit)
              & F.col('log_type').isin('impression', 'click', 'prediction'))
     prediction = modern.where("log_type = 'prediction'")
     if prediction.where(~F.coalesce(
@@ -82,6 +87,11 @@ def write_feedback(batch, path):
         raise ValueError('Prediction feedback requires log_id=prediction_id and request_id=null')
     if modern.where(~F.coalesce(valid, F.lit(False))).take(1):
         raise ValueError('Invalid feedback record for the 9.6 table')
+
+
+def write_feedback(batch, path):
+    canonical = normalize_replay_run(feedback_rows(batch))
+    validate_modern_feedback(canonical.where('schema_version IS NOT NULL'))
     keys = ('replay_run_id', 'log_id')
     rank = Window.partitionBy(*keys).orderBy('feedback_partition', 'feedback_offset')
     rows = canonical.withColumn('_n', F.row_number().over(rank)).where('_n = 1').drop('_n')

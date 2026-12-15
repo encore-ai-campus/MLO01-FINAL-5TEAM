@@ -8,8 +8,11 @@ from urllib.parse import unquote,urlsplit
 ENVIRONMENT='DATA06_FEEDBACK_DELTA_URI'
 
 
+FEEDBACK_TABLES = frozenset({'feedback_raw', 'logs'})
+
+
 def feedback_table(root,name,base=None):
-    if name not in ('feedback_raw','logs'):
+    if name not in FEEDBACK_TABLES:
         raise ValueError('Unsupported feedback table')
     root=Path(root)
     if not re.fullmatch(r'[a-z0-9-]+',root.name):
