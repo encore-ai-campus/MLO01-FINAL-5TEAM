@@ -57,10 +57,8 @@ class OperatorControl:
         self.requests, self.queue, self.acks, self.state = keys(run_id)
         self.restored = False
 
-    def poll(self, clock, after_apply=lambda: None):
-        # No other run's state or clock may be modified, even by a stray queue entry.
-        if self.client.hget('rec:clock:current', 'replay_run_id') != self.run_id:
-            return None
+    def restore(self, clock):
+        """Restore this run's desired state before any source event can be sent."""
         if not self.restored:
             previous = self.client.hget(self.state, 'last_command')
             if previous == 'pause':
@@ -68,6 +66,12 @@ class OperatorControl:
             elif previous == 'resume' and not clock.batch_wait:
                 clock.set_paused(False)
             self.restored = True
+
+    def poll(self, clock, after_apply=lambda: None):
+        # No other run's state or clock may be modified, even by a stray queue entry.
+        if self.client.hget('rec:clock:current', 'replay_run_id') != self.run_id:
+            return None
+        self.restore(clock)
         request_id = self.client.lindex(self.queue, 0)
         if not request_id:
             return None

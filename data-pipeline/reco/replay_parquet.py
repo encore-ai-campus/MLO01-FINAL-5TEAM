@@ -144,27 +144,11 @@ class ReplayClock:
             self.changed.wait_for(lambda: self.stopped or not self.batch_wait)
 
 
-def events_in_order(source):
-    import pyarrow.parquet as pq
-
-    previous = None
-    for batch in pq.ParquetFile(source).iter_batches(batch_size=8192):
-        for event in batch.to_pylist():
-            if 'source_file' in event:
-                event[fields.SOURCE_FILE] = event['source_file']
-            if 'source_row' in event:
-                event[fields.SOURCE_ROW] = event['source_row']
-            if fields.EVENT_TIME not in event:
-                event[fields.EVENT_TIME] = event.get('occurred_at', event.get('event_time_utc'))
-            event_time = event[fields.EVENT_TIME]
-            sequence = event[fields.SOURCE_ROW]
-            if event_time is None or sequence is None or not event[fields.SOURCE_FILE]:
-                raise ValueError(f"Missing replay order fields at {event[fields.EVENT_ID]}")
-            key = (event_time, event[fields.SOURCE_FILE], sequence)
-            if previous is not None and key <= previous:
-                raise ValueError(f"Events are out of order or repeated at {event[fields.EVENT_ID]}")
-            previous = key
-            yield event
+def events_in_order(source, *, resume_cursor=None, expected_prefix_rows=None):
+    from reco.replay_reader import events_in_order as bounded_reader
+    yield from bounded_reader(source, resume_cursor=resume_cursor,
+                              expected_prefix_rows=expected_prefix_rows,
+                              progress=log)
 
 
 def log(message):
@@ -244,7 +228,10 @@ def replay(source, output, speed, max_events=None, start=None, end=None, interac
         boundary = None
         if cursor_at is not None:
             initialize_clock(restored_at if restored_at is not None else cursor_at)
-        for event in events_in_order(source):
+        for event in events_in_order(
+                source, resume_cursor=resume_cursor,
+                expected_prefix_rows=(initial_count if resume_cursor is not None
+                                      and start is None else None)):
             event_time = event[fields.EVENT_TIME]
             if resume_cursor is not None:
                 from reco.kafka_replay import source_position
@@ -380,7 +367,7 @@ def replay_to_kafka(args):
     remote_resume = getattr(args, 'remote_control', False)
     no_day_pause = getattr(args, 'no_day_pause', False)
     if clock_requested:
-        from data06.redis_connection import connect_redis
+        from reco.replay_redis import clock_client
         from data06.tool_kafka import open_consumer, topic_bounds
         from reco.replay_status import RedisReplayStatus
 
@@ -389,7 +376,7 @@ def replay_to_kafka(args):
                 await_delivery()
             return dict(acknowledged_positions)
 
-        client = connect_redis(clock_url, db=0, decode_responses=True, socket_timeout=5)
+        client = clock_client(clock_url)
         if int(client.connection_pool.connection_kwargs.get('db', 0)) != 0:
             client.close()
             raise ValueError('Replay clock requires Redis logical DB 0')

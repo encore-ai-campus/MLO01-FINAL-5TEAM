@@ -257,7 +257,7 @@ class AcknowledgedPositionTests(unittest.TestCase):
             snapshots.append(redis_status.positions())
             return 3
         with patch.dict('sys.modules', {'confluent_kafka': kafka, 'data06.tool_kafka': tool}), \
-                patch('data06.redis_connection.connect_redis', return_value=client), \
+                patch('reco.replay_redis.clock_client', return_value=client), \
                 patch('reco.replay_parquet.replay', side_effect=fake_replay):
             self.assertEqual(replay_to_kafka(args), 3)
         self.assertEqual(snapshots, [{'0': 6, '1': 10}, {'0': 7, '1': 10}])
