@@ -307,7 +307,7 @@ def record_behavior(request, kind="view"):
         if account_unavailable(request):
             raise ScreenUnavailable
         if kind != "purchase" and not realtime_allowed(request):
-            return api_error("이 계정의 행동은 분석하지 않습니다.", 409)
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_behavior(request, payload, kind, guest)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError, InterfaceError) as error:
         if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):

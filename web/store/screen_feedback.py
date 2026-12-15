@@ -248,7 +248,7 @@ def record_feedback(request, kind="impression"):
         if account_unavailable(request):
             raise ScreenUnavailable
         if not realtime_allowed(request):
-            return api_error("이 계정의 추천 피드백은 분석하지 않습니다.", 409)
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_feedback(request, payload, kind)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError):
         response = api_error("피드백 전송을 확인하지 못했습니다. 같은 로그 ID로 다시 시도해 주세요.", 503)

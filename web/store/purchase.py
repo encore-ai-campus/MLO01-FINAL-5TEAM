@@ -476,7 +476,7 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
             return response_for(json.loads(state[1]))
         _, token, encoded_bundle = state
         bundle = json.loads(encoded_bundle)
-        # 동의 철회 뒤 재시도나 분석 제외 상태에서 예약한 구매도 다시 발행하지 않는다.
+        # 발행 없이 예약했거나 기존 본문의 사용자 ID가 달라졌다면 재발행하지 않는다.
         first_wire = bundle["items"][0]["wire"]
         original = json.loads(first_wire) if first_wire else None
         if topic is None or original is None or original["user_id"] not in (None, user_id):

@@ -4,6 +4,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    # 0004 creates web. Install Django's unqualified auth tables only after that.
+    run_before = [('contenttypes', '0001_initial')]
 
     dependencies = [
         ('store', '0006_public_sample_products'),

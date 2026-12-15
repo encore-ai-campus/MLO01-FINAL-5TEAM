@@ -13,7 +13,7 @@ SECURE_PROXY_SSL_HEADER = (
 )
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",") if host.strip()]
 
-INSTALLED_APPS = ["django.contrib.humanize", "store"]
+INSTALLED_APPS = ["django.contrib.auth", "django.contrib.contenttypes", "django.contrib.humanize", "store"]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -43,6 +43,7 @@ DATABASES = {
         "CONN_MAX_AGE": int(os.environ.get("DJANGO_DB_CONN_MAX_AGE", "60")),
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
+            "options": "-c search_path=web,public",
             "connect_timeout": int(os.environ.get("POSTGRES_CONNECT_TIMEOUT", "3")),
             "target_session_attrs": os.environ.get("POSTGRES_TARGET_SESSION_ATTRS", "read-write"),
             "keepalives": 1,
@@ -77,6 +78,7 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "loggers": {
+        "store.models": {"handlers": ["console"], "level": "INFO", "propagate": False},
         "store.recommendations": {"handlers": ["console"], "level": "INFO", "propagate": False},
     },
 }
