@@ -260,11 +260,20 @@ class ServingMetricsHttpTests(unittest.TestCase):
                                        SimpleNamespace(pin=Mock(side_effect=error)), create=True)
                           if stage == "registry" else patch.object(self.api, "_observe_clock", side_effect=error))
                 metrics = self.app.state.serving_metrics
-                with target, patch.object(metrics, "observe_request", wraps=metrics.observe_request) as observe:
+                recorded = threading.Event()
+                original = metrics.observe_request
+
+                def record(*args):
+                    original(*args)
+                    recorded.set()
+
+                with target, patch.object(metrics, "observe_request", side_effect=record) as observe:
                     status, _, raw = self.request("POST", "/internal/recommendations",
                         body=json.dumps(self.home_popular_payload()).encode())
                     self.assertEqual(status, 200)
                     self.assertEqual(json.loads(raw)["fallback_reason"], reason)
+                    # HTTP bytes may arrive before the server's middleware finally runs.
+                    self.assertTrue(recorded.wait(2))
                     self.assertEqual(observe.call_args.args[3]["request_purpose"], "home_popular")
         after = self.scrape()
         self.assert_ratio_counters_unchanged(before, after)

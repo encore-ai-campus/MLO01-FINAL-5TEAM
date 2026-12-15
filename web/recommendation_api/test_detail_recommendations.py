@@ -107,6 +107,17 @@ class DetailRecommendationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.neighbors.await_args.args[2], [10])
         self.app.state.read_session_inputs.assert_not_awaited()
 
+    async def test_saturated_personalization_skips_detail_reads_and_preserves_exclusions(self):
+        executor = self.app.state.rank_executor
+        with patch.object(executor, 'max_personalized_inflight', 1), executor.admission():
+            result = await self.result()
+            self.assertEqual(result['fallback_reason'], 'overloaded')
+            self.assertEqual(result['status'], 'unavailable')
+            self.assertEqual(result['recommendations'], [])
+            self.neighbors.assert_not_awaited()
+            self.recovery.assert_not_awaited()
+        self.assertFalse((await self.result())['is_fallback'])
+
     async def test_other_anchor_changes_neighbors_without_changing_browser_context(self):
         self.neighbors.return_value = {12: [(16, .8)]}
         body = await self.result(current_product_id=12)

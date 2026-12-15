@@ -101,7 +101,18 @@ class RequestTiming:
                 headers = list(message.get('headers', ()))
                 headers.append((b'x-request-id', state['request_id'].encode('ascii')))
                 message = {**message, 'headers': headers}
-            await send(message)
+            deadline = state.get('recommendation_deadline')
+            if deadline is None:
+                return await send(message)
+            # A stalled client must not hold a permit indefinitely. An immediately
+            # writable deadline fallback can still be sent without suspending.
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await send(message)
+            except TimeoutError:
+                status = 504
+                state['result_reason'] = 'send_timeout'
+                raise
         try:
             await self.app(scope, receive, actual_send)
         finally:
@@ -304,14 +315,31 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     return {**ranked, 'request_id': request.state.request_id, 'status': 'ok', 'is_fallback': False}
 
 
-async def recommend(request: Request, _auth: Annotated[None, Depends(authenticate)]):
+async def admit_recommendation(request: Request, _auth: Annotated[None, Depends(authenticate)]):
+    slots = request.app.state.recommendation_slots
+    # No suspension between checking and acquiring an available slot on this loop.
+    if slots.locked():
+        request.state.ranking_mode = 'rejected'
+        request.state.result_reason = 'overloaded'
+        raise HTTPException(503, 'Recommendation capacity exceeded', headers={'Retry-After': '1'})
+    async with slots:
+        request.state.recommendation_deadline = request.state.started_at + request.app.state.request_timeout
+        # Let a burst compete for admission before synchronous popularity replies
+        # can monopolize the loop. No backlog of tasks waiting for a free slot.
+        await asyncio.sleep(0)
+        yield
+
+
+async def recommend(request: Request, _slot: Annotated[None, Depends(admit_recommendation, scope='request')]):
     state = request.app.state
     request.state.payload = {}
     request.state.request_purpose = None
     request.state.detail_request = request.url.path == '/internal/recommendations/detail'
-    deadline = request.state.started_at + state.request_timeout
+    deadline = request.state.recommendation_deadline
     try:
         async with asyncio.timeout_at(deadline):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
             raw = await request.body()
             try:
                 payload = (
@@ -344,9 +372,10 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
                     raise HTTPException(422, 'Detail product context required')
                 if bundle is None:
                     return _fallback(request, FallbackReason.BUNDLE_UNAVAILABLE)
-                return await _while_connected(request, recommend_detail(
-                    request, bundle, payload,
-                ))
+                with state.rank_executor.admission():
+                    return await _while_connected(request, recommend_detail(
+                        request, bundle, payload,
+                    ))
             if payload.get('popular_only'):
                 return _fallback(request, FallbackReason.SCREEN_REQUESTED_POPULAR)
             if bundle is None:
@@ -429,6 +458,14 @@ def create_app(lifespan=serving_lifespan):
         if not math.isfinite(timeout) or timeout <= 0 or slots < 1:
             raise ValueError('Invalid recommendation deadline or ranking concurrency')
         state = app.state
+        workers = int(os.getenv('WEB_CONCURRENCY', '1'))
+        pod_limit = int(os.getenv('REC_MAX_RECOMMENDATIONS_PER_POD', '64'))
+        personalized = int(os.getenv('REC_MAX_PERSONALIZED_INFLIGHT', '5'))
+        # Uvicorn starts WEB_CONCURRENCY independent processes in the API container.
+        # Round down so their combined in-flight count never exceeds the pod budget.
+        if workers < 1 or pod_limit // workers <= max(0, personalized):
+            raise ValueError('REC_MAX_RECOMMENDATIONS_PER_POD must leave fallback capacity for each worker')
+        state.recommendation_slots = asyncio.BoundedSemaphore(pod_limit // workers)
         state.fallback = FallbackPopularity.from_image()
         state.request_timeout = timeout
         state.timeout_counts = dict.fromkeys(
@@ -444,7 +481,7 @@ def create_app(lifespan=serving_lifespan):
         state.rank_executor = RankExecutor(
             slots,
             min_rank_budget=float(os.getenv('REC_MIN_RANK_BUDGET_S', '0')),
-            max_personalized_inflight=int(os.getenv('REC_MAX_PERSONALIZED_INFLIGHT', '0')),
+            max_personalized_inflight=personalized,
         )
         try:
             async with conversion_resources(app), lifespan(app):
