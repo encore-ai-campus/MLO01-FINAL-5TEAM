@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
+from ml.retraining.cutoff_inputs import validate_publication
 from ml.retraining.recommendation_stages import (
     COMPARISON_RECOMMENDATION_LIMIT, RecommendationStages, digest_json, file_sha, verified_candidate, write_json,
 )
@@ -35,7 +36,7 @@ def pin(path, value):
     value = json.loads(json.dumps(value, allow_nan=False))
     with TemporaryDirectory(dir=path.parent, prefix=f".{path.name}.") as directory:
         staged = Path(directory) / path.name
-        with staged.open("x", encoding="utf-8") as stream:
+        with staged.open("x", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
             stream.flush()
@@ -160,10 +161,7 @@ class RecommendationWorker:
         from ml.retraining.recommendation_stages import sample_ids
         sample_ids(self.inputs, context, selected["sample_user_list_sha256"])
         publication = self.inputs.publication(context)
-        version = publication.get("deploy_version")
-        if (not isinstance(version, str) or not re.fullmatch(r"rec-\d{4}\.\d{2}\.\d{2}-[1-9]\d*", version)
-                or version == context["current_version"] or not publication.get("feature_version")):
-            raise ValueError("Expected an assigned new deployment version and feature definition")
+        validate_publication("rec_model", publication, context["current_version"])
         comparison_policy(publication)
         pin(root / "publication.json", publication)
         return pin(root / "selection.json", selected)
@@ -362,11 +360,11 @@ class RecommendationWorker:
         return self.inputs.published_recommendation_passed(context, candidate)
 
 
-def factory(spec):
+def factory(spec, **kwargs):
     module, sep, name = spec.partition(":")
     if not sep or not module.startswith("ml.") or not name.isidentifier():
         raise ValueError("Expected an ML-owned factory: ml.package.module:function")
-    return getattr(importlib.import_module(module), name)()
+    return getattr(importlib.import_module(module), name)(**kwargs)
 
 
 class ConfiguredWorker:
@@ -378,11 +376,33 @@ class ConfiguredWorker:
         self.input_factory, self.output_root, self.conversion_factory = input_factory, output_root, conversion_factory
         self.workers = {}
 
+    def build(self, model, manifest, output_root):
+        options = {} if manifest is None else {"manifest": manifest, "output_root": output_root}
+        if model == "rec_model":
+            return RecommendationWorker(factory(self.input_factory, **options), output_root)
+        if model == "conversion_model" and self.conversion_factory:
+            return factory(self.conversion_factory, **options)
+        raise ValueError("A separately configured conversion worker is required for the common purchase path (203)")
+
     def __getattr__(self, method):
         if method not in self.METHODS:
             raise AttributeError(method)
         def call(context, *args):
+            from ml.retraining.cutoff_inputs import checked_pair, per_cutoff, service_manifest, verify_selection
             model = context["model"]
+            if per_cutoff(context):
+                if method in ("live_feature_version", "serving_validation_passed", "published_recommendation_passed"):
+                    worker = self.build(model, service_manifest(context), self.output_root)
+                    return getattr(worker, method)(context, *args)
+                record = checked_pair(context, targets=context["targets"])
+                # Never reuse a legacy environment worker or dispatch to a saved evaluation.
+                worker = self.build(model, record["input_manifests"][model], self.output_root)
+                if method in ("train", "build_relations"):
+                    verify_selection(record, model, args[0])
+                result = getattr(worker, method)(context, *args)
+                if method == "training_input":
+                    verify_selection(record, model, result)
+                return result
             if model == 'rec_model':
                 registration = (os.environ.get('ML_RECOMMENDATION_REGISTRATION_RESUME_SPEC'),
                                 os.environ.get('ML_RECOMMENDATION_REGISTRATION_RESUME_SHA256'))
@@ -400,12 +420,7 @@ class ConfiguredWorker:
                     from ml.retraining.saved_evaluation import configured_compare
                     return configured_compare(context, *args)
             if model not in self.workers:
-                if model == "rec_model":
-                    self.workers[model] = RecommendationWorker(factory(self.input_factory), self.output_root)
-                elif model == "conversion_model" and self.conversion_factory:
-                    self.workers[model] = factory(self.conversion_factory)
-                else:
-                    raise ValueError("A separately configured conversion worker is required for the common purchase path (203)")
+                self.workers[model] = self.build(model, None, self.output_root)
             return getattr(self.workers[model], method)(context, *args)
         return call
 

@@ -29,6 +29,38 @@ def snapshot_hashes(folder):
     return {name: digest(folder / name) for name in SNAPSHOT_FILES}
 
 
+def _comparison_inputs(fixed):
+    """Use the same saved service model, calibration and cart contract before fitting and at scoring."""
+    current = LogisticModel.load(Path(fixed["current"]["model"]))
+    if current.model_format != MODEL_FORMAT:
+        raise ValueError("Expected the six-input service model")
+    calibration = None
+    if "calibration" in fixed["current"]:
+        calibration = read_json(Path(fixed["current"]["calibration"]))
+        validate_calibration(calibration, current.artifact_sha256)
+    cart = read_json(Path(fixed["cart"]["rates"]))
+    rates = cart.get("cart_rates_without_with") if isinstance(cart, dict) else None
+    if (not isinstance(rates, list) or len(rates) != 2
+            or any(type(p) not in (float, int) or not 0 <= p <= 1 for p in rates)):
+        raise ValueError("Expected two cart probabilities without and with cart actions")
+    return current, calibration, rates
+
+
+def check_comparison_inputs(fixed, rows):
+    """Open the required comparison artifacts without fitting or predicting."""
+    from ml.conversion_model.models.lightgbm.preprocessor import transform
+    _comparison_inputs(fixed)
+    if rows:
+        tree = fixed["lightgbm"]
+        state = read_json(Path(tree["preprocessor"]))
+        model = load_booster(Path(tree["model"]))
+        if not isinstance(state, dict) or not {"version", "numeric_order", "category_order"} <= state.keys():
+            raise ValueError("Missing LightGBM input transformation")
+        if model.feature_name() != state["numeric_order"] + state["category_order"]:
+            raise ValueError("LightGBM and transformer feature orders differ")
+        transform(rows[0], state)
+
+
 def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visits_per_label=100, model_versions=None):
     parsed = []
     for row in rows:
@@ -49,24 +81,19 @@ def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visi
         parsed[index]["sequence"] = position
 
     model_path = Path(fixed["current"]["model"])
-    current = LogisticModel.load(model_path)
-    if current.model_format != MODEL_FORMAT:
-        raise ValueError("Expected the six-input service model")
+    current, calibration, rates = _comparison_inputs(fixed)
     probabilities = {name: [] for name in ("current", "candidate", "lightgbm")}
     if rows:
         inputs = matrix(rows)
         probabilities["candidate"] = score_logistic(read_json(candidate_path), inputs).tolist()
         probabilities["current"] = score_logistic(read_json(model_path), inputs).tolist()
-        if "calibration" in fixed["current"]:
-            calibration = read_json(Path(fixed["current"]["calibration"]))
-            validate_calibration(calibration, current.artifact_sha256)
+        if calibration is not None:
             probabilities["current"] = apply_calibration(probabilities["current"], calibration)
         tree = fixed["lightgbm"]
         probabilities["lightgbm"] = predict_lightgbm(load_booster(Path(tree["model"])),
                                                       read_json(Path(tree["preprocessor"])), rows)
     by_id = {name: {r["prediction_id"]: p for r, p in zip(parsed, values, strict=True)}
              for name, values in probabilities.items()}
-    rates = read_json(Path(fixed["cart"]["rates"]))["cart_rates_without_with"]
     scores = evaluate(parsed, by_id, cart_rates_without_with=rates)
     counts = Counter(r["session_id"] for r in parsed)
     interval = paired_intervals(parsed, probabilities["candidate"], probabilities["current"],
