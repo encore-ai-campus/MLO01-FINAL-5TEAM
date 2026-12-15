@@ -112,12 +112,20 @@ class ServingMetrics:
             ('reason',),
             registry=self.registry,
         )
+        self.recommendation_rejections = Counter(
+            'rec_api_recommendation_rejections_total',
+            'Authenticated recommendation requests rejected at capacity before reading the body.',
+            registry=self.registry,
+        )
 
     def observe_request(self, path, status, elapsed_seconds, state):
-        """Record latency and, for HTTP 200 recommendation responses, mode/fallback counts."""
+        """Record request latency, capacity rejections and successful recommendation modes."""
         endpoint = endpoint_label(path)
         if endpoint is None:
             return
+        if (endpoint == 'recommendations' and status == 503 and isinstance(state, dict)
+                and state.get('ranking_mode') == 'rejected'):
+            self.recommendation_rejections.inc()
         self.request_duration.labels(
             endpoint=endpoint,
             status_class=status_class_label(status),

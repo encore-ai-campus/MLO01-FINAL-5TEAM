@@ -178,6 +178,117 @@ class OverloadProtectionTests(unittest.IsolatedAsyncioTestCase):
         neighbors_mock = read_neighbors or AsyncMock(return_value={10: [(11, 0.9)]})
         return rec_main.create_app(lifespan), neighbors_mock, patch_env
 
+    async def test_pod_budget_shared_by_routes_includes_response_send_and_recovers(self):
+        entered, release, sending, finish = (asyncio.Event() for _ in range(4))
+
+        async def read(request, payload, bundle):
+            entered.set()
+            await release.wait()
+            return {"interests": [10]}
+
+        app, neighbors, env = self.build_app(
+            read_session=read, rank_fn=personalized_result,
+            env={"WEB_CONCURRENCY": "2", "REC_MAX_RECOMMENDATIONS_PER_POD": "5",
+                 "REC_MAX_PERSONALIZED_INFLIGHT": "1"},
+        )
+
+        async def slow_send(scope, receive, send):
+            async def hold(message):
+                if message["type"] == "http.response.body":
+                    sending.set()
+                    await finish.wait()
+                await send(message)
+            await app(scope, receive, hold)
+
+        async def detail(scope, receive, send):
+            scope["path"] += "/detail"
+            async def unread():
+                self.fail("Rejected requests must not read the body")
+            await app(scope, unread, send)
+
+        with patch.dict(os.environ, env), patch.object(rec_main, "read_neighbors_async", neighbors):
+            async with app.router.lifespan_context(app), asyncio.timeout(4):
+                first = asyncio.create_task(call_asgi(app, {}))
+                await entered.wait()
+                second = asyncio.create_task(call_asgi(slow_send, {}))
+                await sending.wait()
+                try:
+                    rid = str(uuid4())
+                    with patch.object(rec_main, "_fallback", side_effect=AssertionError):
+                        code, headers, _, state = await call_asgi(detail, {}, request_id=rid)
+                        self.assertEqual((code, headers["x-request-id"], headers["retry-after"]), (503, rid, "1"))
+                        self.assertEqual(state["ranking_mode"], "rejected")
+                        self.assertEqual((await call_asgi(app, {}, request_id="bad"))[0], 422)
+                        with patch.object(rec_main, "internal_token", b"other"):
+                            self.assertEqual((await call_asgi(app, {}))[0], 401)
+                    neighbors.assert_not_awaited()
+                    metrics = app.state.serving_metrics.registry
+                    self.assertEqual(metrics.get_sample_value("rec_api_recommendation_rejections_total"), 1)
+                finally:
+                    release.set()
+                    finish.set()
+                    normal, fallback = await asyncio.gather(first, second)
+                self.assertEqual(normal[2]["status"], "ok")
+                self.assertEqual(fallback[2]["fallback_reason"], "overloaded")
+                self.assertEqual((await call_asgi(app, {}))[2]["status"], "ok")
+
+    async def test_full_budget_released_on_cancellation_send_error_and_timeout(self):
+        app, _, env = self.build_app(
+            read_session=AsyncMock(), rank_fn=personalized_result,
+            env={"WEB_CONCURRENCY": "1", "REC_MAX_RECOMMENDATIONS_PER_POD": "2",
+                 "REC_MAX_PERSONALIZED_INFLIGHT": "1"},
+        )
+        blocked = asyncio.Event()
+
+        async def stalled(scope, receive, send):
+            async def wait():
+                blocked.set()
+                await asyncio.Event().wait()
+            await app(scope, wait, send)
+
+        async def broken(scope, receive, send):
+            async def fail(message):
+                raise ConnectionResetError
+            await app(scope, receive, fail)
+
+        async def stalled_send(scope, receive, send):
+            async def block(message):
+                if message["type"] == "http.response.body":
+                    await asyncio.Event().wait()
+                await send(message)
+            await app(scope, receive, block)
+
+        with patch.dict(os.environ, env):
+            async with app.router.lifespan_context(app), asyncio.timeout(3):
+                slots = app.state.recommendation_slots
+                async with slots:
+                    pending = asyncio.create_task(call_asgi(stalled, {}))
+                    await blocked.wait()
+                    self.assertTrue(slots.locked())
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                    with self.assertRaises(ConnectionResetError):
+                        await call_asgi(broken, {"popular_only": True})
+                    app.state.request_timeout = .05
+                    self.assertEqual((await call_asgi(stalled, {}))[2]["fallback_reason"], "deadline")
+                    with self.assertRaises(TimeoutError):
+                        await call_asgi(stalled_send, {"popular_only": True})
+                    self.assertEqual((await call_asgi(app, {"popular_only": True}))[0], 200)
+                    self.assertFalse(slots.locked())
+
+    async def test_invalid_worker_or_pod_capacity_fails_at_startup(self):
+        for workers, budget in (("0", "12"), ("2", "0"), ("2", "11")):
+            app, _, env = self.build_app(
+                read_session=AsyncMock(), rank_fn=personalized_result,
+                env={"WEB_CONCURRENCY": workers, "REC_MAX_RECOMMENDATIONS_PER_POD": budget,
+                     "REC_MAX_PERSONALIZED_INFLIGHT": "5"},
+            )
+            with self.subTest(workers=workers, budget=budget), patch.dict(os.environ, env):
+                with self.assertRaisesRegex(ValueError, "REC_MAX_RECOMMENDATIONS_PER_POD"):
+                    async with app.router.lifespan_context(app):
+                        self.fail("Invalid budget accepted")
+
     # --- 1. 최소 기한 2건 ---
 
     async def test_min_rank_budget_below_25ms_skips_model_and_records_no_rank_span(self):
