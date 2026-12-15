@@ -5,7 +5,7 @@ COPY --from=spark_distribution /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk SPARK_HOME=/opt/spark PYSPARK_PYTHON=/usr/local/bin/python3
 ENV PATH=/opt/java/openjdk/bin:/opt/spark/bin:$PATH
 ENV PYTHONPATH=/opt/data06-python:/opt/data06:/opt:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
-RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends procps postgresql-client && rm -rf /var/lib/apt/lists/*
 COPY data-pipeline/data06/requirements-runtime.txt /opt/data06/requirements-runtime.txt
 RUN python3 -m pip install --no-cache-dir --target /opt/data06-python -r /opt/data06/requirements-runtime.txt
 RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
@@ -47,4 +47,5 @@ COPY data-pipeline/scripts/start_replay.sh data-pipeline/scripts/start_rehearsal
 COPY data-pipeline/data06/session_feature_tables.py data-pipeline/data06/migrate_session_feature.py /opt/data06/
 COPY data-pipeline/data06/verify_image_runtime.py /opt/data06/verify_image_runtime.py
 RUN sed -i 's/\r$//' /opt/data06/scripts/*.sh && chmod 0755 /opt/data06/scripts/*.sh
+COPY data-pipeline/data06/web_analysis.py /opt/data06/
 ENV PYTHONDONTWRITEBYTECODE=1
