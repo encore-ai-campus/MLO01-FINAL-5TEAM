@@ -1,5 +1,7 @@
 """Exercise the real polling function with an isolated registry and controlled sink."""
 import ast
+from collections import defaultdict
+from itertools import count
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -72,7 +74,8 @@ class MetricsTest(unittest.TestCase):
                 applied += 1
                 emit(event, 1900, 1950, 4000)
             return applied, skipped
-        scope = dict(json=json, SimpleNamespace=SimpleNamespace, INVALID="invalid",
+        on_tick = count()  # Replay the same clock ticks for both instrumentation modes.
+        scope = dict(defaultdict=defaultdict, perf_counter=lambda: next(on_tick) / 1000, json=json, SimpleNamespace=SimpleNamespace, INVALID="invalid",
                      REDIS_APPLY="test-script", serving_requests=lambda a: None,
                      now_ms=lambda: 4000, in_recovery_snapshot=lambda *a: False,
                      apply_redis_pipeline=apply,
@@ -80,13 +83,21 @@ class MetricsTest(unittest.TestCase):
                      record_session_positions=lambda *a: None, retain_sessions=lambda *a: None,
                      applied_boundary=lambda *a: None, cleanup_sessions=lambda *a: None,
                      DEFAULT_SAFETY_TTL_SECONDS=3600)
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), str(path), "exec"), scope)
+        # Use the actual group dispatcher and timing code without importing Spark.
+        helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name in {"apply_replay_groups", "timings"}]
+        module = ast.Module(body=[*helpers, fn], type_ignores=[])
+        exec(compile(ast.fix_missing_locations(module), str(path), "exec"), scope)
         args = SimpleNamespace(fail="", batch_size=100, run_id="test", benchmark_progress=benchmark,
                                session_safety_ttl_seconds=3600, refined_topic="refined")
         output = StringIO(); original_start = prom.start_http_server
         error = None; response = None
         try:
-            with patch.object(prom, "Histogram", histogram), patch.object(prom, "start_http_server", start), redirect_stdout(output):
+            # Neither parallel-only dependency should be called for this test run ID.
+            imports = {"recent_actions": SimpleNamespace(replay_sample=None),
+                       "refined": SimpleNamespace(redis_message_key=None)}
+            with patch.dict("sys.modules", imports), patch.object(prom, "Histogram", histogram), \
+                    patch.object(prom, "start_http_server", start), redirect_stdout(output):
                 try: scope["poll_records"](args, None, Source(records), client, lambda p: commits.append(dict(p)))
                 except Finished: pass
                 except RuntimeError as e: error = str(e)
