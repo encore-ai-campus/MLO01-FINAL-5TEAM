@@ -55,7 +55,8 @@ class RedisReplayStatus:
         self.key = f'rec:clock:{run_id}'
         if self.key == CURRENT_KEY:
             raise ValueError('Replay run ID cannot be current')
-        self.lock = client.lock('rec:clock:writer', timeout=30, thread_local=False)
+        from reco.replay_redis import clock_lease_seconds
+        self.lock = client.lock('rec:clock:writer', timeout=clock_lease_seconds(), thread_local=False)
         self.finished = threading.Event()
         self.error = None
         self.thread = None
@@ -141,7 +142,7 @@ class RedisReplayStatus:
     def start(self, clock):
         self.clock = clock
         clock.remote_batch_control = self.remote_resume
-        acquired = (self.lock.acquire(blocking=True, blocking_timeout=35)
+        acquired = (self.lock.acquire(blocking=True, blocking_timeout=max(35.0, float(self.lock.timeout or 30) + 5))
                     if self.durable_progress is not None else self.lock.acquire(blocking=False))
         if not acquired:
             raise RuntimeError('A replay clock writer already owns Redis DB 0')
@@ -158,6 +159,7 @@ class RedisReplayStatus:
         if self.operator_control_enabled:
             from reco.replay_control import OperatorControl
             self.operator_control = OperatorControl(self.client, self.run_id)
+            self.operator_control.restore(self.clock)
         self.publish()
         self.thread = threading.Thread(target=self.heartbeat, daemon=True)
         self.thread.start()
@@ -191,9 +193,19 @@ class RedisReplayStatus:
     def heartbeat(self):
         try:
             while not self.finished.wait(self.interval):
-                if self.operator_control is not None:
-                    self.operator_control.poll(self.clock)
-                self.publish()
+                with self.clock.changed:
+                    self.clock._reanchor()
+                    was_blocked = self.clock.transport_blocked
+                    self.clock.transport_blocked = True
+                    try:
+                        self.lock.reacquire()
+                        if self.operator_control is not None:
+                            self.operator_control.poll(self.clock)
+                        self.publish()
+                    finally:
+                        self.clock.wall_anchor = self.clock.now()
+                        self.clock.transport_blocked = was_blocked
+                        self.clock.changed.notify_all()
         except Exception as error:
             self.error = error
             self.clock.stop()

@@ -195,7 +195,7 @@ class DurableReplaySink:
 
 def replay_reliably(args, clock_url, run_id, clock_requested):
     from reco.replay_parquet import replay, log
-    from data06.redis_connection import connect_redis
+    from reco.replay_redis import clock_client
     from reco.replay_status import RedisReplayStatus
     sink = DurableReplaySink(args, logger=log)
     if sink.progress['completed']:
@@ -204,7 +204,7 @@ def replay_reliably(args, clock_url, run_id, clock_requested):
     status = None
     try:
         if clock_requested:
-            client = connect_redis(clock_url, db=0, decode_responses=True, socket_timeout=5)
+            client = clock_client(clock_url)
             status = RedisReplayStatus(client, run_id, sink.positions,
                 remote_resume=args.remote_control, behavior_topic=args.kafka_topic,
                 no_day_pause=args.no_day_pause, operator_control=args.operator_control,
