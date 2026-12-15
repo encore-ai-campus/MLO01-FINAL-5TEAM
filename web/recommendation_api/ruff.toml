@@ -1,0 +1,70 @@
+# Harness thresholds and layer rule. Rules are selected by harness/ruff_baseline.py,
+# so a plain "ruff check ." keeps ruff's default behavior.
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-branches = 8
+max-nested-blocks = 3
+max-args = 5
+max-statements = 50
+
+# Layer rule: every file is a calculation file unless listed below as a connection file.
+# Calculation files must not import external connection libraries or connection files.
+[lint.flake8-tidy-imports.banned-api]
+"redis".msg = "calculation file: move Redis access to a connection file"
+"psycopg".msg = "calculation file: move PostgreSQL access to a connection file"
+"psycopg2".msg = "calculation file: move PostgreSQL access to a connection file"
+"psycopg_pool".msg = "calculation file: move PostgreSQL access to a connection file"
+"fastapi".msg = "calculation file: move HTTP handling to a connection file"
+"starlette".msg = "calculation file: move HTTP handling to a connection file"
+"boto3".msg = "calculation file: move S3 access to a connection file"
+"botocore".msg = "calculation file: move S3 access to a connection file"
+"prometheus_client".msg = "calculation file: move metrics export to a connection file"
+"httpx".msg = "calculation file: move HTTP calls to a connection file"
+"requests".msg = "calculation file: move HTTP calls to a connection file"
+"http.client".msg = "calculation file: move HTTP calls to a connection file"
+"urllib.request".msg = "calculation file: move HTTP calls to a connection file"
+"web.recommendation_api".msg = "calculation file: import sibling files by plain module name"
+"bundle_storage".msg = "calculation file: do not import connection files"
+"conversion_model".msg = "calculation file: do not import connection files"
+"conversion_predictions".msg = "calculation file: do not import connection files"
+"conversion_request_worker".msg = "calculation file: do not import connection files"
+"detail_recommendations".msg = "calculation file: do not import connection files"
+"feature_store".msg = "calculation file: do not import connection files"
+"main".msg = "calculation file: do not import connection files"
+"online_candidates".msg = "calculation file: do not import connection files"
+"online_features".msg = "calculation file: do not import connection files"
+"online_session".msg = "calculation file: do not import connection files"
+"pg_retry".msg = "calculation file: do not import connection files"
+"postgres_relations".msg = "calculation file: do not import connection files"
+"relation_lookup".msg = "calculation file: do not import connection files"
+"replay_request_generator".msg = "calculation file: do not import connection files"
+"screen_state".msg = "calculation file: do not import connection files"
+"serving_metrics".msg = "calculation file: do not import connection files"
+"serving_runtime".msg = "calculation file: do not import connection files"
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.per-file-ignores]
+# Connection files (and tests) may import anything.
+"./test_*.py" = ["TID251"]
+"./bundle_storage.py" = ["TID251"]
+"./conversion_model.py" = ["TID251"]
+"./conversion_predictions.py" = ["TID251"]
+"./conversion_request_worker.py" = ["TID251"]
+"./detail_recommendations.py" = ["TID251"]
+"./feature_store.py" = ["TID251"]
+"./main.py" = ["TID251"]
+"./online_candidates.py" = ["TID251"]
+"./online_features/__init__.py" = ["TID251"]
+"./online_session.py" = ["TID251"]
+"./pg_retry.py" = ["TID251"]
+"./postgres_relations.py" = ["TID251"]
+"./relation_lookup.py" = ["TID251"]
+"./replay_request_generator.py" = ["TID251"]
+"./screen_state.py" = ["TID251"]
+"./serving_metrics.py" = ["TID251"]
+"./serving_runtime.py" = ["TID251"]

@@ -1,0 +1,44 @@
+{
+ "checks/check_airflow.py|C901|verify": [
+  12
+ ],
+ "checks/check_airflow.py|PLR0912|verify": [
+  12
+ ],
+ "checks/check_airflow.py|PLR0915|verify": [
+  73
+ ],
+ "checks/verify_model_versions.py|PLR0913|register": [
+  7
+ ],
+ "checks/verify_model_versions.py|PLR0915|check": [
+  51
+ ],
+ "model_versions.py|C901|ModelPublisher.change": [
+  17
+ ],
+ "model_versions.py|PLR0912|ModelPublisher.change": [
+  17
+ ],
+ "model_versions.py|PLR0913|ModelPublisher.change": [
+  6
+ ],
+ "model_versions.py|PLR0915|ModelPublisher.change": [
+  54
+ ],
+ "quality_publication.py|PLR0913|publish_audit": [
+  10
+ ],
+ "retraining_dag.py|C901|PublishingWorker.serving_version_is_healthy": [
+  17
+ ],
+ "retraining_dag.py|PLR0912|PublishingWorker.serving_version_is_healthy": [
+  14
+ ],
+ "retraining_dag.py|PLR0913|_read_serving_version.NoRedirect.redirect_request": [
+  6
+ ],
+ "test_model_version_auth.py|PLR1702|ModelVersionAuthenticationTests.test_rollback_wrong_checksum_or_production_alias_cannot_pass": [
+  4
+ ]
+}
