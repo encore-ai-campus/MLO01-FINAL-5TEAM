@@ -124,7 +124,7 @@ function snapshot(products, quantities, revision = 3) {
 }
 
 async function setup({ products = [product()], quantities = { "1005160": 3 }, historicalCatalog = false,
-  holdPost = false, initialCart = null, catalogAt = "", session = "web-" + randomUUID(),
+  holdPost = false, failRefreshOnce = false, initialCart = null, catalogAt = "", session = "web-" + randomUUID(),
   authState = "anon", replayStatus = "replaying", replayRunId = "fixture-run",
   scopeObservedAt = replayStatus === "clock_unavailable" ? "" : nextScopeObservation(),
   localData = {}, sessionData = {}, localArea = null, sessionArea = null, postStatus = 200,
@@ -187,7 +187,13 @@ async function setup({ products = [product()], quantities = { "1005160": 3 }, hi
     return res;
   };
   const fetch = async (url, options = {}) => {
-    if (!options.method || options.method === "GET") return { ok: true, json: async () => clone(serverCart) };
+    if (!options.method || options.method === "GET") {
+      if (failRefreshOnce && posts.length) {
+        failRefreshOnce = false;
+        throw new Error("연결 끊김");
+      }
+      return { ok: true, json: async () => clone(serverCart) };
+    }
     const body = JSON.parse(options.body); posts.push({ url, body });
     if (holdPost) await new Promise(resolve => { releasePost = resolve; });
     if (postStatus !== 200) return { ok: false, status: postStatus, json: async () => ({ error: "응답 미확인" }) };
@@ -424,7 +430,9 @@ test("장바구니 아이콘과 기본 경로가 모두 잘못되면 이미지�
   const app = await setup({ products: [{ ...product(), category_icon: "../wrong.svg" }],
     defaultCategoryIcon: "https://example.com/a.svg" });
   assert.equal(app.get("store-cart-items").querySelectorAll("img").length, 0);
-  assert.match(app.get("store-cart-items").textContent, /상품 1005160/);
+  assert.match(app.get("store-cart-items").textContent, /상품/);
+  assert.doesNotMatch(app.get("store-cart-items").textContent, /1005160/);
+  assert.equal(app.get("store-cart-items").querySelectorAll("a")[0].href, "/store/products/1005160/");
   await app.quantity("4");
   assert.equal(app.get("store-cart-quantity").textContent, "4개");
 });
@@ -738,4 +746,78 @@ test("초기 락 경합 중 pageshow 구매 복원과 초기 구매 클릭 모�
       assert.match(app.assignedUrls[0], /^\/store\/complete\/[0-9a-f-]+\/$/);
     }
   });
+});
+
+const cartCheckoutOptions = {
+  products: [product("1005160", 242.63, "USD")], historicalCatalog: true,
+  extraScripts: ["screen_flow.js"],
+};
+
+test("수량 저장과 구매가 겹치지 않고 저장한 수량과 버전으로만 구매한다", async () => {
+  const app = await setup({ ...cartCheckoutOptions, holdPost: true });
+  await app.quantity("2");
+  assert.equal(app.buyButton.disabled, true);
+  app.dispatchDocument("click", { target: app.buyButton });
+  await setImmediate();
+  assert.equal(app.posts.length, 1);
+  app.release();
+  await setImmediate(); await setImmediate();
+  assert.equal(app.buyButton.disabled, false);
+  app.dispatchDocument("click", { target: app.buyButton });
+  await setImmediate(); await setImmediate();
+  assert.equal(app.posts.length, 2);
+  assert.equal(app.posts[1].body.items[0].quantity, 2);
+  assert.equal(app.posts[1].body.cart_revision, app.posts[0].body.expected_revision + 1);
+  assert.equal(app.control("qty-input").disabled, true);
+  app.click("inc");
+  assert.equal(app.posts.length, 2);
+  app.release();
+  await setImmediate(); await setImmediate();
+  assert.equal(app.assignedUrls.length, 1);
+});
+
+test("구매 결과 미확정 중 다시 그린 장바구니도 편집을 막고 이전 구매 원문으로 재시도한다", async () => {
+  const app = await setup({ ...cartCheckoutOptions, postStatus: 503 });
+  const buy = () => app.dispatchDocument("click", { target: app.buyButton });
+  buy();
+  await setImmediate(); await setImmediate();
+  assert.equal(app.posts.length, 1);
+  assert.match(app.buyButton.textContent, /이전 구매.*3개/);
+  assert.equal(app.buyButton.disabled, false);
+  await app.window.Deskroom.refreshCart();
+  for (const name of ["qty-input", "inc", "dec", "remove"]) assert.equal(app.control(name).disabled, true);
+  assert.equal(app.get("store-clear-cart").disabled, true);
+  app.click("inc");
+  app.get("store-clear-cart").dispatch("click");
+  await setImmediate();
+  assert.equal(app.posts.length, 1);
+  buy();
+  await setImmediate(); await setImmediate();
+  assert.equal(app.posts.length, 2);
+  assert.deepEqual(app.posts[1], app.posts[0]);
+});
+
+test("구매가 명시적으로 거절되면 수량을 다시 바꿀 수 있다", async () => {
+  const app = await setup({ ...cartCheckoutOptions, postStatus: 409 });
+  const label = app.buyButton.textContent;
+  app.dispatchDocument("click", { target: app.buyButton });
+  await setImmediate(); await setImmediate();
+  assert.equal(app.posts.length, 1);
+  assert.equal(app.buyButton.textContent, label);
+  assert.equal(app.control("qty-input").disabled, false);
+  assert.equal(app.buyButton.disabled, false);
+});
+
+test("수량 변경과 재조회가 모두 실패하면 구매 전에 장바구니를 다시 확인한다", async () => {
+  const app = await setup({ ...cartCheckoutOptions, postStatus: 503, failRefreshOnce: true });
+  const label = app.buyButton.textContent;
+  await app.quantity("2");
+  assert.equal(app.control("qty-input").value, "3");
+  assert.equal(app.buyButton.textContent, "장바구니 다시 확인");
+  app.dispatchDocument("click", { target: app.buyButton });
+  await setImmediate(); await setImmediate();
+  assert.equal(app.posts.length, 1);
+  assert.equal(app.buyButton.textContent, label);
+  assert.equal(app.buyButton.disabled, false);
+  assert.equal(app.control("qty-input").disabled, false);
 });

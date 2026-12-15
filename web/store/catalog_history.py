@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from decimal import Decimal, InvalidOperation
+import json
 from math import isfinite
 import os
 from threading import Lock
@@ -14,7 +15,7 @@ from django.utils.dateparse import parse_datetime
 from .models import Product
 from .product_display import (
     DEPARTMENT_LABELS, active_department, apply_display_names, category_departments, category_display, category_icon, category_maps,
-    category_option_groups, category_title,
+    category_option_groups, category_title, display_names_available, matches_catalog_category,
 )
 from .replay_clock import ReplayClockUnavailable, read_clock
 
@@ -284,12 +285,44 @@ def catalog_filters(query):
     return query.get("category", ""), query.get("brand", ""), low, high, sort, int(page), department
 
 
+def searchable_snapshot(snapshot):
+    """Search the visible names of the latest priced rows before counting and paging."""
+    names, guesses = category_maps()
+    labels = {code: f"{DEPARTMENT_LABELS[code.split('.', 1)[0]]} {label}" for code, label in names.items()}
+    labels.update({key: f"기타 {label}" for key, label in guesses.items()})
+    join, name = "", "NULL"
+    if display_names_available():
+        join = "LEFT JOIN catalog.product_display_names AS n ON n.product_id = s.product_id"
+        name = "regexp_replace(n.display_name, '(^|[[:space:]]+)#[0-9]{4,}[[:space:]]*$', '')"
+    sql = f"""
+        SELECT s.*, lower(concat_ws(' ', s.brand, {name},
+               coalesce(labels ->> s.category, labels ->> s.category_id::text, '기타'))) AS search_text
+        FROM ({snapshot}) AS s
+        {join}
+        CROSS JOIN (SELECT %s::jsonb AS labels) AS translations
+    """
+    return sql, json.dumps(labels, ensure_ascii=False)
+
+
+def matches_search(card, terms):
+    department = active_department(card["category"]) or {}
+    text = " ".join((card["label"], card["brand_display"], card["category_display"],
+                     department.get("label", ""))).lower()
+    return all(term in text for term in terms)
+
+
 def catalog_page(at, query):
     category, brand, low, high, sort, requested_page, department = catalog_filters(query)
+    search_query = " ".join(query.get("q", "").replace("\x00", " ").split())[:100]
+    terms = search_query.lower().split()
     known_categories, _ = category_maps()
     columns = history_order_columns()
     if columns:
         snapshot = listed_history_snapshot(columns)
+        snapshot_params = [at]
+        if terms:
+            snapshot, labels = searchable_snapshot(snapshot)
+            snapshot_params.append(labels)
         department_conditions, department_params = [], []
         if department == "other":
             department_conditions.append("NOT (category = ANY(%s::text[]))")
@@ -310,6 +343,9 @@ def catalog_page(at, query):
             if value is not None and value != "":
                 conditions.append(expr)
                 params.append(value)
+        for term in terms:
+            conditions.append("strpos(search_text, %s) > 0")
+            params.append(term)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         # 카테고리·브랜드 선택지와 필터를 통과한 총수를 동일한 스냅샷에서 집계한다.
         with connection.cursor() as cursor:
@@ -320,29 +356,30 @@ def catalog_page(at, query):
                              {brand_scope} ORDER BY brand),
                        (SELECT count(*) FROM snapshot {where}),
                        ARRAY(SELECT DISTINCT category FROM snapshot ORDER BY category)
-            """, [at, *department_params, *category_params, *params])
+            """, [*snapshot_params, *department_params, *category_params, *params])
             categories, brands, total, available_categories = cursor.fetchone()
             last_page = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(requested_page, last_page)
             cursor.execute(f"""
-                SELECT * FROM ({snapshot}) AS snapshot {where}
+                SELECT product_id, category, category_code, category_id, brand, price, source_price
+                FROM ({snapshot}) AS snapshot {where}
                 ORDER BY {PRICE_ORDER[sort]} LIMIT %s OFFSET %s
-            """, [at, *params, PAGE_SIZE, (page - 1) * PAGE_SIZE])
+            """, [*snapshot_params, *params, PAGE_SIZE, (page - 1) * PAGE_SIZE])
             products = [make_card(*row, historical=True) for row in cursor.fetchall()]
     else:
         samples = listed_sample_cards()
         available_categories = {p["category"] for p in samples}
-        if department == "other":
-            samples = [p for p in samples if p["category"] not in known_categories]
-        elif department:
-            samples = [p for p in samples if p["category"] == department
-                       or p["category"].startswith(department + ".")]
+        if department:
+            samples = [p for p in samples if matches_catalog_category(p["category"], department)]
         categories = sorted({p["category"] for p in samples})
         selected = [p for p in samples if not category or p["category"] == category]
         brands = sorted({p["brand"] for p in selected if p["brand"]})
         selected = [p for p in selected if (not brand or p["brand"] == brand)
                     and (low is None or p["price"] is not None and p["price"] >= low)
                     and (high is None or p["price"] is not None and p["price"] <= high)]
+        if terms:
+            apply_display_names(selected)
+            selected = [p for p in selected if matches_search(p, terms)]
         if sort != "default":
             direction = 1 if sort == "price-asc" else -1
             selected.sort(key=lambda p: (p["price"] is None, (p["price"] or 0) * direction))
@@ -354,8 +391,10 @@ def catalog_page(at, query):
     # this department. Keep its option so submitting the form preserves the filter.
     if category and category not in categories:
         categories = sorted([*categories, category])
-    apply_display_names(products)
+    if columns or not terms:
+        apply_display_names(products)
     return {
+        "search_query": search_query,
         "products": products, "category_options": [(c, category_label(c)) for c in categories],
         "category_departments": category_departments(available_categories),
         "category_option_groups": category_option_groups(categories),

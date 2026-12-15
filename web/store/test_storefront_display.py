@@ -65,6 +65,18 @@ class StorefrontDisplayTests(SimpleTestCase):
         html = render_to_string("store_cart.html", context, request=request)
         return context, html, _Markup(html)
 
+    def test_display_names_hide_identifiers_but_cart_controls_keep_ids(self):
+        card = self.card("14701435")
+        card["label"] = "수납장 1200mm #1435"
+        context, html, _ = self.render_cart([(card, 1)])
+        self.assertEqual(context["cart_lines"][0]["product"]["label"], "수납장 1200mm")
+        self.assertIn('aria-label="수납장 1200mm 수량"', html)
+        self.assertIn('data-qty-input="14701435"', html)
+        self.assertIn('href="/store/products/14701435/"', html)
+        self.assertEqual(card["label"], "수납장 1200mm #1435")
+        self.assertEqual(storefront.product_label("상품 #14701435", card["id"]), "상품")
+        self.assertEqual(storefront.product_label("HD 4500", card["id"]), "HD 4500")
+
     def text_by_id(self, html, identifier):
         match = re.search(
             r'<[^>]+\bid="' + re.escape(identifier) + r'"[^>]*>([^<]*)</', html,

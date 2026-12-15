@@ -89,6 +89,16 @@ def category_option_groups(categories):
             for key, label in DEPARTMENT_LABELS.items() if grouped[key]]
 
 
+def matches_catalog_category(category, key):
+    """Match a department, an exact filter value or the catalog's uncoded group."""
+    if key == "other":
+        names, _ = category_maps()
+        return category not in names
+    if key in DEPARTMENT_LABELS:
+        return category == key or category.startswith(key + ".")
+    return category == key
+
+
 def category_title(category=None, department=None):
     return category_display(category) if category else DEPARTMENT_LABELS.get(department, "전체 상품")
 
@@ -108,21 +118,27 @@ def product_display_names(product_ids):
            and len(pid) <= 19 and 0 < int(pid) < 2**63]
     if not ids or connection.vendor != "postgresql":
         return {}
+    rows = _read_display_names("WHERE product_id = ANY(%s::bigint[])", [ids])
+    return {str(pid): name for pid, name in rows or () if isinstance(name, str) and name.strip()}
+
+
+def display_names_available():
+    """Only join the optional table when both display columns are readable."""
+    return connection.vendor == "postgresql" and _read_display_names("LIMIT 0", []) is not None
+
+
+def _read_display_names(clause, params):
     try:
         with transaction.atomic(), connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT product_id, display_name FROM catalog.product_display_names "
-                "WHERE product_id = ANY(%s::bigint[])", [ids],
-            )
-            return {str(pid): name for pid, name in cursor.fetchall()
-                    if isinstance(name, str) and name.strip()}
+            cursor.execute("SELECT product_id, display_name FROM catalog.product_display_names " + clause, params)
+            return cursor.fetchall()
     except DatabaseError as exc:
         code = getattr(exc.__cause__, "sqlstate", None)
         if code not in {"42P01", "42501", "3F000", "42703"}:
             raise
         # Do not log SQL, connection strings, or identifiers supplied by a customer.
         logger.info("product_display_names unavailable sqlstate=%s; using catalog labels", code)
-        return {}
+        return None
 
 
 def apply_display_names(cards):

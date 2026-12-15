@@ -1,6 +1,9 @@
 <section id="recommendation-shelf" class="screen-shelf" aria-live="polite" aria-label="{% if screen == 'catalog' %}지금 인기 있는 상품{% else %}추천 상품{% endif %}"{% if screen == 'home' %} hidden{% endif %}
          data-url="{% url 'recommendations' %}" data-context="{{ recommendation_context }}"
          data-product-url="{% url 'store-product' 'RECOMMENDED_PRODUCT' %}{{ time_query }}">
+  {% if screen == 'home' %}
+  <h2 data-shelf-title class="visually-hidden">추천 상품</h2>
+  {% else %}
   <div class="shelf-heading">
     <h2 data-shelf-title>{% if screen == 'catalog' %}지금 인기 있는 상품{% elif screen == 'detail' %}다른 고객이 함께 본 상품{% else %}추천 상품{% endif %}</h2>
     <div class="shelf-controls" aria-label="{% if screen == 'catalog' %}인기{% else %}추천{% endif %} 상품 탐색">
@@ -8,6 +11,7 @@
       <button type="button" data-shelf-next aria-label="{% if screen == 'catalog' %}인기{% else %}추천{% endif %} 다음 상품" aria-controls="recommendation-shelf-items" disabled>›</button>
     </div>
   </div>
+  {% endif %}
   <p data-shelf-status class="shelf-status">불러오는 중…</p>
-  <ul id="recommendation-shelf-items" data-shelf-items class="shelf-grid" tabindex="0" aria-label="{% if screen == 'catalog' %}인기{% else %}추천{% endif %} 상품 목록"></ul>
+  <ul id="recommendation-shelf-items" data-shelf-items class="shelf-grid"{% if screen != 'home' %} tabindex="0"{% endif %} aria-label="{% if screen == 'catalog' %}인기{% else %}추천{% endif %} 상품 목록"></ul>
 </section>

@@ -19,16 +19,19 @@ from .models import Cart, CartAction, CartLine
 from .projection import redis_client
 from .screen_events import (
     RETRY_SECONDS, ScreenUnavailable, behavior_message, publish_one,
-    remaining_seconds, valid_uuid4, valid_view,
+    purchase_eval, remaining_seconds, valid_uuid4, valid_view,
 )
 from .views import CART_PRODUCT_LIMIT, api_error, cart_db_unavailable
 
 
 PURCHASE_SECONDS = 30 * 60
+# Keep the original wire across queue expiry and explicit review. Do not
+# extend the active cart lock when merely retaining a recovery snapshot.
+SNAPSHOT_SECONDS = PURCHASE_SECONDS
 
 # KEYS are the checkout, the guest's active cart checkout and one key per event.
 # A single reservation prevents another tab/group from sending the same cart.
-RESERVE = """
+RESERVE = f"local snapshot_seconds = {SNAPSHOT_SECONDS}\n" + """
 local signature = redis.call('HGET', KEYS[1], 'signature')
 if signature and signature ~= ARGV[1] then return {'changed'} end
 local done = redis.call('HGET', KEYS[1], 'completed')
@@ -42,11 +45,14 @@ for i = first, #KEYS do
     local other = redis.call('GET', KEYS[i])
     if other and other ~= token then return {'reserved'} end
 end
+if signature and ARGV[2] == '' and ARGV[4] == 'cart' and not redis.call('GET', KEYS[2]) then
+    return {'recheck', redis.call('HGET', KEYS[1], 'bundle')}
+end
 if not signature then
     redis.call('HSET', KEYS[1], 'signature', ARGV[1], 'bundle', ARGV[2], 'token', token)
 end
 for i = first, #KEYS do redis.call('SET', KEYS[i], token, 'EX', ARGV[5]) end
-redis.call('EXPIRE', KEYS[1], ARGV[5])
+redis.call('EXPIRE', KEYS[1], snapshot_seconds)
 return {'pending', token, redis.call('HGET', KEYS[1], 'bundle')}
 """
 
@@ -221,7 +227,7 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
             return ["completed"]
         # Another request for this exact checkout may have finished while we waited.
         state = reserve(store, keys, signature, mode)
-        if state[0] != "missing":
+        if state[0] not in ("missing", "recheck"):
             return state
         if cart is None or (mode == "cart" and cart.revision != payload["cart_revision"]):
             raise PurchaseError("장바구니가 변경되었습니다. 다시 확인해 주세요.", 409)
@@ -232,6 +238,11 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline):
         if mode == "cart" and ({pid: row[1] for pid, row in rows.items()}
                                != {item["product_id"]: item["quantity"] for item in items}):
             raise PurchaseError("현재 장바구니의 상품과 수량을 모두 확인해 주세요.", 409)
+
+        if state[0] == "recheck":
+            # The old lock expired. Only reacquire it under the original DB
+            # revision/quantity checks, never reprice or re-date this checkout.
+            return reserve(store, keys, signature, mode, state[1])
 
         cards = cards_for_product_ids(clock.at, ids)
         cursor = actions.order_by("-pk").values_list("pk", flat=True).first() or 0
@@ -332,6 +343,114 @@ def purchase_unavailable(payload, acknowledged=None):
     return response
 
 
+# Preserve the existing single-item path for small carts. Bound both the
+# amount of work in one Redis operation and unconfirmed Kafka sends.
+BATCH_SIZE = 32
+BATCH_MIN_ITEMS = 8
+
+# The checkout and event keys are co-located on the existing Redis primary.
+# Check every owner first. A busy item must not leave leases on other items.
+CLAIM_BATCH = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+if redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return {'busy'} end
+local result = {'ok'}
+for i = 2, #KEYS do
+    local wire = redis.call('HGET', KEYS[i], 'wire')
+    if wire and wire ~= ARGV[i+3] then return {'changed'} end
+    local expires = tonumber(redis.call('HGET', KEYS[i], 'lease_until') or '0')
+    if expires > now and redis.call('HGET', KEYS[i], 'owner') ~= ARGV[2] then return {'busy'} end
+    result[i] = redis.call('HGET', KEYS[i], 'ack') or ''
+end
+for i = 2, #KEYS do
+    if result[i] == '' then
+        redis.call('HSET', KEYS[i], 'wire', ARGV[i+3], 'owner', ARGV[2], 'lease_until', now + ARGV[3])
+        redis.call('EXPIRE', KEYS[i], ARGV[4])
+    end
+end
+return result
+"""
+
+# Both copies of an ACK become visible together. Retry with the same owner
+# and receipt is safe even when the Redis response itself was lost.
+SAVE_PREFIX = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+if redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return false end
+for i = 2, #KEYS do
+    local known = redis.call('HGET', KEYS[i], 'ack')
+    local saved = redis.call('HGET', KEYS[1], ARGV[i*2])
+    local ack = ARGV[i*2+1]
+    if (saved and saved ~= ack) or (known and known ~= ack) then return false end
+    if not known and (redis.call('HGET', KEYS[i], 'owner') ~= ARGV[2]
+        or tonumber(redis.call('HGET', KEYS[i], 'lease_until') or '0') <= now) then return false end
+end
+for i = 2, #KEYS do
+    redis.call('HSET', KEYS[1], ARGV[i*2], ARGV[i*2+1])
+    redis.call('HSET', KEYS[i], 'ack', ARGV[i*2+1])
+    redis.call('HDEL', KEYS[i], 'owner', 'lease_until')
+    redis.call('EXPIRE', KEYS[i], ARGV[3])
+end
+return true
+"""
+
+
+def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, topic, deadline):
+    from .screen_events import PUBLISH_LEASE_MS, behavior_producer
+
+    raw = payload["raw_session_id"]
+    indices = [i for i, ack in enumerate(saved_acks) if ack is None]
+    for start in range(0, len(indices), BATCH_SIZE):
+        remaining_seconds(deadline)
+        slots = indices[start:start + BATCH_SIZE]
+        owner = uuid4().hex
+        wires = [bundle["items"][i]["wire"] for i in slots]
+        events = [json.loads(wire) for wire in wires]
+        keys = [f"web:view:{raw}:{event['event_id']}" for event in events]
+        if any(event["replay_run_id"] != clock.run_id for event in events):
+            raise PurchaseError("행동을 기록할 재생 실행이 변경되었습니다.", 409)
+        args = (len(keys) + 1, group, *keys, token, owner, PUBLISH_LEASE_MS, RETRY_SECONDS, *wires)
+        status, *acks = purchase_eval(store, CLAIM_BATCH, args, deadline)
+        if status == "changed":
+            raise PurchaseError("다른 행동에 사용한 이벤트 ID입니다.", 409)
+        if status != "ok" or len(acks) != len(slots):
+            raise ScreenUnavailable
+
+        # One producer, one Kafka key, ordered sends. Save only a contiguous
+        # prefix so a missing earlier ACK cannot be hidden by a later success.
+        producer = behavior_producer()
+        deliveries = []
+        confirmed = []
+        try:
+            for wire, ack in zip(wires, acks):
+                remaining_seconds(deadline)
+                deliveries.append(None if ack else producer.send(topic, key=raw.encode(), value=wire.encode()))
+        except (KafkaError, ScreenUnavailable):
+            # Recover any acknowledged prefix even if enqueueing a later item failed.
+            if not deliveries:
+                raise
+        try:
+            for event, ack, delivery in zip(events, acks, deliveries):
+                if not ack:
+                    record = delivery.get(timeout=remaining_seconds(deadline))
+                    ack = json.dumps({
+                        "event_id": event["event_id"], "sequence": event["sequence"],
+                        "replay_run_id": event["replay_run_id"], "topic": record.topic,
+                        "partition": record.partition, "offset": record.offset,
+                    })
+                confirmed.append(ack)
+        finally:
+            if confirmed:
+                pairs = [value for i, ack in zip(slots, confirmed) for value in (f"ack:{i}", ack)]
+                args = (len(confirmed) + 1, group, *keys[:len(confirmed)], token, owner, RETRY_SECONDS, *pairs)
+                if not purchase_eval(store, SAVE_PREFIX, args, deadline):
+                    raise ScreenUnavailable
+                for i, ack in zip(slots, confirmed):
+                    saved_acks[i] = ack
+        if len(confirmed) != len(slots):
+            raise ScreenUnavailable
+
+
 def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
     group = checkout_key(guest, raw, checkout_id)
@@ -343,7 +462,7 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     try:
         remaining_seconds(deadline)
         state = reserve(store, keys, signature, payload["mode"])
-        if state[0] == "missing":
+        if state[0] in ("missing", "recheck"):
             state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline)
         if state[0] == "completed":
             return JsonResponse({"code": "purchase_completed", "checkout_id": checkout_id,
@@ -356,7 +475,11 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         fields = [f"ack:{i}" for i in range(len(items))]
         receipts = []
         saved_acks = store.hmget(group, fields)
-        acknowledged = sum(saved is not None for saved in saved_acks)
+        try:
+            if len(items) >= BATCH_MIN_ITEMS:
+                _publish_batches(store, group, token, payload, bundle, saved_acks, clock, topic, deadline)
+        finally:
+            acknowledged = sum(saved is not None for saved in saved_acks)
         for item, snapshot, field, saved in zip(items, bundle["items"], fields, saved_acks):
             if saved is None:
                 remaining_seconds(deadline)
@@ -369,7 +492,7 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
                                     json.loads(response.content)["error"], response.status_code, deadline)
                     return response
                 acknowledged += 1
-                saved = store.eval(SAVE_ITEM_ACK, 1, group, token, field, response.content.decode())
+                saved = purchase_eval(store, SAVE_ITEM_ACK, (1, group, token, field, response.content.decode()), deadline)
                 if not saved:
                     raise ScreenUnavailable
             receipts.append(json.loads(saved))
@@ -394,11 +517,14 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         # Keep other screens from consuming a coupon if the cart commits but receipt finalization fails.
         # An earlier completed purchase keeps its existing mark during this checkout.
         marker = purchase_marker(raw, purchase_run_id)
-        store.eval(MARK_PURCHASE, 1, marker, json.dumps(purchase_position), PURCHASE_SECONDS)
+        position = json.dumps(purchase_position)
+        purchase_eval(store, MARK_PURCHASE, (1, marker, position, PURCHASE_SECONDS), deadline)
         apply_purchase(guest, items, bundle, store, group, token, deadline)
         # Finalize the Redis receipt only after the cart commit.
-        done = store.eval(FINISH, 3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),
-                          PURCHASE_SECONDS, json.dumps(purchase_position))
+        # FINISH returns the existing receipt if only its Redis reply was lost.
+        args = (3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),
+                PURCHASE_SECONDS, position)
+        done = purchase_eval(store, FINISH, args, deadline)
         if not done:
             raise ScreenUnavailable
         return response_for(json.loads(done))

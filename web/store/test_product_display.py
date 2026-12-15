@@ -95,6 +95,27 @@ class CategoryDisplayTests(SimpleTestCase):
         self.assertEqual(product_display.category_departments([]), [])
         self.assertEqual([g["key"] for g in product_display.category_departments(["unknown"])], ["other"])
 
+    def test_search_combines_terms_before_sorting_and_paging(self):
+        cards = [
+            catalog_history.make_card(i, code, code, None, brand, price, price, historical=False)
+            for i, code, brand, price in [
+                (1, "electronics.smartphone", "apple", 20),
+                (2, "electronics.smartphone", "apple", 10),
+                (3, "electronics.smartphone", "samsung", 30),
+                (4, "electronics.audio.headphone", "apple", 40),
+            ]
+        ]
+        cards[0]["label"] = "초경량 스마트폰"
+        with patch.object(catalog_history, "history_order_columns", return_value=None), \
+                patch.object(catalog_history, "listed_sample_cards", return_value=cards), \
+                patch.object(catalog_history, "apply_display_names"), patch.object(catalog_history, "PAGE_SIZE", 1):
+            result = catalog_history.catalog_page(None, {"q": "  APPle   스마트폰 ", "sort": "price-asc", "page": "2"})
+            self.assertEqual(result["search_query"], "APPle 스마트폰")
+            self.assertEqual(result["total_products"], 2)
+            self.assertEqual([p["id"] for p in result["products"]], ["1"])
+            for term, count in (("전자기기", 4), ("초경량", 1), ("%", 0), ("   ", 4)):
+                self.assertEqual(catalog_history.catalog_page(None, {"q": term})["total_products"], count)
+
     def test_invalid_department_is_rejected_before_catalog_access(self):
         for key in ("computers.%", "country%yard", "unlisted", "computers' OR 1=1 --"):
             with self.subTest(department=key), patch.object(catalog_history, "history_order_columns") as read:
@@ -131,6 +152,15 @@ class ProductDisplayDatabaseTests(TestCase):
             cursor.executemany("INSERT INTO catalog.product_display_names VALUES (%s,%s)", [
                 (self.first, "시연 스마트폰"), (self.second, "시연 타이어"),
             ])
+
+    def test_catalog_search_uses_display_names_and_translated_categories(self):
+        for term, expected in (("시연 FIXTURE 전자기기", self.first), ("타이어", self.second)):
+            result = catalog_history.catalog_page(self.at, {"q": term})
+            self.assertEqual([p["id"] for p in result["products"]], [expected])
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE catalog.product_display_names RENAME TO absent_display_names")
+        result = catalog_history.catalog_page(self.at, {"q": "fixture 스마트폰"})
+        self.assertEqual([p["id"] for p in result["products"]], [self.first])
 
     def test_names_are_read_in_one_batch_and_shared_by_list_detail_recommendations_recent(self):
         with CaptureQueriesContext(connection) as queries:

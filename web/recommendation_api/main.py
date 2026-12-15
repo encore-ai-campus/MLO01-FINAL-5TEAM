@@ -18,6 +18,7 @@ from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
 from detail_recommendations import recommend_detail
+from serving_metrics import measure_stage
 from conversion_model import conversion_resources
 from conversion_predictions import router as conversion_router
 from online_features import (
@@ -232,7 +233,8 @@ def _fallback(request, reason):
 
 async def _personalized(request, bundle, payload, deadline, permit, *, read, interests, rank):
     state = request.app.state
-    snapshot = await read(request, payload, bundle)
+    with measure_stage(request, 'session'):
+        snapshot = await read(request, payload, bundle)
     snapshot['screen_related_only'] = bool(
         payload.get('source', 'web') == 'web' and payload.get('raw_session_id')
         and payload.get('page') in ('home', 'list')
@@ -240,11 +242,14 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     request.state.session_snapshot = snapshot
     _observe_clock(state, payload, snapshot)
     ids = interests(snapshot)
-    rows = await read_neighbors_async(state.relation_pool, bundle, ids, request.state.request_id)
+    with measure_stage(request, 'relations'):
+        rows = await read_neighbors_async(state.relation_pool, bundle, ids, request.state.request_id)
     enrich = getattr(state, 'read_candidate_inputs', None)
     if enrich is not None:
-        await enrich(request, bundle, snapshot, rows)
-    ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
+        with measure_stage(request, 'candidate_inputs'):
+            await enrich(request, bundle, snapshot, rows)
+    with measure_stage(request, 'ranking'):
+        ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
     if isinstance(snapshot, dict) and snapshot.get('redis_run_id'):
         # SQL and ranking may outlive a Redis restart. Revalidate before publishing personalization.
         run = snapshot['replay_run_id']

@@ -9,7 +9,7 @@
   const homePage = data.screen === "home";
   const catalogPage = data.screen === "catalog";
 
-  const { getCsrfToken, newEvent, requestJson } = window.Deskroom;
+  const { getCsrfToken, newEvent, requestJson, productLabel } = window.Deskroom;
   const intervalMs = Number(data.pollIntervalMs) || 300;
   const timeoutMs = Number(data.pollTimeoutMs) || 10000;
   const feedbackRetryMs = 1000;
@@ -70,10 +70,33 @@
     return update;
   }
 
+  // 모달이 열려도 IntersectionObserver의 교차 비율은 변하지 않는다.
+  const afterCoupon = new Set();
+  function canExpose(resume) {
+    if (document.visibilityState !== "visible") return false;
+    if (!banner || banner.hidden) return true;
+    if (resume) afterCoupon.add(resume);
+    return false;
+  }
+
+  function showCoupon() {
+    if (!banner) return;
+    banner.hidden = false;
+    if (!banner.open) banner.showModal?.();
+  }
+
   function hideCoupon() {
-    if (banner) banner.hidden = true;
+    if (!banner) return;
+    if (banner.open) banner.close();
+    banner.hidden = true;
+    for (const resume of afterCoupon) resume();
+    afterCoupon.clear();
   }
   banner?.querySelector("[data-dismiss-coupon]").addEventListener("click", hideCoupon);
+  banner?.addEventListener?.("cancel", event => {
+    event.preventDefault();
+    hideCoupon();
+  });
 
   function resetShelf(preservePopular = false) {
     const preserve = preservePopular && popularDisplay;
@@ -102,6 +125,7 @@
     for (const item of cardObservers) item.disconnect();
     cardObservers.clear();
     renderedVersions.clear();
+    afterCoupon.clear();
     hideCoupon();
     resetShelf(preservePopular);
   }
@@ -220,7 +244,7 @@
     let inView = false;
     let measured = false;
     function visible() {
-      if (measured || !visit.current() || document.visibilityState !== "visible" || !inView) return;
+      if (measured || !visit.current() || !inView || !canExpose(visible)) return;
       measured = true;
       elapsed("first_card_visible", visit, requestId);
       firstObserver.disconnect();
@@ -442,6 +466,7 @@
   }
 
   function recordImpression(visit, card, meta) {
+    if (!canExpose()) return false;
     if (card.reported) return true;
     card.reported = sendFeedback(data.impressionUrl, {
       log_id: card.impressionId, impression_id: card.impressionId,
@@ -463,7 +488,7 @@
     let feedbackObserver;
 
     function flushVisible() {
-      if (!visit.current() || document.visibilityState !== "visible") return;
+      if (!visit.current() || !canExpose(flushVisible)) return;
       for (const node of visibleNodes) {
         if (reported.has(node)) continue;
         reported.add(node);
@@ -498,6 +523,7 @@
     const { id, brand, category, price, label, price_unit: unit } = row;
     const link = document.createElement("a");
     link.className = "shelf-card-link";
+    if (link.dataset && brand && brand !== "unknown") link.dataset.brand = brand;
     link.href = target.dataset.productUrl.replace("RECOMMENDED_PRODUCT", id);
     const thumbnail = document.createElement("span");
     thumbnail.className = "category-thumbnail";
@@ -515,14 +541,11 @@
     }
     const name = document.createElement("strong");
     name.className = "shelf-card-name";
-    name.textContent = label || [brand, category].filter(Boolean).join(" · ") || "상품 #" + id;
+    name.textContent = productLabel(label || [brand, category].filter(Boolean).join(" · "), id);
     const categoryEl = document.createElement("span");
     categoryEl.className = "shelf-card-category";
     categoryEl.textContent = category || "기타";
-    const number = document.createElement("span");
-    number.className = "shelf-card-id";
-    number.textContent = "상품 #" + id;
-    link.append(thumbnail, name, categoryEl, number);
+    link.append(thumbnail, name, categoryEl);
     const priceEl = document.createElement("span");
     priceEl.className = "shelf-card-price";
     priceEl.textContent = formatPrice(price, unit);
@@ -537,7 +560,7 @@
     if (!productId.test(id)) return null;
     return { id, brand: typeof row.brand === "string" ? row.brand : "",
       category: typeof row.category_display === "string" ? row.category_display : "기타",
-      label: typeof row.label === "string" ? row.label : "상품 #" + id,
+      label: typeof row.label === "string" ? row.label : "",
       category_icon: row.category_icon,
       price: typeof row.price === "number" && Number.isFinite(row.price) ? row.price : null,
       price_unit: typeof row.price_unit === "string" ? row.price_unit : "" };
@@ -665,7 +688,7 @@
       if (visit.current() && result.prediction_id) {
         visit.predictionId = String(result.prediction_id);
         banner.querySelector("[data-coupon-message]").textContent = "사용 가능한 쿠폰이 있습니다.";
-        banner.hidden = false;
+        showCoupon();
       }
     } catch {
       // A missing prediction or failed lookup leaves the page usable without a coupon.

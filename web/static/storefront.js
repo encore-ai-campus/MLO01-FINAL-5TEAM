@@ -2,6 +2,7 @@
 
 (() => {
   const {
+    productLabel,
     uuidPattern,
     won,
     newEvent,
@@ -37,6 +38,7 @@
   let currentCart = initialCartNode ? JSON.parse(initialCartNode.textContent) : null;
   let cartGeneration = 0;
   let cartMutating = false;
+  let cartNeedsRefresh = false;
   let buying = false;
   let pageActive = true;
   let noticeTimer;
@@ -50,7 +52,17 @@
   const sheetOpenBtn = byId("store-sheet-open");
   const sheetCloseBtn = byId("store-sheet-close");
   const checkoutStatus = byId("store-checkout-status");
+  const cartCheckout = document.querySelector("[data-buy-cart]");
+  const checkoutLabel = cartCheckout?.textContent;
+  const checkoutUnavailable = cartCheckout?.disabled;
+  let cartReview = null;
   const categoryMenu = byId("store-category-menu");
+  // 넓은 화면은 선택한 대분류 옆에 세부 항목을 항상 표시한다.
+  categoryMenu?.addEventListener("click", event => {
+    if (event.target.matches(".category-menu-group[open] > summary") && window.matchMedia("(min-width: 641px)").matches) {
+      event.preventDefault();
+    }
+  });
 
   const filterPanel = byId("catalog-filter-panel");
   if (filterPanel && window.matchMedia) {
@@ -256,7 +268,7 @@
   function cartLine(item) {
     const product = products.get(item.product_id);
     const detail = currentCart.line_details?.[item.product_id];
-    const name = detail?.label ?? product?.label ?? item.product_id;
+    const name = productLabel(detail?.label || product?.label, item.product_id);
     const price = detail ? detail.price : product?.price;
     const subtotal = detail ? detail.subtotal : (Number.isFinite(price) ? item.quantity * price : null);
     const row = element("li", "cart-item");
@@ -340,6 +352,8 @@
     }
     if (!options.force && currentCart && cart.revision < currentCart.revision) return;
     currentCart = cart;
+    const wasUnconfirmed = cartNeedsRefresh;
+    cartNeedsRefresh = false;
     const quantityText = won.format(cart.quantity);
 
     const navQty = byId("store-nav-qty");
@@ -358,6 +372,7 @@
       byId("store-placeholder-title").textContent = "장바구니가 비어 있습니다.";
       byId("store-placeholder-help").textContent = "원하시는 상품을 장바구니에 담아 보세요.";
       byId("store-reload-cart").hidden = true;
+      if (buying || cartReview || wasUnconfirmed) renderCartLocks();
       restoreCartFocus(focus);
     }
 
@@ -397,7 +412,7 @@
       button.setAttribute("aria-busy", String(busy));
       const labelNode = button.querySelector("[data-add-label]");
       if (labelNode) labelNode.textContent = label;
-      button.setAttribute("aria-label", product.label + " " + label);
+      button.setAttribute("aria-label", productLabel(product.label, product.id) + " " + label);
     }
 
     const pendingBar = byId("store-pending-bar");
@@ -407,11 +422,11 @@
     }
   }
 
-  async function refreshCart(announceFailure = false, force = false) {
+  async function refreshCart(announceFailure = false, force = false, afterMutation = false) {
     const generation = cartGeneration;
     try {
       const data = await requestJson(cartRequestUrl("/api/cart/"));
-      if (generation !== cartGeneration || cartMutating || inFlight.size > 0) return;
+      if (generation !== cartGeneration || (cartMutating && !afterMutation) || inFlight.size > 0) return;
       acceptCart(data, { force: force || data.revision === 0 });
     } catch {
       if (cartItems && !currentCart) {
@@ -458,7 +473,7 @@
     if (!sending.length) return;
     cartGeneration++;
     const productId = sending[0].product_id;
-    const productName = products.get(productId)?.label || productId;
+    const productName = productLabel(products.get(productId)?.label, productId);
     for (const event of sending) {
       pending.set(event.event_id, event.product_id);
       inFlight.set(event.event_id, event.product_id);
@@ -510,7 +525,15 @@
     });
   }
 
-  function setCartMutationBusy(busy) {
+  function renderCartLocks() {
+    if (cartCheckout) {
+      cartCheckout.disabled = checkoutUnavailable || cartMutating || buying || window.Deskroom.queueScopeCurrent?.() === false;
+      cartCheckout.setAttribute("aria-busy", String(cartMutating || buying));
+      const count = cartReview?.items.reduce((sum, row) => sum + row.quantity, 0);
+      cartCheckout.textContent = cartReview ? "이전 구매 결과 확인 (" + count + "개)"
+        : cartNeedsRefresh ? "장바구니 다시 확인" : checkoutLabel;
+    }
+    const busy = cartMutating || buying || !!cartReview;
     if (typeof document.querySelectorAll !== "function") return;
     for (const control of document.querySelectorAll("[data-dec], [data-inc], [data-remove], [data-qty-input], #store-clear-cart")) {
       control.disabled = busy;
@@ -518,8 +541,28 @@
     }
   }
 
+  // 자동 재전송이나 다른 탭의 응답으로도 확인 상태가 끝날 수 있다.
+  function syncCartPurchase() {
+    if (!cartCheckout || buying || !pageActive) return;
+    const behavior = window.Deskroom.behavior;
+    const state = behavior?.cartPurchaseState?.(cartReview?.checkout_id);
+    const waiting = state?.outcome === "unknown" || state?.outcome === "partial";
+    if (state && waiting && checkoutStatus) {
+      checkoutStatus.hidden = false;
+      checkoutStatus.textContent = window.Deskroom.purchasePolicy[state.outcome];
+    } else if (state && cartReview && state.outcome === "completed") {
+      showPurchaseCompleted({ code: "purchase_completed", checkout_id: cartReview.checkout_id });
+      if (behavior.pagePurchase()?.checkout_id === cartReview.checkout_id) behavior.leavePurchase();
+    } else if (state?.outcome === "failure" && checkoutStatus) {
+      checkoutStatus.hidden = false;
+      checkoutStatus.textContent = window.Deskroom.purchasePolicy.failure;
+    }
+    cartReview = waiting ? state.body : null;
+    renderCartLocks();
+  }
+
   async function mutateCart(url, payload, message) {
-    if (cartMutating) {
+    if (cartMutating || buying || cartReview) {
       notify("이전 장바구니 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.");
       if (addStatus && (!payload.product_id || detailState?.dataset.detailProduct === payload.product_id)) {
         addStatus.textContent = "이전 장바구니 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.";
@@ -528,7 +571,7 @@
     }
     const focusTarget = cartFocus();
     cartMutating = true;
-    setCartMutationBusy(true);
+    renderCartLocks();
     cartGeneration++;
     const eventId = newEvent(payload.product_id || "").event_id;
     const body = { ...payload, event_id: eventId };
@@ -558,10 +601,13 @@
       if (addStatus && (!payload.product_id || detailState?.dataset.detailProduct === payload.product_id)) {
         addStatus.textContent = error.message || "장바구니 변경에 실패했습니다.";
       }
-      void refreshCart(false, true);
+      // 조회까지 실패해도 입력창에 저장되지 않은 수량을 남기지 않는다.
+      if (currentCart) acceptCart(currentCart, { force: true, focusTarget });
+      cartNeedsRefresh = true;
+      await refreshCart(false, true, true);
     } finally {
       cartMutating = false;
-      setCartMutationBusy(false);
+      renderCartLocks();
       if (document.activeElement === document.body) restoreCartFocus(focusTarget);
     }
   }
@@ -572,7 +618,7 @@
       const productId = decBtn.dataset.dec;
       const item = currentCart?.items.find((row) => row.product_id === productId);
       if (!item) return;
-      const name = products.get(productId)?.label || productId;
+      const name = productLabel(products.get(productId)?.label, productId);
       if (item.quantity <= 1) {
         void mutateCart("/api/cart/remove/", { product_id: productId }, name + " 담기를 취소했습니다.");
       } else {
@@ -587,7 +633,7 @@
       const productId = incBtn.dataset.inc;
       const item = currentCart?.items.find((row) => row.product_id === productId);
       if (!item || item.quantity >= 99) return;
-      const name = products.get(productId)?.label || productId;
+      const name = productLabel(products.get(productId)?.label, productId);
       const next = item.quantity + 1;
       void mutateCart("/api/cart/update/", { product_id: productId, quantity: next }, name + " 수량을 " + next + "개로 변경했습니다.");
       return;
@@ -596,7 +642,7 @@
     const removeBtn = event.target.closest("[data-remove]");
     if (removeBtn) {
       const productId = removeBtn.dataset.remove;
-      const name = products.get(productId)?.label || productId;
+      const name = productLabel(products.get(productId)?.label, productId);
       void mutateCart("/api/cart/remove/", { product_id: productId }, name + " 담기를 취소했습니다.");
     }
   }
@@ -606,7 +652,7 @@
     if (!input) return;
     const productId = input.dataset.qtyInput;
     const item = currentCart?.items.find((row) => row.product_id === productId);
-    const name = products.get(productId)?.label || productId;
+    const name = productLabel(products.get(productId)?.label, productId);
     const raw = String(input.value ?? "").trim();
     const next = Number(raw);
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(next) || next < 0 || next > 99) {
@@ -704,11 +750,13 @@
   }
 
   async function buy(button, restore = false) {
-    if (!button || buying || (!restore && button.disabled)) return;
+    if (!button || buying || cartMutating || (!restore && button.disabled)) return;
     const productId = button.dataset.buyProduct;
     const mode = productId ? "direct" : "cart";
     const wasDisabled = button.disabled;
+    const review = mode === "cart" && !restore ? cartReview : null;
     buying = true;
+    if (mode === "cart") renderCartLocks();
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
@@ -721,9 +769,14 @@
       const behavior = window.Deskroom.behavior;
       const prior = behavior?.pagePurchase();
       if (restore && !prior) return;
-      const lines = productId ? [{ product_id: productId, quantity: 1 }] : (currentCart?.items ?? []);
+      if (mode === "cart" && !restore && !review && cartNeedsRefresh) {
+        // 변경 요청과 재조회가 모두 실패했다면 이번 클릭은 조회만 한다.
+        await refreshCart(true, true);
+        return;
+      }
+      const lines = productId ? [{ product_id: productId, quantity: 1 }] : (review?.items ?? currentCart?.items ?? []);
       if (!prior && !lines.length) throw new Error("장바구니가 비어 있습니다. 먼저 상품을 담아 주세요.");
-      if (!prior && lines.some(row => products.get(row.product_id)?.historical === false)) {
+      if (!prior && !review && lines.some(row => products.get(row.product_id)?.historical === false)) {
         throw new Error("시연 구매는 실제 카탈로그 상품에서 이용할 수 있습니다.");
       }
       if (!behavior) throw new Error(window.Deskroom.purchasePolicy.failure);
@@ -731,7 +784,8 @@
         checkoutStatus.hidden = false;
         checkoutStatus.textContent = "구매를 확인하고 있습니다.";
       }
-      const result = await behavior.purchase(mode, productId ? null : currentCart?.revision, lines, restore);
+      const revision = productId ? null : (review?.cart_revision ?? currentCart?.revision);
+      const result = await behavior.purchase(mode, revision, lines, restore, review?.checkout_id ?? null);
       if (pageActive && window.Deskroom.queueScopeCurrent?.() !== false) {
         if (result?.code === "purchase_completed" && result.checkout_id === behavior.pagePurchase()?.checkout_id) {
           showPurchaseCompleted(result);
@@ -755,6 +809,7 @@
       buying = false;
       button.disabled = wasDisabled || window.Deskroom.queueScopeCurrent?.() === false;
       button.setAttribute("aria-busy", "false");
+      if (mode === "cart") syncCartPurchase();
     }
   }
 
@@ -828,10 +883,13 @@
     void Promise.resolve().then(() => buy(document.querySelector("[data-buy-product], [data-buy-cart]"), true));
   });
 
-  void window.Deskroom.queueScopeReady.then(() => { restoreRequests(); renderControls(); });
+  window.Deskroom.syncCartPurchase = syncCartPurchase;
+  void window.Deskroom.queueScopeReady.then(() => { restoreRequests(); renderControls(); syncCartPurchase(); });
   window.Deskroom.onQueuesCleared?.(() => {
     pending.clear();
     inFlight.clear();
+    cartReview = null;
+    renderCartLocks();
     if (addStatus) addStatus.replaceChildren();
     cartGeneration++;
     renderControls();

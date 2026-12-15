@@ -1,4 +1,5 @@
 import json
+import re
 from functools import wraps
 from urllib.parse import urlencode
 
@@ -97,6 +98,18 @@ def base_context(request, screen, product=None, *, departments=()):
     }
 
 
+def product_label(label, product_id):
+    """Hide generated identifiers in display text, keeping model numbers and sizes."""
+    text = (label or "").strip()
+    if text in {str(product_id), f"상품 {product_id}", f"상품 #{product_id}"}:
+        return "상품"
+    return re.sub(r"(?:^|\s+)#\d{4,}$", "", text) or "상품"
+
+
+def screen_product(card):
+    return {**card, "label": product_label(card.get("label"), card["id"])}
+
+
 def browser_cards(cards):
     # Django serializes Decimal as a JSON string. Convert only the browser copy;
     # catalog/purchase cards retain the database price type for their own calculations.
@@ -125,11 +138,11 @@ def store_context(request, screen, at, visible_products=(), *, departments=None)
         pid = row["product_id"]
         card = card_map.get(pid)
         if card is None:
-            card = {"id": pid, "label": f"상품 #{pid}", "brand_display": "브랜드 미제공",
+            card = {"id": pid, "label": "상품", "brand_display": "브랜드 미제공",
                     "category_display": "기타", "category_icon": category_icon(), "price": None, "price_unit": ""}
             card_map[pid] = card
         subtotal = card["price"] * row["quantity"] if card["price"] is not None else None
-        lines.append({"product": card, "quantity": row["quantity"], "subtotal": subtotal})
+        lines.append({"product": screen_product(card), "quantity": row["quantity"], "subtotal": subtotal})
     total = round(float(sum(line["subtotal"] or 0 for line in lines)), 6)
     snapshot["total"] = total
     context.update(
@@ -185,6 +198,7 @@ def home(request, at):
 @screen_view("catalog")
 def catalog(request, at):
     result = catalog_page(at, request.GET)
+    result["products"] = [screen_product(card) for card in result["products"]]
     for key, page in (("previous_url", result["page"] - 1), ("next_url", result["page"] + 1)):
         query = request.GET.copy()
         query["page"] = page
@@ -210,6 +224,7 @@ def detail(request, at, product_id):
     card = cards_for_product_ids(at, [product_id]).get(product_id)
     if card is None:
         raise Http404("해당 시점의 상품이 없습니다.")
+    card = screen_product(card)
     context = store_context(request, "detail", at, [card])
     context.update(product=card, product_id=product_id,
                    current_qty=next((line["quantity"] for line in context["cart_lines"]
@@ -246,8 +261,9 @@ def complete(request, checkout_id):
     except (DatabaseError, InterfaceError):
         names = {}
     for item in receipt["items"]:
-        item["label"] = names.get(item["product_id"]) or item.get("label") or (
-            f"{item.get('brand_display') or item.get('brand') or '상품'} · 상품 #{item['product_id']}"
+        item["label"] = product_label(
+            names.get(item["product_id"]) or item.get("label") or item.get("brand_display") or item.get("brand"),
+            item["product_id"],
         )
         item["category_display"] = category_display(item.get("category_code") or item.get("category"),
                                                     item.get("category_id"))
