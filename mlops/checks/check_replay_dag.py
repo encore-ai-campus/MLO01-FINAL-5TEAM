@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import sqlite3
 import subprocess
 import sys
@@ -24,14 +25,43 @@ def package_dags(dags):
     worker = yaml.safe_load(maps["airflow-executor"]["pod_template_file.yaml"])["spec"]["containers"][0]
     env = {v["name"]: v["value"] for v in worker["env"]}
     assert worker["image"] == release["image"]
+    assert [e["secretRef"]["name"] for e in worker["envFrom"] if "secretRef" in e] == ["airflow-model-access"]
     assert env["ML_TRAINING_GIT_COMMIT"] == release["gitCommit"] == maps["airflow-config"]["ML_TRAINING_GIT_COMMIT"]
     assert maps["airflow-control-config"]["AIRFLOW__CORE__PARALLELISM"] == "2"
+    assert maps["airflow-control-config"]["AIRFLOW__CORE__EXECUTOR"] == "KubernetesExecutor"
     version = dags / "..2026_12_16_00_00_00.000000000"
     version.mkdir(parents=True)
     (dags / "..data").symlink_to(version.name, target_is_directory=True)
     for name, content in maps["airflow-dag"].items():
         (version / name).write_text(content, encoding="utf8")
         (dags / name).symlink_to(Path("..data") / name)
+
+
+def check_training_pods(dags):
+    """Parse the actual ConfigMap in both roles without creating Kubernetes pods."""
+    from kubernetes.client import ApiClient
+
+    auth = {f"{model}.{step}" for model in ("rec_model", "conversion_model") for step in ("register", "apply")}
+    delays = {"rec_model.relations": 30, "rec_model.register": 30, "conversion_model.register": 30,
+              "rec_model.apply": 10, "conversion_model.apply": 10}
+    for executor in ("LocalExecutor", "KubernetesExecutor"):
+        with patch.dict(os.environ, AIRFLOW__CORE__EXECUTOR=executor):
+            dag = run_path(str(dags / "common_model_retraining.py"))["common_model_retraining"]
+        assert {t.task_id for t in dag.tasks if t.retries} == set(delays)
+        for task_id, delay in delays.items():
+            task = dag.get_task(task_id)
+            assert (task.retries, task.retry_delay.total_seconds()) == (2, delay), task_id
+        overrides = {t.task_id: t.executor_config["pod_override"]
+                     for t in dag.tasks if "pod_override" in t.executor_config}
+        assert set(overrides) == (auth if executor == "KubernetesExecutor" else set())
+        with ApiClient() as api:
+            for task_id, pod in overrides.items():
+                env = [{"name": key, "valueFrom": {"secretKeyRef": {"name": "mlflow-env", "key": key}}}
+                       for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")]
+                assert api.sanitize_for_serialization(pod) == {
+                    "spec": {"containers": [{"name": "base", "env": env}]}
+                }, task_id
+        print("training", executor, "credential overrides", sorted(overrides), "retry seconds", delays)
 
 
 def check_daily(dag):
@@ -118,6 +148,7 @@ def check(home):
         ids = {row[0] for row in conn.execute("select dag_id from dag")}
         assert ids == {"common_model_retraining", "replay_automation", "rustfs_d_backup_daily"}, ids
         print("DAGs", sorted(ids))
+        check_training_pods(dags)
         inputs.setUp()
         conn.execute("update dag set is_paused=0 where dag_id='common_model_retraining'")
         conn.commit()

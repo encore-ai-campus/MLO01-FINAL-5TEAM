@@ -22,6 +22,8 @@ ML_REQUIRE_CUTOFF_MANIFESTS: "1"
 
 ## 일 배치와 재개
 
+[286번 VM 서비스 원본](../day-close-286/README.md)은 11월 긴 재생의 동작을 검토할 때 참고한다. 그중 `boundary_entry.py`는 이전 재생 ID를 직접 검사하므로 새 재생의 실행 계획에 지정하지 않는다.
+
 1. 컨트롤 플레인의 `control-plane` 계정에 [day_close_ssh.py](day_close_ssh.py)를 설치한다. 해당 계정의 `~/.config/airflow-286/<REPLAY_RUN_ID>/`에 286번의 같은 재생용 `launch-plan.json`과 `start-offsets.json`을 둔다. 두 파일의 `run_id`, 실행 명령의 `--run-id`와 토픽을 대조한다. 시작 오프셋은 `behavior`에서 읽는다. 이전 재생에 고정된 실행기나 오프셋을 재사용하면 안 된다.
 2. Airflow 전용 SSH 공개키에 강제 명령을 설정한다. 예를 들어 `restrict,command="/usr/bin/python3 /home/control-plane/day_close_ssh.py"`를 공개키 앞에 둔다. 이 키는 `airflow-day-close` 요청만 받는다. 전용 개인키와 검증한 VM 호스트 키를 Kubernetes Secret `airflow-replay-ssh`의 `id_ed25519`, `known_hosts`로 제공한다. SSH 대상은 `control-plane@192.168.0.228`이다. 키와 웹훅 주소는 Git에 저장하지 않는다.
 3. 같은 재생에 기존 상시 감시 실행기를 중복 가동하지 않는다. SSH 진입점은 VM에 준비한 `command_without_start_offsets`에서 `--watch`를 빼고 시작 오프셋을 붙여 한 번씩 호출한다. 기본 계획에 이번 날짜의 수동 재시도 옵션을 넣지 않는다. Airflow가 시도 번호를 관리한다.
@@ -53,10 +55,10 @@ Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0,
 ```sh
 export PYTHONPATH="$PWD:$PWD/data-pipeline"
 python -m pytest -q mlops/checks/test_replay*.py mlops/test_model_version_auth.py \
-  ml/retraining/tests/test_{cutoff_inputs,cutoff_claims,model_inputs,preparation_dependencies,steps}.py \
+  ml/retraining/tests/test_{cutoff_inputs,cutoff_claims,model_inputs,preparation_dependencies,steps,retry_policy}.py \
   data-pipeline/tests/test_replay_resume.py
 python -m mlops.checks.check_replay_dag
 kubectl kustomize infra/srcs/kubernetes/airflow
 ```
 
-`check_replay_dag`는 Kustomize가 생성한 ConfigMap을 읽고 Kubernetes 볼륨의 심볼릭 링크를 재현한다. 세 DAG의 등록을 확인한 다음 임시 SQLite에서 00시와 06시의 공통 학습 요청과 중복 방지를 검증한다. 일 배치는 대기 후 재시도 성공과 XCom, 실패 시 학습 차단, 다음 정기 실행의 건너뛰기를 확인한다. 첫 학습의 완료 상태, 배치 응답과 대기 시간은 모의 처리한다. 공용 VM 호출, 실제 모델 학습, 팀 Discord 발송은 수행하지 않는다.
+`check_replay_dag`는 Kustomize가 생성한 ConfigMap을 읽고 Kubernetes 볼륨의 심볼릭 링크를 재현한다. 세 DAG의 등록, 실행기별 인증 참조 범위와 태스크별 재시도 설정을 확인한다. 임시 SQLite에서 00시와 06시의 공통 학습 요청과 중복 방지를 검증한다. 일 배치는 대기 후 재시도 성공과 XCom, 실패 시 학습 차단, 다음 정기 실행의 건너뛰기를 확인한다. 첫 학습의 완료 상태, 배치 응답과 대기 시간은 모의 처리한다. 공용 VM 호출, 실제 모델 학습, 팀 Discord 발송은 수행하지 않는다.

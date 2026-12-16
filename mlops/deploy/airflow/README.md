@@ -10,6 +10,18 @@
 
 공용 스케줄러는 전체 태스크를 최대 2개까지 실행한다. 공통 학습 DAG는 실행 1개, 태스크 1개로 제한한다. 장시간 학습 중에도 재생을 확인할 자리가 생기지만 백업 등 다른 작업이 함께 실행되면 지연될 수 있다.
 
+## 공용 재학습 인증과 재시도
+
+[공통 DAG](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py)는 KubernetesExecutor에서만 태스크별 파드 설정을 추가한다. [기본 작업 파드](../../../infra/srcs/kubernetes/airflow/executor.yaml)의 `airflow-model-access`는 유지한다. 두 모델의 `register`와 `apply`에만 `mlflow-env`의 `AWS_ACCESS_KEY_ID`와 `AWS_SECRET_ACCESS_KEY` 두 키를 명시적으로 참조한다. 이 Secret 전체를 불러오지 않는다. 기존 `pod_override`가 있으면 덮어쓰지 않고 파싱을 중단한다.
+
+| 대상 | 최대 재시도 | 간격 |
+|---|---:|---:|
+| 추천 관계표 적재 `rec_model.relations`, 두 모델의 `register` | 2회 | 30초 |
+| 두 모델의 `apply` 게시·복구 | 2회 | 10초 |
+| [일 배치](replay.md#실패와-재시도)에서 확인한 일시적 장애 | 2회 | 45초 |
+
+관계표 적재와 등록의 재시도 가능 여부는 [ML 오류 분류](../../../ml/retraining/retry_policy.py)에서 정한다. 입력 검증 및 인증·권한 오류는 재시도 대상에서 제외한다. 게시·복구는 [기존 apply 처리](../../../ml/retraining/airflow_tasks.py)를 따른다. 일 배치의 대기와 재시도 횟수는 `close_day` 내부에서 관리한다.
+
 ## 공용 재학습 요청
 
 [자동 실행 설정과 복구 절차](replay.md)에서 워커 이미지, SSH, Redis, 마감별 입력 파일과 필수 설정을 확인한다. [ML 워커 안내](../../../ml/retraining/README.md)와 [공통 DAG](../../retraining_dag.py)의 계약은 다음과 같다.
