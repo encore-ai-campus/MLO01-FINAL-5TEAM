@@ -1,0 +1,32 @@
+{
+  "actual_batch_entrypoint": true,
+  "input_sample": "common November hash-user 2% sample",
+  "utc_day": "2019-11-17",
+  "actual_day_rows": 119424,
+  "failure_input_rows": 128,
+  "missing_summary": "event_id_present:missing_check; event_id_unique:missing_check; event_identity_matches_source:missing_check; event_seq_present:missing_check; event_time_present:missing_check; event_type_allowed:missing_check; nonempty_day:missing_check; product_id_present:missing_check; soda_execution:execution_error; source_present:missing_check; user_id_present:missing_check",
+  "summary_stable_after_reversed_scan": true,
+  "same_attempt": 1,
+  "delta_audit_rows": 1,
+  "records": {
+    "missing-retry": {
+      "s3_key": "quality/missing-retry/missing-retry-snapshot/1.json",
+      "sha256": "20ef5abc4edc19ed9da53ac8f700071c18d94d33add4f0ee556cb018d1f87ff5",
+      "status": "execution_error",
+      "attempt": 1,
+      "delta_versions": {
+        "silver_behavior": 0
+      }
+    },
+    "daily-real-example": {
+      "s3_key": "quality/daily-real-example/daily-real-example-snapshot/1.json",
+      "sha256": "15c6161aee3f6236b728e6fba49a08f1aa4803cf7754c8aeaa15a11dee04cc1b",
+      "status": "pass",
+      "attempt": 1,
+      "delta_versions": {
+        "silver_behavior": 0
+      }
+    }
+  },
+  "airflow_execution": "excluded; owned by infra"
+}

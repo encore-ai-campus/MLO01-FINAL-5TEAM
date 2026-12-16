@@ -1,0 +1,12 @@
+{
+  "complete": true,
+  "run_id": "vm200-6b9c461c38",
+  "cases": [
+    "no_rdb",
+    "stale_rdb"
+  ],
+  "redis_scope": "dedicated",
+  "driver_exit_code": 0,
+  "shared_redis_modified": false,
+  "source_manifest": "/opt/team5-vm-test/state/releases/vm200-6b9c461c38/source-manifest.json"
+}

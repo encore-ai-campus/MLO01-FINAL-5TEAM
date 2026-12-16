@@ -1,0 +1,21 @@
+{
+  "quality": {
+    "pr149_commit": "172ff5193a627d88b06eaf252bcea045ef9b58ee",
+    "delta_versions": {
+      "feature_history": 7,
+      "silver_behavior": 0
+    },
+    "pr149_training_allowed": true,
+    "invalid_maps_rejected": 5,
+    "request_mismatches_rejected": 5,
+    "failed_publication_retried_same_attempt": true,
+    "delta_rows": 1
+  },
+  "bootstrap": {
+    "initial_feature_keys": 8,
+    "keys_preserved_after_clock": true,
+    "purchases_present": true,
+    "open_session_present": true,
+    "old_batch_removed": true
+  }
+}

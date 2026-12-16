@@ -1,0 +1,139 @@
+{
+  "complete": true,
+  "scope": "two agreed live topic settings only",
+  "commands": [
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-topics.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--create",
+        "--if-not-exists",
+        "--topic",
+        "rec_behavior_live_clean",
+        "--partitions",
+        "6",
+        "--replication-factor",
+        "3",
+        "--config",
+        "min.insync.replicas=2",
+        "--config",
+        "message.timestamp.type=LogAppendTime"
+      ],
+      "returncode": 0,
+      "stdout": "WARNING: Due to limitations in metric names, topics with a period ('.') or underscore ('_') could collide. To avoid issues it is best to use either, but not both.\nCreated topic rec_behavior_live_clean.\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-configs.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--alter",
+        "--entity-type",
+        "topics",
+        "--entity-name",
+        "rec_behavior_live",
+        "--add-config",
+        "message.timestamp.type=LogAppendTime"
+      ],
+      "returncode": 0,
+      "stdout": "Completed updating config for topic rec_behavior_live.\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-topics.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--describe",
+        "--topic",
+        "rec_behavior_live"
+      ],
+      "returncode": 0,
+      "stdout": "Topic: rec_behavior_live\tTopicId: kOfVriBNSsiu0_phdZ8JGQ\tPartitionCount: 6\tReplicationFactor: 3\tConfigs: min.insync.replicas=2,message.timestamp.type=LogAppendTime\n\tTopic: rec_behavior_live\tPartition: 0\tLeader: 3\tReplicas: 3,1,2\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live\tPartition: 1\tLeader: 1\tReplicas: 1,2,3\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live\tPartition: 2\tLeader: 2\tReplicas: 2,3,1\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live\tPartition: 3\tLeader: 1\tReplicas: 1,2,3\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live\tPartition: 4\tLeader: 2\tReplicas: 2,3,1\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live\tPartition: 5\tLeader: 3\tReplicas: 3,1,2\tIsr: 1,2,3\tElr: \tLastKnownElr: \n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-configs.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--describe",
+        "--entity-type",
+        "topics",
+        "--entity-name",
+        "rec_behavior_live"
+      ],
+      "returncode": 0,
+      "stdout": "Dynamic configs for topic rec_behavior_live are:\n  message.timestamp.type=LogAppendTime sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:message.timestamp.type=LogAppendTime, DEFAULT_CONFIG:log.message.timestamp.type=CreateTime}\n  min.insync.replicas=2 sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:min.insync.replicas=2, DYNAMIC_DEFAULT_BROKER_CONFIG:min.insync.replicas=2, STATIC_BROKER_CONFIG:min.insync.replicas=2, DEFAULT_CONFIG:min.insync.replicas=1}\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-configs.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--alter",
+        "--entity-type",
+        "topics",
+        "--entity-name",
+        "rec_behavior_live_clean",
+        "--add-config",
+        "message.timestamp.type=LogAppendTime"
+      ],
+      "returncode": 0,
+      "stdout": "Completed updating config for topic rec_behavior_live_clean.\n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-topics.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--describe",
+        "--topic",
+        "rec_behavior_live_clean"
+      ],
+      "returncode": 0,
+      "stdout": "Topic: rec_behavior_live_clean\tTopicId: 7N0hjt4NRoWqtj0xL4MIaA\tPartitionCount: 6\tReplicationFactor: 3\tConfigs: min.insync.replicas=2,message.timestamp.type=LogAppendTime\n\tTopic: rec_behavior_live_clean\tPartition: 0\tLeader: 1\tReplicas: 1,2,3\tIsr: 1,2,3\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live_clean\tPartition: 1\tLeader: 2\tReplicas: 2,3,1\tIsr: 2,3,1\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live_clean\tPartition: 2\tLeader: 3\tReplicas: 3,1,2\tIsr: 3,1,2\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live_clean\tPartition: 3\tLeader: 2\tReplicas: 2,3,1\tIsr: 2,3,1\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live_clean\tPartition: 4\tLeader: 3\tReplicas: 3,1,2\tIsr: 3,1,2\tElr: \tLastKnownElr: \n\tTopic: rec_behavior_live_clean\tPartition: 5\tLeader: 1\tReplicas: 1,2,3\tIsr: 1,2,3\tElr: \tLastKnownElr: \n",
+      "stderr": ""
+    },
+    {
+      "command": [
+        "docker",
+        "exec",
+        "team5-test-kafka-1",
+        "/opt/kafka/bin/kafka-configs.sh",
+        "--bootstrap-server",
+        "192.168.0.230:9092",
+        "--describe",
+        "--entity-type",
+        "topics",
+        "--entity-name",
+        "rec_behavior_live_clean"
+      ],
+      "returncode": 0,
+      "stdout": "Dynamic configs for topic rec_behavior_live_clean are:\n  message.timestamp.type=LogAppendTime sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:message.timestamp.type=LogAppendTime, DEFAULT_CONFIG:log.message.timestamp.type=CreateTime}\n  min.insync.replicas=2 sensitive=false synonyms={DYNAMIC_TOPIC_CONFIG:min.insync.replicas=2, DYNAMIC_DEFAULT_BROKER_CONFIG:min.insync.replicas=2, STATIC_BROKER_CONFIG:min.insync.replicas=2, DEFAULT_CONFIG:min.insync.replicas=1}\n",
+      "stderr": ""
+    }
+  ]
+}

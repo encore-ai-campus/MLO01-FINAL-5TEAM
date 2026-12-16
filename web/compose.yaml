@@ -1,0 +1,70 @@
+name: team5-web
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: local_cart
+      POSTGRES_USER: cart_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - cart_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cart_app", "-d", "local_cart"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.2-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    volumes:
+      - cart_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+
+  web:
+    image: team5-web:dev
+    build: .
+    command: ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn cartsite.wsgi:application --bind 0.0.0.0:8000 --workers ${GUNICORN_WORKERS:-2} --threads ${GUNICORN_THREADS:-2} --timeout ${GUNICORN_TIMEOUT:-30} --keep-alive 5"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8005}:8000"
+    environment: &cart_environment
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
+      DJANGO_TRUST_PROXY_HEADERS: ${DJANGO_TRUST_PROXY_HEADERS:-0}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_CONNECT_TIMEOUT_S: ${REDIS_CONNECT_TIMEOUT_S:-1}
+      REDIS_SOCKET_TIMEOUT_S: ${REDIS_SOCKET_TIMEOUT_S:-1}
+      REDIS_HEALTH_CHECK_INTERVAL_S: ${REDIS_HEALTH_CHECK_INTERVAL_S:-15}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      PURCHASE_TIMEOUT_MS: ${PURCHASE_TIMEOUT_MS:-12000}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
+      POSTGRES_HOST: db
+      POSTGRES_DB: local_cart
+      POSTGRES_USER: cart_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; from urllib.request import Request, urlopen; hosts = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost').split(',') if h.strip()]; raw = hosts[0] if hosts else 'localhost'; host = 'localhost' if raw == '*' else ('check' + raw if raw.startswith('.') else raw); urlopen(Request('http://127.0.0.1:8000/api/cart/', headers={'Host': host}), timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 8
+      start_period: 10s
+
+  worker:
+    image: team5-web:dev
+    pull_policy: never
+    command: ["python", "manage.py", "run_cart_worker"]
+    environment: *cart_environment
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: on-failure
+
+volumes:
+  cart_data:
+  cart_redis:

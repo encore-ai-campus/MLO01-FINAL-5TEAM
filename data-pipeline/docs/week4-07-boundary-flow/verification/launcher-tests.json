@@ -1,0 +1,19 @@
+{
+  "tests": 5,
+  "exit_code": 0,
+  "diff_check_exit_code": 0,
+  "environment": "WSL Ubuntu Python3 + Bash; real replay_policy guard; only final replay process replaced with argv recorder",
+  "speeds": [
+    "10",
+    "15"
+  ],
+  "modes": [
+    "rehearsal",
+    "continuous"
+  ],
+  "source_opened": false,
+  "kafka_connected": false,
+  "redis_connected": false,
+  "full_replay_started": false,
+  "team_deployed": false
+}

@@ -1,0 +1,1 @@
+{"behavior_raw": 6, "silver_behavior": 6, "feature_history": 3, "feedback_raw": 3, "action_batch_retry_extra_rows": 0, "feedback_duplicate_extra_rows": 0, "deterministic_judge_fields": true, "incremental_feature_state": true, "live_bronze_rows": 1, "live_silver_rows": 1, "live_retry_extra_rows": 0, "delta_versions": {"silver_behavior": 2}, "folder_matches_audit_table": true}

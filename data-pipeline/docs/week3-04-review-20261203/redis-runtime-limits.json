@@ -1,0 +1,9 @@
+{
+  "observed_at_utc": "2026-12-03T05:58:11.751974+00:00",
+  "read_only": true,
+  "keys_written": 0,
+  "credentials_printed": false,
+  "host": "192.168.0.232",
+  "complete": false,
+  "error_type": "TimeoutExpired"
+}

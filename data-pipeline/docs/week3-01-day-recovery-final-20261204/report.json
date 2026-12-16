@@ -1,0 +1,647 @@
+{
+  "run_id": "vm167day-582ef7cfc0",
+  "trial_complete": true,
+  "trial_stage": "complete",
+  "all_latency_targets_passed": false,
+  "all_integrity_checks_passed": true,
+  "conditions": {
+    "asap": {
+      "p95_seconds": 10.82,
+      "p99_seconds": 11.898,
+      "integrity": {
+        "redis_missing": 0,
+        "redis_duplicate_applications": 0,
+        "delta_missing": 0,
+        "delta_duplicate_positions": 0,
+        "intentionally_not_featured": 0,
+        "all_source_decisions_persisted": true,
+        "raw_rows": 119444,
+        "silver_rows": 119444,
+        "feature_history_rows": 119444,
+        "per_event_feature_differences": 0,
+        "public_samples_equal": 20,
+        "all_user_state_features_equal": true
+      },
+      "targets": {
+        "T_LAT_02_p95_3s": false,
+        "p99_5s": false,
+        "T_SYNC_01_all_60s": false
+      },
+      "decision_counts": {
+        "passed": 119424
+      },
+      "measured_events": 119424,
+      "applied_measured_events": 119424,
+      "normal_comparison_qualified": false,
+      "verification": {
+        "run_id": "vm167day-582ef7cfc0-caseasap",
+        "complete": true,
+        "live_redis_verified": true,
+        "normal_comparison_qualified": false,
+        "measured_events": 119424,
+        "applied_measured_events": 119424,
+        "decision_counts": {
+          "passed": 119424
+        },
+        "receipt_audit": {
+          "callback_offset_missing": 0,
+          "callback_timestamp_differences": 0,
+          "authoritative_source": "Kafka metadata persisted by the raw stream, joined by unique event_id"
+        },
+        "excluded_event_types": {},
+        "latency_population": "passed measured events only; late/duplicate/schema_error counts reported separately",
+        "warmup_events": 20,
+        "freshness_within_3s": 0.0,
+        "input_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8",
+        "prediction_requests_enabled": true,
+        "replay_prediction_permille": 100,
+        "sqlite_progress_used": false,
+        "producer_partitioner": "murmur2_random (same as production replay user-key routing)",
+        "latency": {
+          "kafka_to_redis": {
+            "n": 119424,
+            "p50_ms": 7819.0,
+            "p95_ms": 10820.0,
+            "p99_ms": 11898.0,
+            "max_ms": 49551,
+            "negative_values": 0
+          },
+          "action_to_decision": {
+            "n": 119424,
+            "p50_ms": 7469.0,
+            "p95_ms": 10446.0,
+            "p99_ms": 11499.0,
+            "max_ms": 49142,
+            "negative_values": 0
+          },
+          "decision_to_clean": {
+            "n": 119424,
+            "p50_ms": 77.0,
+            "p95_ms": 154.0,
+            "p99_ms": 219.0,
+            "max_ms": 5044,
+            "negative_values": 0
+          },
+          "clean_to_redis": {
+            "n": 119424,
+            "p50_ms": 242.0,
+            "p95_ms": 552.0,
+            "p99_ms": 693.0,
+            "max_ms": 13624,
+            "negative_values": 348
+          },
+          "kafka_to_delta": {
+            "n": 119424,
+            "p50_ms": 35095.0,
+            "p95_ms": 50275.0,
+            "p99_ms": 157039.85,
+            "max_ms": 333319,
+            "negative_values": 0
+          },
+          "redis_to_delta": {
+            "n": 119424,
+            "p50_ms": 27309.0,
+            "p95_ms": 41387.85,
+            "p99_ms": 147377.93,
+            "max_ms": 323255,
+            "negative_values": 0,
+            "within_60_seconds": 116345,
+            "required": 119424
+          }
+        },
+        "targets": {
+          "T_LAT_02_p95_3s": false,
+          "p99_5s": false,
+          "T_SYNC_01_all_60s": false
+        },
+        "integrity": {
+          "redis_missing": 0,
+          "redis_duplicate_applications": 0,
+          "delta_missing": 0,
+          "delta_duplicate_positions": 0,
+          "intentionally_not_featured": 0,
+          "all_source_decisions_persisted": true,
+          "raw_rows": 119444,
+          "silver_rows": 119444,
+          "feature_history_rows": 119444,
+          "per_event_feature_differences": 0,
+          "public_samples_equal": 20,
+          "all_user_state_features_equal": true
+        },
+        "scope": "full day common 2% sample, 119424 events, sequential trigger comparison; not full-population/2000eps qualification",
+        "clock_note": "broker timestamps and ACK/Delta host clocks; skew not separately calibrated; negative segment counts shown",
+        "trigger": "0 seconds",
+        "automatic_restarts": [
+          {
+            "at_utc": "2026-12-03T15:17:24.042816+00:00",
+            "container": "vm167day-582ef7cfc0-caseasap-delta",
+            "exit_code": 1,
+            "attempt": 1
+          },
+          {
+            "container": "vm167day-582ef7cfc0-caseasap-decision",
+            "cause": "supervisor adoption"
+          },
+          {
+            "container": "vm167day-582ef7cfc0-caseasap-delta",
+            "cause": "supervisor adoption"
+          },
+          {
+            "container": "vm167day-582ef7cfc0-caseasap-redis",
+            "cause": "supervisor adoption"
+          }
+        ]
+      }
+    },
+    "500ms": {
+      "p95_seconds": 62.822849999999995,
+      "p99_seconds": 148.50338,
+      "integrity": {
+        "redis_missing": 0,
+        "redis_duplicate_applications": 0,
+        "delta_missing": 0,
+        "delta_duplicate_positions": 0,
+        "intentionally_not_featured": 392,
+        "all_source_decisions_persisted": true,
+        "source_unique_event_ids": 119444,
+        "source_duplicate_deliveries": 1,
+        "raw_rows": 119445,
+        "silver_rows": 119445,
+        "feature_history_rows": 119052,
+        "per_event_feature_differences": 0,
+        "public_samples_equal": 20,
+        "all_user_state_features_equal": true
+      },
+      "targets": {
+        "T_LAT_02_p95_3s": false,
+        "p99_5s": false,
+        "T_SYNC_01_all_60s": false
+      },
+      "decision_counts": {
+        "passed": 119032,
+        "late": 392,
+        "duplicate": 1
+      },
+      "measured_events": 119424,
+      "applied_measured_events": 119032,
+      "normal_comparison_qualified": false,
+      "verification": {
+        "run_id": "vm167day-582ef7cfc0-case500ms",
+        "complete": true,
+        "live_redis_verified": true,
+        "normal_comparison_qualified": false,
+        "measured_events": 119424,
+        "applied_measured_events": 119032,
+        "decision_counts": {
+          "passed": 119032,
+          "late": 392,
+          "duplicate": 1
+        },
+        "receipt_audit": {
+          "callback_offset_missing": 0,
+          "callback_timestamp_differences": 0,
+          "physical_source_events": 119445,
+          "unique_source_event_ids": 119444,
+          "duplicate_source_deliveries": 1,
+          "authoritative_source": "Kafka read_committed snapshot and raw Delta at every original partition/offset; source IDs counted separately"
+        },
+        "excluded_event_types": {
+          "view": 364,
+          "cart": 20,
+          "purchase": 9
+        },
+        "latency_population": "passed measured events only; late/duplicate/schema_error counts reported separately",
+        "warmup_events": 20,
+        "freshness_within_3s": 0.0,
+        "input_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8",
+        "prediction_requests_enabled": true,
+        "replay_prediction_permille": 100,
+        "sqlite_progress_used": false,
+        "producer_partitioner": "murmur2_random (same as production replay user-key routing)",
+        "latency": {
+          "kafka_to_redis": {
+            "n": 119032,
+            "p50_ms": 11574.5,
+            "p95_ms": 62822.85,
+            "p99_ms": 148503.38,
+            "max_ms": 4587629,
+            "negative_values": 0
+          },
+          "action_to_decision": {
+            "n": 119032,
+            "p50_ms": 10990.0,
+            "p95_ms": 56774.0,
+            "p99_ms": 142774.0,
+            "max_ms": 4587376,
+            "negative_values": 0
+          },
+          "decision_to_clean": {
+            "n": 119032,
+            "p50_ms": 114.0,
+            "p95_ms": 423.0,
+            "p99_ms": 963.0,
+            "max_ms": 21943,
+            "negative_values": 0
+          },
+          "clean_to_redis": {
+            "n": 119032,
+            "p50_ms": 465.0,
+            "p95_ms": 2477.45,
+            "p99_ms": 5819.07,
+            "max_ms": 51607,
+            "negative_values": 113
+          },
+          "kafka_to_delta": {
+            "n": 119032,
+            "p50_ms": 44221.5,
+            "p95_ms": 131878.6,
+            "p99_ms": 190768.0,
+            "max_ms": 4639287,
+            "negative_values": 0
+          },
+          "redis_to_delta": {
+            "n": 119032,
+            "p50_ms": 31105.0,
+            "p95_ms": 58681.0,
+            "p99_ms": 154685.69,
+            "max_ms": 4602451,
+            "negative_values": 0,
+            "within_60_seconds": 113512,
+            "required": 119032
+          }
+        },
+        "targets": {
+          "T_LAT_02_p95_3s": false,
+          "p99_5s": false,
+          "T_SYNC_01_all_60s": false
+        },
+        "integrity": {
+          "redis_missing": 0,
+          "redis_duplicate_applications": 0,
+          "delta_missing": 0,
+          "delta_duplicate_positions": 0,
+          "intentionally_not_featured": 392,
+          "all_source_decisions_persisted": true,
+          "source_unique_event_ids": 119444,
+          "source_duplicate_deliveries": 1,
+          "raw_rows": 119445,
+          "silver_rows": 119445,
+          "feature_history_rows": 119052,
+          "per_event_feature_differences": 0,
+          "public_samples_equal": 20,
+          "all_user_state_features_equal": true
+        },
+        "scope": "full day common 2% sample, 119424 events, sequential trigger comparison; not full-population/2000eps qualification",
+        "clock_note": "broker timestamps and ACK/Delta host clocks; skew not separately calibrated; negative segment counts shown",
+        "trigger": "500 milliseconds",
+        "automatic_restarts": [
+          {
+            "at_utc": "2026-12-04T00:38:18.266883+00:00",
+            "container": "vm167day-582ef7cfc0-case500ms-decision",
+            "exit_code": 1,
+            "attempt": 1
+          },
+          {
+            "at_utc": "2026-12-04T02:07:23.080190+00:00",
+            "container": "vm167day-582ef7cfc0-case500ms-delta",
+            "exit_code": 1,
+            "attempt": 1
+          },
+          {
+            "container": "vm167day-582ef7cfc0-case500ms-decision",
+            "cause": "resume after producer timeout; same checkpoint",
+            "at_utc": "2026-12-04T03:34:34.423335+00:00",
+            "attempt": 1
+          },
+          {
+            "container": "vm167day-582ef7cfc0-case500ms-delta",
+            "cause": "resume after producer timeout; same checkpoint",
+            "at_utc": "2026-12-04T03:34:34.451128+00:00",
+            "attempt": 1
+          },
+          {
+            "container": "vm167day-582ef7cfc0-case500ms-redis",
+            "cause": "resume after producer timeout; same checkpoint",
+            "at_utc": "2026-12-04T03:34:34.478316+00:00",
+            "attempt": 1
+          }
+        ],
+        "producer_recovery": true
+      }
+    },
+    "1s": {
+      "p95_seconds": 15.864,
+      "p99_seconds": 32.12677,
+      "integrity": {
+        "redis_missing": 0,
+        "redis_duplicate_applications": 0,
+        "delta_missing": 0,
+        "delta_duplicate_positions": 0,
+        "intentionally_not_featured": 0,
+        "all_source_decisions_persisted": true,
+        "source_unique_event_ids": 119444,
+        "source_duplicate_deliveries": 0,
+        "raw_rows": 119444,
+        "silver_rows": 119444,
+        "feature_history_rows": 119444,
+        "per_event_feature_differences": 0,
+        "public_samples_equal": 20,
+        "all_user_state_features_equal": true
+      },
+      "targets": {
+        "T_LAT_02_p95_3s": false,
+        "p99_5s": false,
+        "T_SYNC_01_all_60s": false
+      },
+      "decision_counts": {
+        "passed": 119424
+      },
+      "measured_events": 119424,
+      "applied_measured_events": 119424,
+      "normal_comparison_qualified": false,
+      "verification": {
+        "run_id": "vm167day-582ef7cfc0-case1s",
+        "complete": true,
+        "live_redis_verified": true,
+        "normal_comparison_qualified": false,
+        "measured_events": 119424,
+        "applied_measured_events": 119424,
+        "decision_counts": {
+          "passed": 119424
+        },
+        "receipt_audit": {
+          "callback_offset_missing": 0,
+          "callback_timestamp_differences": 0,
+          "physical_source_events": 119444,
+          "unique_source_event_ids": 119444,
+          "duplicate_source_deliveries": 0,
+          "authoritative_source": "Kafka read_committed snapshot and raw Delta at every original partition/offset; source IDs counted separately"
+        },
+        "excluded_event_types": {},
+        "latency_population": "passed measured events only; late/duplicate/schema_error counts reported separately",
+        "warmup_events": 20,
+        "freshness_within_3s": 2.5120578778135048e-05,
+        "input_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8",
+        "prediction_requests_enabled": true,
+        "replay_prediction_permille": 100,
+        "sqlite_progress_used": false,
+        "producer_partitioner": "murmur2_random (same as production replay user-key routing)",
+        "latency": {
+          "kafka_to_redis": {
+            "n": 119424,
+            "p50_ms": 7753.0,
+            "p95_ms": 15864.0,
+            "p99_ms": 32126.77,
+            "max_ms": 57304,
+            "negative_values": 0
+          },
+          "action_to_decision": {
+            "n": 119424,
+            "p50_ms": 7417.0,
+            "p95_ms": 14565.0,
+            "p99_ms": 27248.93,
+            "max_ms": 55253,
+            "negative_values": 0
+          },
+          "decision_to_clean": {
+            "n": 119424,
+            "p50_ms": 80.0,
+            "p95_ms": 184.0,
+            "p99_ms": 698.0,
+            "max_ms": 2748,
+            "negative_values": 0
+          },
+          "clean_to_redis": {
+            "n": 119424,
+            "p50_ms": 238.0,
+            "p95_ms": 891.0,
+            "p99_ms": 4206.54,
+            "max_ms": 21145,
+            "negative_values": 318
+          },
+          "kafka_to_delta": {
+            "n": 119424,
+            "p50_ms": 36027.0,
+            "p95_ms": 68014.4,
+            "p99_ms": 141519.46,
+            "max_ms": 327428,
+            "negative_values": 0
+          },
+          "redis_to_delta": {
+            "n": 119424,
+            "p50_ms": 27677.5,
+            "p95_ms": 50393.25,
+            "p99_ms": 131610.93,
+            "max_ms": 317242,
+            "negative_values": 0,
+            "within_60_seconds": 114534,
+            "required": 119424
+          }
+        },
+        "targets": {
+          "T_LAT_02_p95_3s": false,
+          "p99_5s": false,
+          "T_SYNC_01_all_60s": false
+        },
+        "integrity": {
+          "redis_missing": 0,
+          "redis_duplicate_applications": 0,
+          "delta_missing": 0,
+          "delta_duplicate_positions": 0,
+          "intentionally_not_featured": 0,
+          "all_source_decisions_persisted": true,
+          "source_unique_event_ids": 119444,
+          "source_duplicate_deliveries": 0,
+          "raw_rows": 119444,
+          "silver_rows": 119444,
+          "feature_history_rows": 119444,
+          "per_event_feature_differences": 0,
+          "public_samples_equal": 20,
+          "all_user_state_features_equal": true
+        },
+        "scope": "full day common 2% sample, 119424 events, sequential trigger comparison; not full-population/2000eps qualification",
+        "clock_note": "broker timestamps and ACK/Delta host clocks; skew not separately calibrated; negative segment counts shown",
+        "trigger": "1 second",
+        "automatic_restarts": [
+          {
+            "at_utc": "2026-12-04T05:52:51.548146+00:00",
+            "container": "vm167day-582ef7cfc0-case1s-delta",
+            "exit_code": 1,
+            "attempt": 1
+          }
+        ],
+        "producer_recovery": false
+      }
+    }
+  },
+  "spontaneous_worker_restarts_this_run": [
+    {
+      "at_utc": "2026-12-03T15:17:24.042816+00:00",
+      "container": "vm167day-582ef7cfc0-caseasap-delta",
+      "exit_code": 1,
+      "attempt": 1,
+      "cause": "Delta/Spark Java heap exhaustion",
+      "evidence": [
+        "Exception in thread \"RemoteBlock-temp-file-clean-thread\" java.lang.OutOfMemoryError: Java heap space",
+        "java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space",
+        "Exception in thread \"Thread-5\" java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space"
+      ],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-caseasap/vm-logs/delta.log"
+    },
+    {
+      "at_utc": "2026-12-04T00:38:18.266883+00:00",
+      "container": "vm167day-582ef7cfc0-case500ms-decision",
+      "exit_code": 1,
+      "attempt": 1,
+      "cause": "Kafka publish acknowledgement timeout",
+      "evidence": [
+        "TimeoutError: Kafka did not acknowledge all decisions",
+        "    raise TimeoutError('Kafka did not acknowledge all decisions')",
+        "TimeoutError: Kafka did not acknowledge all decisions",
+        "    raise TimeoutError('Kafka did not acknowledge all decisions')",
+        "    raise TimeoutError('Kafka did not acknowledge all decisions')",
+        "TimeoutError: Kafka did not acknowledge all decisions"
+      ],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case500ms/vm-logs/decision.log"
+    },
+    {
+      "at_utc": "2026-12-04T02:07:23.080190+00:00",
+      "container": "vm167day-582ef7cfc0-case500ms-delta",
+      "exit_code": 1,
+      "attempt": 1,
+      "cause": "Delta/Spark Java heap exhaustion",
+      "evidence": [
+        "java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space",
+        "Exception in thread \"Thread-5\" java.lang.OutOfMemoryError: Java heap space",
+        ": java.lang.OutOfMemoryError: Java heap space"
+      ],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case500ms/vm-logs/delta.log"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-case500ms-decision",
+      "cause": "unclassified worker exit",
+      "at_utc": "2026-12-04T03:34:34.423335+00:00",
+      "attempt": 1,
+      "evidence": [],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case500ms/vm-logs/decision.log"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-case500ms-delta",
+      "cause": "unclassified worker exit",
+      "at_utc": "2026-12-04T03:34:34.451128+00:00",
+      "attempt": 1,
+      "evidence": [],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case500ms/vm-logs/delta.log"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-case500ms-redis",
+      "cause": "unclassified worker exit",
+      "at_utc": "2026-12-04T03:34:34.478316+00:00",
+      "attempt": 1,
+      "evidence": [],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case500ms/vm-logs/redis.log"
+    },
+    {
+      "at_utc": "2026-12-04T05:52:51.548146+00:00",
+      "container": "vm167day-582ef7cfc0-case1s-delta",
+      "exit_code": 1,
+      "attempt": 1,
+      "cause": "Delta/Spark Java heap exhaustion",
+      "evidence": [
+        "java.lang.OutOfMemoryError: Java heap space",
+        "Caused by: java.lang.OutOfMemoryError: Java heap space",
+        "Caused by: java.lang.OutOfMemoryError: Java heap space",
+        "java.lang.OutOfMemoryError: Java heap space"
+      ],
+      "source": "/opt/team5-vm-test/state/split/vm167day-582ef7cfc0-case1s/vm-logs/delta.log"
+    }
+  ],
+  "manual_adoption_starts": [
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-decision",
+      "cause": "supervisor adoption"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-delta",
+      "cause": "supervisor adoption"
+    },
+    {
+      "container": "vm167day-582ef7cfc0-caseasap-redis",
+      "cause": "supervisor adoption"
+    }
+  ],
+  "500ms_failed_batch_recovery": {
+    "target_definition": "source offset ranges visible in failed batch282; not entire unfinished day",
+    "target_count": 107,
+    "target_offsets": {
+      "committed": {
+        "0": 4474,
+        "1": 4293,
+        "2": 4424,
+        "3": 4492,
+        "4": 4452,
+        "5": 4696
+      },
+      "available": {
+        "0": 4486,
+        "1": 4306,
+        "2": 4447,
+        "3": 4505,
+        "4": 4474,
+        "5": 4720
+      }
+    },
+    "policy_counts": {
+      "passed": 107
+    },
+    "silver_missing": 0,
+    "silver_duplicate_positions": 0,
+    "feature_missing_passed": 0,
+    "feature_duplicate_positions": 0,
+    "redis_missing_passed": 0,
+    "redis_duplicate_ack_positions": 0,
+    "restart": {
+      "at_utc": "2026-12-04T00:38:18.266883+00:00",
+      "container": "vm167day-582ef7cfc0-case500ms-decision",
+      "exit_code": 1,
+      "attempt": 1
+    },
+    "first_recovery_commit": {
+      "stage": "decision",
+      "batch": 282,
+      "committed_ms": 1796344800162,
+      "end_offsets": "{\"vm167day-582ef7cfc0-case500ms-actions\": {\"0\": 4486, \"1\": 4306, \"2\": 4447, \"3\": 4505, \"4\": 4474, \"5\": 4720}}",
+      "trigger_ms": 80345,
+      "durations_ms": {
+        "addBatch": 60367,
+        "commitOffsets": 1195,
+        "getBatch": 13,
+        "queryPlanning": 18737,
+        "triggerExecution": 80345
+      }
+    },
+    "restart_detection_to_decision_commit_seconds": 101.896,
+    "restart_detection_to_redis_target_applied_seconds": 101.591,
+    "decision_oom_before_restart": false,
+    "producer_acquire_warnings": 3,
+    "producer_acquire_first_last": [
+      "%4|1796344691.789|GETPID|rdkafka#producer-1| [thrd:main]: Failed to acquire transactional PID from broker TxnCoordinator/2: Broker: Producer attempted to update a transaction while another concurrent operation on the same transaction was ongoing: retrying",
+      "%4|1796344692.791|GETPID|rdkafka#producer-1| [thrd:main]: Failed to acquire transactional PID from broker TxnCoordinator/2: Broker: Producer attempted to update a transaction while another concurrent operation on the same transaction was ongoing: retrying"
+    ],
+    "publisher_environment_override": [],
+    "current_container_started_at": "2026-12-04T00:38:18.3609702Z",
+    "current_container_oom_killed": false
+  },
+  "shared_quality_workload_during_500ms": true,
+  "broker_root_cause_unconfirmed": true,
+  "producer_recovery_policy": "500ms recovered fault trial; 1s uses durable input publisher with 120s delivery timeout; Spark/Redis/Delta code unchanged",
+  "generated_at_utc": "2026-12-04T06:14:14.269217+00:00",
+  "error": null,
+  "finalization_timeout": false,
+  "done_or_target_waiver_not_applied": true
+}

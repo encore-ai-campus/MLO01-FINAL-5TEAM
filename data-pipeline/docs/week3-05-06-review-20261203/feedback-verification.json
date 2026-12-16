@@ -1,0 +1,28 @@
+{
+  "complete": true,
+  "run_id": "feedback-nosession-26e1de10",
+  "scope": "local actual Kafka/Delta contract fixture; no actual web request or VM restart",
+  "kafka_acknowledged_records": 36,
+  "unique_logs": 12,
+  "delta_rows_after_second_write": 12,
+  "duplicates": 0,
+  "missing": 0,
+  "clicks": 4,
+  "matched_impressions": 4,
+  "matched_predictions": 4,
+  "exposure_click_session_id_populated": 0,
+  "contexts": [
+    "replay-a",
+    "replay-b",
+    "web-null-run",
+    "loadtest"
+  ],
+  "sources": [
+    "web",
+    "replay",
+    "loadtest"
+  ],
+  "cross_context_duplicate_join_rows": 0,
+  "seconds": 57.484,
+  "other_owner_source_changed": false
+}

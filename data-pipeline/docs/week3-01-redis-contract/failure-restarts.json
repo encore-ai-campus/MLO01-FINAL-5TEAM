@@ -1,0 +1,1297 @@
+{
+  "scope": "real Kafka, Redis and ML input function; local deduplicating prediction receiver fixture",
+  "cases": {
+    "partial-user": {
+      "run_id": "fail167-6d84bede",
+      "before_restart": {
+        "views": {},
+        "interest_by_session": {},
+        "day_positions": {
+          "pos:fail167-6d84bede:0": "0"
+        },
+        "day_revision": 1,
+        "purchase_items": {},
+        "purchase_positions": {},
+        "current": {
+          "web-c6472d62-04dc-4240-ab10-4eee17b36e11": {},
+          "web-cbf979f8-1eb1-45e4-a99e-5808e33cd265": {}
+        },
+        "sessions": {
+          "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4": {},
+          "web:9079947e-d2ef-4baa-8d18-01f068b1806f": {}
+        },
+        "session_events": {
+          "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4": [],
+          "web:9079947e-d2ef-4baa-8d18-01f068b1806f": []
+        },
+        "browser_purchases": {
+          "web-c6472d62-04dc-4240-ab10-4eee17b36e11": {},
+          "web-cbf979f8-1eb1-45e4-a99e-5808e33cd265": {}
+        },
+        "committed_offsets": {
+          "0": -1001,
+          "1": -1001
+        }
+      },
+      "after_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:9079947e-d2ef-4baa-8d18-01f068b1806f": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-6d84bede:1": "0",
+          "pos:fail167-6d84bede:0": "1"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-6d84bede:0:0"
+        },
+        "current": {
+          "web-c6472d62-04dc-4240-ab10-4eee17b36e11": {
+            "session_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+            "processed_position": "fail167-6d84bede:0:1",
+            "feature_revision": "fail167-6d84bede:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-cbf979f8-1eb1-45e4-a99e-5808e33cd265": {
+            "session_id": "web:9079947e-d2ef-4baa-8d18-01f068b1806f",
+            "processed_position": "fail167-6d84bede:1:0",
+            "feature_revision": "fail167-6d84bede:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          }
+        },
+        "sessions": {
+          "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4": {
+            "feature_revision": "fail167-6d84bede:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-6d84bede",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:c22733b4-a3b5-44a1-a0a7-6ec3088b5731\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:8b6134ab-0b8a-4335-bfd0-298863dd49f4\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          },
+          "web:9079947e-d2ef-4baa-8d18-01f068b1806f": {
+            "feature_revision": "fail167-6d84bede:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-6d84bede",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:9079947e-d2ef-4baa-8d18-01f068b1806f\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:9079947e-d2ef-4baa-8d18-01f068b1806f\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          }
+        },
+        "session_events": {
+          "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4": [
+            {
+              "event_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-c6472d62-04dc-4240-ab10-4eee17b36e11",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+              "session_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:c22733b4-a3b5-44a1-a0a7-6ec3088b5731",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-c6472d62-04dc-4240-ab10-4eee17b36e11",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+              "session_id": "web:8b6134ab-0b8a-4335-bfd0-298863dd49f4",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:9079947e-d2ef-4baa-8d18-01f068b1806f": [
+            {
+              "event_id": "web:9079947e-d2ef-4baa-8d18-01f068b1806f",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-cbf979f8-1eb1-45e4-a99e-5808e33cd265",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:9079947e-d2ef-4baa-8d18-01f068b1806f",
+              "session_id": "web:9079947e-d2ef-4baa-8d18-01f068b1806f",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-c6472d62-04dc-4240-ab10-4eee17b36e11": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-cbf979f8-1eb1-45e4-a99e-5808e33cd265": {}
+        }
+      },
+      "raw_requests_before_restart": 0,
+      "raw_requests": 1,
+      "unique_local_prediction_results": 1,
+      "prediction_missing": 0,
+      "local_result_duplicates": 0,
+      "full_session_events_missing": 0,
+      "full_session_events_duplicates": 0,
+      "browser_purchase_missing": 0,
+      "post_purchase_requests": 0,
+      "final_committed_offsets": {
+        "0": 2,
+        "1": 1
+      }
+    },
+    "after-user": {
+      "run_id": "fail167-46349226",
+      "before_restart": {
+        "views": {
+          "102": 1
+        },
+        "interest_by_session": {
+          "102": {
+            "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-46349226:0": "1"
+        },
+        "day_revision": 2,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-46349226:0:0"
+        },
+        "current": {
+          "web-d2916476-1590-451d-9654-19df74db44cb": {},
+          "web-dfbeed05-0af2-4029-83f1-63da36d056d3": {
+            "session_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+            "processed_position": "fail167-46349226:0:0",
+            "feature_revision": "fail167-46349226:0:0",
+            "last_accepted_at": "2019-11-17T00:00:01Z",
+            "purchased": "1"
+          }
+        },
+        "sessions": {
+          "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec": {},
+          "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": {
+            "feature_revision": "fail167-46349226:0:0",
+            "origin_offset": "0",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-46349226",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:7c298458-9f6c-46d0-b24d-69e90ad59fc4\", \"last_event_time\": \"2019-11-17T00:00:01Z\", \"session_start_event_id\": \"web:7c298458-9f6c-46d0-b24d-69e90ad59fc4\", \"viewed_product_ids\": [], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:01Z"
+          }
+        },
+        "session_events": {
+          "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec": [],
+          "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": [
+            {
+              "event_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-dfbeed05-0af2-4029-83f1-63da36d056d3",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "session_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-d2916476-1590-451d-9654-19df74db44cb": {},
+          "web-dfbeed05-0af2-4029-83f1-63da36d056d3": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          }
+        },
+        "committed_offsets": {
+          "0": -1001,
+          "1": -1001
+        }
+      },
+      "after_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-46349226:1": "0",
+          "pos:fail167-46349226:0": "1"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-46349226:0:0"
+        },
+        "current": {
+          "web-d2916476-1590-451d-9654-19df74db44cb": {
+            "session_id": "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec",
+            "processed_position": "fail167-46349226:1:0",
+            "feature_revision": "fail167-46349226:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          },
+          "web-dfbeed05-0af2-4029-83f1-63da36d056d3": {
+            "session_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+            "processed_position": "fail167-46349226:0:1",
+            "feature_revision": "fail167-46349226:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          }
+        },
+        "sessions": {
+          "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec": {
+            "feature_revision": "fail167-46349226:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-46349226",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          },
+          "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": {
+            "feature_revision": "fail167-46349226:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-46349226",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:36eb9fc1-3bfb-4c14-a741-1ab646100b3c\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:7c298458-9f6c-46d0-b24d-69e90ad59fc4\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          }
+        },
+        "session_events": {
+          "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec": [
+            {
+              "event_id": "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-d2916476-1590-451d-9654-19df74db44cb",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec",
+              "session_id": "web:11141666-25bb-4f5c-aa3e-ca75e7bf69ec",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4": [
+            {
+              "event_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-dfbeed05-0af2-4029-83f1-63da36d056d3",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "session_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:36eb9fc1-3bfb-4c14-a741-1ab646100b3c",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-dfbeed05-0af2-4029-83f1-63da36d056d3",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "session_id": "web:7c298458-9f6c-46d0-b24d-69e90ad59fc4",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-d2916476-1590-451d-9654-19df74db44cb": {},
+          "web-dfbeed05-0af2-4029-83f1-63da36d056d3": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          }
+        }
+      },
+      "raw_requests_before_restart": 0,
+      "raw_requests": 1,
+      "unique_local_prediction_results": 1,
+      "prediction_missing": 0,
+      "local_result_duplicates": 0,
+      "full_session_events_missing": 0,
+      "full_session_events_duplicates": 0,
+      "browser_purchase_missing": 0,
+      "post_purchase_requests": 0,
+      "final_committed_offsets": {
+        "0": 2,
+        "1": 1
+      }
+    },
+    "partial-session": {
+      "run_id": "fail167-e70fbf5f",
+      "before_restart": {
+        "views": {
+          "102": 1
+        },
+        "interest_by_session": {
+          "102": {
+            "web:79852e04-8c30-43a0-ab94-e8b02a80e289": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-e70fbf5f:0": "1"
+        },
+        "day_revision": 2,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-e70fbf5f:0:0"
+        },
+        "current": {
+          "web-7a37d739-6c20-4308-8666-c8f20d4a07a9": {
+            "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+            "processed_position": "fail167-e70fbf5f:0:0",
+            "feature_revision": "fail167-e70fbf5f:0:0",
+            "last_accepted_at": "2019-11-17T00:00:01Z",
+            "purchased": "1"
+          },
+          "web-7e9e3af1-2642-4c16-ae58-4f6807979c72": {}
+        },
+        "sessions": {
+          "web:79852e04-8c30-43a0-ab94-e8b02a80e289": {
+            "feature_revision": "fail167-e70fbf5f:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-e70fbf5f",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:02094029-3664-4a71-bed8-09f79c77cd65\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:79852e04-8c30-43a0-ab94-e8b02a80e289\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          },
+          "web:bff45f4d-50a4-4603-b0bd-933e877aadf2": {}
+        },
+        "session_events": {
+          "web:79852e04-8c30-43a0-ab94-e8b02a80e289": [
+            {
+              "event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-7a37d739-6c20-4308-8666-c8f20d4a07a9",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:02094029-3664-4a71-bed8-09f79c77cd65",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-7a37d739-6c20-4308-8666-c8f20d4a07a9",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:bff45f4d-50a4-4603-b0bd-933e877aadf2": []
+        },
+        "browser_purchases": {
+          "web-7a37d739-6c20-4308-8666-c8f20d4a07a9": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-7e9e3af1-2642-4c16-ae58-4f6807979c72": {}
+        },
+        "committed_offsets": {
+          "0": -1001,
+          "1": -1001
+        }
+      },
+      "after_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:79852e04-8c30-43a0-ab94-e8b02a80e289": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:bff45f4d-50a4-4603-b0bd-933e877aadf2": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-e70fbf5f:0": "1",
+          "pos:fail167-e70fbf5f:1": "0"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-e70fbf5f:0:0"
+        },
+        "current": {
+          "web-7a37d739-6c20-4308-8666-c8f20d4a07a9": {
+            "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+            "processed_position": "fail167-e70fbf5f:0:1",
+            "feature_revision": "fail167-e70fbf5f:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-7e9e3af1-2642-4c16-ae58-4f6807979c72": {
+            "session_id": "web:bff45f4d-50a4-4603-b0bd-933e877aadf2",
+            "processed_position": "fail167-e70fbf5f:1:0",
+            "feature_revision": "fail167-e70fbf5f:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          }
+        },
+        "sessions": {
+          "web:79852e04-8c30-43a0-ab94-e8b02a80e289": {
+            "feature_revision": "fail167-e70fbf5f:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-e70fbf5f",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:02094029-3664-4a71-bed8-09f79c77cd65\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:79852e04-8c30-43a0-ab94-e8b02a80e289\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          },
+          "web:bff45f4d-50a4-4603-b0bd-933e877aadf2": {
+            "feature_revision": "fail167-e70fbf5f:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-e70fbf5f",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:bff45f4d-50a4-4603-b0bd-933e877aadf2\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:bff45f4d-50a4-4603-b0bd-933e877aadf2\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          }
+        },
+        "session_events": {
+          "web:79852e04-8c30-43a0-ab94-e8b02a80e289": [
+            {
+              "event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-7a37d739-6c20-4308-8666-c8f20d4a07a9",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:02094029-3664-4a71-bed8-09f79c77cd65",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-7a37d739-6c20-4308-8666-c8f20d4a07a9",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "session_id": "web:79852e04-8c30-43a0-ab94-e8b02a80e289",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:bff45f4d-50a4-4603-b0bd-933e877aadf2": [
+            {
+              "event_id": "web:bff45f4d-50a4-4603-b0bd-933e877aadf2",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-7e9e3af1-2642-4c16-ae58-4f6807979c72",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:bff45f4d-50a4-4603-b0bd-933e877aadf2",
+              "session_id": "web:bff45f4d-50a4-4603-b0bd-933e877aadf2",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-7a37d739-6c20-4308-8666-c8f20d4a07a9": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-7e9e3af1-2642-4c16-ae58-4f6807979c72": {}
+        }
+      },
+      "raw_requests_before_restart": 0,
+      "raw_requests": 1,
+      "unique_local_prediction_results": 1,
+      "prediction_missing": 0,
+      "local_result_duplicates": 0,
+      "full_session_events_missing": 0,
+      "full_session_events_duplicates": 0,
+      "browser_purchase_missing": 0,
+      "post_purchase_requests": 0,
+      "final_committed_offsets": {
+        "0": 2,
+        "1": 1
+      }
+    },
+    "after-publish": {
+      "run_id": "fail167-884f82db",
+      "before_restart": {
+        "views": {
+          "102": 1
+        },
+        "interest_by_session": {
+          "102": {
+            "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-884f82db:0": "1"
+        },
+        "day_revision": 2,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-884f82db:0:0"
+        },
+        "current": {
+          "web-28fa10b6-0166-4594-aaf5-409119984887": {
+            "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+            "processed_position": "fail167-884f82db:0:1",
+            "feature_revision": "fail167-884f82db:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-f5207749-eca1-491e-a9e1-e473907b33af": {}
+        },
+        "sessions": {
+          "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": {
+            "feature_revision": "fail167-884f82db:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-884f82db",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:dbc98189-872e-420d-8366-abe3b1d3dccb\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:19e0fa03-85f9-4668-a3a8-17a71ff23357\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          },
+          "web:71964ce1-fc25-40f9-8efa-be983e7206ef": {}
+        },
+        "session_events": {
+          "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": [
+            {
+              "event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-28fa10b6-0166-4594-aaf5-409119984887",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:dbc98189-872e-420d-8366-abe3b1d3dccb",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-28fa10b6-0166-4594-aaf5-409119984887",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:71964ce1-fc25-40f9-8efa-be983e7206ef": []
+        },
+        "browser_purchases": {
+          "web-28fa10b6-0166-4594-aaf5-409119984887": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-f5207749-eca1-491e-a9e1-e473907b33af": {}
+        },
+        "committed_offsets": {
+          "0": -1001,
+          "1": -1001
+        }
+      },
+      "after_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:71964ce1-fc25-40f9-8efa-be983e7206ef": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-884f82db:1": "0",
+          "pos:fail167-884f82db:0": "1"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-884f82db:0:0"
+        },
+        "current": {
+          "web-28fa10b6-0166-4594-aaf5-409119984887": {
+            "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+            "processed_position": "fail167-884f82db:0:1",
+            "feature_revision": "fail167-884f82db:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-f5207749-eca1-491e-a9e1-e473907b33af": {
+            "session_id": "web:71964ce1-fc25-40f9-8efa-be983e7206ef",
+            "processed_position": "fail167-884f82db:1:0",
+            "feature_revision": "fail167-884f82db:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          }
+        },
+        "sessions": {
+          "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": {
+            "feature_revision": "fail167-884f82db:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-884f82db",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:dbc98189-872e-420d-8366-abe3b1d3dccb\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:19e0fa03-85f9-4668-a3a8-17a71ff23357\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          },
+          "web:71964ce1-fc25-40f9-8efa-be983e7206ef": {
+            "feature_revision": "fail167-884f82db:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-884f82db",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:71964ce1-fc25-40f9-8efa-be983e7206ef\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:71964ce1-fc25-40f9-8efa-be983e7206ef\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          }
+        },
+        "session_events": {
+          "web:19e0fa03-85f9-4668-a3a8-17a71ff23357": [
+            {
+              "event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-28fa10b6-0166-4594-aaf5-409119984887",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:dbc98189-872e-420d-8366-abe3b1d3dccb",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-28fa10b6-0166-4594-aaf5-409119984887",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "session_id": "web:19e0fa03-85f9-4668-a3a8-17a71ff23357",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:71964ce1-fc25-40f9-8efa-be983e7206ef": [
+            {
+              "event_id": "web:71964ce1-fc25-40f9-8efa-be983e7206ef",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-f5207749-eca1-491e-a9e1-e473907b33af",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:71964ce1-fc25-40f9-8efa-be983e7206ef",
+              "session_id": "web:71964ce1-fc25-40f9-8efa-be983e7206ef",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-28fa10b6-0166-4594-aaf5-409119984887": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-f5207749-eca1-491e-a9e1-e473907b33af": {}
+        }
+      },
+      "raw_requests_before_restart": 1,
+      "raw_requests": 2,
+      "unique_local_prediction_results": 1,
+      "prediction_missing": 0,
+      "local_result_duplicates": 0,
+      "full_session_events_missing": 0,
+      "full_session_events_duplicates": 0,
+      "browser_purchase_missing": 0,
+      "post_purchase_requests": 0,
+      "final_committed_offsets": {
+        "0": 2,
+        "1": 1
+      }
+    },
+    "after-redis": {
+      "run_id": "fail167-5e9b920d",
+      "before_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-5e9b920d:0": "1",
+          "pos:fail167-5e9b920d:1": "0"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-5e9b920d:0:0"
+        },
+        "current": {
+          "web-0d098e21-8449-49c7-a37e-e15a824eb6db": {
+            "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+            "processed_position": "fail167-5e9b920d:0:1",
+            "feature_revision": "fail167-5e9b920d:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-46a6763c-d188-4247-95c9-dbd5487ab78f": {
+            "session_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+            "processed_position": "fail167-5e9b920d:1:0",
+            "feature_revision": "fail167-5e9b920d:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          }
+        },
+        "sessions": {
+          "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": {
+            "feature_revision": "fail167-5e9b920d:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-5e9b920d",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:5b60936b-92a8-4c03-af3d-3c9e26cb8326\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:5b60936b-92a8-4c03-af3d-3c9e26cb8326\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          },
+          "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": {
+            "feature_revision": "fail167-5e9b920d:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-5e9b920d",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:2db040c5-a4bf-4df8-ac12-1bbe9c3b6c5d\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:79fc0759-65cb-43b1-8580-b8bd10dab40a\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          }
+        },
+        "session_events": {
+          "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": [
+            {
+              "event_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-46a6763c-d188-4247-95c9-dbd5487ab78f",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "session_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": [
+            {
+              "event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-0d098e21-8449-49c7-a37e-e15a824eb6db",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:2db040c5-a4bf-4df8-ac12-1bbe9c3b6c5d",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-0d098e21-8449-49c7-a37e-e15a824eb6db",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-0d098e21-8449-49c7-a37e-e15a824eb6db": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-46a6763c-d188-4247-95c9-dbd5487ab78f": {}
+        },
+        "committed_offsets": {
+          "0": -1001,
+          "1": -1001
+        }
+      },
+      "after_restart": {
+        "views": {
+          "102": 2
+        },
+        "interest_by_session": {
+          "102": {
+            "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:03.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:03.000000+00:00",
+                1,
+                "0"
+              ],
+              "carted": false,
+              "event_type": "view"
+            },
+            "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": {
+              "views": 1,
+              "event_time_utc": "2019-11-17T00:00:02.000000+00:00",
+              "order": [
+                "2019-11-17T00:00:02.000000+00:00",
+                0,
+                "1"
+              ],
+              "carted": false,
+              "event_type": "view"
+            }
+          }
+        },
+        "day_positions": {
+          "pos:fail167-5e9b920d:0": "1",
+          "pos:fail167-5e9b920d:1": "0"
+        },
+        "day_revision": 3,
+        "purchase_items": {
+          "101": "2019-11-17T00:00:01.000000+00:00"
+        },
+        "purchase_positions": {
+          "0": "fail167-5e9b920d:0:0"
+        },
+        "current": {
+          "web-0d098e21-8449-49c7-a37e-e15a824eb6db": {
+            "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+            "processed_position": "fail167-5e9b920d:0:1",
+            "feature_revision": "fail167-5e9b920d:0:1",
+            "last_accepted_at": "2019-11-17T00:00:02Z",
+            "purchased": "1"
+          },
+          "web-46a6763c-d188-4247-95c9-dbd5487ab78f": {
+            "session_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+            "processed_position": "fail167-5e9b920d:1:0",
+            "feature_revision": "fail167-5e9b920d:1:0",
+            "last_accepted_at": "2019-11-17T00:00:03Z",
+            "purchased": "0"
+          }
+        },
+        "sessions": {
+          "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": {
+            "feature_revision": "fail167-5e9b920d:1:0",
+            "origin_offset": "0",
+            "origin_partition": "1",
+            "purchased": "0",
+            "run_id": "fail167-5e9b920d",
+            "features": "{\"event_count\": 1, \"last_event_id\": \"web:5b60936b-92a8-4c03-af3d-3c9e26cb8326\", \"last_event_time\": \"2019-11-17T00:00:03Z\", \"session_start_event_id\": \"web:5b60936b-92a8-4c03-af3d-3c9e26cb8326\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": []}",
+            "as_of": "2019-11-17T00:00:03Z"
+          },
+          "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": {
+            "feature_revision": "fail167-5e9b920d:0:1",
+            "origin_offset": "1",
+            "origin_partition": "0",
+            "purchased": "1",
+            "run_id": "fail167-5e9b920d",
+            "features": "{\"event_count\": 2, \"last_event_id\": \"web:2db040c5-a4bf-4df8-ac12-1bbe9c3b6c5d\", \"last_event_time\": \"2019-11-17T00:00:02Z\", \"session_start_event_id\": \"web:79fc0759-65cb-43b1-8580-b8bd10dab40a\", \"viewed_product_ids\": [102], \"carted_product_ids\": [], \"purchased_product_ids_30d\": [101]}",
+            "as_of": "2019-11-17T00:00:02Z"
+          }
+        },
+        "session_events": {
+          "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326": [
+            {
+              "event_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:03Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-46a6763c-d188-4247-95c9-dbd5487ab78f",
+              "sequence": 1,
+              "behavior_partition": 1,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "session_id": "web:5b60936b-92a8-4c03-af3d-3c9e26cb8326",
+              "occurred_at": "2019-11-17T00:00:03Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ],
+          "web:79fc0759-65cb-43b1-8580-b8bd10dab40a": [
+            {
+              "event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "source": "web",
+              "event_seq": 1,
+              "event_time": "2019-11-17T00:00:01Z",
+              "event_type": "purchase",
+              "product_id": "101",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-0d098e21-8449-49c7-a37e-e15a824eb6db",
+              "sequence": 1,
+              "behavior_partition": 0,
+              "behavior_offset": 0,
+              "session_start_event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "occurred_at": "2019-11-17T00:00:01Z",
+              "source_file": null,
+              "source_row": null
+            },
+            {
+              "event_id": "web:2db040c5-a4bf-4df8-ac12-1bbe9c3b6c5d",
+              "source": "web",
+              "event_seq": 2,
+              "event_time": "2019-11-17T00:00:02Z",
+              "event_type": "view",
+              "product_id": "102",
+              "user_id": "16701",
+              "origin_type": "web",
+              "raw_session_id": "web-0d098e21-8449-49c7-a37e-e15a824eb6db",
+              "sequence": 2,
+              "behavior_partition": 0,
+              "behavior_offset": 1,
+              "session_start_event_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "session_id": "web:79fc0759-65cb-43b1-8580-b8bd10dab40a",
+              "occurred_at": "2019-11-17T00:00:02Z",
+              "source_file": null,
+              "source_row": null
+            }
+          ]
+        },
+        "browser_purchases": {
+          "web-0d098e21-8449-49c7-a37e-e15a824eb6db": {
+            "101": "2019-11-17T00:00:01.000000+00:00"
+          },
+          "web-46a6763c-d188-4247-95c9-dbd5487ab78f": {}
+        }
+      },
+      "raw_requests_before_restart": 1,
+      "raw_requests": 1,
+      "unique_local_prediction_results": 1,
+      "prediction_missing": 0,
+      "local_result_duplicates": 0,
+      "full_session_events_missing": 0,
+      "full_session_events_duplicates": 0,
+      "browser_purchase_missing": 0,
+      "post_purchase_requests": 0,
+      "final_committed_offsets": {
+        "0": 2,
+        "1": 1
+      }
+    }
+  }
+}

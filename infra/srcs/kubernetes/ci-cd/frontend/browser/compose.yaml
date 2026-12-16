@@ -1,0 +1,67 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment: &database
+      POSTGRES_DB: storefront_ci
+      POSTGRES_USER: storefront_ci
+      POSTGRES_PASSWORD: storefront-ci-only
+    volumes:
+      - ./catalog.sql:/docker-entrypoint-initdb.d/01-catalog.sql:ro
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "storefront_ci", "-d", "storefront_ci"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8.2-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build:
+      context: ../../../../../../web
+    environment:
+      <<: *database
+      POSTGRES_HOST: db
+      DJANGO_SECRET_KEY: storefront-ci-only
+      DJANGO_ALLOWED_HOSTS: web
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - static:/browser-static
+
+  nginx:
+    image: nginx:stable-alpine
+    network_mode: service:web
+    volumes:
+      - ${STOREFRONT_BROWSER_OUTPUT:?}/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - static:/srv/static:ro
+    # Match the frontend pod's loopback upstream and static-files mount.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "--header=Host: web", "http://127.0.0.1:8080/store/"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  browser:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+        RUN python -m pip install --no-cache-dir playwright==1.64.1
+        USER pwuser
+    init: true
+    shm_size: 256m
+    command: ["python", "-u", "/checks/test_storefront_browser.py"]
+    volumes:
+      - ./test_storefront_browser.py:/checks/test_storefront_browser.py:ro
+      - ${STOREFRONT_BROWSER_OUTPUT:?}/results:/results
+
+volumes:
+  postgres-data:
+  static:

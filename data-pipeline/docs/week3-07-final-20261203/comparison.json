@@ -1,0 +1,52 @@
+{
+  "same_workload_count": 556,
+  "same_speed": 10,
+  "previous": {
+    "run_id": "concurrent-a22d75d2-direct30",
+    "environment": "local single Kafka broker; concurrent Delta30/daily",
+    "ingress_eps": 30.96,
+    "redis_stage_commit_eps": 25.95,
+    "drain_after_send_seconds": 3.498,
+    "redis_write_p95_seconds": 6.292,
+    "redis_write_p99_seconds": 6.64
+  },
+  "current": {
+    "complete": true,
+    "run_id": "vm194-a8070381c8",
+    "events": 556,
+    "warmup": 20,
+    "speed": 10,
+    "kafka_brokers": 3,
+    "topic_partitions": 2,
+    "state_partitions": 2,
+    "executor_slots": 2,
+    "redis_mode": "Kafka direct, group offsets",
+    "checkpoint": "RustFS",
+    "delta_during_timed_phase": false,
+    "ingress_eps": 31.061,
+    "redis_effective_eps": 11.137,
+    "drain_after_ingress_seconds": 32.022,
+    "redis_p95_seconds": 35.66,
+    "redis_p99_seconds": 36.649,
+    "raw_records": 576,
+    "unique_clean_positions": 576,
+    "redis_acks": 576,
+    "redis_missing": 0,
+    "redis_duplicate": 0,
+    "cross_key_passed_duplicates": 0,
+    "decision_statuses": {
+      "accepted": 576
+    },
+    "measured_input_event_ids_sha256": "fe1dc47cf24154bc64e664cff0f376b4a639a73be10a3ba879ff5c595eb1a0bc"
+  },
+  "causal_improvement_comparison": false,
+  "differences": [
+    "local\u2192VM Spark master+two workers",
+    "single\u21923 Kafka brokers/RF3/minISR2",
+    "old keyed state\u2192latest cross-key dedup and complete serving contract",
+    "local checkpoint\u2192RustFS",
+    "Delta/daily concurrent\u2192Delta catch-up after timed phase"
+  ],
+  "definition_note": "Previous throughput ends at consumer commit; current ends at Redis write ACK. Keep both labels.",
+  "target_3s_5s_pass": false
+}

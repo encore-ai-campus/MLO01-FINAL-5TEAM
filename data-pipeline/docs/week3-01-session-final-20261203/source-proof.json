@@ -1,0 +1,10 @@
+{
+  "vm_run_id": "vm195s3-b1e528e114",
+  "files_checked": 104,
+  "source_hash_differences": [],
+  "code_commit": "33bf3fa",
+  "later_benchmark_only_changes": [
+    "verify_full_day_trigger.py"
+  ],
+  "benchmark_commit": "b54fffe74f9e71bef14b773babb52347358431f2"
+}

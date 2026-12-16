@@ -1,0 +1,20 @@
+{
+  "release_folder": "/home/control-plane/pipeline-releases/replay-resilience-20261211-286",
+  "source_sha256": {
+    "data-pipeline/reco/kafka_replay.py": "6744251268703b6293a9f44aeddb02cfa284f3de5ed811cdf72d77da4a1de7f3",
+    "data-pipeline/reco/replay_parquet.py": "a14ea24eb7484c5669b5791f7e506a7e352e2eea0d5a963f5a7e631af9159afd",
+    "data-pipeline/reco/replay_status.py": "89360e704f20fc1b7c7df9f62dc3d9f20f2ba1219d542dad320ded777161a693",
+    "data-pipeline/scripts/start_replay.sh": "5c699fb5a4e0850c0a2043638ae8dbf612caf1a7f18ef5ff24b50e32c87f24e4",
+    "data-pipeline/scripts/start_rehearsal.sh": "688af443138ae7982e43d5416001d53878fa14c7aec5d107a946586d1fa4b6a8",
+    "data-pipeline/scripts/start_long_replay.sh": "21f1eefe4054c444a7c9732d17f22d3f693405f7c753ec87fd220f824845c49b",
+    "data-pipeline/docs/REPLAY_DELIVERY.md": "f8b744c4e1900d41441e57569d671812f7008eb416eaadc42f171ecd66bffda9"
+  },
+  "files_verified": 7,
+  "configmap": "replay-resilience-286-code",
+  "configmap_data_verified": true,
+  "existing_deployments_unchanged": 66,
+  "existing_jobs_unchanged": 144,
+  "active_workload_restarted": false,
+  "replay_started": false,
+  "activation": "Next replay needs progress topic and code mount or new image; existing jobs unchanged"
+}

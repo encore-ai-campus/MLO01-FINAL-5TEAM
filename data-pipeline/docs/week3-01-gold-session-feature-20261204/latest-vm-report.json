@@ -1,0 +1,20 @@
+{
+  "modules": [
+    "tests.test_session_feature_table_migration",
+    "tests.test_quality_audit_version",
+    "tests.test_session_safety_ttl",
+    "tests.test_session_lifecycle",
+    "tests.test_online_state_contract",
+    "tests.test_redis_worker_recovery",
+    "tests.test_redis_recovery_ready",
+    "ml.retraining.tests.test_steps"
+  ],
+  "tests": 69,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 1,
+  "successful": true,
+  "duration_seconds": 5.415,
+  "spark_context_started": false,
+  "six_minute_pause": "already verified for merged #182; not repeated"
+}

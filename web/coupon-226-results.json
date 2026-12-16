@@ -1,0 +1,140 @@
+{
+  "plane_identifier": "MLO01T5R-226",
+  "requirement": "FR-PUR-01",
+  "acceptance_test": "T-CPN-01",
+  "checked_on_kst": "2026-12-08",
+  "source_commit": "6fdc09a4c3d67684e8a8691d72c2883fd788a12b",
+  "result": "passed",
+  "scope": "isolated local API, PostgreSQL, Redis, Kafka and actual browser",
+  "boundary_cases": [
+    {
+      "case": "below10",
+      "probability": 0.09999999999999999,
+      "eligible": false,
+      "claimed_rows": 0,
+      "shown_rows": 0,
+      "visible": false,
+      "published": true,
+      "idempotent_prediction_retry": true,
+      "passed": true
+    },
+    {
+      "case": "at10",
+      "probability": 0.1,
+      "eligible": true,
+      "claimed_rows": 1,
+      "shown_rows": 1,
+      "visible": true,
+      "published": true,
+      "idempotent_prediction_retry": true,
+      "passed": true
+    },
+    {
+      "case": "below30",
+      "probability": 0.29999999999999993,
+      "eligible": true,
+      "claimed_rows": 1,
+      "shown_rows": 1,
+      "visible": true,
+      "published": true,
+      "idempotent_prediction_retry": true,
+      "passed": true
+    },
+    {
+      "case": "at30",
+      "probability": 0.3,
+      "eligible": false,
+      "claimed_rows": 0,
+      "shown_rows": 0,
+      "visible": false,
+      "published": true,
+      "idempotent_prediction_retry": true,
+      "passed": true
+    }
+  ],
+  "browser_checks": [
+    {
+      "case": "below10",
+      "visible": false
+    },
+    {
+      "case": "at10",
+      "visible": true
+    },
+    {
+      "check": "dismiss",
+      "visible": false
+    },
+    {
+      "check": "reload",
+      "visible": false
+    },
+    {
+      "case": "below30",
+      "visible": true
+    },
+    {
+      "check": "navigate_catalog",
+      "visible": false
+    },
+    {
+      "check": "navigate_cart",
+      "visible": false
+    },
+    {
+      "check": "back_navigation",
+      "visible": false
+    },
+    {
+      "case": "at30",
+      "visible": false
+    },
+    {
+      "check": "two_tabs",
+      "visible": [
+        true,
+        false
+      ]
+    }
+  ],
+  "browser_coupon_http_requests": 10,
+  "browser_coupon_http_errors": 0,
+  "duplicate_nonnull_browser_prediction_ids": 0,
+  "concurrency": {
+    "prediction_requests": 8,
+    "saved_predictions": 8,
+    "claimed_coupons": 1,
+    "coupon_requests": 8,
+    "nonnull_coupon_responses": 1,
+    "shown_coupons": 1
+  },
+  "regression": {
+    "javascript_passed": 155,
+    "django_passed": 3,
+    "api_passed": 22,
+    "total_passed": 180,
+    "failed": 0,
+    "skipped": 1,
+    "skip_reason": "Model hot-reload PostgreSQL version test requires CONVERSION_TEST_DSN; actual coupon PostgreSQL concurrency was verified separately."
+  },
+  "controlled_inputs": [
+    "Post-calibration probabilities",
+    "Synthetic judged sessions tied to actual browser Kafka ACK"
+  ],
+  "limits": [
+    "Model accuracy not evaluated",
+    "DE streaming replaced by controlled Redis state",
+    "Shared deployment not exercised"
+  ],
+  "source_sha256_lf": {
+    "web/recommendation_api/conversion_predictions.py": "3818ac0fc4a4a8e240bf9b22282178722e514d9ade61494fc24757444c64e16b",
+    "web/recommendation_api/screen_state.py": "014e5853c491b5692ba9a96be9518bb40b47c616b82796f95ec2e3561771e004",
+    "web/recommendation_api/conversion_model.py": "3a11779ec173704065093c149f501310cdaa1c51fa2500836a20dc53608b2294",
+    "ml/conversion_model/models/logistic/model.py": "40504d799d29b35a73f815307828966b02636ccb3540e4cf8068bf7032764b3d",
+    "ml/conversion_model/models/logistic/bundle_registry.py": "7c28f1af44f102a2518d735b245e8195d230250d5e3b6413bdb215213ce30214",
+    "web/store/screen_reflection.py": "13137abad5e350b02c4382caef7a76f5e0854c889b69410e58c97ac874ec462f",
+    "web/static/screen_recommendations.js": "e283ab42d86e4d78fae02b456bc5e6f027053db2a6cb65890ba6328f2cb68810",
+    "web/templates/store_base.html": "4fa9fd76d825ae299477df1071ab043052ef1b94071eb5f7693c63ed463d9cc1"
+  },
+  "screenshot_sha256": "73389cf6d999b72095e8d3b31541eff096014dd4b78694f9d08afe19de18510f"
+}

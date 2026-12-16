@@ -1,0 +1,10 @@
+[
+  {
+    "sha256": "0c838bc7ca0f825a27aabe41e3e0ff4373bebb750837194679596cf2b01d631a",
+    "file": "recommendation-model/data/data-04-user-sample-2pct/2019-Dec-sample.parquet"
+  },
+  {
+    "sha256": "8cd448cfc93a91e999da8da4ab9eb5d298a856acd3c98006d10b379bc62df9d9",
+    "file": "recommendation-model/data/data04-feature-contract/redis-parity-r1/category-reference-oct-nov.json"
+  }
+]

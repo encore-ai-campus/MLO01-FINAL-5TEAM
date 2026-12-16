@@ -1,0 +1,8 @@
+{
+  "complete": true,
+  "prediction_enabled": false,
+  "default_safety_ttl": 3600,
+  "actual_idle_seconds": 361.01,
+  "same_session_events": 2,
+  "scope": "real Redis and production apply/position functions; no Kafka or API in this idle-only trial"
+}

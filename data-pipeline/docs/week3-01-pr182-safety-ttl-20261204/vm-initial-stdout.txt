@@ -1,0 +1,2 @@
+{"six_minute_pause_seconds": 361.01, "prediction_enabled": false, "same_session_events": 2, "ttl_refreshed": true}
+{"tests": 26, "failures": 0, "errors": 0, "skipped": 0, "successful": true, "duration_seconds": 364.042, "real_361_second_pause_enabled": true, "isolated_redis": true, "spark_context_started": false}

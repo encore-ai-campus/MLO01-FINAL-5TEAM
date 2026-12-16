@@ -1,0 +1,16 @@
+{
+  "passed": true,
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg13+5)",
+  "schema_initialization_admin": true,
+  "writer_schema_create_privilege": false,
+  "writer_insert_select_only_load_passed": true,
+  "same_file_retry_rows": 2,
+  "verify_only_rolled_back": true,
+  "conflicting_event_id_rolled_back": true,
+  "existing_query_function_unchanged": true,
+  "writer_ddl_denied": true,
+  "normal_load_stderr": "",
+  "isolated_container_network": "none",
+  "production_db_changed": false,
+  "replay_started": false
+}

@@ -1,0 +1,8 @@
+# Python 3.12, isolated trial registration worker
+mlflow-skinny==3.18.0
+boto3==1.44.13
+psycopg[binary]==3.3.9
+numpy==2.3.5
+scipy==1.16.3
+narwhals==2.29.0
+lightgbm==4.7.0

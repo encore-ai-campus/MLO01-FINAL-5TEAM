@@ -1,0 +1,66 @@
+{
+  "run_id": "vmsolo168-fb89dcbef7",
+  "returncode": 0,
+  "verification": {
+    "run_id": "vmsolo168-fb89dcbef7",
+    "complete": true,
+    "redis_modified": false,
+    "models_modified": false,
+    "phase": "complete",
+    "unit_tests": {
+      "run": 9,
+      "failures": 0,
+      "errors": 0
+    },
+    "session_job": {
+      "replay_run_id": "vm6h-e6c181079555",
+      "source_delta_versions": {
+        "behavior_raw": 103,
+        "silver_behavior": 101,
+        "feature_history": 101
+      },
+      "seed_delta_version": 0,
+      "replay_start_utc": "2019-11-17T12:00:00+00:00",
+      "complete_before_utc": "2019-11-17T18:00:00+00:00",
+      "sessions_rows": 5157,
+      "passed_events": 50754,
+      "session_counts": [
+        {
+          "label_status": "confirmed",
+          "purchased": false,
+          "count": 3700
+        },
+        {
+          "label_status": "confirmed",
+          "purchased": true,
+          "count": 1022
+        },
+        {
+          "label_status": "open_at_end",
+          "purchased": null,
+          "count": 435
+        }
+      ],
+      "sessions_path": "/state/solo168/vmsolo168-fb89dcbef7/outcomes/sessions",
+      "purchases_path": "/state/solo168/vmsolo168-fb89dcbef7/outcomes/purchases",
+      "coverage_checked": true,
+      "common_policy": "reco.visit_outcomes / ML Visit",
+      "baseline_comparison": {
+        "unexpected_row_differences": 0,
+        "open_purchase_metadata_masked": 0,
+        "purchase_targets_changed": false,
+        "original_results_overwritten": false
+      },
+      "fixture_only": false
+    },
+    "full_column_differences": 0,
+    "elapsed_seconds": 48.273,
+    "source_tables_modified": false,
+    "existing_handoff_files_modified": false
+  },
+  "archive": {
+    "path": "/home/infra-admin/vm-week3-team-stage/solo02-evidence.tar.gz",
+    "bytes": 276980,
+    "sha256": "5cbe69fd0c2a843a65dacea0f2c4aa16d124fa115231d8a8bf6ccd5638372cb1"
+  }
+}

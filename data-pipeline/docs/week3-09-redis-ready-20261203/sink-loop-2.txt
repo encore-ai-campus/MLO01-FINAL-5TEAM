@@ -1,0 +1,13 @@
+DATA06_LATENCY [1, 2, 3, 1796285704628]
+test_position_failure_does_not_commit_or_duplicate_history (tests.test_redis_worker_recovery.WorkerRecoveryTests.test_position_failure_does_not_commit_or_duplicate_history) ... ok
+DATA09_REDIS_RECOVERY_WAIT
+DATA06_REDIS {"batch": 0, "applied": 1, "skipped": 0}
+DATA09_REDIS_RECOVERY_WAIT
+DATA06_LATENCY [1, 2, 3, 1796285705173]
+DATA06_REDIS {"batch": 0, "applied": 1, "skipped": 0}
+test_write_failure_keeps_batch_and_commit_waits_for_recovery (tests.test_redis_worker_recovery.WorkerRecoveryTests.test_write_failure_keeps_batch_and_commit_waits_for_recovery) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 2.434s
+
+OK

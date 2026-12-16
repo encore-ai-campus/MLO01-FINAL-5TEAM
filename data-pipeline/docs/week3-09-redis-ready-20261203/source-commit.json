@@ -1,0 +1,13 @@
+{
+  "tested_code_commit": "437c395831ac098f9813732ad7568b5549ae72f2",
+  "base_dev": "c6168cc578b9cc8313aec6b71606c52934a72fea",
+  "vm_run_id": "vm200-6b9c461c38",
+  "checked_files": 101,
+  "normalized_source_differences": [],
+  "normalization": "CRLF/LF only",
+  "original_byte_hash_proof": "vm-source-check.json; source-manifest.json in raw evidence",
+  "generated_archive_package_markers": [
+    "libs/__init__.py",
+    "libs/features/__init__.py"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "physical_clean_rows": 12,
+  "unique_origins": 12,
+  "copy_positions": 0,
+  "changed_decisions": 0,
+  "commits": [
+    0
+  ],
+  "redis_committed_offsets": {
+    "0": 5,
+    "1": 7
+  },
+  "history_events": 8,
+  "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm",
+  "host": "192.168.0.230",
+  "captured_at": 1796264440.044344
+}

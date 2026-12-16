@@ -1,0 +1,28 @@
+{
+  "git_base": "c471deedc8985e1463b06f7f7e8c119164cb9ed1",
+  "source_files": {
+    "data06/online_features/daily_interest.py": "afa8f376440edcbf581236fec6211836c26f2973fbd01bf38538f52583faf288",
+    "data06/online_features/__init__.py": "d4e782c1d2a0b736d7296bc4596129a39355389942fe55075f7a492025406d6d",
+    "data06/online_features/interest_storage.py": "07bf7af72c6618dcff2978ad2983df3e768460d77cfae011eb78562b6e8bd959",
+    "tests/test_interest_storage.py": "12980aec385b74baf01d4b391e76d1b412f984ebe8a88ecfb162f26c80a4cd46",
+    "tests/test_interest_publication.py": "0e96efe4121078f3850830b50ab8c3f8fe441fa973cb64a0bf43b069cfe24184"
+  },
+  "inputs": [
+    {
+      "file": "2019-Oct-sample.parquet",
+      "sha256": "bcf5d9e323b8d23359ba1c4bca969d82a3d354cbfebcb93ddb3caf7d138cb6ce",
+      "matches_manifest": true,
+      "rows": 848343
+    },
+    {
+      "file": "2019-Nov-sample.parquet",
+      "sha256": "3200bf782490678c2ced52e1ebd337a988e061eeeca8308f72424fb22bd80394",
+      "matches_manifest": true,
+      "rows": 1328123
+    }
+  ],
+  "sample_modulus": 50,
+  "sample_seed": 20261116,
+  "github_uploaded": false,
+  "shared_redis_deployed": false
+}

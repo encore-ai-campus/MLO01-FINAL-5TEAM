@@ -1,0 +1,19 @@
+{
+  "tests_run": 10,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "passed": true,
+  "tests": [
+    "test_anonymous_purchase_survives_login_and_browser_isolation",
+    "test_exact_boundary_keeps_history_and_next_session_deletes_old_list",
+    "test_failed_ack_cannot_advance_any_redis_state",
+    "test_fresh_replay_resets_only_db0_features",
+    "test_full_history_retains_repeats_purchases_and_filtered_positions",
+    "test_public_state_written_without_prediction_producer",
+    "test_purchase_merge_max_time_partition_positions_and_30_day_boundary",
+    "test_reader_rejects_wrong_db_for_all_three_functions",
+    "test_same_session_keys_are_isolated_by_database",
+    "test_shared_restore_writer_restores_full_history_and_browser_purchases"
+  ]
+}

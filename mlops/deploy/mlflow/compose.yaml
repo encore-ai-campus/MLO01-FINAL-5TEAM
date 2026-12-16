@@ -1,0 +1,27 @@
+services:
+  mlflow:
+    build: .
+    image: rec-mlflow:3.18.0
+    restart: unless-stopped
+    command:
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=1
+      - --serve-artifacts
+    environment:
+      MLFLOW_BACKEND_STORE_URI: ${MLFLOW_BACKEND_STORE_URI:?Set the PostgreSQL URI}
+      MLFLOW_ARTIFACTS_DESTINATION: ${MLFLOW_ARTIFACTS_DESTINATION:?Set the artifact destination}
+      MLFLOW_S3_ENDPOINT_URL: ${MLFLOW_S3_ENDPOINT_URL:?Set the RustFS endpoint}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID?Set the RustFS access key or leave explicitly empty for a tracking-only check}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY?Set the RustFS secret key or leave explicitly empty for a tracking-only check}
+      AWS_EC2_METADATA_DISABLED: "true"
+      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    ports:
+      - "${MLFLOW_BIND_ADDRESS:-127.0.0.1}:${MLFLOW_PORT:-5000}:5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 6

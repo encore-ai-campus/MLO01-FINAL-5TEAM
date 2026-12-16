@@ -1,0 +1,5 @@
+{
+  "runner_pid": 1012750,
+  "cause": "Redis commit log reports only updated partitions; aggregate maxima across all batches, not only latest batch",
+  "spark_workers_restarted": false
+}

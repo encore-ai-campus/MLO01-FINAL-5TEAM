@@ -1,0 +1,18 @@
+{
+  "recovered_keys": 7,
+  "restores": 2,
+  "mismatched_keys": 0,
+  "recent_views": [
+    "101",
+    "100"
+  ],
+  "purchased_item": "100",
+  "repeat_view_count": 2,
+  "table_uri": "file:///results/object-tables/pr136-recovery/refined",
+  "local_refined_absent": true,
+  "same_day_new_run_publication": true,
+  "old_new_parquet_identical": true,
+  "new_delta_normalized_rows": 4,
+  "malformed_replay_clock_rejected": true,
+  "object_backend": "file URI through action_table; team S3 remains to verify"
+}

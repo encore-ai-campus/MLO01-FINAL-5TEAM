@@ -1,0 +1,99 @@
+test_bad_path_components_are_rejected (test_checkpoint_paths.CheckpointPathsTests.test_bad_path_components_are_rejected) ... ok
+test_bad_roots_and_embedded_credentials_are_rejected (test_checkpoint_paths.CheckpointPathsTests.test_bad_roots_and_embedded_credentials_are_rejected) ... ok
+test_configured_root_isolates_runs_stages_and_feedback (test_checkpoint_paths.CheckpointPathsTests.test_configured_root_isolates_runs_stages_and_feedback) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmp7ad3kynw/split/run-a/delta-checkpoint"}
+test_existing_nfs_layout_can_be_explicitly_selected (test_checkpoint_paths.CheckpointPathsTests.test_existing_nfs_layout_can_be_explicitly_selected) ... ok
+test_explicit_existing_nfs_root_keeps_the_same_location (test_checkpoint_paths.CheckpointPathsTests.test_explicit_existing_nfs_root_keeps_the_same_location) ... ok
+test_file_uri_is_a_local_path_and_not_a_uri_named_directory (test_checkpoint_paths.CheckpointPathsTests.test_file_uri_is_a_local_path_and_not_a_uri_named_directory) ... ok
+test_legacy_checkpoint_cannot_be_silently_bypassed (test_checkpoint_paths.CheckpointPathsTests.test_legacy_checkpoint_cannot_be_silently_bypassed) ... ok
+test_local_checkpoint_read_helpers_use_utf8 (test_checkpoint_paths.CheckpointPathsTests.test_local_checkpoint_read_helpers_use_utf8) ... ok
+test_remote_uri_preserves_scheme (test_checkpoint_paths.CheckpointPathsTests.test_remote_uri_preserves_scheme) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmp24mfmlih/split/run-a/delta-checkpoint"}
+test_selection_is_pinned_and_repeated_selection_is_identical (test_checkpoint_paths.CheckpointPathsTests.test_selection_is_pinned_and_repeated_selection_is_identical) ... ok
+test_unset_preserves_all_legacy_locations (test_checkpoint_paths.CheckpointPathsTests.test_unset_preserves_all_legacy_locations) ... ok
+test_duplicate_and_invalid_source_row_fail_identically (test_column_name_compatibility.DailyQualityColumnCompatibilityTests.test_duplicate_and_invalid_source_row_fail_identically) ... skipped 'Run daily quality tests in the Spark/Soda image'
+test_normal_day_checks_and_delta_audit_match_all_four_formats (test_column_name_compatibility.DailyQualityColumnCompatibilityTests.test_normal_day_checks_and_delta_audit_match_all_four_formats) ... skipped 'Run daily quality tests in the Spark/Soda image'
+test_ids_and_numeric_file_row_order_match_all_four_formats (test_column_name_compatibility.ReplayColumnCompatibilityTests.test_ids_and_numeric_file_row_order_match_all_four_formats) ... ok
+test_out_of_order_rows_are_rejected_in_every_format (test_column_name_compatibility.ReplayColumnCompatibilityTests.test_out_of_order_rows_are_rejected_in_every_format) ... ok
+test_repeated_positions_are_rejected_in_every_format (test_column_name_compatibility.ReplayColumnCompatibilityTests.test_repeated_positions_are_rejected_in_every_format) ... ok
+test_completion_must_be_strictly_after_confirmation (test_done_02510.CommonVisitPolicyTests.test_completion_must_be_strictly_after_confirmation) ... ok
+test_exact_30_minutes_remains_same_and_one_second_more_splits (test_done_02510.CommonVisitPolicyTests.test_exact_30_minutes_remains_same_and_one_second_more_splits) ... ok
+test_month_boundary_same_second_repeat_and_first_purchase (test_done_02510.CommonVisitPolicyTests.test_month_boundary_same_second_repeat_and_first_purchase) ... ok
+test_order_and_cutoff_are_enforced (test_done_02510.CommonVisitPolicyTests.test_order_and_cutoff_are_enforced) ... ok
+test_unfinished_purchase_visit_has_no_target (test_done_02510.CommonVisitPolicyTests.test_unfinished_purchase_visit_has_no_target) ... ok
+test_users_do_not_share_a_visit_at_the_same_time (test_done_02510.CommonVisitPolicyTests.test_users_do_not_share_a_visit_at_the_same_time) ... ok
+test_lag_gap_or_duplicate_never_publishes (test_done_02510.CompletionGuardTests.test_lag_gap_or_duplicate_never_publishes) ... ok
+test_not_drained_cannot_be_a_completion_document (test_done_02510.CompletionGuardTests.test_not_drained_cannot_be_a_completion_document) ... ok
+test_version_bool_float_negative_and_empty_are_rejected (test_done_02510.CompletionGuardTests.test_version_bool_float_negative_and_empty_are_rejected) ... ok
+test_conversion_and_replay_preserve_timestamp_and_field_types (test_event_schema.EventSchemaTests.test_conversion_and_replay_preserve_timestamp_and_field_types) ... {"stage": "started", "replay_time": "2019-11-01T00:00:00.000020+00:00", "speed": 1, "paused": false, "stopped": false}
+{"stage": "finished", "emitted": 1, "replay_time": "2019-11-01T00:00:00.003486+00:00", "speed": 1, "paused": false, "stopped": false}
+ok
+test_anonymous_purchase_survives_login_and_browser_isolation (test_online_state_contract.OnlineStateContractTests.test_anonymous_purchase_survives_login_and_browser_isolation) ... skipped 'Provide a dedicated disposable Redis server'
+test_exact_boundary_keeps_history_and_next_session_deletes_old_list (test_online_state_contract.OnlineStateContractTests.test_exact_boundary_keeps_history_and_next_session_deletes_old_list) ... skipped 'Provide a dedicated disposable Redis server'
+test_failed_ack_cannot_advance_any_redis_state (test_online_state_contract.OnlineStateContractTests.test_failed_ack_cannot_advance_any_redis_state) ... skipped 'Provide a dedicated disposable Redis server'
+test_fresh_replay_resets_only_db0_features (test_online_state_contract.OnlineStateContractTests.test_fresh_replay_resets_only_db0_features) ... skipped 'Provide a dedicated disposable Redis server'
+test_full_history_retains_repeats_purchases_and_filtered_positions (test_online_state_contract.OnlineStateContractTests.test_full_history_retains_repeats_purchases_and_filtered_positions) ... skipped 'Provide a dedicated disposable Redis server'
+test_public_state_written_without_prediction_producer (test_online_state_contract.OnlineStateContractTests.test_public_state_written_without_prediction_producer) ... skipped 'Provide a dedicated disposable Redis server'
+test_purchase_merge_max_time_partition_positions_and_30_day_boundary (test_online_state_contract.OnlineStateContractTests.test_purchase_merge_max_time_partition_positions_and_30_day_boundary) ... skipped 'Provide a dedicated disposable Redis server'
+test_reader_rejects_wrong_db_for_all_three_functions (test_online_state_contract.OnlineStateContractTests.test_reader_rejects_wrong_db_for_all_three_functions) ... skipped 'Provide a dedicated disposable Redis server'
+test_same_session_keys_are_isolated_by_database (test_online_state_contract.OnlineStateContractTests.test_same_session_keys_are_isolated_by_database) ... skipped 'Provide a dedicated disposable Redis server'
+test_shared_restore_writer_restores_full_history_and_browser_purchases (test_online_state_contract.OnlineStateContractTests.test_shared_restore_writer_restores_full_history_and_browser_purchases) ... skipped 'Provide a dedicated disposable Redis server'
+test_current_columns_and_nullable_request (test_prediction_labels.PredictionColumnContractTests.test_current_columns_and_nullable_request) ... ok
+test_historical_log_id_is_never_the_prediction_identity (test_prediction_labels.PredictionColumnContractTests.test_historical_log_id_is_never_the_prediction_identity) ... ok
+test_legacy_names_still_read_when_current_is_absent (test_prediction_labels.PredictionColumnContractTests.test_legacy_names_still_read_when_current_is_absent) ... ok
+test_missing_current_time_never_uses_old_time (test_prediction_labels.PredictionColumnContractTests.test_missing_current_time_never_uses_old_time) ... ok
+test_null_current_values_never_revive_legacy_values (test_prediction_labels.PredictionColumnContractTests.test_null_current_values_never_revive_legacy_values) ... ok
+test_a_later_visit_purchase_never_labels_earlier_visit (test_prediction_labels.PredictionLabelsTests.test_a_later_visit_purchase_never_labels_earlier_visit) ... ok
+test_strict_close_boundary_and_late_events (test_prediction_labels.PredictionLabelsTests.test_strict_close_boundary_and_late_events) ... ok
+test_demo_load_and_user_mismatch_are_excluded (test_prediction_outcomes.LabelPartitionTests.test_demo_load_and_user_mismatch_are_excluded) ... ok
+test_future_purchase_snapshot_is_rejected (test_prediction_outcomes.LabelPartitionTests.test_future_purchase_snapshot_is_rejected) ... ok
+test_late_and_open_are_not_negative (test_prediction_outcomes.LabelPartitionTests.test_late_and_open_are_not_negative) ... ok
+test_negative_requires_completion_strictly_after_close (test_prediction_outcomes.LabelPartitionTests.test_negative_requires_completion_strictly_after_close) ... ok
+test_classifier_tests_run_without_spark_or_delta (test_prediction_outcomes.OptionalRuntimeImportTests.test_classifier_tests_run_without_spark_or_delta) ... ok
+test_complete_table_map_contract (test_quality_audit_version.AuditVersionTest.test_complete_table_map_contract) ... ok
+test_missing_replaced_and_invalid_rules_block_configuration (test_quality_limits.QualityLimitsTests.test_missing_replaced_and_invalid_rules_block_configuration) ... ok
+test_pm_confirmed_limits_match_the_measured_profile (test_quality_limits.QualityLimitsTests.test_pm_confirmed_limits_match_the_measured_profile) ... ok
+test_reviewed_override_accepts_block_level (test_quality_limits.QualityLimitsTests.test_reviewed_override_accepts_block_level) ... ok
+test_multiple_missing_summary_is_independent_of_order (test_quality_summary.QualitySummaryTests.test_multiple_missing_summary_is_independent_of_order) ... ok
+test_warning_only_passes_and_empty_scan_blocks (test_quality_summary.QualitySummaryTests.test_warning_only_passes_and_empty_scan_blocks) ... ok
+test_legacy_settings_record_user_unit_even_when_interval_is_unavailable (test_recommendation_evaluation.RecommendationEvaluationTests.test_legacy_settings_record_user_unit_even_when_interval_is_unavailable) ... ok
+test_ranking_and_baseline_keep_expected_metrics_on_same_sample (test_recommendation_evaluation.RecommendationEvaluationTests.test_ranking_and_baseline_keep_expected_metrics_on_same_sample) ... ok
+test_rejects_a_different_bootstrap_unit (test_recommendation_evaluation.RecommendationEvaluationTests.test_rejects_a_different_bootstrap_unit) ... ok
+test_rejects_duplicate_ids_even_for_requests_without_purchase_truth (test_recommendation_evaluation.RecommendationEvaluationTests.test_rejects_duplicate_ids_even_for_requests_without_purchase_truth) ... ok
+test_rejects_invalid_bootstrap_counts (test_recommendation_evaluation.RecommendationEvaluationTests.test_rejects_invalid_bootstrap_counts) ... ok
+test_rejects_mismatched_request_id_or_user_or_purchase_truth (test_recommendation_evaluation.RecommendationEvaluationTests.test_rejects_mismatched_request_id_or_user_or_purchase_truth) ... ok
+test_rejects_unequal_request_counts_in_either_direction (test_recommendation_evaluation.RecommendationEvaluationTests.test_rejects_unequal_request_counts_in_either_direction) ... ok
+test_third_place_and_separate_popularity_candidate_pool (test_recommendation_evaluation.RecommendationEvaluationTests.test_third_place_and_separate_popularity_candidate_pool) ... ok
+test_completed_prefix_affects_input_but_is_not_republished (test_recovery_seed_contract.RecoverySeedContractTests.test_completed_prefix_affects_input_but_is_not_republished) ... ok
+test_incomplete_bootstrap_blocks_decision_start (test_recovery_seed_contract.RecoverySeedContractTests.test_incomplete_bootstrap_blocks_decision_start) ... ok
+test_initial_session_prefix_is_kept (test_recovery_seed_contract.RecoverySeedContractTests.test_initial_session_prefix_is_kept) ... ok
+test_new_visit_does_not_inherit_previous_visit_actions (test_recovery_seed_contract.RecoverySeedContractTests.test_new_visit_does_not_inherit_previous_visit_actions) ... ok
+test_purchase_before_replay_stops_prediction_in_the_same_session (test_recovery_seed_contract.RecoverySeedContractTests.test_purchase_before_replay_stops_prediction_in_the_same_session) ... ok
+test_spark_initial_state_has_no_invented_kafka_position (test_recovery_seed_contract.RecoverySeedContractTests.test_spark_initial_state_has_no_invented_kafka_position) ... ok
+test_pause_resume_and_speed_preserve_event_clock (test_replay_parquet.ReplayClockTests.test_pause_resume_and_speed_preserve_event_clock) ... ok
+test_stop_and_invalid_speed (test_replay_parquet.ReplayClockTests.test_stop_and_invalid_speed) ... ok
+test_team_retention_rejects_exact_queue_lifetime_at_start_and_on_speed_change (test_replay_parquet.ReplayClockTests.test_team_retention_rejects_exact_queue_lifetime_at_start_and_on_speed_change) ... ok
+test_changing_future_purchase_and_metadata_changes_label_only (test_training_tables.TrainingTablesTests.test_changing_future_purchase_and_metadata_changes_label_only) ... ok
+test_only_closed_visits_get_labels_with_parquet_roundtrip (test_training_tables.TrainingTablesTests.test_only_closed_visits_get_labels_with_parquet_roundtrip) ... ok
+test_watermark_requires_covered_input (test_training_tables.TrainingTablesTests.test_watermark_requires_covered_input) ... ok
+WARNING: Using incubator modules: jdk.incubator.vector
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+Setting default log level to "WARN".
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+26/12/03 05:21:40 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+test_v1_ignores_extra_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v1_ignores_extra_v2_timestamps) ... 26/12/03 05:21:51 WARN SparkStringUtils: Truncated the string representation of a plan since it was too large. This behavior can be adjusted by setting 'spark.sql.debug.maxToStringFields'.
+
+[Stage 0:>                                                          (0 + 1) / 1]
+
+
+ok
+test_v2_uses_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v2_uses_v2_timestamps) ... ok
+test_bootstrap_and_clock_use_shared_connection (test_wire_v2_contract.WireContractTests.test_bootstrap_and_clock_use_shared_connection) ... ok
+test_incomplete_sentinel_settings_fail (test_wire_v2_contract.WireContractTests.test_incomplete_sentinel_settings_fail) ... ok
+test_sentinel_wins_over_a_direct_url (test_wire_v2_contract.WireContractTests.test_sentinel_wins_over_a_direct_url) ... ok
+test_v2_list_metadata_and_version_are_required (test_wire_v2_contract.WireContractTests.test_v2_list_metadata_and_version_are_required) ... skipped 'Run in the documented Spark/S3 verification environment'
+
+----------------------------------------------------------------------
+Ran 80 tests in 26.384s
+
+OK (skipped=13)

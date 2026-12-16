@@ -1,0 +1,27 @@
+{
+  "unit_tests": 28,
+  "passed": 28,
+  "failed": 0,
+  "skipped": 0,
+  "invalid_run_id_cases": [
+    "uppercase",
+    "dot",
+    "underscore",
+    "64_characters",
+    "reserved_current"
+  ],
+  "maximum_length_accepted": 63,
+  "partial_file_combinations": 7,
+  "process_exit_after_file_install": [
+    1,
+    2,
+    3
+  ],
+  "process_exit_code": 73,
+  "retry_complete_files_reused": true,
+  "input_changes_blocked": true,
+  "corrupt_complete_checksum_blocked": true,
+  "replay_started": false,
+  "publication_performed": false,
+  "kubernetes_job_created": false
+}

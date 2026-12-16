@@ -1,0 +1,68 @@
+[
+  {
+    "experiment": "파일 관리자",
+    "input_rows": 2000,
+    "speed": 10,
+    "before": {
+      "n": 2000,
+      "p50": 4.683,
+      "p95": 7.1771,
+      "p99": 8.8744,
+      "max": 10.313,
+      "mean": 4.8421
+    },
+    "after": {
+      "n": 2000,
+      "p50": 3.0795,
+      "p95": 5.6364,
+      "p99": 7.4141,
+      "max": 8.412,
+      "mean": 3.292
+    },
+    "notes": "Separate paired comparison; do not add the improvements. Existing evidence only, not a new benchmark."
+  },
+  {
+    "experiment": "검증 통합",
+    "input_rows": 2000,
+    "speed": 10,
+    "before": {
+      "n": 2000,
+      "p50": 4.038,
+      "p95": 6.4995,
+      "p99": 8.2479,
+      "max": 9.387,
+      "mean": 4.2211
+    },
+    "after": {
+      "n": 2000,
+      "p50": 3.1505,
+      "p95": 5.4438,
+      "p99": 7.6453,
+      "max": 8.806,
+      "mean": 3.3301
+    },
+    "notes": "Separate paired comparison; do not add the improvements. Existing evidence only, not a new benchmark."
+  },
+  {
+    "experiment": "상태 버퍼(채택 제외)",
+    "input_rows": 2000,
+    "speed": 10,
+    "before": {
+      "n": 2000,
+      "p50": 3.3815,
+      "p95": 5.252,
+      "p99": 6.9108,
+      "max": 8.064,
+      "mean": 3.5015
+    },
+    "after": {
+      "n": 2000,
+      "p50": 3.333,
+      "p95": 5.1211,
+      "p99": 6.2219,
+      "max": 7.445,
+      "mean": 3.4443
+    },
+    "notes": "Separate paired comparison; do not add the improvements. Existing evidence only, not a new benchmark."
+  }
+]

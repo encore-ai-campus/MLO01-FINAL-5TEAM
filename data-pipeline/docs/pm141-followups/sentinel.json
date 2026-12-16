@@ -1,0 +1,48 @@
+{
+  "redis_server_version": "8.2.11",
+  "redis_py_version": "7.4.1",
+  "sentinels": 3,
+  "replicas_before_failure": 1,
+  "old_primary": [
+    "10.246.60.10",
+    6379
+  ],
+  "new_primary": [
+    "10.246.60.4",
+    6379
+  ],
+  "reconnected_at_ms": 1796176867203,
+  "ready_to_reconnect_seconds": 3.783,
+  "promoted": {
+    "sample_keys": 5,
+    "matched_keys": 5,
+    "match_pct": 100.0,
+    "mismatches": []
+  },
+  "injected_missing": {
+    "sample_keys": 5,
+    "matched_keys": 4,
+    "match_pct": 80.0,
+    "mismatches": [
+      {
+        "key": "data06:sentinel-test:user:42",
+        "reason": "missing"
+      }
+    ]
+  },
+  "reloaded": {
+    "sample_keys": 5,
+    "matched_keys": 5,
+    "match_pct": 100.0,
+    "mismatches": []
+  },
+  "online_events_before_failover": 4,
+  "online_events_after_failover": 1,
+  "duplicate_events_skipped": 1,
+  "daily_publications": 2,
+  "reconnected_without_restarting_clients": true,
+  "database_0_1_preserved_after_failover": true,
+  "reload_source": "ordered test events, Redis replacement from recover_redis.py",
+  "test_project": "mlo-sentinel-1d20a3c3",
+  "stop_request_to_reconnect_seconds": 3.757
+}

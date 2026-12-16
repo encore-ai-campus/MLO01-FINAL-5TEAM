@@ -1,0 +1,44 @@
+{
+  "run_id": "data06-81097ce8",
+  "phases": [
+    "bootstrap-before-start",
+    "spark-initial-state-and-first-decision",
+    "normal-redis-direct",
+    "freeze-producers-writer-and-wait-delta",
+    "erase-db0-features-and-restore-twice",
+    "resume-direct-consumer-with-recovery-receipt"
+  ],
+  "scope": "small real integration; performance not measured",
+  "bootstrap_rows": 8,
+  "at_or_after_start_excluded": 2,
+  "initial_open_sessions": 3,
+  "restored_keys": 56,
+  "restores": 2,
+  "redis_mismatches": 0,
+  "prediction_seed_prefix_sequence": 3,
+  "prediction_recovery_copies": 2,
+  "frozen_behavior_end": {
+    "0": 5,
+    "1": 4
+  },
+  "frozen_clean_end": {
+    "0": 5,
+    "1": 4
+  },
+  "final_clean_end": {
+    "0": 7,
+    "1": 5
+  },
+  "delta_raw_rows": 12,
+  "delta_clean_rows": 12,
+  "accepted_events": 8,
+  "redis_missing": 0,
+  "redis_duplicate_applications": 0,
+  "delta_missing": 0,
+  "delta_duplicate_positions": 0,
+  "consumer": "confluent-kafka direct Redis; Spark decision and Delta retained",
+  "spark_initial_sessions_continued": true,
+  "interest_original_publication_restored": true,
+  "original_batch_version_and_selection_restored": true,
+  "paused_web_queue_delivered": true
+}

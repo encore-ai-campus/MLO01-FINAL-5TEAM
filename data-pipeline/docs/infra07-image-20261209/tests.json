@@ -1,0 +1,15 @@
+{
+  "tests": 50,
+  "passed": 44,
+  "errors": 0,
+  "failures": 0,
+  "skipped": 6,
+  "modules": [
+    "tests.test_replay_operator_control",
+    "tests.test_replay_start_guards",
+    "tests.test_replay_resume",
+    "tests.test_feedback_storage",
+    "tests.test_feedback_contract_atomic",
+    "tests.test_replay_launch_scripts"
+  ]
+}

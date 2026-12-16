@@ -1,0 +1,25 @@
+test_current_columns_and_nullable_request (tests.test_prediction_labels.PredictionColumnContractTests.test_current_columns_and_nullable_request) ... ok
+test_historical_log_id_is_never_the_prediction_identity (tests.test_prediction_labels.PredictionColumnContractTests.test_historical_log_id_is_never_the_prediction_identity) ... ok
+test_legacy_names_still_read_when_current_is_absent (tests.test_prediction_labels.PredictionColumnContractTests.test_legacy_names_still_read_when_current_is_absent) ... ok
+test_missing_current_time_never_uses_old_time (tests.test_prediction_labels.PredictionColumnContractTests.test_missing_current_time_never_uses_old_time) ... ok
+test_null_current_values_never_revive_legacy_values (tests.test_prediction_labels.PredictionColumnContractTests.test_null_current_values_never_revive_legacy_values) ... ok
+test_a_later_visit_purchase_never_labels_earlier_visit (tests.test_prediction_labels.PredictionLabelsTests.test_a_later_visit_purchase_never_labels_earlier_visit) ... ok
+test_strict_close_boundary_and_late_events (tests.test_prediction_labels.PredictionLabelsTests.test_strict_close_boundary_and_late_events) ... ok
+test_demo_load_and_user_mismatch_are_excluded (tests.test_prediction_outcomes.LabelPartitionTests.test_demo_load_and_user_mismatch_are_excluded) ... ok
+test_future_purchase_snapshot_is_rejected (tests.test_prediction_outcomes.LabelPartitionTests.test_future_purchase_snapshot_is_rejected) ... ok
+test_late_and_open_are_not_negative (tests.test_prediction_outcomes.LabelPartitionTests.test_late_and_open_are_not_negative) ... ok
+test_negative_requires_completion_strictly_after_close (tests.test_prediction_outcomes.LabelPartitionTests.test_negative_requires_completion_strictly_after_close) ... ok
+test_completion_must_be_strictly_after_confirmation (tests.test_done_02510.CommonVisitPolicyTests.test_completion_must_be_strictly_after_confirmation) ... ok
+test_exact_30_minutes_remains_same_and_one_second_more_splits (tests.test_done_02510.CommonVisitPolicyTests.test_exact_30_minutes_remains_same_and_one_second_more_splits) ... ok
+test_month_boundary_same_second_repeat_and_first_purchase (tests.test_done_02510.CommonVisitPolicyTests.test_month_boundary_same_second_repeat_and_first_purchase) ... ok
+test_order_and_cutoff_are_enforced (tests.test_done_02510.CommonVisitPolicyTests.test_order_and_cutoff_are_enforced) ... ok
+test_unfinished_purchase_visit_has_no_target (tests.test_done_02510.CommonVisitPolicyTests.test_unfinished_purchase_visit_has_no_target) ... ok
+test_users_do_not_share_a_visit_at_the_same_time (tests.test_done_02510.CommonVisitPolicyTests.test_users_do_not_share_a_visit_at_the_same_time) ... ok
+test_lag_gap_or_duplicate_never_publishes (tests.test_done_02510.CompletionGuardTests.test_lag_gap_or_duplicate_never_publishes) ... ok
+test_not_drained_cannot_be_a_completion_document (tests.test_done_02510.CompletionGuardTests.test_not_drained_cannot_be_a_completion_document) ... ok
+test_version_bool_float_negative_and_empty_are_rejected (tests.test_done_02510.CompletionGuardTests.test_version_bool_float_negative_and_empty_are_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.077s
+
+OK

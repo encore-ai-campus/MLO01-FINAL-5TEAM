@@ -1,0 +1,13 @@
+services:
+  spark:
+    entrypoint: [/opt/spark/bin/spark-submit, --master, 'local[2]', --driver-memory, '${DATA06_LOCAL_SPARK_DRIVER_MEMORY:-1g}',
+                 --conf, spark.jars.ivySettings=/opt/data06/ivy.xml, --conf, spark.jars.ivy=/state/ivy,
+                 --conf, 'spark.ui.enabled=${DATA06_LOCAL_SPARK_UI_ENABLED:-true}',
+                 --conf, 'spark.ui.retainedJobs=${DATA06_LOCAL_SPARK_RETAINED_JOBS:-1000}',
+                 --conf, 'spark.ui.retainedStages=${DATA06_LOCAL_SPARK_RETAINED_STAGES:-1000}',
+                 --conf, 'spark.sql.ui.retainedExecutions=${DATA06_LOCAL_SPARK_RETAINED_EXECUTIONS:-1000}',
+                 --conf, 'spark.driver.extraJavaOptions=${DATA06_LOCAL_SPARK_DRIVER_JAVA_OPTIONS:-}',
+                 --packages, '${DATA06_SPARK_PACKAGES:-io.delta:delta-spark_2.13:4.4.1,org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0}',
+                 /opt/data06/stream.py]
+    environment:
+      SPARK_LOCAL_IP: 127.0.0.1

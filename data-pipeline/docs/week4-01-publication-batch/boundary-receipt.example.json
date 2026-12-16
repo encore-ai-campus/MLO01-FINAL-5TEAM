@@ -1,0 +1,13 @@
+{
+  "run_id": "rehearsal-20261210",
+  "boundary_time_utc": "2019-11-02T00:00:00Z",
+  "action_topic": null,
+  "end_offsets": {},
+  "completed_offsets": {
+    "decision": {},
+    "redis": {},
+    "delta": {}
+  },
+  "delta_uri": null,
+  "delta_version": null
+}

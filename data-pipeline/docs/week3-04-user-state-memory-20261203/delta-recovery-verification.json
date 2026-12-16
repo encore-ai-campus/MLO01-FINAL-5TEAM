@@ -1,0 +1,34 @@
+{
+  "complete": true,
+  "run_id": "state-5c2aacf47a",
+  "source": "actual Delta seed and clean tables; independent small fixture",
+  "other_services_stopped": false,
+  "delta_seed_rows": 3,
+  "delta_clean_rows": 6,
+  "delta_versions": {
+    "bootstrap_history": 0,
+    "clean": 0
+  },
+  "restored_twice": true,
+  "logical_key_differences": 0,
+  "snapshot_keys": 24,
+  "predictions": 4,
+  "prediction_missing": 0,
+  "prediction_duplicate": 0,
+  "first_resume_applied": [
+    1,
+    0
+  ],
+  "same_message_after_restart": [
+    0,
+    1
+  ],
+  "resumed_history_event_occurrences": 1,
+  "redis_missing": 0,
+  "redis_duplicate": 0,
+  "exact_30_minute_session_preserved": true,
+  "new_session_after_30_minutes": true,
+  "anonymous_purchase_survived_login": true,
+  "test_scope": "actual Delta and Kafka prediction ACK + Redis restore helpers; no driver/node crash or whole-day replay",
+  "seconds": 37.233
+}

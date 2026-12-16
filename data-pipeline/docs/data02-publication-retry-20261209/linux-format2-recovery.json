@@ -1,0 +1,33 @@
+{
+  "actual_format2_verifier": true,
+  "cases": [
+    {
+      "exit_after_install": 1,
+      "exit_code": 73,
+      "format2_verified": true,
+      "same_list_version": "pop-20191102T000000Z-r1",
+      "same_checksum": true,
+      "retry_reused_complete_set": false
+    },
+    {
+      "exit_after_install": 2,
+      "exit_code": 73,
+      "format2_verified": true,
+      "same_list_version": "pop-20191102T000000Z-r1",
+      "same_checksum": true,
+      "retry_reused_complete_set": false
+    },
+    {
+      "exit_after_install": 3,
+      "exit_code": 73,
+      "format2_verified": true,
+      "same_list_version": "pop-20191102T000000Z-r1",
+      "same_checksum": true,
+      "retry_reused_complete_set": true
+    }
+  ],
+  "network": "none",
+  "replay_started": false,
+  "s3_calls": 0,
+  "job_created": false
+}

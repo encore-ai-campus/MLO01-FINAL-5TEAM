@@ -1,0 +1,54 @@
+x-sentinel: &sentinel
+  image: redis:8.2.11-alpine
+  entrypoint: [sh, -ec]
+  command:
+    - |
+      cat >/tmp/sentinel.conf <<'EOF'
+      port 26379
+      protected-mode no
+      sentinel monitor sentinel-test ${DATA06_SENTINEL_TEST_NETWORK:-10.246.60}.10 6379 2
+      sentinel down-after-milliseconds sentinel-test 1500
+      sentinel failover-timeout sentinel-test 15000
+      EOF
+      exec redis-server /tmp/sentinel.conf --sentinel
+  depends_on:
+    primary:
+      condition: service_healthy
+
+services:
+  primary:
+    image: redis:8.2.11-alpine
+    command: [redis-server, --protected-mode, 'no', --repl-diskless-sync-delay, '0']
+    networks:
+      default:
+        ipv4_address: ${DATA06_SENTINEL_TEST_NETWORK:-10.246.60}.10
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 1s
+      timeout: 1s
+      retries: 15
+  replica:
+    image: redis:8.2.11-alpine
+    command: [redis-server, --protected-mode, 'no', --replicaof, '${DATA06_SENTINEL_TEST_NETWORK:-10.246.60}.10', '6379']
+    depends_on:
+      primary:
+        condition: service_healthy
+  sentinel-1: *sentinel
+  sentinel-2: *sentinel
+  sentinel-3: *sentinel
+  verify:
+    profiles: [test]
+    image: ${DATA06_SPARK_IMAGE:-mlo-data06-split-spark:4.2.0}
+    entrypoint: [/opt/spark/bin/spark-submit, --master, 'local[1]', /work/verify_redis_sentinel.py]
+    environment:
+      PYTHONPATH: /work:/opt/data06:/opt/data06-python:/opt/spark/python
+      DATA06_REDIS_SENTINELS: sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
+      DATA06_REDIS_SENTINEL_MASTER: sentinel-test
+    volumes:
+      - .:/work:ro
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DATA06_SENTINEL_TEST_NETWORK:-10.246.60}.0/24

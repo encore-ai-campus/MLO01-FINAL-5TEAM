@@ -1,0 +1,103 @@
+{
+  "complete": true,
+  "scope": "different physical VMs/drivers; Spark checkpoints and RocksDB state in RustFS; Delta tables NFS",
+  "run_id": "vm195s3-b1e528e114",
+  "schema_version": "2",
+  "partitions": 2,
+  "fixture_shared_with_data07": true,
+  "statuses": {
+    "accepted": 10,
+    "duplicate": 4,
+    "late": 2
+  },
+  "physical_clean_rows": 22,
+  "unique_origin_positions": 16,
+  "duplicate_copy_positions": 6,
+  "decision_mismatches": 0,
+  "redis_applied_unique": 10,
+  "redis_missing": 0,
+  "redis_duplicate_applications": 0,
+  "delta_counts": {
+    "bronze_behavior": 16,
+    "silver_behavior": 16,
+    "feature_history": 10
+  },
+  "delta_missing": 0,
+  "delta_duplicate_original_positions": 0,
+  "checkpoint_commits": [
+    0,
+    1,
+    2
+  ],
+  "redis_committed_offsets": {
+    "0": 10,
+    "1": 12
+  },
+  "other_vm_restart_tested": true,
+  "rustfs_checkpoint_tested": true,
+  "server_poweroff_tested": false,
+  "driver_before": {
+    "host": "192.168.0.234",
+    "application_id": "app-20261203092425-0095",
+    "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-b1e528e114/decision-spark-checkpoint",
+    "query_metadata": {
+      "id": "af1fa3b8-0f5e-4851-a217-57c5bbc5f76c"
+    },
+    "commits": [
+      0
+    ]
+  },
+  "driver_after": {
+    "host": "192.168.0.230",
+    "application_id": "app-20261203092731-0098",
+    "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-b1e528e114/decision-spark-checkpoint",
+    "query_metadata": {
+      "id": "af1fa3b8-0f5e-4851-a217-57c5bbc5f76c"
+    },
+    "commits": [
+      0,
+      1
+    ]
+  },
+  "checkpoint_query_id_equal": true,
+  "redis_actual_write_ack_count": 10,
+  "redis_actual_write_ack_duplicate_positions": 0,
+  "crash_at_utc_epoch": 1796290027.6214218,
+  "redis_caught_up_at_utc_epoch": 1796290134.55,
+  "failure_to_redis_caught_up_seconds_unadjusted": 106.929,
+  "clock_samples": {
+    "192.168.0.234": {
+      "offset_estimate": 2.0943784713745117,
+      "uncertainty_seconds": 0.31939804553985596
+    },
+    "192.168.0.230": {
+      "offset_estimate": 1.9437739849090576,
+      "uncertainty_seconds": 0.16962945461273193
+    }
+  },
+  "failure_to_redis_caught_up_seconds": 107.079,
+  "restart_submission_to_caught_up_seconds": 88.219,
+  "recovery_gap_includes_pre_restart_failure_evidence_collection": true,
+  "storage_probe_before": {
+    "host": "192.168.0.234",
+    "spark_version": "4.2.0",
+    "hadoop_version": "3.5.0",
+    "java_version": "21.0.13",
+    "credential_aliases_present": true,
+    "s3a_write_read_equal": true,
+    "outside_prefix_lookup_denied": true,
+    "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-b1e528e114/decision-spark-checkpoint",
+    "provider_path": "jceks://file/state/.credentials/rustfs-spark.jceks"
+  },
+  "storage_probe_after": {
+    "host": "192.168.0.230",
+    "spark_version": "4.2.0",
+    "hadoop_version": "3.5.0",
+    "java_version": "21.0.13",
+    "credential_aliases_present": true,
+    "s3a_write_read_equal": true,
+    "outside_prefix_lookup_denied": true,
+    "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-b1e528e114/decision-spark-checkpoint",
+    "provider_path": "jceks://file/state/.credentials/rustfs-spark.jceks"
+  }
+}

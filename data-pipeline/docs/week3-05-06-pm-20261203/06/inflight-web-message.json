@@ -1,0 +1,18 @@
+{
+  "schema_version": "2",
+  "source": "web",
+  "replay_run_id": "vm172-902ea32d51",
+  "raw_session_id": "web-5ed897e8-0f4c-4dfe-9c51-cc1fd6277347",
+  "event_id": "web:f23f782e-a283-4509-a99e-8c43d9deb094",
+  "sequence": 3,
+  "occurred_at": "2019-11-01T00:00:11+00:00",
+  "replay_clock_at": "2019-11-01T00:00:11+00:00",
+  "produced_at": "2026-12-03T00:48:05.596451+00:00",
+  "user_id": "web-42",
+  "event_type": "purchase",
+  "product_id": "222",
+  "category_id": "9",
+  "price": 10.0,
+  "source_file": null,
+  "source_row": null
+}

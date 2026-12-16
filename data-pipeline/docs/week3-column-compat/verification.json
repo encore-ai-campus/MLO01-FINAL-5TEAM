@@ -1,0 +1,1154 @@
+{
+  "tests_run": 5,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "passed": true,
+  "spark_version": "4.2.0",
+  "invalid_quality": {
+    "legacy": {
+      "exit_code": 1,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 1,
+            "duplicate_percent": 16.666666666666668,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "violation",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 2,
+            "failed_rows_percent": 33.333333333333336
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "violation",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": false,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    },
+    "event_time_utc": {
+      "exit_code": 1,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 1,
+            "duplicate_percent": 16.666666666666668,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "violation",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 2,
+            "failed_rows_percent": 33.333333333333336
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "violation",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": false,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    }
+  },
+  "normal_quality": {
+    "legacy": {
+      "exit_code": 0,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 0,
+            "duplicate_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 0,
+            "failed_rows_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": true,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:10",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    },
+    "renamed": {
+      "exit_code": 0,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 0,
+            "duplicate_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 0,
+            "failed_rows_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": true,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:10",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    },
+    "event_time_utc": {
+      "exit_code": 0,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 0,
+            "duplicate_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 0,
+            "failed_rows_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": true,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:10",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    },
+    "occurred_at": {
+      "exit_code": 0,
+      "metrics": {
+        "category_id_null_rate": 0.16666666666666666,
+        "category_code_null_rate": 0.16666666666666666,
+        "brand_null_rate": 0.16666666666666666,
+        "price_null_rate": 0.0,
+        "event_count": 6,
+        "zero_price_rate": 0.16666666666666666,
+        "session_count": 3,
+        "session_p99_seconds": 1800
+      },
+      "checks": [
+        {
+          "check_id": "brand_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_code_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "category_id_null_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "event_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_id_unique",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "duplicate_count": 0,
+            "duplicate_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_identity_matches_source",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "failed_rows_count": 0,
+            "failed_rows_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_seq_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_time_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "event_type_allowed",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "invalid_count": 0,
+            "invalid_percent": 0.0,
+            "missing_count": 0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "nonempty_day",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6
+          },
+          "failure_threshold": "{\"must_be_greater_than\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "price_null_rate",
+          "measurement": 0.0,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        },
+        {
+          "check_id": "product_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "session_p99_seconds",
+          "measurement": 1800,
+          "failure_threshold": "> 7200; null also fails",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "source_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "user_id_present",
+          "measurement": {
+            "check_rows_tested": 6,
+            "dataset_rows_tested": 6,
+            "missing_count": 0,
+            "missing_percent": 0.0
+          },
+          "failure_threshold": "{\"must_be\": 0}",
+          "result": "pass",
+          "severity": "block"
+        },
+        {
+          "check_id": "zero_price_rate",
+          "measurement": 0.16666666666666666,
+          "failure_threshold": "> 0.5; null also fails",
+          "result": "pass",
+          "severity": "warning"
+        }
+      ],
+      "downstream_allowed": true,
+      "selected_event_ids": [
+        "2019-Nov.csv.gz:1",
+        "2019-Nov.csv.gz:2",
+        "2019-Nov.csv.gz:10",
+        "2019-Nov.csv.gz:11",
+        "2019-Nov.csv.gz:12",
+        "Z.csv.gz:0"
+      ],
+      "audit_rows": 16
+    }
+  },
+  "replay": {
+    "formats": [
+      "legacy",
+      "renamed",
+      "event_time_utc",
+      "occurred_at"
+    ],
+    "rows_per_format": 8,
+    "event_ids": [
+      "2019-Nov.csv.gz:0",
+      "2019-Nov.csv.gz:1",
+      "2019-Nov.csv.gz:2",
+      "2019-Nov.csv.gz:10",
+      "2019-Nov.csv.gz:11",
+      "2019-Nov.csv.gz:12",
+      "Z.csv.gz:0",
+      "Z.csv.gz:1"
+    ],
+    "id_and_order_mismatches": 0
+  }
+}

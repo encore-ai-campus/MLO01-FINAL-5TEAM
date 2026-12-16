@@ -1,0 +1,82 @@
+services:
+  recommendation-api:
+    build:
+      context: ./recommendation_api
+      additional_contexts:
+        feature_reader: ../data-pipeline/data06
+        recommendation_model: ../ml/rec_model
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      REC_REQUEST_TIMEOUT_S: ${REC_REQUEST_TIMEOUT_S:-4.5}
+      REC_MAX_RECOMMENDATIONS_PER_POD: ${REC_MAX_RECOMMENDATIONS_PER_POD:-64}
+      REC_MAX_PERSONALIZED_INFLIGHT: ${REC_MAX_PERSONALIZED_INFLIGHT:-5}
+      REC_RANK_CONCURRENCY: ${REC_RANK_CONCURRENCY:-1}
+      REC_BUNDLE_BUCKET: ${REC_BUNDLE_BUCKET:-}
+      REC_CURRENT_KEY: ${REC_CURRENT_KEY:-}
+      # Optional migration input for exactly one old bundle; new bundles include their selection.
+      REC_LEGACY_SELECTION_MODEL_VERSION: ${REC_LEGACY_SELECTION_MODEL_VERSION:-}
+      REC_RANKING_SELECTION_FILE: ${REC_RANKING_SELECTION_FILE:-}
+      REC_RANKING_SELECTION_SHA256: ${REC_RANKING_SELECTION_SHA256:-}
+      REC_FALLBACK_LIVE_RUN_ID: ${REC_FALLBACK_LIVE_RUN_ID:-}
+      REC_RELATION_DSN: ${REC_RELATION_DSN:-}
+      CONVERSION_DATABASE_DSN: ${CONVERSION_DATABASE_DSN:-}
+      CONVERSION_MODEL_DIR: /models/conversion
+      CONVERSION_BUNDLE_BUCKET: ${CONVERSION_BUNDLE_BUCKET:-}
+      CONVERSION_CURRENT_KEY: ${CONVERSION_CURRENT_KEY:-}
+      CONVERSION_S3_ENDPOINT_URL: ${CONVERSION_S3_ENDPOINT_URL:-}
+      CONVERSION_BUNDLE_REFRESH_SECONDS: ${CONVERSION_BUNDLE_REFRESH_SECONDS:-5}
+      REC_S3_ENDPOINT_URL: ${REC_S3_ENDPOINT_URL:-}
+      REC_FEATURE_REDIS_URL: ${REC_FEATURE_REDIS_URL:-redis://redis:6379/0}
+      REC_FEATURE_REDIS_CONNECT_TIMEOUT_S: ${REC_FEATURE_REDIS_CONNECT_TIMEOUT_S:-1}
+      REC_FEATURE_REDIS_SOCKET_TIMEOUT_S: ${REC_FEATURE_REDIS_SOCKET_TIMEOUT_S:-1}
+      REC_FEATURE_REDIS_HEALTH_CHECK_INTERVAL_S: ${REC_FEATURE_REDIS_HEALTH_CHECK_INTERVAL_S:-15}
+      REC_FEATURE_SENTINELS: ${REC_FEATURE_SENTINELS:-}
+      REC_FEATURE_MASTER_NAME: ${REC_FEATURE_MASTER_NAME:-}
+      REC_FEATURE_SENTINEL_PASSWORD: ${REC_FEATURE_SENTINEL_PASSWORD:-}
+      REC_FEATURE_REDIS_USER: ${REC_FEATURE_REDIS_USER:-}
+      REC_FEATURE_REDIS_PASSWORD: ${REC_FEATURE_REDIS_PASSWORD:-}
+      REC_FEATURE_DEFINITION_VERSION: ${REC_FEATURE_DEFINITION_VERSION:-1}
+    volumes:
+      - "${CONVERSION_MODEL_SOURCE:-conversion_models}:/models/conversion:ro"
+    networks: [default, recommendation]
+    secrets: [recommendation_token]
+  conversion-request-worker:
+    profiles: [conversion]
+    build:
+      context: ./recommendation_api
+      additional_contexts:
+        feature_reader: ../data-pipeline/data06
+        recommendation_model: ../ml/rec_model
+    command: [python, conversion_request_worker.py, --metrics-host, 0.0.0.0]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      CONVERSION_API_URL: http://recommendation-api:8000/internal/conversion-predictions
+      CONVERSION_WORKER_CONCURRENCY: ${CONVERSION_WORKER_CONCURRENCY:-8}
+      CONVERSION_WORKER_MAX_BUFFERED: ${CONVERSION_WORKER_MAX_BUFFERED:-256}
+      CONVERSION_WORKER_MAX_PARTITION_BUFFERED: ${CONVERSION_WORKER_MAX_PARTITION_BUFFERED:-64}
+      CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS: ${CONVERSION_WORKER_COMMIT_INTERVAL_SECONDS:-0.5}
+    networks: [default, recommendation]
+    secrets: [recommendation_token]
+    depends_on: [recommendation-api]
+    expose: ["9108"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+  web:
+    environment:
+      RECOMMENDATION_API_HOST: recommendation-api:8000
+      REFLECTION_POLL_INTERVAL_MS: ${REFLECTION_POLL_INTERVAL_MS:-300}
+      REFLECTION_TIMEOUT_MS: ${REFLECTION_TIMEOUT_MS:-10000}
+      REC_REQUEST_TIMEOUT_S: ${REC_REQUEST_TIMEOUT_S:-4.5}
+    networks: [default, recommendation]
+    secrets: [recommendation_token]
+
+networks:
+  recommendation:
+    internal: true
+
+volumes:
+  conversion_models:
+
+secrets:
+  recommendation_token:
+    file: ./.env.recommendation-token

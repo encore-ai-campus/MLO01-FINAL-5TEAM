@@ -1,0 +1,116 @@
+{
+  "complete": true,
+  "stage": "complete",
+  "pod": "replay-resilience-1211-a9471660",
+  "cases": [
+    {
+      "prefix": "resilience-vm-durable-outage-55dc1c",
+      "committed_rows": 500,
+      "read_uncommitted_rows": 500,
+      "aborted_attempt_rows": 0,
+      "expected_rows": 500,
+      "missing": 0,
+      "duplicates": 0,
+      "completed": true,
+      "committed_count": 500,
+      "last_cursor": [
+        "2019-11-17T12:03:20+00:00",
+        "2019-Nov.csv.gz",
+        42499458
+      ],
+      "unique_event_ids": 500,
+      "case": "durable-outage",
+      "exit_code": 0,
+      "broker_pause_seconds": 45.5304512349976,
+      "msg_timed_out_seen": true,
+      "retry_seen": true,
+      "redis_clock_samples": [
+        {
+          "epoch": 1796957554.08541,
+          "lease_ttl": 30,
+          "clock": {
+            "last_run_id": "resilience-vm-durable-outage-55dc1c",
+            "replay_run_id": "resilience-vm-durable-outage-55dc1c",
+            "status": "replaying",
+            "replay_time_utc": "2019-11-17T12:00:20.004312+00:00",
+            "updated_at_utc": "2026-12-11T02:52:33.884039+00:00"
+          }
+        },
+        {
+          "epoch": 1796957563.3891125,
+          "lease_ttl": 30,
+          "clock": {
+            "last_run_id": "resilience-vm-durable-outage-55dc1c",
+            "replay_run_id": "resilience-vm-durable-outage-55dc1c",
+            "status": "replaying",
+            "replay_time_utc": "2019-11-17T12:00:20.004312+00:00",
+            "updated_at_utc": "2026-12-11T02:52:42.895604+00:00"
+          }
+        },
+        {
+          "epoch": 1796957572.6774566,
+          "lease_ttl": 29,
+          "clock": {
+            "last_run_id": "resilience-vm-durable-outage-55dc1c",
+            "replay_run_id": "resilience-vm-durable-outage-55dc1c",
+            "status": "replaying",
+            "replay_time_utc": "2019-11-17T12:00:20.004312+00:00",
+            "updated_at_utc": "2026-12-11T02:52:51.907193+00:00"
+          }
+        },
+        {
+          "epoch": 1796957581.956997,
+          "lease_ttl": 30,
+          "clock": {
+            "last_run_id": "resilience-vm-durable-outage-55dc1c",
+            "replay_run_id": "resilience-vm-durable-outage-55dc1c",
+            "status": "replaying",
+            "replay_time_utc": "2019-11-17T12:00:20.004312+00:00",
+            "updated_at_utc": "2026-12-11T02:53:01.918119+00:00"
+          }
+        },
+        {
+          "epoch": 1796957590.0722876,
+          "lease_ttl": 30,
+          "clock": {
+            "last_run_id": "resilience-vm-durable-outage-55dc1c",
+            "replay_run_id": "resilience-vm-durable-outage-55dc1c",
+            "status": "replaying",
+            "replay_time_utc": "2019-11-17T12:00:20.004312+00:00",
+            "updated_at_utc": "2026-12-11T02:53:09.926278+00:00"
+          }
+        }
+      ]
+    },
+    {
+      "prefix": "resilience-vm-durable-restart-37c1a3",
+      "committed_rows": 500,
+      "read_uncommitted_rows": 500,
+      "aborted_attempt_rows": 0,
+      "expected_rows": 500,
+      "missing": 0,
+      "duplicates": 0,
+      "completed": true,
+      "committed_count": 500,
+      "last_cursor": [
+        "2019-11-17T12:03:20+00:00",
+        "2019-Nov.csv.gz",
+        42499458
+      ],
+      "unique_event_ids": 500,
+      "case": "durable-restart",
+      "confirmed_before_restart": 16,
+      "exit_code": 0,
+      "resumed_clock_delta_seconds": 0.00032401084899902344,
+      "resume_log": "{\"stage\": \"replay_cursor_loaded\", \"count\": 16, \"cursor\": [\"2019-11-17T12:00:05+00:00\", \"2019-Nov.csv.gz\", 42473989], \"completed\": false}\n{\"stage\": \"started\", \"replay_time\": \"2019-11-17T12:00:05.000324+00:00\", \"speed\": 10.0, \"paused\": false, \"stopped\": false}\n{\"stage\": \"replay_transaction_committed\", \"count\": 32, \"cursor\": [\"2019-11-17T12:00:11+00:00\", \"2019-Nov.csv.gz\", 42474776], \"completed\": false}\n{\"stage\": \"replay_transaction_committed\", \"count\": 48, \"cursor\": [\"2019-11-17T12:00:20+00:00\", \"2019-Nov.csv.gz\", 42475944], \"completed\": false}\n{\"stage\": \"replay_transaction_committed\", \"count\": 64, \"cursor\": [\"2019-11-17T12:00:28+00:00\", \"2019-Nov.csv.gz\", 42477032], \"completed\": false}\n{\"stage\": \"replay_transaction_committed\", \"count\": 80, \"cursor\": [\"2019-11-17T12:00:35+00:00\", \"2019-Nov.csv.gz\", 42477847], \"completed\": false}\n{\"stage\": \"replay_transaction_committed\", \"count\": 96, \"cursor\": [\"2019-11-17T12:00:41+00:00\", \"2019-Nov.csv.gz\", 42478675], \"completed\": false}\n{\"stage\": \"repla"
+    }
+  ],
+  "public_services_modified": false,
+  "scope": "isolated broker+Redis on Kubernetes VM; no shared topics or stores",
+  "code_sha256": {
+    "kafka_replay.py": "6744251268703b6293a9f44aeddb02cfa284f3de5ed811cdf72d77da4a1de7f3",
+    "replay_parquet.py": "1f78110d0445e444d3766a38f560334df21643d2af7c777af8895edc5c1bfcb9",
+    "replay_status.py": "89360e704f20fc1b7c7df9f62dc3d9f20f2ba1219d542dad320ded777161a693"
+  },
+  "execution": "resilience-vm-durable-restart-37c1a3"
+}

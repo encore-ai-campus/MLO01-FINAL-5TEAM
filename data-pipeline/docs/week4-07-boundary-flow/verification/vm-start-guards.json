@@ -1,0 +1,107 @@
+{
+  "release": "pipeline-sync-20261209-7ebbe93",
+  "commit": "7ebbe93fb667ff5bf399afef50faee8802137a2b",
+  "deployments": [
+    {
+      "name": "feedback-rehearsal-pvc",
+      "generation": 12,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "spark-decision",
+      "generation": 18,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "delta-loader",
+      "generation": 14,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "redis-consumer",
+      "generation": 19,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    }
+  ],
+  "executors": [
+    {
+      "name": "data-06-decision-add6ada25969307c-exec-1",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-decision-add6ada25969307c-exec-2",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-delta-7e0c3fa2596973cb-exec-1",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-delta-7e0c3fa2596973cb-exec-2",
+      "phase": "Running",
+      "matched_files": 40
+    }
+  ],
+  "other_deployments_compared": 49,
+  "other_deployments_changed": {},
+  "run_config_preserved": true,
+  "full_november_started": false,
+  "literal_credentials_in_templates": false,
+  "vm_smoke_tests": {
+    "feedback_contract": 13,
+    "launcher": 5,
+    "start_configuration": 5,
+    "local_only_run_reuse_cases": 3,
+    "runtime_hash_files": 40,
+    "actual_nfs_used": true,
+    "replay_help": true,
+    "resume_help": true
+  },
+  "original_replay_job_status": 1,
+  "redis_state_preservation": {
+    "before_keys": 136,
+    "after_keys": 136,
+    "changed_keys": 0,
+    "recovery_receipt_unchanged": true,
+    "run_config_unchanged": true,
+    "clock_unchanged": true
+  },
+  "actual_redis_start_guard_checks": {
+    "actual_redis": true,
+    "private_namespace_only": true,
+    "cases": [
+      {
+        "mode": "default",
+        "reused_run_rejected": true,
+        "source_read": false,
+        "events_sent": 0
+      },
+      {
+        "mode": "continuous",
+        "reused_run_rejected": true,
+        "source_read": false,
+        "events_sent": 0
+      }
+    ],
+    "temporary_key_removed": true,
+    "shared_clock_unchanged": true,
+    "shared_recovery_receipt_unchanged": true
+  },
+  "vm_test_counts": {
+    "passed_unittest_cases": 23,
+    "skipped_local_only_cases": 3,
+    "additional_private_redis_mode_checks": 2
+  },
+  "deployment_method": "immutable ConfigMap release; existing image/run preserved"
+}

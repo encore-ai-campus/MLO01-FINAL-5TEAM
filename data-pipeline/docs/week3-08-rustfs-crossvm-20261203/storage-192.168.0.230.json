@@ -1,0 +1,11 @@
+{
+  "host": "192.168.0.230",
+  "spark_version": "4.2.0",
+  "hadoop_version": "3.5.0",
+  "java_version": "21.0.13",
+  "credential_aliases_present": true,
+  "s3a_write_read_equal": true,
+  "outside_prefix_lookup_denied": true,
+  "checkpoint": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/vm195s3-41c4601195/decision-spark-checkpoint",
+  "provider_path": "jceks://file/state/.credentials/rustfs-spark.jceks"
+}

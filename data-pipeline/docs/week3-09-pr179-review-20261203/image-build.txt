@@ -1,0 +1,79 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 2.29kB 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu
+#2 DONE 0.1s
+
+#3 [internal] load metadata for docker.io/library/python:3.12-slim-bookworm
+#3 DONE 0.1s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 71.75kB 0.0s done
+#5 DONE 0.0s
+
+#6 [stage-1  1/14] FROM docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+#6 resolve docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df 0.1s done
+#6 DONE 0.1s
+
+#7 [spark_distribution 1/1] FROM docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df
+#7 resolve docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df 0.1s done
+#7 DONE 0.1s
+
+#8 [stage-1  5/14] RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4.1 confluent-kafka==2.16.1     numpy==2.2.6 pandas==2.2.3 pyarrow==26.0.1 protobuf==6.33.5
+#8 CACHED
+
+#9 [stage-1  2/14] COPY --from=spark_distribution /opt/spark /opt/spark
+#9 CACHED
+
+#10 [stage-1  3/14] COPY --from=spark_distribution /opt/java/openjdk /opt/java/openjdk
+#10 CACHED
+
+#11 [stage-1  4/14] RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+#11 CACHED
+
+#12 [stage-1  6/14] RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
+#12 CACHED
+
+#13 [stage-1  7/14] COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
+#13 DONE 0.2s
+
+#14 [stage-1  8/14] COPY data-pipeline/data06/online_features/__init__.py data-pipeline/data06/online_features/daily_interest.py data-pipeline/data06/online_features/interest.py data-pipeline/data06/online_features/interest_storage.py /opt/data06/online_features/
+#14 DONE 0.1s
+
+#15 [stage-1  9/14] COPY data-pipeline/data06/user_state_storage.py data-pipeline/data06/rewrite_storage_legacy.py /opt/data06/
+#15 DONE 0.1s
+
+#16 [stage-1 10/14] COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
+#16 DONE 0.1s
+
+#17 [stage-1 11/14] COPY libs/ /opt/data06/libs/
+#17 DONE 0.1s
+
+#18 [stage-1 12/14] COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
+#18 DONE 0.1s
+
+#19 [stage-1 13/14] COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
+#19 DONE 0.1s
+
+#20 [stage-1 14/14] COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py /opt/data06/reco/
+#20 DONE 0.1s
+
+#21 exporting to image
+#21 exporting layers
+#21 exporting layers 0.7s done
+#21 exporting manifest sha256:28deb16a6b2db71dacef77f57fd6b806ff1cc5252eae9faf124f5147412c88b9 0.0s done
+#21 exporting config sha256:68df700534fb0f272294cbf678373a8760445c8a44b2aa00cfce2a3bc25fb10b 0.1s done
+#21 exporting attestation manifest sha256:faa0f821e9eec8ca3f273de951a8448b6fbff2cba14dcfbfe79f085acbf94ee3
+#21 exporting attestation manifest sha256:faa0f821e9eec8ca3f273de951a8448b6fbff2cba14dcfbfe79f085acbf94ee3 0.0s done
+#21 exporting manifest list sha256:a0785093ceda2329a910ba54a1a4b0167237bd0377297c50bfdf91dde28bae42 0.0s done
+#21 naming to docker.io/library/mlo-data09-pr179-review:local done
+#21 unpacking to docker.io/library/mlo-data09-pr179-review:local
+#21 unpacking to docker.io/library/mlo-data09-pr179-review:local 0.3s done
+#21 DONE 1.4s

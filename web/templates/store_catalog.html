@@ -1,0 +1,13 @@
+{% extends "store_base.html" %}
+{% block title %}{% if search_query %}{{ search_query }} 검색 결과{% else %}{{ category_title|default:'전체 상품' }}{% endif %}{% endblock %}
+{% block structured_data %}{% if json_ld %}<script type="application/ld+json">{{ json_ld }}</script>{% endif %}{% endblock %}
+{% block content %}
+<section class="store-catalog" aria-labelledby="store-catalog-heading">
+  {% if not catalog_unavailable %}
+  {% include "_store_catalog_results.html" with include_recommendations=True %}
+  {% else %}
+  <div class="catalog-header"><h1 id="store-catalog-heading">{{ category_title|default:'전체 상품' }}</h1></div>
+  {% include "_store_recommendation_shelf.html" %}
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,80 @@
+{
+  "release": "pipeline-sync-20261209-293a40c",
+  "commit": "293a40cc244cf0d096f26563b8c6be859ba3738a",
+  "deployments": [
+    {
+      "name": "feedback-rehearsal-pvc",
+      "generation": 9,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "spark-decision",
+      "generation": 15,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "delta-loader",
+      "generation": 11,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    },
+    {
+      "name": "redis-consumer",
+      "generation": 16,
+      "ready": 1,
+      "matched_files": 40,
+      "recent_startup_errors": []
+    }
+  ],
+  "executors": [
+    {
+      "name": "data-06-decision-940f79a258d360e6-exec-1",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-decision-940f79a258d360e6-exec-2",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-delta-30b332a258d409a2-exec-1",
+      "phase": "Running",
+      "matched_files": 40
+    },
+    {
+      "name": "data-06-delta-30b332a258d409a2-exec-2",
+      "phase": "Running",
+      "matched_files": 40
+    }
+  ],
+  "other_deployments_compared": 49,
+  "other_deployments_changed": {},
+  "run_config_preserved": true,
+  "full_november_started": false,
+  "literal_credentials_in_templates": false,
+  "vm_smoke_tests": {
+    "feedback_contract": 13,
+    "launcher": 5,
+    "runtime_hash_files": 40,
+    "actual_nfs_used": true,
+    "replay_help": true,
+    "resume_help": true
+  },
+  "original_replay_job_status": 1,
+  "redis_state_preservation": {
+    "before_keys": 161,
+    "after_keys": 161,
+    "changed_keys": 0,
+    "recovery_receipt_unchanged": true,
+    "run_config_unchanged": true,
+    "clock_unchanged": true
+  },
+  "deployment_method": "immutable ConfigMap code release; existing image and active run retained",
+  "runtime_code_commit": "293a40cc244cf0d096f26563b8c6be859ba3738a"
+}

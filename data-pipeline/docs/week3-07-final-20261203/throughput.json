@@ -1,0 +1,29 @@
+{
+  "complete": true,
+  "run_id": "vm194-a8070381c8",
+  "events": 556,
+  "warmup": 20,
+  "speed": 10,
+  "kafka_brokers": 3,
+  "topic_partitions": 2,
+  "state_partitions": 2,
+  "executor_slots": 2,
+  "redis_mode": "Kafka direct, group offsets",
+  "checkpoint": "RustFS",
+  "delta_during_timed_phase": false,
+  "ingress_eps": 31.061,
+  "redis_effective_eps": 11.137,
+  "drain_after_ingress_seconds": 32.022,
+  "redis_p95_seconds": 35.66,
+  "redis_p99_seconds": 36.649,
+  "raw_records": 576,
+  "unique_clean_positions": 576,
+  "redis_acks": 576,
+  "redis_missing": 0,
+  "redis_duplicate": 0,
+  "cross_key_passed_duplicates": 0,
+  "decision_statuses": {
+    "accepted": 576
+  },
+  "measured_input_event_ids_sha256": "fe1dc47cf24154bc64e664cff0f376b4a639a73be10a3ba879ff5c595eb1a0bc"
+}

@@ -1,0 +1,87 @@
+{
+  "active_interest_users": 30401,
+  "projected_active_interest_users": 1840000,
+  "scale": 60.524324857734946,
+  "rows": [
+    {
+      "kind": "clock",
+      "sample_keys": 1,
+      "before_bytes": 104,
+      "after_bytes": 104,
+      "projected_bytes": 6295
+    },
+    {
+      "kind": "current_session",
+      "sample_keys": 30,
+      "before_bytes": 5760,
+      "after_bytes": 5760,
+      "projected_bytes": 348620
+    },
+    {
+      "kind": "interest7d",
+      "sample_keys": 30401,
+      "before_bytes": 228278080,
+      "after_bytes": 23889728,
+      "projected_bytes": 1445909658
+    },
+    {
+      "kind": "interest_pointer",
+      "sample_keys": 2,
+      "before_bytes": 376,
+      "after_bytes": 376,
+      "projected_bytes": 22757
+    },
+    {
+      "kind": "internal_user_state",
+      "sample_keys": 87120,
+      "before_bytes": 444878592,
+      "after_bytes": 444878592,
+      "projected_bytes": 26925976424
+    },
+    {
+      "kind": "purchased",
+      "sample_keys": 8384,
+      "before_bytes": 1711840,
+      "after_bytes": 1711840,
+      "projected_bytes": 103607960
+    },
+    {
+      "kind": "session_actions",
+      "sample_keys": 30,
+      "before_bytes": 18464,
+      "after_bytes": 18464,
+      "projected_bytes": 1117521
+    },
+    {
+      "kind": "session_events",
+      "sample_keys": 30,
+      "before_bytes": 123471,
+      "after_bytes": 123471,
+      "projected_bytes": 7472999
+    },
+    {
+      "kind": "session_hash",
+      "sample_keys": 30,
+      "before_bytes": 34064,
+      "after_bytes": 34064,
+      "projected_bytes": 2061701
+    },
+    {
+      "kind": "session_recent",
+      "sample_keys": 30,
+      "before_bytes": 3368,
+      "after_bytes": 3368,
+      "projected_bytes": 203846
+    }
+  ],
+  "total_projected_bytes": 28486727781,
+  "basis": "all measured keys / 30401 active interest users * 1840000; assumes same historical-user to active-user ratio",
+  "is_measured_full_population": false,
+  "is_operating_peak": false,
+  "unexercised_types": [
+    "today_interest (bootstrap has no post-cutoff live events)",
+    "item/user batch (no batch_history provided)",
+    "browser purchases (historical data have no anonymous web actions)",
+    "consumer offsets (bootstrap before replay)"
+  ]
+}

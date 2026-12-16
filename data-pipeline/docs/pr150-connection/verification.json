@@ -1,0 +1,67 @@
+{
+  "pr150_connection": [
+    {
+      "product_id": 1004741,
+      "event_count": 1,
+      "candidate_count": 100,
+      "feature_shape": [
+        100,
+        18
+      ],
+      "feature_mismatches": 0,
+      "read_at": 1574035201,
+      "revision": "pr150-local:0:0",
+      "event_ids": [
+        "web:pr150-1"
+      ]
+    },
+    {
+      "product_id": 1004739,
+      "event_count": 2,
+      "candidate_count": 100,
+      "feature_shape": [
+        100,
+        18
+      ],
+      "feature_mismatches": 0,
+      "read_at": 1574035202,
+      "revision": "pr150-local:0:1",
+      "event_ids": [
+        "web:pr150-1",
+        "web:pr150-2"
+      ]
+    },
+    {
+      "product_id": 1005160,
+      "event_count": 3,
+      "candidate_count": 100,
+      "feature_shape": [
+        100,
+        18
+      ],
+      "feature_mismatches": 0,
+      "read_at": 1574035203,
+      "revision": "pr150-local:0:2",
+      "event_ids": [
+        "web:pr150-1",
+        "web:pr150-2",
+        "web:pr150-3"
+      ]
+    }
+  ],
+  "keys": [
+    "rec:feat:browser:web-pr150:purchased",
+    "rec:feat:current_session:web-pr150",
+    "rec:feat:session:web:pr150-1",
+    "rec:feat:session:web:pr150-1:actions",
+    "rec:feat:session:web:pr150-1:events",
+    "rec:feat:session:web:pr150-1:recent",
+    "rec:feat:user:web-17:interest_day:2019-11-18",
+    "rec:feat:user:web-17:purchased"
+  ],
+  "old_prefix_keys": [],
+  "actual_de_writer": true,
+  "actual_pr150_reader": true,
+  "actual_model_candidates": true,
+  "catalog_and_relations": "controlled fixture; no team PostgreSQL or trained ranking prediction"
+}

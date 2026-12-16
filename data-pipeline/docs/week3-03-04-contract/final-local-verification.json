@@ -1,0 +1,27 @@
+{
+  "quality": [
+    {
+      "case": "normal",
+      "training_allowed": true,
+      "delta_rows": 1,
+      "retry_identical": true,
+      "rejected_requests": 3
+    },
+    {
+      "case": "duplicate",
+      "training_allowed": false,
+      "delta_rows": 1,
+      "retry_identical": true,
+      "rejected_requests": 3
+    }
+  ],
+  "december": {
+    "rows": 1345144,
+    "known": 1231028,
+    "unknown": 114116,
+    "category_mismatches": 0,
+    "event_ids_unchanged": true,
+    "reference_only_oct_nov": true,
+    "model_fitting": false
+  }
+}

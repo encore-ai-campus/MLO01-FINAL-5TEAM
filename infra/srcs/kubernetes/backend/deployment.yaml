@@ -3,6 +3,11 @@ kind: Deployment
 metadata:
   name: backend
 spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 100%
   selector:
     matchLabels:
       app: backend
@@ -11,11 +16,12 @@ spec:
       labels:
         app: backend
     spec:
+      automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
       containers:
         - name: fastapi
-          image: seonghyeonjo2/final-project:api-v1
+          image: seonghyeonjo2/final-project:api-sha-dae034e@sha256:b2dcf036e8c5218315bf094772fb3ee9917cc723893a8a82dfdfc52ddcbd8f11
           ports:
             - name: http
               containerPort: 8000
@@ -25,14 +31,28 @@ spec:
           env:
             - name: CONVERSION_MODEL_DIR
               value: /models/conversion
+            # New bundles carry their own verified ranking selection.
+            - name: REC_LEGACY_SELECTION_MODEL_VERSION
+              value: rec-2026.12.03-1
+            - name: REC_RANKING_SELECTION_FILE
+              value: /etc/recommendation/selection/serving-selection.json
+            - name: REC_RANKING_SELECTION_SHA256
+              value: 4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089
           resources:
             requests:
               cpu: 1400m
               memory: 1.6Gi
+          # Keep transport readiness independent of optional recommendation bundles.
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /metrics
               port: http
+            timeoutSeconds: 2
+            periodSeconds: 10
           volumeMounts:
+            - name: ranking-selection
+              mountPath: /etc/recommendation/selection
+              readOnly: true
             - name: recommendation-token
               mountPath: /run/secrets
               readOnly: true
@@ -40,6 +60,9 @@ spec:
               mountPath: /models/conversion
               readOnly: true
       volumes:
+        - name: ranking-selection
+          configMap:
+            name: rec-ranking-selection-4afea8b648fa
         - name: recommendation-token
           secret:
             secretName: recommendation-token

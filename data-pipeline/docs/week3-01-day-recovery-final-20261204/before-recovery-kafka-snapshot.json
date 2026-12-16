@@ -1,0 +1,166 @@
+{
+  "run_id": "vm167day-582ef7cfc0-case500ms",
+  "read_only": true,
+  "topic": "vm167day-582ef7cfc0-case500ms-actions",
+  "settings": {
+    "vm167day-582ef7cfc0-case500ms-actions": {
+      "message.timestamp.type": "LogAppendTime",
+      "min.insync.replicas": "2",
+      "retention.ms": "604800000"
+    },
+    "vm167day-582ef7cfc0-case500ms-refined": {
+      "message.timestamp.type": "LogAppendTime",
+      "min.insync.replicas": "2",
+      "retention.ms": "604800000"
+    }
+  },
+  "bounds": {
+    "0": [
+      0,
+      19470
+    ],
+    "1": [
+      0,
+      19682
+    ],
+    "2": [
+      0,
+      19965
+    ],
+    "3": [
+      0,
+      20764
+    ],
+    "4": [
+      0,
+      19474
+    ],
+    "5": [
+      0,
+      20076
+    ]
+  },
+  "partitions": {
+    "0": {
+      "leader": 2,
+      "replicas": [
+        2,
+        3,
+        1
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    },
+    "1": {
+      "leader": 3,
+      "replicas": [
+        3,
+        1,
+        2
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    },
+    "2": {
+      "leader": 1,
+      "replicas": [
+        1,
+        2,
+        3
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    },
+    "3": {
+      "leader": 2,
+      "replicas": [
+        2,
+        3,
+        1
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    },
+    "4": {
+      "leader": 3,
+      "replicas": [
+        3,
+        1,
+        2
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    },
+    "5": {
+      "leader": 1,
+      "replicas": [
+        1,
+        2,
+        3
+      ],
+      "isrs": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "scanned_messages": 119431,
+  "unique_event_ids": 119430,
+  "duplicate_event_ids": 1,
+  "missing_warm": 0,
+  "missing_work": 14,
+  "unexpected_ids": 0,
+  "missing_ids": {
+    "warm": [],
+    "work": [
+      "2019-Nov.csv.gz:40545837",
+      "2019-Nov.csv.gz:40545883",
+      "2019-Nov.csv.gz:40545919",
+      "2019-Nov.csv.gz:40545999",
+      "2019-Nov.csv.gz:42357451",
+      "2019-Nov.csv.gz:42357659",
+      "2019-Nov.csv.gz:42357974",
+      "2019-Nov.csv.gz:42358059",
+      "2019-Nov.csv.gz:42358223",
+      "2019-Nov.csv.gz:42358454",
+      "2019-Nov.csv.gz:42358480",
+      "2019-Nov.csv.gz:42358637",
+      "2019-Nov.csv.gz:42358682",
+      "2019-Nov.csv.gz:42358744"
+    ]
+  },
+  "duplicate_examples": [
+    {
+      "event_id": "2019-Nov.csv.gz:40567926",
+      "first": {
+        "event_id": "2019-Nov.csv.gz:40567926",
+        "partition": 3,
+        "offset": 4565,
+        "broker_ms": 1796344641564
+      },
+      "extra": {
+        "event_id": "2019-Nov.csv.gz:40567926",
+        "partition": 3,
+        "offset": 4566,
+        "broker_ms": 1796344649696
+      }
+    }
+  ],
+  "source_sha256": "bc15376ae1b1777b89ebdfa7c7b1317c3466ffb0d1501455ef0fb254f723d3a8"
+}

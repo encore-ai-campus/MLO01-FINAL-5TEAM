@@ -1,0 +1,29 @@
+{
+  "command": [
+    "docker",
+    "buildx",
+    "build",
+    "--builder",
+    "pipeline-infra07-20261209",
+    "--platform",
+    "linux/amd64",
+    "--load",
+    "--progress=plain",
+    "-t",
+    "team5/data-pipeline:infra07-check-20261209",
+    "-f",
+    "data-pipeline/data06/Dockerfile",
+    "."
+  ],
+  "tag": "team5/data-pipeline:infra07-check-20261209",
+  "builder": "pipeline-infra07-20261209",
+  "builder_memory_limit": "3GiB",
+  "builder_cpu_limit": 2,
+  "returncode": 0,
+  "seconds": 540.421,
+  "deployed": false,
+  "registry_pushed": false,
+  "replay_started": false,
+  "image_id": "sha256:3315ad6afae98abc453a6f2a628fb2280f573285bc08fdc0931ebad946903037",
+  "image_bytes": 1392736333
+}

@@ -1,0 +1,1 @@
+{"bootstrap": "/opt/data06/bootstrap_redis.py", "feedback": "/opt/data06/feedback.py", "delta_python": true, "replay_status": true}

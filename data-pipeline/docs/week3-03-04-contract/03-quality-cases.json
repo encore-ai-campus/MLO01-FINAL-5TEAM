@@ -1,0 +1,32 @@
+{
+  "normal": {
+    "result": "pass",
+    "downstream_allowed": true,
+    "audit_rows": 10
+  },
+  "violation": {
+    "result": "violation",
+    "downstream_allowed": false,
+    "audit_rows": 10
+  },
+  "sql_error": {
+    "result": "execution_error",
+    "downstream_allowed": false,
+    "audit_rows": 11
+  },
+  "missing_check": {
+    "result": "missing_check",
+    "downstream_allowed": false,
+    "audit_rows": 10
+  },
+  "replacement_check": {
+    "result": "missing_check",
+    "downstream_allowed": false,
+    "audit_rows": 12
+  },
+  "warning": {
+    "result": "warning",
+    "downstream_allowed": true,
+    "audit_rows": 16
+  }
+}

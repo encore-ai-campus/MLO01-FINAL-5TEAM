@@ -1,0 +1,17 @@
+{
+  "files": {
+    "data-pipeline/data09/daily_quality_batch.py": "24a41686129d1b29b2effd46596a98e1a5e6a10fc28bf1b81deeed2908695f4b",
+    "data-pipeline/data06/event_schema.py": "6bb5d58d036eb6e07d3746bc57fdc89ce0928888be04ce78a93a86480b1200a6",
+    "data-pipeline/data09/events_contract.yaml": "cf91aaa0a292c710517a0f8bdf87de1a255f77a6bff28a560a6e04bdd56b47be",
+    "data-pipeline/tests/test_column_name_compatibility.py": "4cc4663eaeb36c61df5d21cabe1ee5babb4fc36e7f9e0b986e29438f27da4d41",
+    "data-pipeline/reco/replay_parquet.py": "029faace86d043901ad341fe3886462bd70a83af1110805a2fe1f03918abf674"
+  },
+  "runtime": {
+    "java": "21.0.13",
+    "spark": "4.2.0",
+    "soda_sparkdf": "4.31.0",
+    "python": "3.12.16",
+    "delta": "4.4.1"
+  },
+  "base_commit": "8097ab906ec516056751c2b40efe1177a7e2df12"
+}

@@ -1,0 +1,12 @@
+test_atomic_write_refreshes_all_five_keys_and_gc_does_not_persist (tests.test_session_safety_ttl.ActualSafetyTTLTests.test_atomic_write_refreshes_all_five_keys_and_gc_does_not_persist) ... skipped 'Dedicated disposable Redis required'
+test_bootstrap_and_recovery_keep_positive_ttl (tests.test_session_safety_ttl.ActualSafetyTTLTests.test_bootstrap_and_recovery_keep_positive_ttl) ... skipped 'Dedicated disposable Redis required'
+test_prediction_disabled_survives_real_six_minute_pause (tests.test_session_safety_ttl.ActualSafetyTTLTests.test_prediction_disabled_survives_real_six_minute_pause) ... skipped 'Dedicated disposable Redis required'
+test_ttl_safety_frees_keys_when_cleanup_stops (tests.test_session_safety_ttl.ActualSafetyTTLTests.test_ttl_safety_frees_keys_when_cleanup_stops) ... skipped 'Dedicated disposable Redis required'
+test_bad_values_fail_before_starting (tests.test_session_safety_ttl.SafetyConfigurationTests.test_bad_values_fail_before_starting) ... ok
+test_default_is_two_replay_days_with_hour_floor (tests.test_session_safety_ttl.SafetyConfigurationTests.test_default_is_two_replay_days_with_hour_floor) ... ok
+test_disabled_prediction_uses_same_policy (tests.test_session_safety_ttl.SafetyConfigurationTests.test_disabled_prediction_uses_same_policy) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.002s
+
+OK (skipped=4)

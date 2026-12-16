@@ -1,0 +1,8 @@
+{
+  "delta_versions": {
+    "silver_behavior": 0
+  },
+  "audit_attempt": 1,
+  "snapshot_id": "daily-real-example-snapshot",
+  "run_id": "daily-real-example"
+}

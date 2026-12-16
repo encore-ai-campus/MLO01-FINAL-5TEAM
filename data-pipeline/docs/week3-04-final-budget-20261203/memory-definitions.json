@@ -1,0 +1,92 @@
+{
+  "complete": true,
+  "source_db": 4,
+  "source_keys": 125908,
+  "historical_user_states": 87120,
+  "source_definition": "memory-v1",
+  "expired_short_lived_keys_since_original_measurement": 150,
+  "source_read_only": true,
+  "source_key_count_after": 125908,
+  "shared_redis_modified": false,
+  "interest_users": 30401,
+  "population": 1840000,
+  "population_scale": 60.524324857734946,
+  "generation_counts_per_definition": {
+    "2": 30401
+  },
+  "second_definitions_copied": 30401,
+  "one_definition": {
+    "keys": 125908,
+    "key_types": {
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 56738496
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      },
+      "interest_pointer": {
+        "keys": 2,
+        "bytes": 368
+      },
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 23646520
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1644768
+      }
+    },
+    "key_memory_bytes": 82030256,
+    "used_memory": 84963144,
+    "empty_server_used_memory": 1087808,
+    "used_memory_dataset_delta": 83875336,
+    "used_memory_rss": 106168320,
+    "used_memory_peak": 84985256,
+    "fragmentation_ratio": 1.25,
+    "projected_keys_decimal_gb": 4.964825862307161,
+    "projected_used_delta_decimal_gb": 5.076498083615671,
+    "projected_rss_decimal_gb": 6.425765889279957
+  },
+  "two_definitions": {
+    "keys": 125910,
+    "key_types": {
+      "internal_user_state": {
+        "keys": 87120,
+        "bytes": 56738496
+      },
+      "clock": {
+        "keys": 1,
+        "bytes": 104
+      },
+      "interest_pointer": {
+        "keys": 4,
+        "bytes": 768
+      },
+      "interest7d": {
+        "keys": 30401,
+        "bytes": 46262072
+      },
+      "purchased": {
+        "keys": 8384,
+        "bytes": 1644768
+      }
+    },
+    "key_memory_bytes": 104646208,
+    "used_memory": 107628504,
+    "empty_server_used_memory": 1087808,
+    "used_memory_dataset_delta": 106540696,
+    "used_memory_rss": 129630208,
+    "used_memory_peak": 107669440,
+    "fragmentation_ratio": 1.2,
+    "projected_keys_decimal_gb": 6.333641088122102,
+    "projected_used_delta_decimal_gb": 6.448303695273182,
+    "projected_rss_decimal_gb": 7.845780820367751
+  },
+  "seconds": 12.351,
+  "scale_is_estimate_not_full_population_measurement": true,
+  "two_definitions_have_same_payload_distribution": true,
+  "missing_runtime_keys_and_replication_persistence_buffers_included": false
+}

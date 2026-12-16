@@ -1,0 +1,52 @@
+test_completion_must_be_strictly_after_confirmation (tests.test_done_02510.CommonVisitPolicyTests.test_completion_must_be_strictly_after_confirmation) ... ok
+test_exact_30_minutes_remains_same_and_one_second_more_splits (tests.test_done_02510.CommonVisitPolicyTests.test_exact_30_minutes_remains_same_and_one_second_more_splits) ... ok
+test_month_boundary_same_second_repeat_and_first_purchase (tests.test_done_02510.CommonVisitPolicyTests.test_month_boundary_same_second_repeat_and_first_purchase) ... ok
+test_order_and_cutoff_are_enforced (tests.test_done_02510.CommonVisitPolicyTests.test_order_and_cutoff_are_enforced) ... ok
+test_unfinished_purchase_visit_has_no_target (tests.test_done_02510.CommonVisitPolicyTests.test_unfinished_purchase_visit_has_no_target) ... ok
+test_users_do_not_share_a_visit_at_the_same_time (tests.test_done_02510.CommonVisitPolicyTests.test_users_do_not_share_a_visit_at_the_same_time) ... ok
+test_lag_gap_or_duplicate_never_publishes (tests.test_done_02510.CompletionGuardTests.test_lag_gap_or_duplicate_never_publishes) ... ok
+test_not_drained_cannot_be_a_completion_document (tests.test_done_02510.CompletionGuardTests.test_not_drained_cannot_be_a_completion_document) ... ok
+test_version_bool_float_negative_and_empty_are_rejected (tests.test_done_02510.CompletionGuardTests.test_version_bool_float_negative_and_empty_are_rejected) ... ok
+test_duplicate_and_invalid_source_row_fail_identically (tests.test_column_name_compatibility.DailyQualityColumnCompatibilityTests.test_duplicate_and_invalid_source_row_fail_identically) ... skipped 'Run daily quality tests in the Spark/Soda image'
+test_normal_day_checks_and_delta_audit_match_all_four_formats (tests.test_column_name_compatibility.DailyQualityColumnCompatibilityTests.test_normal_day_checks_and_delta_audit_match_all_four_formats) ... skipped 'Run daily quality tests in the Spark/Soda image'
+test_ids_and_numeric_file_row_order_match_all_four_formats (tests.test_column_name_compatibility.ReplayColumnCompatibilityTests.test_ids_and_numeric_file_row_order_match_all_four_formats) ... ok
+test_out_of_order_rows_are_rejected_in_every_format (tests.test_column_name_compatibility.ReplayColumnCompatibilityTests.test_out_of_order_rows_are_rejected_in_every_format) ... ok
+test_repeated_positions_are_rejected_in_every_format (tests.test_column_name_compatibility.ReplayColumnCompatibilityTests.test_repeated_positions_are_rejected_in_every_format) ... ok
+WARNING: Using incubator modules: jdk.incubator.vector
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+Setting default log level to "WARN".
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+26/12/03 06:47:38 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+test_v1_ignores_extra_v2_timestamps (tests.test_wire_v2_contract.SparkWireVersionTests.test_v1_ignores_extra_v2_timestamps) ... 26/12/03 06:47:53 WARN SparkStringUtils: Truncated the string representation of a plan since it was too large. This behavior can be adjusted by setting 'spark.sql.debug.maxToStringFields'.
+
+[Stage 0:>                                                          (0 + 1) / 1]
+
+
+ok
+test_v2_uses_v2_timestamps (tests.test_wire_v2_contract.SparkWireVersionTests.test_v2_uses_v2_timestamps) ...
+[Stage 2:>                                                          (0 + 1) / 1]
+
+
+ok
+test_bootstrap_and_clock_use_shared_connection (tests.test_wire_v2_contract.WireContractTests.test_bootstrap_and_clock_use_shared_connection) ... ok
+test_incomplete_sentinel_settings_fail (tests.test_wire_v2_contract.WireContractTests.test_incomplete_sentinel_settings_fail) ... ok
+test_sentinel_wins_over_a_direct_url (tests.test_wire_v2_contract.WireContractTests.test_sentinel_wins_over_a_direct_url) ... ok
+test_v2_list_metadata_and_version_are_required (tests.test_wire_v2_contract.WireContractTests.test_v2_list_metadata_and_version_are_required) ... skipped 'Run in the documented Spark/S3 verification environment'
+test_bad_path_components_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_path_components_are_rejected) ... ok
+test_bad_roots_and_embedded_credentials_are_rejected (tests.test_checkpoint_paths.CheckpointPathsTests.test_bad_roots_and_embedded_credentials_are_rejected) ... ok
+test_configured_root_isolates_runs_stages_and_feedback (tests.test_checkpoint_paths.CheckpointPathsTests.test_configured_root_isolates_runs_stages_and_feedback) ... ok
+test_existing_nfs_layout_can_be_explicitly_selected (tests.test_checkpoint_paths.CheckpointPathsTests.test_existing_nfs_layout_can_be_explicitly_selected) ... ok
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmp502ko2tk/split/run-a/delta-checkpoint"}
+DATA06_CHECKPOINT {"run_id": "run-a", "namespace": "split", "checkpoint": "/tmp/tmpqqfbufa_/split/run-a/delta-checkpoint"}
+test_explicit_existing_nfs_root_keeps_the_same_location (tests.test_checkpoint_paths.CheckpointPathsTests.test_explicit_existing_nfs_root_keeps_the_same_location) ... ok
+test_file_uri_is_a_local_path_and_not_a_uri_named_directory (tests.test_checkpoint_paths.CheckpointPathsTests.test_file_uri_is_a_local_path_and_not_a_uri_named_directory) ... ok
+test_legacy_checkpoint_cannot_be_silently_bypassed (tests.test_checkpoint_paths.CheckpointPathsTests.test_legacy_checkpoint_cannot_be_silently_bypassed) ... ok
+test_local_checkpoint_read_helpers_use_utf8 (tests.test_checkpoint_paths.CheckpointPathsTests.test_local_checkpoint_read_helpers_use_utf8) ... ok
+test_remote_uri_preserves_scheme (tests.test_checkpoint_paths.CheckpointPathsTests.test_remote_uri_preserves_scheme) ... ok
+test_selection_is_pinned_and_repeated_selection_is_identical (tests.test_checkpoint_paths.CheckpointPathsTests.test_selection_is_pinned_and_repeated_selection_is_identical) ... ok
+test_unset_preserves_all_legacy_locations (tests.test_checkpoint_paths.CheckpointPathsTests.test_unset_preserves_all_legacy_locations) ... ok
+
+----------------------------------------------------------------------
+Ran 31 tests in 31.274s
+
+OK (skipped=3)

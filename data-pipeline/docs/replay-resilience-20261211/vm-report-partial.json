@@ -1,0 +1,36 @@
+{
+  "complete": true,
+  "stage": "complete",
+  "pod": "replay-resilience-1211-a9471660",
+  "cases": [
+    {
+      "prefix": "resilience-vm-partial-7e4db8",
+      "committed_rows": 500,
+      "read_uncommitted_rows": 510,
+      "aborted_attempt_rows": 10,
+      "expected_rows": 500,
+      "missing": 0,
+      "duplicates": 0,
+      "completed": true,
+      "committed_count": 500,
+      "last_cursor": [
+        "2019-11-17T12:03:20+00:00",
+        "2019-Nov.csv.gz",
+        42499458
+      ],
+      "unique_event_ids": 500,
+      "case": "broker-acked-uncommitted-then-kill",
+      "exit_code": 0,
+      "committed_source_cursor_before_restart": 0,
+      "aborted_records_hidden_from_read_committed": true
+    }
+  ],
+  "public_services_modified": false,
+  "scope": "isolated broker+Redis on Kubernetes VM; no shared topics or stores",
+  "code_sha256": {
+    "kafka_replay.py": "6744251268703b6293a9f44aeddb02cfa284f3de5ed811cdf72d77da4a1de7f3",
+    "replay_parquet.py": "1f78110d0445e444d3766a38f560334df21643d2af7c777af8895edc5c1bfcb9",
+    "replay_status.py": "89360e704f20fc1b7c7df9f62dc3d9f20f2ba1219d542dad320ded777161a693"
+  },
+  "execution": "resilience-vm-partial-7e4db8"
+}

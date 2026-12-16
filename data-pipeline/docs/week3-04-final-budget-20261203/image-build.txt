@@ -1,0 +1,76 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 2.07kB 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/python:3.12-slim-bookworm
+#2 DONE 0.1s
+
+#3 [internal] load metadata for docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu
+#3 DONE 0.1s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 154.45kB 0.0s done
+#5 DONE 0.1s
+
+#6 [stage-1  1/13] FROM docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+#6 resolve docker.io/library/python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df 0.1s done
+#6 DONE 0.1s
+
+#7 [spark_distribution 1/1] FROM docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df
+#7 resolve docker.io/library/spark:4.2.0-scala2.13-java21-python3-ubuntu@sha256:fe093500805bd3c4784edae4a74e6ada1ebed37cc2e32d292ffb048800eda6df 0.1s done
+#7 DONE 0.1s
+
+#8 [stage-1  5/13] RUN python3 -m pip install --no-cache-dir --target /opt/data06-python redis==7.4.1 confluent-kafka==2.16.1     numpy==2.2.6 pandas==2.2.3 pyarrow==26.0.1 protobuf==6.33.5
+#8 CACHED
+
+#9 [stage-1  2/13] COPY --from=spark_distribution /opt/spark /opt/spark
+#9 CACHED
+
+#10 [stage-1  3/13] COPY --from=spark_distribution /opt/java/openjdk /opt/java/openjdk
+#10 CACHED
+
+#11 [stage-1  4/13] RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+#11 CACHED
+
+#12 [stage-1  6/13] RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
+#12 CACHED
+
+#13 [stage-1  7/13] COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
+#13 DONE 0.2s
+
+#14 [stage-1  8/13] COPY data-pipeline/data06/online_features/__init__.py data-pipeline/data06/online_features/daily_interest.py data-pipeline/data06/online_features/interest.py data-pipeline/data06/online_features/interest_storage.py /opt/data06/online_features/
+#14 DONE 0.1s
+
+#15 [stage-1  9/13] COPY data-pipeline/data06/user_state_storage.py /opt/data06/
+#15 DONE 0.1s
+
+#16 [stage-1 10/13] COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
+#16 DONE 0.1s
+
+#17 [stage-1 11/13] COPY libs/ /opt/data06/libs/
+#17 DONE 0.1s
+
+#18 [stage-1 12/13] COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
+#18 DONE 0.1s
+
+#19 [stage-1 13/13] COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py /opt/data06/reco/
+#19 DONE 0.1s
+
+#20 exporting to image
+#20 exporting layers
+#20 exporting layers 0.6s done
+#20 exporting manifest sha256:b3874de8140944443fe2a3219409c46e139f82cd0b52594ff20e22dd5cafd719 0.0s done
+#20 exporting config sha256:89664a317d37b779478a2a41d709d27f8a8adeef99787c36311be874107b36ca 0.0s done
+#20 exporting attestation manifest sha256:925f8d7092784e49fa2abd497720325a330b79c881eebbd8c0680a60c0dc2006
+#20 exporting attestation manifest sha256:925f8d7092784e49fa2abd497720325a330b79c881eebbd8c0680a60c0dc2006 0.0s done
+#20 exporting manifest list sha256:1da9b734748417a6382f295ef12f3d822f9cf6a99e1073ff3e2423be8c146580 0.0s done
+#20 naming to docker.io/library/mlo-data04-memory-final:local done
+#20 unpacking to docker.io/library/mlo-data04-memory-final:local
+#20 unpacking to docker.io/library/mlo-data04-memory-final:local 0.3s done
+#20 DONE 1.4s

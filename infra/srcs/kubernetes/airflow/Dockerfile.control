@@ -1,0 +1,6 @@
+FROM seonghyeonjo2/final-project:ml-train-sha-9ba91a0f71eb54ea837da93befebd2103bc5c2da@sha256:b5c301aa9973e1b281107b9d82168352df92cc30276a783dbca6414fa5e2bc3f AS training
+FROM seonghyeonjo2/final-project:airflow-v1.6@sha256:d3934ab6588408c597f861b4a1c8ec12f02d0e2507fd3461643667ab02d54437
+COPY --from=training /opt/mlo/ml/ /opt/mlo/ml/
+COPY --from=training /opt/mlo/mlops/ /opt/mlo/mlops/
+COPY --from=training /opt/mlo/libs/ /opt/mlo/libs/
+LABEL org.opencontainers.image.revision=9ba91a0f71eb54ea837da93befebd2103bc5c2da

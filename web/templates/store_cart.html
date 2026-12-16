@@ -1,0 +1,9 @@
+{% extends "store_base.html" %}
+{% block title %}장바구니{% endblock %}
+{% block content %}
+<div class="cart-page-header"><h1 class="page-heading">장바구니</h1></div>
+<div class="cart-page-body">
+  {% if not cart_unavailable %}{% include "_store_cart_panel.html" %}{% endif %}
+  <div class="cart-continue-row"><a class="back-link" href="{% url 'store-catalog' %}{{ time_query }}">상품 목록으로</a></div>
+</div>
+{% endblock %}

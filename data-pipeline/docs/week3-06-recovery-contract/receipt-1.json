@@ -1,0 +1,27 @@
+{
+  "run_id": "data06-81097ce8",
+  "refined_topic": "data06-81097ce8-clean",
+  "generation": "9a0eb31f1847475ca0c848b765e4a6ad",
+  "boundary": {
+    "0": 5,
+    "1": 4
+  },
+  "restart_offsets": {
+    "0": 3,
+    "1": 3
+  },
+  "delta_committed_offsets": {
+    "0": 5,
+    "1": 4
+  },
+  "restored_user_keys": 6,
+  "restored_batch_keys": 2,
+  "prediction_requests_republished": 4,
+  "restored_current_session_keys": 6,
+  "interest_snapshot_restored": true,
+  "batch_snapshot_pinned": true,
+  "behavior_boundary": {
+    "0": 5,
+    "1": 4
+  }
+}

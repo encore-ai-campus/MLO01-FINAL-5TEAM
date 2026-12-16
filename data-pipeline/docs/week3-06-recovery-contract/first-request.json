@@ -1,0 +1,190 @@
+{
+  "session": {
+    "features": {
+      "event_count": 6,
+      "last_event_id": "2019-Nov.csv.gz:0",
+      "last_event_time": "2019-11-01T00:00:00Z",
+      "session_start_event_id": "2019-Oct.csv.gz:3",
+      "viewed_product_ids": [
+        100
+      ],
+      "carted_product_ids": [
+        100
+      ],
+      "purchased_product_ids_30d": [
+        901
+      ]
+    },
+    "recent_viewed_products": [
+      "100"
+    ],
+    "as_of": "2019-11-01T00:00:00Z",
+    "available_at": "2019-11-01T00:00:05+00:00",
+    "feature_revision": "data06-81097ce8:0:0"
+  },
+  "purchase_history": {
+    "items": {
+      "901": "2019-10-03T00:00:00Z"
+    },
+    "last_positions": {}
+  },
+  "recent_interest": {
+    "features": [
+      {
+        "product_id": "100",
+        "views": 2,
+        "carted": false,
+        "event_type": "view",
+        "event_time_utc": "2019-10-31T23:45:00.000000+00:00",
+        "portions": {
+          "2019-Oct.csv.gz:3": {
+            "views": 2,
+            "carted": false,
+            "event_type": "view",
+            "event_time_utc": "2019-10-31T23:45:00.000000+00:00",
+            "order": [
+              "2019-10-31T23:45:00.000000+00:00",
+              -1,
+              "5"
+            ]
+          }
+        }
+      },
+      {
+        "product_id": "902",
+        "views": 0,
+        "carted": true,
+        "event_type": "cart",
+        "event_time_utc": "2019-10-26T00:00:00.000000+00:00",
+        "portions": {
+          "": {
+            "views": 0,
+            "carted": true,
+            "event_type": "cart",
+            "event_time_utc": "2019-10-26T00:00:00.000000+00:00",
+            "order": [
+              "2019-10-26T00:00:00.000000+00:00",
+              -1,
+              "3"
+            ]
+          }
+        }
+      }
+    ],
+    "definition_version": "1",
+    "as_of": "2019-11-01T00:00:00Z",
+    "available_at": "2019-11-01T00:00:00Z"
+  },
+  "user_batch": {
+    "features": {
+      "views_30d": 4,
+      "purchases_30d": 1
+    },
+    "definition_version": "1",
+    "as_of": "2019-10-31T00:00:00Z",
+    "available_at": "2019-10-31T23:59:59Z"
+  },
+  "today_interest": {
+    "products": [
+      {
+        "product_id": "100",
+        "current_session": {
+          "views": 0,
+          "event_time_utc": "2019-11-01T00:00:00.000000+00:00",
+          "carted": true,
+          "event_type": "cart"
+        },
+        "previous_sessions": null
+      }
+    ],
+    "revisions": {
+      "2019-11-01": {
+        "run_id": "data06-81097ce8",
+        "revision": 1
+      }
+    }
+  },
+  "interest_products": [
+    {
+      "product_id": "100",
+      "current_session": {
+        "views": 2,
+        "event_time_utc": "2019-11-01T00:00:00.000000+00:00",
+        "carted": true,
+        "event_type": "cart"
+      },
+      "previous_sessions": null
+    },
+    {
+      "product_id": "902",
+      "current_session": null,
+      "previous_sessions": {
+        "views": 0,
+        "carted": true,
+        "event_type": "cart",
+        "event_time_utc": "2019-10-26T00:00:00.000000+00:00"
+      }
+    }
+  ],
+  "current_events": [
+    {
+      "behavior_offset": null,
+      "behavior_partition": null,
+      "event_id": "2019-Oct.csv.gz:3",
+      "event_seq": 3,
+      "event_time": "2019-10-31T23:40:00Z",
+      "event_type": "view",
+      "origin_type": "replay",
+      "product_id": "100",
+      "raw_session_id": null,
+      "sequence": null,
+      "session_start_event_id": "2019-Oct.csv.gz:3",
+      "source": "replay",
+      "user_id": "42",
+      "session_id": "2019-Oct.csv.gz:3",
+      "occurred_at": "2019-10-31T23:40:00Z",
+      "source_file": "2019-Oct.csv.gz",
+      "source_row": 3
+    },
+    {
+      "behavior_offset": null,
+      "behavior_partition": null,
+      "event_id": "2019-Oct.csv.gz:4",
+      "event_seq": 4,
+      "event_time": "2019-10-31T23:45:00Z",
+      "event_type": "view",
+      "origin_type": "replay",
+      "product_id": "100",
+      "raw_session_id": null,
+      "sequence": null,
+      "session_start_event_id": "2019-Oct.csv.gz:3",
+      "source": "replay",
+      "user_id": "42",
+      "session_id": "2019-Oct.csv.gz:3",
+      "occurred_at": "2019-10-31T23:45:00Z",
+      "source_file": "2019-Oct.csv.gz",
+      "source_row": 4
+    },
+    {
+      "event_id": "2019-Nov.csv.gz:0",
+      "source": "replay",
+      "event_seq": 0,
+      "event_time": "2019-11-01T00:00:00Z",
+      "event_type": "cart",
+      "product_id": "100",
+      "user_id": "42",
+      "origin_type": "replay",
+      "raw_session_id": null,
+      "sequence": null,
+      "behavior_partition": 0,
+      "behavior_offset": 0,
+      "session_start_event_id": "2019-Oct.csv.gz:3",
+      "session_id": "2019-Oct.csv.gz:3",
+      "occurred_at": "2019-11-01T00:00:00Z",
+      "source_file": "2019-Nov.csv.gz",
+      "source_row": 0
+    }
+  ],
+  "browser_purchase_history": null,
+  "browser_purchases": []
+}

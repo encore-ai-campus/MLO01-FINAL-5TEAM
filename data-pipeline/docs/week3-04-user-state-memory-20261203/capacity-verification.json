@@ -1,0 +1,14 @@
+{
+  "keys": 126058,
+  "source_db": 4,
+  "target_isolated_server": true,
+  "before_used_memory": 1112384,
+  "after_used_memory": 86419064,
+  "used_memory_dataset_delta": 85306680,
+  "after_used_memory_rss": 105119744,
+  "after_mem_fragmentation_ratio": 1.26,
+  "projected_dataset_used_memory_gb": 5.16312921285484,
+  "projected_rss_gb": 6.362301534817934,
+  "scale_is_planning_estimate_not_full_population_measurement": true,
+  "seconds": 9.437
+}

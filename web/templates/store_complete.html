@@ -1,0 +1,25 @@
+{% extends "store_base.html" %}{% load humanize static %}
+{% block title %}구매 완료{% endblock %}
+{% block content %}
+<header class="receipt-header">
+  <span class="receipt-check" aria-hidden="true"></span>
+  <h1 class="page-heading">구매가 완료되었습니다</h1>
+  <p>결제 없이 진행된 구매입니다.</p>
+</header>
+<ul class="receipt-items" aria-label="구매한 상품">
+  {% for item in receipt.items %}
+  <li>
+    <span class="category-thumbnail"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+    <div class="receipt-item-info">
+      <strong>{% firstof item.label item.brand_display item.brand '상품' %}</strong>
+      <span class="product-meta">{{ item.category_display }}</span>
+      <span>{% if item.price != None %}{% if item.price_unit != '원' %}${% endif %}{{ item.price|intcomma }}{% if item.price_unit == '원' %}원{% endif %}{% else %}가격 정보 없음{% endif %} · {{ item.quantity }}개</span>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+<nav class="category-links" aria-label="다음 화면">
+  <a href="{% url 'store-home' %}">홈으로</a>
+  <a href="{% url 'store-home' %}" data-continue-catalog>계속 둘러보기</a>
+</nav>
+{% endblock %}

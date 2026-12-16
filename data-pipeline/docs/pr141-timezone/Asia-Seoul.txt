@@ -1,0 +1,24 @@
+WARNING: Using incubator modules: jdk.incubator.vector
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+Setting default log level to "WARN".
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+26/12/02 10:45:04 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+test_v1_ignores_extra_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v1_ignores_extra_v2_timestamps) ... 26/12/02 10:45:24 WARN SparkStringUtils: Truncated the string representation of a plan since it was too large. This behavior can be adjusted by setting 'spark.sql.debug.maxToStringFields'.
+
+[Stage 0:>                                                          (0 + 1) / 1]
+
+                                                                                
+
+[Stage 1:>                                                          (0 + 1) / 1]
+
+                                                                                
+ok
+test_v2_uses_v2_timestamps (test_wire_v2_contract.SparkWireVersionTests.test_v2_uses_v2_timestamps) ... ok
+test_bootstrap_and_clock_use_shared_connection (test_wire_v2_contract.WireContractTests.test_bootstrap_and_clock_use_shared_connection) ... ok
+test_incomplete_sentinel_settings_fail (test_wire_v2_contract.WireContractTests.test_incomplete_sentinel_settings_fail) ... ok
+test_sentinel_wins_over_a_direct_url (test_wire_v2_contract.WireContractTests.test_sentinel_wins_over_a_direct_url) ... ok
+test_v2_list_metadata_and_version_are_required (test_wire_v2_contract.WireContractTests.test_v2_list_metadata_and_version_are_required) ... skipped 'Run in the documented Spark/S3 verification environment'
+----------------------------------------------------------------------
+Ran 6 tests in 43.961s
+
+OK (skipped=1)

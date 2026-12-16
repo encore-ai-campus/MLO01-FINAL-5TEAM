@@ -1,0 +1,10 @@
+{
+  "batch": 1,
+  "commits_before_exit": [
+    0
+  ],
+  "acked_records": 6,
+  "exit_code": 93,
+  "at": 1796264409.6110613,
+  "reason": "hard process exit after successful Kafka ACK and before foreachBatch return"
+}
