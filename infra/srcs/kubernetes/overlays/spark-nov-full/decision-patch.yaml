@@ -1,0 +1,110 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-decision
+spec:
+  template:
+    spec:
+      containers:
+        - name: driver
+          image: &decisionImage seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8
+          resources:
+            requests:
+              memory: 4Gi
+            limits:
+              memory: 4Gi
+          args:
+            - /opt/spark/bin/spark-submit
+            - --master
+            - k8s://https://kubernetes.default.svc:443
+            - --deploy-mode
+            - client
+            - --properties-file
+            - /etc/decision-spark/spark-resources.conf
+            - --conf
+            - spark.kubernetes.namespace=$(POD_NAMESPACE)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.container.image.pullSecrets=team5-dockerhub
+            - --conf
+            - spark.kubernetes.executor.label.app=spark-decision-executor
+            - --conf
+            - spark.driver.host=decision-driver
+            - --conf
+            - spark.driver.bindAddress=0.0.0.0
+            - --conf
+            - spark.driver.port=7078
+            - --conf
+            - spark.driver.blockManager.port=7079
+            - --conf
+            - spark.kubernetes.driver.service.deleteOnTermination=false
+            - --conf
+            - spark.kubernetes.driver.ownPersistentVolumeClaim=false
+            - --conf
+            - spark.kubernetes.executor.disableConfigMap=true
+            - --conf
+            - spark.kubernetes.executor.hadoopConfigMapName=delta-storage
+            - --conf
+            - spark.kubernetes.executor.secrets.delta-rustfs-credentials=/etc/delta-credentials
+            - --conf
+            - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.options.claimName=delta-state
+            - --conf
+            - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.mount.path=/state
+            - --conf
+            - spark.sql.streaming.checkpointFileManagerClass=org.apache.spark.sql.execution.streaming.checkpointing.FileSystemBasedCheckpointFileManager
+            - --conf
+            - spark.hadoop.spark.sql.streaming.checkpointFileManagerClass=org.apache.spark.sql.execution.streaming.checkpointing.FileSystemBasedCheckpointFileManager
+            - --conf
+            - spark.kubernetes.executor.podTemplateFile=/opt/decision-fast/executor.yaml
+            - --conf
+            - spark.executor.memoryOverhead=3g
+            - --driver-memory
+            - 3g
+            - --executor-memory
+            - 4g
+            - --conf
+            - spark.kubernetes.executor.request.cores=1500m
+            - --conf
+            - spark.hadoop.fs.s3a.input.stream.type=classic
+            - --conf
+            - spark.hadoop.fs.s3a.experimental.input.fadvise=sequential
+            - /opt/data06/stream.py
+            - --stage
+            - decision
+            - --continuous
+            - --run-id
+            - $(RUN_ID)
+            - --kafka
+            - $(KAFKA_BOOTSTRAP_SERVERS)
+            - --topic
+            - $(ACTION_TOPIC)
+            - --refined-topic
+            - $(REFINED_TOPIC)
+            - --batch-size
+            - "16000"
+            - --benchmark-progress
+            - --decision-changelog
+          env:
+            - name: SPARK_IMAGE
+              value: *decisionImage
+            - name: RUN_ID
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: RUN_ID}
+            - name: ACTION_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: ACTION_TOPIC}
+            - name: REFINED_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: REFINED_TOPIC}
+            - name: DATA06_REPLAY_SPEED
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: DATA06_REPLAY_SPEED}
+            - name: DATA06_DECISION_ID_RETENTION_SECONDS
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: DATA06_DECISION_ID_RETENTION_SECONDS}
+            - name: DATA06_STARTING_OFFSETS_JSON
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: DATA06_STARTING_OFFSETS_JSON}
