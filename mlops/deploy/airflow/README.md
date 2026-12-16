@@ -16,11 +16,12 @@
 
 | 대상 | 최대 재시도 | 간격 |
 |---|---:|---:|
-| 추천 관계표 적재 `rec_model.relations`, 두 모델의 `register` | 2회 | 30초 |
+| 추천 관계표 적재 `rec_model.relations` | 2회 | 45초 |
+| 두 모델의 `register` 등록 | 0회 | — |
 | 두 모델의 `apply` 게시·복구 | 2회 | 10초 |
 | [일 배치](replay.md#실패와-재시도)에서 확인한 일시적 장애 | 2회 | 45초 |
 
-관계표 적재와 등록의 재시도 가능 여부는 [ML 오류 분류](../../../ml/retraining/retry_policy.py)에서 정한다. 입력 검증 및 인증·권한 오류는 재시도 대상에서 제외한다. 게시·복구는 [기존 apply 처리](../../../ml/retraining/airflow_tasks.py)를 따른다. 일 배치의 대기와 재시도 횟수는 `close_day` 내부에서 관리한다.
+추천 관계표 적재는 [ML 오류 분류](../../../ml/retraining/retry_policy.py)에 따라 입력 검증 및 인증·권한 오류를 재시도 대상에서 제외한다. 두 모델의 등록 태스크는 실패 시 Airflow가 자동으로 재시도하지 않는다. 게시·복구는 [기존 apply 처리](../../../ml/retraining/airflow_tasks.py)를 따른다. 일 배치의 대기와 재시도 횟수는 `close_day` 내부에서 관리한다.
 
 ## 공용 재학습 요청
 

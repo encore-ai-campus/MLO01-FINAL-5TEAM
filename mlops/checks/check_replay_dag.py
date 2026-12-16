@@ -42,12 +42,13 @@ def check_training_pods(dags):
     from kubernetes.client import ApiClient
 
     auth = {f"{model}.{step}" for model in ("rec_model", "conversion_model") for step in ("register", "apply")}
-    delays = {"rec_model.relations": 30, "rec_model.register": 30, "conversion_model.register": 30,
-              "rec_model.apply": 10, "conversion_model.apply": 10}
+    delays = {"rec_model.relations": 45, "rec_model.apply": 10, "conversion_model.apply": 10}
     for executor in ("LocalExecutor", "KubernetesExecutor"):
         with patch.dict(os.environ, AIRFLOW__CORE__EXECUTOR=executor):
             dag = run_path(str(dags / "common_model_retraining.py"))["common_model_retraining"]
         assert {t.task_id for t in dag.tasks if t.retries} == set(delays)
+        for model in ("rec_model", "conversion_model"):
+            assert dag.get_task(f"{model}.register").retries == 0, model
         for task_id, delay in delays.items():
             task = dag.get_task(task_id)
             assert (task.retries, task.retry_delay.total_seconds()) == (2, delay), task_id
