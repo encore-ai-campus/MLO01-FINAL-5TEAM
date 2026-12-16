@@ -1,4 +1,30 @@
-# VMware Workstation 및 Ubuntu 개발 환경 구축
+# On-Premises VM 준비
+
+Windows PC 5대에서 VMware Workstation으로 Ubuntu Server 24.04 LTS(x86-64) VM 12대를 준비합니다. 관리 WSL에서 각 사설 IP로 SSH 접속이 가능하고 VM끼리 통신할 수 있어야 합니다. 패키지·이미지를 받을 때는 외부 접근 경로도 필요합니다. 실제 설치 대상과 사양 검사의 기준은 [On-Premises 인벤토리](../../srcs/ansible/inventories/onprem/hosts.yml)입니다.
+
+| 물리 PC | VM 이름·SSH 계정 | 게스트 호스트명 | 사설 IP | vCPU | RAM (GiB) |
+|---|---|---|---|---:|---:|
+| PC 1 | `control-plane` | `control-server` | 192.168.0.228 | 4 | 8 |
+| PC 1 | `redis` | `redis-server` | 192.168.0.233 | 2 | 16 |
+| PC 2 | `k8s-01` | `k8s-server` | 192.168.0.229 | 6 | 16 |
+| PC 2 | `postgresql-01` | `postgre-server` | 192.168.0.234 | 2 | 2 |
+| PC 2 | `kafka-01` | `kafka-server` | 192.168.0.237 | 2 | 8 |
+| PC 3 | `k8s-02` | `k8s-server` | 192.168.0.230 | 6 | 16 |
+| PC 3 | `postgresql-02` | `postgre-server` | 192.168.0.235 | 2 | 2 |
+| PC 3 | `kafka-02` | `kafka-server` | 192.168.0.238 | 2 | 8 |
+| PC 4 | `k8s-03` | `k8s-server` | 192.168.0.231 | 6 | 16 |
+| PC 4 | `postgresql-03` | `postgre-server` | 192.168.0.236 | 2 | 2 |
+| PC 4 | `kafka-03` | `kafka-server` | 192.168.0.239 | 2 | 8 |
+| PC 5 | `k8s-04` | `k8s-server` | 192.168.0.232 | 10 | 26 |
+
+1. VM마다 표의 CPU·RAM을 배정합니다. 팀의 가상 디스크 할당값은 컨트롤 플레인·워커·Redis 각 40 GiB, PostgreSQL 각 28 GiB, Kafka 각 32 GiB입니다. Ansible 사전 점검은 게스트 루트 파일시스템의 전체·여유 용량을 출력합니다.
+2. Ubuntu 설치 때 VM 이름과 같은 로그인 계정, 표의 게스트 호스트명, 해당 사설 IP를 설정합니다. Kubernetes 역할은 인벤토리 이름을 노드 이름으로 사용하므로 워커 네 대가 각각 `k8s-01`부터 `k8s-04`로 등록됩니다.
+3. 게스트에서 OpenSSH와 배포 계정의 sudo 접근을 준비합니다. WSL의 배포 공개키를 각 계정의 `~/.ssh/authorized_keys`에 등록하고, VM 지문과 대조한 호스트 키를 WSL에 저장합니다. [서버 접속·사양 점검과 Ansible 배포](../ansible/onprem.md)
+
+## 이전 개발 VM 구축 기록
+
+아래는 #2에서 정한 팀원별 단일 개발 VM의 설치·스냅샷 절차입니다. 6 vCPU·16 GB·150 GB 및 Host-Only 네트워크 예시는 당시 환경 기준입니다.
+
 
 > 작성일: 2026-11-16
 > 작성자: 조성현
@@ -373,21 +399,7 @@ ubuntu-24.04-base
 
 ## 9. 관련 코드 및 작업 범위
 
-VMware 환경 구축에 사용하는 스크립트는 다음 디렉터리에서 관리합니다.
-
-```text
-infra/srcs/vm/
-```
-
-이 디렉터리에서는 VMware 가상머신 기본 설정 및 관리에 필요한 스크립트를 관리합니다.
-
-프로그램 및 라이브러리 설치 자동화는 별도 디렉터리에서 관리합니다.
-
-```text
-infra/srcs/ansible/
-```
-
-이를 통해 **가상머신 기본 환경 구축과 개발 프로그램 설치 자동화를 분리**합니다.
+이전 설계에서 VMware 자동화용으로 마련한 [VM 소스 디렉터리](../../srcs/vm/)에는 자리표시 파일만 있습니다. 현행 서비스 설치는 [On-Premises Ansible 배포](../ansible/onprem.md)를 따릅니다.
 
 ---
 

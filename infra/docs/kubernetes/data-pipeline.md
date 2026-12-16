@@ -66,16 +66,53 @@ kubectl -n "$NS" logs -f deployment/delta-loader
 `event-replay` Job을 생성하면 기존 이미지의 `reco.replay_parquet`가 Parquet 한 파일을 끝까지 읽어 원본 Kafka 토픽에 발행하고 종료합니다. Kafka 키는 Spark 행동 판정과 같은 사용자 ID입니다. Job은 CPU 1 vCPU와 메모리 256Mi를 요청합니다. [Job YAML](../../srcs/kubernetes/replay/job.yaml) · [dev 재생기](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/reco/replay_parquet.py)
 
 1. Spark 판정과 같은 네임스페이스를 `NS`로 지정합니다. `redis-consumer-run`의 `RUN_ID`, `ACTION_TOPIC`, `DATA06_REPLAY_SPEED`가 실행할 재생과 일치하는지 확인하고 해당 원본 토픽을 준비합니다. 독립된 새 재생에는 새 실행 ID와 토픽을 사용합니다. 실행 중인 판정·Redis 컨슈머·Delta 파드는 시작할 때 ConfigMap을 읽으므로, 설정을 바꿨다면 새 설정으로 기동한 뒤 재생합니다.
-2. `delta-state` PVC의 `releases/<RUN_ID>/workload.parquet`에 입력 파일을 준비합니다. 이 파일 한 개를 파드의 `/input/events.parquet`로 읽습니다. 다른 위치의 파일을 쓰려면 Job 사본의 `subPathExpr`에 PVC 기준 상대 경로를 적습니다. 입력은 이벤트 시각·원본 파일명·원본 행 번호 순으로 정렬한 Parquet이어야 합니다. 하루치만 발행하려면 사본의 `args` 끝에 `--start`, 시작 UTC 시각, `--end`, 종료 UTC 시각을 각각 인자로 추가합니다. 시작은 포함하고 종료는 제외합니다.
-3. `infra/`에서 다음 명령으로 한 번 실행합니다. 마지막 `kafka_acknowledged` 로그의 `emitted`를 예상 건수와 대조하고, Job이 `Complete`인지 확인합니다. 일 마감은 Spark 판정과 Delta 적재가 해당 범위의 오프셋까지 처리한 뒤 진행합니다.
+2. `delta-state` PVC의 `releases/<RUN_ID>/workload.parquet`에 입력 파일을 준비합니다. 파드에서는 `/input/events.parquet`로 읽습니다. 다른 파일을 쓸 때는 Job 사본의 `subPathExpr`에 PVC 기준 상대 경로를 적습니다. 입력은 이벤트 시각·원본 파일명·원본 행 번호 순으로 정렬한 Parquet이어야 합니다.
+3. 전체 파일을 발행하려면 `REPLAY_YAML=srcs/kubernetes/replay/job.yaml`로 지정합니다. 특정 시간대만 발행하려면 아래 211번 예시처럼 시작 시각(포함)과 종료 시각(제외)을 넣은 사본을 사용합니다. `infra/`에서 선택한 파일로 Job을 한 번 생성합니다.
 
 ```sh
-kubectl -n "$NS" create -f srcs/kubernetes/replay/job.yaml
+kubectl -n "$NS" create -f "$REPLAY_YAML"
 kubectl -n "$NS" logs -f job/event-replay
 kubectl -n "$NS" get job event-replay
 ```
 
+마지막 `kafka_acknowledged` 로그의 `emitted`를 예상 건수와 대조하고 Job의 `Complete` 상태를 확인합니다. 일 마감은 Spark 판정과 Delta 적재가 해당 범위의 오프셋까지 처리한 뒤 진행합니다.
+
 Job 이름은 네임스페이스마다 `event-replay`로 고정합니다. 다음 입력을 재생할 때는 이전 Job의 종료 상태와 로그를 확인한 뒤 `kubectl -n "$NS" delete job event-replay`로 정리하고 새 Job을 생성합니다. 중간에 실패하면 이미 발행된 이벤트가 남을 수 있습니다. 재생기에는 파일 내 발행 위치를 복원하는 체크포인트가 없으므로 원본 토픽의 발행 범위를 확인하고 다음 입력 범위를 정합니다. 웹의 공용 Redis 재생 시계와 날짜 경계에서의 일시정지는 `dev` 재생기의 별도 대화형 모드에서 제공합니다.
+
+### 211번 시험 · 11월 1일 10분 재생
+
+2026년 12월 7일 `default`에서 `nov-sample-01`을 10배속으로 실행했습니다. `event-replay`는 10:52:47~10:53:42 KST에 원본 21건의 Kafka 발행을 확인하고 완료했습니다. 마지막 Gold 커밋은 10:54:13 KST였습니다. [실행 설정](../../srcs/kubernetes/onprem/redis-consumer-run.yaml) · [Job 로그·파티션별 건수·Delta 버전](211-nov-sample-01.json)
+
+| 확인 대상 | 확인한 결과 |
+|---|---|
+| Kafka 원본 → 정제 | `nov-sample-01-actions` 21건, `nov-sample-01-refined` 21건. 두 토픽 모두 파티션 3개·복제 계수 3입니다. 정제 21건은 모두 `accepted`였고, 원본 파티션·오프셋이 1:1로 일치했습니다. |
+| RustFS Delta | `team5-shop-test`의 해당 실행 경로에서 Bronze v3, Silver v2, Gold v2가 각각 21행이었습니다. 각 버전에서 유효한 데이터 파일을 기준으로 집계했습니다. |
+| Spark 드라이버·실행기 | 검수 시 판정과 Delta 적재 앱에 각각 드라이버 1개·실행기 2개가 `Ready`였습니다. 서로 다른 워커의 파드 6개에서 UID 185로 같은 입력 파일, 상태 디렉터리 쓰기 권한, 각 앱의 RustFS 체크포인트 접근을 확인했습니다. |
+
+**같은 10분 구간을 재현하는 방법.** 새 실행 ID와 전용 원본·정제 토픽을 준비하고 `DATA06_REPLAY_SPEED=10`으로 설정합니다. 같은 입력 파일을 새 실행의 PVC 경로에 둡니다. 두 Spark 앱이 새 설정으로 준비되면 `infra/`에서 아래 명령으로 시간 범위를 넣은 Job 사본을 만듭니다. 같은 셸에서 위의 `kubectl create` 명령에 이 사본을 사용합니다. [공유 PVC 정의](../../srcs/kubernetes/onprem/delta-state-nfs.yaml) · [재생 토픽 설정](../../srcs/ansible/playbooks/kafka-replay-topics.yml) · [내부망 운영 문서 05](http://192.168.0.101:8080/apps/files/files/2848?dir=/share/infra-cho/week3/%EC%BF%A0%EB%B2%84%EB%84%A4%ED%8B%B0%EC%8A%A4_%EC%9A%B4%EC%98%81&editing=false&openfile=true)
+
+```sh
+REPLAY_YAML=$(mktemp)
+kubectl patch --local -f srcs/kubernetes/replay/job.yaml --type=json \
+  --patch='[
+    {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--start"},
+    {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"2019-11-01T00:00:00Z"},
+    {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--end"},
+    {"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"2019-11-01T00:10:00Z"}
+  ]' -o yaml > "$REPLAY_YAML"
+```
+
+**저장 공간과 보관 기간.** `delta-state`는 `k8s-01`(`192.168.0.229`)의 `/srv/nfs/delta-state`를 NFSv4.1로 공유합니다. 전용 `/dev/sdb`는 10 GiB(ext4)이고, `ReadWriteMany` PVC는 9 GiB로 `Bound`였습니다.
+
+| 보관 대상 | 이번 실행에서 확인한 크기 |
+|---|---:|
+| NFS 입력 `releases/nov-sample-01/workload.parquet` 전체 파일 | 55,048,089 B (52.50 MiB) |
+| RustFS 판정 체크포인트 | 224,651 B |
+| RustFS Delta 적재 체크포인트 | 4,678 B |
+
+같은 크기의 입력 사본을 14개 보관하면 NFS 입력에 약 735 MiB가 필요합니다. RustFS 체크포인트 두 개는 이번 10분 구간에서 합계 229,329 B였습니다. 더 긴 재생의 체크포인트 용량은 해당 실행에서 다시 측정합니다.
+
+입력 파일, PVC의 실행별 상태 파일, RustFS 체크포인트는 **검수 완료와 마지막 사용 중 늦은 시점부터 14일 더 보관**합니다. 여러 실행이 같은 파일을 참조하면 마지막으로 사용한 실행까지 계산합니다. 14일이 지난 뒤 실행 ID별로 정리 대상을 확인합니다. PV의 `Retain`은 PVC 해제 후에도 볼륨 데이터를 유지하는 설정입니다.
 
 ## 재생 하루 마감
 
