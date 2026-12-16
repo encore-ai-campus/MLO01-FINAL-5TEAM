@@ -51,7 +51,7 @@ def load_audit(s3, bucket, request):
     row = json.loads(raw)
     if checked_versions(row.get('delta_versions')) != checked_versions(request.get('delta_versions')):
         raise ValueError('Quality audit Delta tables or versions differ from training input')
-    if (row["run_id"], row["snapshot_id"], row["attempt"]) != (
+    if type(row.get("attempt")) is not int or (row["run_id"], row["snapshot_id"], row["attempt"]) != (
             request["run_id"], request["snapshot_id"], request["audit_attempt"]):
         raise ValueError("Persisted quality audit does not belong to this input")
     return row

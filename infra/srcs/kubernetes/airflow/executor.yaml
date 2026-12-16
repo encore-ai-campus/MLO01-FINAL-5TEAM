@@ -46,11 +46,11 @@ data:
       automountServiceAccountToken: false
       containers:
         - name: base
-          image: seonghyeonjo2/final-project:airflow-v1
+          image: ""  # Filled by Kustomize together with the commit.
           imagePullPolicy: IfNotPresent
           env:
             - name: ML_TRAINING_GIT_COMMIT
-              value: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa
+              value: ""
           envFrom:
             - configMapRef:
                 name: airflow-config
@@ -64,8 +64,7 @@ data:
               memory: 7Gi
           volumeMounts:
             - name: dags
-              mountPath: /opt/team-dags/common_model_retraining.py
-              subPath: common_model_retraining.py
+              mountPath: /opt/team-dags
               readOnly: true
             - name: shared
               mountPath: /opt/airflow/shared
@@ -76,9 +75,6 @@ data:
         - name: dags
           configMap:
             name: airflow-dag
-            items:
-              - key: common_model_retraining.py
-                path: common_model_retraining.py
         - name: shared
           persistentVolumeClaim:
             claimName: airflow-shared

@@ -4,19 +4,26 @@ metadata:
   name: airflow-config
 data:
   AIRFLOW__CORE__DAGS_FOLDER: /opt/team-dags
+  AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX: glob
   AIRFLOW__CORE__LOAD_EXAMPLES: "false"
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow:8080/execution/
   AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/shared/logs
   MLO_TRAINING_WORKER: ml.retraining.recommendation_worker:create_worker
   ML_RECOMMENDATION_INPUT_FACTORY: ml.retraining.service_validation:create_recommendation_inputs
   ML_RETRAINING_OUTPUT_ROOT: /opt/airflow/shared/retraining
-  ML_TRAINING_GIT_COMMIT: 0331c7317a2eeb65b13cafcff90fe4b991eaf3aa
+  ML_TRAINING_GIT_COMMIT: ""  # Filled by Kustomize from airflow-worker-release.
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: airflow-training
 data:
+  # Leave replay_automation paused until all three values are set for the new replay.
+  REPLAY_RUN_ID: ""
+  REPLAY_FIRST_CUTOFF_UTC: ""
+  REPLAY_INTERVAL_HOURS: ""
+  # Set to 1 for replay automation. Preserve fixed-input runs in standalone environments.
+  ML_REQUIRE_CUTOFF_MANIFESTS: "0"
   MODEL_BUCKET: team5-shop-test
   AWS_ENDPOINT_URL_S3: http://192.168.0.83:9000
   AWS_DEFAULT_REGION: us-east-1
@@ -41,7 +48,7 @@ metadata:
   name: airflow-control-config
 data:
   AIRFLOW__CORE__EXECUTOR: KubernetesExecutor
-  AIRFLOW__CORE__PARALLELISM: "1"
+  AIRFLOW__CORE__PARALLELISM: "2"
   AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
   AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
   AIRFLOW__API__WORKERS: "1"
@@ -89,7 +96,7 @@ spec:
         runAsGroup: 1000
       initContainers:
         - name: migrate
-          image: &image seonghyeonjo2/final-project:airflow-control-sha-9ba91a0@sha256:8bca128cae4fd9d9e4c07b97cb02a36a49ef2299657d5e1ac6a9aaf9f9d29484
+          image: &image seonghyeonjo2/final-project:airflow-control-sha-d42cea9@sha256:f8d112fc0e12faf2e8f61997b29b09a3431be21b0323b005b1908745bc392b30
           imagePullPolicy: IfNotPresent
           args:
             - sh
@@ -137,8 +144,7 @@ spec:
           volumeMounts:
             - *auth
             - *shared
-            - &dags {name: dags, mountPath: /opt/team-dags/common_model_retraining.py, subPath: common_model_retraining.py, readOnly: true}
-            - &backupDag {name: dags, mountPath: /opt/team-dags/rustfs_d_backup_daily.py, subPath: rustfs_d_backup_daily.py, readOnly: true}
+            - &dags {name: dags, mountPath: /opt/team-dags, readOnly: true}
         - name: scheduler
           image: *image
           imagePullPolicy: IfNotPresent
@@ -165,7 +171,6 @@ spec:
             - *dags
             - {name: executor, mountPath: /opt/airflow/executor, readOnly: true}
             - {name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
-            - *backupDag
         - name: dag-processor
           image: *image
           imagePullPolicy: IfNotPresent
@@ -176,7 +181,6 @@ spec:
           volumeMounts:
             - *dags
             - *shared
-            - *backupDag
             - {name: backup-discord, mountPath: /run/backup-discord, readOnly: true}
       volumes:
         - name: backup-discord
