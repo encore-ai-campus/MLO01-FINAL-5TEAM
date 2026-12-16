@@ -1,29 +1,35 @@
 # 구매 전환 예측 워커 이미지 전환
 
-[개발 PR #277](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/277)을 병합한 뒤, 해당 병합 커밋으로 빌드·게시한 이미지의 다이제스트를 사용합니다. 초안은 `deployment.yaml.in`이므로 일반 YAML 배포 경로에서 바로 적용되지 않습니다. 운영 Redis·Kafka·API 설정과 `obs225-worker` 수집 대상은 기존 워커와 동일하게 사용합니다.
+[PR #278](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/278)의 소비 지연 조회 격리 변경을 포함한 `27e1cbd` 이미지를 사용합니다. [deployment.yaml](deployment.yaml)에 Docker Hub 다이제스트를 고정했습니다.
 
-아래 명령으로 이미지 참조를 채운 뒤 생성된 `deployment.yaml`을 배포 커밋에 넣습니다.
+`seonghyeonjo2/final-project:api-sha-27e1cbd@sha256:86ca1366a96e02e7aab1208155e6cd1ca619ab2ee7a848e8c84380b5f7571a77`
+
+워커는 이미지의 `/app/conversion_request_worker.py`를 실행합니다. 기존 코드 ConfigMap은 마운트하지 않고 `/run/secrets`의 `recommendation-token`은 유지합니다. Kafka 토픽과 소비자 그룹, 백엔드 주소, 지표 포트 9108은 그대로 사용합니다.
+
+## 배포 전 확인
+
+단일 워커를 Recreate 방식으로 교체하므로 새 파드가 준비될 때까지 소비가 잠시 멈춥니다. 리허설 중에는 4주-PM-03에 변경 내용과 적용 예정 시각을 먼저 공유합니다. 기존 Deployment와 코드 ConfigMap은 복구에 필요하므로 기존 리비전과 ConfigMap을 보존합니다.
+
+저장소 루트에서 Bash로 실행합니다. 기존에 추가된 코드 마운트까지 제거하기 위해 Deployment 전체를 교체합니다. 아래 단계에서는 서버 검증만 수행합니다.
 
 ```bash
+set -eo pipefail
 cd infra/srcs/kubernetes/conversion-request-worker
-read -r -p '워커 이미지 (repository:tag@sha256:digest): ' WORKER_IMAGE
-if [[ "$WORKER_IMAGE" =~ ^seonghyeonjo2/final-project:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}$ ]]; then
-  sed "s|__WORKER_IMAGE__|$WORKER_IMAGE|" deployment.yaml.in > deployment.yaml
-  kubectl apply --dry-run=server -f deployment.yaml
-else
-  printf '%s\n' '저장소·태그·다이제스트를 모두 지정하세요.' >&2
-fi
+worker_version=$(kubectl -n default get deploy conversion-request-worker -o jsonpath='{.metadata.resourceVersion}')
+test -n "$worker_version"
+worker_manifest=$(kubectl create --dry-run=client -f deployment.yaml -o json |
+  python3 -c 'import json,sys; d=json.load(sys.stdin); d["metadata"]["resourceVersion"]=sys.argv[1]; json.dump(d,sys.stdout)' "$worker_version")
+echo "$worker_manifest" | kubectl replace --dry-run=server -f -
 ```
 
-현재 운영 Deployment에는 별도로 추가한 ConfigMap 마운트가 있으므로, 이미지 변경과 마운트 제거를 한 번의 Deployment 교체로 적용합니다. 아래 명령은 읽어온 리소스 버전으로 동시 변경을 감지합니다. 리허설 중 적용한다면 4주-PM-03에 변경 내용과 적용 예정 시각을 먼저 공유합니다.
+## 운영 반영
+
+변경 범위를 검토한 후 같은 셸에서 실행합니다. 리소스 버전 충돌이 발생하면 최신 설정과 다시 비교합니다.
 
 ```bash
-worker_version=$(kubectl -n default get deploy conversion-request-worker -o jsonpath='{.metadata.resourceVersion}')
-kubectl create --dry-run=client -f deployment.yaml -o json |
-  python3 -c 'import json,sys; d=json.load(sys.stdin); d["metadata"]["resourceVersion"]=sys.argv[1]; json.dump(d,sys.stdout)' "$worker_version" |
-  kubectl replace -f -
-kubectl -n default rollout status deploy/conversion-request-worker
-kubectl -n default get deploy conversion-request-worker -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}{.spec.template.spec.containers[0].volumeMounts}{"\n"}'
+echo "$worker_manifest" | kubectl replace -f -
+kubectl -n default rollout status deploy/conversion-request-worker --timeout=180s
+kubectl -n default get pods -l app=conversion-request-worker -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{.spec.containers[0].volumeMounts}{"\n"}{end}'
 ```
 
-새 워커에서 `/app/conversion_request_worker.py` ConfigMap 마운트가 빠졌는지 확인하고, Prometheus에서 `rec_conversion_request_lag_available{job="rec-conversion-worker"}`가 6개 파티션을 반환하는지 확인합니다.
+새 파드에서 이미지 다이제스트와 Secret 마운트를 확인합니다. Kafka의 `rec_conversion_request` 그룹에서 입력이 있을 때 소비 오프셋이 전진하는지 확인합니다. Prometheus에서 `rec_conversion_request_lag_available{job="rec-conversion-worker"}`가 6개 파티션 모두 1인지 확인합니다. 전환 실패 시 직전 리비전을 확인하고 `kubectl -n default rollout undo deploy/conversion-request-worker`로 복구합니다.

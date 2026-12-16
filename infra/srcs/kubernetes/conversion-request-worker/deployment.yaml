@@ -20,7 +20,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: worker
-          image: __WORKER_IMAGE__
+          image: seonghyeonjo2/final-project:api-sha-27e1cbd@sha256:86ca1366a96e02e7aab1208155e6cd1ca619ab2ee7a848e8c84380b5f7571a77
           imagePullPolicy: IfNotPresent
           command: ["python", "-u", "/app/conversion_request_worker.py"]
           args: ["--metrics-host", "0.0.0.0"]
