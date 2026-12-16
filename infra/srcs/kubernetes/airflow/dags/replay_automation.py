@@ -10,15 +10,18 @@ from kubernetes.client import models as k8s
 
 
 @contextmanager
-def replay_services():
+def replay_services(*, daily=False):
     # Parser and scheduler do not need Redis, S3 credentials or the ML input adapters.
     import boto3
+    from botocore.config import Config
     from mlops.replay_clock import ReplaySchedule
     from reco.replay_redis import clock_client
 
     schedule = ReplaySchedule.from_env(os.environ)
     with clock_client(os.environ["REPLAY_REDIS_CLOCK_URL"]) as client:
-        yield client, schedule, boto3.client("s3")
+        # Let the boundary's retry budget govern the quality report read as well.
+        config = Config(retries={"total_max_attempts": 1}) if daily else None
+        yield client, schedule, boto3.client("s3", config=config)
 
 
 def worker(*, daily=False):
@@ -54,14 +57,20 @@ with DAG(
     max_active_runs=1, is_paused_upon_creation=True,
     start_date=datetime(2019, 11, 1, tzinfo=timezone.utc), tags=["replay"],
 ) as dag:
-    @task.branch(executor_config=worker(daily=True), execution_timeout=timedelta(minutes=5))
+    # poll_daily owns the 45s retry budget. Airflow must not retry quality failures.
+    @task.branch(executor_config=worker(daily=True), execution_timeout=timedelta(minutes=65), retries=0)
     def close_day():
-        from mlops.replay_daily import poll_daily
+        from mlops.replay_daily import DailyBlocked, poll_daily
         from mlops.replay_training import due_now
 
         context = get_current_context()
-        with replay_services() as (client, schedule, s3):
-            poll_daily(client, schedule, s3, context["run_id"])
+        with replay_services(daily=True) as (client, schedule, s3):
+            try:
+                result = poll_daily(client, schedule, s3, context["run_id"], context["ti"].try_number)
+            except DailyBlocked as exc:
+                raise AirflowSkipException(str(exc)) from exc
+            if result:
+                context["ti"].xcom_push(key="day_close", value=result)
             return "trigger_training" if due_now(client, schedule, context["ti"]) else None
 
     close_day() >> TriggerTraining(

@@ -24,9 +24,19 @@ ML_REQUIRE_CUTOFF_MANIFESTS: "1"
 
 1. 컨트롤 플레인의 `control-plane` 계정에 [day_close_ssh.py](day_close_ssh.py)를 설치한다. 해당 계정의 `~/.config/airflow-286/<REPLAY_RUN_ID>/`에 286번의 같은 재생용 `launch-plan.json`과 `start-offsets.json`을 둔다. 두 파일의 `run_id`, 실행 명령의 `--run-id`와 토픽을 대조한다. 시작 오프셋은 `behavior`에서 읽는다. 이전 재생에 고정된 실행기나 오프셋을 재사용하면 안 된다.
 2. Airflow 전용 SSH 공개키에 강제 명령을 설정한다. 예를 들어 `restrict,command="/usr/bin/python3 /home/control-plane/day_close_ssh.py"`를 공개키 앞에 둔다. 이 키는 `airflow-day-close` 요청만 받는다. 전용 개인키와 검증한 VM 호스트 키를 Kubernetes Secret `airflow-replay-ssh`의 `id_ed25519`, `known_hosts`로 제공한다. SSH 대상은 `control-plane@192.168.0.228`이다. 키와 웹훅 주소는 Git에 저장하지 않는다.
-3. 같은 재생에 기존 상시 감시 실행기를 중복 가동하지 않는다. SSH 진입점은 VM에 준비한 `command_without_start_offsets`에서 `--watch`를 빼고 시작 오프셋을 붙여 한 번씩 호출한다. 기존 Job이 있으면 상태만 확인한다. 재시도 시에는 286번의 대상 일자와 시도 번호를 사용한다.
-4. `close_day`는 이전 UTC 일자의 처리 완료 검사, 품질 검사, 인기 목록 생성, 관심 상품 갱신, 최종 게시가 포함된 Job을 확인한다. Redis 게시 기록과 S3 품질 보고서의 해시·실행·날짜·시도·Delta 버전을 대조한다. 성공할 때만 해당 경계의 재개 신호를 발행하고 생산자의 `resumed` 응답을 확인한다.
-5. 실패하면 자동 재개를 차단하고 기존 `airflow-backup-discord/url`로 알린다. 같은 경계에서 같은 유형의 알림은 중복 발송하지 않는다. `close_day` 로그에서 Job 이름과 결과를 확인한다. 재개 응답이 유실됐다면 `rec:replay:resume_ack:<REPLAY_RUN_ID>`의 해당 경계와 `rec:replay:daily_results:<REPLAY_RUN_ID>`를 먼저 확인한다.
+3. 같은 재생에 기존 상시 감시 실행기를 중복 가동하지 않는다. SSH 진입점은 VM에 준비한 `command_without_start_offsets`에서 `--watch`를 빼고 시작 오프셋을 붙여 한 번씩 호출한다. 기본 계획에 이번 날짜의 수동 재시도 옵션을 넣지 않는다. Airflow가 시도 번호를 관리한다.
+4. VM 계정이 기존 Job과 그 Job의 파드를 조회할 수 있어야 한다. 처리 완료 파일은 실행 계획의 `--state-pod`와 `--state-container`가 가리키는 컨테이너에서 `kubectl exec`로 읽는다. 기본 대상은 `default` 네임스페이스의 `deployment/delta-loader`, `driver`다. `--receipt-root`의 기본 경로는 `/state/day-close-input`이다. 기존 권한과 볼륨 마운트를 먼저 확인한다. Airflow 파드에는 클러스터 권한을 추가하지 않는다.
+5. `close_day`는 UTC 날짜 경계와 기존 Job을 20초마다 확인한다. 경계가 늦게 기록되거나 Job이 실행 중이면 태스크도 실행 중으로 유지한다. 한 태스크의 대기 한도는 60분이며, 마지막 조회와 알림을 위해 Airflow 실행 제한은 65분이다. 대기 중 워커 한 자리를 사용한다.
+6. 처리 완료 파일 `<receipt-root>/<재생 ID>/<UTC 날짜>/processing-<경계 ID>.json`에서 재생 ID, 경계, Kafka 오프셋 범위와 `silver_behavior` 버전을 확인한다. 해당 버전은 0도 유효하다. Job이 성공하면 Redis의 관심 상품·인기 목록 게시 기록과 S3 품질 보고서의 해시·실행·날짜·시도·Delta 버전을 대조한다. 검사를 통과하면 같은 경계에 재개 신호를 한 번만 보내고 생산자 응답이 `resumed`일 때 성공으로 기록한다.
+
+### 실패와 재시도
+
+- 한 날짜 경계에 대해 **45초 간격으로 자동 재시도 최대 2회**를 허용한다. SSH·Kubernetes 조회의 일시적 통신 오류, S3 읽기 시간 초과나 연결 실패, HTTP 429·500·502·503·504는 같은 시도의 Job부터 다시 조회한다. Airflow 자체의 태스크 재시도는 0이다. 286번 Job 내부의 파드 재시도 설정은 그대로 유지한다.
+- 이전 Job이 `Failed`이고 파드 기록에 노드 유실·축출·종료만 확인되며 애플리케이션 오류가 없을 때, 처리 완료 파일이 검증된 경우에 한해 새 Job을 요청한다. VM은 제출 직전에 같은 파일의 SHA-256, Silver 경로와 Delta 버전을 다시 확인하고 기존 실행기에 `--retry-day <UTC 날짜> --attempt <다음 번호>`를 넘긴다. 이미 해당 Job이 있으면 그 Job을 조회한다.
+- 품질 실패, 증빙 누락·변경, 권한 오류, 원인이 불명확한 실패, 대기 시간 초과, 재시도 소진 시 새 재개 신호를 보내지 않는다. 최종 실패는 기존 `airflow-backup-discord/url`로 알린다. 다음 정기 실행에서는 해당 경계의 배치와 학습을 건너뛴다. 알림 전송에 실패한 경우에는 다음 확인 때 다시 전달한다.
+- Airflow에서 `replay_automation` → 해당 실행 → `close_day` → 로그로 이동해 `day_close=`를 검색한다. `airflow_run_id`, `airflow_try_number`, `replay_run_id`, `day`, `job`, `attempt`(Job 번호), `retries`(자동 재시도 누계), `delta_version`, `status`를 확인한다. 처리 완료 파일을 확인하기 전에는 버전이 `null`일 수 있다. 성공한 태스크에는 `day_close` XCom도 남는다.
+- 운영자는 원인을 조치한 후 **최초 실패 로그가 가리키는 실행의 `close_day`를 Clear**한다. 새로 생성한 DAG 실행은 차단을 풀지 않는다. 확인된 실패 Job은 동일한 처리 완료 파일로 다음 시도를 요청하고, 통신 장애는 같은 Job을 확인한다. 처리 완료 파일이 없으면 새 Job을 자동으로 만들지 않는다. 원래 입력 근거를 확인하고 데이터 담당자와 복구한다.
+- Redis DB 0의 `rec:replay:daily_progress:<재생 ID>`에는 날짜 경계별 시도 번호, 재시도 횟수와 재시도 예정 시각, 고정한 입력, 최종 실패 정보가 남는다. 워커가 바뀌어도 이미 쓴 횟수를 유지한다. 재개 응답이 유실됐다면 `rec:replay:daily_results:<재생 ID>`와 `rec:replay:resume_ack:<재생 ID>`에서 같은 경계 ID를 먼저 확인한다. 재개 신호나 결과를 임의 삭제하지 않는다.
 
 ## 재학습 요청
 
@@ -49,4 +59,4 @@ python -m mlops.checks.check_replay_dag
 kubectl kustomize infra/srcs/kubernetes/airflow
 ```
 
-`check_replay_dag`는 Kustomize가 생성한 ConfigMap을 읽고 Kubernetes 볼륨의 심볼릭 링크를 재현한다. 세 DAG의 등록을 확인한 다음 임시 SQLite에서 00시와 06시의 공통 학습 요청과 중복 방지를 검증한다. 첫 학습의 완료 상태는 모의 처리한다. 공용 VM 호출, 실제 모델 학습, 팀 Discord 발송은 수행하지 않는다.
+`check_replay_dag`는 Kustomize가 생성한 ConfigMap을 읽고 Kubernetes 볼륨의 심볼릭 링크를 재현한다. 세 DAG의 등록을 확인한 다음 임시 SQLite에서 00시와 06시의 공통 학습 요청과 중복 방지를 검증한다. 일 배치는 대기 후 재시도 성공과 XCom, 실패 시 학습 차단, 다음 정기 실행의 건너뛰기를 확인한다. 첫 학습의 완료 상태, 배치 응답과 대기 시간은 모의 처리한다. 공용 VM 호출, 실제 모델 학습, 팀 Discord 발송은 수행하지 않는다.

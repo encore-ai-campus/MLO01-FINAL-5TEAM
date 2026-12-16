@@ -13,12 +13,30 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.request import Request, urlopen
 
+from botocore.exceptions import (
+    ClientError, ConnectionClosedError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError,
+)
+
 from ml.retraining.steps import utc
 from mlops.replay_clock import live_clock
 from reco.replay_resume import (
     boundary_context, canonical, publish_signal, request_id, timestamp,
     unique_object, validate_signal,
 )
+
+
+POLL_SECONDS = 20
+RETRY_SECONDS = 45
+MAX_RETRIES = 2
+WAIT_SECONDS = 3600
+
+
+class TemporaryFailure(RuntimeError):
+    """The same request may be reconciled after a transport or infrastructure failure."""
+
+
+class DailyBlocked(RuntimeError):
+    """This boundary already failed and requires operator review."""
 
 
 def _boundary(client, run, cutoff):
@@ -84,30 +102,61 @@ def _ssh(context):
             "-o", f"UserKnownHostsFile={mount / 'known_hosts'}", "-i", str(key),
             "control-plane@192.168.0.228", "airflow-day-close",
         ], input=canonical(context), text=True, capture_output=True, timeout=150)
+    if response.returncode == 75 or (response.returncode == 255 and any(
+            msg in response.stderr.lower() for msg in ("connection timed out", "connection refused",
+                                                       "connection reset", "broken pipe", "no route to host"))):
+        raise TemporaryFailure("VM #286 temporarily unavailable")
     if response.returncode:
         raise RuntimeError(f"VM #286 request failed (SSH exit {response.returncode})")
     return json.loads(response.stdout, object_pairs_hook=unique_object)
 
 
-def _day_close(context, client, s3):
+def _day_close(context, client, s3, state):
     run = context["replay_run_id"]
     cutoff = timestamp(context["boundary_time_utc"])
     day = (cutoff - timedelta(days=1)).date().isoformat()
-    result = _ssh(context)
+    manifest_key = f"rec:day-close:{run}:manifest"
+    existing = client.get(manifest_key)
+    request = dict(context, attempt=state["attempt"], pin=state.get("pin"),
+                   published=bool(existing and day in json.loads(existing, object_pairs_hook=unique_object)["days"]),
+                   observed_job=state.get("observed_job", False))
+    result = _ssh(request)
     if (result["run_id"], result["day"], result["boundary_id"]) != (run, day, context["boundary_id"]):
         raise ValueError("SSH response belongs to another day or replay")
-    logging.info("replay=%s day=%s job=%s state=%s", run, day, result["job"], result["status"])
+    if (type(result["attempt"]) is not int or result["attempt"] != state["attempt"]
+            or (state.get("job") and result["job"] != state["job"])):
+        raise ValueError("Unexpected #286 Job or attempt")
+    state.update(job=result["job"], stages=result.get("stages", {}))
+    if result.get("observed_job"):
+        state["observed_job"] = True
     if result["status"] == "waiting":
         return None
-    if result["status"] != "complete":
-        raise RuntimeError(f"Day-close failed: {result['job']} {result.get('stages', {})}")
-    raw = client.get(f"rec:day-close:{run}:manifest")
+    pin = result.get("pin")
+    if pin is not None:
+        if (type(pin["delta_version"]) is not int or pin["delta_version"] < 0
+                or not re.fullmatch("[a-f0-9]{64}", pin["completion_sha256"])
+                or pin["silver"] != result["silver"] or (state.get("pin") and pin != state["pin"])):
+            raise ValueError("Processing evidence or pinned Delta version changed")
+        state["pin"] = pin
+    raw = client.get(manifest_key)
+    if result["status"] == "failed":
+        # The publisher can have committed before its pod was lost. Never replay that write.
+        if raw and day in json.loads(raw, object_pairs_hook=unique_object)["days"]:
+            raise ValueError("Failed Job already published this day. Check its receipt")
+        state["job_failed"] = True
+        error = TemporaryFailure if result.get("transient") is True and pin else RuntimeError
+        raise error(f"Day-close failed: {result['job']} {state['stages']}")
+    if result["status"] != "complete" or not pin:
+        raise ValueError("Expected a completed Job with processing evidence")
     if not raw:
         raise ValueError("Completed day-close Job has no publication manifest")
     published = json.loads(raw, object_pairs_hook=unique_object)
     version, quality = _publication(published, run, day, cutoff)
+    if version != pin["delta_version"]:
+        raise ValueError("Published Delta version differs from the processing evidence")
     _verify_quality(s3, quality, result, version)
-    return {"day": day, "job": result["job"], "delta_version": version,
+    return {"day": day, "job": result["job"], "delta_version": version, "attempt": result["attempt"],
+            "completion_sha256": pin["completion_sha256"], "retries": state.get("retries", 0),
             "interest": "success", "fallback": "success", "quality": "pass",
             "quality_key": quality["key"]}
 
@@ -148,17 +197,21 @@ def _verify_quality(s3, quality, result, version):
         raise ValueError("Day-close quality gate failed or used a different snapshot")
 
 
-def run_daily(client, replay_run_id, boundary_time_utc, s3):
+def run_daily(client, replay_run_id, boundary_time_utc, s3, *, state=None):
     """Retry the same boundary safely, including a lost reply to the resume request."""
     context = _boundary(client, replay_run_id, boundary_time_utc)
     if context is None:
         return {"status": "waiting"}
     field = context["boundary_id"]
+    if state is None:
+        state = {"attempt": 1}
+    if state.setdefault("boundary_id", field) != field:
+        raise ValueError("Day boundary changed during processing")
     key = f"rec:replay:daily_results:{replay_run_id}"
     saved = client.hget(key, field)
     if saved is None:
         _require_waiting(client, context)
-        result = _day_close(context, client, s3)
+        result = _day_close(context, client, s3, state)
         if result is None:
             return {"status": "waiting", **context}
         signal = dict(schema_version=1, command="resume_at_boundary", **context,
@@ -181,40 +234,158 @@ def run_daily(client, replay_run_id, boundary_time_utc, s3):
     return {"status": "resumed", **context, **finished["result"]}
 
 
-def poll_daily(client, schedule, s3, airflow_run):
+def _transient(exc):
+    if isinstance(exc, ClientError):
+        return exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (429, 500, 502, 503, 504)
+    return isinstance(exc, (TemporaryFailure, subprocess.TimeoutExpired, ConnectionClosedError,
+                            ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError))
+
+
+def _event(run, cutoff, airflow_run, try_number, state, status, **details):
+    event = dict(replay_run_id=run, boundary_time_utc=cutoff, day=state.get("day"),
+                 boundary_id=state.get("boundary_id"), airflow_run_id=airflow_run,
+                 airflow_try_number=try_number, job=state.get("job"), attempt=state["attempt"],
+                 retries=state["retries"], delta_version=state.get("pin", {}).get("delta_version", state.get("delta_version")),
+                 status=status, stages=state.get("stages", {}), **details)
+    logging.info("day_close=%s", canonical(event))
+    return event
+
+
+def _alert(client, event):
+    # A failed webhook must neither replace the original error nor suppress later delivery.
+    run = event["replay_run_id"]
+    key = f"rec:replay:daily_alerts:{run}"
+    field = f"{event['boundary_time_utc']}:{event['attempt']}:{event['airflow_try_number']}"
+    try:
+        if client.hget(key, field):
+            return
+    except Exception:
+        logging.warning("Could not read Discord receipt")
+    try:
+        notify_failure(event)
+        client.hsetnx(key, field, event["airflow_run_id"])
+    except Exception:
+        logging.error("Day-close Discord delivery or receipt failed")
+
+
+def _next_job(state):
+    if not state.get("pin"):
+        raise ValueError("Cannot retry a failed Job without its original Delta snapshot")
+    state["attempt"] += 1
+    for field in ("job", "observed_job", "job_failed", "stages"):
+        state.pop(field, None)
+
+
+def _wait_for_day(client, run, cutoff, s3, state, deadline, save, record):
+    while True:
+        if "retry_at" in state:
+            time.sleep(max(0, state.pop("retry_at") - time.time()))
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Day-close did not finish within one hour")
+        if client.hget(f"rec:clock:{run}", "boundary_time_utc") != cutoff:
+            raise ValueError("Producer changed the day boundary during processing")
+        try:
+            result = run_daily(client, run, cutoff, s3, state=state)
+        except Exception as exc:
+            if not _transient(exc) or state["retries"] >= MAX_RETRIES:
+                raise
+            record("failed", reason=type(exc).__name__, retry_after_seconds=RETRY_SECONDS)
+            if state.get("job_failed"):
+                _next_job(state)
+            state["retries"] += 1
+            # Commit the next attempt and its deadline together, before sleeping.
+            state["retry_at"] = time.time() + RETRY_SECONDS
+            save()
+            continue
+        if result["status"] == "resumed":
+            # A worker may have died after freezing the verified result but before the ACK.
+            state.update(job=result["job"], attempt=result.get("attempt", state["attempt"]),
+                         retries=result.get("retries", state["retries"]), status="resumed",
+                         delta_version=result["delta_version"])
+            try:
+                save()
+            except Exception:
+                # daily_results and the producer ACK already prove success.
+                logging.warning("Could not update progress after confirmed resume")
+            record("success", resume="resumed", quality_key=result["quality_key"])
+            return result
+        save()
+        record("waiting")
+        time.sleep(POLL_SECONDS)
+
+
+def poll_daily(client, schedule, s3, airflow_run, try_number=1):
+    """One active Airflow task owns the wait. A new minute tick cannot reset its retry budget."""
+    run = schedule.run
+    key = f"rec:replay:daily_progress:{run}"
     cutoff = None
+    state = {"attempt": 1, "retries": 0}
+    deadline = time.monotonic() + WAIT_SECONDS
+    loaded = False
+
+    def save():
+        client.hset(key, cutoff, canonical(state))
+
+    def record(status, **details):
+        return _event(run, cutoff, airflow_run, try_number, state, status, **details)
+
     try:
         clock = schedule.clock(client)
         if not clock or clock["status"] != "waiting_daily_batch":
             return
-        cutoff = client.hget(f"rec:clock:{schedule.run}", "boundary_time_utc")
-        if not cutoff:
-            logging.info("Producer is draining the last Kafka acknowledgements")
-            return
-        result = run_daily(client, schedule.run, cutoff, s3)
-        logging.info("day_close=%s", canonical(result))
+        while not cutoff:
+            cutoff = client.hget(f"rec:clock:{run}", "boundary_time_utc")
+            if not cutoff:
+                record("waiting", reason="draining Kafka acknowledgements")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("No UTC boundary received")
+                time.sleep(POLL_SECONDS)
+                if (schedule.clock(client) or {}).get("status") != "waiting_daily_batch":
+                    raise ValueError("Producer left batch wait without a boundary")
+
+        saved = client.hget(key, cutoff)
+        if saved:
+            previous = json.loads(saved, object_pairs_hook=unique_object)
+            if (type(previous["retries"]) is not int or not 0 <= previous["retries"] <= MAX_RETRIES
+                    or type(previous["attempt"]) is not int or not 1 <= previous["attempt"] <= 9999):
+                raise ValueError("Invalid day-close retry state")
+            state = previous
+        loaded = True
+        state["day"] = (timestamp(cutoff) - timedelta(days=1)).date().isoformat()
+        blocked = state.get("blocked")
+        if blocked:
+            # Only clearing this specific failed task after inspection authorizes another try.
+            if blocked["airflow_run_id"] != airflow_run or try_number <= blocked["airflow_try_number"]:
+                _alert(client, blocked)
+                record("blocked", failed_run=blocked["airflow_run_id"])
+                raise DailyBlocked("Review the failed close_day task before retrying")
+            if state.get("job_failed") and state.get("pin"):
+                _next_job(state)
+            del state["blocked"]
+            save()
+            record("operator_retry")
+
+        return _wait_for_day(client, run, cutoff, s3, state, deadline, save, record)
+    except DailyBlocked:
+        raise
     except Exception as exc:
-        # No resume on any failed check. Avoid a webhook storm on subsequent minute polls.
-        key = f"rec:replay:daily_alerts:{schedule.run}"
-        field = f"{cutoff}:{type(exc).__name__}"
-        try:
-            sent = client.hget(key, field)
-        except Exception:
-            sent = False
-        if not sent:
-            notify_failure(schedule.run, cutoff, airflow_run, exc)
+        reason = str(exc) if type(exc) in (ValueError, RuntimeError, TimeoutError, TemporaryFailure) else type(exc).__name__
+        event = record("failed", reason=reason[:250], operator_review=True)
+        if loaded:
+            state["blocked"] = event
             try:
-                client.hsetnx(key, field, airflow_run)
+                save()
             except Exception:
-                logging.exception("Failed to record Discord receipt")
+                logging.error("Could not persist the failed day-close attempt")
+        _alert(client, event)
         raise
 
 
-def notify_failure(run, cutoff, airflow_run, exc):
+def notify_failure(event):
     url = Path("/run/backup-discord/url").read_text().strip()
-    reason = str(exc) if type(exc) in (RuntimeError, ValueError, TimeoutError) else type(exc).__name__
-    content = (f"🔴 [Airflow 일 배치] 재생 {run} / UTC 경계 {cutoff} / {reason[:250]}\n"
-               f"replay_automation / {airflow_run} / close_day 로그 확인 필요")
+    content = (f"🔴 [Airflow 일 배치] 재생 {event['replay_run_id']} / UTC 날짜 {event['day']} / "
+               f"시도 {event['attempt']} / 재시도 {event['retries']}회 / Delta {event['delta_version']}\n"
+               f"{event['reason']}\nreplay_automation / {event['airflow_run_id']} / close_day 로그 확인 필요")
     payload = {"content": content, "allowed_mentions": {"parse": []}}
     request = Request(url + "?wait=true", data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json", "User-Agent": "team5-airflow/1.0"})

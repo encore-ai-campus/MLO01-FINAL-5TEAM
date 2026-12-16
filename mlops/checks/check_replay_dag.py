@@ -34,6 +34,56 @@ def package_dags(dags):
         (dags / name).symlink_to(Path("..data") / name)
 
 
+def check_daily(dag):
+    """Use real Airflow task state and the producer's resume protocol, with local service doubles."""
+    from airflow.models.xcom import build_xcom_read_query, select_producers
+    from airflow.utils.session import create_session
+
+    from mlops.checks.test_replay_daily import DayTests
+
+    for recover in (True, False):
+        fixture = DayTests()
+        try:
+            fixture.setUp()
+            fixture.client.delete(f"rec:day-close:{fixture.run}:manifest")
+            sleep = fixture.resume_on_sleep()
+            failed = fixture.failed(transient=recover, stages={"quality": "success" if recover else "exit-1"})
+            replies = iter([dict(failed, status="waiting", stages={}), failed, dict(fixture.ssh.return_value, attempt=2)])
+
+            def reconcile(request):
+                assert not fixture.client.exists(fixture.signal_key)
+                response = next(replies)
+                assert request["attempt"] == response["attempt"]
+                if response["status"] == "complete":
+                    assert request["pin"] == fixture.pin
+                    fixture.publish(attempt=2)
+                return response
+
+            fixture.ssh.side_effect = reconcile
+            with patch("reco.replay_redis.clock_client", return_value=nullcontext(fixture.client)), \
+                    patch("boto3.client", return_value=fixture.s3):
+                for expected in (("success",) if recover else ("failed", "skipped")):
+                    run = dag.test()
+                    states = {t.task_id: t.state for t in run.get_task_instances()}
+                    downstream = "upstream_failed" if expected == "failed" else "skipped"
+                    assert states == {"close_day": expected, "trigger_training": downstream}, states
+                    print("daily", run.run_id, fixture.day, states)
+                if recover:
+                    assert [c.args[0] for c in sleep.call_args_list] == [20, 45, 1]
+                    assert fixture.client.hlen(fixture.signal_key) == 1
+                    producers = select_producers(dag_ids=dag.dag_id, run_id=run.run_id, task_ids="close_day")
+                    with create_session() as session:
+                        query = build_xcom_read_query(producer_ids=producers, key="day_close")
+                        receipt = session.scalars(query).one().value
+                        assert receipt["attempt"] == 2 and receipt["delta_version"] == 0 and receipt["retries"] == 1
+                    fixture.notify.assert_not_called()
+                else:
+                    assert fixture.ssh.call_count == 2 and not fixture.client.exists(fixture.signal_key)
+                    fixture.notify.assert_called_once()
+        finally:
+            fixture.doCleanups()
+
+
 def check(home):
     dags = home / "dags"
     package_dags(dags)
@@ -94,6 +144,7 @@ def check(home):
                 conn.execute("update dag_run set state='success' where dag_id='common_model_retraining' "
                              "and run_id=?", (request["run_id"],))
                 conn.commit()
+        check_daily(dag)
     finally:
         inputs.doCleanups()
         conn.close()
