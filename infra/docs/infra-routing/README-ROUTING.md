@@ -23,6 +23,10 @@
 | 수동 이벤트 재생 | [job.yaml](../../srcs/kubernetes/replay/job.yaml) | [Parquet 입력과 Kafka 원본 토픽 발행](kubernetes/replay/job.yaml.md) |
 | Spark 행동 판정 | [decision.yaml](../../srcs/kubernetes/spark/decision.yaml) | [원본 Kafka 토픽 판정과 정제 토픽 발행](kubernetes/spark/decision.yaml.md) |
 | Kafka → Redis 컨슈머 | [deployment.yaml](../../srcs/kubernetes/redis-consumer/deployment.yaml) | [재생 피처 반영과 오프셋](kubernetes/redis-consumer/deployment.yaml.md) |
+| Redis 복구 리소스 구성 | [kustomization.yaml](../../srcs/kubernetes/redis-consumer/kustomization.yaml) | [컨슈머·복구 리소스와 스크립트 ConfigMap](kubernetes/redis-consumer/kustomization.yaml.md) |
+| Redis DB 0 복구 점검 | [recovery-db0-cronjob.yaml](../../srcs/kubernetes/redis-consumer/recovery-db0-cronjob.yaml) | [매분 확인하는 파드와 복구 전용 Job](kubernetes/redis-consumer/recovery-db0-cronjob.yaml.md) |
+| Redis 복구 Job 제출 | [submit-recovery.py](../../srcs/kubernetes/redis-consumer/submit-recovery.py) | [승인 계획 검증과 중복 제출 방지](kubernetes/redis-consumer/submit-recovery.py.md) |
+| Redis DB 0 복구 절차 | [redis-db0-recovery.md](../../srcs/kubernetes/redis-consumer/redis-db0-recovery.md) | [복구 조건·권한과 재시도](kubernetes/redis-consumer/redis-db0-recovery.md.md) |
 | Kafka → Delta 적재 | [deployment.yaml](../../srcs/kubernetes/delta/deployment.yaml) | [드라이버·실행기와 입력 토픽](kubernetes/delta/deployment.yaml.md) |
 | Delta 저장 경로 | [storage.yaml](../../srcs/kubernetes/delta/storage.yaml) | [RustFS 버킷과 S3A 설정](kubernetes/delta/storage.yaml.md) |
 | Delta 이미지 | [Dockerfile](../../srcs/kubernetes/delta/Dockerfile) | [Spark Kubernetes 실행 환경](kubernetes/delta/Dockerfile.md) |

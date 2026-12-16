@@ -1,0 +1,5 @@
+- 경로 `infra/srcs/kubernetes/redis-consumer/kustomization.yaml`
+- 시그니처 Kustomization
+- 파라미터 resources, configMapGenerator
+- 호출 deployment.yaml, recovery-watcher.yaml, recovery-db0-cronjob.yaml, verify-saved-restart.py, recover-lost-db0.py, submit-recovery.py
+- 기능 Redis 컨슈머와 복구 리소스 및 스크립트 ConfigMap을 구성한다.

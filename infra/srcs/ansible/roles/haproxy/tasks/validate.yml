@@ -30,6 +30,8 @@
     - "{{ haproxy_ro_port }}"
     - "{{ haproxy_check_fall }}"
     - "{{ haproxy_check_rise }}"
+    - "{{ haproxy_write_check_fall }}"
+    - "{{ haproxy_write_check_rise }}"
     - "{{ haproxy_start_timeout }}"
     - "{{ haproxy_build_jobs }}"
 
@@ -41,6 +43,8 @@
     - "{{ haproxy_timeout_client }}"
     - "{{ haproxy_timeout_server }}"
     - "{{ haproxy_check_interval }}"
+    - "{{ haproxy_write_check_interval }}"
+    - "{{ haproxy_write_check_fast_interval }}"
 
 - name: HAProxy 전용 Linux 경로 확인
   ansible.builtin.assert:

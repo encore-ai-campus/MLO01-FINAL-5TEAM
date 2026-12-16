@@ -1,3 +1,28 @@
+# Local worktrees and generated files (existing tracked evidence stays in Git)
+/.worktrees/
+/mlo/
+/outputs/
+/outbox/
+
+# Local credentials and connection notes
+.env
+.env.*
+!.env.example
+!.env.example.md
+*.pem
+*.key
+*.p12
+*.pfx
+.secrets/
+**/.docker/config.json
+/playdata-onprem-ssh.pub
+/테스트_VM_SSH_접속.md
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
 /infra/AGENTS.md
 
 /infra/srcs/support/nextcloud/.env

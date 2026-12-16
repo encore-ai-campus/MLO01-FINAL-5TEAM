@@ -28,5 +28,10 @@ haproxy_timeout_server: 1m
 haproxy_check_interval: 2s
 haproxy_check_fall: 3
 haproxy_check_rise: 2
+# 일반 프로필의 쓰기 경로는 주 DB 전환 뒤 이전 연결을 빠르게 정리한다.
+haproxy_write_check_interval: 1s
+haproxy_write_check_fast_interval: 500ms
+haproxy_write_check_fall: 1
+haproxy_write_check_rise: 1
 haproxy_start_timeout: 60
 haproxy_build_jobs: 2

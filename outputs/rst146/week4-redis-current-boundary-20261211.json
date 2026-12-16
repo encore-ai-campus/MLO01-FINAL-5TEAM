@@ -1,0 +1,76 @@
+{
+  "date_kst": "2026-12-11",
+  "status": "isolated_restore_verified_live_restart_deferred",
+  "kafka_delta_boundary_verified": true,
+  "delta_checkpoint_commit": 63,
+  "matching_total": 155,
+  "missing_total": 388,
+  "value_mismatch_total": 4,
+  "db1_read_only": {
+    "redis_ping": true,
+    "total_keys": 1,
+    "feature_keys": 0,
+    "expected_saved_state_verification": "pending"
+  },
+  "production_redis_restarted": false,
+  "active_manifests_published": false,
+  "details": {
+    "compared_keys": 547,
+    "isolated_recovery": {
+      "batch_snapshot_pinned": false,
+      "behavior_boundary": {
+        "0": 80,
+        "1": 45,
+        "2": 62,
+        "3": 50,
+        "4": 31,
+        "5": 45
+      },
+      "boundary": {
+        "0": 146,
+        "1": 87,
+        "2": 113,
+        "3": 85,
+        "4": 56,
+        "5": 77
+      },
+      "delta_committed_offsets": {
+        "0": 146,
+        "1": 87,
+        "2": 113,
+        "3": 85,
+        "4": 56,
+        "5": 77
+      },
+      "generation": "efd2ba68a8b14d96909a6db70d3b14cd",
+      "interest_snapshot_restored": false,
+      "prediction_requests_republished": 0,
+      "refined_topic": "rec_behavior_clean",
+      "restart_offsets": {
+        "0": 144,
+        "1": 85,
+        "2": 111,
+        "3": 83,
+        "4": 54,
+        "5": 75
+      },
+      "restored_batch_keys": 0,
+      "restored_current_session_keys": 71,
+      "restored_user_keys": 71,
+      "run_id": "rehearsal-20261209"
+    },
+    "production_db0_compare": {
+      "detail_missing_feature_ttl": 68,
+      "detail_missing_session_ttl": 276,
+      "detail_missing_user_ttl": 44,
+      "detail_value_mismatch_other_persistent": 1,
+      "detail_value_mismatch_session_ttl": 3,
+      "feature_matched": 83,
+      "feature_missing": 388,
+      "feature_value_mismatch": 3,
+      "other_matched": 1,
+      "other_value_mismatch": 1,
+      "user_state_matched": 71
+    }
+  }
+}

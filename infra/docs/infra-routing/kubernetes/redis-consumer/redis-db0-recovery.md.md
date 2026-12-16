@@ -1,0 +1,5 @@
+- 경로 `infra/srcs/kubernetes/redis-consumer/redis-db0-recovery.md`
+- 시그니처 없음
+- 파라미터 없음
+- 호출 없음
+- 기능 승인된 DB 0 복구 절차와 자원, 권한, 재시도 조건을 안내한다.

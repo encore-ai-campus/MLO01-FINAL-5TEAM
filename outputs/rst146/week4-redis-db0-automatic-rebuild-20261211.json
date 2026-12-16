@@ -1,0 +1,40 @@
+{
+  "date_kst": "2026-12-11",
+  "result": {
+    "isolated": true,
+    "run_id": "rehearsal-20261209",
+    "delta_versions": {
+      "refined": 52,
+      "silver_behavior": 52
+    },
+    "refined_boundary": {
+      "0": 146,
+      "1": 87,
+      "2": 113,
+      "3": 85,
+      "4": 56,
+      "5": 77
+    },
+    "behavior_boundary": {
+      "0": 80,
+      "1": 45,
+      "2": 62,
+      "3": 50,
+      "4": 31,
+      "5": 45
+    },
+    "initial_db0_key_count_after_restart": 0,
+    "verified_reconstructed_keys": 426,
+    "users_rebuilt": 71,
+    "predictions_republished": 0,
+    "db1_preserved": true,
+    "restart_to_verified_seconds": 24.927
+  },
+  "guard_checks": {
+    "nonempty_db0_rejected": true
+  },
+  "production_db0_mutated": false,
+  "production_redis_restarted": false,
+  "production_automatic_rebuild_enabled": false,
+  "recommendation_api_recovery_measured": false
+}

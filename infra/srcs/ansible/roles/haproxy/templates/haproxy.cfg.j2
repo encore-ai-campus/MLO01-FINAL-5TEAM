@@ -52,7 +52,11 @@ listen postgresql_{{ mode }}
 {% else %}
     option httpchk GET /{{ endpoint }}
     http-check expect status 200
+{% if mode == 'write' %}
+    default-server inter {{ haproxy_write_check_interval }} fastinter {{ haproxy_write_check_fast_interval }} fall {{ haproxy_write_check_fall }} rise {{ haproxy_write_check_rise }} init-state fully-down on-marked-down shutdown-sessions
+{% else %}
     default-server inter {{ haproxy_check_interval }} fall {{ haproxy_check_fall }} rise {{ haproxy_check_rise }} init-state fully-down
+{% endif %}
 {% endif %}
 {% for node in groups[postgresql_inventory_group] | sort %}
 {% set backend_pg_host = hostvars[node].postgresql_local_host if node == inventory_hostname else hostvars[node].postgresql_advertised_host | default(hostvars[node].ansible_host) %}
