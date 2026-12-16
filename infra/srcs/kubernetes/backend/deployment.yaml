@@ -16,6 +16,17 @@ spec:
       labels:
         app: backend
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: backend
+          matchLabelKeys:
+            - pod-template-hash
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
