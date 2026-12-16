@@ -88,6 +88,89 @@ class FrozenInputTests(unittest.TestCase):
         write_json(self.root / "input.json", self.spec)
         return FrozenRecommendationInputs(self.root / "input.json", file_sha(self.root / "input.json"), self.output)
 
+    def interest_query(self, batches, read_at):
+        from ml.retraining.request_replay import EventHistory
+        self.spec["interest_batches"] = batches
+        self.events = [
+            self.event("before", 1, 20, "cart", self.start - 5),
+            self.event("purchase", 1, 40, "purchase", self.start - 4),
+            self.event("after", 1, 30, "view", self.start + 30),
+            self.event("home", 1, 10, "view", read_at),
+        ]
+        for i, event in enumerate(self.events):
+            event.update(session_id="old" if i < 2 else event["event_id"], source_row=i)
+        self.save_rows("events.jsonl", self.events)
+        provider = self.refresh()
+        req = dict(self.requests[0], event_id="home", session_id="home", visible_event_count=4,
+                   read_at_utc=iso(read_at), truth_final_at_utc=iso(read_at + 2000))
+        history = EventHistory(provider.event_rows(self.context))
+        return provider.query(req, history, "historical", self.context)
+
+    def test_seed_boundary_only_limits_daily_interest(self):
+        self.start = (self.fixture.split // 86400 + 1) * 86400
+        daily = self.start + 86400
+        batches = [{"cutoff_utc": iso(self.start), "available_at_utc": iso(self.start), "seed_input": True},
+                   {"cutoff_utc": iso(daily), "available_at_utc": iso(daily + 1)}]
+        before = self.interest_query(batches, daily + 1)
+        after = self.interest_query(batches, daily + 2)
+        for query, size in ((before, 3), (after, 2)):
+            self.assertIn(40, query["excluded"])
+            self.assertIn(20, query["items"])
+            self.assertTrue(np.allclose(query["features"][:, query["feature_names"].index("history_size_log")],
+                                        np.log1p(size)))
+            reconstructed_query(query, "dev")
+        del batches[0]["seed_input"]
+        legacy = self.interest_query(batches, daily + 2)
+        self.assertFalse(np.array_equal(legacy["features"], after["features"]))
+
+    def test_fractional_publication_time_is_not_an_event_timestamp(self):
+        self.start = (self.fixture.split // 86400 + 1) * 86400
+        daily = self.start + 86400
+        batches = [{"cutoff_utc": iso(self.start), "available_at_utc": iso(self.start), "seed_input": True},
+                   {"cutoff_utc": iso(daily), "available_at_utc": iso(daily + 0.716308)}]
+        before = self.interest_query(batches, daily)
+        after = self.interest_query(batches, daily + 1)
+        self.assertEqual(after["team_input"]["interest_batches"][1].available_at, daily + 0.716308)
+        for query, size in ((before, 3), (after, 2)):
+            self.assertTrue(np.allclose(query["features"][:, query["feature_names"].index("history_size_log")],
+                                        np.log1p(size)))
+        with self.assertRaises(ValueError):
+            self.interest_query([dict(batches[1], cutoff_utc=iso(daily)[:19] + ".0000001Z")], daily + 1)
+        for value in [iso(daily)[:19], iso(daily - 1), iso(daily)[:19] + ".1234567Z"]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.interest_query([dict(batches[1], available_at_utc=value)], daily + 1)
+
+    def test_unconfirmed_batch_is_not_an_empty_list(self):
+        from ml.retraining.recommendation_inputs import interest_batches
+        self.assertEqual(interest_batches([]), [])
+        cutoff = iso((self.fixture.split // 86400 + 1) * 86400)
+        for rows in ({}, "", None, [None], [{}], [{"cutoff_utc": cutoff}],
+                     [{"cutoff_utc": cutoff, "available_at_utc": None}]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                interest_batches(rows)
+
+    def test_relation_requires_an_explicit_exact_ready_time(self):
+        row = self.requests[0]
+        events = self.inputs.event_rows(self.context)
+        relation = self.spec["relations"]["historical"]
+        prior = relation.pop("ready_at_utc")
+        for value in ("missing", None, prior[:19] + ".0000001Z", row["read_at_utc"]):
+            if value != "missing":
+                relation["ready_at_utc"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.refresh().query(row, events, "historical", self.context)
+        relation["ready_at_utc"] = prior
+        self.refresh().query(row, events, "historical", self.context)
+
+    def test_ambiguous_seed_is_rejected(self):
+        self.start = (self.fixture.split // 86400 + 1) * 86400
+        seed = {"cutoff_utc": iso(self.start), "available_at_utc": iso(self.start), "seed_input": True}
+        daily = {"cutoff_utc": iso(self.start + 86400), "available_at_utc": iso(self.start + 86400)}
+        for batches in [[seed, seed], [dict(seed, seed_input="true")], [seed, dict(daily, seed_input=True)],
+                        [dict(seed, seed_input=False), dict(daily, seed_input=True)]]:
+            with self.subTest(batches=batches), self.assertRaises(ValueError):
+                self.interest_query(batches, self.start + 86402)
+
     def train(self):
         selected = self.inputs.training_input(self.context)
         root = self.output / self.context["run_id"] / "rec_model"

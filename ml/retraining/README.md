@@ -188,12 +188,14 @@ python -m ml.retraining.replay_approval --legacy-key "$LEGACY_KEY" \
 | `sample_manifest` | 기존 공용 2% 명세(`version`, `tiers` 형식)의 `path`, `sha256`. 연결된 사용자 목록도 기존 `team_users`로 검수한다. |
 | `events`, `requests` | 각각 Parquet 또는 JSONL 파일의 `path`, `sha256`. 상대 경로는 이 명세의 위치를 기준으로 한다. 파일 이름·수정 시각 대신 실제 내용 해시를 확인한다. |
 | `publication` | 새 배포 버전, 입력 정의 버전, 공통 학습·호출 정책. |
-| `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`. 준비 정각의 요청에는 사용하지 않는다. |
-| `interest_batches` | 제공된 배치별 `cutoff_utc`, `available_at_utc`. 빈 목록은 배치가 없던 것으로 확인된 경우에만 쓴다. |
+| `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`가 필요하다. 준비 시각은 재생 기준 UTC 초 단위로 기록한다. 시각이 누락되거나 읽기 시각과 같거나 늦으면 요청을 거절한다. |
+| `interest_batches` | 각 항목의 `cutoff_utc`는 중복 없는 UTC 자정, `available_at_utc`는 실제 게시 시각(UTC, 소수점 아래 최대 6자리)이다. 게시 시각이 읽기 시각보다 이른 배치만 사용한다. 배치가 없었다고 확인한 경우에만 빈 배열 `[]`을 쓴다. 필드 누락, 빈 객체, 문자열과 `null`은 거절한다. |
 | `validation_start_utc`, `evaluation_period_utc` | 학습·조기종료 경계와 독립 평가 구간. 기존 단계의 마감·12월 제외·시연 6시간 검사를 그대로 적용한다. |
 | `candidate_relation_ready_at_utc` | 고정 평가에서 비교할 새 상품 관계 테이블의 재생 시각상 사용 가능 시각. 실제 PostgreSQL ready 확인 시각과 별개이며 임의로 마감 시각을 복사하지 않는다. |
 | `current_bundle` | 현재 `version`, `mode`, `retriever_version`, `ready_at_utc`. `hybrid`이면 `ranker`의 경로·SHA-256도 필요하다. |
 | `serving_check_path` | 등록 후 서비스 검수 결과 파일의 위치. 미지정·파일 없음이면 통과하지 않는다. `run_id`, `rec_model_version`, `retriever_version`, `live_feature_version`, `status`, `checked_at_utc`를 대조한다. 실제 서비스 검수 수행 자체를 대신하지 않는다. |
+
+초기 이력과 재생 중 생성한 일별 관심 배치를 함께 쓰면 원본에서 초기 배치로 확인한 가장 이른 마감 한 개에만 `seed_input: true`를 표시한다. 이후 일별 배치가 공개되면 해당 배치의 관심 집계에는 초기 마감부터의 재생 행동만 넣는다. 이전 구매 제외, 상품 정보와 현재 세션 이력은 그대로 유지한다. 표시가 없는 기존 명세에는 별도 시작 경계를 가정하지 않는다. 게시 시각이 확인되지 않은 날은 자정으로 대신하지 않는다.
 
 이벤트 파일은 `event_id`, `event_time_utc`, `source_file`, `source_row`, `session_id`, `raw_session_id`, `user_id`, `product_id`, `event_type`, `price`를 읽는다. 브랜드·카테고리는 있는 값을 사용한다. 현재 REES46 학습기의 내부 키는 숫자형이므로 ID 문자열을 손실 없이 변환할 수 있어야 한다. 시각을 초 단위로 잘라 바꾸지 않으며, 하위 초 정밀도 입력이면 명시적으로 중단한다. 행은 제공된 시간·동시각 행동 순서를 유지한다.
 
