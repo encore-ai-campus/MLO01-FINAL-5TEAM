@@ -1,0 +1,76 @@
+---
+- name: 선택한 슬롯 동기화 서비스 상태 조회
+  ansible.builtin.command:
+    argv: [systemctl, is-active, pg-slotsync.service]
+  register: patroni_slotsync_status
+  changed_when: false
+  check_mode: false
+  failed_when: patroni_slotsync_status.rc != 0 or patroni_slotsync_status.stdout | trim != 'active'
+  when: patroni_slotsync_enabled
+
+- name: 세 노드와 Primary 상태 확인
+  ansible.builtin.import_tasks: health.yml
+
+- name: 각 노드의 SQL 역할·연결·버전 확인
+  ansible.builtin.command:
+    argv:
+      - "{{ postgresql_bin_dir }}/psql"
+      - -X
+      - -A
+      - -t
+      - -v
+      - ON_ERROR_STOP=1
+      - -h
+      - "{{ postgresql_local_host }}"
+      - -p
+      - "{{ postgresql_port | string }}"
+      - -U
+      - "{{ postgresql_superuser }}"
+      - -d
+      - postgres
+      - -c
+      - "SELECT json_build_object('recovery',pg_is_in_recovery(),'system_id',(SELECT system_identifier::text FROM pg_control_system()),'version',current_setting('server_version'),'wal_level',current_setting('wal_level'),'ssl',current_setting('ssl'),'synchronous_commit',current_setting('synchronous_commit'),'max_connections',current_setting('max_connections')::int,'streaming_replicas',(SELECT count(*) FROM pg_stat_replication WHERE state='streaming'),'quorum_replicas',(SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND sync_state IN ('quorum','sync')));"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+    PGSSLMODE: disable
+  register: patroni_sql_state
+  until: patroni_sql_state.rc == 0 and ((patroni_sql_state.stdout | from_json).recovery or ((patroni_sql_state.stdout | from_json).streaming_replicas == 2 and (patroni_sql_state.stdout | from_json).quorum_replicas >= patroni_synchronous_node_count))
+  retries: "{{ patroni_health_retries }}"
+  delay: "{{ patroni_health_delay }}"
+  changed_when: false
+  no_log: true
+
+- name: 조회 결과만 보존
+  ansible.builtin.set_fact:
+    patroni_database_state: "{{ patroni_sql_state.stdout | from_json }}"
+  no_log: true
+
+- name: SQL과 Patroni 역할·버전 대조
+  ansible.builtin.assert:
+    that:
+      - >-
+        patroni_database_state.version is match('^' ~ (postgresql_version | regex_escape) ~ '(?: |$)')
+      - patroni_database_state.wal_level == 'logical'
+      - patroni_database_state.ssl == 'off'
+      - patroni_database_state.synchronous_commit == 'on'
+      - patroni_database_state.max_connections == postgresql_max_connections
+      - patroni_database_state.recovery == ((patroni_cluster_status.json.members | selectattr('name', 'equalto', patroni_name) | first).role != 'leader')
+      - not ((patroni_cluster_status.json.members | selectattr('name', 'equalto', patroni_name) | first).pending_restart | default(false))
+    fail_msg: PostgreSQL 버전·역할·설정 또는 재시작 상태가 일치하지 않는다.
+
+- name: 동적 복제 정책 확인
+  ansible.builtin.uri:
+    url: "{{ patroni_leader_api }}/config"
+    return_content: true
+  register: patroni_verified_config
+  changed_when: false
+
+- name: 합의한 복제 정책 대조
+  ansible.builtin.assert:
+    that:
+      - patroni_verified_config.json.synchronous_mode == patroni_synchronous_mode
+      - patroni_verified_config.json.synchronous_node_count == patroni_synchronous_node_count
+      - patroni_verified_config.json.synchronous_mode_strict == patroni_synchronous_mode_strict
+      - patroni_verified_config.json.postgresql.parameters.synchronous_commit == 'on'
+      - not patroni_slotsync_enabled or patroni_verified_config.json.postgresql.parameters.sync_replication_slots | default('off') == 'on'
+      - patroni_verified_config.json | combine(patroni_dynamic_config, recursive=true) == patroni_verified_config.json

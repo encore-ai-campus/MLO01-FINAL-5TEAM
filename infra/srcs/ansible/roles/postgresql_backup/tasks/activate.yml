@@ -1,0 +1,52 @@
+---
+- name: Identify current primary
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/primary"
+    status_code: [200, 503]
+  register: backup_primary
+
+- name: Require one primary before enabling timers
+  ansible.builtin.assert:
+    that: groups.postgresql | map('extract', hostvars, 'backup_primary') | selectattr('status', 'equalto', 200) | list | length == 1
+  run_once: true
+
+- name: Initialize archive and baseline on the primary
+  when: backup_primary.status == 200
+  vars:
+    backup_cmd: [runuser, -u, "{{ postgresql_user }}", --, pgbackrest, --config=/etc/pgbackrest/team5.conf, --stanza=team5]
+  block:
+    - name: Create or validate the stanza
+      ansible.builtin.command:
+        argv: "{{ backup_cmd + ['stanza-create'] }}"
+
+    - name: Check WAL archiving
+      ansible.builtin.command:
+        argv: "{{ backup_cmd + ['check'] }}"
+      changed_when: false
+
+    - name: Read backup history
+      ansible.builtin.command:
+        argv: "{{ backup_cmd + ['--output=json', 'info'] }}"
+      register: backup_history
+      changed_when: false
+
+    - name: Take the first full backup
+      ansible.builtin.command:
+        argv: "{{ backup_cmd + ['--type=full', 'backup'] }}"
+      vars:
+        stanza: "{{ (backup_history.stdout | from_json)[0] }}"
+      when: stanza.backup | selectattr('database.id', 'equalto', (stanza.db | last).id) | selectattr('type', 'equalto', 'full') | list | length == 0
+
+- name: Install backup service and timer
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: '0644'
+  loop: [team5-pg-backup.service, team5-pg-backup.timer]
+
+- name: Enable the midnight timer after baseline creation
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: team5-pg-backup.timer
+    enabled: true
+    state: started

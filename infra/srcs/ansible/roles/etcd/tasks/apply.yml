@@ -1,0 +1,31 @@
+---
+- name: etcd 변경 적용의 단일 노드 실행 확인
+  ansible.builtin.assert:
+    that: ansible_play_batch | length == 1
+    fail_msg: etcd 설정 적용은 serial 1인 play에서만 실행한다.
+
+- name: etcd 한 노드의 변경 적용
+  when: etcd_restart_required | bool
+  block:
+    - name: etcd 재시작 전 전체 건강 상태 확인
+      ansible.builtin.include_tasks: health.yml
+
+    - name: 변경한 etcd 한 노드 재시작
+      ansible.builtin.systemd_service:
+        name: "{{ etcd_service_name }}"
+        state: restarted
+        daemon_reload: true
+
+    - name: etcd 재시작 후 내부 클라이언트 포트 응답 대기
+      ansible.builtin.wait_for:
+        host: "{{ etcd_local_host }}"
+        port: "{{ etcd_client_port }}"
+        timeout: "{{ etcd_start_timeout }}"
+
+    - name: etcd 재시작 후 전체 건강 상태 확인
+      ansible.builtin.include_tasks: health.yml
+
+    - name: 정상 적용한 etcd 재시작 대기 기록 제거
+      ansible.builtin.file:
+        path: "{{ etcd_config_dir }}/restart-required"
+        state: absent

@@ -1,0 +1,92 @@
+---
+# 이 play 전체가 완료되기 전에는 패키지·설정·데이터를 변경하지 않는다.
+- name: PostgreSQL 구성의 전체 사전 검사
+  hosts: postgresql:etcd:haproxy
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  pre_tasks:
+    - name: 전체 서비스 대상과 SSH 입력 확인
+      ansible.builtin.assert:
+        that:
+          - groups['postgresql'] | default([]) | length == 3
+          - groups['etcd'] | default([]) | length == 3
+          - groups['haproxy'] | default([]) | length > 0
+          - ((groups['postgresql'] + groups['etcd'] + groups['haproxy']) | unique | list | difference(ansible_play_hosts_all)) | length == 0
+          - ansible_user | default('') not in ['', 'CHANGE_ME']
+          - ansible_host | default('') not in ['', 'CHANGE_ME']
+          - ansible_port | default(27) | int > 0
+          - ansible_port | default(27) | int <= 65535
+        fail_msg: 전체 PostgreSQL·etcd·HAProxy 목록과 실제 SSH 접속 정보를 지정해야 한다. 부분 --limit는 지원하지 않는다.
+    - name: PostgreSQL 접속·복제 입력 검사
+      ansible.builtin.import_role:
+        name: patroni
+        tasks_from: validate
+      when: inventory_hostname in groups['postgresql']
+    - name: etcd 입력 검사
+      ansible.builtin.import_role:
+        name: etcd
+        tasks_from: validate
+      when: inventory_hostname in groups['etcd']
+    - name: HAProxy 입력 검사
+      ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: validate
+      when: inventory_hostname in groups['haproxy']
+    - name: 대상 Linux 환경 조회
+      ansible.builtin.setup:
+  tasks:
+    - name: etcd 실행 변수 준비
+      ansible.builtin.import_role:
+        name: etcd
+        tasks_from: prepare
+      when: inventory_hostname in groups['etcd']
+    - name: PostgreSQL 설치 환경 검사
+      ansible.builtin.import_role:
+        name: postgresql
+        tasks_from: validate
+      when: inventory_hostname in groups['postgresql']
+    - name: 기존 PostgreSQL 패키지와 배포판 클러스터 검사
+      ansible.builtin.import_role:
+        name: postgresql
+        tasks_from: inspect
+      when: inventory_hostname in groups['postgresql']
+    - name: Patroni 구성값 준비
+      ansible.builtin.import_role:
+        name: patroni
+        tasks_from: prepare
+      when: inventory_hostname in groups['postgresql']
+    - name: 기존 PostgreSQL 데이터와 관리 기록 검사
+      ansible.builtin.import_role:
+        name: patroni
+        tasks_from: inspect
+      when: inventory_hostname in groups['postgresql']
+    - name: Patroni 런타임의 조회 전용 사전 검사
+      ansible.builtin.import_role:
+        name: patroni
+        tasks_from: install
+      vars:
+        patroni_runtime_inspect_only: true
+      when: inventory_hostname in groups['postgresql']
+    - name: 기존 etcd 데이터와 관리 기록 검사
+      ansible.builtin.import_role:
+        name: etcd
+        tasks_from: inspect
+      when: inventory_hostname in groups['etcd']
+    - name: HAProxy 기존 설치 검사
+      ansible.builtin.import_role:
+        name: haproxy
+        tasks_from: inspect
+      when: inventory_hostname in groups['haproxy']
+
+- name: 기존 DB와 DCS의 식별 관계 사전 확인
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: dcs-check
+      when: groups['postgresql'] | map('extract', hostvars, 'patroni_had_database') | select('equalto', true) | list | length > 0

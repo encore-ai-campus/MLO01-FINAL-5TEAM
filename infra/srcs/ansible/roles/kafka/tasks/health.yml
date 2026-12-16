@@ -1,0 +1,35 @@
+---
+- name: Kafka가 반환한 브로커 ID 3개와 API 응답 확인
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - 30s
+      - "{{ kafka_home }}/bin/kafka-broker-api-versions.sh"
+      - --bootstrap-server
+      - "{{ ansible_host }}:9092"
+  register: kafka_api
+  changed_when: false
+  until:
+    - kafka_api.rc == 0
+    - "'ERROR' not in kafka_api.stdout"
+    - kafka_api.stdout | regex_findall('(?m)^.*?[(]id[:] ([0-9]+) rack[:]') | map('int') | sort == [1, 2, 3]
+  retries: 12
+  delay: 5
+
+- name: 모든 파티션의 복제본이 ISR에 합류할 때까지 대기
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - 30s
+      - "{{ kafka_home }}/bin/kafka-topics.sh"
+      - --bootstrap-server
+      - "{{ ansible_host }}:9092"
+      - --describe
+      - --under-replicated-partitions
+  register: kafka_under_replicated
+  changed_when: false
+  until:
+    - kafka_under_replicated.rc == 0
+    - "'Partition:' not in kafka_under_replicated.stdout"
+  retries: 30
+  delay: 5

@@ -1,0 +1,33 @@
+---
+- name: Enroll new workers with short-lived bootstrap credentials
+  when: not k8s_existing_member
+  block:
+    - name: Issue a token and CA-pinned join command for this worker
+      ansible.builtin.command:
+        argv: [kubeadm, token, create, --kubeconfig=/etc/kubernetes/admin.conf, --ttl=10m, --print-join-command]
+      delegate_to: "{{ groups['controlplane'][0] }}"
+      register: k8s_join
+      no_log: true
+
+    - name: Check the endpoint and CA pin before joining
+      ansible.builtin.assert:
+        that:
+          - k8s_join.stdout.split()[:3] == ['kubeadm', 'join', k8s_api_endpoint]
+          - "'--discovery-token-ca-cert-hash' in k8s_join.stdout.split()"
+          - k8s_join.stdout is search('sha256:[0-9a-f]{64}')
+      no_log: true
+
+    - name: Join this VM to the inventory control plane
+      ansible.builtin.command:
+        argv: >-
+          {{ ['flock', '--nonblock', '/run/lock/team5-kubeadm.lock'] + k8s_join.stdout.split()
+             + ['--node-name=' ~ k8s_node_name, '--cri-socket=unix:///run/containerd/containerd.sock'] }}
+        creates: /etc/kubernetes/kubelet.conf
+      no_log: true
+  always:
+    - name: Revoke the bootstrap token after the join attempt
+      ansible.builtin.command:
+        argv: [kubeadm, token, delete, --kubeconfig=/etc/kubernetes/admin.conf, "{{ k8s_join.stdout.split()[k8s_join.stdout.split().index('--token') + 1].split('.')[0] }}"]
+      delegate_to: "{{ groups['controlplane'][0] }}"
+      when: k8s_join is defined and '--token' in (k8s_join.stdout | default('')).split()
+      no_log: true

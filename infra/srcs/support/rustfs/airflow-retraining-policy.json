@@ -1,0 +1,62 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListTrainingPrefixes",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test"
+      ],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "models/retraining/conversion_model/*",
+            "models/retraining/rec_model/*",
+            "quality/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadQualityAudits",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/quality/*"
+      ]
+    },
+    {
+      "Sid": "PublishTrainingModels",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/models/retraining/rec_model/*",
+        "arn:aws:s3:::team5-shop-test/models/retraining/conversion_model/*"
+      ]
+    },
+    {
+      "Sid": "ReadOfficial202RecommendationCandidate",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/current.json",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/candidate-verified.json",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/bundles/rec-2026.12.03-1/manifest.json",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/bundles/rec-2026.12.03-1/ranker.txt",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/bundles/rec-2026.12.03-1/feature_schema.json",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/bundles/rec-2026.12.03-1/policy.json",
+        "arn:aws:s3:::team5-shop-test/trials/official-202-k8s-20261207/rec_model/bundles/rec-2026.12.03-1/price-model.json"
+      ]
+    }
+  ]
+}

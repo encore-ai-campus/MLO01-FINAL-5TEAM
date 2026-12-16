@@ -1,0 +1,4 @@
+*.patch text eol=lf whitespace=-blank-at-eol
+*.yaml text eol=lf
+*.sha256 text eol=lf
+Dockerfile text eol=lf

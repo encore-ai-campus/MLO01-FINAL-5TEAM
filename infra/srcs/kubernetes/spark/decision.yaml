@@ -1,0 +1,189 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: decision-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: decision-driver
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete", "deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: decision-driver
+subjects:
+  - kind: ServiceAccount
+    name: decision-driver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: decision-driver
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decision-driver
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: spark-decision
+  ports:
+    - name: driver-rpc
+      port: 7078
+    - name: block-manager
+      port: 7079
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-decision
+spec:
+  replicas: 1
+  # Only one driver may publish transactions for a given refined topic.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: spark-decision
+  template:
+    metadata:
+      labels:
+        app: spark-decision
+    spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
+      serviceAccountName: decision-driver
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: driver
+          image: &sparkImage seonghyeonjo2/final-project:spark-stream-v1
+          imagePullPolicy: IfNotPresent
+          args:
+            - /opt/spark/bin/spark-submit
+            - --master
+            - k8s://https://kubernetes.default.svc:443
+            - --deploy-mode
+            - client
+            - --properties-file
+            - /etc/decision-spark/spark-resources.conf
+            - --conf
+            - spark.kubernetes.namespace=$(POD_NAMESPACE)
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.container.image.pullSecrets=team5-dockerhub
+            - --conf
+            - spark.kubernetes.executor.label.app=spark-decision-executor
+            - --conf
+            - spark.driver.host=decision-driver
+            - --conf
+            - spark.driver.bindAddress=0.0.0.0
+            - --conf
+            - spark.driver.port=7078
+            - --conf
+            - spark.driver.blockManager.port=7079
+            - --conf
+            - spark.kubernetes.driver.service.deleteOnTermination=false
+            - --conf
+            - spark.kubernetes.driver.ownPersistentVolumeClaim=false
+            - --conf
+            - spark.kubernetes.executor.disableConfigMap=true
+            - --conf
+            - spark.kubernetes.executor.hadoopConfigMapName=delta-storage
+            - --conf
+            - spark.kubernetes.executor.secrets.delta-rustfs-credentials=/etc/delta-credentials
+            - --conf
+            - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.options.claimName=delta-state
+            - --conf
+            - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.mount.path=/state
+            - /opt/data06/stream.py
+            - --stage
+            - decision
+            - --continuous
+            - --run-id
+            - $(RUN_ID)
+            - --kafka
+            - $(KAFKA_BOOTSTRAP_SERVERS)
+            - --topic
+            - $(ACTION_TOPIC)
+            - --refined-topic
+            - $(REFINED_TOPIC)
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: SPARK_IMAGE
+              value: *sparkImage
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+            - name: RUN_ID
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: RUN_ID}
+            - name: ACTION_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: ACTION_TOPIC}
+            - name: REFINED_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: REFINED_TOPIC}
+            - name: DATA06_REPLAY_SPEED
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: DATA06_REPLAY_SPEED}
+            - name: DATA06_CHECKPOINT_ROOT
+              value: s3a://team5-shop-test/checkpoints/data08-crossvm
+            - name: HADOOP_CONF_DIR
+              value: /opt/hadoop/conf
+          resources:
+            requests:
+              cpu: 1500m
+              memory: 3Gi
+            limits:
+              memory: 3Gi
+          ports:
+            - name: driver-rpc
+              containerPort: 7078
+            - name: block-manager
+              containerPort: 7079
+          volumeMounts:
+            - name: resources
+              mountPath: /etc/decision-spark
+              readOnly: true
+            - name: hadoop-conf
+              mountPath: /opt/hadoop/conf
+              readOnly: true
+            - name: rustfs-credentials
+              mountPath: /etc/delta-credentials
+              readOnly: true
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: resources
+          configMap:
+            name: spark-streaming-resources
+        - name: hadoop-conf
+          configMap:
+            name: delta-storage
+            items:
+              - key: core-site.xml
+                path: core-site.xml
+        - name: rustfs-credentials
+          secret:
+            secretName: delta-rustfs-credentials
+            items:
+              - key: rustfs-spark.jceks
+                path: rustfs-spark.jceks
+        - name: state
+          persistentVolumeClaim:
+            claimName: delta-state

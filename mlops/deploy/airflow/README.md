@@ -1,4 +1,60 @@
-# Airflow 공통 템플릿 파드
+# Airflow 실행 안내
+
+공용 Airflow는 [Kustomize 설정](../../../infra/srcs/kubernetes/airflow/kustomization.yaml)에서 Python 파일 세 개를 하나의 `airflow-dag` ConfigMap으로 만든다. 저장소 루트에서 `kubectl kustomize infra/srcs/kubernetes/airflow`로 배포 결과를 미리 확인한다. 변경 전의 `dag.yaml` 단독 적용 절차는 사용하지 않는다.
+
+| DAG | 시작 조건 | 담당 작업 |
+|---|---|---|
+| [replay_automation](../../../infra/srcs/kubernetes/airflow/dags/replay_automation.py) | 최초 정지, 활성화 후 1분마다 확인 | 재생 데이터의 날짜 경계 일 배치와 학습 마감 판단 |
+| [common_model_retraining](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py) | 검사를 통과한 마감별 요청 또는 승인된 수동 요청 | 구매·추천 입력 대조, 학습, 평가, 등록, 교체와 복구 |
+| [rustfs_d_backup_daily](../../../infra/srcs/kubernetes/airflow/dags/rustfs_d_backup_daily.py) | 최초 정지, 활성화 후 한국 시각 자정 | RustFS 백업과 검증 |
+
+공용 스케줄러는 전체 태스크를 최대 2개까지 실행한다. 공통 학습 DAG는 실행 1개, 태스크 1개로 제한한다. 장시간 학습 중에도 재생을 확인할 자리가 생기지만 백업 등 다른 작업이 함께 실행되면 지연될 수 있다.
+
+## 공용 재학습 인증과 재시도
+
+[공통 DAG](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py)는 KubernetesExecutor에서만 태스크별 파드 설정을 추가한다. [기본 작업 파드](../../../infra/srcs/kubernetes/airflow/executor.yaml)의 `airflow-model-access`는 유지한다. 두 모델의 `register`와 `apply`에만 `mlflow-env`의 `AWS_ACCESS_KEY_ID`와 `AWS_SECRET_ACCESS_KEY` 두 키를 명시적으로 참조한다. 이 Secret 전체를 불러오지 않는다. 기존 `pod_override`가 있으면 덮어쓰지 않고 파싱을 중단한다.
+
+| 대상 | 최대 재시도 | 간격 |
+|---|---:|---:|
+| 추천 관계표 적재 `rec_model.relations` | 2회 | 45초 |
+| 두 모델의 `register` 등록 | 0회 | — |
+| 두 모델의 `apply` 게시·복구 | 2회 | 10초 |
+| [일 배치](replay.md#실패와-재시도)에서 확인한 일시적 장애 | 2회 | 45초 |
+
+추천 관계표 적재는 [ML 오류 분류](../../../ml/retraining/retry_policy.py)에 따라 입력 검증 및 인증·권한 오류를 재시도 대상에서 제외한다. 두 모델의 등록 태스크는 실패 시 Airflow가 자동으로 재시도하지 않는다. 게시·복구는 [기존 apply 처리](../../../ml/retraining/airflow_tasks.py)를 따른다. 일 배치의 대기와 재시도 횟수는 `close_day` 내부에서 관리한다.
+
+## 공용 재학습 요청
+
+[자동 실행 설정과 복구 절차](replay.md)에서 워커 이미지, SSH, Redis, 마감별 입력 파일과 필수 설정을 확인한다. [ML 워커 안내](../../../ml/retraining/README.md)와 [공통 DAG](../../retraining_dag.py)의 계약은 다음과 같다.
+
+- `replay_run_id`는 재생 전체의 ID다. `run_id`는 학습 마감마다 새로 정하며 Airflow 공통 학습 DAG의 실행 ID, 입력 폴더 이름, 감사 행의 실행 ID와 일치한다. 폴링 DAG에는 Airflow가 부여한 별도의 실행 ID가 있다.
+- [품질 게시기](../../quality_publication.py)가 저장한 감사의 `run_id`, `snapshot_id`, `attempt`, `delta_versions`를 요청과 대조한다. 요청의 `audit_attempt`는 감사의 `attempt`와 같은 양의 정수다. 재생 일 배치의 일별 보고서와 마감별 학습 감사는 별개의 파일이다.
+- 두 모델의 `prepare`가 모두 성공해야 구매 학습과 추천 관계표 적재가 시작된다. 후보 해제·모델 게시에는 `MODEL_BUCKET`, `MODEL_PREFIX`, `MLFLOW_TRACKING_URI`, S3 인증, PostgreSQL 잠금 및 추천 관계표 검사용 `REC_POSTGRES_DSN`이 필요하다.
+- 수동 검증은 자동화가 같은 마감을 처리하지 않는 환경에서 승인된 요청 파일을 사용한다. `RUN_ID`는 해당 파일의 `run_id`다. 이미 등록된 실행을 복구할 때는 기존 태스크를 재시도한다.
+
+```sh
+airflow dags trigger common_model_retraining --run-id "$RUN_ID" --conf "$(cat request.json)"
+```
+
+## 서빙 확인
+
+`MODEL_VERSION_API`는 팀 서빙 서비스의 기본 주소다. `MODEL_VERSION_TOKEN_FILE`의 토큰으로 `/internal/model-version/{rec_model|conversion_model}`을 조회한다. 교체와 복구 모두 API의 배포 버전·묶음 SHA-256, 현재 버전 파일, MLflow `production`의 버전과 태그를 대조한다.
+
+API가 이전 버전을 사용하거나 일시적으로 503을 반환하면 `MODEL_VERSION_WAIT_SECONDS`(기본 30초) 동안 `MODEL_VERSION_POLL_SECONDS`(기본 1초) 간격으로 확인한다. 인증 오류나 다른 묶음의 체크섬은 성공으로 처리하지 않는다. 복구 후 API가 기존 모델을 확인해야 `rolled_back`으로 끝난다. [로컬 검증 API](../../version_api.py)는 별도의 합성 모델 시험용이다.
+
+## 버전 교체와 복구
+
+아래 명령은 모델 등록이 완료된 작업자 환경에서 실행한다. `--expected-current`는 API가 읽어야 할 기존 배포 버전이며, 첫 배포에는 `empty`를 쓴다. `--live-feature`는 현재 실시간 피처 정의다. [공통 게시기](../../model_versions.py)
+
+```sh
+python -m mlops.model_versions promote --model rec_model --run-id "$RUN_ID" --trial-id "$TRIAL_ID" --expected-current "$OLD_VERSION" --live-feature "$FEATURE_VERSION"
+python -m mlops.model_versions rollback --model rec_model --run-id "$RUN_ID" --expected-current "$NEW_VERSION" --live-feature "$FEATURE_VERSION"
+python -m mlops.model_versions reconcile --model rec_model --run-id "$REPAIR_ID" --expected-current "$ACTIVE_VERSION"
+```
+
+게시기는 직전 파일을 보존하고 원본 ETag 조건으로 현재 파일을 쓴다. 쓰기에 성공한 파일을 다시 읽은 후 MLflow `production` 별칭을 맞춘다. 별칭 호출 실패나 응답 유실 때에는 같은 인자로 재시도하거나 `reconcile`로 현재 파일에 맞춘다. 두 저장소를 갱신하는 사이에는 일시적으로 다른 버전을 볼 수 있다. apply는 10초 간격으로 최대 두 번 재시도한다. 후보 등록·교체·복구 작업자는 모두 같은 PostgreSQL DB의 세션 잠금을 사용한다. 작업자 연결이 끊기면 PostgreSQL이 잠금을 해제한다. 전환 시 기존 S3 잠금을 쓰는 작업자를 모두 종료한 뒤 새 버전을 함께 배포한다. 실행 종료 시 해당 실행의 후보만 해제한다.
+
+## 단일 파드 템플릿 시험
 
 추천·구매 전환 모델이 공통 DAG에 모델 이름과 재생 데이터 마감 시각을 전달하는지 확인한다. DAG와 단일 파드 배포 설정은 [template.yaml](template.yaml)에 있다. 검증용 실행 이력과 로그는 컨테이너를 교체하면 초기화된다.
 
@@ -12,30 +68,9 @@ kubectl port-forward deployment/airflow-template 8080:8080
 
 [로컬 Airflow 화면](http://127.0.0.1:8080)에서 `common_model_template`을 수동 실행한다. `model`에는 `recommendation` 또는 `purchase_conversion`을, `cutoff_utc`에는 시간대가 포함된 마감 시각(예: `2019-11-08T00:00:00Z`)을 넣는다. `record_training_window` 태스크가 성공하면 XCom에서 모델 이름과 UTC로 정규화된 마감 시각을 확인할 수 있다.
 
-## 188번 공통 DAG와 게시기 인계
+## 과거 로컬 검증 기록
 
-김영주 담당 ML 단계는 `common_model_retraining` 안에서 추천과 구매 각각 `add_model_tasks(model, request, audit, targets, worker)`로 연결된다. 두 모델이 같은 실행 번호·스냅샷·마감 시각을 받는다. DAG는 한 번에 실행 하나와 태스크 하나를 허용한다. 재생기가 고정한 실행 번호를 Airflow `--run-id`와 요청의 `run_id` 양쪽에 전달한다. 팀 설정은 기본 168시간, 시연 6시간이며 둘 다 재생 시각 기준이다. 재생 시계 트리거는 호출 측에서 제공한다. [공통 DAG](../../retraining_dag.py) · [ML 단계와 판정 기준](../../../ml/retraining/README.md)
-
-1. **이미지와 작업자.** MLO 루트에서 `docker build -t mlo-188-airflow:3.4.0 -f mlops/deploy/airflow/Dockerfile .`로 빌드하고 클러스터 노드에 이미지를 배포한다. 매니페스트의 Airflow 이미지를 이 이미지 또는 팀 ML 워커를 포함한 파생 이미지로 지정한다. 파드 환경의 `MLO_TRAINING_WORKER`에는 인자 없이 작업자 객체를 반환하는 팀 팩토리를 `패키지.모듈:함수`로 지정한다. 팩토리는 DAG 파싱 시 호출되므로 DB 접속이나 학습은 태스크에서 수행한다.
-2. **데이터 감사.** 데이터 워커는 검사한 스냅샷의 `run_id`, `snapshot_id`, 시도 번호와 실제 `quality_gate.evaluate()` 결과를 `publish_audit(...)`에 전달한다. 이 함수가 실행별 Delta 감사 행을 저장하고 다시 읽어 RustFS에 게시한다. 기존 감사 행에 식별자가 없다면 원본 스냅샷과의 연결 근거가 필요하다. 학습 요청은 같은 `audit_attempt`를 지정한다. 데이터 워커의 Python 경로에는 MLO 루트와 `data-pipeline/data09`를 포함한다. [감사 행 저장·조회](../../quality_publication.py)
-3. **ML 작업자.** PR #139의 학습·평가·후보 등록·서빙 사전검증 메서드와 `live_feature_version(context)`를 제공한다. 이 메서드는 현재 실시간 데이터 생산자가 사용하는 피처 정의 버전을 반환한다. `register_candidate`는 기존 등록 절차로 `trials/<run_id>/<모델>/current.json`과 `candidate-verified.json`을 만든다. 공통 게시기가 교체, 실제 HTTP 상태 확인, 복구를 담당한다.
-4. **서비스 연결.** 게시기에는 `MODEL_BUCKET`, `MODEL_PREFIX`, `MLFLOW_TRACKING_URI`, S3 접속 환경과 공유 잠금 및 추천 관계 확인용 `REC_POSTGRES_DSN`을 지정한다. 등록 모델마다 권위 있는 현재 파일은 한 경로로 고정한다. `MODEL_VERSION_API`는 모델 로딩 HTTP 서비스의 기본 주소다. 제공된 `mlops.version_api:app`의 내부 경로는 `/internal/model-version/{rec_model|conversion_model}`이다. S3 파일을 읽고 체크섬 및 추천 관계표 준비 상태를 확인한 뒤 모델을 로딩하고 고정 입력을 예측한다. 팀 쇼핑 엔드포인트와 비교하려면 그 서비스가 실제 사용한 배포 버전과 묶음 SHA-256을 받아 대조한다. 교체 뒤 확인의 API 재조회는 실제 API가 새 묶음을 읽을 시간을 기다리며 `MODEL_VERSION_WAIT_SECONDS`(기본 30초)·`MODEL_VERSION_POLL_SECONDS`(기본 1초)로 한도를 정한다. 기다리는 동안 현재 버전 파일·MLflow production이 다른 버전으로 바뀌면 바로 실패하며, 새 버전·묶음 체크섬·MLflow 버전이 모두 일치해야 통과한다. API가 이전 버전 또는 일시적인 503을 반환하면 한도 안에서 다시 확인하고, 인증 오류·잘못된 묶음은 성공으로 처리하지 않는다. 이 값은 API 재조회 대기 한도이며 객체 저장소·MLflow 조회는 각 클라이언트의 연결·읽기 시간 제한을 따른다.
-
-되돌리기 뒤에도 같은 대기 한도로 API를 다시 조회한다. API의 이전 모델 버전·묶음 SHA-256이 현재 버전 파일 및 MLflow `production`의 버전·체크섬과 모두 일치해야 `rolled_back`으로 끝난다. API가 아직 실패한 새 모델을 읽고 있거나 일시적으로 503을 반환하면 한도 안에서 다시 확인한다. 한도 초과·체크섬 불일치·MLflow 불일치는 예외로 남겨 태스크를 실패시킨다. 기존 태스크 재시도는 같은 실행의 되돌리기 기록을 재사용하며 실패한 새 모델을 다시 게시하지 않는다.
-
-요청 공통 필드는 `run_id, snapshot_id, audit_attempt, mode, sample_version, delta_versions, cutoff_utc`다. 직전 마감은 `previous_cutoff_utc`에 넣는다. `models.rec_model`에 현재 배포 버전과 학습 코드의 전체 커밋, `models.conversion_model`에 현재 배포 버전과 평가 구간을 넣는다. 승인된 요청 JSON을 사용해 `airflow dags trigger common_model_retraining --run-id "$RUN_ID" --conf "$(cat request.json)"`으로 실행한다.
-
-### 버전 교체와 복구
-
-아래 명령은 모델 등록이 완료된 작업자 환경에서 실행한다. `--expected-current`는 API가 읽어야 할 기존 배포 버전이며, 첫 배포에는 `empty`를 쓴다. `--live-feature`는 현재 실시간 피처 정의다. [공통 게시기](../../model_versions.py)
-
-```sh
-python -m mlops.model_versions promote --model rec_model --run-id "$RUN_ID" --trial-id "$TRIAL_ID" --expected-current "$OLD_VERSION" --live-feature "$FEATURE_VERSION"
-python -m mlops.model_versions rollback --model rec_model --run-id "$RUN_ID" --expected-current "$NEW_VERSION" --live-feature "$FEATURE_VERSION"
-python -m mlops.model_versions reconcile --model rec_model --run-id "$REPAIR_ID" --expected-current "$ACTIVE_VERSION"
-```
-
-게시기는 직전 파일을 보존하고 원본 ETag 조건으로 현재 파일을 쓴다. 쓰기에 성공한 파일을 다시 읽은 후 MLflow `production` 별칭을 맞춘다. 별칭 호출 실패나 응답 유실 때에는 같은 인자로 재시도하거나 `reconcile`로 현재 파일에 맞춘다. 두 저장소를 갱신하는 사이에는 일시적으로 다른 버전을 볼 수 있다. apply는 10초 간격으로 최대 두 번 재시도한다. 후보 등록·교체·복구 작업자는 모두 같은 PostgreSQL DB의 세션 잠금을 사용한다. 작업자 연결이 끊기면 PostgreSQL이 잠금을 해제한다. 전환 시 기존 S3 잠금을 쓰는 작업자를 모두 종료한 뒤 새 버전을 함께 배포한다. 실행 종료 시 해당 실행의 후보만 해제한다.
+아래 결과는 당시의 합성 시험 기록이다. 공용 환경의 현재 배포 상태와 #303 검증은 [재생 자동 실행 안내](replay.md)에서 구분해 확인한다.
 
 ### 2026-12-01 로컬 통합 검증
 

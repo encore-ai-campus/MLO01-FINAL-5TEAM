@@ -1,0 +1,57 @@
+---
+- name: PostgreSQL 대상 OS와 아키텍처 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '24.04'
+      - ansible_facts['distribution_release'] == 'noble'
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: 이 PostgreSQL 패키지 역할은 Ubuntu 24.04 amd64와 systemd를 대상으로 한다.
+
+- name: PostgreSQL 버전과 서비스 계정 확인
+  ansible.builtin.assert:
+    that:
+      - postgresql_major_version | string is match('^[1-9][0-9]+$')
+      - postgresql_version | string is match('^' ~ (postgresql_major_version | string | regex_escape) ~ '\.[0-9]+$')
+      - postgresql_user is match('^[a-z_][a-z0-9_-]*$')
+      - postgresql_group is match('^[a-z_][a-z0-9_-]*$')
+      - postgresql_user != 'root'
+      - postgresql_group != 'root'
+      - postgresql_pgdg_key_fingerprint is match('^[A-F0-9]{40}$')
+      - postgresql_pgdg_key_url is match('^https://')
+      - postgresql_pgdg_repo_url is match('^https://')
+
+# PGDG 패키지의 실행 파일 경로는 패키지 규칙에 고정되어 있다.
+- name: PGDG PostgreSQL 실행 파일 경로 확인
+  ansible.builtin.assert:
+    that: postgresql_bin_dir == '/usr/lib/postgresql/' ~ (postgresql_major_version | string) ~ '/bin'
+    fail_msg: PGDG 패키지 역할의 bin_dir는 /usr/lib/postgresql/<major>/bin이어야 한다. 데이터·설정·로그 경로는 별도로 변경할 수 있다.
+
+- name: PostgreSQL Linux 경로 확인
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('^/[^\s]+$')
+      - not item.startswith('/mnt/')
+      - item not in ['/', '/mnt', '/var', '/var/lib', '/etc', '/opt', '/usr', '/usr/lib', '/home']
+      - "'..' not in item.split('/')"
+    fail_msg: PostgreSQL 경로는 /mnt 아래가 아닌 전용 Linux 절대 경로여야 한다.
+  loop:
+    - "{{ postgresql_data_dir }}"
+    - "{{ postgresql_bin_dir }}"
+    - "{{ postgresql_config_dir }}"
+    - "{{ postgresql_log_dir }}"
+    - "{{ postgresql_pgdg_key_path }}"
+
+- name: 데이터와 설정 경로 분리 확인
+  ansible.builtin.assert:
+    that:
+      - postgresql_data_dir != postgresql_config_dir
+      - postgresql_data_dir != postgresql_log_dir
+      - not postgresql_config_dir.startswith(postgresql_data_dir ~ '/')
+      - not postgresql_log_dir.startswith(postgresql_data_dir ~ '/')
+      - postgresql_config_dir != postgresql_log_dir
+      - not postgresql_config_dir.startswith(postgresql_log_dir ~ '/')
+      - not postgresql_log_dir.startswith(postgresql_config_dir ~ '/')
+    fail_msg: 데이터 안에 설정·로그를 배치할 수 없으며, 설정과 로그 경로도 서로 같거나 중첩될 수 없다.

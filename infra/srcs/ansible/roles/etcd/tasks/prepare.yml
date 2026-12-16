@@ -1,0 +1,64 @@
+---
+# validate 후 호출한다. 주소는 실제 수신 포트와 다른 노드에 알리는 포트를 구분한다.
+- name: etcd 대상 Linux 환경 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '24.04'
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: etcd 배포 대상은 Ubuntu 24.04 amd64·systemd다.
+
+- name: etcd 연결 목록 초기화
+  ansible.builtin.set_fact:
+    etcd_name: "{{ etcd_name }}"
+    etcd_data_dir: "{{ etcd_data_dir }}"
+    etcd_bind_host: "{{ etcd_bind_host }}"
+    etcd_client_port: "{{ etcd_client_port }}"
+    etcd_local_host: "{{ '127.0.0.1' if etcd_bind_host == '0.0.0.0' else etcd_bind_host }}"
+    etcd_advertised_host: "{{ etcd_advertised_host }}"
+    etcd_advertised_client_port: "{{ etcd_advertised_client_port }}"
+    etcd_advertised_peer_port: "{{ etcd_advertised_peer_port }}"
+    etcd_client_endpoints: []
+    etcd_query_endpoints: []
+    etcd_peer_members: []
+    etcd_initial_cluster_entries: []
+
+# 자기 노드는 실제 수신 주소로 조회하고, 다른 노드는 등록된 광고 주소로 조회한다.
+- name: etcd 자기 노드의 내부 접속 주소 준비
+  ansible.builtin.set_fact:
+    etcd_local_client_url: "http://{{ etcd_local_host }}:{{ etcd_client_port }}"
+
+- name: 인벤토리에서 etcd 멤버 주소 생성
+  ansible.builtin.set_fact:
+    etcd_client_endpoints: "{{ etcd_client_endpoints + [etcd_member_client_url] }}"
+    etcd_query_endpoints: "{{ etcd_query_endpoints + [etcd_local_client_url if item == inventory_hostname else etcd_member_client_url] }}"
+    etcd_initial_cluster_entries: "{{ etcd_initial_cluster_entries + [etcd_member_name ~ '=' ~ etcd_member_peer_url] }}"
+    etcd_peer_members: "{{ etcd_peer_members + [{'host': item, 'name': etcd_member_name, 'client_url': etcd_member_client_url, 'peer_url': etcd_member_peer_url, 'data_dir': hostvars[item].etcd_data_dir | default(etcd_data_dir)}] }}"
+  vars:
+    etcd_member_name: "{{ hostvars[item].etcd_name | default(item) }}"
+    etcd_member_address: "{{ hostvars[item].etcd_advertised_host | default(hostvars[item].ansible_host) }}"
+    etcd_member_client_url: "http://{{ etcd_member_address }}:{{ hostvars[item].etcd_advertised_client_port | default(etcd_advertised_client_port) }}"
+    etcd_member_peer_url: "http://{{ etcd_member_address }}:{{ hostvars[item].etcd_advertised_peer_port | default(etcd_advertised_peer_port) }}"
+  loop: "{{ groups[etcd_inventory_group] | sort }}"
+
+- name: 중복된 etcd 이름과 주소 거부
+  ansible.builtin.assert:
+    that:
+      - etcd_peer_members | map(attribute='name') | unique | list | length == 3
+      - etcd_peer_members | map(attribute='peer_url') | unique | list | length == 3
+      - etcd_client_endpoints | unique | list | length == 3
+
+- name: 요청한 etcd 초기 구성 기록 준비
+  ansible.builtin.set_fact:
+    etcd_expected_manifest:
+      schema: 1
+      version: "{{ etcd_version }}"
+      token: "{{ etcd_cluster_token }}"
+      members: "{{ etcd_peer_members }}"
+    etcd_own_client_url: "http://{{ etcd_advertised_host }}:{{ etcd_advertised_client_port }}"
+
+- name: etcd 멤버의 공통 초기 구성 대조
+  ansible.builtin.assert:
+    that: etcd_expected_manifest == hostvars[groups[etcd_inventory_group][0]].etcd_expected_manifest
+    fail_msg: etcd 세 노드의 버전·클러스터 토큰·멤버 목록이 일치해야 한다.

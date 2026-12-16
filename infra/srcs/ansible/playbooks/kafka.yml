@@ -1,0 +1,19 @@
+---
+- name: Kafka KRaft 3대 설치 및 기동
+  hosts: kafka
+  become: true
+  any_errors_fatal: true
+  roles:
+    - kafka
+
+- name: 변경된 브로커 순차 재시작과 클러스터 확인
+  hosts: kafka
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  serial: 1
+  tasks:
+    - name: 전체 브로커 상태 확인 및 변경된 설정 적용
+      ansible.builtin.import_role:
+        name: kafka
+        tasks_from: refresh

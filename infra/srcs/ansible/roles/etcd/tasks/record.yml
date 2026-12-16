@@ -1,0 +1,33 @@
+---
+# 검증만 하는 verify와 달리, 신규 구축 완료 기록을 저장하는 단계다.
+- name: 기록 저장 전 etcd 전체 상태 검사
+  ansible.builtin.import_tasks: health.yml
+
+- name: 기동한 etcd 저장소 확인
+  ansible.builtin.stat:
+    path: "{{ etcd_data_dir }}/member/snap/db"
+    follow: false
+  register: etcd_started_database
+
+- name: etcd 저장소가 실제 일반 파일인지 확인
+  ansible.builtin.assert:
+    that:
+      - etcd_started_database.stat.exists
+      - etcd_started_database.stat.isreg
+      - not etcd_started_database.stat.islnk
+
+- name: 검증된 etcd 초기화 완료 기록 저장
+  ansible.builtin.copy:
+    content: "{{ {'schema': 1, 'name': etcd_name, 'cluster_id': etcd_own_status.Status.header.cluster_id | string, 'member_id': etcd_own_status.Status.header.member_id | string} | to_nice_json }}\n"
+    dest: "{{ etcd_initialized_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: 같은 실행의 후속 검증에서 사용할 etcd 기록 저장
+  ansible.builtin.set_fact:
+    etcd_local_initialized:
+      schema: 1
+      name: "{{ etcd_name }}"
+      cluster_id: "{{ etcd_own_status.Status.header.cluster_id | string }}"
+      member_id: "{{ etcd_own_status.Status.header.member_id | string }}"

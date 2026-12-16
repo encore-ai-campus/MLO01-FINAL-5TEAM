@@ -69,10 +69,10 @@ class CheckWorker:
 
 def start():
     import yaml
-    docs = yaml.safe_load_all(Path("mlops/deploy/airflow/template.yaml").read_text())
+    docs = yaml.safe_load_all(Path("mlops/deploy/airflow/template.yaml").read_text(encoding="utf8"))
     dags = Path(os.environ["AIRFLOW__CORE__DAGS_FOLDER"])
     dags.mkdir(exist_ok=True)
-    (dags / "common_model_template.py").write_text(next(docs)["data"]["common_model_template.py"])
+    (dags / "common_model_template.py").write_text(next(docs)["data"]["common_model_template.py"], encoding="utf8")
     db = Path(os.environ["AIRFLOW_HOME"]) / "airflow.db"
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -119,6 +119,8 @@ def verify():
             if state and state[0] in ("failed", "success"):
                 break
             time.sleep(2)
+        else:
+            raise TimeoutError(f"{dag} run {run_id} did not finish within 300 seconds (state={state})")
         tasks = dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=? AND run_id=? ORDER BY try_number", (dag, run_id)))
         print("AIRFLOW", run_id, state, tasks, flush=True)
         print("AUDIT INPUT", json.dumps(fixture, sort_keys=True), "cutoff", spec["cutoff_utc"], flush=True)

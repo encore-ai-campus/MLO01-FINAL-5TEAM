@@ -1,0 +1,19 @@
+---
+- name: 변경 전 브로커 3대 가용 상태 확인
+  ansible.builtin.import_tasks: health.yml
+
+- name: 현재 프로세스가 시작한 설정과 디스크 설정 대조
+  ansible.builtin.command: sha256sum --check --status /run/kafka/config.sha256
+  register: kafka_config_check
+  changed_when: false
+  failed_when: kafka_config_check.rc not in [0, 1]
+
+- name: 이전 설정으로 실행 중인 브로커 재시작
+  ansible.builtin.systemd_service:
+    name: kafka
+    state: restarted
+  when: kafka_config_check.rc == 1
+
+- name: 재시작한 브로커 재합류 확인
+  ansible.builtin.include_tasks: health.yml
+  when: kafka_config_check.rc == 1

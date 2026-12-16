@@ -1,0 +1,43 @@
+---
+- name: Validate repository settings
+  ansible.builtin.assert:
+    that:
+      - backup_s3_endpoint is match('^https://[^/]+/?$')
+      - backup_s3_bucket | length > 0
+      - backup_retention_full | default(2) | int >= 1
+      - backup_s3_access_key | length > 0
+      - backup_s3_secret_key | length > 0
+  no_log: true
+
+- name: Install pgBackRest from the configured PostgreSQL package repository
+  ansible.builtin.apt:
+    name: pgbackrest
+    state: present
+
+- name: Prepare the pgBackRest configuration directory
+  ansible.builtin.file:
+    path: /etc/pgbackrest
+    state: directory
+    owner: root
+    mode: '0755'
+
+- name: Install repository credentials and local database settings
+  ansible.builtin.template:
+    src: pgbackrest.conf.j2
+    dest: /etc/pgbackrest/team5.conf
+    owner: root
+    group: "{{ postgresql_group }}"
+    mode: '0640'
+  no_log: true
+  diff: false
+
+- name: Verify repository access on every potential primary
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ postgresql_user }}", --, pgbackrest, --config=/etc/pgbackrest/team5.conf, repo-ls]
+  changed_when: false
+
+- name: Install nightly backup program
+  ansible.builtin.template:
+    src: run-backup.sh.j2
+    dest: /usr/local/bin/team5-pg-backup
+    mode: '0755'

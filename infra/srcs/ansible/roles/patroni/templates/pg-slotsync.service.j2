@@ -1,0 +1,17 @@
+[Unit]
+Description=Keep synchronized_standby_slots and failover slots in step with Patroni (standby-slots-sync)
+After=network-online.target {{ patroni_service_name }}.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ postgresql_user }}
+Group={{ postgresql_group }}
+ExecStart=/usr/local/bin/pg-slotsync --every {{ patroni_slotsync_interval }}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

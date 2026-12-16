@@ -1,0 +1,56 @@
+---
+- name: Install Ubuntu Docker Engine without starting the daemon during apt configuration
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+    policy_rc_d: 101
+    fail_on_autoremove: true
+
+- name: Check whether the package supplied the Docker CLI
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+  register: k8s_docker_cli
+
+- name: Install the separate Ubuntu Docker CLI when needed
+  ansible.builtin.apt:
+    name: docker-cli
+    state: present
+    fail_on_autoremove: true
+  when: not k8s_docker_cli.stat.exists
+
+- name: Inspect the Docker daemon's forwarding options
+  ansible.builtin.command: dockerd --help
+  changed_when: false
+  register: k8s_dockerd_help
+
+- name: Preserve forwarding on a new Docker configuration
+  when: "'--ip-forward-no-drop' in k8s_dockerd_help.stdout"
+  block:
+    - name: Prepare the Docker configuration directory
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        mode: '0755'
+
+    - name: Keep Docker from changing the host FORWARD policy
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: |
+          {"ip-forward-no-drop": true}
+        mode: '0644'
+        force: false
+        validate: 'dockerd --validate --config-file=%s'
+
+- name: Enable the control plane Docker daemon
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Verify that the CLI reaches the local Docker daemon
+  ansible.builtin.command: docker --host unix:///var/run/docker.sock version
+  changed_when: false
+  register: k8s_docker_version
+  until: k8s_docker_version.rc == 0
+  retries: 5
+  delay: 2

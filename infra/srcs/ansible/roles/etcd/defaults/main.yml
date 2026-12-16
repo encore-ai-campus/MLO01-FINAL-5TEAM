@@ -1,0 +1,28 @@
+---
+# 버전과 해시는 공식 v3.7.3 Linux amd64 배포 파일 기준이다.
+etcd_inventory_group: etcd
+etcd_version: '3.7.3'
+etcd_download_url: "https://github.com/etcd-io/etcd/releases/download/v{{ etcd_version }}/etcd-v{{ etcd_version }}-linux-amd64.tar.gz"
+etcd_download_checksum: sha256:5dfa9cc3b3ce3b4b491fbcc2057d3daa166bcc6676f743fcd20f8e5760cb9775
+etcd_install_dir: "/opt/etcd-{{ etcd_version }}"
+etcd_cache_dir: /var/cache/etcd
+etcd_config_dir: /etc/etcd
+etcd_data_dir: /var/lib/etcd
+etcd_manifest_file: "{{ etcd_config_dir }}/cluster.json"
+etcd_initialized_file: "{{ etcd_config_dir }}/initialized.json"
+etcd_service_name: etcd
+etcd_user: etcd
+etcd_name: "{{ inventory_hostname }}"
+etcd_cluster_token: null
+etcd_bind_host: 0.0.0.0
+etcd_client_port: 2379
+etcd_peer_port: 2380
+etcd_advertised_host: "{{ ansible_host }}"
+etcd_advertised_client_port: "{{ etcd_client_port }}"
+etcd_advertised_peer_port: "{{ etcd_peer_port }}"
+# 사용자가 선택한 전달 자료의 방식: HTTP, etcd 계정 인증 없음.
+etcd_auth_mode: none
+etcd_start_timeout: 120
+etcd_cli_timeout: 10
+etcd_health_retries: 12
+etcd_health_delay: 5

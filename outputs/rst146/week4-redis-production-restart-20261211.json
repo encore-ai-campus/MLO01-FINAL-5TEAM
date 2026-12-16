@@ -1,0 +1,126 @@
+{
+  "date_kst": "2026-12-11",
+  "run_id": "rehearsal-20261209",
+  "test": "production_saved_state_service_restart",
+  "saved_snapshot_crc_verified": true,
+  "restart_events": [
+    {
+      "event": "shutdown_save_sent",
+      "started_at": "2026-12-10T17:50:54.060742+00:00",
+      "before": [
+        {
+          "db": 0,
+          "saved_keys_matched": 180,
+          "verification_keys": 160,
+          "expirations_verified": 86,
+          "minimum_remaining_ttl_ms": 10105862,
+          "before_server_uptime_seconds": 78294
+        },
+        {
+          "db": 1,
+          "saved_keys_matched": 1,
+          "verification_keys": 0,
+          "expirations_verified": 0,
+          "minimum_remaining_ttl_ms": null,
+          "before_server_uptime_seconds": 78294
+        }
+      ]
+    },
+    {
+      "event": "redis_reachable",
+      "elapsed_s": 0.661
+    },
+    {
+      "event": "both_ready",
+      "elapsed_s": 0.993,
+      "uptime_seconds": 1
+    },
+    {
+      "event": "post_restart_snapshot_comparison",
+      "databases": [
+        {
+          "db": 0,
+          "saved_data_keys": 179,
+          "missing": 0,
+          "extra": 0,
+          "changed_values_or_expiry": 0
+        },
+        {
+          "db": 1,
+          "saved_data_keys": 0,
+          "missing": 0,
+          "extra": 0,
+          "changed_values_or_expiry": 0
+        }
+      ]
+    }
+  ],
+  "api_baseline": [
+    {
+      "candidate_index": 0,
+      "http": 200,
+      "fallback": false,
+      "reason": null,
+      "basis": null,
+      "items": 0,
+      "elapsed_s": 1.066
+    },
+    {
+      "candidate_index": 1,
+      "http": 200,
+      "fallback": false,
+      "reason": null,
+      "basis": null,
+      "items": 0,
+      "elapsed_s": 1.025
+    },
+    {
+      "candidate_index": 2,
+      "http": 200,
+      "fallback": false,
+      "reason": null,
+      "basis": null,
+      "items": 0,
+      "elapsed_s": 0.972
+    }
+  ],
+  "api_post_restart": {
+    "sampled_at": "2026-12-10T17:51:11.967439+00:00",
+    "completed_at": "2026-12-10T17:51:14.444676+00:00",
+    "responses": [
+      {
+        "candidate_index": 0,
+        "http": 200,
+        "fallback": false,
+        "reason": null,
+        "basis": null,
+        "items": 0,
+        "elapsed_s": 1.008
+      },
+      {
+        "candidate_index": 1,
+        "http": 200,
+        "fallback": false,
+        "reason": null,
+        "basis": null,
+        "items": 0,
+        "elapsed_s": 0.993
+      },
+      {
+        "candidate_index": 2,
+        "http": 200,
+        "fallback": false,
+        "reason": null,
+        "basis": null,
+        "items": 0,
+        "elapsed_s": 0.017
+      }
+    ],
+    "confirmed_within_seconds_of_restart_request": 20.384,
+    "first_recovery_moment_sampled": false
+  },
+  "watcher_process_uid": 185,
+  "armed_before_restart": true,
+  "prepared_scope": "frozen saved Redis state with existing independent Delta and Kafka boundary evidence",
+  "data_loss_reconstruction_tested": false
+}

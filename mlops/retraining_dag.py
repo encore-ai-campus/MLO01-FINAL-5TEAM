@@ -164,8 +164,8 @@ def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=Non
         def request():
             run = get_current_context()["dag_run"]
             spec = run.conf
-            if run.run_id != spec["run_id"]:
-                raise ValueError("Trigger the DAG with the frozen replay run ID")
+            if not isinstance(spec, dict) or run.run_id != spec.get("run_id"):
+                raise ValueError("The Airflow run ID must match the ML request's run_id")
             return spec
 
         @task
