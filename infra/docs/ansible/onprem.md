@@ -36,6 +36,8 @@ pgBackRest 백업은 별도로 활성화합니다. [변수 예시](../../srcs/an
 
 ## HAProxy 주 DB 전환 설정 유지
 
+[12월 11일 PostgreSQL 계획 전환 실측 결과](../verification/haproxy-failover.md)에서 쓰기 경로의 설정 근거와 고부하 검증 범위를 확인할 수 있습니다.
+
 일반 프로필(`haproxy_cdc_profile: false`)의 쓰기 포트 5000은 `/primary`를 검사하며, 역할 기본값과 템플릿에 다음 설정을 보관합니다.
 
 ```text

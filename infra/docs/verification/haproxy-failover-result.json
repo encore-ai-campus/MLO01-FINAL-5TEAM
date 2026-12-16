@@ -1,0 +1,121 @@
+{
+  "run_id": "infra02-pg-20261211",
+  "transitions": [
+    {
+      "primary_before": "postgresql-01",
+      "primary_after": "postgresql-02",
+      "switch_http": 200,
+      "request_start_unix_s": 1796987333.8654962,
+      "response_observed_unix_s": 1796987335.9644947,
+      "elapsed_ms": 2098.999,
+      "views": [
+        {
+          "event": 1,
+          "http": 200,
+          "response_end_ms_from_switch_start": -0.45,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 2,
+          "http": 200,
+          "response_end_ms_from_switch_start": 15.483,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 3,
+          "http": 200,
+          "response_end_ms_from_switch_start": 297.378,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 4,
+          "http": 200,
+          "response_end_ms_from_switch_start": 511.673,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 5,
+          "http": 200,
+          "response_end_ms_from_switch_start": 728.98,
+          "prediction_statuses": [
+            "ok"
+          ]
+        }
+      ],
+      "cart": {
+        "first_http": 200,
+        "retry_http": 200,
+        "same_event": true,
+        "replayed": true,
+        "db_actions": 1,
+        "final_quantity": 1
+      }
+    },
+    {
+      "primary_before": "postgresql-02",
+      "primary_after": "postgresql-01",
+      "switch_http": 200,
+      "request_start_unix_s": 1796987406.2742321,
+      "response_observed_unix_s": 1796987408.339317,
+      "elapsed_ms": 2065.085,
+      "views": [
+        {
+          "event": 6,
+          "http": 200,
+          "response_end_ms_from_switch_start": -0.783,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 7,
+          "http": 200,
+          "response_end_ms_from_switch_start": 12.875,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 8,
+          "http": 200,
+          "response_end_ms_from_switch_start": 336.755,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 9,
+          "http": 200,
+          "response_end_ms_from_switch_start": 554.132,
+          "prediction_statuses": [
+            "ok"
+          ]
+        },
+        {
+          "event": 10,
+          "http": 200,
+          "response_end_ms_from_switch_start": 769.915,
+          "prediction_statuses": [
+            "ok"
+          ]
+        }
+      ],
+      "cart": {
+        "first_http": 200,
+        "retry_http": 200,
+        "same_event": true,
+        "replayed": true,
+        "db_actions": 1,
+        "final_quantity": 1
+      }
+    }
+  ]
+}
