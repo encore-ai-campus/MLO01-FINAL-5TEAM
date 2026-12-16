@@ -1,5 +1,6 @@
 """Actual PR149 gate, failed S3 publication retry, and bootstrap-to-clock lifecycle."""
 import json, importlib.util
+import os
 from pathlib import Path
 from types import SimpleNamespace as R
 from datetime import datetime,timedelta,timezone
@@ -13,9 +14,20 @@ from bootstrap_redis import bootstrap
 from reco.replay_status import RedisReplayStatus,prepare_replay_namespace
 from redis_contract import publish_batch_values
 
+access_key = os.getenv('AWS_ACCESS_KEY_ID', '')
+secret_key = os.getenv('AWS_SECRET_ACCESS_KEY', '')
+if not access_key.strip() or not secret_key.strip():
+    raise SystemExit('Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the local S3Mock service.')
+
 out=Path('/results');spark=spark_session(out);spark.conf.set('spark.databricks.delta.snapshotPartitions','2');spark.sparkContext.setLogLevel('ERROR')
 spec=importlib.util.spec_from_file_location('actual_pr149','/pr149/steps.py');mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-s3=boto3.client('s3',endpoint_url='http://data0304-s3:9090',aws_access_key_id='local',aws_secret_access_key='local',region_name='us-east-1')
+s3 = boto3.client(
+    's3',
+    endpoint_url='http://data0304-s3:9090',
+    aws_access_key_id=access_key,
+    aws_secret_access_key=secret_key,
+    region_name='us-east-1',
+)
 c=Redis.from_url('redis://pm141-recovery-redis:6379/0',decode_responses=True)
 report={}
 try:
