@@ -78,3 +78,7 @@
 | [ansible/roles/postgresql/tasks/install.yml](../../srcs/ansible/roles/postgresql/tasks/install.yml) | [경로와 역할](ansible/roles/postgresql/tasks/install.yml.md) |
 | [ansible/roles/postgresql/tasks/main.yml](../../srcs/ansible/roles/postgresql/tasks/main.yml) | [경로와 역할](ansible/roles/postgresql/tasks/main.yml.md) |
 | [ansible/roles/postgresql/tasks/validate.yml](../../srcs/ansible/roles/postgresql/tasks/validate.yml) | [경로와 역할](ansible/roles/postgresql/tasks/validate.yml.md) |
+| [submit-recovery.py](../../srcs/kubernetes/redis-consumer/submit-recovery.py) | [경로와 역할](kubernetes/redis-consumer/submit-recovery.py.md) |
+| [recovery-db0-cronjob.yaml](../../srcs/kubernetes/redis-consumer/recovery-db0-cronjob.yaml) | [경로와 역할](kubernetes/redis-consumer/recovery-db0-cronjob.yaml.md) |
+| [kustomization.yaml](../../srcs/kubernetes/redis-consumer/kustomization.yaml) | [경로와 역할](kubernetes/redis-consumer/kustomization.yaml.md) |
+| [redis-db0-recovery.md](../../srcs/kubernetes/redis-consumer/redis-db0-recovery.md) | [경로와 역할](kubernetes/redis-consumer/redis-db0-recovery.md.md) |

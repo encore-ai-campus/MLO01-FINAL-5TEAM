@@ -1,0 +1,5 @@
+- 경로 `infra/srcs/kubernetes/redis-consumer/submit-recovery.py`
+- 시그니처 `infra/srcs/kubernetes/redis-consumer/submit-recovery.py::api(resource, body=None)`, `infra/srcs/kubernetes/redis-consumer/submit-recovery.py::submit(plan)`
+- 파라미터 resource, body, plan
+- 호출 recover-lost-db0.py --probe, Kubernetes batch/v1 CronJob GET 및 Job POST
+- 기능 승인 검사를 통과한 계획의 SHA-256을 고정하고 동일 이름의 복구 Job 중복 생성을 방지한다.
