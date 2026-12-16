@@ -100,15 +100,42 @@ def _ruff_command() -> list[str]:
     sys.exit("ruff를 찾을 수 없다. 'pip install ruff' 또는 uv를 설치한다.")
 
 
+def parse_errors(found: list[dict]) -> list[str]:
+    """규칙 코드가 없는 진단(문법 오류 등)을 사람이 읽을 문장으로 돌려준다. ruff가 그 파일을 검사하지 못했다는 뜻이다."""
+    return [f"검사 불가 {item['filename']}:{item['location']['row']} {item['message']}"
+            for item in found if not item.get("code")]
+
+
+def tracked_python_files(target: Path) -> list[str]:
+    """대상 폴더 안의 git 추적 .py 파일(아직 추가 안 한 새 파일 포함, .gitignore 제외)을 폴더 기준 경로로 돌려준다.
+    ruff의 기본 제외 폴더(dist, venv, build 등)와 .gitignore 판단에 맡기지 않으려고 목록을 직접 넘긴다."""
+    result = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+         "--", "*.py"], cwd=target, capture_output=True, check=False)
+    if result.returncode != 0:
+        sys.exit(f"git ls-files 실패: {result.stderr.decode('utf-8', 'replace').strip()}")
+    names = result.stdout.decode("utf-8").split("\0")
+    return sorted({name for name in names if name and (target / name).is_file()})
+
+
 def run_ruff(target: Path, rules: tuple[str, ...]) -> list[dict]:
-    command = _ruff_command() + [
-        "check", ".", "--select", ",".join(rules), "--preview", "--ignore-noqa",
+    files = tracked_python_files(target)
+    found: list[dict] = []
+    base = _ruff_command() + [
+        "check", "--select", ",".join(rules), "--preview", "--ignore-noqa",
         "--output-format", "json", "--exit-zero", "--no-cache",
     ]
-    result = subprocess.run(command, cwd=target, capture_output=True, text=True, encoding="utf-8", check=False)
-    if result.returncode != 0:
-        sys.exit(f"ruff 실행 실패: {result.stderr.strip()}")
-    return json.loads(result.stdout or "[]")
+    for start in range(0, len(files), 200):  # 명령줄 길이 제한(Windows)을 넘지 않게 나눠 넘긴다
+        result = subprocess.run(base + ["--"] + files[start:start + 200], cwd=target,
+                                capture_output=True, text=True, encoding="utf-8", check=False)
+        if result.returncode != 0:
+            sys.exit(f"ruff 실행 실패: {result.stderr.strip()}")
+        found += json.loads(result.stdout or "[]")
+    errors = parse_errors(found)
+    if errors:
+        print("\n".join(errors))
+        sys.exit(f"ruff가 읽지 못한 파일이 {len(errors)}건 있다. 문법 오류를 고친 뒤 다시 실행한다")
+    return found
 
 
 def _read(path: Path) -> str:

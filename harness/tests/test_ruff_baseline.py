@@ -1,8 +1,11 @@
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from harness.ruff_baseline import baseline_name, compare, function_at, has_layer_rule, summarize
+from harness.ruff_baseline import (
+    baseline_name, compare, function_at, has_layer_rule, parse_errors, summarize, tracked_python_files,
+)
 
 ROOT = Path("pkg")
 SOURCE = """\
@@ -58,3 +61,22 @@ def test_baseline_name_uses_repo_relative_path(tmp_path):
 def test_layer_rule_only_where_configured():
     assert has_layer_rule("[lint.flake8-tidy-imports.banned-api]\n")
     assert not has_layer_rule("[lint.mccabe]\nmax-complexity = 10\n")
+
+
+def test_diagnostic_without_rule_code_is_a_parse_error():
+    syntax = {"filename": "a.py", "code": None, "location": {"row": 3}, "message": "Expected an expression"}
+    assert parse_errors([syntax, _v("a.py", "C901", 12, 1)]) == ["검사 불가 a.py:3 Expected an expression"]
+    assert parse_errors([_v("a.py", "C901", 12, 1)]) == []
+
+
+def test_tracked_files_include_folders_ruff_skips_by_default_and_korean_names(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    for name in ("dist/a.py", "venv/b.py", "build/c.py", "ok/한글.py", "ignored/d.py", "readme.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x = 1\n", encoding="utf-8")
+    git("add", ".gitignore", "dist", "venv", "build")
+    assert tracked_python_files(tmp_path) == ["build/c.py", "dist/a.py", "ok/한글.py", "venv/b.py"]

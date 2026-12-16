@@ -1,0 +1,290 @@
+# 하네스 검사: dev, main으로 가는 PR에서 코드 모양·계층 검사와 ML 동작 보존 검사를 돈다.
+#
+# 처음 1주일(경고만): 검사가 실패해도 PR 병합을 막지 않는다. 실패하면 실행 요약에 한국어로 이유를 남긴다.
+# 필수로 바꾸는 방법(1주일 뒤):
+#   1) 아래 env의 WARN_ONLY 값을 "true"에서 "false"로 바꾼다(이 파일에서 바꿀 곳은 이 한 줄뿐이다).
+#   2) 저장소 설정의 브랜치 보호 규칙에서 필수 상태 검사에 "하네스 검사"를 추가한다.
+# 경로 필터를 워크플로 앞이 아니라 작업 안에서 적용하는 이유: 앞에서 걸면 해당 파일이 없는 PR에서
+# 검사가 아예 만들어지지 않아, 필수로 바꾼 뒤 그 PR이 영원히 병합 대기 상태가 되기 때문이다.
+
+name: 하네스 검사
+
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]   # edited: 대상 브랜치를 바꾸면 새 병합 결과로 다시 돈다
+
+concurrency:
+  group: harness-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  WARN_ONLY: "true"
+
+jobs:
+  harness:
+    name: 하네스 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: 코드 받기
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: 바뀐 파일로 검사 범위 정하기
+        id: scope
+        shell: bash
+        env:
+          HAS_QUALITY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, '품질 변경') }}
+        run: |
+          # 병합 결과 커밋의 첫 부모가 대상 브랜치이므로, 둘의 차이가 이 PR이 바꾼 파일이다.
+          # 한글 경로가 따옴표와 8진수로 바뀌지 않게 quotepath를 끄고, 이름 변경은 삭제와 추가 두 건으로 받아
+          # 옛 경로도 놓치지 않는다. 경로는 NUL로 구분해 읽는다.
+          git -c core.quotepath=false diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed.z"
+          changed=()
+          while IFS= read -r -d '' file; do changed+=("$file"); done < "$RUNNER_TEMP/changed.z"
+          for file in "${changed[@]}"; do echo "바뀐 파일: $file"; done
+          has() {
+            local file
+            for file in "${changed[@]}"; do
+              if [[ "$file" =~ $1 ]]; then return 0; fi
+            done
+            return 1
+          }
+          all=false
+          if has '^(harness/|\.github/workflows/harness-check\.yml$)'; then all=true; fi
+          ruff_folders=""
+          for folder in web/recommendation_api data-pipeline ml mlops; do
+            if [ "$all" = true ] || has "^${folder}/"; then ruff_folders="$ruff_folders $folder"; fi
+          done
+          # ML 동작 보존 검사가 읽는 저장소 안 폴더: harness/ml_quality/check.py를 실제로 돌려 불러온 모듈의 폴더를
+          # 찾은 결과다(ml, data-pipeline, libs). libs는 ranking_replay가 price_policy를 거쳐
+          # libs/features/product_category.py를 불러온다. check.py가 다른 폴더를 불러오게 되면 여기에 더한다.
+          ml=false
+          if [ "$all" = true ] || has '^(ml|data-pipeline|libs)/'; then ml=true; fi
+          tests=false
+          if [ "$all" = true ]; then tests=true; fi
+          {
+            echo "ruff_folders=${ruff_folders# }"
+            echo "ml=$ml"
+            echo "tests=$tests"
+            echo "quality_label=$HAS_QUALITY_LABEL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 파이썬 준비
+        id: py
+        if: steps.scope.outputs.ruff_folders != '' || steps.scope.outputs.ml == 'true' || steps.scope.outputs.tests == 'true'
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: data-pipeline/requirements.txt
+
+      - name: 도구 설치(ruff)
+        id: setup_ruff
+        if: ${{ steps.py.outcome == 'success' && steps.scope.outputs.ruff_folders != '' }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        run: pip install "ruff==0.17.7" 2>&1 | tee "$RUNNER_TEMP/setup_ruff.log"
+
+      - name: 도구 설치(데이터 파이프라인 의존성)
+        id: setup_deps
+        if: ${{ steps.py.outcome == 'success' && (steps.scope.outputs.ml == 'true' || steps.scope.outputs.tests == 'true') }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        # ML 동작 보존 검사와 하네스 자체 시험에 필요하다.
+        run: pip install -r data-pipeline/requirements.txt pytest 2>&1 | tee "$RUNNER_TEMP/setup_deps.log"
+
+      - name: 규칙 파일 점검
+        id: rules
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        # 표준 라이브러리만 쓰므로 파이썬 준비 단계와 무관하게 돈다.
+        run: python3 harness/rules_check.py 2>&1 | tee "$RUNNER_TEMP/rules.log"
+
+      - name: 품질 변경 보고서 확인
+        id: report
+        if: ${{ !cancelled() && steps.scope.outputs.quality_label == 'true' }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # '품질 변경' 라벨이 있으면 ML 동작 보존 검사를 건너뛰는 대신, check.py report 출력의 첫 줄(제목)이 PR 본문에 있는지 본다.
+          if grep -q '^# ML 품질 변경 보고서' <<< "$PR_BODY"; then
+            echo "PR 본문에 보고서 제목이 있다."
+          else
+            echo "PR 본문에 '# ML 품질 변경 보고서' 제목이 없다."
+            exit 1
+          fi
+
+      - name: 코드 모양·계층 검사
+        id: ruff
+        if: ${{ !cancelled() && steps.scope.outputs.ruff_folders != '' && steps.setup_ruff.outcome == 'success' }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        env:
+          FOLDERS: ${{ steps.scope.outputs.ruff_folders }}
+        run: |
+          failed=0
+          for folder in $FOLDERS; do
+            log="$RUNNER_TEMP/ruff_${folder//\//_}.log"
+            if python harness/ruff_baseline.py check "$folder" 2>&1 | tee "$log"; then
+              echo "ok" > "$log.result"
+            else
+              echo "fail" > "$log.result"; failed=1
+            fi
+          done
+          exit $failed
+
+      - name: ML 동작 보존 검사
+        id: ml
+        if: ${{ !cancelled() && steps.scope.outputs.ml == 'true' && steps.scope.outputs.quality_label != 'true' && steps.setup_deps.outcome == 'success' }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        env:
+          PYTHONPATH: data-pipeline
+        run: python harness/ml_quality/check.py check 2>&1 | tee "$RUNNER_TEMP/ml.log"
+
+      - name: 하네스 자체 시험
+        id: tests
+        if: ${{ !cancelled() && steps.scope.outputs.tests == 'true' && steps.setup_deps.outcome == 'success' }}
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        shell: bash
+        env:
+          PYTHONPATH: data-pipeline
+        run: |
+          failed=0
+          python -m unittest harness.tests.test_ml_quality 2>&1 | tee "$RUNNER_TEMP/tests.log" || failed=1
+          python -m pytest -p no:cacheprovider harness/tests/test_ruff_baseline.py harness/tests/test_rules_check.py 2>&1 | tee -a "$RUNNER_TEMP/tests.log" || failed=1
+          exit $failed
+
+      - name: 실행 요약 남기기
+        if: always()
+        shell: bash
+        env:
+          FOLDERS: ${{ steps.scope.outputs.ruff_folders }}
+          RUFF: ${{ steps.ruff.outcome }}
+          ML: ${{ steps.ml.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          RULES: ${{ steps.rules.outcome }}
+          REPORT: ${{ steps.report.outcome }}
+          PY: ${{ steps.py.outcome }}
+          SETUP_RUFF: ${{ steps.setup_ruff.outcome }}
+          SETUP_DEPS: ${{ steps.setup_deps.outcome }}
+          ML_NEEDED: ${{ steps.scope.outputs.ml }}
+          TESTS_NEEDED: ${{ steps.scope.outputs.tests }}
+          QUALITY_LABEL: ${{ steps.scope.outputs.quality_label }}
+        run: |
+          out="$GITHUB_STEP_SUMMARY"
+          block() { echo '```'; tail -n 40 "$1"; echo '```'; }
+          failures=0
+          echo "## 하네스 검사 결과" >> "$out"
+          if [ "$WARN_ONLY" = "true" ]; then
+            echo "지금은 경고만 띄우는 기간이다. 아래 항목이 실패해도 병합은 막히지 않는다." >> "$out"
+          else
+            echo "필수 검사다. 아래 항목이 실패하면 병합할 수 없다." >> "$out"
+          fi
+          echo >> "$out"
+
+          # 도구 준비가 실패하면 검사는 돌지 않는다. 검사 실패와 구분해 따로 적고, 실패 건수에는 센다.
+          for setup in "파이썬 준비|$PY|" "ruff 설치|$SETUP_RUFF|$RUNNER_TEMP/setup_ruff.log" \
+                       "데이터 파이프라인 의존성 설치|$SETUP_DEPS|$RUNNER_TEMP/setup_deps.log"; do
+            IFS='|' read -r label state log <<< "$setup"
+            if [ "$state" = "failure" ]; then
+              failures=$((failures+1))
+              echo "- 도구 준비($label): **실패**. 이 때문에 아래 일부 검사가 돌지 않았다." >> "$out"
+              echo "  - 조치: 출력을 보고 네트워크나 의존성 문제를 확인한 뒤 실행을 다시 돌린다." >> "$out"
+              if [ -n "$log" ] && [ -e "$log" ]; then echo "" >> "$out"; block "$log" >> "$out"; fi
+              echo >> "$out"
+            fi
+          done
+
+          if [ -z "$FOLDERS" ]; then
+            echo "- 코드 모양·계층 검사: 이 PR이 바꾼 파일 중 검사 대상 폴더가 없어 건너뛰었다." >> "$out"
+          elif [ "$RUFF" = "skipped" ]; then
+            echo "- 코드 모양·계층 검사: 도구 준비가 실패해 실행하지 않았다(검사 결과 없음)." >> "$out"
+          elif [ "$RUFF" = "success" ]; then
+            echo "- 코드 모양·계층 검사: 통과 (검사한 폴더: $FOLDERS)" >> "$out"
+          else
+            failures=$((failures+1))
+            echo "- 코드 모양·계층 검사: **실패**" >> "$out"
+            echo "  - 이유: 기존 위반 목록에 없는 새 위반이 생겼거나, 기존 위반이 더 나빠졌다(함수가 길어지거나 복잡해짐, 계층 규칙 어김)." >> "$out"
+            echo "  - 조치: 해당 함수를 줄이거나 나눈다. 위반을 일부러 받아들이는 경우에만 검토자 승인을 받아 \`python harness/ruff_baseline.py freeze <폴더>\`로 목록을 갱신한다." >> "$out"
+            for result in "$RUNNER_TEMP"/ruff_*.log.result; do
+              [ -e "$result" ] || continue
+              log="${result%.result}"
+              if [ "$(cat "$result")" = "fail" ]; then
+                name="$(basename "$log" .log)"; name="${name#ruff_}"
+                echo "" >> "$out"; echo "폴더 \`$name\`의 검사 출력:" >> "$out"; block "$log" >> "$out"
+              fi
+            done
+          fi
+          echo >> "$out"
+
+          if [ "$ML_NEEDED" != "true" ]; then
+            echo "- ML 동작 보존 검사: 이 PR이 \`ml\`, \`data-pipeline\`, \`libs\`, \`harness\`를 바꾸지 않아 건너뛰었다." >> "$out"
+          elif [ "$QUALITY_LABEL" = "true" ]; then
+            echo "- ML 동작 보존 검사: '품질 변경' 라벨이 있어 건너뛰었다. 대신 아래 보고서 확인을 본다." >> "$out"
+          elif [ "$ML" = "success" ]; then
+            echo "- ML 동작 보존 검사: 통과 (고정 표본의 추천 목록이 기준과 같다)" >> "$out"
+          elif [ "$ML" = "skipped" ]; then
+            echo "- ML 동작 보존 검사: 도구 준비가 실패했거나 실행이 취소되어 실행하지 않았다(검사 결과 없음)." >> "$out"
+          else
+            failures=$((failures+1))
+            echo "- ML 동작 보존 검사: **실패**" >> "$out"
+            echo "  - 이유: 고정 표본의 추천 목록이 기준과 달라졌거나, 학습 구간이 평가 구간과 겹쳤거나, 추천 함수가 표본의 기준 시각이 아닌 관계 스냅숏을 썼다. 동작을 바꾸지 않으려던 변경이라면 의도하지 않은 동작 변경이 들어간 것이다." >> "$out"
+            echo "  - 조치: 추천 결과가 바뀌지 않게 고친다. 추천 품질을 일부러 바꾸는 PR이면 '품질 변경' 라벨을 붙이고 \`python harness/ml_quality/check.py report\`의 평가 보고서로 담당자가 판단한다." >> "$out"
+            echo "" >> "$out"; block "$RUNNER_TEMP/ml.log" >> "$out"
+          fi
+          echo >> "$out"
+
+          if [ "$QUALITY_LABEL" = "true" ]; then
+            if [ "$REPORT" = "success" ]; then
+              echo "- 품질 변경 보고서: PR 본문에 있다. 평가 보고서를 보고 담당자가 판단한다." >> "$out"
+            else
+              failures=$((failures+1))
+              echo "- 품질 변경 보고서: **없음**" >> "$out"
+              echo "  - 이유: '품질 변경' 라벨이 있는데 PR 본문에 \`# ML 품질 변경 보고서\` 제목이 없다." >> "$out"
+              echo "  - 조치: \`python harness/ml_quality/check.py report\`의 출력을 PR 본문에 붙인다." >> "$out"
+            fi
+            echo >> "$out"
+          fi
+
+          if [ "$RULES" = "failure" ]; then
+            failures=$((failures+1))
+            echo "- 규칙 파일 점검: **경고**" >> "$out"
+            echo "  - 이유: 규칙 파일에 적힌 경로가 없거나, AGENTS.md가 없는 코드 폴더가 있거나, 규칙 파일이 너무 크다." >> "$out"
+            echo "  - 조치: 출력의 줄마다 해당 파일이나 폴더를 고친다." >> "$out"
+            echo "" >> "$out"; block "$RUNNER_TEMP/rules.log" >> "$out"
+          elif [ "$RULES" = "success" ]; then
+            echo "- 규칙 파일 점검: 통과" >> "$out"
+          fi
+          echo >> "$out"
+
+          if [ "$TESTS_NEEDED" = "true" ]; then
+            if [ "$TESTS" = "skipped" ]; then
+              echo "- 하네스 자체 시험: 도구 준비가 실패했거나 실행이 취소되어 실행하지 않았다(검사 결과 없음)." >> "$out"
+            elif [ "$TESTS" = "success" ]; then
+              echo "- 하네스 자체 시험: 통과" >> "$out"
+            else
+              failures=$((failures+1))
+              echo "- 하네스 자체 시험: **실패**" >> "$out"
+              echo "  - 이유: 하네스 파일을 바꾼 결과 검사 도구의 시험이 깨졌다. 검사 도구가 잘못 동작할 수 있다." >> "$out"
+              echo "  - 조치: 출력의 실패한 시험을 보고 하네스 코드나 시험을 고친다." >> "$out"
+              echo "" >> "$out"; block "$RUNNER_TEMP/tests.log" >> "$out"
+            fi
+          fi
+
+          if [ "$failures" -gt 0 ] && [ "$WARN_ONLY" = "true" ]; then
+            echo "::warning title=하네스 검사::${failures}개 항목(검사 또는 도구 준비)이 실패했다. 경고 기간이라 병합은 막지 않는다. 실행 요약을 확인한다."
+          fi

@@ -1,0 +1,9 @@
+# 하네스(에이전트 규칙과 검사 기준)를 바꾸는 PR은 PM 승인을 받는다.
+# 이 파일이 효력을 가지려면 dev 브랜치 규칙에서 "코드 담당자 검토 필수"를 켜야 한다(팀 합의 뒤).
+/harness/ @Ducks-Lee
+/.github/ @Ducks-Lee
+/.agents/ @Ducks-Lee
+/CLAUDE.md @Ducks-Lee
+**/AGENTS.md @Ducks-Lee
+**/CLAUDE.md @Ducks-Lee
+**/ruff.toml @Ducks-Lee

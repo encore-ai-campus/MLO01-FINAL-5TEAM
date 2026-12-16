@@ -24,6 +24,20 @@ max-statements = 50
 "prometheus_client".msg = "calculation file: move metrics export to a connection file"
 "httpx".msg = "calculation file: move HTTP calls to a connection file"
 "requests".msg = "calculation file: move HTTP calls to a connection file"
+"confluent_kafka".msg = "calculation file: move Kafka access to a connection file"
+"kafka".msg = "calculation file: move Kafka access to a connection file"
+"aiokafka".msg = "calculation file: move Kafka access to a connection file"
+"sqlite3".msg = "calculation file: move database access to a connection file"
+"sqlalchemy".msg = "calculation file: move database access to a connection file"
+"asyncpg".msg = "calculation file: move PostgreSQL access to a connection file"
+"pymysql".msg = "calculation file: move database access to a connection file"
+"pymongo".msg = "calculation file: move database access to a connection file"
+"socket".msg = "calculation file: move network access to a connection file"
+"urllib3".msg = "calculation file: move HTTP calls to a connection file"
+"aiohttp".msg = "calculation file: move HTTP calls to a connection file"
+"websockets".msg = "calculation file: move network access to a connection file"
+"grpc".msg = "calculation file: move network access to a connection file"
+"subprocess".msg = "calculation file: move OS calls to a connection file"
 "http.client".msg = "calculation file: move HTTP calls to a connection file"
 "urllib.request".msg = "calculation file: move HTTP calls to a connection file"
 "web.recommendation_api".msg = "calculation file: import sibling files by plain module name"
@@ -50,6 +64,8 @@ ban-relative-imports = "all"
 
 [lint.per-file-ignores]
 # Connection files (and tests) may import anything.
+# Known gap: ruff's banned-api matches whole module names only (no wildcard such as "test_*"), so a calculation
+# file that imports a test_*.py module (which may import connection libraries) is not caught by this rule.
 "./test_*.py" = ["TID251"]
 "./bundle_storage.py" = ["TID251"]
 "./conversion_model.py" = ["TID251"]

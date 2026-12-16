@@ -132,6 +132,60 @@ class CurrentCodeTest(unittest.TestCase):
             result = _quiet(check.evaluate, path)
         self.assertTrue(any("평가 시작 시각" in p for p in check.problems_without_baseline(result)))
 
+    def test_snapshot_matching_expected_cutoff_passes(self):
+        self.assertEqual(check.snapshot_problems(100, [(100, "a", "a"), (100, "b", "b")]), [])
+
+    def test_snapshot_at_other_cutoff_fails(self):
+        problems = check.snapshot_problems(100, [(100, "a", "a"), (101, "b", "b")])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("101", problems[0])
+
+    def test_snapshot_hash_that_differs_from_rebuilt_fails(self):
+        problems = check.snapshot_problems(100, [(100, "a", "x"), (100, "b", "b")])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1건", problems[0])
+
+    def test_baseline_made_from_other_sample_or_requests_is_rejected(self):
+        result = {"sample_sha256": "s", "rankings": BASE}
+        self.assertEqual(check.sample_mismatch({"sample_sha256": "s", "rankings": BASE}, result), [])
+        self.assertTrue(check.sample_mismatch({"sample_sha256": "other", "rankings": BASE}, result))
+        self.assertTrue(check.sample_mismatch({"sample_sha256": "s", "rankings": {"r1": [1]}}, result))
+        self.assertTrue(check.sample_mismatch({"sample_sha256": "s"}, result))
+
+    def test_report_refuses_changed_sample_without_scoring(self):
+        result = {"sample_sha256": "new", "rankings": BASE}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(check, "score_rankings") as score:
+            code = check._report(result, {"sample_sha256": "old", "rankings": BASE})
+        self.assertEqual(code, 1)
+        score.assert_not_called()
+        self.assertIn("고정 표본", out.getvalue())
+        self.assertNotIn("# ML 품질 변경 보고서", out.getvalue())
+
+    def test_report_runs_on_unchanged_sample_with_changed_rankings(self):
+        baseline = json.loads(check.BASELINE.read_text(encoding="utf-8"))
+        result = _quiet(check.evaluate)
+        result["rankings"] = {rid: list(reversed(items)) for rid, items in result["rankings"].items()}
+        result["scored"] = check.score_rankings(result["sample"], result["rankings"])
+        result["metrics"] = check.mean_metrics(result["scored"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check._report(result, baseline)
+        self.assertIn("# ML 품질 변경 보고서", out.getvalue())
+
+    def test_replay_using_a_later_snapshot_is_caught(self):
+        check._import_team_code()
+        from ml.rec_model import ranking_replay
+        original = ranking_replay.snapshot
+
+        def one_second_later(database, config, output, receipt, cutoff):
+            return original(database, config, output, receipt, cutoff + 1)
+
+        with patch.object(ranking_replay, "snapshot", one_second_later):
+            result = _quiet(check.evaluate)
+        self.assertTrue(result["snapshot_problems"])
+        self.assertTrue(check.problems_without_baseline(result))
+
     def test_degraded_ranking_is_caught(self):
         check._import_team_code()
         from ml.rec_model import ranking_replay

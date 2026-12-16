@@ -15,10 +15,10 @@
 
 ## 2. 명령
 
-이 폴더에서 실행한다.
+명령마다 괄호에 실행 위치를 적었다.
 
 - 계층·코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check web/recommendation_api`
-- 테스트(이 폴더에서): `python -m pytest -q`
+- 테스트(`web/recommendation_api` 폴더에서): `python -m pytest -q`
 
 ## 3. 이 폴더의 규칙
 
