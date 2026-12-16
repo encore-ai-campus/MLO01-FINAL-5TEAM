@@ -84,7 +84,9 @@ Kubernetes 데이터는 **Explore → Prometheus**에서 `up{job="worker-resourc
 
 ## Discord 이벤트 알림
 
-알림 작업은 파드 생성·삭제, 컨테이너 오류와 종료 사유, HPA 목표 복제 수 변경을 Discord에 보냅니다. `default` 네임스페이스의 `cloudflared` 로그에서 Quick Tunnel 주소가 바뀌면 `/store/`의 정상 응답을 확인한 뒤 새 주소를 알립니다. 설치 시 이미 존재하는 파드는 생성 알림에서 제외합니다. 관측한 이벤트와 전송 대기 메시지는 `team5-discord-notifier-state` ConfigMap에 기록합니다.
+`K8s 운영`은 컨테이너 오류와 종료 사유, HPA 목표 복제 수 변경을 Discord에 보냅니다. 파드 오류 메시지에는 워크로드 이름, 대상 파드와 `kubectl describe pod` 명령이 포함됩니다. 파드 생성·삭제는 Kubernetes 이벤트에서 확인합니다. `default` 네임스페이스의 `cloudflared` 로그에서 Quick Tunnel 주소가 바뀌면 `/store/`의 정상 응답을 확인한 뒤 새 주소를 알립니다. 관측한 이벤트와 전송 대기 메시지는 `team5-discord-notifier-state` ConfigMap에 기록합니다.
+
+예측 요청 처리 경보의 Discord 제목과 본문은 [운영 Alertmanager 설정](../../srcs/kubernetes/prometheus/alertmanager-discord.yaml)에 있습니다. 기존 Alertmanager가 설치된 클러스터에서 이 ConfigMap을 적용하고, 설정 파일이 갱신되면 Alertmanager의 설정을 다시 읽습니다. 알림 규칙과 수신 주소는 각각 Prometheus 및 기존 Secret에서 관리합니다.
 
 운영 웹훅 주소는 관리자가 접근할 수 있는 로컬 파일로 준비합니다. `infra/`에서 실행합니다.
 
