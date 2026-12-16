@@ -1,0 +1,11 @@
+# Use with compose.yaml. Provide the certificate chain and key for the backup endpoint.
+services:
+  backup-s3:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on: [rustfs]
+    ports: ["9443:9443"]
+    volumes:
+      - ./backup-s3.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${BACKUP_TLS_CERT:?set certificate path}:/etc/nginx/backup.crt:ro
+      - ${BACKUP_TLS_KEY:?set key path}:/etc/nginx/backup.key:ro

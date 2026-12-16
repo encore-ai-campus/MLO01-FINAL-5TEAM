@@ -1,0 +1,73 @@
+---
+# bootstrap.dcs는 최초에만 쓰인다. 재실행에서는 현재 DCS 설정과 비교 후 PATCH한다.
+- name: 현재 동적 설정 조회
+  ansible.builtin.uri:
+    url: "{{ patroni_leader_api }}/config"
+    return_content: true
+  register: patroni_current_dynamic
+  changed_when: false
+  run_once: true
+
+# 공유 메모리 한도를 줄일 때는 Primary를 먼저 재시작해야 Standby도 낮출 수 있다.
+- name: 중단 후 재실행도 구분할 수 있도록 실제 SQL 한도 조회
+  ansible.builtin.command:
+    argv:
+      - "{{ postgresql_bin_dir }}/psql"
+      - -XAt
+      - -h
+      - "{{ postgresql_local_host }}"
+      - -p
+      - "{{ postgresql_port | string }}"
+      - -U
+      - "{{ postgresql_superuser }}"
+      - -d
+      - postgres
+      - -c
+      - "SELECT json_object_agg(name, setting::int) FROM pg_settings WHERE name IN ('max_connections','max_prepared_transactions','max_locks_per_transaction','max_wal_senders','max_worker_processes');"
+  environment:
+    PGPASSWORD: "{{ postgresql_superuser_password }}"
+    PGSSLMODE: disable
+  register: patroni_running_limits_sql
+  changed_when: false
+  no_log: true
+
+- name: 실제 SQL 한도 보존
+  ansible.builtin.set_fact:
+    patroni_running_limits: "{{ patroni_running_limits_sql.stdout | from_json }}"
+
+- name: 공유 메모리 한도의 증감 분류
+  ansible.builtin.set_fact:
+    patroni_limits_increased: []
+    patroni_limits_decreased: []
+  run_once: true
+
+- name: 이전 값과 요청한 공유 메모리 한도 비교
+  ansible.builtin.set_fact:
+    patroni_limits_increased: "{{ patroni_limits_increased + ([item.1] if patroni_dynamic_config.postgresql.parameters[item.1] | int > hostvars[item.0].patroni_running_limits[item.1] | int else []) }}"
+    patroni_limits_decreased: "{{ patroni_limits_decreased + ([item.1] if patroni_dynamic_config.postgresql.parameters[item.1] | int < hostvars[item.0].patroni_running_limits[item.1] | int else []) }}"
+  loop: "{{ groups[postgresql_inventory_group] | product(['max_connections', 'max_prepared_transactions', 'max_locks_per_transaction', 'max_wal_senders', 'max_worker_processes']) | list }}"
+  when:
+    - item.1 in patroni_dynamic_config.postgresql.parameters
+  run_once: true
+
+- name: 반대 순서가 필요한 한도의 동시 증감 거부
+  ansible.builtin.assert:
+    that: patroni_limits_increased | length == 0 or patroni_limits_decreased | length == 0
+    fail_msg: 공유 메모리 한도의 증가와 감소는 재시작 순서가 다르다. 두 번의 별도 설정 적용으로 나눠야 한다.
+  run_once: true
+
+- name: 이번 적용의 재시작 순서 보존
+  ansible.builtin.set_fact:
+    patroni_primary_first: "{{ patroni_limits_decreased | length > 0 }}"
+  run_once: true
+
+- name: 달라진 관리 대상 동적 설정 적용
+  ansible.builtin.uri:
+    url: "{{ patroni_leader_api }}/config"
+    method: PATCH
+    body_format: json
+    body: "{{ patroni_dynamic_config }}"
+    status_code: 200
+  when: patroni_current_dynamic.json | combine(patroni_dynamic_config, recursive=true) != patroni_current_dynamic.json
+  changed_when: true
+  run_once: true

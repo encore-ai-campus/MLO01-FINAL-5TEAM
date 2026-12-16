@@ -1,0 +1,54 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: event-replay
+spec:
+  # A fresh producer starts reading the input from the beginning.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: event-replay
+    spec:
+      imagePullSecrets:
+        - name: team5-dockerhub
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: producer
+          image: seonghyeonjo2/final-project:spark-stream-v1
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "-m", "reco.replay_parquet"]
+          args:
+            - /input/events.parquet
+            - --kafka-bootstrap
+            - $(KAFKA_BOOTSTRAP_SERVERS)
+            - --kafka-topic
+            - $(ACTION_TOPIC)
+            - --kafka-user-key
+            - --kafka-in-flight
+            - "256"
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+            - name: RUN_ID
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: RUN_ID}
+            - name: ACTION_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: ACTION_TOPIC}
+            - name: DATA06_REPLAY_SPEED
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: DATA06_REPLAY_SPEED}
+          resources:
+            requests: {cpu: "1", memory: 256Mi}
+          volumeMounts:
+            - name: source
+              mountPath: /input/events.parquet
+              subPathExpr: releases/$(RUN_ID)/workload.parquet
+              readOnly: true
+      volumes:
+        - name: source
+          persistentVolumeClaim:
+            claimName: delta-state
+            readOnly: true

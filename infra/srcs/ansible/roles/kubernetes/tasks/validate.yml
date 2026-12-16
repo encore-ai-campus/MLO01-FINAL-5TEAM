@@ -1,0 +1,67 @@
+---
+- name: Require one control plane and the full set of distinct workers
+  vars:
+    masters: "{{ groups['controlplane'] | default([]) }}"
+    workers: "{{ groups['workers'] | default([]) }}"
+    nodes: "{{ masters + workers }}"
+    data_hosts: "{{ groups.get('postgresql', []) + groups.get('kafka', []) + groups.get('redis_servers', []) }}"
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - masters | length == 1 and workers | length > 0
+      - masters | intersect(workers) | length == 0
+      - nodes | intersect(data_hosts) | length == 0
+      - nodes | difference(ansible_play_hosts_all) | length == 0
+      - nodes | map('extract', hostvars, 'ansible_host') | unique | length == nodes | length
+    fail_msg: Use the complete controlplane and workers inventory; use --syntax-check for an offline check.
+  run_once: true
+
+- name: Verify the target OS and inventory address
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_release == 'noble'
+      - ansible_host in ansible_facts.all_ipv4_addresses
+      - ansible_facts.hostname == (expected_hostname | default(inventory_hostname))
+    fail_msg: Check the guest OS, interface address and expected_hostname for {{ inventory_hostname }}.
+
+- name: Record the Kubernetes node name
+  ansible.builtin.set_fact:
+    k8s_node_name: "{{ k8s_node_name | default(expected_hostname | default(inventory_hostname)) }}"
+
+- name: Require unique Kubernetes node names
+  vars:
+    nodes: "{{ groups['controlplane'] + groups['workers'] }}"
+  ansible.builtin.assert:
+    that:
+      - nodes | map('extract', hostvars, 'k8s_node_name') | unique | length == nodes | length
+  run_once: true
+
+- name: Read local IPv4 interface networks
+  ansible.builtin.command: ip -j -4 address show
+  register: k8s_ip_addresses
+  changed_when: false
+
+- name: Check the pod and Service CIDRs against each other, local networks and reserved ranges
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import ipaddress, json, sys
+        pod, service = (ipaddress.IPv4Network(cidr) for cidr in sys.argv[1:3])
+        reserved = [ipaddress.IPv4Network(cidr) for cidr in json.loads(sys.argv[3])]
+        # Calico creates routes/interfaces in the pod network on an existing member.
+        for interface in json.load(sys.stdin):
+            if interface["ifname"].startswith(("cali", "vxlan.calico", "tunl0", "kube-ipvs0")):
+                continue
+            for address in interface["addr_info"]:
+                reserved.append(ipaddress.IPv4Interface(f"{address['local']}/{address['prefixlen']}").network)
+        for candidate, others in ((pod, [service] + reserved), (service, reserved)):
+            for other in others:
+                if candidate.overlaps(other):
+                    sys.exit(f"Address ranges overlap: {candidate} and {other}")
+      - "{{ k8s_pod_cidr }}"
+      - "{{ k8s_service_cidr }}"
+      - "{{ k8s_reserved_cidrs | to_json }}"
+    stdin: "{{ k8s_ip_addresses.stdout }}"
+  changed_when: false

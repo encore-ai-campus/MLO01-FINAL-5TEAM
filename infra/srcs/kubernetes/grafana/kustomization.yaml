@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kube-system
+resources:
+  - components.yaml
+configMapGenerator:
+  - name: grafana-dashboards
+    files:
+      - dashboards/overview.json
+      - dashboards/onprem.json
+      - dashboards/app-groups.json
+      - dashboards/aws.json
+      - dashboards/vms.json
+      - dashboards/vm-detail.json
+      - dashboards/workloads.json

@@ -1,0 +1,306 @@
+{
+  "uid": "team5-infra-app-groups",
+  "title": "On-Premises · 그룹별 앱 라벨",
+  "tags": [
+    "team5",
+    "on-premises"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "${workload}",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(team5:pod_workload:info{workload=~\"${workload:regex}\"})",
+          "legendFormat": "파드 수",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(team5:pod_container_cpu:cores{workload=~\"${workload:regex}\"}) or vector(-1)",
+          "legendFormat": "CPU 합계",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(team5:pod_container_memory:bytes{workload=~\"${workload:regex}\"}) or vector(-1)",
+          "legendFormat": "메모리 합계",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "noValue": "수집 없음",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 40
+              },
+              {
+                "color": "red",
+                "value": 60
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "수집 없음",
+                  "color": "gray"
+                }
+              }
+            }
+          ],
+          "links": [
+            {
+              "title": "이 라벨의 파드 상세",
+              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-workload=${workload:percentencode}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "파드 수"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU 합계"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: 코어"
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "메모리 합계"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "min",
+                "value": null
+              },
+              {
+                "id": "max",
+                "value": null
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 24
+        }
+      },
+      "id": 1,
+      "repeat": "workload",
+      "repeatDirection": "h",
+      "maxPerRow": 3,
+      "description": "같은 앱 라벨의 파드 수와 CPU·메모리 합계입니다. 값을 누르면 해당 파드 목록으로 이동합니다.",
+      "links": [
+        {
+          "title": "이 라벨의 파드 상세",
+          "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-workload=${workload:percentencode}"
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "custom",
+        "name": "group",
+        "label": "서비스 그룹",
+        "query": "쇼핑몰 : cloudflared|frontend|backend|cart-worker|frontend-migrate,모니터링 : grafana|prometheus|process-exporter|kube-state-metrics,클러스터 기반 : calico-kube-controllers|calico-node|calico-typha|csi-node-driver,미분류 : unlabeled,전체 앱 : .*",
+        "options": [
+          {
+            "text": "쇼핑몰",
+            "value": "cloudflared|frontend|backend|cart-worker|frontend-migrate",
+            "selected": true
+          },
+          {
+            "text": "모니터링",
+            "value": "grafana|prometheus|process-exporter|kube-state-metrics",
+            "selected": false
+          },
+          {
+            "text": "클러스터 기반",
+            "value": "calico-kube-controllers|calico-node|calico-typha|csi-node-driver",
+            "selected": false
+          },
+          {
+            "text": "미분류",
+            "value": "unlabeled",
+            "selected": false
+          },
+          {
+            "text": "전체 앱",
+            "value": ".*",
+            "selected": false
+          }
+        ],
+        "current": {
+          "text": "쇼핑몰",
+          "value": "cloudflared|frontend|backend|cart-worker|frontend-migrate"
+        },
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "type": "query",
+        "name": "workload",
+        "label": "앱 라벨",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(team5:pod_workload:info{workload=~\"${group:raw}\"}, workload)",
+        "definition": "label_values(team5:pod_workload:info{workload=~\"${group:raw}\"}, workload)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "On-Premises 그룹",
+      "type": "link",
+      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s"
+    }
+  ],
+  "description": "서비스 그룹에 속한 앱 라벨을 선택해 파드 상세를 확인합니다."
+}

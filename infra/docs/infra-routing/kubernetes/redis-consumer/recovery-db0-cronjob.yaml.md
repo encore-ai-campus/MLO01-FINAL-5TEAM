@@ -1,0 +1,5 @@
+- 경로 `infra/srcs/kubernetes/redis-consumer/recovery-db0-cronjob.yaml`
+- 시그니처 CronJob redis-db0-recovery, redis-db0-rebuild-template, ServiceAccount, Role, RoleBinding
+- 파라미터 schedule, suspend, PLAN_SHA256, DATA06_REDIS_URL, redis-consumer-run
+- 호출 submit-recovery.py, recover-lost-db0.py --probe 및 --scheduled
+- 기능 매분 확인하는 파드와 복구 전용 Job 자원을 분리한다.

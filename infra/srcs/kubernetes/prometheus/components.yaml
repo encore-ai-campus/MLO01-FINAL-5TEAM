@@ -1,0 +1,249 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: team5-prometheus-kubelet
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: team5-prometheus-kubelet
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: team5-prometheus-kubelet
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-process-exporter-discovery
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-process-exporter-discovery
+  namespace: kube-system
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus-process-exporter-discovery
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: kube-system
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    rule_files:
+      - /etc/prometheus/workload-rules.yml
+    scrape_configs:
+      - job_name: onprem-vm
+        params:
+          collect[]: [cpu, meminfo]
+        static_configs:
+          - targets: ['192.168.0.228:9100']
+            labels: {service: kubernetes-nodes, host: control-plane}
+          - targets: ['192.168.0.229:9100']
+            labels: {service: kubernetes-nodes, host: k8s-01}
+          - targets: ['192.168.0.230:9100']
+            labels: {service: kubernetes-nodes, host: k8s-02}
+          - targets: ['192.168.0.231:9100']
+            labels: {service: kubernetes-nodes, host: k8s-03}
+          - targets: ['192.168.0.232:9100']
+            labels: {service: kubernetes-nodes, host: k8s-04}
+          - targets: ['192.168.0.233:9100']
+            labels: {service: redis, host: redis}
+          - targets: ['192.168.0.234:9100']
+            labels: {service: postgresql, host: postgresql-01}
+          - targets: ['192.168.0.235:9100']
+            labels: {service: postgresql, host: postgresql-02}
+          - targets: ['192.168.0.236:9100']
+            labels: {service: postgresql, host: postgresql-03}
+          - targets: ['192.168.0.237:9100']
+            labels: {service: kafka, host: kafka-01}
+          - targets: ['192.168.0.238:9100']
+            labels: {service: kafka, host: kafka-02}
+          - targets: ['192.168.0.239:9100']
+            labels: {service: kafka, host: kafka-03}
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: 'node_cpu_seconds_total|node_memory_(MemTotal|MemAvailable)_bytes'
+            action: keep
+      - job_name: pod-metadata
+        static_configs:
+          - targets: ['kube-state-metrics.kube-system.svc:8080']
+      - job_name: worker-resource
+        scheme: https
+        metrics_path: /metrics/resource
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_labelpresent_node_role_kubernetes_io_control_plane]
+            regex: "true"
+            action: drop
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes
+            action: keep
+          - source_labels: [container]
+            regex: '(|POD)'
+            action: drop
+      - job_name: worker-process
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [kube-system]
+            selectors:
+              - role: pod
+                label: app=process-exporter
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_phase, __meta_kubernetes_pod_container_port_name]
+            regex: 'Running;metrics'
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+        metric_relabel_configs:
+          - source_labels: [__name__, memtype]
+            regex: 'namedprocess_namegroup_(cpu_seconds_total|num_procs);|namedprocess_namegroup_memory_bytes;resident'
+            action: keep
+  workload-rules.yml: |
+    groups:
+      - name: onprem-monitoring
+        interval: 15s
+        rules:
+          - record: team5:pod_workload:info
+            expr: |
+              max by (namespace, pod, workload) (
+                label_replace(kube_pod_labels{job="pod-metadata",label_app_kubernetes_io_name!=""}, "workload", "$1", "label_app_kubernetes_io_name", "(.+)")
+                or on (namespace, pod)
+                label_replace(kube_pod_labels{job="pod-metadata",label_app!=""}, "workload", "$1", "label_app", "(.+)")
+                or on (namespace, pod)
+                label_replace(kube_pod_info{job="pod-metadata"}, "workload", "unlabeled", "pod", ".+")
+              )
+          - record: team5:pod_container_cpu:cores
+            expr: |
+              rate(container_cpu_usage_seconds_total{job="worker-resource"}[2m])
+              * on (namespace, pod) group_left(workload) team5:pod_workload:info
+          - record: team5:pod_container_memory:bytes
+            expr: |
+              container_memory_working_set_bytes{job="worker-resource"}
+              * on (namespace, pod) group_left(workload) team5:pod_workload:info
+          - record: team5:vm_cpu:cores
+            expr: |
+              sum by (service, host) (1 - rate(node_cpu_seconds_total{job="onprem-vm",mode="idle"}[2m]))
+              and on (service, host) (up{job="onprem-vm"} == 1)
+          - record: team5:vm_memory:bytes
+            expr: |
+              sum by (service, host) (node_memory_MemTotal_bytes{job="onprem-vm"} - node_memory_MemAvailable_bytes{job="onprem-vm"})
+              and on (service, host) (up{job="onprem-vm"} == 1)
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: kube-system
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: kube-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      securityContext:
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.16.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.size=4GB
+          ports:
+            - name: http
+              containerPort: 9090
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: kube-system
+spec:
+  type: ClusterIP
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

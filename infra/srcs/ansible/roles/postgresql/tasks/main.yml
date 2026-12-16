@@ -1,0 +1,10 @@
+---
+# DB 초기화·복제·기동은 Patroni가 맡는다. 이 역할은 패키지와 경로만 준비한다.
+- name: PostgreSQL 패키지 입력 확인
+  ansible.builtin.import_tasks: validate.yml
+
+- name: 기존 PostgreSQL 패키지와 배포판 클러스터 확인
+  ansible.builtin.import_tasks: inspect.yml
+
+- name: 검사한 대상에 PostgreSQL 패키지와 경로 준비
+  ansible.builtin.import_tasks: install.yml

@@ -1,0 +1,28 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListRehearsalFallback",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::team5-shop-test",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "fallback/rehearsal-20261210",
+            "fallback/rehearsal-20261210/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "PublishRehearsalFallback",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261210/*"
+    }
+  ]
+}

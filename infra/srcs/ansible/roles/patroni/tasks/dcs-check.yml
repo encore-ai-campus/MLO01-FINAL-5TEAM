@@ -1,0 +1,31 @@
+---
+# 상태를 저장하는 etcd까지 새로 만들어진 경우 기존 DB를 새 클러스터로 채택하지 않는다.
+- name: Patroni 범위의 기존 etcd 키 조회
+  ansible.builtin.uri:
+    url: "http://{{ patroni_dcs_query_endpoint }}/v3/kv/range"
+    method: POST
+    body_format: json
+    body:
+      key: "{{ (patroni_namespace | regex_replace('/+$', '') ~ '/' ~ patroni_cluster_name ~ '/') | b64encode }}"
+      range_end: "{{ (patroni_namespace | regex_replace('/+$', '') ~ '/' ~ patroni_cluster_name ~ '0') | b64encode }}"
+    return_content: true
+  register: patroni_scope_keys
+  changed_when: false
+  run_once: true
+
+- name: DCS 초기화 식별값과 로컬 DB 식별값 준비
+  ansible.builtin.set_fact:
+    patroni_dcs_initialize: "{{ patroni_scope_keys.json.kvs | default([]) | selectattr('key', 'equalto', (patroni_namespace | regex_replace('/+$', '') ~ '/' ~ patroni_cluster_name ~ '/initialize') | b64encode) | map(attribute='value') | map('b64decode') | list }}"
+    patroni_existing_system_ids: "{{ groups[postgresql_inventory_group] | map('extract', hostvars, 'patroni_existing_system_id') | reject('equalto', '') | unique | list }}"
+  run_once: true
+
+- name: DCS와 기존 로컬 기록의 소유 관계 확인
+  ansible.builtin.assert:
+    that:
+      - patroni_scope_keys.json.kvs | default([]) | length == 0 or (groups[postgresql_inventory_group] | map('extract', hostvars, 'patroni_had_manifest') | select('equalto', false) | list | length == 0)
+      - groups[postgresql_inventory_group] | map('extract', hostvars, 'patroni_had_database') | select('equalto', true) | list | length == 0 or patroni_scope_keys.json.kvs | default([]) | length > 0
+      - patroni_existing_system_ids | length <= 1
+      - patroni_existing_system_ids | length == 0 or patroni_dcs_initialize == patroni_existing_system_ids
+      - patroni_dcs_initialize | length == 0 or patroni_dcs_initialize == patroni_existing_system_ids
+    fail_msg: 기존 DCS 또는 DB만 남아 있다. 일반 신규 구축 대신 클러스터 복구·이전 절차를 수행해야 한다.
+  run_once: true

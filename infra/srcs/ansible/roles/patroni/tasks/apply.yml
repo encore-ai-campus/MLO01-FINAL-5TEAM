@@ -1,0 +1,66 @@
+---
+# 상위 파일이 설정 증감에 따라 역할 순서를 정하고 각각 serial: 1로 호출한다.
+- name: 순차 적용 실행 조건 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_play_batch | length == 1
+      - patroni_restart_role in ['replica', 'primary']
+
+- name: 설정 반영 후 노드 상태 조회
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/patroni"
+    return_content: true
+  register: patroni_before_restart
+  changed_when: false
+
+- name: 재시작할 노드의 현재 역할 확인
+  ansible.builtin.set_fact:
+    patroni_restart_this_node: "{{ patroni_before_restart.json.pending_restart | default(false) and patroni_before_restart.json.role == patroni_restart_role }}"
+
+- name: 재시작 전 세 노드 상태 확인
+  ansible.builtin.include_tasks: health.yml
+  when: patroni_restart_this_node
+
+# Primary의 한도 감소 WAL을 Standby가 재생하기 전에 재시작하면 Patroni가 예전 한도를 유지한다.
+- name: Standby가 감소한 공유 메모리 한도의 WAL을 반영할 때까지 대기
+  ansible.builtin.command:
+    argv: ["{{ postgresql_bin_dir }}/pg_controldata", -D, "{{ postgresql_data_dir }}"]
+  environment:
+    LC_ALL: C
+  vars:
+    patroni_control_names:
+      max_connections: max_connections
+      max_worker_processes: max_worker_processes
+      max_wal_senders: max_wal_senders
+      max_prepared_transactions: max_prepared_xacts
+      max_locks_per_transaction: max_locks_per_xact
+  register: patroni_replica_control
+  until: >-
+    patroni_replica_control.rc == 0 and
+    (patroni_replica_control.stdout | regex_findall(patroni_control_names[item] ~ ' setting:\s+([0-9]+)') | first | int)
+    <= patroni_dynamic_config.postgresql.parameters[item] | int
+  retries: "{{ patroni_health_retries }}"
+  delay: "{{ patroni_health_delay }}"
+  loop: "{{ patroni_limits_decreased | unique | list }}"
+  changed_when: false
+  when:
+    - patroni_restart_this_node
+    - patroni_restart_role == 'replica'
+    - patroni_primary_first
+
+- name: 현재 역할과 재시작 필요 여부를 다시 확인하며 PostgreSQL 재시작
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/restart"
+    method: POST
+    body_format: json
+    body:
+      role: "{{ patroni_restart_role }}"
+      restart_pending: true
+    status_code: 200
+    timeout: 120
+  changed_when: true
+  when: patroni_restart_this_node
+
+- name: 다음 노드 처리 전 클러스터 복구 확인
+  ansible.builtin.include_tasks: health.yml
+  when: patroni_restart_this_node

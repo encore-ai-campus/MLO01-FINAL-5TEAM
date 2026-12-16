@@ -1,0 +1,19 @@
+---
+- name: Load PostgreSQL credentials for this On-Premises run
+  hosts: postgresql
+  gather_facts: false
+  vars_prompt:
+    - name: onprem_db_admin_password
+      prompt: "PostgreSQL admin password"
+      private: true
+    - name: onprem_db_replication_password
+      prompt: "PostgreSQL replication password (different from admin)"
+      private: true
+  tasks:
+    - name: Set credentials for the database plays
+      ansible.builtin.set_fact:
+        postgresql_superuser_password: "{{ onprem_db_admin_password }}"
+        postgresql_replication_password: "{{ onprem_db_replication_password }}"
+      no_log: true
+
+- ansible.builtin.import_playbook: postgresql.yml

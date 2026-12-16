@@ -1,0 +1,22 @@
+---
+# 이 진입점은 설치·설정 변경·서비스 재시작을 하지 않는다.
+- name: HAProxy 서비스 실행 상태 조회
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ haproxy_service_name }}.service"]
+  register: haproxy_running
+  changed_when: false
+  check_mode: false
+  failed_when: haproxy_running.rc != 0 or haproxy_running.stdout | trim != 'active'
+
+- name: 현재 HAProxy 설정 구문 확인
+  ansible.builtin.command:
+    argv: ["{{ haproxy_binary }}", -c, -f, "{{ haproxy_config_file }}"]
+  changed_when: false
+  check_mode: false
+
+- name: HAProxy 읽기·쓰기 수신 확인
+  ansible.builtin.wait_for:
+    host: "{{ '127.0.0.1' if haproxy_bind_host == '0.0.0.0' else haproxy_bind_host }}"
+    port: "{{ item }}"
+    timeout: "{{ haproxy_start_timeout }}"
+  loop: ["{{ haproxy_rw_port }}", "{{ haproxy_ro_port }}"]

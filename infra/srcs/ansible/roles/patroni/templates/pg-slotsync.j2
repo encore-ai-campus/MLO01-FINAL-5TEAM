@@ -1,0 +1,5 @@
+#!/bin/bash
+set -a
+. {{ (patroni_config_dir ~ '/slotsync.env') | quote }}
+set +a
+exec /usr/local/bin/standby-slots-sync "$@"

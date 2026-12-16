@@ -1,0 +1,140 @@
+---
+# validate·inspect와 상위 데이터 보호 검사를 통과한 뒤 호출한다.
+- name: PostgreSQL 패키지 검사 선행 여부 확인
+  ansible.builtin.assert:
+    that: postgresql_missing_packages is defined
+
+- name: 저장소 준비 도구와 PostgreSQL 공통 관리 패키지 설치
+  ansible.builtin.apt:
+    name: [ca-certificates, gnupg, postgresql-common]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+    policy_rc_d: 101
+    fail_on_autoremove: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
+
+# 서버 패키지의 postinst가 main을 만들기 전에 설정한다. initdb는 Patroni만 실행한다.
+- name: 배포판 기본 PostgreSQL 클러스터 자동 생성 비활성화
+  ansible.builtin.lineinfile:
+    path: /etc/postgresql-common/createcluster.conf
+    regexp: '^\s*#?\s*create_main_cluster\s*='
+    line: create_main_cluster = false
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: PGDG 서명 키 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ postgresql_pgdg_key_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: 공식 PGDG 서명 키 가져오기
+  ansible.builtin.get_url:
+    url: "{{ postgresql_pgdg_key_url }}"
+    dest: "{{ postgresql_pgdg_key_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: PGDG 키 지문 조회
+  ansible.builtin.command:
+    argv: [gpg, --batch, --show-keys, --with-colons, --fingerprint, "{{ postgresql_pgdg_key_path }}"]
+  register: postgresql_pgdg_key_info
+  changed_when: false
+  check_mode: false
+
+- name: 공식 PGDG 서명 키 지문 확인
+  ansible.builtin.assert:
+    that: "('fpr:::::::::' ~ postgresql_pgdg_key_fingerprint ~ ':') in postgresql_pgdg_key_info.stdout_lines"
+
+- name: 서명 키를 한정한 PGDG 저장소 구성
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pgdg.sources
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Ansible PostgreSQL 역할이 관리하는 저장소다.
+      Types: deb
+      URIs: {{ postgresql_pgdg_repo_url }}
+      Suites: noble-pgdg
+      Architectures: amd64
+      Components: main
+      Signed-By: {{ postgresql_pgdg_key_path }}
+  register: postgresql_pgdg_source
+
+- name: PGDG 패키지 목록 갱신
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: "{{ 0 if postgresql_pgdg_source.changed else 3600 }}"
+    lock_timeout: 300
+
+# 기존의 같은 판은 유지한다. 새로 설치하는 패키지에만 요청 판의 배포판 리비전을 선택한다.
+- name: 없는 PostgreSQL 서버·클라이언트를 지정한 판으로 설치
+  ansible.builtin.apt:
+    name: "{{ postgresql_missing_packages | map('regex_replace', '$', '=' ~ postgresql_version ~ '-*') | list }}"
+    state: present
+    policy_rc_d: 101
+    lock_timeout: 300
+    install_recommends: false
+    allow_downgrade: false
+    fail_on_autoremove: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
+  when: postgresql_missing_packages | length > 0
+
+- name: PostgreSQL 바이너리 버전 조회
+  ansible.builtin.command:
+    argv: ["{{ postgresql_bin_dir }}/postgres", --version]
+  register: postgresql_installed_version
+  changed_when: false
+  check_mode: false
+
+- name: 설치한 PostgreSQL 판 확인
+  ansible.builtin.assert:
+    that: postgresql_installed_version.stdout is search('^postgres \(PostgreSQL\) ' ~ (postgresql_version | regex_escape) ~ '(?:\s|$)')
+
+- name: 배포판 PostgreSQL 서비스 자동 기동 차단
+  ansible.builtin.systemd_service:
+    name: postgresql.service
+    enabled: false
+    masked: true
+    state: stopped
+
+- name: PostgreSQL 실행 그룹 준비
+  ansible.builtin.group:
+    name: "{{ postgresql_group }}"
+    system: true
+
+- name: PostgreSQL 실행 사용자 준비
+  ansible.builtin.user:
+    name: "{{ postgresql_user }}"
+    group: "{{ postgresql_group }}"
+    system: true
+    shell: /bin/bash
+    home: /var/lib/postgresql
+    create_home: false
+
+- name: PostgreSQL 데이터·설정·로그 경로 준비
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ postgresql_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ postgresql_data_dir }}", owner: "{{ postgresql_user }}", mode: '0700'}
+    # Patroni 역할과 같은 권한을 유지해 재실행 중 설정·pgpass 접근을 끊지 않는다.
+    - {path: "{{ postgresql_config_dir }}", owner: "{{ postgresql_user }}", mode: '0700'}
+    - {path: "{{ postgresql_log_dir }}", owner: "{{ postgresql_user }}", mode: '0750'}
+  loop_control:
+    label: "{{ item.path }}"

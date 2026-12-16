@@ -1,0 +1,17 @@
+apiVersion: operator.tigera.io/v1
+kind: Installation
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/managed-by: team5-ansible
+spec:
+  variant: Calico
+  cni:
+    type: Calico
+  calicoNetwork:
+    linuxDataplane: Iptables
+    bgp: Disabled
+    nodeAddressAutodetectionV4:
+      kubernetes: NodeInternalIP
+    # Kubernetes treats ipPools as one field. Preserve defaults added by Tigera.
+    ipPools: {{ [calico_live_pool | combine(calico_desired_pool)] | to_json }}

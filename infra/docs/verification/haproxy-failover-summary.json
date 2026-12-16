@@ -1,0 +1,25 @@
+{
+  "run_id": "infra02-pg-20261211",
+  "replay_speed": 2,
+  "transition_counts": 2,
+  "web_events": 10,
+  "events_during_transition": 8,
+  "baseline_events": 2,
+  "prediction_missing": 0,
+  "prediction_duplicates": 0,
+  "predictions_not_ok": 0,
+  "cart_trials": 2,
+  "cart_final_quantities": [
+    1,
+    1
+  ],
+  "feedback_published": 10,
+  "failed_topic_records": 0,
+  "pool_timeout_warnings": 1,
+  "high_load_false_positive_tested": false,
+  "source_sha256": {
+    "week4-isolated-pg-retry-20261211.json": "8619ee977a7ea6f5a5ef90f37759c200f06f19a0e12765c5c8db073f7a462232",
+    "week4-isolated-pg-retry-summary-20261211.json": "efb265319758d349bcfc7ad49312015e044e64f21f392aa18d9915926dd0be62",
+    "week4-isolated-pg-retry-api-20261211.log": "fd13327c62cddf5c49902f421f576286f8a3fe87b6df686e0b788b5706ac6279"
+  }
+}

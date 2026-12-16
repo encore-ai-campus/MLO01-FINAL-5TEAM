@@ -1,0 +1,28 @@
+4 objects imported automatically (use -v 2 for details).
+
+{"event": "baseline", "time": "2026-12-11T01:45:09.694+09:00", "http": 200, "fallback": false, "reason": null, "basis": "personalized", "items": 0, "recommendations": 0, "elapsed": 1.073}
+{"event": "redis_pause_started", "time": "2026-12-11T01:45:09.697+09:00", "duration_seconds": 60}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:10.709+09:00", "after": 1.013, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.012}
+{"event": "first_fallback", "time": "2026-12-11T01:45:10.710+09:00", "after": 1.013, "reason": "redis_timeout"}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:13.524+09:00", "after": 3.827, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.014}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:16.335+09:00", "after": 6.639, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.011}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:19.150+09:00", "after": 9.453, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.014}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:21.969+09:00", "after": 12.273, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.018}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:24.782+09:00", "after": 15.086, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.012}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:27.618+09:00", "after": 17.922, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.036}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:30.432+09:00", "after": 20.735, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.013}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:33.243+09:00", "after": 23.547, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.011}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:36.061+09:00", "after": 26.364, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.016}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:38.878+09:00", "after": 29.182, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.017}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:41.708+09:00", "after": 32.011, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.029}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:44.521+09:00", "after": 34.824, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.013}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:47.355+09:00", "after": 37.658, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.034}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:50.167+09:00", "after": 40.471, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.012}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:52.987+09:00", "after": 43.29, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.019}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:55.804+09:00", "after": 46.108, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.017}
+{"event": "recommendation_probe", "time": "2026-12-11T01:45:58.614+09:00", "after": 48.918, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.01}
+{"event": "recommendation_probe", "time": "2026-12-11T01:46:01.428+09:00", "after": 51.731, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.013}
+{"event": "recommendation_probe", "time": "2026-12-11T01:46:04.244+09:00", "after": 54.548, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.016}
+{"event": "recommendation_probe", "time": "2026-12-11T01:46:07.064+09:00", "after": 57.368, "http": 200, "fallback": true, "reason": "redis_timeout", "basis": null, "items": 10, "recommendations": 10, "elapsed": 1.019}
+{"event": "recommendation_probe", "time": "2026-12-11T01:46:10.826+09:00", "after": 61.13, "http": 200, "fallback": false, "reason": null, "basis": "personalized", "items": 0, "recommendations": 0, "elapsed": 1.961}
+{"event": "final_redis_state", "time": "2026-12-11T01:46:10.833+09:00", "same_process": true, "same_recovery_marker": true, "same_clock": true, "fallback_after": 1.013, "personalized_after": 61.13}
