@@ -590,7 +590,7 @@
 ### 5.1 화면 API: `POST /api/screen/coupon/`
 
 - **허용 화면:** `home`, `list`, `cart` (`detail` 화면 호출 시 `403` 거부)
-- **화면 호출 규칙:** `home`·`list` 화면은 반영 확인 후 추천과 쿠폰을 모두 조회하고, `cart` 화면은 쿠폰만 조회하며, `detail` 화면은 쿠폰을 조회하지 않습니다.
+- **화면 호출 규칙:** `list` 화면은 진입 즉시 인기 목록을 요청합니다. 반영 확인 결과가 `applied`이면 `home` 화면은 개인화 추천과 쿠폰을 조회하고, `list`·`cart` 화면은 쿠폰만 조회합니다. `detail` 화면은 쿠폰을 조회하지 않습니다.
 - **요청 쿠키·헤더:** `deskroom_session`, `web_session_id`, `X-CSRFToken`, `X-Recommendation-Context`, `X-Action-Checkpoint`, `X-Coupon-Context`(`coupon_token`, 최대 4096자)
 - **CSRF 갱신:** CSRF 검증 실패 시 `403`(`{"error": "...", "code": "csrf_rejected"}`)을 반환하며, 브라우저는 `GET /api/screen/csrf/`에 `X-Web-Session: web-<web_session_id>` 헤더를 실어 CSRF 쿠키를 1회 갱신 후 재시도합니다.
 - **응답 (`HTTP 200`):** `{"prediction_id": "<uuid>" | null}`
