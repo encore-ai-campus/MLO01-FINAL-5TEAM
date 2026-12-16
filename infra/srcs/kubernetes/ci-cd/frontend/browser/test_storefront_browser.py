@@ -10,7 +10,8 @@ from playwright.sync_api import Error, expect, sync_playwright
 
 BASE_URL = "http://web:8080"
 CATALOG_URL = "/store/?at=2019-11-03T12:00:00Z"
-PRODUCT_PATH = "/store/products/900101/"
+PRODUCT_ID = "900101"
+PRODUCT_PATH = f"/store/products/{PRODUCT_ID}/"
 RESULTS = Path("/results")
 REQUIRED_ASSETS = {
     "/static/storefront.css",
@@ -54,10 +55,11 @@ def check_storefront(page):
         form.get_by_role("button", name="적용").click()
     assert filtered.value.status == 200, "Applying the category filter must return HTTP 200"
     expect(products).to_have_count(1)
-    product = products.filter(has=page.get_by_role("link", name=re.compile(r"#900101")))
+    product = page.locator(f'.product-grid-item[data-product-id="{PRODUCT_ID}"]')
     expect(product).to_be_visible()
+    expect(product.get_by_role("heading")).to_have_text(re.compile(r"\S"))
     expect(product.locator(".product-price")).to_contain_text("1,200")
-    print("The category filter displayed only product #900101 at 1,200.")
+    print(f"The category filter displayed only product #{PRODUCT_ID} at 1,200.")
 
     with page.expect_response(lambda response: (
         response.request.is_navigation_request() and urlsplit(response.url).path == PRODUCT_PATH
@@ -68,7 +70,7 @@ def check_storefront(page):
     expect(page.locator("#detail-title")).to_be_visible()
     expect(page.locator(".detail-final-price")).to_contain_text("1,200")
     page.wait_for_load_state("load")
-    print("Clicking product #900101 loaded its detail and the same price.")
+    print(f"Clicking product #{PRODUCT_ID} loaded its detail and the same price.")
 
 
 def main():
