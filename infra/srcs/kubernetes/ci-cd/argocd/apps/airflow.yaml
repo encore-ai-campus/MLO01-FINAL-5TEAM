@@ -25,6 +25,10 @@ spec:
       name: airflow-training
       namespace: default
       jsonPointers:
+        - /data/REPLAY_RUN_ID
+        - /data/REPLAY_FIRST_CUTOFF_UTC
+        - /data/REPLAY_INTERVAL_HOURS
+        - /data/ML_REQUIRE_CUTOFF_MANIFESTS
         - /data/ML_SHARED_QUALITY_CHECKER_ROOT
         - /data/ML_RECOMMENDATION_INPUT_MANIFEST
         - /data/ML_RECOMMENDATION_INPUT_SHA256
