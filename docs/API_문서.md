@@ -5,6 +5,7 @@
 | 대상 서비스 | 전자상거래 실시간 상품 추천 및 구매 전환 예측 서비스 |
 | 관련 요구사항 | 추천·구매 전환 예측 API, 노출·클릭·예측 기록, 저장소 장애 대응, 쿠폰 안내 |
 | 기준일 | 2026-12-11 (`dev` `699a3c2c84ff3321960e1e4cd52a847d3be87370` 코드 대조) |
+| 추천 화면 개정 | 2026-12-17 · 추천 요청·가격·반영 확인은 `dev` [`f20b8ff`](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/tree/f20b8ff), 추천 이유 표시는 [PR #330](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/330) 기준 |
 
 ---
 
@@ -53,6 +54,7 @@
   - 서명된 문맥의 화면이 `list`이면 `X-Recommendation-Mode` 헤더가 없어도 항상 인기 목록 모드(`popular_only: true`, `screen_requested_popular`)로 요청합니다.
   - 내부 응답의 `screen_session_id`와 `screen_writer_run_id`는 제거합니다. 요청에 `raw_session_id`가 있고 내부 응답에 두 값이 모두 있을 때만 HMAC-SHA256 기반 `session_scope`를 추가합니다.
   - `raw_session_id`가 있는 웹 요청이면 `items`와 `recent_viewed_products`에 카탈로그 표시 정보(`label`, `category_display`, `category_icon`, `category_code`, `category_id`, `price`, `price_unit`)를 채워 반환합니다.
+  - 화면 서버는 로그인 여부와 관계없이 유효한 브라우저 세션 값으로 `raw_session_id`를 구성합니다. 분석에 동의한 일반 계정만 내부 추천 요청에 `user_id`를 추가합니다. 비로그인·분석 미동의·동의 정보 누락·팀 시험 계정도 브라우저 세션 기준으로 개인화할 수 있습니다. 로그인 세션 만료·삭제 요청·계정 조회 실패로 실시간 추천을 허용할 수 없는 경우에는 홈에서 인기 목록만 요청합니다.
 
 #### 정상 처리 응답 (`HTTP 200`, 화면 API)
 
@@ -66,13 +68,28 @@
 | `fallback_reason` | `string` (조건부) | 대체 추천·상세 `unavailable`의 사유 유지. 정상 응답에는 없을 수 있음 |
 | `session_scope` | `string` (조건부) | 요청의 `raw_session_id`와 내부 응답의 `screen_session_id`·`screen_writer_run_id`가 모두 있을 때 추가. 조건 불충족 시 생략 |
 | `recommendations` | `string[]` | 추천 상품 ID 목록 유지. 홈 인기 영역에서는 표시 가능한 가격으로 걸러진 목록 |
-| `items` | `object[]` | 기존 순위·근거 필드를 유지하고 `item_id` 및 표시 정보를 채운 추천 카드 |
+| `recommendation_basis` | `string` (조건부) | 홈 개인화 응답은 `"personalized"`. 인기 목록·상세 추천에 이 값이 있다고 가정하지 않음 |
+| `items` | `object[]` | `item_id`로 상품을 연결하고 순위와 표시 정보를 제공. 홈 개인화는 `reason`, `personalization_sources`, `related_product_ids`를 유지 |
 | `recent_viewed_products` | `object[]` | 내부의 상품 ID 목록을 최근 조회 카드 목록으로 변환. 원본 앞 20개에서 중복 ID 제거 |
 | `screen_session_id`, `screen_writer_run_id` | 반환하지 않음 | Django가 제거하는 내부 식별자 |
 
 - **표시 정보:** `label`, `category_display`, `category_icon`, `category_code`, `category_id`, `price`(`number | null`), `price_unit`. 카탈로그를 조회할 수 없으면 내부 응답 메타데이터로 보완합니다.
 - **최근 조회 카드:** 식별자는 `id`이며, 위 표시 정보 외에 `category`, `brand`, `brand_display`, `source_price`, `historical` 등을 포함합니다. 추천 카드의 `item_id`와 구분합니다.
 - **빈 문맥 호출:** `raw_session_id`가 없으면 카드 변환과 `session_scope` 추가를 하지 않습니다. 이때 `recent_viewed_products`의 존재 여부·형식은 내부 응답을 따릅니다.
+
+#### 홈에서 추천 이유를 표시하는 조건
+
+홈 개인화 응답(`is_fallback=false`, `recommendation_basis="personalized"`)에서는 `recommendations` 순서대로 `items[].item_id`가 같은 상품을 찾습니다. 아래에서 처음 성립한 조건의 문구와 `reason`이 정확히 일치할 때만 해당 카드에 한 줄을 표시합니다. `personalization_sources` 배열의 순서는 우선순위에 영향을 주지 않습니다.
+
+| 우선순위 | 상품별 근거 | 표시 문구 |
+|---|---|---|
+| 1 | `personalization_sources`에 `session_interest` 포함 | 이번 세션에서 관심을 보인 상품 |
+| 2 | `personalization_sources`에 `prior_visit_interest` 포함 | 이전 세션에서 관심을 보인 상품 |
+| 3 | `personalization_sources`에 `cf` 포함, `related_product_ids`에 유효한 기준 상품 ID가 하나 이상 있음 | 최근 관심 상품과 함께 관심받은 상품 |
+
+- 근거가 유효해도 문구가 누락되거나 일치하지 않으면 상품만 표시합니다. 개인화 근거 자체가 없으면 해당 카드를 홈 개인화 줄에서 제외합니다.
+- 인기 상품·최근 본 상품·상세 추천·대기 시간 초과로 복원한 직전 목록에는 이 문구를 붙이지 않습니다. 카드 그림은 기존 표시 정보로 화면에서 그릴 수 있으며 이미지 URL을 별도로 요청할 필요가 없습니다.
+- 실제 화면에 처음 보인 추천 카드마다 노출을 기록합니다. 클릭은 같은 `impression_id`에 연결합니다. 추천 이유와 그림은 노출·클릭 전송 본문에 추가하지 않습니다. 최근 본 상품은 추천 노출·클릭 대상에서 제외합니다.
 
 다음은 표시 정보가 채워진 정상 화면 응답의 **주요 필드 발췌 예시**입니다. 설명용 값이며, 모델·피처 버전 등 나머지 내부 응답 필드는 생략했습니다.
 
@@ -81,6 +98,7 @@
   "request_id": "8e17b959-a57d-4d2a-9f11-5ec5327336eb",
   "status": "ok",
   "is_fallback": false,
+  "recommendation_basis": "personalized",
   "session_scope": "b7f2c1a04d9e8f1234567890abcdef1234567890abcdef1234567890abcdef12",
   "recommendations": ["1004856"],
   "items": [
@@ -88,6 +106,9 @@
       "item_id": "1004856",
       "rank": 1,
       "reason": "최근 관심 상품과 함께 관심받은 상품",
+      "personalization_sources": ["cf"],
+      "related_product_ids": ["1004767"],
+      "brand": "samsung",
       "label": "samsung · 스마트폰",
       "category_display": "스마트폰",
       "category_icon": "category-icons/device-mobile.svg",
@@ -196,8 +217,9 @@
 | `occurred_at` | `string` | 세션 마지막 행동 시각 |
 | `session` | `object` | `{"as_of": str, "available_at": str}` |
 
-- **`items[]` 필드:** `item_id`, `rank`, `reason`, `personalization_sources`(근거 목록: `"session_interest"`, `"prior_visit_interest"`, `"cf"`), `related_product_ids`(관련 기준 상품 ID 배열), `brand`, `category`, `price`(원본 가격 `0`은 `null`). `reason`은 `"이번 세션에서 관심을 보인 상품"`, `"이전 세션에서 관심을 보인 상품"`, `"최근 관심 상품과 함께 관심받은 상품"`, `"최근 구매 인기 상품"`, `"추천 정보가 부족해 상품 목록에서 보충"` 5종 중 하나입니다.
-- **홈 개인화 근거 필터 및 빈 목록 규칙:** `source == "web"`이면서 `raw_session_id`가 있고 `page`가 `"home"`(또는 `"list"` 직접 호출)이면 이번 세션 관심(`session_interest`), 이전 세션 관심(`prior_visit_interest`), 함께 관심받은 관계(`cf`) 중 하나라도 근거가 있는 상품만 남기고 `recommendation_basis: "personalized"`를 반환합니다. 근거 있는 상품이 없으면 인기 대체 추천으로 넘기지 않고 `status: "ok"`, `is_fallback: false`, `recommendations: []`, `items: []`을 반환합니다.
+- **상품별 필드**는 `item_id`, `rank`, `reason`, `personalization_sources`, `related_product_ids`, `brand`, `category`, `price`입니다. 개인화 추천은 2.1절의 세 가지 이유를 사용합니다. 일반 순위(`ranked`)에서는 "최근 구매 인기 상품"과 "추천 정보가 부족해 상품 목록에서 보충"도 반환할 수 있습니다.
+- **개인화 선별**은 `source="web"`이고 `raw_session_id`가 있는 홈 또는 내부 API의 목록 개인화 요청에 적용합니다. 2.1절의 근거가 있는 상품 중 재생 시각까지 가장 최근에 관측한 가격이 유한한 양수인 상품만 남깁니다. 가격이 0이거나 없으면 과거 가격을 대신 쓰지 않습니다. 기존 순서대로 뒤 후보에서 채워 요청 한도 내 최대 10개를 반환하고 순위를 1부터 다시 매깁니다. `candidate_count`는 가격 필터 적용 전 모델 입력 후보 수입니다.
+- **정상 빈 목록**은 근거 또는 가격 조건을 충족하는 상품이 하나도 없는 경우입니다. `status="ok"`, `is_fallback=false`, `recommendation_basis="personalized"`, `recommendations=[]`, `items=[]`를 반환합니다. 홈 인기 줄은 독립적으로 유지합니다. 서명된 목록 화면은 2.1절에 따라 항상 인기 목록을 요청합니다.
 - **조건부 응답 필드:** 비재생 `raw_session_id` 요청에는 내부용 `screen_session_id`·`screen_writer_run_id`가 포함되며(Django가 제거 후 `session_scope`로 변환), `source == "replay"`에는 `session_id`·`feature_record`가 포함됩니다.
 - **순위 선택 파일 검증 규칙:** 모델 묶음 안의 `serving-selection.json`을 우선 읽고, 고정된 배포 버전 및 같은 묶음의 `ranking-comparison.json` 체크섬을 대조합니다. 이 파일이 없는 예전 모델에 한해서만 `REC_RANKING_SELECTION_FILE`·`REC_RANKING_SELECTION_SHA256` 호환 경로를 사용하며, 고정된 모델 버전이 `REC_LEGACY_SELECTION_MODEL_VERSION`과 일치해야 합니다. 묶음 안의 선택 파일이 잘못됐으면 환경 변수 경로로 우회하지 않고 로드를 거부합니다. 따라서 환경 변수만 바꿔 묶음에 포함된 순위 선택을 덮어쓸 수 없습니다. 검증된 선택에 따라 `keep_rules`(`ranking_mode: "cart_recent_purchase_popularity"`, `ranker_version: null`) 또는 `recommend_hybrid`(`ranking_mode: "protected_interest_then_lightgbm"`)로 응답합니다. 파일 누락·체크섬/모델/정책/상품 관계 테이블 불일치 시 새 묶음 로드를 거부하고, 초기 기동 실패 시 `bundle_unavailable` 대체 추천과 모델 버전 조회 `503`을 반환합니다(갱신 중 실패 시 직전 검증 묶음 유지).
 
@@ -233,7 +255,7 @@
       "related_product_ids": ["1004767"],
       "brand": "samsung",
       "category": "electronics.smartphone",
-      "price": null
+      "price": 130.76
     }
   ],
   "recent_viewed_products": ["1004767"],
@@ -315,7 +337,7 @@
 | `current_product_id` | `integer` (`1..2^63-1`) | 필수 | 기준 상품 ID |
 | `raw_session_id` | `string` (`^web-<uuid4>$`) | 필수 | 브라우저 원본 세션 키 |
 | `last_purchase_position` | `object \| null` | 선택(기본 `null`) | 마지막 구매 Kafka 위치 |
-| `user_id` | `string \| null` | 선택(기본 `null`) | 로그인한 사용자 ID |
+| `user_id` | `string \| null` | 선택(기본 `null`) | 화면 요청은 2.1절의 계정 식별 조건 적용 |
 | `excluded_ids` | `integer[]` | 선택(기본 `[]`) | 추가 제외 상품 ID 목록 |
 | `limit` | `integer` (`1..10`) | 선택(기본 `10`) | 반환 개수 |
 | `replay_status` | `string \| null` | 선택 | 재생 시계 상태 |
@@ -340,6 +362,7 @@
   - `ranking_mode`는 `"item_neighbors"`, `feature_revision`·`feature_as_of_at`·`interest_day_revisions`·`interest7d_as_of_at`는 `null`, `feature_read_at`은 `replay_at`입니다.
   - `items[]`에는 `item_id`, `category_code`, `category_id`, `category`, `brand`, `price`, `rank`, `score`(관계 유사도)가 담깁니다.
   - 30일 이내 브라우저·사용자 구매 이력, `excluded_ids`, 현재 상품(`current_product_id`)은 제외하고, SQL 실행 중 새 구매가 생겼는지 응답 직전 한 번 더 확인합니다.
+  - 재생 시각까지 최신 가격이 유한한 양수인 이웃만 남겨 관계 순서대로 `limit`개까지 채웁니다(최대 10개). 조건을 통과한 이웃이 부족하면 그 수만 반환합니다. 이웃은 있지만 모두 제외되면 `status="ok"`, `is_fallback=false`와 빈 목록을 반환합니다.
 
 - **상세 전용 대체·장애 규칙:**
   - **이웃 없음 (`detail_no_neighbors`):** 관계 테이블에 이웃이 없을 때만 `status: "fallback"`, `is_fallback: true`로 대체 인기 목록을 반환합니다(구매 이력·`excluded_ids`·현재 상품 제외는 유지).
@@ -510,7 +533,7 @@
 - **요청 쿠키·헤더:** `deskroom_session`, `web_session_id`, `X-Recommendation-Context`, `X-Action-Checkpoint`
 - **클라이언트 폴링:** 간격 `300ms`(`REFLECTION_POLL_INTERVAL_MS`), 최대 대기 `10000ms`(`REFLECTION_TIMEOUT_MS`)
 - **화면별 동작 차이:**
-  - `home` 화면은 반영 확인 폴링 후 `applied`일 때만 개인화 추천과 쿠폰을 조회합니다(`applied`가 아니면 추천을 요청하지 않습니다).
+  - `home` 화면은 진입 즉시 `X-Recommendation-Mode: popular`와 `X-Recommendation-Purpose: home_popular`를 지정해 인기 목록을 별도로 요청합니다. 반영 확인이 `applied`일 때만 개인화 추천을 추가로 요청합니다. 대기 시간 초과 시 같은 세션 범위의 직전 개인화 목록이 있으면 복원합니다. 쿠폰은 5.1절의 조건을 따릅니다.
   - `list` 화면은 **진입 시 반영 확인과 관계없이 바로 인기 목록(`X-Recommendation-Mode: popular`)을 요청**합니다. 반영 확인은 `applied`일 때 쿠폰 조회 여부를 정할 때만 사용하며, 그 결과(시간 초과, `no_session`, `applied`, `unavailable`)에 따라 추천을 다시 요청하지 않습니다.
   - `cart` 화면은 반영 확인 폴링 후 `applied`일 때 쿠폰만 조회하며, 추천 영역은 없습니다.
   - `detail` 화면은 **반영 확인을 기다리지 않고 바로 추천(`GET /api/recommendations/`)을 요청**하며, 쿠폰은 조회하지 않습니다. `GET /api/screen/reflection/`을 직접 호출할 때도 `page == "detail"`이면 구매 위치 마커 확인을 생략하고 `coupon_token`을 항상 `null`로 반환합니다.
@@ -590,7 +613,7 @@
 ### 5.1 화면 API: `POST /api/screen/coupon/`
 
 - **허용 화면:** `home`, `list`, `cart` (`detail` 화면 호출 시 `403` 거부)
-- **화면 호출 규칙:** `list` 화면은 진입 즉시 인기 목록을 요청합니다. 반영 확인 결과가 `applied`이면 `home` 화면은 개인화 추천과 쿠폰을 조회하고, `list`·`cart` 화면은 쿠폰만 조회합니다. `detail` 화면은 쿠폰을 조회하지 않습니다.
+- **화면별 호출 시점**은 4.1절을 따릅니다. 홈과 상품 목록은 화면에 진입하면 인기 목록을 즉시 요청합니다. 반영 확인 결과가 `applied`이면 홈만 개인화 추천을 추가 요청하며, 상품 목록은 인기 목록을 유지합니다. 홈·상품 목록·장바구니는 반영 확인에서 쿠폰 조회 토큰을 받았을 때만 쿠폰을 조회합니다. 상품 상세는 쿠폰을 조회하지 않습니다.
 - **요청 쿠키·헤더:** `deskroom_session`, `web_session_id`, `X-CSRFToken`, `X-Recommendation-Context`, `X-Action-Checkpoint`, `X-Coupon-Context`(`coupon_token`, 최대 4096자)
 - **CSRF 갱신:** CSRF 검증 실패 시 `403`(`{"error": "...", "code": "csrf_rejected"}`)을 반환하며, 브라우저는 `GET /api/screen/csrf/`에 `X-Web-Session: web-<web_session_id>` 헤더를 실어 CSRF 쿠키를 1회 갱신 후 재시도합니다.
 - **응답 (`HTTP 200`):** `{"prediction_id": "<uuid>" | null}`
@@ -655,7 +678,7 @@ Redis 재확인 실패 시에는 `"status": "unavailable"`과 `"prediction_id": 
 
 1. **목록 출처:** FastAPI 시작 시 이미지 내장 기본본(`fallback_base.json`, SHA-256 검증)을 로드하고, 백그라운드에서 60초마다 S3/RustFS `fallback/<run_id>/manifest.json`의 최신 유효 목록(`data_cutoff <= replay_at`)을 검증 후 교체합니다.
 2. **상품 채움 순서:** `category_key` 카테고리 순위(최대 50개) → `overall` 순위(최대 200개) 순으로 `current_product_id`, 구매 이력, `excluded_ids`를 제외하고 최대 `limit`개를 채웁니다.
-3. **대체 인기 목록 선택 단계의 빈 목록 방지:** 선택된 재생 목록에서 제외 후 0건이 되면 이미지 기본본(`base`)으로 다시 시도하고, 기본본까지 모두 제외된 경우에만 `fallback_exclusions_relaxed` 경고를 남기고 1개를 반환합니다. 이 규칙은 대체 인기 목록을 고르는 단계에 한정되며 모든 API 응답의 비어 있지 않음을 보장하지 않습니다. 홈 개인화 근거 없음(2.2절), 상세의 `unavailable`(2.3절)은 빈 목록을 반환합니다. 상세의 `detail_no_neighbors` 인기 대체에서도 구매·현재 상품 제외를 다시 적용하고, 화면 API의 홈 인기 영역은 유효한 가격만 남기므로 최종 목록이 비어 있을 수 있습니다.
+3. **대체 인기 목록 선택 단계의 빈 목록 방지:** 선택된 재생 목록에서 제외 후 0건이 되면 이미지 기본본(`base`)으로 다시 시도하고, 기본본까지 모두 제외된 경우에만 `fallback_exclusions_relaxed` 경고를 남기고 1개를 반환합니다. 이 규칙은 대체 인기 목록을 고르는 단계에 한정되며 모든 API 응답의 비어 있지 않음을 보장하지 않습니다. 홈 개인화에서 근거·가격 조건을 통과한 상품이 없거나(2.2절), 상세에서 이웃이 모두 제외되거나 `unavailable`인 경우(2.3절)에는 빈 목록을 반환합니다. 상세의 `detail_no_neighbors` 인기 대체에서도 구매·현재 상품 제외를 다시 적용하고, 화면 API의 홈 인기 영역은 유효한 가격만 남기므로 최종 목록이 비어 있을 수 있습니다.
 
 ### 6.2 `fallback_reason` 전체 목록 (`FallbackReason` 30종 + 예외명)
 
