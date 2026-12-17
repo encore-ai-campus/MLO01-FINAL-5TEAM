@@ -427,6 +427,9 @@ def _run_pytest(repo: Path, entry: dict) -> tuple[int, list]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(str(repo / p) if p else str(repo) for p in entry["pythonpath"])
     env.update(entry.get("env") or {})
+    # 같은 작업 폴더에서 구현 전·후를 이어 돌리므로 컴파일 캐시(.pyc)를 남기지 않는다.
+    # 크기가 같은 파일이 1초 안에 바뀌면 파이썬이 예전 캐시를 그대로 써 이전 코드로 판정하기 때문이다.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "junit.xml"
         cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", *entry["files"]]

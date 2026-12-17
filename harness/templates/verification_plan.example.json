@@ -1,0 +1,50 @@
+{
+  "task": "MLO-000",
+  "targets": ["cluster"],
+  "kind": "test",
+  "affects_service": false,
+  "night_only": false,
+  "reserve_minutes": 30,
+  "namespace": "verify-mlo-000",
+  "steps": [
+    {
+      "name": "시험용 공간 만들기",
+      "command": "kubectl create namespace verify-mlo-000",
+      "timeout_sec": 60,
+      "result_file": "results/namespace.txt"
+    },
+    {
+      "name": "백엔드 API 올리기",
+      "command": "kubectl apply -n verify-mlo-000 -k infra/srcs/kubernetes/backend/",
+      "timeout_sec": 120,
+      "result_file": "results/apply.txt"
+    },
+    {
+      "name": "준비될 때까지 기다리기",
+      "command": "kubectl rollout status deployment/backend -n verify-mlo-000 --timeout=180s",
+      "timeout_sec": 200,
+      "result_file": "results/rollout.txt"
+    },
+    {
+      "name": "응답 지연 측정",
+      "command": "python verification/MLO-000/measure_latency.py --url http://backend.verify-mlo-000.svc/ --requests 200 --token-env RECOMMEND_API_TOKEN --out results/latency.json",
+      "timeout_sec": 600,
+      "result_file": "results/latency.json"
+    }
+  ],
+  "cleanup": [
+    {
+      "name": "시험용 공간 지우기",
+      "command": "kubectl delete namespace verify-mlo-000 --ignore-not-found",
+      "timeout_sec": 180
+    }
+  ],
+  "judge": {
+    "script": "verification/MLO-000/judge.py",
+    "test": "verification/MLO-000/test_judge.py",
+    "criteria": [
+      {"id": "C1", "metric": "p95_ms", "op": "<=", "value": 200},
+      {"id": "C2", "metric": "error_rate", "op": "<=", "value": 0.01}
+    ]
+  }
+}
