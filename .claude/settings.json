@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/harness/session_sync.py\" 2>/dev/null || python \"$CLAUDE_PROJECT_DIR/harness/session_sync.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

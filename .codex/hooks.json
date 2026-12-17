@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 harness/session_sync.py 2>/dev/null || python harness/session_sync.py",
+            "commandWindows": "python harness/session_sync.py"
+          }
+        ]
+      }
+    ]
+  }
+}

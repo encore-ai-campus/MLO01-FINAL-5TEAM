@@ -1,0 +1,10 @@
+# Harness code-shape thresholds. Rules are selected by harness/ruff_baseline.py,
+# so a plain "ruff check ." keeps ruff's default behavior.
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-branches = 8
+max-nested-blocks = 3
+max-args = 5
+max-statements = 50

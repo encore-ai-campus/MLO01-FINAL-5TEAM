@@ -1,10 +1,12 @@
 """하네스 규칙 파일 점검: 저장소 루트에서 `python harness/rules_check.py`.
 
-세 가지를 확인하고, 문제마다 한 줄씩 출력한다. 하나라도 있으면 종료 코드 1이다.
+다섯 가지를 확인하고, 문제마다 한 줄씩 출력한다. 하나라도 있으면 종료 코드 1이다.
   1. 폴더별 AGENTS.md와 harness/AGENTS.md에 백틱으로 적힌 저장소 경로가 실제로 없다
   2. 파이썬 파일이 있는 최상위 코드 폴더(web은 그 아래 서비스 폴더)에 AGENTS.md가 없다(하네스가 적용되지 않은 폴더)
   3. 규칙 파일이 크다: 파일 하나 12,000바이트, 공통 규칙과 팀 맥락의 합 20,000바이트 초과
      (Antigravity 한도인 파일당 24KB, 항상 적용 합 20,000토큰보다 여유 있게 잡은 값)
+  4. Antigravity 규칙(.agents/rules/*.md)이 불러오는 파일(@[이름](경로))이 없다
+  5. AGENTS.md가 있는 폴더에 CLAUDE.md가 없다(Claude Code가 폴더 규칙을 읽지 못한다)
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ FILE_LIMIT = 12_000
 COMMON_LIMIT = 20_000
 COMMON_FILES = ("harness/AGENTS.md", "harness/context.md")
 _BACKTICK = re.compile(r"`([^`\n]+)`")
+_RULE_LINK = re.compile(r"@\[[^\]]*\]\(([^)\s]+)\)")
 _PATH_LIKE = re.compile(r"^[\w.\-/]+$")
 _FILE_SUFFIXES = (".md", ".py", ".toml", ".json", ".yml", ".yaml", ".txt", ".sh", ".sql", ".csv")
 
@@ -81,6 +84,30 @@ def size_problems(sizes: dict[str, int]) -> list[str]:
     return problems
 
 
+def broken_rule_links(doc: str, text: str, exists) -> list[str]:
+    """Antigravity 규칙 doc 안의 @[이름](경로)를 doc 폴더 기준으로 풀어, 저장소에 없는 것을 돌려준다."""
+    folder = PurePosixPath(doc).parent
+    problems = []
+    for link in dict.fromkeys(_RULE_LINK.findall(text)):
+        parts: list[str] = []
+        for part in (folder / link).parts:
+            if part == "..":
+                if parts:
+                    parts.pop()
+            elif part != ".":
+                parts.append(part)
+        target = "/".join(parts)
+        if not exists(target):
+            problems.append(f"{doc}: 불러오는 파일 `{target}`가 저장소에 없다")
+    return problems
+
+
+def folders_without_claude(agents_files: list[str], claude_files: list[str]) -> list[str]:
+    have = {PurePosixPath(c).parent.as_posix() for c in claude_files}
+    return [f"{folder}: AGENTS.md는 있지만 Claude Code가 읽는 CLAUDE.md가 없다"
+            for folder in (PurePosixPath(a).parent.as_posix() for a in agents_files) if folder not in have]
+
+
 # ---- 외부 연결: git과 파일 읽기 ----
 
 def _tracked(*patterns: str) -> list[str]:
@@ -101,14 +128,27 @@ def run() -> list[str]:
         text = (REPO_ROOT / doc).read_text(encoding="utf-8")
         problems += missing_paths(doc, text, lambda rel: (REPO_ROOT / rel).exists(), names)
     problems += folders_without_rules(_tracked("*.py"), agents)
+    folder_rules = [a for a in agents if a not in COMMON_FILES]  # 공통 규칙은 루트 CLAUDE.md가 불러온다
+    problems += folders_without_claude(folder_rules, _tracked("CLAUDE.md", "*/CLAUDE.md", "*/*/CLAUDE.md"))
+    for rule in _tracked(".agents/rules/*.md"):
+        text = (REPO_ROOT / rule).read_text(encoding="utf-8")
+        problems += broken_rule_links(rule, text, lambda rel: (REPO_ROOT / rel).is_file())
     sizes = {p: _size(p) for p in [*agents, "harness/context.md"] if (REPO_ROOT / p).is_file()}
     problems += size_problems(sizes)
     return problems
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    """--root <폴더>: 검사할 저장소. PR 검사는 기준 브랜치의 이 스크립트로 PR 쪽 저장소를 검사한다."""
+    global REPO_ROOT
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] == "--root":
+        REPO_ROOT = Path(argv[1]).resolve()
+    elif argv:
+        print("사용법: python harness/rules_check.py [--root <저장소 폴더>]")
+        return 2
     problems = run()
     for line in problems:
         print(f"경고 {line}")

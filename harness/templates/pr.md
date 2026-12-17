@@ -23,3 +23,5 @@
 - [ ] 단위 테스트가 실제 Redis, PostgreSQL, 네트워크에 붙지 않는다
 - [ ] `__import__`, `importlib`로 계층 검사를 우회하지 않았다
 - [ ] 비밀값, 내부망 주소가 없다
+- [ ] 이미 있는 DB 변경 파일(`web/store/migrations/`)을 고치지 않고 새 파일을 더했다
+- [ ] 공용 계산 코드(`libs/`)가 Redis, PostgreSQL, 파일, 네트워크를 직접 부르지 않는다

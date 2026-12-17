@@ -1,0 +1,102 @@
+# 에이전트 규칙 검사: 에이전트가 올린 PR(머리 브랜치가 agent/로 시작)이 작업 규칙을 지켰는지 git 기록으로 본다.
+#   ① 보호 파일(규칙, 검사 설정, 워크플로, 의존성 목록)을 바꾸지 않았다
+#   ② 바꾼 파일이 PR 작성자 역할의 폴더 안이다(harness/roles.json)
+#   ③ 첫 커밋은 테스트만 바꿨고, 그 뒤 커밋이 그 테스트(잠긴 테스트)를 다시 바꾸지 않았다
+# 다른 PR에서는 검사하지 않고 성공으로 끝난다(필수 상태 검사로 올려도 사람 PR이 막히지 않게).
+# 이 검사는 처음부터 실패로 처리한다(경고 기간 없음). 첫 1주 경고만 띄우는 것은 harness-check.yml의 나머지 검사다.
+#
+# pull_request_target을 쓰는 이유: 이 워크플로와 검사 스크립트는 PR 쪽이 아니라 기준 브랜치의 것으로 돈다.
+# 그래서 PR이 워크플로나 harness/를 고쳐 검사를 끄거나 바꿀 수 없다.
+# 안전 규칙: PR의 코드는 받기만 하고 절대 실행하지 않는다(git 기록 비교만 한다). 권한은 읽기뿐이고 비밀값을 쓰지 않는다.
+# PR 코드를 실행해야 하는 "테스트가 먼저 실패했는지" 확인은 harness-check.yml의 따로 된 작업이 한다.
+
+name: 에이전트 규칙 검사
+
+on:
+  pull_request_target:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: agent-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  agent-rules:
+    name: 에이전트 규칙 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 기준 브랜치 받기
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 검사
+        id: check
+        shell: bash
+        # PR에서 온 값(브랜치 이름, 로그인)은 명령에 직접 끼우지 않고 환경 변수로만 넘긴다.
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          log="$RUNNER_TEMP/agent.log"; : > "$log"
+          if [[ "$BRANCH" != agent/* ]]; then
+            echo "에이전트 PR이 아니다(브랜치가 agent/로 시작하지 않음). 검사하지 않는다." | tee "$log"
+            echo "skip" > "$RUNNER_TEMP/agent.state"; exit 0
+          fi
+          if [ ! -f harness/agent_check.py ] || [ ! -f harness/roles.json ]; then
+            echo "확인 못 함: 기준 브랜치에 harness/agent_check.py나 harness/roles.json이 없다." | tee "$log"
+            echo "nobase" > "$RUNNER_TEMP/agent.state"; exit 1
+          fi
+          # PR의 커밋은 실행하지 않고 기록으로만 받는다.
+          git fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          fetched="$(git rev-parse refs/remotes/pr/head)"
+          if [ "$fetched" != "$HEAD_SHA" ]; then
+            echo "확인 못 함: 받은 PR 머리($fetched)가 이 실행의 머리($HEAD_SHA)와 다르다. 새 커밋이 올라와 다음 실행이 다시 검사한다." | tee "$log"
+            echo "nobase" > "$RUNNER_TEMP/agent.state"; exit 1
+          fi
+          set +e
+          # 출력에 PR이 정한 파일 이름이 들어가므로, 그동안 러너가 워크플로 명령을 해석하지 않게 멈춘다.
+          token="stop-$(date +%s%N)-$RANDOM"
+          echo "::stop-commands::$token"
+          python3 harness/agent_check.py check --repo . --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --author "$AUTHOR" --branch "$BRANCH" 2>&1 | tee "$log"
+          rc="${PIPESTATUS[0]}"
+          echo "::$token::"
+          echo "ran" > "$RUNNER_TEMP/agent.state"
+          exit "$rc"
+
+      - name: 실행 요약 남기기
+        if: always()
+        shell: bash
+        env:
+          RESULT: ${{ steps.check.outcome }}
+        run: |
+          out="$GITHUB_STEP_SUMMARY"
+          state="$(cat "$RUNNER_TEMP/agent.state" 2>/dev/null || echo none)"
+          echo "## 에이전트 규칙 검사 결과" >> "$out"
+          echo "처음부터 실패로 처리하는 검사다. 실패하면 이 작업이 실패로 끝난다." >> "$out"
+          echo >> "$out"
+          if [ "$state" = "skip" ]; then
+            echo "- 에이전트 PR이 아니어서 검사하지 않았다(브랜치가 \`agent/\`로 시작하지 않음)." >> "$out"
+            exit 0
+          fi
+          if [ "$RESULT" = "success" ]; then
+            echo "- 에이전트 규칙 검사: 통과 (보호 파일, 역할 폴더 범위, 첫 커밋 테스트, 잠긴 테스트)" >> "$out"
+          else
+            echo "- 에이전트 규칙 검사: **실패**" >> "$out"
+            echo "  - 이유: 아래 줄마다 어긴 규칙이 적혀 있다." >> "$out"
+            echo "  - 조치: 보호 파일과 역할 폴더 밖 변경은 되돌린다. 첫 커밋에는 완료 기준 테스트만 넣고, 그 뒤에는 그 테스트를 고치지 않는다. 테스트를 고쳐야 하면 담당자에게 알린다." >> "$out"
+          fi
+          if [ -e "$RUNNER_TEMP/agent.log" ]; then
+            echo >> "$out"; echo '```' >> "$out"; tail -n 60 "$RUNNER_TEMP/agent.log" >> "$out"; echo '```' >> "$out"
+          fi
