@@ -141,6 +141,7 @@ def _identity(request, *, service_model=None):
     if type(request.get("audit_attempt")) is not int or request["audit_attempt"] < 1:
         raise ValueError("A positive quality audit attempt is required")
     models = (service_model,) if service_model else MODELS
+    specs = {}
     for model in models:
         ref = refs[model]
         path = artifact_path(ref)
@@ -163,6 +164,13 @@ def _identity(request, *, service_model=None):
                     or spec["evaluation_period_utc"] != expected["evaluation_period_utc"]):
                 raise ValueError(f"{model} input belongs to a different model or evaluation period")
         _check_paths(model, spec, path.parent)
+        specs[model] = spec
+    # Service verification and rollback intentionally use only the model's own files.
+    if service_model is None:
+        original = specs["conversion_model"]["request"]
+        if "performance_input" in original or "performance_input" in request:
+            from ml.retraining.performance_start import verify_pinned_request
+            verify_pinned_request(request, original, specs["rec_model"])
     return {key: request[key] for key in (*IDENTITY, "audit_attempt", "input_manifests")}
 
 
@@ -314,6 +322,10 @@ def prepare_cutoff_request(request, sources, s3, bucket, *, targets=None):
             recommendation_window(context, period)
             match = {"binding": {key: context[key] for key in (*IDENTITY[1:], "current_version")}}
         specs[model] = {**source, **match, "evaluation_period_utc": period}
+
+    if "performance_input" in request:
+        from ml.retraining.performance_start import verify_current_bundle
+        verify_current_bundle(request["performance_input"], specs["rec_model"])
 
     base = scoped_path(os.environ["ML_RETRAINING_OUTPUT_ROOT"]).resolve()
     folder = base / request["run_id"] / "inputs"

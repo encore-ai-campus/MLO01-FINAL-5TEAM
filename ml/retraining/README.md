@@ -22,7 +22,7 @@
 
 ## 입력과 실행
 
-- 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. 성능 저하 감시 신호는 별도 경로다.
+- 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. [성능 하락에 따른 요청 준비](docs/PERFORMANCE_START.md)는 정기 실행과 구분한다.
 - `run_id`는 카드의 실행 ID 규칙대로 영문·숫자·밑줄·하이픈만 허용한다. 두 모델 모두 입력 준비 전에 검사한다. 공통 DAG는 Airflow 실행 번호와 요청의 `run_id`가 같은지도 확인한다.
 - 일반 Delta 재생의 `request`에 `run_id, model, mode, current_version, sample_version, snapshot_id, delta_versions, cutoff_utc`를 담는다. 고정 공식 Parquet의 명시적인 demo 품질 계약은 아래 203번 절과 [공식 입력 준비](docs/FROZEN_INPUT_PREPARATION.md)를 따른다. 구매·추천 처리 작업에는 학습 소스의 전체 Git 커밋을 `code_version`으로 전달하거나 처리 작업 이미지 빌드에서 기록한 `ML_TRAINING_GIT_COMMIT`을 제공한다. 두 값이 있으면 같아야 한다. 시작 단계에서 커밋을 고정하고 학습·비교에서도 확인한다. 누락, 짧은 해시 또는 불일치 시 중단한다. 직전 실행이 있으면 그 실행에서 확인한 `previous_cutoff_utc`도 전달한다. 이 값은 주기 검사에 사용하며, 처리 작업이 이전 실행을 자동 조회하지 않는다. 각 처리 작업은 시작 시 고정한 입력 표 버전과 공용 2%를 읽는다.
 - 데이터 담당의 `data-pipeline/data09/events_contract.yaml`에는 팀 dev `24ad16bf` 기준 필수 검사 10개가 정의돼 있다. 같은 폴더의 `quality_gate.py`가 실제 검사명 집합과 수행 건수, 통과·실패 합계를 계약과 대조한다. 수행 건수가 10이어도 필수 검사 하나가 빠지고 다른 검사가 중복되면 `missing_check`로 기록하고 하위 실행을 차단한다.
