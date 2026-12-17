@@ -50,7 +50,7 @@ class ReleasePlan(unittest.TestCase):
         self.assertEqual(len(result['images']), 10)
         self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING)
         self.assertNotIn('feedback-bronze-1216', apps)
-        self.assertEqual(apps['spark']['action'], 'hold-9-2')
+        self.assertEqual(apps['spark']['action'], 'hold-stream')
         self.assertEqual(apps['spark-nov-full']['action'], 'inactive-profile')
         for role, pair in [('api', ('backend', 'conversion-request-worker')), ('web', ('frontend', 'cart-worker'))]:
             self.assertEqual({apps[name]['images'][name] for name in pair}, {result['images'][role]['image']})
@@ -65,10 +65,10 @@ class ReleasePlan(unittest.TestCase):
         plan = release.build_plan(result, feedback=True, profile='spark-nov-full')
         apps = plan['applications']
         self.assertEqual(apps['spark']['action'], 'inactive-profile')
-        self.assertEqual(apps['spark-nov-full']['action'], 'hold-9-2')
+        self.assertEqual(apps['spark-nov-full']['action'], 'hold-stream')
         target = 'feedback-bronze-1216'
         self.assertEqual(apps[target]['images'][target], result['images']['spark-stream']['image'])
-        self.assertEqual(apps[target]['action'], 'hold-9-2')
+        self.assertEqual(apps[target]['action'], 'hold-stream')
         patch_ops = release.patches(target, apps[target], application(target))
         item = patch_ops[1]['value']['patches'][0]
         self.assertEqual(item['target'], {'kind': 'Deployment', 'name': target})
@@ -242,7 +242,7 @@ class BatchSync(unittest.TestCase):
                 cwd=root, env=dict(os.environ, TEST_PYTHON=Path(sys.executable).as_posix(),
                                    TEST_SHELL=Path(shell).as_posix(), TEST_REMOTE=BATCH_REMOTE, TEST_LOCK='0',
                                    TEST_PATCH=str(int(fail_patch)), TEST_SHA=sha, ML_RELEASE_RETRIES='0',
-                                   CD_APPLY_ENABLED='false' if disabled else 'true',
+                                   CD_APPLY_ENABLED='false' if disabled else 'true', CD_STREAM_ENABLED='false',
                                    ARGO_SSH_USER='fixture', ARGO_SSH_KEY='unused', ARGO_SSH_HOST_KEYS='unused'),
                 capture_output=True, text=True, timeout=90)
             trace = root / 'trace'

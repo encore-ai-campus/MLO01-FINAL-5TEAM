@@ -1,6 +1,7 @@
 """Resolve a CI candidate into an offline Argo CD plan. No cluster or SSH client here."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,7 @@ import image_release as images
 HERE = Path(__file__).resolve().parent
 K8S = HERE.parents[1]
 ROOT = K8S.parents[2]
-# The stream applications can be rendered and reviewed, never synced before #338 step 9-2.
+# These apps require an explicit opt-in and runtime checks in deploy-image.sh.
 PENDING = {'redis-consumer', 'spark', 'spark-nov-full', 'delta', 'feedback-bronze-1216'}
 PATHS = {'spark-nov-full': 'overlays/spark-nov-full', 'feedback-bronze-1216': 'feedback',
          'airflow-task-release': 'airflow/task'}
@@ -74,7 +75,7 @@ def load_rules():
     return yaml.safe_load((HERE.parent / 'dispatcher/services.yaml').read_bytes())
 
 
-def build_plan(candidate, *, feedback, profile='spark'):
+def build_plan(candidate, *, feedback, profile='spark', streams=False):
     sha = candidate['commit']
     if (type(candidate['schema']) is not int or candidate['schema'] != 1
             or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full')):
@@ -116,7 +117,7 @@ def build_plan(candidate, *, feedback, profile='spark'):
             continue
         action = 'sync'
         if name in PENDING:
-            action = 'hold-9-2'
+            action = 'guarded' if streams and selected[name] else 'hold-stream'
         if name in ('spark', 'spark-nov-full') and name != profile:
             action = 'inactive-profile'
         # The daily worker has no bootstrapped image in Git. Do not publish a placeholder.
@@ -179,7 +180,7 @@ def worker_to_guard(item, app, live):
 
 def validate_live(plan, name, app, *, finished=False):
     item = plan['applications'][name]
-    if item['action'] != 'sync':
+    if item['action'] not in ('sync', 'guarded'):
         raise ValueError('not eligible for automatic sync')
     spec, status = app['spec'], app['status']
     if (status['sync']['revision'] != plan['commit'] or spec.get('syncPolicy', {}).get('automated') is not None
@@ -210,7 +211,7 @@ def unique(entries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
-    parser.add_argument('--profile', choices=('spark', 'spark-nov-full'), default='spark')
+    parser.add_argument('--profile', choices=('spark', 'spark-nov-full'), default=os.environ.get('CD_SPARK_PROFILE', 'spark'))
     parser.add_argument('--action', choices=('plan', 'queue', 'patch', 'verify', 'worker'), default='plan')
     parser.add_argument('--app')
     parser.add_argument('--worker-file', type=Path)
@@ -221,11 +222,12 @@ def main():
         raise ValueError('candidate and CD checkout differ')
     feedback = subprocess.check_output(
         ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
-    plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile))
+    plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,
+                              streams=os.environ.get('CD_STREAM_ENABLED') == 'true'))
     if args.action == 'plan':
         print(json.dumps(plan, indent=2))
     elif args.action == 'queue':
-        print(sha, *(n for n, v in plan['applications'].items() if v['action'] == 'sync'))
+        print(sha, *(n for n, v in plan['applications'].items() if v['action'] in ('sync', 'guarded')))
     else:
         app = json.load(sys.stdin)
         ops = validate_live(plan, args.app, app, finished=args.action == 'verify')

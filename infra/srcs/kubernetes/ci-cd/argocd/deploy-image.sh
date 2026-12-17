@@ -32,6 +32,40 @@ wait_idle() {
     done
 }
 
+# Fixed names only. Probes run in the existing worker and return no credential values.
+stream_target() {
+    resources=
+    case "$app" in
+        spark|spark-nov-full) writer=spark-decision; container=driver ;;
+        delta) writer=delta-loader; container=driver ;;
+        feedback-bronze-1216) writer=feedback-bronze-1216; container=feedback ;;
+        redis-consumer) writer=redis-consumer; container=redis-consumer
+            resources='--resource apps:Deployment:redis-recovery-watcher' ;;
+        *) return 1 ;;
+    esac
+    resources="--resource apps:Deployment:$writer $resources"
+}
+
+stream_check() {
+    [ "${CD_STREAM_ENABLED:-false}" = true ] || exit 2
+    remote "argocd app manifests $app --revision $revision" > "$work/rendered"
+    remote "kubectl -n default get deployment $writer -o json" > "$work/live"
+    remote "timeout 90s kubectl -n default exec -i deployment/$writer -c $container -- python3 -B - $app" \
+        < "$here/stream_probe.py" > "$work/probe"
+    remote "kubectl -n default get configmap pipeline-config redis-consumer-run nov-full-20261212-run delta-storage --ignore-not-found -o json" > "$work/maps"
+    remote "kubectl -n default get jobs -o json" > "$work/jobs"
+    python3 -B "$here/stream_guard.py" "$work" "$app" "$writer" "$1"
+}
+
+sync_stream() {
+    [ "$patch" != '[]' ] || exit 2
+    remote "argocd app patch $app --type json --patch '$patch'"
+    # An override is not a rollout. Automatic sync must remain disabled.
+    stream_check ready
+    remote "argocd app sync $app --revision $revision $resources --timeout 300 && argocd app wait $app --operation --sync --health --timeout 300"
+    stream_check after
+}
+
 sync_app() {
     apply=$sync
     if [ "$patch" != '[]' ]; then
@@ -70,6 +104,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
     if [ "$#" = 0 ]; then echo 'No eligible application in this candidate.'; exit 0; fi
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
+    release plan > "$work/stream-plan"
     for app do
         if [ "$app" = airflow ]; then wait_idle; fi
     done
@@ -77,6 +112,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
     for app do
         remote "argocd app get $app --refresh -o json" > "$work/$app.json"
         release patch --app "$app" < "$work/$app.json" > "$work/$app.patch"
+        if stream_target; then stream_check before; fi
         if [ "$app" = airflow ]; then
             remote "timeout 30s kubectl -n default get configmap airflow-worker-release -o json" > "$work/worker.json"
             image=$(release worker --app "$app" --worker-file "$work/worker.json" < "$work/$app.json")
@@ -86,7 +122,11 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
         echo "Sync $app at $revision"
         patch=$(cat "$work/$app.patch")
         sync="argocd app sync $app --revision $revision --timeout 300 && argocd app wait $app --operation --sync --health --timeout 300"
-        sync_app
+        if stream_target; then
+            sync_stream
+        else
+            sync_app
+        fi
         remote "argocd app get $app --refresh -o json" > "$work/$app.after"
         release verify --app "$app" < "$work/$app.after"
         echo "Verified $app Synced / Healthy at $revision"

@@ -58,14 +58,30 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 | `airflow-control`, `ml-train` | airflow | 본체 또는 학습 파드 설정을 선택해 한 번에 동기화 |
 | `airflow-task` | airflow-task-release | 다음 일 배치 제어 파드의 템플릿. 이미지 없는 설정 변경은 보류 |
 | `daily-batch`, `data06` | day-close, replay | 각각 `day-close-template`, `replay-template` ConfigMap에 Job 명세만 기록 |
-| `data06` | redis-consumer | 컨슈머와 복구 감시기. 9-2까지 보류 |
-| `spark-stream` | spark, delta, feedback-bronze-1216 | 일반 판정과 Delta, #343 파일이 있을 때 피드백 적재. 9-2까지 보류 |
-| `spark-decision` | spark-nov-full | 11월 전체 재생용 판정. 9-2까지 보류 |
+| `data06` | redis-consumer | 컨슈머와 복구 감시기 (보호 조건 적용) |
+| `spark-stream` | spark, delta, feedback-bronze-1216 | 일반 판정과 Delta, #343 파일이 있을 때 피드백 적재 (보호 조건 적용) |
+| `spark-decision` | spark-nov-full | 11월 전체 재생용 판정 (보호 조건 적용) |
 
 - 신규 환경은 Argo CD와 CRD를 준비한 후 [일반 앱](argocd/apps/)을 검토해 등록한다. 기존 앱은 현재 이미지 패치를 보존한다. 자동 동기화는 켜지 않는다. 특히 `airflow-task-release`는 검증한 이미지로 패치하기 전에 자리표시자가 있는 템플릿을 동기화하지 않는다.
-- [보류 앱](argocd/pending/)은 체크포인트와 실행 ID 보호가 준비되기 전까지 등록하거나 동기화하지 않는다. 계획에 `hold-9-2`로 표시되며 실행 목록에서 제외한다. 두 판정 앱은 같은 Deployment를 소유하므로 한쪽만 선택한다. 기본은 `spark`이며 `--profile spark-nov-full`로 다른 쪽 계획을 볼 수 있다.
+- [스트리밍 앱](argocd/pending/)은 일반 앱과 별도로 관리한다. 두 Spark 판정 앱은 같은 Deployment를 소유하므로 하나만 등록한다. #343의 배포 파일이 커밋에 포함된 경우에만 피드백 앱을 사용한다.
 - 재생·일 배치 Job을 생성하거나 교체하지 않는다. 외부 실행기가 새 ConfigMap을 읽도록 연결하고 실행 ID를 확인하기 전까지 기존 실행 경로에는 변화가 없다. `manual_manifests`는 자동 동기화 대상에서 빠진 별도 검토 항목이다.
 - Airflow 최초 전환은 [일 배치 제어 파드 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 따른다. [재학습 보호](config/README.md#재학습-중-ml-이미지-교체-보류)를 위해 두 DAG와 공유 볼륨을 먼저 준비한다. 재학습 중에는 대기하고, 본체만 바꿀 때 기존 학습 릴리스가 바뀔 수 있으면 중단한다.
+
+### 스트리밍 배포 보호
+
+기본값은 `hold-stream`이다. 설정만 바뀐 경우에도 자동으로 동기화하지 않는다. 기존 실행을 이어가는 이미지 교체만 지원한다. 초기 설치, 실행 변경, 체크포인트 이관, Redis 복구 세대 변경은 별도 작업이다.
+
+| CD 잡 설정 | 용도 |
+| --- | --- |
+| `CD_STREAM_ENABLED=true` | 검증된 이미지가 있는 앱을 `guarded`로 계획한다. 실제 적용에는 `CD_APPLY_ENABLED=true`도 필요하다. |
+| `CD_STREAM_RUN_ID` | 현재 이어갈 실행 ID를 CD 쪽에서 독립적으로 지정한다. 피드백은 매니페스트에 고정된 `feedback-bronze-1216`만 허용한다. |
+| `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. |
+
+1. 먼저 [실행 중인 컨테이너의 검사 코드](argocd/stream_probe.py)가 읽을 수 있는 상태인지 확인한다. CD 계정은 Deployment·Job·ConfigMap 조회와 해당 파드의 `exec` 권한이 필요하다. `exec`는 명령을 실행할 수 있는 권한이므로 신뢰하는 CD 잡으로 접근을 제한한다.
+2. [검사기](argocd/stream_guard.py)는 실행 중인 재생·일 마감·Redis 복구 Job, 단일 작성자 상태, 사용 중인 명령·볼륨·환경 설정과 대상 명세를 확인한다. 일시정지됐어도 끝나지 않은 재생 Job이 있으면 보류한다. 여러 파드로 운영 중인 컨슈머도 자동으로 축소하지 않고 중단한다.
+3. Spark와 Delta는 `/state/split/<실행 ID>`, 피드백은 `/state/feedback/<실행 ID>`의 `*.location.json`을 확인한다. S3A 경로와 일치해야 하며 Java와 Hadoop FsShell로 읽은 쿼리 ID, 완료 배치와 대응하는 오프셋 로그가 필요하다. Redis 컨슈머는 `<실행 ID>-redis-group`의 모든 파티션에 Kafka 보존 범위 내 커밋이 있어야 한다. 구독·오프셋 초기화·커밋은 수행하지 않는다.
+4. 배포 전 전체 대상, 앱 패치 후 동기화 직전, 동기화 후에 검사한다. 쿼리 ID·파티션 구성·실행 설정이 바뀌거나 처리 위치가 후퇴하면 다음 단계로 진행하지 않는다. 동기화 범위는 대상 Deployment로 제한한다. Redis 컨슈머는 복구 감시기를 함께 교체하므로 해당 설정과 외부 마운트가 먼저 준비돼 있어야 한다.
+5. 자동 동기화를 끈 상태를 유지한다. 검사 사이에 다른 실행기가 작업을 시작하지 않도록 배포 시간에는 신규 재생과 복구 요청을 차단한다. 이 검사는 분산 잠금을 제공하지 않는다. 패치 후 실패하면 앱의 이미지 패치가 남을 수 있다. 재시도 전에 앱 패치, 실제 이미지, 실행 ID와 체크포인트를 다시 대조한다. 실행이 정상적으로 계속 처리되는지는 배포 이후 별도로 확인한다.
 
 ### 배포와 복구
 
