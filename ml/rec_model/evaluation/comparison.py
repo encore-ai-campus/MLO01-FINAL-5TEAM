@@ -60,19 +60,24 @@ def product_ids(row, key, limit=None):
     return values
 
 
+def displayed_scores(truth, ranked):
+    """Score only the visible order. A serving log need not expose its full candidates."""
+    hits = len(set(ranked) & truth)
+    dcg = sum(1 / np.log2(i + 2) for i, item in enumerate(ranked) if item in truth)
+    ideal = sum(1 / np.log2(i + 2) for i in range(min(10, len(truth))))
+    return {'recall': hits / len(truth) if truth else 0., 'hit': int(hits > 0),
+            'ndcg': float(dcg / ideal) if ideal else 0.}
+
+
 def score_ranked_row(row):
     truth = frozenset(product_ids(row, 'eligible_purchase_ids'))
     candidates = product_ids(row, 'candidate_ids', 100)
     ranked = product_ids(row, 'ranked_ids', 10)
-    hits = len(set(ranked) & truth)
-    dcg = sum(1 / np.log2(i + 2) for i, item in enumerate(ranked) if item in truth)
-    ideal = sum(1 / np.log2(i + 2) for i in range(min(10, len(truth))))
     return {
         'request_id': row['request_id'], 'user': row['user'],
         'has_truth': bool(truth), 'eligible_purchase_ids': truth,
         'candidate_recall': len(set(candidates) & truth) / len(truth) if truth else 0.,
-        'recall': hits / len(truth) if truth else 0.,
-        'hit': int(hits > 0), 'ndcg': float(dcg / ideal) if ideal else 0.,
+        **displayed_scores(truth, ranked),
     }
 
 
