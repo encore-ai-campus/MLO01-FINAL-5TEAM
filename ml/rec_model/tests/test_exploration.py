@@ -30,13 +30,37 @@ class HomeExplorationTests(unittest.TestCase):
         self.assertEqual(sampler.betavariate.call_args_list,
                          [call(3, 4), call(1, 2), call(3, 4), call(2, 1)])
 
-    def test_no_draw_with_duplicate_candidates_empty_or_corrupt_history(self):
+    def test_empty_lookup_draws_once_for_each_eligible_product(self):
+        ids = [str(i) for i in range(1, 13)]
+        for draws, expected in [([.9, .2, .1], "10"), ([.1, .2, .9], "12")]:
+            with self.subTest(expected=expected):
+                sampler = Mock()
+                sampler.betavariate.side_effect = draws
+                self.assertEqual(home_exploration_item(ids, {}, slot=10, rng=sampler), expected)
+                self.assertEqual(sampler.betavariate.call_args_list, [call(1, 1)] * 3)
+
+    def test_no_observations_for_competing_items_use_uniform_prior(self):
+        ids = list(range(1, 12))
+        for counts in ({3: (40, 5)}, {1: (0, 0), 11: (0, 0), 99: (2, 2)}):
+            with self.subTest(counts=counts):
+                sampler = Mock()
+                sampler.betavariate.side_effect = [.1, .9]
+                self.assertEqual(home_exploration_item(ids, counts, slot=1, rng=sampler), 11)
+                self.assertEqual(sampler.betavariate.call_args_list, [call(1, 1)] * 2)
+
+    def test_failed_lookup_or_insufficient_candidates_skip_sampling(self):
+        sampler = Mock()
+        ids = list(range(1, 12))
+        self.assertIsNone(home_exploration_item(ids, None, slot=10, rng=sampler))
+        self.assertIsNone(home_exploration_item(ids[:10], {}, slot=10, rng=sampler))
+        sampler.betavariate.assert_not_called()
+
+    def test_no_draw_with_duplicate_candidates_or_corrupt_history(self):
         ids = list(range(1, 12))
         sampler = Mock()
         for ranking, counts in (
             (ids + [11], {10: (1, 0)}),
             (ids[:10] + [1], {10: (1, 0)}),
-            (ids, {10: (0, 0), 11: (0, 0), 99: (2, 2)}),
             (ids, {10: (1, 0), 11: (3, -1)}),
             (ids, {10: (1, 0), 11: (2.0, 1)}),
             (ids, {10: (1, 0), 11: (2,)}),
@@ -62,7 +86,7 @@ class HomeExplorationTests(unittest.TestCase):
         ids = list(range(1, 12))
         for size in (0, 1, 9, 10):
             self.assertIsNone(home_exploration_item(ids[:size], {1: (20, 2)}, slot=1))
-        for counts in (None, {}, {3: (40, 5)}, {1: (0, 0)}, {1: (2, 3)}, {1: (-1, 0)},
+        for counts in ([], {1: (2, 3)}, {1: (-1, 0)},
                        {1: (1, True)}, {1: (3, 0), 11: None}):
             self.assertIsNone(home_exploration_item(ids, counts, slot=1))
         for slot in (0, 11, True):
