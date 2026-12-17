@@ -75,7 +75,14 @@ def validate_modern_feedback(modern):
     for field in ('replay_run_id', 'event_id', 'session_id'):
         replay_visit = replay_visit & F.col(field).rlike(r'\S')
     replay_visit = replay_visit & (F.trim('replay_run_id') != 'no_replay')
-    valid = (F.col('schema_version').isin('1', '2') & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
+    exploration = ((F.col('schema_version') == '3') & F.col('is_exploration').eqNullSafe(True)
+                   & (F.col('source') == 'web') & F.col('log_type').isin('impression', 'click')
+                   & F.col('position').between(1, 10) & F.col('product_id').rlike(r'\S')
+                   & F.col('request_id').rlike(r'\S') & F.col('rec_model_version').rlike(r'\S')
+                   & ~F.col('is_fallback').eqNullSafe(True)
+                   & F.when(F.col('log_type') == 'click', F.col('impression_id').rlike(r'\S'))
+                      .otherwise(F.col('impression_id').isNull() & F.col('is_fallback').eqNullSafe(False)))
+    valid = ((F.col('schema_version').isin('1', '2') | exploration) & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
              & F.col('replay_time_utc').isNotNull()
              & F.col('produced_at_utc').isNotNull()
              & (F.col('raw_session_id').rlike(r'\S') | replay_visit)
@@ -100,7 +107,7 @@ def write_feedback(batch, path):
     if delta_exists(batch.sparkSession, path):
         existing = set(batch.sparkSession.read.format('delta').load(str(path)).columns)
         additions = [f'`{name}` {FEEDBACK[name]}' for name in (
-            'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at') if name not in existing]
+            'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at', 'is_exploration') if name not in existing]
         if additions:
             batch.sparkSession.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({', '.join(additions)})")
     delta_merge(rows, path, keys)
