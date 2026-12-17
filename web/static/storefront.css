@@ -1808,6 +1808,16 @@ body:has(#popular-shelf[hidden]) .home-shortcuts [href="#popular-shelf"] { displ
   font-size: 14px; line-height: 19px; font-weight: 600;
 }
 .home-hero .shelf-card .shelf-card-price { padding: 5px 5px 4px; font-size: 16px; }
+/* 같은 줄에서 상품명 길이나 이유 유무가 달라도 가격의 높이를 맞춘다. */
+@supports (grid-template-rows: subgrid) {
+  .home-hero .shelf-grid:has(.shelf-card-reason) > .shelf-card {
+    display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0;
+  }
+}
+.home-hero .shelf-card-reason {
+  margin: 1px 5px 0; color: var(--ink-secondary); font-size: 12px; line-height: 1.45;
+  word-break: keep-all; text-wrap: balance; overflow-wrap: anywhere;
+}
 .home-hero:has(.hero-category, #recommendation-shelf:not([hidden])) + .store-main .home-breadcrumb { display: none; }
 .home-hero:has(.hero-category, #recommendation-shelf:not([hidden])) + .store-main .page-heading {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0;
