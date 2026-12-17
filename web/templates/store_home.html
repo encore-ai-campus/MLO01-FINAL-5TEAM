@@ -20,6 +20,7 @@
       <span class="hero-label">LOUPANG PICKS</span>
       <p>오늘의 <em>추천 상품</em></p>
       <span class="hero-tagline">둘러볼수록 취향에 가까워져요.</span>
+      <span class="pick-context" hidden></span>
       <a class="hero-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기<span aria-hidden="true"></span></a>
     </div>
     {% include "_store_recommendation_shelf.html" %}
@@ -54,4 +55,16 @@
   <p data-shelf-status class="shelf-status"></p>
   <ul id="popular-shelf-items" data-shelf-items class="shelf-grid" tabindex="0" aria-label="인기 상품 목록"></ul>
 </section>
+{% if category_departments %}
+<nav class="category-jump" aria-label="주요 카테고리 바로가기">
+  <h2>카테고리 둘러보기</h2>
+  <div class="jump-links">
+    {% for department in category_departments %}
+    {% if department.key == 'electronics' or department.key == 'computers' or department.key == 'appliances' or department.key == 'furniture' or department.key == 'accessories' or department.key == 'sport' %}
+    <a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"><img src="{% static department.icon|default:default_category_icon %}" alt="">{{ department.label }}</a>
+    {% endif %}
+    {% endfor %}
+  </div>
+</nav>
+{% endif %}
 {% endblock %}

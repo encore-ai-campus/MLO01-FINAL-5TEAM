@@ -9,7 +9,7 @@
 <ul class="receipt-items" aria-label="구매한 상품">
   {% for item in receipt.items %}
   <li>
-    <span class="category-thumbnail"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+    <span class="category-thumbnail" data-product-id="{{ item.product_id }}" data-brand="{{ item.brand|default:'' }}"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
     <div class="receipt-item-info">
       <strong>{% firstof item.label item.brand_display item.brand '상품' %}</strong>
       <span class="product-meta">{{ item.category_display }}</span>
