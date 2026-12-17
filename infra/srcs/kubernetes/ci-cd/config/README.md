@@ -10,6 +10,8 @@ Jenkins는 체크아웃한 커밋의 [필수 설정 목록](contracts.yaml)과 K
 
 데이터 처리 잡을 별도로 연결하기 전까지 backend가 공통 파이프라인 설정을 함께 검사한다. 이 검사는 Kafka 메시지를 발행하거나 재생·학습을 시작하지 않는다.
 
+[이미지 버전과 실행별 차이](versions.md)에서 기본 YAML의 digest, 외부 코드 ConfigMap, 로컬 점검 기록과 대조하는 방법을 확인한다.
+
 ## 설정을 바꾸는 위치
 
 - [프론트](../../frontend/kustomization.yaml)와 [백엔드](../../backend/kustomization.yaml)의 일반 설정은 `configMapGenerator.literals`에서 바꾼다. Kustomize가 내용에 따라 이름을 생성하고 Deployment 참조도 갱신한다. 각각 디렉터리 전체를 `-k`로 렌더링한다. 개별 deployment.yaml에는 해시가 없는 생성 전 이름이 들어 있다.

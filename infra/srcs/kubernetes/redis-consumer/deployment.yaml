@@ -18,7 +18,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: redis-consumer
-          image: seonghyeonjo2/final-project:data06-v1
+          image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
           command: ["python3", "-u", "/opt/data06/stream.py"]
           args:
             - --stage

@@ -35,8 +35,8 @@ sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$(git rev-parse HEAD)" fron
 |---|---|---|
 | `frontend` | `web` | Django, 정적 파일, 장바구니 워커 |
 | `backend` | `api` | 추천 API, 구매 전환 워커. 현재 피처와 추천 모듈을 별도 컨텍스트로 전달 |
-| `redis-consumer` | `data06` | 공통 데이터 처리 코드, 탐색 집계기, Redis 소비 지연 수집기 |
-| `spark` | `spark-stream` | data06 공통 단계와 같은 커넥터를 쓰는 행동 판정, Delta 적재, 재생기 |
+| `redis-consumer` | `data06` | 공통 데이터 처리 코드, 재생기, 탐색 집계기, Redis 소비 지연 수집기 |
+| `spark` | `spark-stream` | data06 공통 단계와 같은 커넥터를 쓰는 행동 판정, Delta 적재 |
 | `day-close` | `daily-batch` | 같은 소스에서 만든 Spark 이미지와 일 배치 코드 |
 | `spark-decision` | `spark-decision` | 11월 재현 전용. 지정된 베이스 digest와 패치, 체크섬 유지 |
 | `ml` | `ml-train` | Airflow 호환성 단계와 공통 ML 소스에 학습 의존성 추가 |

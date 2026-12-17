@@ -70,7 +70,7 @@ class SelectionTests(unittest.TestCase):
     def test_data06_build_inputs(self):
         result = self.select("data-pipeline/data06/online_features/interest.py")
         self.assertEqual(set(result["ci"]["builds"]), {"backend", "day-close", "redis-consumer", "spark"})
-        self.assertEqual(result["cd_candidates"]["images"]["spark-stream"], ["spark", "delta", "replay"])
+        self.assertEqual(result["cd_candidates"]["images"]["spark-stream"], ["spark", "delta"])
         result = self.select("data-pipeline/data06/redis_connection.py")
         self.assertIn("ml", result["ci"]["builds"])
 
@@ -91,7 +91,7 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 result = self.select(path)
                 self.assertEqual(result["ci"]["builds"], {"redis-consumer": "data06"})
-                self.assertEqual(result["cd_candidates"]["images"], {"data06": ["redis-consumer"]})
+                self.assertEqual(result["cd_candidates"]["images"], {"data06": ["redis-consumer", "replay"]})
         test = self.select("infra/test/redis_lag_test.py")
         self.assertEqual(test["ci"]["checks"], ["monitoring"])
         self.assertFalse(test["ci"]["builds"])

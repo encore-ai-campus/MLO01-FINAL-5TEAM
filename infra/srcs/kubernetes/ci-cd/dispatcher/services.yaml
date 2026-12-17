@@ -72,7 +72,7 @@ pipelines:
   # 아래 항목은 후속 파이프라인의 입력 계획이다. 아직 실행할 Jenkins 잡은 아니다.
   redis-consumer:
     image: data06
-    targets: [redis-consumer]
+    targets: [redis-consumer, replay]
     # Collectors share the consumer image but do not yet have managed deployments.
     sources:
       - data-pipeline/data09/exploration_collector.py
@@ -90,7 +90,7 @@ pipelines:
 
   spark:
     image: spark-stream
-    targets: [spark, delta, replay]
+    targets: [spark, delta]
     shared: *data06
     sources:
       - infra/srcs/kubernetes/delta/Dockerfile

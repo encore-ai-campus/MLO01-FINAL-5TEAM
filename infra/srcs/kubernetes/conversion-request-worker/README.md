@@ -1,10 +1,8 @@
 # 구매 전환 예측 워커 이미지 전환
 
-[PR #278](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/278)의 소비 지연 조회 격리 변경을 포함한 `27e1cbd` 이미지를 사용합니다. [deployment.yaml](deployment.yaml)에 Docker Hub 다이제스트를 고정했습니다.
+[deployment.yaml](deployment.yaml)은 2026-12-17 점검에서 확인한 `api-sha-ab54bdf`와 해당 이미지 digest를 사용합니다. 추천 API의 버전은 별도로 관리합니다.
 
-`seonghyeonjo2/final-project:api-sha-27e1cbd@sha256:86ca1366a96e02e7aab1208155e6cd1ca619ab2ee7a848e8c84380b5f7571a77`
-
-워커는 이미지의 `/app/conversion_request_worker.py`를 실행합니다. 기존 코드 ConfigMap은 마운트하지 않고 `/run/secrets`의 `recommendation-token`은 유지합니다. Kafka 토픽과 소비자 그룹, 백엔드 주소, 지표 포트 9108은 그대로 사용합니다.
+점검 당시 `/app/conversion_request_worker.py`에는 `conversion-worker-code-a202b7cb4f83`가 마운트돼 있었습니다. 기본 YAML은 이미지 내장 코드를 사용합니다. 기존 워커를 그대로 복구해야 하는 경우 [실행별 차이](../ci-cd/config/versions.md)를 먼저 비교합니다. 기존 코드와 새 코드의 소비 지연 및 재처리 동작을 확인하기 전에는 전체 Deployment 교체를 보류합니다. 추천 토큰과 지표 포트 9108을 유지합니다.
 
 ## 배포 전 확인
 

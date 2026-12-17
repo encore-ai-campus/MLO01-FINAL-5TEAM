@@ -16,7 +16,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: producer
-          image: seonghyeonjo2/final-project:spark-stream-v1
+          image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
           imagePullPolicy: IfNotPresent
           command: ["python3", "-u", "-m", "reco.replay_parquet"]
           args:

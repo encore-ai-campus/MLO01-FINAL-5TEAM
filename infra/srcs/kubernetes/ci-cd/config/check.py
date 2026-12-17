@@ -9,6 +9,8 @@ import sys
 
 import yaml
 
+from versions import validate_images
+
 
 HERE = Path(__file__).resolve().parent
 K8S = HERE.parents[1]
@@ -167,8 +169,10 @@ def check_airflow(maps):
     release = maps['airflow-worker-release']
     commit = release['gitCommit']
     require(re.fullmatch('[0-9a-f]{40}', commit) and re.fullmatch(
-        'seonghyeonjo2/final-project:ml-train-sha-' + commit + r'(?:@sha256:[0-9a-f]{64})?',
+        'seonghyeonjo2/final-project:ml-train-sha-' + commit + r'@sha256:[0-9a-f]{64}',
         release['image']), 'Airflow worker image and gitCommit differ')
+    require(maps['airflow-training'].get('ML_REQUIRE_CUTOFF_MANIFESTS') == '1',
+            'Airflow: cutoff input manifests are required')
     require(maps['airflow-control-config']['AIRFLOW__CORE__EXECUTOR'] == 'KubernetesExecutor',
             'Airflow executor')
     for key in ('MODEL_BUCKET', 'MODEL_PREFIX', 'MODEL_VERSION_API', 'AWS_ENDPOINT_URL_S3'):
@@ -213,6 +217,10 @@ def check(group, run=None, inventory=None):
     for name, rule in contract['groups'][group].items():
         pod = workload(name, rule)
         check_pod(name, rule, pod, maps, secrets)
+        try:
+            validate_images(name, pod)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if name in ('frontend', 'backend'):
             check_app(name, maps[name + '-runtime'], pod)
         for secret in rule.get('mounts', []) + ([rule['secretFrom']] if rule.get('secretFrom') else []):

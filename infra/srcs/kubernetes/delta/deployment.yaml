@@ -62,7 +62,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: driver
-          image: &deltaImage seonghyeonjo2/final-project:spark-stream-v1
+          image: &deltaImage seonghyeonjo2/final-project:spark-stream-sha-38d0e69@sha256:d1ac1ad1593233ff98f5f6bcf374966c84374a7a6201fa3aaff854e369098000
           imagePullPolicy: IfNotPresent
           args:
             - /opt/spark/bin/spark-submit
