@@ -10,7 +10,7 @@
 
 ## 2. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check infra`
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check infra`
 - CI 시험은 Jenkins가 돌린다(`infra/srcs/kubernetes/ci-cd/backend/Jenkinsfile`, `infra/srcs/kubernetes/ci-cd/frontend/Jenkinsfile`, `infra/srcs/kubernetes/ci-cd/ml/Jenkinsfile`). 로컬에서는 실행하지 않는다.
 
 ## 3. 이 폴더의 규칙

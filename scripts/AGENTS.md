@@ -10,7 +10,7 @@
 
 ## 2. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check scripts`
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check scripts`
 
 ## 3. 이 폴더의 규칙
 

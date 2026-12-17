@@ -9,7 +9,7 @@
 
 ## 2. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check web/cartsite`
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check web/cartsite`
 - 설정 확인(`web` 폴더에서): `python manage.py check`. 환경 변수 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요하다. `web/.env.example`에는 `POSTGRES_DB`, `POSTGRES_USER`가 없으므로 따로 지정한다.
 
 ## 3. 이 폴더의 규칙

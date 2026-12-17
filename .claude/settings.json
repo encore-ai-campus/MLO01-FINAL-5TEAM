@@ -7,7 +7,7 @@
           {
             "type": "command",
             "shell": "bash",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/harness/session_sync.py\" 2>/dev/null || python \"$CLAUDE_PROJECT_DIR/harness/session_sync.py\"",
+            "command": "if [ -z \"$HARNESS_HOME\" ]; then echo \"[하네스] HARNESS_HOME이 없어 규칙 최신판 확인을 건너뛴다. 하네스 저장소 INSTALL.md 2장을 따른다.\"; exit 0; fi; python3 \"$HARNESS_HOME/harness/session_sync.py\" 2>/dev/null || python \"$HARNESS_HOME/harness/session_sync.py\"",
             "timeout": 30
           }
         ]

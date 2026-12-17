@@ -4,7 +4,7 @@
 
 ## 1. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check mlops`
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check mlops`
 - 테스트(저장소 루트에서): `python -B -m unittest discover -s mlops -p "test_*.py"`
 
 ## 2. 이 폴더의 규칙

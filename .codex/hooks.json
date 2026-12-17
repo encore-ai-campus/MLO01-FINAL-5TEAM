@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 harness/session_sync.py 2>/dev/null || python harness/session_sync.py",
-            "commandWindows": "python harness/session_sync.py"
+            "command": "python3 \"$HARNESS_HOME/harness/session_sync.py\" 2>/dev/null || python \"$HARNESS_HOME/harness/session_sync.py\"",
+            "commandWindows": "python \"%HARNESS_HOME%\\harness\\session_sync.py\""
           }
         ]
       }

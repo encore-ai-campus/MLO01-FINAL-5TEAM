@@ -11,7 +11,7 @@
 
 ## 2. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check web/store`
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check web/store`
 - 테스트(`web` 폴더에서): `python manage.py test store`. 환경 변수 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요하다(`web/.env.example`에는 `POSTGRES_DB`, `POSTGRES_USER`가 없다). 운영 DB가 아니라 `web/README.md`의 격리 PostgreSQL 절차로 돌린다.
 
 ## 3. 이 폴더의 규칙

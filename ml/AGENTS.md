@@ -4,8 +4,8 @@
 
 ## 1. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check ml`
-- 추천 동작 보존 검사(저장소 루트에서): `python harness/ml_quality/check.py check`. 고정 표본의 요청별 추천 목록이 기준과 하나라도 다르거나, 학습 구간이 평가 구간과 겹치면 실패한다. 태스크의 변경 종류가 "품질 변경"이면 이 검사 대신 `python harness/ml_quality/check.py report`로 평가 보고서를 만들어 요약에 붙인다. 기준 갱신(`freeze`)은 담당자 승인 뒤에만 한다.
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check ml`
+- 추천 동작 보존 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ml_quality/check.py check`. 고정 표본의 요청별 추천 목록이 기준과 하나라도 다르거나, 학습 구간이 평가 구간과 겹치면 실패한다. 태스크의 변경 종류가 "품질 변경"이면 이 검사 대신 `python $HARNESS_HOME/harness/ml_quality/check.py report`로 평가 보고서를 만들어 요약에 붙인다. 기준 갱신(`freeze`)은 담당자 승인 뒤에만 한다.
 - 테스트(저장소 루트에서): 손댄 하위 폴더의 테스트를 돌린다. 데이터 파이프라인 코드를 불러 쓰므로 환경 변수 `PYTHONPATH=data-pipeline`을 먼저 설정한다.
   - `python -B -m unittest discover -s ml/rec_model/tests`
   - `python -B -m unittest discover -s ml/rec_model/evaluation/tests`

@@ -1,4 +1,4 @@
-# Harness code-shape thresholds. Rules are selected by harness/ruff_baseline.py,
+# Harness code-shape thresholds. Rules are selected by harness/ruff_baseline.py in the harness repository,
 # so a plain "ruff check ." keeps ruff's default behavior.
 [lint.mccabe]
 max-complexity = 10

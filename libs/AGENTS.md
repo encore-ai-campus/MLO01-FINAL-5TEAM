@@ -9,8 +9,8 @@
 
 ## 2. 명령
 
-- 코드 모양 검사(저장소 루트에서): `python harness/ruff_baseline.py check libs`
-- 추천 동작 보존 검사(저장소 루트에서): `python harness/ml_quality/check.py check`. 이 폴더의 코드가 추천 경로에 쓰이므로 고치면 돌린다.
+- 코드 모양 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ruff_baseline.py check libs`
+- 추천 동작 보존 검사(저장소 루트에서): `python $HARNESS_HOME/harness/ml_quality/check.py check`. 이 폴더의 코드가 추천 경로에 쓰이므로 고치면 돌린다.
 
 ## 3. 이 폴더의 규칙
 
