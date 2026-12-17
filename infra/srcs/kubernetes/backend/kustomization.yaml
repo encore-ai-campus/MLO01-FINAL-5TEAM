@@ -6,3 +6,4 @@ resources:
   - service.yaml
   - hpa.yaml
   - ranking-selection.yaml
+  - pdb.yaml

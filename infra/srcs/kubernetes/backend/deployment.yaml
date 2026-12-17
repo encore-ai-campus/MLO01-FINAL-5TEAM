@@ -16,6 +16,17 @@ spec:
       labels:
         app: backend
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: backend
+          matchLabelKeys:
+            - pod-template-hash
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
@@ -29,8 +40,14 @@ spec:
             - secretRef:
                 name: backend-env
           env:
-            - name: CONVERSION_MODEL_DIR
-              value: /models/conversion
+            - name: CONVERSION_BUNDLE_BUCKET
+              value: team5-shop-test
+            - name: CONVERSION_CURRENT_KEY
+              value: models/retraining/conversion_model/current.json
+            - name: CONVERSION_S3_ENDPOINT_URL
+              value: http://192.168.0.83:9000
+            - name: CONVERSION_BUNDLE_REFRESH_SECONDS
+              value: "5"
             # New bundles carry their own verified ranking selection.
             - name: REC_LEGACY_SELECTION_MODEL_VERSION
               value: rec-2026.12.03-1
@@ -56,9 +73,6 @@ spec:
             - name: recommendation-token
               mountPath: /run/secrets
               readOnly: true
-            - name: conversion-models
-              mountPath: /models/conversion
-              readOnly: true
       volumes:
         - name: ranking-selection
           configMap:
@@ -69,7 +83,3 @@ spec:
             items:
               - key: recommendation_token
                 path: recommendation_token
-        - name: conversion-models
-          persistentVolumeClaim:
-            claimName: conversion-models
-            readOnly: true

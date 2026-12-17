@@ -6,3 +6,4 @@ resources:
   - service.yaml
   - hpa.yaml
   - nginx-config.yaml
+  - pdb.yaml

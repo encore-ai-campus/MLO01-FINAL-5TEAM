@@ -4,6 +4,8 @@ Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, De
 
 ## Spark 행동 판정
 
+> 2026-12-16 공용 `spark-decision`은 `nov-full-20261212-run`을 사용한다. 이 실행에는 아래 기본 설치 명령을 적용하지 않는다. [판정 이미지 전환 절차](../../srcs/kubernetes/overlays/spark-nov-full/README.md)에서 실행별 설정과 기존 코드 마운트 제거 방법을 확인한다.
+
 `spark-decision`은 `dev`의 `stream.py --stage decision --continuous`로 원본 Kafka 토픽을 읽고 상태·거부 사유·원본 오프셋을 정제 토픽의 같은 파티션 번호에 발행합니다. `dev`의 기본 설정은 Spark 상태 저장, Kafka 트랜잭션 발행, 1초 트리거, 트리거당 최대 1,000개 오프셋입니다. 드라이버는 1.5 vCPU·3 GiB, 실행기 2개는 각각 2 vCPU·4 GiB를 요청합니다. 판정 작업 한 벌의 합계는 **5.5 vCPU·11 GiB**입니다. [판정 YAML](../../srcs/kubernetes/spark/decision.yaml) · [공통 Spark 자원](../../srcs/kubernetes/spark/resources.yaml) · [dev 판정 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py)
 
 1. 아래 Delta 적재 절의 `seonghyeonjo2/final-project:spark-stream-v1` 이미지, `delta-state` 공유 PVC, `delta-rustfs-credentials` Secret을 준비합니다. 드라이버·실행기가 같은 PVC의 `/state`와 RustFS에 접근해야 합니다. [이미지와 저장소 준비](#kafka--delta-적재)
