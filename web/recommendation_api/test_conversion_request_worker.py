@@ -4,14 +4,15 @@ import argparse
 from concurrent.futures import wait
 from pathlib import Path
 import re
+import signal
 from threading import Event
 from time import monotonic, sleep
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from confluent_kafka import KafkaException, TopicPartition
 
-from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics, parse_args
+from conversion_request_worker import ApiResult, ConversionRequestWorker, Metrics, main, parse_args
 
 
 class FakeMessage:
@@ -294,6 +295,60 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         self.assertEqual(closed_on, ['conversion-watermarks'])
         self.assertFalse(worker.watermarks.thread.is_alive())
 
+    def test_main_keeps_watermark_queries_off_the_subscription_consumer(self):
+        # Exercise the entry point with a local, one-poll shutdown. The two
+        # consumers must stay separate even when no partition has arrived yet.
+        primary, reader = Mock(), Mock()
+        signals = {}
+
+        def stop_after_poll(timeout):
+            self.assertEqual(primary.poll.call_count, 1)
+            signals[signal.SIGTERM](signal.SIGTERM, None)
+            return None
+
+        primary.poll.side_effect = stop_after_poll
+        with (
+            patch.dict('os.environ', {'KAFKA_BOOTSTRAP_SERVERS': 'test:9092'}, clear=True),
+            patch.object(Path, 'read_text', return_value='worker-test'),
+            patch('conversion_request_worker.logging.basicConfig'),
+            patch('conversion_request_worker.Consumer', side_effect=[primary, reader]),
+            patch('conversion_request_worker.Producer'),
+            patch.object(Metrics, 'serve'),
+            patch('conversion_request_worker.signal.signal', side_effect=signals.__setitem__),
+        ):
+            main([])
+
+        primary.subscribe.assert_called_once()
+        primary.poll.assert_called_once()
+        primary.close.assert_called_once()
+        reader.subscribe.assert_not_called()
+        reader.poll.assert_not_called()
+        reader.close.assert_called_once()
+
+    def test_six_partitions_keep_valid_samples_for_a_full_watermark_sweep(self):
+        consumer = FakeConsumer({i: 10 for i in range(6)}, {i: (0, 15) for i in range(6)})
+        worker = ConversionRequestWorker(consumer, FakeProducer(), ScriptedApi({}),
+                                         _make_args(), watermark_consumer=Mock())
+        self.addCleanup(worker.executor.shutdown, wait=True)
+        self.addCleanup(worker.watermarks.close)
+        # Supply timestamps deterministically instead of sleeping for a full sweep.
+        with patch.object(worker.watermarks, 'set_partitions'):
+            worker.assigned(consumer, [TopicPartition(worker.args.topic, i) for i in range(6)])
+        samples = {i: (state, (0, 15), 100.0) for i, state in worker.partitions.items()}
+        samples[1] = (worker.partitions[1], None, 105.0)
+        samples[2] = (worker.partitions[2], (0, 18), 105.0)
+        with (
+            patch.object(worker.watermarks, 'snapshot', return_value=samples),
+            patch('conversion_request_worker.monotonic', side_effect=[106.0, 115.0]),
+        ):
+            worker.update_metrics()
+            self.assertEqual(worker.partitions[0].lag_available, 1)
+            self.assertEqual(worker.partitions[1].lag_available, 0)
+            worker.update_metrics()
+            self.assertEqual(worker.partitions[0].lag_available, 0)
+            self.assertEqual(worker.partitions[2].lag_available, 1)
+            self.assertEqual(worker.partitions[2].high, 18)
+
     def test_watermark_timeout_configuration(self):
         with patch.dict('os.environ', {'CONVERSION_WORKER_WATERMARK_TIMEOUT_SECONDS': '3.5'}):
             self.assertEqual(parse_args(['--bootstrap-servers', 'test:9092']).watermark_timeout_seconds, 3.5)
@@ -455,13 +510,16 @@ class ConversionRequestWorkerTests(unittest.TestCase):
 
         worker.next_watermark = 10**12
         worker.last_metrics = 0.0
-        worker.update_metrics()
+        # A fast run can finish within the same monotonic clock tick as receive().
+        received_at = worker.partitions[0].pending[10].received_at
+        with patch('conversion_request_worker.monotonic', return_value=received_at + 1.0):
+            worker.update_metrics()
         snap = _metric_snapshot(worker.metrics)
         self.assertEqual(snap['rec_conversion_request_committed_offset{partition="0"}'], 10.0)
         self.assertEqual(snap['rec_conversion_request_committed_offset{partition="1"}'], 21.0)
         self.assertEqual(snap['rec_conversion_request_lag{partition="0"}'], 2.0)
         self.assertEqual(snap['rec_conversion_request_lag{partition="1"}'], 0.0)
-        self.assertGreater(snap['rec_conversion_request_oldest_pending_seconds{partition="0"}'], 0.0)
+        self.assertEqual(snap['rec_conversion_request_oldest_pending_seconds{partition="0"}'], 1.0)
         self.assertEqual(snap['rec_conversion_request_oldest_pending_seconds{partition="1"}'], 0.0)
 
     def test_failed_topic_synchronous_buffer_error_retries_until_delivered(self):

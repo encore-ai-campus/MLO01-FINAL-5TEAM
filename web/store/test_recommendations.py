@@ -330,6 +330,32 @@ class ReplayClockSnapshotTests(SimpleTestCase):
                 self.assertEqual(clock.scope_observed_at, "2026-12-07T09:00:00.123456Z")
                 store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
 
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_uses_redis_time_even_during_background_replay(self):
+        for status in ("replaying", "operator_paused", "waiting_daily_batch", "no_replay"):
+            with self.subTest(status=status):
+                store = Mock()
+                store.eval.return_value = [self.stamp, ["status", status, *self.fields[2:]]]
+                request = SimpleNamespace()
+                clock = read_clock(request, client=store)
+                self.assertEqual(clock, ReplayClock("no_replay", None, self.observed_at, self.observed_at))
+                self.assertEqual(clock.behavior_topic, "rec_behavior_live")
+                self.assertEqual(clock.feedback_topic, "rec_feedback")
+                self.assertIs(read_clock(request, client=store), clock)
+                store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_requires_a_valid_redis_observation(self):
+        store = Mock()
+        store.eval.side_effect = RedisTimeoutError()
+        with self.assertRaises(ReplayClockUnavailable) as error:
+            read_clock(SimpleNamespace(), client=store)
+        self.assertEqual(error.exception.failure_reason, "redis_timeout")
+        store.eval.side_effect = None
+        store.eval.return_value = [["0", "1000000"], self.fields]
+        with self.assertRaises(ReplayClockUnavailable):
+            read_clock(SimpleNamespace(), client=store)
+
     def test_malformed_snapshots_fail_closed_and_cache_the_failure(self):
         snapshots = (
             None, [], [self.stamp], {"time": self.stamp, "fields": self.fields},

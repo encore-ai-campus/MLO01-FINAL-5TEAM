@@ -35,7 +35,11 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 
 변경 요청은 같은 브라우저 세션의 CSRF 토큰을 `X-CSRFToken` 헤더에 전달. 장바구니 요청은 동작에 따라 JSON 본문에 `product_id`, `quantity`, `event_id`(UUID)를 담는다.
 
-상세 조회에는 브라우저가 발급한 `event_id`(`web:<UUID>`)·`sequence`·`product_id`·`raw_session_id`를 보낸다. Django는 분석용 쿠키 `web_session_id`와 세션 값을 대조한다. 실행 환경의 `KAFKA_BOOTSTRAP_SERVERS`에는 Django에서 접속 가능한 브로커 주소를, `REDIS_URL`에는 재생 상태 해시 `rec:clock:current`가 있는 DB 0 주소를 지정한다. 재생 중·운영자 일시정지에는 `rec_behavior`, 재생이 없을 때는 `rec_behavior_live`를 사용한다. 두 토픽은 브로커에 미리 준비한다.
+상세 조회에는 브라우저가 발급한 `event_id`(`web:<UUID>`)·`sequence`·`product_id`·`raw_session_id`를 보낸다. Django는 분석용 쿠키 `web_session_id`와 세션 값을 대조한다. 실행 환경의 `KAFKA_BOOTSTRAP_SERVERS`에는 Django에서 접속 가능한 브로커 주소를, `REDIS_URL`에는 재생 상태 해시 `rec:clock:current`가 있는 DB 0 주소를 지정한다. 두 토픽을 브로커에 미리 준비하고 Django의 `SCREEN_BEHAVIOR_SCOPE`로 화면 동작을 선택한다.
+
+- `auto`(기본값)는 재생 중·운영자 일시정지에는 `rec_behavior`, 재생이 없을 때는 `rec_behavior_live`를 사용한다. 일 배치 대기 중에는 새 행동을 차단한다.
+- `live`는 백그라운드 재생과 일 배치 상태와 무관하게 Redis 관측 시각으로 상품을 조회한다. 행동은 재생 실행 ID 없이 `rec_behavior_live`에 발행하고 노출·클릭은 기존 `rec_feedback`을 사용한다.
+- 지정한 값이 잘못됐거나 Redis 관측에 실패하면 새 행동을 발행하지 않는다.
 
 #224 구매 안내와 대기 한도는 PM 확정 기준이며, 문구는 `static/cart_common.js`의 `purchasePolicy`에서 관리한다. Django 환경변수 `PURCHASE_TIMEOUT_MS`(기본 `12000`, 양의 정수) → `data-purchase-timeout-ms`로 앞 행동 대기를 포함한 전체 구매 대기 한도를 전달한다. 시간 초과는 구매 취소가 아니며 같은 구매·이벤트 ID를 유지한다. 일부 상품 전송 후 503은 `code=purchase_partial`, `acknowledged`, `total`, `checkout_id`를 반환한다. 진행률을 조회하지 못했거나 전체 전송 뒤 DB 확정 여부를 모르면 `purchase_unknown`이며, 확인하지 못한 ACK 개수는 `null`이다. 행동·피드백 재전송은 영구 거절(`400·404·409·415·422`)을 `rejected`에 집계하고 제거한다. 유효한 분석 쿠키와 요청의 세션 값이 다른 조회·담기·피드백은 발행 작업에 들어가기 전에 `403`, `code=session_mismatch`와 해당 `event_id` 또는 `log_id`를 반환한다. 브라우저는 상태·코드·요청 ID가 모두 일치할 때만 그 항목을 즉시 `rejected`에 한 번 집계하고 다음 항목을 보낸다. 거절된 노출의 종속 클릭도 별도 한 건으로 집계하며 만료·상한 초과 수에는 더하지 않는다. 일반 `401·403`과 구매의 세션 거절은 원문을 대기열에 보존한다. CSRF 검증 실패는 `403 code=csrf_rejected`를 반환하며, 브라우저는 행동별 `csrfRefreshAttempted`를 저장한 뒤 GET `/api/screen/csrf/`에 `X-Web-Session`을 보내 보안 토큰 갱신을 한 번 시도한다. 이 주소는 현재 분석 쿠키와 헤더가 일치할 때 CSRF 쿠키만 발급한다. 갱신 후 같은 이벤트 ID·순번·구매 번호·본문으로 재전송하며 최초 `queuedAt`을 유지한다. 갱신 실패·지속 거절이면 기존 백오프 재시도를 유지하고 최초 등록 후 10분에 `dropped_expired`로 집계한다. 세션·실행 변경 시 옛 행동의 재전송을 중단한다. 구매의 이전 부분 전송·결과 미확인 상태를 세션 거절만으로 실패로 확정하지 않는다. 재생 실행 변경·로그아웃은 대기열과 반영 위치·추천 캐시·미확인 장바구니 요청을 정리하고, 비로그인→로그인·일시적인 시계 조회 실패·동일 실행·인증의 동시 탭 초기화는 유지한다.
 

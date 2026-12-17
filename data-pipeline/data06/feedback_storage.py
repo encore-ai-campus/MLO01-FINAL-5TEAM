@@ -39,6 +39,23 @@ def feedback_table(root,name,base=None):
     return configured.rstrip('/')+'/'+root.name+'/'+name
 
 
+def ensure_exploration_column(spark, path):
+    """Upgrade an existing single-writer table before the collector reads an idle stream."""
+    def read_schema():
+        return spark.read.format('delta').load(str(path)).schema
+
+    schema = read_schema()
+    if 'is_exploration' not in schema.names:
+        quoted = str(path).replace('`', '``')
+        spark.sql(f"ALTER TABLE delta.`{quoted}` ADD COLUMNS (`is_exploration` BOOLEAN)")
+        schema = read_schema()
+    if 'is_exploration' not in schema.names:
+        raise ValueError('Feedback schema is missing is_exploration after migration')
+    field = schema['is_exploration']
+    if not field.nullable or field.dataType.simpleString() != 'boolean':
+        raise ValueError('Expected nullable boolean is_exploration')
+
+
 def pin_feedback_storage(root,topic,*,create=True):
     root=Path(root)
     canonical=selected_table_name()

@@ -83,6 +83,20 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["ci"]["builds"])
         self.assertFalse(any(result["cd_candidates"].values()))
 
+    def test_collector_sources_have_checks_without_a_deployment(self):
+        for path, check in (
+            (K8S + "prometheus/redis_lag.py", "monitoring"),
+            ("infra/test/redis_lag_test.py", "monitoring"),
+            ("data-pipeline/data09/exploration_collector.py", "day-close"),
+        ):
+            with self.subTest(path=path):
+                result = self.select(path)
+                self.assertEqual(result["ci"]["checks"], [check])
+                self.assertFalse(result["ci"]["builds"])
+                self.assertFalse(any(result["cd_candidates"].values()))
+        manifest = self.select(K8S + "prometheus/components.yaml")
+        self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
+
     def test_deployment_env_change_needs_no_build(self):
         result = self.select(K8S + "frontend/deployment.yaml", K8S + "backend/deployment.yaml")
         self.assertEqual(result["ci"]["validate_manifests"], ["backend", "frontend"])

@@ -50,7 +50,7 @@ pipeline {
                         container('python') {
                             sh '''
                                 sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
-                                    test_conversion_bundle test_prediction_feedback \\
+                                    test_conversion_bundle test_prediction_feedback test_conversion_request_worker \\
                                     test_conversion_pg_failover.ConversionPgFailoverTests.test_commit_loss_and_concurrent_replays_preserve_original_prediction \\
                                     test_conversion_pg_failover.ConversionPgFailoverTests.test_published_marker_retries_without_republishing_feedback
                             '''

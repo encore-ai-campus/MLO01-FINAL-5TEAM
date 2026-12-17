@@ -155,7 +155,7 @@ manifests:
   mlflow: [mlflow/]
   cloudflared: [cloudflared/]
   discord-notifier: [discord-notifier/]
-  monitoring: [grafana/, prometheus/, metrics-server/, process-exporter/]
+  monitoring: [grafana/, prometheus/*.yaml, prometheus/*.yml, metrics-server/, process-exporter/]
   onprem: [onprem/]
   argocd: [ci-cd/argocd/*.yaml, ci-cd/argocd/apps/]
   jenkins: [ci-cd/jenkins.yaml]
@@ -166,6 +166,9 @@ checks:
   spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
   data-pipeline: [data-pipeline/requirements*.txt, data-pipeline/experiments/, data-pipeline/scripts/feedback_backup/]
   dispatcher: [infra/srcs/kubernetes/ci-cd/dispatcher/]
-  monitoring: [web/monitoring/]
+  monitoring:
+    - web/monitoring/
+    - infra/srcs/kubernetes/prometheus/redis_lag.py
+    - infra/test/redis_lag_test.py
   ansible: [infra/srcs/ansible/]
   infrastructure: [infra/srcs/terraform/, infra/srcs/vm/, infra/srcs/support/nextcloud/, infra/srcs/support/rustfs/]
