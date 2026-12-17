@@ -251,6 +251,32 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
                 scorer.predict.assert_called_once()
                 self.assertEqual(app.state.publish_feedback.await_count, 1)
 
+    async def test_recovery_skips_live_delivery_then_retries_same_id_on_failure(self):
+        app, body = await self.application(), event_body()
+        live = app.state.publish_feedback
+        recovery = AsyncMock()
+
+        async def fail_during_send(*args):
+            # The prediction is durable, but this sender has not received ACK.
+            stored = await self.rows(body)
+            self.assertEqual(len(stored), 1)
+            self.assertIsNone(stored[0][2])
+            await predictions.recover_feedback(app.state.conversion_pool, recovery, min_age_seconds=0)
+            recovery.assert_not_awaited()
+            raise OSError("simulated failed delivery")
+
+        live.side_effect = fail_during_send
+        status, _ = await http_post(app, "/internal/conversion-predictions", body)
+        self.assertEqual(status, 503)
+        self.assertIsNone((await self.rows(body))[0][2])
+        await predictions.recover_feedback(app.state.conversion_pool, recovery, min_age_seconds=0)
+        recovery.assert_awaited_once_with(*live.await_args.args)
+        status, result = await http_post(app, "/internal/conversion-predictions", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['prediction_id'], recovery.await_args.args[2]['log_id'])
+        self.assertIsNotNone((await self.rows(body))[0][2])
+        live.assert_awaited_once()
+
     async def test_published_marker_retries_without_republishing_feedback(self):
         app, body = await self.application(), event_body()
         original, states = psycopg.AsyncCursor.execute, []
@@ -260,9 +286,11 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
             nonlocal attempts
             if query == predictions._PUBLISHED:
                 attempts += 1
-                if attempts <= 2:
-                    await original(cursor, "BEGIN READ ONLY")
             try:
+                if query == predictions._PUBLISHED and attempts <= 2:
+                    # The delivery transaction already holds a row lock here.
+                    # Raise the server's read-only SQLSTATE at the marker write.
+                    await original(cursor, "DO $$ BEGIN RAISE SQLSTATE '25006'; END $$")
                 return await original(cursor, query, *args, **kwargs)
             except psycopg.Error as error:
                 states.append(error.sqlstate)
