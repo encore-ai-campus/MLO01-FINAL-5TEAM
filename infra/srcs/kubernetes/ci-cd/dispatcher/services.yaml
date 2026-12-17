@@ -46,7 +46,8 @@ pipelines:
   ml:
     image: ml-train
     targets: [airflow-worker-release]
-    sources:
+    sources: [infra/srcs/kubernetes/ci-cd/ml/Dockerfile]
+    shared: &ml_source
       - ml/
       - libs/
       - scripts/
@@ -54,17 +55,31 @@ pipelines:
       - data-pipeline/data06/redis_connection.py
       - data-pipeline/audit_2pct.py
       - data-pipeline/config*.json
+      - data-pipeline/data09/daily_quality_batch.py
+      - data-pipeline/data09/quality_gate.py
+      - data-pipeline/data09/quality_summary.py
+      - data-pipeline/data09/events_contract.yaml
+      - data-pipeline/data09/required_event_checks.txt
+      - data-pipeline/data09/local-limits.json
+      - data-pipeline/data09/verify_tools.py
+      - data-pipeline/data06/event_schema.py
       - mlops/deploy/airflow/Dockerfile
       - mlops/*.py
       - infra/srcs/support/compatibility/
-      - infra/srcs/kubernetes/ci-cd/ml/Dockerfile
+      - mlops/deploy/airflow/Dockerfile.dockerignore
     checks: [infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
 
   # 아래 항목은 후속 파이프라인의 입력 계획이다. 아직 실행할 Jenkins 잡은 아니다.
   redis-consumer:
     image: data06
     targets: [redis-consumer]
-    sources: &data06
+    # Collectors share the consumer image but do not yet have managed deployments.
+    sources:
+      - data-pipeline/data09/exploration_collector.py
+      - data-pipeline/data09/bandit_counts.py
+      - data-pipeline/data09/recommendation_metrics.py
+      - infra/srcs/kubernetes/prometheus/redis_lag.py
+    shared: &data06
       - data-pipeline/data06/
       - data-pipeline/reco/replay*.py
       - data-pipeline/reco/kafka_replay.py
@@ -79,8 +94,7 @@ pipelines:
     shared: *data06
     sources:
       - infra/srcs/kubernetes/delta/Dockerfile
-      - infra/srcs/kubernetes/delta/table-paths.patch
-    checks: [data-pipeline/tests/]
+    checks: [data-pipeline/tests/, infra/srcs/kubernetes/delta/table-paths.patch]
 
   spark-decision:
     image: spark-decision
@@ -97,7 +111,9 @@ pipelines:
   day-close:
     image: daily-batch
     targets: [day-close]
+    shared: *data06
     sources:
+      - infra/srcs/kubernetes/delta/Dockerfile
       - data-pipeline/data09/daily_quality_batch.py
       - data-pipeline/data09/quality_gate.py
       - data-pipeline/data09/quality_summary.py
@@ -120,11 +136,11 @@ pipelines:
   airflow:
     image: airflow-control
     targets: [airflow]
+    shared: *ml_source
     sources:
-      - infra/srcs/kubernetes/airflow/Dockerfile
       - infra/srcs/kubernetes/airflow/Dockerfile.control
     checks:
-      - mlops/*.py
+      - infra/srcs/kubernetes/airflow/Dockerfile
       - mlops/checks/check_*.py
       - mlops/checks/test_replay*.py
       - mlops/deploy/airflow/
@@ -167,6 +183,7 @@ checks:
   spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
   data-pipeline: [data-pipeline/requirements*.txt, data-pipeline/experiments/, data-pipeline/scripts/feedback_backup/]
   dispatcher: [infra/srcs/kubernetes/ci-cd/dispatcher/]
+  build: [infra/srcs/kubernetes/ci-cd/build/]
   monitoring:
     - web/monitoring/
     - infra/srcs/kubernetes/prometheus/redis_lag.py

@@ -1,0 +1,132 @@
+"""Build graph, local-only execution, and dispatcher contract checks."""
+import json
+import runpy
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_selected as builder
+from detect_changes import load_rules, plan
+
+
+SHA = "fedcba98" * 5
+RULES = load_rules()
+K8S = builder.HERE.parents[1]
+
+
+def selection(*paths):
+    return {"head": SHA, **plan(paths, RULES)}
+
+
+class BuildSelectionTests(unittest.TestCase):
+    def test_selected_jobs_share_a_single_commit(self):
+        changes = selection("web/store/views.py", "web/recommendation_api/main.py", "web/templates/item.html")
+        with patch.object(builder, "git", side_effect=[b"", SHA.encode()]):
+            command = builder.selected_command(changes, build=True)
+        self.assertEqual(command[2:], ["build", SHA, "backend", "frontend"])
+
+    def test_no_build_on_config_docs_or_tests(self):
+        for path in ("docs/setup.md", "infra/srcs/kubernetes/frontend/deployment.yaml",
+                     "web/store/test_item.py", "infra/srcs/kubernetes/ci-cd/build/build.sh"):
+            self.assertEqual(builder.selected_command(selection(path), build=True), [])
+
+    def test_uncertain_diff_is_preview_only(self):
+        for change in (selection("unclassified/main.py"), {"head": SHA, **plan([], RULES, bootstrap=True)}):
+            self.assertEqual(builder.selected_command(change, build=False)[2:],
+                             ["print", SHA, *sorted(RULES["pipelines"])])
+            with self.assertRaisesRegex(ValueError, "Review"):
+                builder.selected_command(change, build=True)
+
+    def test_reject_dirty_or_moved_checkout(self):
+        for answers in ([b" M web/store/views.py"], [b"", b"0" * 40]):
+            with patch.object(builder, "git", side_effect=answers), self.assertRaises(ValueError):
+                builder.selected_command(selection("web/store/views.py"), build=True)
+
+    def test_arguments_cannot_enable_push_or_build_internal_targets(self):
+        prefix = builder.selected_command(selection("web/store/views.py"), build=False)[:2]
+        for args in (["push", SHA, "backend"], ["print", SHA, "--push"], ["print", SHA, "ml-base"],
+                     ["print", SHA[:7], "frontend"], ["print", "z" * 40, "frontend"]):
+            result = subprocess.run(prefix + args, cwd=builder.ROOT, capture_output=True)
+            self.assertEqual(result.returncode, 2, args)
+
+    def test_build_script_is_the_only_entrypoint_in_existing_jobs(self):
+        for script, job in (("frontend/browser/run.sh", "frontend"),
+                            ("backend/build-and-check-image.sh", "backend"), ("ml/Jenkinsfile", "ml")):
+            content = (builder.HERE.parent / script).read_text(encoding="utf-8")
+            self.assertRegex(content, r'build/build.sh"?' + r' build "[^"]+" ' + job)
+            self.assertNotIn("docker build --platform", content)
+        compose = (builder.HERE.parent / "frontend/browser/compose.yaml").read_text()
+        self.assertIn("pull_policy: never", compose)
+        self.assertIn("STOREFRONT_TEST_IMAGE", compose)
+
+    def test_control_gets_all_training_source_directories(self):
+        control = (K8S / "airflow/Dockerfile.control").read_text()
+        self.assertIn("FROM ml_source", control)
+        self.assertNotIn("ml-train-sha-", control)
+        self.assertNotIn("org.opencontainers.image.revision=", control)
+
+    def test_shared_quality_contract_drives_both_builds(self):
+        checker = runpy.run_path(str(builder.ROOT / "ml/retraining/parquet_quality.py"))
+        directory = builder.ROOT / "mlops/deploy/airflow"
+        dockerfile = (directory / "Dockerfile").read_text(encoding="utf-8")
+        included = (directory / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
+        for name in checker["CHECKER_FILES"]:
+            source = "data-pipeline/" + name
+            with self.subTest(source=source):
+                self.assertIn(source, dockerfile.split())
+                self.assertIn("!" + source, included)
+                result = selection(source)
+                self.assertFalse(result["review_required"])
+                jobs = {"airflow", "ml", "day-close"}
+                if name.startswith("data06/"):
+                    jobs.update({"redis-consumer", "spark"})
+                self.assertEqual(set(result["ci"]["builds"]), jobs)
+
+    def test_data_helpers_are_packaged_in_the_correct_stage(self):
+        dockerfile = (builder.ROOT / "data-pipeline/data06/Dockerfile").read_text()
+        runtime, consumer = dockerfile.split("FROM data_runtime AS consumer")
+        self.assertIn("feedback_storage.py", runtime)
+        for path in ("exploration_collector.py", "recommendation_metrics.py", "bandit_counts.py", "redis_lag.py"):
+            self.assertIn(path, consumer)
+            self.assertNotIn(path, runtime)
+        self.assertNotIn("table-paths.patch", (K8S / "delta/Dockerfile").read_text())
+
+
+@unittest.skipUnless(shutil.which("docker"), "Docker Buildx required for --print")
+class BakeTests(unittest.TestCase):
+    @staticmethod
+    def bake(*jobs):
+        args = builder.selected_command(selection("web/store/views.py"), build=False)[:4]
+        output = subprocess.check_output([*args, *jobs], cwd=builder.ROOT,
+                                         env={**os.environ, "CI_IMAGE_REPO": "team5-ci-test"})
+        return json.loads(output)["target"]
+
+    def test_all_service_tags_and_revisions_match_the_dispatcher(self):
+        targets = self.bake(*RULES["pipelines"])
+        self.assertEqual({name for name, task in targets.items() if task.get("tags")}, set(RULES["pipelines"]))
+        for job, rule in RULES["pipelines"].items():
+            task = targets[job]
+            suffix = SHA if job == "ml" else SHA[:7]
+            self.assertEqual(task["tags"], [f"team5-ci-test:{rule['image']}-sha-{suffix}"])
+            self.assertEqual(task["labels"]["org.opencontainers.image.revision"], SHA)
+            self.assertEqual(task["platforms"], ["linux/amd64"])
+            self.assertFalse(task.get("output"))
+        for task in targets.values():
+            self.assertTrue((builder.ROOT / task["context"] / task.get("dockerfile", "Dockerfile")).is_file())
+
+    def test_dependencies_and_named_build_contexts(self):
+        targets = self.bake("backend", "day-close", "airflow", "ml")
+        self.assertNotIn("frontend", targets)
+        self.assertNotIn("redis-consumer", targets)
+        self.assertEqual(targets["backend"]["contexts"], {
+            "feature_reader": "data-pipeline/data06", "recommendation_model": "ml/rec_model"})
+        self.assertEqual(targets["day-close"]["contexts"], {"spark_runtime": "target:spark", "team-dev": "."})
+        self.assertEqual(targets["spark"]["contexts"]["data_runtime"], "target:data-runtime")
+        self.assertEqual(targets["airflow"]["contexts"]["ml_source"], "target:ml-base")
+        self.assertEqual(targets["ml"]["contexts"]["ml_base"], "target:ml-base")
+        self.assertEqual(targets["ml-base"]["contexts"]["airflow_runtime"], "target:airflow-runtime")

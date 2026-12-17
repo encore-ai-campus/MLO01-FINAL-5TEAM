@@ -23,8 +23,8 @@ services:
       retries: 30
 
   web:
-    build:
-      context: ../../../../../../web
+    image: ${STOREFRONT_TEST_IMAGE:?}
+    pull_policy: never
     environment:
       <<: *database
       POSTGRES_HOST: db

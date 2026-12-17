@@ -33,7 +33,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_operational_checks_do_not_create_images(self):
         result = self.select(".gitignore", "mlops/checks/check_airflow.py",
-                             "mlops/checks/test_replay_dag.py", "data-pipeline/data09/bandit_counts.py",
+                             "mlops/checks/test_replay_dag.py", "data-pipeline/data09/test_collector.py",
                              "data-pipeline/scripts/feedback_backup/export_runtime.py",
                              K8S + "ci-cd/argocd/deploy-image.sh")
         self.assertEqual(result["ci"]["checks"], ["airflow", "argocd", "data-pipeline", "day-close"])
@@ -57,19 +57,19 @@ class SelectionTests(unittest.TestCase):
         for file in ("inference.py", "serving_selection.py"):
             with self.subTest(file=file):
                 result = self.select("ml/rec_model/" + file)
-                self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
+                self.assertEqual(result["ci"]["builds"], {"airflow": "airflow-control", "backend": "api", "ml": "ml-train"})
         result = self.select("ml/rec_model/price_policy.py", "ml/conversion_model/storage.py")
         self.assertIn("backend", result["ci"]["checks"])
-        self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+        self.assertEqual(result["ci"]["builds"], {"airflow": "airflow-control", "ml": "ml-train"})
 
     def test_shared_features(self):
         result = self.select("libs/features/recommendation_interest.py")
-        self.assertEqual(result["ci"]["checks"], ["backend", "ml", "redis-consumer", "spark"])
-        self.assertEqual(set(result["ci"]["builds"]), {"ml", "redis-consumer", "spark"})
+        self.assertEqual(result["ci"]["checks"], ["airflow", "backend", "day-close", "ml", "redis-consumer", "spark"])
+        self.assertEqual(set(result["ci"]["builds"]), {"airflow", "day-close", "ml", "redis-consumer", "spark"})
 
     def test_data06_build_inputs(self):
         result = self.select("data-pipeline/data06/online_features/interest.py")
-        self.assertEqual(set(result["ci"]["builds"]), {"backend", "redis-consumer", "spark"})
+        self.assertEqual(set(result["ci"]["builds"]), {"backend", "day-close", "redis-consumer", "spark"})
         self.assertEqual(result["cd_candidates"]["images"]["spark-stream"], ["spark", "delta", "replay"])
         result = self.select("data-pipeline/data06/redis_connection.py")
         self.assertIn("ml", result["ci"]["builds"])
@@ -79,21 +79,22 @@ class SelectionTests(unittest.TestCase):
                              "web/recommendation_api/test_screen_state.py",
                              "ml/rec_model/tests/test_training.py",
                              K8S + "ci-cd/dispatcher/services.yaml", K8S + "ci-cd/frontend/Jenkinsfile")
-        self.assertEqual(result["ci"]["checks"], ["backend", "dispatcher", "frontend", "ml"])
+        self.assertEqual(result["ci"]["checks"], ["airflow", "backend", "dispatcher", "frontend", "ml"])
         self.assertFalse(result["ci"]["builds"])
         self.assertFalse(any(result["cd_candidates"].values()))
 
-    def test_collector_sources_have_checks_without_a_deployment(self):
-        for path, check in (
-            (K8S + "prometheus/redis_lag.py", "monitoring"),
-            ("infra/test/redis_lag_test.py", "monitoring"),
-            ("data-pipeline/data09/exploration_collector.py", "day-close"),
+    def test_collectors_only_change_the_consumer_image(self):
+        for path in (
+            K8S + "prometheus/redis_lag.py", "data-pipeline/data09/exploration_collector.py",
+            "data-pipeline/data09/bandit_counts.py", "data-pipeline/data09/recommendation_metrics.py",
         ):
             with self.subTest(path=path):
                 result = self.select(path)
-                self.assertEqual(result["ci"]["checks"], [check])
-                self.assertFalse(result["ci"]["builds"])
-                self.assertFalse(any(result["cd_candidates"].values()))
+                self.assertEqual(result["ci"]["builds"], {"redis-consumer": "data06"})
+                self.assertEqual(result["cd_candidates"]["images"], {"data06": ["redis-consumer"]})
+        test = self.select("infra/test/redis_lag_test.py")
+        self.assertEqual(test["ci"]["checks"], ["monitoring"])
+        self.assertFalse(test["ci"]["builds"])
         manifest = self.select(K8S + "prometheus/components.yaml")
         self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
 
@@ -135,15 +136,22 @@ class SelectionTests(unittest.TestCase):
     def test_service_specific_images(self):
         for path, image in [
             (K8S + "day-close/run.py", "daily-batch"),
-            ("data-pipeline/data09/quality_gate.py", "daily-batch"),
+            ("data-pipeline/data09/fallback_popularity.py", "daily-batch"),
             (K8S + "airflow/Dockerfile.control", "airflow-control"),
-            (K8S + "delta/table-paths.patch", "spark-stream"),
             (K8S + "overlays/spark-nov-full/decision.patch", "spark-decision"),
             ("mlops/deploy/mlflow/Dockerfile", "mlflow"),
-            ("ml/retraining/steps.py", "ml-train"),
+            (K8S + "ci-cd/ml/Dockerfile", "ml-train"),
         ]:
             with self.subTest(path=path):
                 self.assertEqual(list(self.select(path)["ci"]["builds"].values()), [image])
+
+    def test_downstream_images_follow_actual_parent_stages(self):
+        delta = self.select(K8S + "delta/Dockerfile")
+        self.assertEqual(set(delta["ci"]["builds"]), {"spark", "day-close"})
+        for path in ("ml/retraining/steps.py", "mlops/deploy/airflow/Dockerfile.dockerignore"):
+            self.assertEqual(set(self.select(path)["ci"]["builds"]), {"ml", "airflow"})
+        legacy = self.select(K8S + "delta/table-paths.patch", K8S + "airflow/Dockerfile")
+        self.assertFalse(legacy["ci"]["builds"])
 
     def test_unknown_code_expands_ci_but_never_authorizes_deployment(self):
         result = detector.plan(["web/storefront-new/core.py", "web/static/foo.css"], RULES)
@@ -198,7 +206,7 @@ class HistoryTests(unittest.TestCase):
         self.write("unexpected.py")
         result = detector.detect(self.repo, "HEAD~2", "HEAD", RULES)
         self.assertEqual(set(result["files"]), {self.original, new, "ml/retraining/steps.py"})
-        self.assertEqual(set(result["ci"]["builds"]), {"frontend", "backend", "ml"})
+        self.assertEqual(set(result["ci"]["builds"]), {"frontend", "backend", "ml", "airflow"})
         self.assertEqual(result["head"], self.git("rev-parse", "HEAD").decode().strip())
         self.assertFalse(result["review_required"])
 

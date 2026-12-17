@@ -56,19 +56,9 @@ pipeline {
                             sleep 2
                         done
 
-                        docker build --platform linux/amd64 --target airflow \
-                            --tag final-project/airflow:3.4.0-ubuntu24.04 \
-                            infra/srcs/support/compatibility
-
-                        docker build --platform linux/amd64 \
-                            --file mlops/deploy/airflow/Dockerfile \
-                            --tag "team5/ml-training-base:$ML_COMMIT" .
-
-                        docker build --platform linux/amd64 \
-                            --build-arg "ML_BASE_IMAGE=team5/ml-training-base:$ML_COMMIT" \
-                            --label "org.opencontainers.image.revision=$ML_COMMIT" \
-                            --tag "$ML_IMAGE" infra/srcs/kubernetes/ci-cd/ml
-
+                        export CI_IMAGE_REPO=team5-ml-ci
+                        sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$ML_COMMIT" ml
+                        docker tag "$CI_IMAGE_REPO:ml-train-sha-$ML_COMMIT" "$ML_IMAGE"
                         docker run --rm --network=none "$ML_IMAGE" python -c \
                             'import pyarrow, sklearn; from ml.retraining import conversion_worker, recommendation_worker'
                         docker image inspect --format '{{.Id}}' "$ML_IMAGE"

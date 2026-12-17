@@ -6,6 +6,15 @@
 !data-pipeline/data06/requirements-runtime.txt
 !data-pipeline/data06/online_features/
 !data-pipeline/data06/online_features/*.py
+!data-pipeline/data09/
+!data-pipeline/data09/exploration_collector.py
+!data-pipeline/data09/bandit_counts.py
+!data-pipeline/data09/recommendation_metrics.py
+!infra/
+!infra/srcs/
+!infra/srcs/kubernetes/
+!infra/srcs/kubernetes/prometheus/
+!infra/srcs/kubernetes/prometheus/redis_lag.py
 !data-pipeline/reco/
 !data-pipeline/reco/*.py
 !data-pipeline/scripts/
