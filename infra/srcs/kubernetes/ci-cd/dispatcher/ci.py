@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[5]
 OUT = Path('.ci-results')
 REPO = 'seonghyeonjo2/final-project'
 PIPELINES = {'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
-             'spark-decision', 'day-close', 'airflow', 'mlflow'}
+             'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
 
 
 def prepare(repo, base, head, full=False):
@@ -51,6 +51,23 @@ def candidate(plan, receipts, publish):
             'manifests': plan['cd_candidates']['manifests'], 'checks': plan['ci']['checks']}
 
 
+def task_release(result):
+    """Create an offline ConfigMap artifact only from the matching verified receipt."""
+    image = result['images']['airflow-task']
+    revision = result['commit']
+    if (image['targets'] != ['airflow-task-release'] or not re.fullmatch('[0-9a-f]{40}', revision)
+            or not re.fullmatch(re.escape(f'{REPO}:airflow-task-sha-{revision[:7]}') + r'@sha256:[0-9a-f]{64}',
+                                image['image'])):
+        raise ValueError('Invalid daily task image or target')
+    template = ROOT / 'infra/srcs/kubernetes/airflow/task/pod-template.yaml'
+    pod = template.read_text(encoding='utf8')
+    if pod.count('__TASK_IMAGE__') != 1:
+        raise ValueError('Expected one daily worker image')
+    return {'apiVersion': 'v1', 'kind': 'ConfigMap',
+            'metadata': {'name': 'airflow-task-release', 'namespace': 'default'},
+            'data': {'daily-task.yaml': pod.replace('__TASK_IMAGE__', image['image'])}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['plan', 'collect'])
@@ -77,6 +94,9 @@ def main():
             raise ValueError('Commit differs from plan')
         receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
         result = candidate(plan, receipts, args.publish)
+        if 'airflow-task' in result['images']:
+            (OUT / 'airflow-task-release.json').write_text(
+                json.dumps(task_release(result), indent=2) + '\n', encoding='utf8')
         if result['images'] or result['manifests']:
             (OUT / 'candidate.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
 

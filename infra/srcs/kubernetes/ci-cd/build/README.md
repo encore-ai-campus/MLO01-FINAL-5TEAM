@@ -39,7 +39,8 @@ sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$(git rev-parse HEAD)" fron
 | `spark` | `spark-stream` | data06 공통 단계와 같은 커넥터를 쓰는 행동 판정, Delta 적재 |
 | `day-close` | `daily-batch` | 같은 소스에서 만든 Spark 이미지와 일 배치 코드 |
 | `spark-decision` | `spark-decision` | 11월 재현 전용. 지정된 베이스 digest와 패치, 체크섬 유지 |
-| `ml` | `ml-train` | 공통 Airflow 런타임 위에 재생 실행 코드, 모델 학습 소스와 학습 의존성 추가 |
+| `ml` | `ml-train` | 학습 마감 입력 확인, 재학습 요청, 모델 학습 코드와 의존성 |
+| `airflow-task` | `airflow-task` | 날짜 경계 확인, 일 배치 요청, 품질 결과 확인과 재생 재개 |
 | `airflow` | `airflow-control` | 공통 Airflow 런타임 위에 Kubernetes 실행기, DAG 구성과 품질 검사에 필요한 파일만 추가 |
 | `mlflow` | `mlflow` | MLflow 서버 |
 
@@ -60,4 +61,4 @@ python -m unittest discover -s infra/srcs/kubernetes/ci-cd/config/tests
 [변경 감지 규칙](../dispatcher/services.yaml), [빌드 정의](docker-bake.hcl), [대상 목록](build.sh)의
 이름을 맞춘다. 공통 단계와 의존 관계가 바뀔 때는 파생 이미지의 선택 테스트도 갱신한다.
 
-[통합 Jenkins 잡](../dispatcher/Jenkinsfile)은 같은 빌드 명령을 사용한다. 웹은 브라우저에서 확인한 컨테이너의 이미지 ID를, API는 HTTP 검사를 통과한 이미지 ID를 게시용으로 태그한다. 다른 7종도 빌드한 이미지에서 [실행 검사](../dispatcher/smoke.sh)를 거친다. 이 디렉터리의 빌드 명령은 이미지 게시와 배포를 수행하지 않는다. 두 수집기의 배포 설정은 별도 작업이다.
+[통합 Jenkins 잡](../dispatcher/Jenkinsfile)은 같은 빌드 명령을 사용한다. 웹은 브라우저에서 확인한 컨테이너의 이미지 ID를, API는 HTTP 검사를 통과한 이미지 ID를 게시용으로 태그한다. 다른 8종도 빌드한 이미지에서 [실행 검사](../dispatcher/smoke.sh)를 거친다. 이 디렉터리의 빌드 명령은 이미지 게시와 배포를 수행하지 않는다. 두 수집기의 배포 설정은 별도 작업이다.

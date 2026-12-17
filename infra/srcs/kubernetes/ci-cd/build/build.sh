@@ -20,7 +20,7 @@ export CI_REVISION
 shift 2
 for job do
     case "$job" in
-        frontend|backend|ml|airflow|redis-consumer|spark|day-close|spark-decision|mlflow) ;;
+        frontend|backend|ml|airflow|airflow-task|redis-consumer|spark|day-close|spark-decision|mlflow) ;;
         *) usage ;;
     esac
 done

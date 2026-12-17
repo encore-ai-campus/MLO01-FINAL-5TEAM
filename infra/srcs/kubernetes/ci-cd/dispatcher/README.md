@@ -37,13 +37,16 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 CI는 입력 데이터를 적재하지 않는다. 실제 배포 연동은 9-1에서 진행한다.
 체크포인트와 실행 ID 보호는 9-2에 포함하며, 그 전에는 피드백 배포 후보를 자동 적용하지 않는다.
 
-## 학습 워커와 Airflow 본체
+## 학습 워커와 일 배치 제어, Airflow 본체
 
 | 변경 예시 | 새로 빌드할 이미지 |
 | --- | --- |
 | 추천 순위 학습, 구매 전환 학습, 학습 전용 의존성 | `ml-train` |
 | 추천 추론 `inference.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
-| `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py`, 공통 Airflow 런타임 | `ml-train`, `airflow-control` |
+| `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py` | `ml-train`, `airflow-control` |
+| `mlops/replay_daily.py`, `Dockerfile.task` | `airflow-task` |
+| `mlops/replay_clock.py` | `airflow-task`, `ml-train` |
+| 공통 Airflow 런타임, `ml/retraining/steps.py`, `ml/retraining/targets.json` | `airflow-task`, `ml-train`, `airflow-control` |
 | `Dockerfile.control` 또는 그 전용 `.dockerignore` | `airflow-control` |
 | `airflow/dags/`의 ConfigMap 원본 | 이미지 빌드 없이 배포 설정 검사 |
 
@@ -52,6 +55,20 @@ CI는 입력 데이터를 적재하지 않는다. 실제 배포 연동은 9-1에
 워커가 태스크에서 처음으로 학습 기능을 호출할 때 실제 구현을 불러온다.
 [이미지별 DAG 검사](check_dags.py)는 로컬 DAG를 읽기 전용으로 연결해 본체의 Kubernetes 실행 설정과
 워커의 두 모델 학습 호출을 확인한다. 실제 학습과 모델 게시는 실행하지 않는다.
+
+## 일 배치 제어 이미지
+
+`replay_automation.close_day`는 `airflow-task`로 날짜 경계를 확인하고 일 배치 요청, 품질 결과 확인, 재생 재개를 처리한다.
+실제 배치 Job은 `daily-batch`로 실행한다. 모델별 입력 검사가 필요한 `trigger_training`과 재학습 태스크는 기존 `ml-train`을 쓴다.
+
+1. CI가 `airflow-task`를 검사하고 게시하면 [결과 수집기](ci.py)가 커밋과 게시 digest를 대조해
+   `.ci-results/airflow-task-release.json`을 만든다. 이 파일은 `default` 네임스페이스의 `airflow-task-release` ConfigMap이다.
+   [파드 템플릿](../../airflow/task/pod-template.yaml)은 이미지 자리표시자가 포함된 입력이므로 직접 적용하지 않는다.
+2. 최초 전환 시 실행 중인 작업이 끝난 뒤 ConfigMap을 먼저 준비한다. 스케줄러에 볼륨을 연결하고
+   `/opt/airflow/executor/daily-task.yaml`의 이미지가 배포 후보의 digest와 일치하는지 확인한 뒤 새 DAG를 활성화한다.
+   일 배치 템플릿이 없으면 스케줄러는 기동할 수 있으나 `close_day`를 실행할 수 없다.
+3. 템플릿만 바뀌면 배포 설정 후보만 기록한다. 이때는 기존에 검증한 이미지 digest로 템플릿을 다시 만들어야 한다.
+   CI는 산출물까지만 보관한다. 실제 적용은 9-1 배포 연동에서 처리한다.
 
 ## 통합 Jenkins CI
 
@@ -73,13 +90,14 @@ CI는 입력 데이터를 적재하지 않는다. 실제 배포 연동은 9-1에
 | spark-decision | 11월 재현 이미지의 패치 체크섬, 판정 모듈 로드 |
 | day-close | 품질 집계, Soda·Delta와 마감 실행기 로드 |
 | airflow | 재학습 요청과 DAG 구성, KubernetesExecutor, 학습 소스 제외 확인 |
+| airflow-task | 모의 Redis로 일 배치·재개 검사, 전용 파드 선택, 재학습 시각 판정, 학습 코드 제외 확인 |
 | mlflow | MLflow·PostgreSQL 드라이버·객체 저장소 클라이언트 로드 |
 
 공통 검사 중 Docker CLI나 kubectl이 필요한 단위 테스트는 해당 도구가 설치된 환경에서만 실행된다. Ansible·Terraform 등의 변경에는 파일 구문과 공통 검사만 적용한다. 서버 연결과 실제 인프라 변경은 수행하지 않는다.
 
 ### 게시 조건과 재시도
 
-- 첫 실행은 성공 기준이 없으므로 9종을 모두 검사·빌드하고 게시를 보류한다. 기준 커밋을 찾지 못하면 이력을 복구한 뒤 재시도한다. 분류되지 않은 경로가 있으면 전체 검사·빌드 후 실패로 종료하며 규칙 보완 전까지 게시를 차단한다.
+- 첫 실행은 성공 기준이 없으므로 10종을 모두 검사·빌드하고 게시를 보류한다. 기준 커밋을 찾지 못하면 이력을 복구한 뒤 재시도한다. 분류되지 않은 경로가 있으면 전체 검사·빌드 후 실패로 종료하며 규칙 보완 전까지 게시를 차단한다.
 - 비공개 베이스 이미지의 읽기 권한은 팀 저장소의 `origin/dev` 잡에만 연결한다. 다른 브랜치에서 `spark-decision`이 선택되면 자격 증명을 요청하기 전에 중단한다. 같은 `origin/dev` 잡에서 `CI_PUBLISH_ENABLED=true`를 설정해야 게시한다. 게시를 끈 동안의 성공 기록도 다음 비교 기준이 된다. 처음 게시할 때와 검사 전용 기간 이후에는 `FULL_REBUILD`를 선택해 전체 버전을 확인할 수 있다. 미분류 변경 차단은 계속 적용된다.
 - 같은 태그에 다른 이미지 ID가 있거나 인증과 조회에 실패하면 덮어쓰지 않고 중단한다. 태그 경쟁을 방지하려면 동일한 저장소에 쓰는 잡을 하나만 둔다. 뒤에 실행한 대상이 실패하면 앞서 게시한 이미지는 남지만 묶음 배포 후보는 생성되지 않는다. 재빌드 결과가 다르면 충돌 원인을 확인하고 새 커밋으로 게시한다.
 - 향후 별도 CD에서 성공한 Jenkins 실행의 커밋과 후보 파일을 함께 확인한다. 후보 파일만으로 승인 여부나 실제 배포 완료를 판단하지 않는다.

@@ -29,9 +29,11 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 3. `onprem` 클라우드에서 파드를 순차 실행한다. 11월 재현용 비공개 베이스 이미지를 받는 `dockerhub-pull`은 읽기 전용 계정과 토큰으로 등록한다. 게시할 때만 별도 `dockerhub-push`가 필요하다. 두 자격 증명 모두 Jenkins의 Username with password 형식을 사용한다.
 4. 첫 수동 실행으로 기준점을 만든 후 2분마다 변경을 확인한다. 게시 기본값은 꺼짐이다. 게시를 허용한 환경에서만 `CI_PUBLISH_ENABLED=true`를 설정하고 첫 전체 게시에는 `FULL_REBUILD`를 사용한다. 소스 브랜치에 이 파일들이 병합되어 있어야 한다.
 
-[검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 9종](build/README.md)
+[검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 10종](build/README.md)
 
 ## 배포와 복구
+
+일 배치 제어를 처음 전환할 때는 [전용 파드 템플릿과 ConfigMap 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 먼저 확인한다.
 
 신규 클러스터에서는 `kubectl apply -k infra/srcs/kubernetes/ci-cd/argocd`로 Argo CD를 설치한다. CRD가 준비되면 `kubectl apply -f infra/srcs/kubernetes/ci-cd/argocd/apps/`로 Application을 등록한다. 기존 환경에서는 적용 전 현재 Application의 이미지와 패치를 비교해 유지한다.
 

@@ -44,8 +44,12 @@ def main():
     if 'spark' in checks:
         for test in ('feedback_storage', 'bronze_feedback_storage'):
             python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
-    if checks & {'airflow', 'ml'}:
+    if checks & {'airflow', 'airflow-task', 'ml'}:
         python('-m', 'unittest', 'mlops.checks.test_replay_training')
+    if 'airflow-task' in checks:
+        python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
+               'botocore==1.44.23', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9')
+        python('-m', 'unittest', 'mlops.checks.test_replay_daily')
     if checks & {'monitoring', 'redis-consumer'}:
         python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
                'confluent-kafka==2.16.1')

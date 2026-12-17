@@ -59,6 +59,14 @@ target "airflow" {
   tags = [image("airflow-control")]
 }
 
+target "airflow-task" {
+  inherits = ["_common"]
+  context = "."
+  dockerfile = "infra/srcs/kubernetes/airflow/Dockerfile.task"
+  contexts = { airflow_runtime = "target:airflow-runtime" }
+  tags = [image("airflow-task")]
+}
+
 target "data-runtime" {
   context = "."
   dockerfile = "data-pipeline/data06/Dockerfile"

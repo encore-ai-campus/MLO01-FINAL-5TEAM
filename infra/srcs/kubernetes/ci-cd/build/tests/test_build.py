@@ -85,6 +85,24 @@ class BuildSelectionTests(unittest.TestCase):
                 self.assertTrue({"ml", "airflow"}.issubset(selection(source)["ci"]["builds"]))
         self.assertFalse(any(s.startswith(("ml/rec_model/", "ml/conversion_model/")) for s in copied))
 
+    def test_daily_control_image_tracks_its_own_allowlist(self):
+        root = K8S / "airflow"
+        content = (root / "Dockerfile.task").read_text(encoding="utf8")
+        rows = (root / "Dockerfile.task.dockerignore").read_text(encoding="utf8").splitlines()
+        allowed = {line[1:] for line in rows if line.startswith("!") and not line.endswith("/")}
+        copied = {src for line in content.splitlines() if line.startswith("COPY ")
+                  for src in line.split()[1:-1]}
+        self.assertEqual(rows[0], "**")
+        self.assertEqual(allowed, copied)
+        self.assertIn("mlops/replay_daily.py", copied)
+        self.assertNotIn("mlops/replay_training.py", copied)
+        self.assertIn("mlops/replay_daily.py", (builder.ROOT / "mlops/deploy/airflow/Dockerfile.dockerignore")
+                      .read_text(encoding="utf8").splitlines())
+        for path in copied:
+            self.assertTrue((builder.ROOT / path).is_file())
+            self.assertIn("airflow-task", selection(path)["ci"]["builds"])
+        self.assertFalse(any(path.startswith(("ml/rec_model/", "ml/conversion_model/")) for path in copied))
+
     def test_shared_quality_contract_drives_both_builds(self):
         checker = runpy.run_path(str(builder.ROOT / "ml/retraining/parquet_quality.py"))
         directory = builder.ROOT / "mlops/deploy/airflow"
@@ -147,5 +165,6 @@ class BakeTests(unittest.TestCase):
         self.assertEqual(targets["ml-base"]["contexts"]["airflow_runtime"], "target:airflow-runtime")
 
     def test_control_and_worker_do_not_pull_each_other_into_bake(self):
+        self.assertEqual(set(self.bake("airflow-task")), {"airflow-task", "airflow-runtime"})
         self.assertEqual(set(self.bake("airflow")), {"airflow", "airflow-runtime"})
         self.assertEqual(set(self.bake("ml")), {"ml", "ml-base", "airflow-runtime"})

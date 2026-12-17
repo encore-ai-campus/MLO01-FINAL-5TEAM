@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -94,9 +95,57 @@ class Plans(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
 
+    def test_daily_controller_has_its_own_image_and_minimal_pod(self):
+        head = self.commit('mlops/replay_daily.py')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(plan['ci']['builds'], {'airflow-task': 'airflow-task'})
+        result = ci.candidate(plan, {'airflow-task': DIGEST}, True)
+        release = ci.task_release(result)
+        self.assertEqual(release['metadata'], {'name': 'airflow-task-release', 'namespace': 'default'})
+        spec = yaml.safe_load(release['data']['daily-task.yaml'])['spec']
+        base, = spec['containers']
+        self.assertEqual(base['name'], 'base')
+        self.assertEqual(base['image'], f'{ci.REPO}:airflow-task-sha-{head[:7]}@{DIGEST}')
+        self.assertFalse(spec['automountServiceAccountToken'])
+        self.assertNotIn('envFrom', base)
+        self.assertNotIn('ML_TRAINING_GIT_COMMIT', str(spec))
+        self.assertNotIn('recommendation-token', str(spec))
+        self.assertNotIn('REC_POSTGRES_DSN', str(spec))
+        mounts = {v['name']: v for v in spec['volumes']}
+        self.assertEqual(mounts['dags']['configMap']['items'],
+                         [{'key': 'replay_automation.py', 'path': 'replay_automation.py'}])
+        configs = yaml.safe_load_all((HERE.parents[1] / 'airflow/components.yaml').read_bytes())
+        objects = {o['metadata']['name']: o for o in configs if o['kind'] in {'ConfigMap', 'Deployment'}}
+        for env in base['env']:
+            ref = env['valueFrom'].get('configMapKeyRef')
+            if ref:
+                self.assertIn(ref['key'], objects[ref['name']]['data'])
+        volumes = objects['airflow']['spec']['template']['spec']['volumes']
+        executor, = [v for v in volumes if v['name'] == 'executor']
+        ml, daily = [s['configMap'] for s in executor['projected']['sources']]
+        self.assertEqual(ml['name'], 'airflow-executor')
+        self.assertEqual(daily['name'], release['metadata']['name'])
+        self.assertEqual(daily['items'], [{'key': 'daily-task.yaml', 'path': 'daily-task.yaml'}])
+        entry = result['images']['airflow-task']
+        for wrong in [base['image'].replace('airflow-task-', 'ml-train-'),
+                      base['image'].split('@')[0], base['image'][:-1]]:
+            with patch.dict(entry, image=wrong), self.assertRaises(ValueError):
+                ci.task_release(result)
+        with patch.dict(entry, targets=['airflow-worker-release']), self.assertRaises(ValueError):
+            ci.task_release(result)
+
+    def test_replay_clock_is_shared_but_training_and_daily_logic_are_not(self):
+        head = self.commit('mlops/replay_clock.py')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(set(plan['tags']), {'airflow-task', 'ml'})
+        self.assertEqual(plan['cd_candidates']['images'], {
+            'airflow-task': ['airflow-task-release'], 'ml-train': ['airflow-worker-release']})
+        next_head = self.commit('mlops/replay_training.py')
+        self.assertEqual(set(ci.prepare(self.repo, head, next_head)['tags']), {'ml'})
+
     def test_full_build_and_shared_ml_tag(self):
         plan = ci.prepare(self.repo, self.base, self.base, full=True)
-        self.assertEqual(len(plan['tags']), 9)
+        self.assertEqual(len(plan['tags']), 10)
         self.assertEqual(plan['tags']['ml'], f'{ci.REPO}:ml-train-sha-{self.base}')
         self.assertEqual(plan['cd_candidates']['images']['data06'], ['redis-consumer', 'replay'])
 
@@ -204,6 +253,12 @@ class PublishTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('pull', commands)
             self.assertNotIn('push', commands)
+
+    def test_publish_daily_controller_receipt(self):
+        result, commands = self.attempt('missing', f'{ci.REPO}:airflow-task-sha-{SHA[:7]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), DIGEST)
+        self.assertEqual(commands.count('push'), 1)
 
     def test_wrong_tag_blocked_before_login(self):
         for tag in ('other/app:web-sha-1234567', f'{ci.REPO}:web-sha-7654321', f'{ci.REPO}:latest'):

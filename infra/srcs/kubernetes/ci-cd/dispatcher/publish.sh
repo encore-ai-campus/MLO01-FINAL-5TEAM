@@ -13,7 +13,7 @@ case "$ref" in
     "$repo:"*"-sha-$short")
         role=${ref#*:}
         case "${role%-sha-*}" in
-            web|api|data06|spark-stream|spark-decision|daily-batch|airflow-control|mlflow) ;;
+            web|api|data06|spark-stream|spark-decision|daily-batch|airflow-control|airflow-task|mlflow) ;;
             *) exit 2 ;;
         esac ;;
     *) exit 2 ;;

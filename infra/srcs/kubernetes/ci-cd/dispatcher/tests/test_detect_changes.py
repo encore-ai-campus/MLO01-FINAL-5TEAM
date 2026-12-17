@@ -159,6 +159,8 @@ class SelectionTests(unittest.TestCase):
     def test_service_specific_images(self):
         for path, image in [
             (K8S + "day-close/run.py", "daily-batch"),
+            (K8S + "airflow/Dockerfile.task", "airflow-task"),
+            ("mlops/replay_daily.py", "airflow-task"),
             ("data-pipeline/data09/fallback_popularity.py", "daily-batch"),
             (K8S + "airflow/Dockerfile.control", "airflow-control"),
             (K8S + "overlays/spark-nov-full/decision.patch", "spark-decision"),
@@ -171,9 +173,11 @@ class SelectionTests(unittest.TestCase):
     def test_downstream_images_follow_actual_parent_stages(self):
         delta = self.select(K8S + "delta/Dockerfile")
         self.assertEqual(set(delta["ci"]["builds"]), {"spark", "day-close"})
-        for path in ("ml/retraining/steps.py", "mlops/retraining_dag.py", "ml/retraining/airflow_tasks.py",
-                     "ml/retraining/targets.json", "infra/srcs/support/compatibility/airflow/requirements.txt"):
+        for path in ("mlops/retraining_dag.py", "ml/retraining/airflow_tasks.py"):
             self.assertEqual(set(self.select(path)["ci"]["builds"]), {"ml", "airflow"})
+        for path in ("ml/retraining/steps.py",
+                     "ml/retraining/targets.json", "infra/srcs/support/compatibility/airflow/requirements.txt"):
+            self.assertEqual(set(self.select(path)["ci"]["builds"]), {"ml", "airflow", "airflow-task"})
         legacy = self.select(K8S + "delta/table-paths.patch", K8S + "airflow/Dockerfile")
         self.assertFalse(legacy["ci"]["builds"])
 
@@ -230,7 +234,7 @@ class HistoryTests(unittest.TestCase):
         self.write("unexpected.py")
         result = detector.detect(self.repo, "HEAD~2", "HEAD", RULES)
         self.assertEqual(set(result["files"]), {self.original, new, "ml/retraining/steps.py"})
-        self.assertEqual(set(result["ci"]["builds"]), {"frontend", "backend", "ml", "airflow"})
+        self.assertEqual(set(result["ci"]["builds"]), {"frontend", "backend", "ml", "airflow", "airflow-task"})
         self.assertEqual(result["head"], self.git("rev-parse", "HEAD").decode().strip())
         self.assertFalse(result["review_required"])
 

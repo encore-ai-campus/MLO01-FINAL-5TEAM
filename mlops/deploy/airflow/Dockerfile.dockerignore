@@ -23,6 +23,7 @@
 !data-pipeline/config*.json
 !mlops/
 !mlops/*.py
+mlops/replay_daily.py
 **/.git/
 **/.env*
 **/.secrets/

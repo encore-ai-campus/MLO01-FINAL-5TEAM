@@ -10,7 +10,8 @@ import re
 from ml.retraining.steps import utc
 from reco.replay_resume import canonical, unique_object
 
-TRAINING_DAG = "common_model_retraining"
+# Re-export the scheduling helpers used by replay checks.
+from mlops.replay_clock import TRAINING_DAG, _pending, _training_active, due_now
 
 
 def _read(path):
@@ -83,33 +84,6 @@ def validate_request(request: dict, *, replay_run_id: str, cutoff_utc: str) -> d
 
     checked_pair(request, targets=load_targets())
     return request
-
-
-def _pending(client, schedule):
-    clock = schedule.clock(client)
-    if not clock or clock["status"] != "replaying":
-        return
-    now = utc(clock["replay_time_utc"])
-    key = f"rec:replay:training:{schedule.run}"
-    records = client.hgetall(key)
-    due = schedule.first
-    while due <= now:
-        cutoff = due.isoformat().replace("+00:00", "Z")
-        reservation = json.loads(records.get(cutoff, "{}"))
-        if not reservation.get("confirmed"):
-            yield key, cutoff, reservation
-        due += schedule.interval
-
-
-def _training_active(ti):
-    return ti.get_dr_count(dag_id=TRAINING_DAG, states=["queued", "running"]) > 0
-
-
-def due_now(client, schedule, ti=None):
-    if next(_pending(client, schedule), None) is None:
-        return False
-    # Avoid scheduling a full ML pod every minute while the previous training run is active.
-    return ti is None or not _training_active(ti)
 
 
 def next_training(client, schedule, ti, s3):

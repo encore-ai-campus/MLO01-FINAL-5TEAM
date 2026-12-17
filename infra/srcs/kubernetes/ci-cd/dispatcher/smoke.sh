@@ -36,7 +36,7 @@ case "$target" in
         docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/decision-fast/runtime.sha256
         run_python -c 'import refined, spark_decision'
         ;;
-    airflow|ml)
+    airflow|airflow-task|ml)
         dags="$PWD/infra/srcs/kubernetes/airflow/dags"
         docker run --rm -i --network none --entrypoint python3 \
             --mount "type=bind,source=$dags,target=/opt/team-dags,readonly" \

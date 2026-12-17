@@ -57,7 +57,11 @@ pipelines:
       - data-pipeline/config*.json
       - mlops/deploy/airflow/Dockerfile
       - mlops/deploy/airflow/Dockerfile.dockerignore
-      - mlops/*.py
+      - mlops/model_versions.py
+      - mlops/quality_publication.py
+      - mlops/replay_clock.py
+      - mlops/replay_training.py
+      - mlops/version_api.py
     # Keep this list aligned with the explicit COPY inputs of Dockerfile.control.
     shared: &airflow_shared
       - infra/srcs/support/compatibility/
@@ -76,7 +80,7 @@ pipelines:
       - data-pipeline/data09/local-limits.json
       - data-pipeline/data09/verify_tools.py
       - data-pipeline/data06/event_schema.py
-    checks: [infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
+    checks: [mlops/test_*.py, infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
 
   # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
   redis-consumer:
@@ -159,6 +163,23 @@ pipelines:
       - mlops/deploy/airflow/
       - infra/srcs/kubernetes/airflow/dags/
 
+  airflow-task:
+    image: airflow-task
+    targets: [airflow-task-release]
+    sources:
+      - infra/srcs/kubernetes/airflow/Dockerfile.task
+      - infra/srcs/kubernetes/airflow/Dockerfile.task.dockerignore
+      - infra/srcs/support/compatibility/
+      - mlops/replay_clock.py
+      - mlops/replay_daily.py
+      - ml/retraining/steps.py
+      - ml/retraining/targets.json
+      - data-pipeline/reco/__init__.py
+      - data-pipeline/reco/replay_redis.py
+      - data-pipeline/reco/replay_resume.py
+      - data-pipeline/data06/redis_connection.py
+    checks: [mlops/checks/test_replay_daily.py, infra/srcs/kubernetes/airflow/task/]
+
   mlflow:
     image: mlflow
     targets: [mlflow]
@@ -182,6 +203,7 @@ manifests:
   replay: [replay/]
   day-close: [day-close/job.yaml]
   airflow: [airflow/*.yaml, airflow/dags/]
+  airflow-task-release: [airflow/task/]
   mlflow: [mlflow/]
   cloudflared: [cloudflared/]
   discord-notifier: [discord-notifier/]
