@@ -73,3 +73,24 @@ Airflow 수동 호출로 Delta 9개 표와 MLflow 파일 58개를 검증했다.
    배포한다. 명시적으로 선택한 표 이름과 최초 시작 위치의 설정을 유지하고
    임시 파일 마운트가 새 이미지의 코드를 가리고 있지 않은지 확인한다.
    복구 시에도 기존 체크포인트나 Delta 표를 초기화하지 않는다.
+
+## 재학습 입력 조회
+
+기존 인계본은 원래 표와 버전으로 보존한다. 새 실행은 새 출력 폴더에서 시작한다.
+피드백 적재 실행 ID는 경로에, 행동 재생 실행 ID는 run_id에 넣는다.
+각 마감의 처리 완료를 확인한 후 실제 표 URI와 Delta 버전을 고정한다.
+이전 표의 버전 번호는 재사용하지 않는다.
+
+```python
+from data06.bronze_input import TABLE, source, training_inputs
+
+# base는 run_id, start, cutoff 및 bronze_feedback 항목을 담은 추출 계획이다.
+# start와 cutoff는 UTC ISO 8601 문자열이다.
+base[TABLE] = {"uri": feedback_table_uri, "version": verified_version}
+plan = {"base": base, "tables": {**other_pinned_tables, TABLE: source(base)}}
+requests, predictions = training_inputs(spark, plan)
+```
+
+계획을 저장한 뒤 재시도 시에는 같은 계획을 읽고 validate(plan, base)로 대조한다.
+예측 ID 충돌 검사와 정답 확정은 기존 후속 단계에서 수행한다.
+이 함수는 입력 DataFrame만 반환하며 학습 요청, 감사 게시, 적재 작업 전환을 실행하지 않는다.
