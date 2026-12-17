@@ -88,7 +88,13 @@ def run_inputs(request, audit, targets):
         if elapsed < timedelta(hours=hours):
             raise ValueError("Scheduled replay cutoff is not due")
     if request.get("trigger", "scheduled") != "scheduled":
-        raise ValueError("This task group accepts scheduled replay runs")
+        from ml.retraining.performance_start import TRIGGER, performance_gate
+        if request["trigger"] != TRIGGER:
+            raise ValueError("Unknown replay trigger")
+        if not performance_gate(request, targets)["trigger"]:
+            raise ValueError("Performance criteria were not met")
+    elif "performance_input" in request:
+        raise ValueError("A performance report requires the explicit performance trigger")
     if request["model"] == "rec_model":
         from ml.retraining.evaluation_provenance import input_commit
         request = {**request, "code_version": input_commit(request)}
