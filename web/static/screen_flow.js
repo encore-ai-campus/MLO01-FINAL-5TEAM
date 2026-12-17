@@ -3,6 +3,7 @@
 (() => {
   const { screen, session, productId, viewUrl, cartBehaviorUrl, purchaseUrl } = document.body.dataset;
   const sessionPattern = /^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const analysisDisabled = document.body.dataset.analysisDisabled === "true";
   if (!viewUrl || !sessionPattern.test(session)) return;
 
   const key = "deskroom.views.v1." + session;
@@ -167,7 +168,7 @@
       const expired = expire(state);
       const changed = queueCartAdds(state, previous, settled);
       const prior = history.state?.deskroomView;
-      const article = screen === "detail" && document.querySelector("article.detail-layout");
+      const article = !analysisDisabled && screen === "detail" && document.querySelector("article.detail-layout");
       if (!article || article.dataset?.historical === "false" || !validProduct(productId) || recorded ||
           (prior?.session === session && prior.productId === productId &&
             (!prior.scope_generation || prior.scope_generation === window.Deskroom.queueScopeGeneration()))) {
@@ -263,7 +264,7 @@
   async function addCart(event, historical) {
     await opening;
     if (!queueScopeCurrent()) throw new Error("화면을 새로고침해 주세요.");
-    if (historical) await rememberCarts([event]).catch(() => {});
+    if (historical && !analysisDisabled) await rememberCarts([event]).catch(() => {});
     const result = commitCart(event);
     void sendPending();
     return result;

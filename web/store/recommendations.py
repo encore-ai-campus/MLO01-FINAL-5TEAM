@@ -20,6 +20,7 @@ from django.utils.crypto import salted_hmac
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
+from .accounts import realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .catalog_history import cards_for_product_ids, make_card
 from .models import CartAction
@@ -83,9 +84,10 @@ def screen_inputs(request):
                 or type(offset) is not int or not 0 <= offset < 2**63):
             raise ValueError("Invalid Kafka position")
     fields.update(raw_session_id=f"web-{browser}", pending=state["pending"], last_action_position=position)
-    user = getattr(request, "user", None)
-    if user is not None and user.is_authenticated:
-        fields["user_id"] = f"web-{user.pk}"
+    if user_id := analysis_user_id(request):
+        fields["user_id"] = user_id
+    if not realtime_allowed(request):
+        fields["popular_only"] = True
     return fields
 
 

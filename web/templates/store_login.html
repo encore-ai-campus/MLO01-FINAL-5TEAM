@@ -1,0 +1,41 @@
+{% load static %}<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if retry_logout %}로그아웃{% else %}로그인{% endif %} · LOUPANG</title>
+  <meta name="theme-color" content="#f5f5f6">
+  <meta property="og:site_name" content="LOUPANG">
+  <meta property="og:image" content="{% static 'logos/loupang-logo-original.png' %}">
+  <link rel="icon" type="image/png" href="{% static 'logos/loupang-symbol-light.png' %}">
+  <link rel="icon" media="(prefers-color-scheme: dark)" type="image/png" href="{% static 'logos/loupang-symbol-dark.png' %}">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=loupang-account-257">
+</head>
+<body class="login-page">
+  <main class="login-panel">
+    <a class="wordmark" href="{% url 'store-home' %}" aria-label="LOUPANG 홈">
+      <span class="brand-logo" aria-hidden="true"></span>
+    </a>
+    <h1>{% if retry_logout %}로그아웃{% else %}로그인{% endif %}</h1>
+    {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
+    {% if retry_logout %}
+    <form method="post" action="{% url 'store-logout' %}">
+      {% csrf_token %}
+      <button type="submit">로그아웃 다시 시도</button>
+    </form>
+    {% else %}
+    <form method="post" action="{% url 'store-login' %}">
+      {% csrf_token %}
+      <label for="login-id">아이디</label>
+      <input id="login-id" name="login_id" autocomplete="username" autocapitalize="none"
+             spellcheck="false" maxlength="80" placeholder="아이디 입력" required>
+      <label for="password">비밀번호</label>
+      <input id="password" name="password" type="password" autocomplete="current-password"
+             maxlength="256" placeholder="비밀번호 입력" required>
+      <button type="submit">로그인</button>
+    </form>
+    <a class="login-continue" href="{% url 'store-home' %}">로그인 없이 둘러보기</a>
+    {% endif %}
+  </main>
+</body>
+</html>

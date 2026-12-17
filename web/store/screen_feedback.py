@@ -14,6 +14,7 @@ from kafka.errors import KafkaError
 from redis.exceptions import RedisError
 
 from .projection import redis_client
+from .accounts import account_unavailable, realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .screen_events import (
     DELIVERY_SECONDS,
@@ -214,8 +215,7 @@ def admit_feedback(request, payload, kind):
         store = redis_client()
         clock = read_clock(request, client=store)
         topic = clock.feedback_topic
-        user = getattr(request, "user", None)
-        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        user_id = analysis_user_id(request)
         remaining_seconds(deadline)
         job = _workers.submit(_publish_in_worker, kind, payload, user_id, clock, topic, store, deadline)
         job.add_done_callback(lambda _: _slots.release())
@@ -245,6 +245,10 @@ def record_feedback(request, kind="impression"):
         return JsonResponse({"error": "화면 세션을 확인해 주세요.",
                              "code": "session_mismatch", "log_id": payload["log_id"]}, status=403)
     try:
+        if account_unavailable(request):
+            raise ScreenUnavailable
+        if not realtime_allowed(request):
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_feedback(request, payload, kind)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError):
         response = api_error("피드백 전송을 확인하지 못했습니다. 같은 로그 ID로 다시 시도해 주세요.", 503)
