@@ -1,0 +1,195 @@
+"""Unit tests and real Git history tests. No Jenkins or cluster required."""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import detect_changes as detector
+
+
+RULES = detector.load_rules()
+K8S = detector.K8S
+
+
+class SelectionTests(unittest.TestCase):
+    def select(self, *paths):
+        result = detector.plan(paths, RULES)
+        self.assertFalse(result["review_required"], result["unmapped"])
+        return result
+
+    def test_docs_only(self):
+        result = self.select("README.md", "infra/docs/운영.md", "docs/images/map.png",
+                             "web/README.md", "data-pipeline/docs/sample.txt")
+        self.assertEqual(result["files"], result["ignored"])
+        self.assertFalse(any(result["ci"].values()))
+        self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_operational_checks_do_not_create_images(self):
+        result = self.select(".gitignore", "mlops/checks/check_airflow.py",
+                             "mlops/checks/test_replay_dag.py", "data-pipeline/data09/bandit_counts.py",
+                             "data-pipeline/scripts/feedback_backup/export_runtime.py",
+                             K8S + "ci-cd/argocd/deploy-image.sh")
+        self.assertEqual(result["ci"]["checks"], ["airflow", "argocd", "data-pipeline", "day-close"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_frontend_build_once_and_share(self):
+        result = self.select("web/templates/store_home.html", "web/store/views.py",
+                             "web/static/storefront.js", "web/Dockerfile")
+        self.assertEqual(result["ci"]["checks"], ["frontend"])
+        self.assertEqual(result["ci"]["builds"], {"frontend": "web"})
+        self.assertEqual(result["cd_candidates"]["images"], {"web": ["frontend", "cart-worker"]})
+
+    def test_api_nested_in_web(self):
+        result = self.select("web/recommendation_api/main.py")
+        self.assertEqual(result["ci"]["checks"], ["backend"])
+        self.assertEqual(result["ci"]["builds"], {"backend": "api"})
+        self.assertEqual(result["cd_candidates"]["images"], {"api": ["backend", "conversion-request-worker"]})
+
+    def test_model_build_context_and_pinned_inputs(self):
+        for file in ("inference.py", "serving_selection.py"):
+            with self.subTest(file=file):
+                result = self.select("ml/rec_model/" + file)
+                self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
+        result = self.select("ml/rec_model/price_policy.py", "ml/conversion_model/storage.py")
+        self.assertIn("backend", result["ci"]["checks"])
+        self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+
+    def test_shared_features(self):
+        result = self.select("libs/features/recommendation_interest.py")
+        self.assertEqual(result["ci"]["checks"], ["backend", "ml", "redis-consumer", "spark"])
+        self.assertEqual(set(result["ci"]["builds"]), {"ml", "redis-consumer", "spark"})
+
+    def test_data06_build_inputs(self):
+        result = self.select("data-pipeline/data06/online_features/interest.py")
+        self.assertEqual(set(result["ci"]["builds"]), {"backend", "redis-consumer", "spark"})
+        self.assertEqual(result["cd_candidates"]["images"]["spark-stream"], ["spark", "delta", "replay"])
+        result = self.select("data-pipeline/data06/redis_connection.py")
+        self.assertIn("ml", result["ci"]["builds"])
+
+    def test_tests_and_pipeline_checks_do_not_publish(self):
+        result = self.select("web/store/test_accounts.py", "web/tests/cart.test.cjs",
+                             "web/recommendation_api/test_screen_state.py",
+                             "ml/rec_model/tests/test_training.py",
+                             K8S + "ci-cd/dispatcher/services.yaml", K8S + "ci-cd/frontend/Jenkinsfile")
+        self.assertEqual(result["ci"]["checks"], ["backend", "dispatcher", "frontend", "ml"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_deployment_env_change_needs_no_build(self):
+        result = self.select(K8S + "frontend/deployment.yaml", K8S + "backend/deployment.yaml")
+        self.assertEqual(result["ci"]["validate_manifests"], ["backend", "frontend"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertEqual(result["cd_candidates"], {"images": {}, "manifests": ["backend", "frontend"]})
+
+    def test_yaml_and_gateway_config_only(self):
+        result = self.select(K8S + "conversion-request-worker/deployment.yaml",
+                             K8S + "frontend/nginx-config.yaml", K8S + "grafana/dashboards/aws.json",
+                             K8S + "airflow/dags/replay_automation.py", K8S + "cloudflared/deployment.yaml")
+        targets = ["airflow", "cloudflared", "conversion-request-worker", "frontend", "monitoring"]
+        self.assertEqual(result["ci"]["validate_manifests"], targets)
+        self.assertEqual(result["cd_candidates"]["manifests"], targets)
+        self.assertEqual(result["ci"]["checks"], ["airflow", "frontend"])
+        self.assertFalse(result["ci"]["builds"])
+
+    def test_operator_manifests_and_boundary_tools_are_not_image_inputs(self):
+        result = self.select(K8S + "spark-operator/streaming/decision.yaml",
+                             K8S + "spark-operator/test/pi.yaml", "infra/test/spark_operator_test.py",
+                             K8S + "day-close/boundary_runner.py", "infra/test/day_close_boundary_test.py")
+        self.assertEqual(result["ci"]["checks"], ["day-close", "spark-operator"])
+        self.assertEqual(result["ci"]["validate_manifests"], ["spark-decision"])
+        self.assertFalse(result["ci"]["builds"])
+
+    def test_service_specific_images(self):
+        for path, image in [
+            (K8S + "day-close/run.py", "daily-batch"),
+            ("data-pipeline/data09/quality_gate.py", "daily-batch"),
+            (K8S + "airflow/Dockerfile.control", "airflow-control"),
+            (K8S + "delta/table-paths.patch", "spark-stream"),
+            (K8S + "overlays/spark-nov-full/decision.patch", "spark-decision"),
+            ("mlops/deploy/mlflow/Dockerfile", "mlflow"),
+            ("ml/retraining/steps.py", "ml-train"),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(list(self.select(path)["ci"]["builds"].values()), [image])
+
+    def test_unknown_code_expands_ci_but_never_authorizes_deployment(self):
+        result = detector.plan(["web/storefront-new/core.py", "web/static/foo.css"], RULES)
+        self.assertEqual(result["unmapped"], ["web/storefront-new/core.py"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(set(result["ci"]["builds"]), set(RULES["pipelines"]))
+        self.assertFalse(any(result["cd_candidates"].values()))
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git("init", "-q")
+        self.original = "web/templates/한글 상품.html"
+        self.write(self.original)
+        self.write("ml/retraining/steps.py")
+        self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+             "-c", "commit.gpgsign=false", *args], cwd=self.repo, stderr=subprocess.PIPE,
+        )
+
+    def write(self, name):
+        file = self.repo / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(name, encoding="utf-8")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+
+    def test_no_baseline_and_repeated_head(self):
+        first = detector.detect(self.repo, None, "HEAD", RULES)
+        self.assertTrue(first["review_required"])
+        self.assertEqual(set(first["ci"]["builds"]), set(RULES["pipelines"]))
+        self.assertFalse(any(first["cd_candidates"].values()))
+        repeat = detector.detect(self.repo, first["head"], "HEAD", RULES)
+        self.assertEqual(repeat["files"], [])
+        self.assertFalse(any(repeat["ci"].values()))
+
+    def test_multi_commit_move_delete_and_uncommitted_files(self):
+        new = "web/recommendation_api/item.py"
+        (self.repo / new).parent.mkdir()
+        (self.repo / self.original).rename(self.repo / new)
+        self.commit()
+        (self.repo / "ml/retraining/steps.py").unlink()
+        self.commit()
+        self.write("unexpected.py")
+        result = detector.detect(self.repo, "HEAD~2", "HEAD", RULES)
+        self.assertEqual(set(result["files"]), {self.original, new, "ml/retraining/steps.py"})
+        self.assertEqual(set(result["ci"]["builds"]), {"frontend", "backend", "ml"})
+        self.assertEqual(result["head"], self.git("rev-parse", "HEAD").decode().strip())
+        self.assertFalse(result["review_required"])
+
+    def test_bad_base_is_an_error_not_an_empty_diff(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            detector.detect(self.repo, "no-such-revision", "HEAD", RULES)
+
+    def test_cli_outputs_machine_readable_plan(self):
+        self.write("web/store/views.py")
+        self.commit()
+        with patch.object(sys, "argv", ["detect_changes.py", "--repo", str(self.repo), "--base", "HEAD^"]):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                detector.main()
+        self.assertEqual(json.loads(output.getvalue())["ci"]["builds"], {"frontend": "web"})
+
+
+if __name__ == "__main__":
+    unittest.main()
