@@ -3,11 +3,13 @@ kind: Deployment
 metadata:
   name: backend
 spec:
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
-      maxSurge: 100%
+      maxSurge: 1
   selector:
     matchLabels:
       app: backend
@@ -16,6 +18,7 @@ spec:
       labels:
         app: backend
     spec:
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2
@@ -32,6 +35,10 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: fastapi
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-c", "import time; time.sleep(15)"]
           image: seonghyeonjo2/final-project:api-sha-05fb1b2@sha256:239899866b598eabd9ced16fcaec02cf14f6140ea1b5b6569abdd4c663dd0b3b
           ports:
             - name: http

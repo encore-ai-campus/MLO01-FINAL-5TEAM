@@ -54,6 +54,8 @@ def plan_for(base, request, day):
                 del cmd[i:i + 2]
         cmd.extend(["--retry-day", day, "--attempt", str(attempt)])
     single = [arg for arg in cmd if arg != "--watch"]
+    if os.getenv("DAY_CLOSE_RELEASE_TEMPLATE") == "true" and "--release-template" not in single:
+        single.append("--release-template")
     return (single + ["--start-offsets", json.dumps(offsets)], attempt, option("--silver-root").rstrip("/"),
             str(receipt), state, {p: [v, ends[p]] for p, v in offsets.items()})
 

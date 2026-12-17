@@ -61,9 +61,14 @@ pipeline {
                         sh '''
                             set -eu
                             . /tmp/release-venv/bin/activate
-                            sh infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh --release .ci-results/candidate.json
+                            python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
                         '''
                     }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl', allowEmptyArchive: true, fingerprint: true
                 }
             }
         }

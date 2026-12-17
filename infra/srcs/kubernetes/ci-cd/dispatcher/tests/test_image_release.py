@@ -98,7 +98,11 @@ ssh() {
 $command"
 }
 sleep() { echo "wait $1" >> trace; }
-python3() { "$TEST_PYTHON" "$@"; }
+export CD_RECORD="$PWD"
+python3() {
+    case "$2" in */rollout.py) return 0 ;; esac
+    "$TEST_PYTHON" "$@"
+}
 . "$0"
 """
 

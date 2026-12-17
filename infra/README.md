@@ -8,6 +8,8 @@ On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에
 
 ## 배포와 운영
 
+[서비스 배포 검증과 실패 복구](docs/kubernetes/release.md)
+
 1. **서버 준비** — VM 생성 후 Ansible로 데이터 서비스와 Kubernetes를 구성하고 노드 5대의 Ready 상태를 확인합니다. [VM 준비](docs/vm/README.md) · [On-Premises 배포](docs/ansible/onprem.md)
 2. **쇼핑몰 배포** — 이미지 인증과 앱 Secret을 준비하고 백엔드·프론트·장바구니 워커를 배포한 뒤 외부 접속을 연결합니다. [쇼핑몰과 터널](docs/kubernetes/serving.md)
 3. **모니터링** — HPA에 CPU 값이 표시되는지 확인하고 부하 시험 전에 워커 지표 수집을 시작합니다. [Metrics Server·Prometheus·Grafana](docs/kubernetes/monitoring.md)

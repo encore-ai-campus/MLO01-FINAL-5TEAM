@@ -3,6 +3,13 @@ kind: Deployment
 metadata:
   name: frontend
 spec:
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: frontend
@@ -11,6 +18,7 @@ spec:
       labels:
         app: frontend
     spec:
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2
@@ -34,6 +42,10 @@ spec:
               mountPath: /shared-static
       containers:
         - name: nginx
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10 && nginx -s quit"]
           image: nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
           ports:
             - name: http
@@ -54,6 +66,10 @@ spec:
               mountPath: /srv/static
               readOnly: true
         - name: django
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-c", "import time; time.sleep(15)"]
           image: seonghyeonjo2/final-project:web-sha-05fb1b2@sha256:9d3c071060372cbea82f3bf98220fdeb05a2f79d2d1f52343911ff22bbc17440
           ports:
             - name: gunicorn

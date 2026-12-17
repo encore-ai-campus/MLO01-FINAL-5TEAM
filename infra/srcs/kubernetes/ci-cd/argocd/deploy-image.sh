@@ -95,6 +95,10 @@ ready=\$(printf '%s\\n' \"\$program\" | timeout 210s kubectl -n default exec -i 
 if [ "$#" = 2 ] && [ "$1" = --release ]; then
     [ "${CD_APPLY_ENABLED:-false}" = true ] || { echo 'CD is disabled.' >&2; exit 2; }
     candidate=$2
+    if [ -z "${CD_RECORD:-}" ]; then
+        exec python3 -B "$here/rollout.py" "$candidate"
+    fi
+    checkpoint() { python3 -B "$here/rollout.py" "$1" "$app" "$work"; }
     release() { python3 -B "$here/release.py" "$candidate" --action "$@"; }
     queue=$(release queue)
     # Only the validated commit and fixed Application names can reach the remote command.
@@ -117,8 +121,10 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
             remote "timeout 30s kubectl -n default get configmap airflow-worker-release -o json" > "$work/worker.json"
             image=$(release worker --app "$app" --worker-file "$work/worker.json" < "$work/$app.json")
         fi
+        checkpoint save
     done
     for app do
+        checkpoint start
         echo "Sync $app at $revision"
         patch=$(cat "$work/$app.patch")
         sync="argocd app sync $app --revision $revision --timeout 300 && argocd app wait $app --operation --sync --health --timeout 300"
@@ -129,6 +135,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
         fi
         remote "argocd app get $app --refresh -o json" > "$work/$app.after"
         release verify --app "$app" < "$work/$app.after"
+        checkpoint check
         echo "Verified $app Synced / Healthy at $revision"
     done
     exit 0

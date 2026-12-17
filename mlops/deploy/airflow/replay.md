@@ -4,6 +4,8 @@
 
 ## 적용 전에 확인할 설정
 
+일 마감 실행기에 `--release-template` 지원이 포함된 뒤 SSH 요청을 만드는 프로세스에 `DAY_CLOSE_RELEASE_TEMPLATE=true`를 설정하면 새 작업이 배포된 이미지 digest를 읽는다. 기본값은 기존 실행 설정이다. [릴리스 조건과 재시도 정책](../../../infra/docs/kubernetes/release.md)
+
 - [통합 CI의 이미지 선택 규칙](../../../infra/srcs/kubernetes/ci-cd/dispatcher/README.md#일-배치-제어-이미지)에 따라 일 배치 제어 파드와 학습 파드를 구분한다. `close_day`는 `airflow-task-release`의 전용 템플릿이 필요하다. 스케줄러에서 파일을 확인한 다음 새 DAG를 활성화한다.
 - `trigger_training`과 재학습 태스크는 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)의 학습 이미지와 전체 커밋을 사용한다. 학습 중에는 교체하지 않는다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)에는 DAG 구성과 품질 검사에 필요한 파일만 포함한다. 각 이미지의 digest를 확인하고 기존 태그를 덮어쓰지 않는다.
 - 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. Git 기본값은 1이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
