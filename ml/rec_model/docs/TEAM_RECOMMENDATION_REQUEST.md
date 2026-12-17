@@ -45,7 +45,28 @@ result = rank_selected_team_request(
 
 `keep_rules`는 LightGBM 점수를 호출하지 않는다. 응답의 `ranking_mode`는 `cart_recent_purchase_popularity`, `ranker_version`은 `None`이며 추천 목록·이유·묶음 버전·관계표 버전은 실제 사용한 값이다. `candidate_count`와 `feature_count`는 순위 방식과 관계없이 실제 후보 행렬에서 계산한다. 후보가 10개 미만이면 그만큼, 10개를 넘으면 상위 10개를 반환한다.
 
-**팀 API 연결은 미확인이다.** 이 보완 기준 dev의 `web/recommendation_api/online_ranking.py`는 `mode="hybrid"`를 명시하고 후보·입력 수를 예측기 호출에서 센다. 이 호출을 위 선택 경로에 연결하고 응답·기록에 실제 `ranking_mode`와 후보·입력 수를 사용해야 한다. 학습 정책의 LightGBM 표기는 그대로 유효하므로 이를 규칙순으로 고쳐 로더 검사를 우회하지 않는다. 이번 소스 변경은 ML 범위이며 API 소스·공용 배포 설정을 변경하지 않는다. ML 함수 시험 통과를 실제 팀 API 반영·로그 확인 완료로 표시하지 않는다.
+현재 `web/recommendation_api/online_ranking.py`는 `rank_selected_team_request`를 호출한다. 팀 환경에서 사용한 버전과 화면 응답은 배포한 이미지 및 해당 요청 로그로 별도 확인한다.
+
+## 287번 시연 화면의 가격 확인
+
+- 홈·목록의 개인화 요청에서 백엔드는 재생 시각까지 관측한 최신 상품 정보를 읽고 `personalized_only=True`로 호출한다. ML은 관심 이력이나 양의 관계 점수가 있는 후보에서 현재 표시 가격이 양수인 상품만 기존 순서대로 남긴다. 과거에 장바구니에 담았을 때의 가격으로 대체하지 않는다.
+- 가격이 0이거나 비어 있는 상품을 먼저 빼고 뒤 순위의 유효한 후보로 최대 10개까지 채운다. 정책 한도가 더 작으면 해당 한도까지만 반환한다. 남은 후보가 없으면 빈 목록을 반환한다. 화면 순위는 1부터 다시 매긴다. `candidate_count`는 가격을 거르기 전 모델 입력 행 수다. 학습 입력 18개, 구매 정답, 일반 순위, 인기 목록과 장애 시 대체 응답은 변경하지 않는다.
+- 상세의 ‘다른 고객이 함께 본 상품’은 백엔드 `detail_recommendations.recommend_detail`이 직접 만든다. 해당 경로에서는 현재 상품과 구매 상품을 제외한 뒤 `ml.rec_model.inference.has_display_price(catalog[pid]['price'])`가 참인 이웃만 기존 관계 순서로 담아야 한다. 이 연결과 팀 API 확인은 남아 있다.
+
+화면별로 같은 요청·구매 정답·모델·관계표·순위 방식을 고정한다. `ml.rec_model.evaluation.comparison.compare_display_prices`에 `(request, ordered_ids, catalog)`를 요청마다 한 번씩 전달한다.
+
+- `request`에는 `request_id`, `user`, `eligible_purchase_ids`, `rec_model_version`, `retriever_version`, `ranking_mode`, `feature_read_at`을 넣는다.
+- `ordered_ids`에는 화면별 제외 조건을 적용하고 가격 필터와 10개 제한을 적용하기 전의 전체 순위를 넣는다. 같은 단계에서 기록한 `candidate_ids`와 `ranked_ids`가 있으면 각각 후보 집합과 상위 10개 순서도 대조한다. 모델 입력 전체의 `candidate_count`나 상위 10개만으로 뒷순위를 추정하지 않는다.
+- ML 재구성 중 개인화 후보의 전체 순서는 `rank_team_request(..., personalized_only=True, inspect_display_order=orders.append)`로 한 요청씩 수집할 수 있다. `orders`는 로컬 검수용 목록이며 원소는 가격을 거르기 전의 순서가 고정된 튜플이다. 기본 API 응답에는 추가하지 않는다. 백엔드에서 별도로 제외한 상품이 있다면 비교 시점의 제외 대상과 순서가 맞는지 원본으로 대조한다.
+- 제출 전에는 같은 화면의 요청·정답·카탈로그를 묶은 JSONL을 준비해 `python -m ml.rec_model.evaluation.display_prices --input <파일> --sha256 <원본 해시> --basis <personalized 또는 product_relations>`로 대조한다. 각 행에 위 요청 필드와 `recommendation_basis`, `ordered_ids`, `candidate_ids`, `ranked_ids`, `catalog`가 필요하다. 상위 10개 비교용이며 더 작은 한도의 응답과 혼합하지 않는다. `after_coverage`는 10개, 1~9개, 빈 목록과 뒷순위 보충 건수를 구분한다.
+- 실제 응답이 있으면 같은 행의 `response`에 원문을 연결한다. 정상 여부, 시각·버전·요청, 순서·순위·가격이 모두 맞을 때만 `checked_responses`에 센다. 상세 API는 `ranking_mode=item_neighbors`로 경로를 구분한다. 원문이 없으면 필터 전후 재계산만 가능하다. 팀 화면에서 가격 없는 상품이 0건이었다고 보고하려면 실제 응답의 검수 건수와 대상 요청 수가 일치해야 한다.
+- `catalog`는 상품 ID별 `price`와 `as_of`를 포함한다. 두 시각은 UTC 초 단위 정수다. 표시 가격이 없는 경우도 관측 시각과 가격 값(0 또는 빈 값)을 명시한다. 상품 기록이나 가격 필드가 빠졌거나 관측 시각이 읽기 시각보다 늦으면 비교를 중단한다.
+
+후보 또는 구매 정답의 상품 ID가 비어 있거나 공백뿐이면 비교를 중단한다. 구매 정답 목록이 비어 있는 요청은 전체 요청 수에만 포함한다. 구매 정답이 있는 요청 수(`with_truth`)를 공통 분모로 Recall@10과 NDCG@10을 비교한다. 추천이 비어도 구매 정답이 있으면 0점으로 포함한다. 가격 필터의 효과는 같은 요청의 가격 필터 전후 순위를 비교해 측정한다. 상위 10개만 저장된 자료는 원본 시점의 전체 후보를 재구성한 뒤 비교한다. 재구성 결과와 시연 API 응답 검수 결과는 구분해 기록한다.
+
+```text
+python -B -m unittest ml.rec_model.tests.test_display_prices
+```
 
 ## 재구성과 검증
 
@@ -58,10 +79,12 @@ result = rank_selected_team_request(
 저장소 최상위에서 가상 입력으로 비교하는 명령이다.
 
 ```text
-python -B -m unittest ml.rec_model.tests.test_team_training_parity ml.rec_model.tests.test_team_session_ids ml.rec_model.tests.test_team_prior_interest
+python -B -m unittest ml.rec_model.tests.test_display_prices ml.rec_model.tests.test_team_training_parity ml.rec_model.tests.test_team_session_ids ml.rec_model.tests.test_team_prior_interest
 ```
 
-182번 인계 라이브러리의 `read_session_features`는 `session.features`에 Redis에 저장된 피처를, `session.recent_viewed_products`에 최근 상품 ID를 최대 20개 반환한다. 사용자 구매 이력은 로그인한 사용자의 `purchase_history.items`에서 확인한다. 반환 형식에는 전체 세션 행동과 브라우저 구매 목록이 없다. `browser_purchases`는 호출에 사용한 별도 자료에서 확인한다. 최근 상품 ID만으로는 상품별 반복 조회 수·세션 첫 행동 시각·전체 행동 수를 복원할 수 없다. 팀 API에서 어떤 자료로 `current_events`를 구성하는지는 반복 조회가 있는 요청의 읽기 응답과 호출 입력을 함께 확인한다. 공식 Redis 세션 피처 키는 PM 용어집의 `rec:feat:session:{세션 ID}`다. 182번 ZIP은 클라이언트에 `feat:session:{세션 ID}`를 넘긴다. 팀 연결에서는 클라이언트가 접두어를 적용하는지 또는 라이브러리가 공식 키를 직접 조회하는지 실제 키와 반환 리비전으로 확인한다.
+현재 팀 소스의 `read_session_features`는 세션 피처와 최근 상품 외에 `current_events`, `browser_purchase_history`, `browser_purchases`를 반환한다. 로그인한 사용자의 구매 이력은 `purchase_history`에서 읽는다. 추천 API는 현재 세션 행동의 순서와 요청 시점을 검사하고, 처리 위치에 맞춰 사용자·브라우저 구매 목록을 구한 뒤 `current_events`, `user_purchases`, `browser_purchases`를 추천 함수에 전달한다.
+
+기존 182번 인계 ZIP에는 전체 행동과 브라우저 구매 목록이 없었다. 최근 상품 최대 20개로 반복 조회 수·첫 행동 시각·전체 행동 수를 복원하지 않는다. 실제 배포 검수에서는 동일한 반복 조회 요청의 읽기 응답과 추천 입력, Redis의 공식 키 `rec:feat:session:{세션 ID}`와 피처 리비전을 대조한다. 코드 연결만으로 배포 결과를 확정하지 않는다.
 
 피드백 메시지의 `feature_revision`은 읽은 피처 리비전 원값이고, `feature_as_of_at`은 사용한 배치 피처의 기준 시각이다. 마지막 행동의 발생 시각 `occurred_at`과 홈의 피처 읽기 시각은 각각 기록한다.
 
