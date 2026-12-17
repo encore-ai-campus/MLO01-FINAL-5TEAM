@@ -45,7 +45,7 @@ sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$(git rev-parse HEAD)" fron
 | `mlflow` | `mlflow` | MLflow 서버 |
 
 Spark의 테이블 경로는 `data06/delta_paths.py`에서 처리한다. 기존 `table-paths.patch`를 다시 적용하지 않는다.
-API의 `team_model`은 호환성을 위해 기존 Git 커밋을 유지한다. 11월 재현 이미지는 비공개 베이스를 읽을 수 있어야 한다.
+API의 `team_model`은 기존 Git 커밋을 유지한다. 통합 CI는 게시 전에 [학습 모델을 API 이미지에서 읽고 예측 결과를 대조한다](../dispatcher/README.md#api와-학습-모델-호환성). 11월 재현 이미지는 비공개 베이스를 읽을 수 있어야 한다.
 학습과 Airflow가 공유하는 품질 검사 파일은 `ml/retraining/parquet_quality.py`의
 `CHECKER_FILES`를 따른다. 두 이미지의 빌드에서 각각 해시 계산을 확인한다. 실제 비밀 값과 운영 설정은 빌드 인수에 넣지 않는다.
 

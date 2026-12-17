@@ -34,6 +34,30 @@ def prepare(repo, base, head, full=False):
     return plan
 
 
+def model_pair(tags, root=ROOT):
+    """Pair changed images with one another, or use the unchanged Git release."""
+    if not {'backend', 'ml'}.intersection(tags):
+        return {}
+    import yaml
+    k8s = root / 'infra/srcs/kubernetes'
+    pair = {job: tags[job] for job in ('backend', 'ml') if job in tags}
+    if 'backend' not in pair:
+        deployment = yaml.safe_load((k8s / 'backend/deployment.yaml').read_bytes())
+        containers = deployment['spec']['template']['spec']['containers']
+        image, = [c['image'] for c in containers if c['name'] == 'fastapi']
+        if not re.fullmatch(re.escape(REPO) + r':api-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}', image):
+            raise ValueError('Expected a pinned API reference for model compatibility')
+        pair['backend'] = image
+    if 'ml' not in pair:
+        release = yaml.safe_load((k8s / 'airflow/worker-release.yaml').read_bytes())['data']
+        commit = release['gitCommit']
+        if not re.fullmatch('[0-9a-f]{40}', commit) or not re.fullmatch(
+                re.escape(f'{REPO}:ml-train-sha-{commit}') + r'@sha256:[0-9a-f]{64}', release['image']):
+            raise ValueError('Expected a pinned ML reference for model compatibility')
+        pair['ml'] = release['image']
+    return pair
+
+
 def candidate(plan, receipts, publish):
     """Only a fully checked, published set can be consumed by a separate CD job."""
     if not publish or plan['review_required']:
@@ -78,7 +102,10 @@ def main():
     args = parser.parse_args()
     if args.action == 'plan':
         plan = prepare(ROOT, args.base, args.head, args.full)
+        plan['model_pair'] = model_pair(plan['tags'])
         OUT.mkdir(exist_ok=False)
+        for job, ref in plan['model_pair'].items():
+            (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
         (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
         # Only validated service names and tags cross into the Jenkins pipeline.
         (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')

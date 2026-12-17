@@ -26,7 +26,7 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 
 1. 통합 CI용 **Pipeline script from SCM** 잡 하나에 저장소 `https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git`, 브랜치 `*/dev`, Script Path `infra/srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile`을 설정한다. shallow clone은 끈다. 신뢰하는 브랜치만 빌드한다.
 2. 기존 잡에 따로 지정한 Poll SCM과 자동 실행 트리거를 확인하고 전환 시 중복을 해제한다. [프론트](frontend/Jenkinsfile)·[백엔드](backend/Jenkinsfile)·[ML](ml/Jenkinsfile) 파일은 수동 검사와 로컬 이미지 빌드만 수행한다. 기존 잡에 저장된 트리거는 파일 수정만으로 즉시 반영되지 않는다.
-3. `onprem` 클라우드에서 파드를 순차 실행한다. 11월 재현용 비공개 베이스 이미지를 받는 `dockerhub-pull`은 읽기 전용 계정과 토큰으로 등록한다. 게시할 때만 별도 `dockerhub-push`가 필요하다. 두 자격 증명 모두 Jenkins의 Username with password 형식을 사용한다.
+3. `onprem` 클라우드에서 파드를 순차 실행한다. 11월 재현용 베이스 이미지와 [API·ML 비교용 이미지](dispatcher/README.md#api와-학습-모델-호환성)를 받는 `dockerhub-pull`은 읽기 전용 계정과 토큰으로 등록한다. 게시할 때만 별도 `dockerhub-push`가 필요하다. 두 자격 증명 모두 Jenkins의 Username with password 형식을 사용한다.
 4. 첫 수동 실행으로 기준점을 만든 후 2분마다 변경을 확인한다. 게시 기본값은 꺼짐이다. 게시를 허용한 환경에서만 `CI_PUBLISH_ENABLED=true`를 설정하고 첫 전체 게시에는 `FULL_REBUILD`를 사용한다. 소스 브랜치에 이 파일들이 병합되어 있어야 한다.
 
 [검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 10종](build/README.md)

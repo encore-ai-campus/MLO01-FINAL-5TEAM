@@ -3,6 +3,7 @@ def pods = [:]
 def checks = []
 def builds = []
 def tags = [:]
+def modelImages = [:]
 def mode = ''
 def trusted = false
 def publish = false
@@ -61,6 +62,11 @@ pipeline {
                     for (target in builds) {
                         tags[target] = readFile(".ci-results/${target}.tag").trim()
                     }
+                    if (builds.contains('backend') || builds.contains('ml')) {
+                        for (target in ['backend', 'ml']) {
+                            modelImages[target] = readFile(".ci-results/compat-${target}").trim()
+                        }
+                    }
                     trusted = revision.GIT_BRANCH == 'origin/dev' &&
                         revision.GIT_URL == 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'
                     publish = trusted && env.CI_PUBLISH_ENABLED == 'true' && mode == 'normal'
@@ -98,41 +104,70 @@ pipeline {
         stage('선택 이미지 빌드 및 실행 검사') {
             steps {
                 script {
-                    for (target in builds) {
-                        stage("Image ${target}") {
-                            def kind = target == 'frontend' ? 'frontend/web-browser-agent' :
-                                target == 'backend' ? 'backend/api-build-agent' : 'ml/ml-build-agent'
+                    // Keep the two models and their reader on one disposable Docker daemon.
+                    // No publication credentials are bound until both have passed.
+                    for (leader in builds) {
+                        if (leader == 'ml' && builds.contains('backend')) {
+                            continue
+                        }
+                        def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] : [leader]
+                        stage("Image ${group.join(' + ')}") {
+                            def kind = leader == 'frontend' ? 'frontend/web-browser-agent' :
+                                leader == 'backend' ? 'backend/api-build-agent' : 'ml/ml-build-agent'
                             podTemplate(cloud: 'onprem', yaml: pods[kind]) {
                                 node(POD_LABEL) {
                                     unstash 'source'
                                     sh 'tar -xf .ci-source.tar'
-                                    withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
-                                        container('docker') {
-                                            def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
-                                            try {
-                                                if (target == 'spark-decision') {
-                                                    if (!trusted) {
-                                                        error('Private base image access is limited to the team dev job.')
-                                                    }
-                                                    withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
-                                                        usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                    container('docker') {
+                                        for (target in group) {
+                                            withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
+                                                def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
+                                                try {
+                                                    if (target == 'spark-decision') {
+                                                        if (!trusted) {
+                                                            error('Private base image access is limited to the team dev job.')
+                                                        }
+                                                        withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                                            usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                                            sh buildCmd
+                                                        }
+                                                    } else {
                                                         sh buildCmd
                                                     }
-                                                } else {
-                                                    sh buildCmd
-                                                }
-                                            } finally {
-                                                if (target == 'frontend' || target == 'backend') {
-                                                    archiveArtifacts artifacts: '.storefront-browser-*/results/*,.api-image-ci-*/results/*.log', allowEmptyArchive: true
+                                                } finally {
+                                                    if (target == 'frontend' || target == 'backend') {
+                                                        archiveArtifacts artifacts: '.storefront-browser-*/results/*,.api-image-ci-*/results/*.log', allowEmptyArchive: true
+                                                    }
                                                 }
                                             }
-                                            if (publish) {
-                                                withCredentials([usernamePassword(credentialsId: 'dockerhub-push',
-                                                    usernameVariable: 'DOCKERHUB_USERNAME', passwordVariable: 'DOCKERHUB_TOKEN')]) {
-                                                    sh 'mkdir -p .ci-results && sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" > ".ci-results/$TARGET.digest"'
+                                        }
+                                        if (leader == 'backend' || leader == 'ml') {
+                                            if (group.size() == 1) {
+                                                if (!trusted) {
+                                                    error('Private baseline requires trusted dev. Run the pair check locally with two image IDs.')
                                                 }
-                                                stash name: "digest-${target}", includes: ".ci-results/${target}.digest"
-                                                archiveArtifacts artifacts: ".ci-results/${target}.digest"
+                                                def other = leader == 'ml' ? 'backend' : 'ml'
+                                                withEnv(["REFERENCE=${modelImages[other]}"]) {
+                                                    withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                                        usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                                        sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/pull-model-base.sh "$REFERENCE"'
+                                                    }
+                                                }
+                                            }
+                                            withEnv(["API_IMAGE=${modelImages.backend}", "ML_IMAGE=${modelImages.ml}"]) {
+                                                sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE"'
+                                            }
+                                        }
+                                        if (publish) {
+                                            for (target in group) {
+                                                withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
+                                                    withCredentials([usernamePassword(credentialsId: 'dockerhub-push',
+                                                        usernameVariable: 'DOCKERHUB_USERNAME', passwordVariable: 'DOCKERHUB_TOKEN')]) {
+                                                        sh 'mkdir -p .ci-results && sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" > ".ci-results/$TARGET.digest"'
+                                                    }
+                                                    stash name: "digest-${target}", includes: ".ci-results/${target}.digest"
+                                                    archiveArtifacts artifacts: ".ci-results/${target}.digest"
+                                                }
                                             }
                                         }
                                     }
