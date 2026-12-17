@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from harness.agent_check import (
-    PROTECTED, first_commit_problems, in_scope, judge_red, junit_cases, locked_problems, main, matches_any,
-    merge_edit_problems, node_cases, protected_problems, red_plan, role_scopes, safe_line, scope_problems,
+    PROTECTED, case_key, drop_existing, first_commit_problems, in_scope, judge_green, judge_red, junit_cases, locked_problems, main, matches_any,
+    merge_edit_problems, node_cases, source_case_keys, protected_problems, red_plan, role_scopes, safe_line, scope_problems,
 )
 
 ROLES = {"roles": {"backend": ["web"], "ml": ["ml", "mlops"]}, "members": {"Alice": ["backend"], "bob": ["ml", "x"]}}
@@ -130,8 +130,8 @@ def test_run_red_splits_store_group_by_option(monkeypatch, tmp_path):
     f = tmp_path / "plan.json"
     f.write_text(json.dumps(plan), encoding="utf-8")
     seen = []
-    monkeypatch.setattr(agent_check, "_run_pytest", lambda repo, e: seen.append(("py", e["path"])) or [])
-    monkeypatch.setattr(agent_check, "_run_node", lambda repo, e: seen.append(("node", e["path"])) or [])
+    monkeypatch.setattr(agent_check, "_run_pytest", lambda repo, e: seen.append(("py", e["path"])) or (1, [("t::a", "failed")]))
+    monkeypatch.setattr(agent_check, "_run_node", lambda repo, e: seen.append(("node", e["path"])) or (1, [("t::a", "failed")]))
     ns = lambda **kw: argparse.Namespace(**{"plan": str(f), "repo": str(tmp_path), "only_store": False, "skip_store": False, **kw})
     assert agent_check.run_red(ns()) == ["확인 못 함: docs/a_test.py: x"] and len(seen) == 3
     seen.clear()
@@ -333,3 +333,129 @@ def test_agent_red_test_jobs_fail_from_the_start():
         assert job["env"]["WARN_ONLY"] == "false", name
         assert "continue-on-error" not in job, name
 
+
+
+# ---- 교차검토 지적 반영 ----
+
+def test_first_commit_with_only_node_tests_is_accepted():
+    assert first_commit_problems(["web/tests/screen.test.cjs"]) == []
+    assert first_commit_problems(["web/static/x.test.js"]) == []
+    assert "*.test.cjs" in first_commit_problems(["web/tests/helper.py"])[-1]
+
+
+def test_libs_and_scripts_tests_have_a_run_group_with_repo_root_on_the_path():
+    plan = red_plan(["libs/tests/test_a.py", "scripts/tests/test_b.py"])
+    assert plan["unsupported"] == [] and plan["groups"] == ["data"]
+    for run in plan["runs"]:
+        assert run["cwd"] == "" and "" in run["pythonpath"]
+
+
+def test_source_case_keys_for_python_and_node():
+    py = ("def test_a(): pass\n\ndef helper(): pass\n\nclass TestC:\n    def test_b(self): pass\n"
+          "    def other(self): pass\n")
+    assert source_case_keys("t/test_x.py", py) == ["TestC.test_b", "test_a"]
+    assert source_case_keys("t/test_x.py", "def broken(:\n") == []
+    js = "test('one', () => {});\ndescribe('s', () => { it(\"two\", () => {}); it.skip('three', () => {}); });\n"
+    assert source_case_keys("web/tests/x.test.cjs", js) == ["one", "three", "two"]
+
+
+def test_case_key_matches_junit_names_to_source_keys():
+    assert case_key("t/test_x.py", "t.test_x::test_a[1-2]") == "test_a"
+    assert case_key("t/test_x.py", "t.test_x.TestC::test_b") == "TestC.test_b"
+    assert case_key("web/tests/x.test.cjs", "suite::two") == "two"
+
+
+def test_existing_cases_are_regression_tests_and_only_new_cases_must_fail():
+    entry = {"path": "t/test_x.py", "existing": ["test_old"]}
+    cases, dropped = drop_existing([("t.test_x::test_old", "passed"), ("t.test_x::test_new", "failed")], entry)
+    assert dropped == 1 and judge_red(1, cases, "x", dropped) == []
+    cases, dropped = drop_existing([("t.test_x::test_old", "passed"), ("t.test_x::test_new", "passed")], entry)
+    assert "test_new`이 구현 전인데 이미 통과" in judge_red(0, cases, "x", dropped)[0]
+    cases, dropped = drop_existing([("t.test_x::test_old", "passed")], entry)
+    assert "새 완료 기준 테스트가 없다" in judge_red(0, cases, "x", dropped)[0]
+
+
+def test_red_run_ignores_cases_that_existed_at_the_fork_point(tmp_path, capsys):
+    repo, base = _repo(tmp_path)
+    _git(repo, "checkout", "-q", "dev")
+    base = _commit(repo, {"web/recommendation_api/test_f.py": "def test_old():\n    assert True\n"}, "old test on dev")
+    _git(repo, "checkout", "-q", "-B", "agent/T-1")
+    _commit(repo, {"web/recommendation_api/test_f.py":
+                   "def test_old():\n    assert True\n\ndef test_new():\n    from app import g\n    assert g() == 1\n"}, "test")
+    head = _git(repo, "rev-parse", "HEAD")
+    main(["red-plan", "--repo", str(repo), "--base", base, "--head", head])
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert json.loads(plan_path.read_text(encoding="utf-8"))["runs"][0]["existing"] == ["test_old"]
+    rc = main(["red-run", "--repo", str(repo), "--plan", str(plan_path)])
+    assert rc == 0, capsys.readouterr().out
+
+
+def test_green_judgement_requires_every_case_to_pass():
+    assert judge_green(0, [("t::a", "passed")], "x") == []
+    assert "수집된 테스트가 없다" in judge_green(5, [], "x")[0]
+    assert "불러오지 못했다" in judge_green(2, [], "x")[0]
+    assert "실패한다" in judge_green(1, [("t::a", "passed"), ("t::b", "failed")], "x")[0]
+    assert "건너뛰어졌다" in judge_green(0, [("t::a", "skipped")], "x")[0]
+    assert "준비 단계 오류" in judge_green(1, [("t::a", "error")], "x")[0]
+
+
+def test_green_run_runs_whole_locked_files_at_head_and_catches_failures(tmp_path, capsys):
+    repo, base = _repo(tmp_path)
+    _commit(repo, {"web/recommendation_api/test_f.py": "from app import f\n\ndef test_f():\n    assert f() == 1\n"}, "test")
+    head = _git(repo, "rev-parse", "HEAD")
+    main(["red-plan", "--repo", str(repo), "--base", base, "--head", head])
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert main(["green-run", "--repo", str(repo), "--plan", str(plan_path)]) == 1  # 구현 전이라 통과하지 못한다
+    assert "최종 코드에서 실패한다" in capsys.readouterr().out
+    _commit(repo, {"web/recommendation_api/app.py": "def f():\n    return 1\n"}, "code")
+    assert main(["green-run", "--repo", str(repo), "--plan", str(plan_path)]) == 0
+    capsys.readouterr()
+
+
+def test_node_hook_failure_and_cancel_are_errors_not_failures():
+    xml = """<testsuites>
+<testcase name="a" classname="s" file="/r/x.test.cjs"><failure type="hookFailed" message="m"/></testcase>
+<testcase name="b" classname="s" file="/r/x.test.cjs"><failure type="cancelledByParent" message="m"/></testcase>
+<testcase name="c" classname="s" file="/r/x.test.cjs"><failure type="testTimeoutFailure" message="m"/></testcase>
+<testcase name="d" classname="s" file="/r/x.test.cjs"><failure type="testCodeFailure" message="m"/></testcase></testsuites>"""
+    cases, _ = node_cases(xml)
+    assert [r for _, r in cases] == ["error", "error", "failed", "failed"]
+    assert len(judge_red(1, cases, "x")) == 2 and "준비 단계" in judge_red(1, cases, "x")[0]
+
+
+def test_node_load_error_is_detected_when_name_is_only_the_file_name():
+    xml = """<testsuites><testcase name="b.test.cjs" classname="test" file="/r/web/tests/b.test.cjs"><failure type="testCodeFailure" message="test failed"/></testcase></testsuites>"""
+    assert node_cases(xml) == ([], True)
+
+
+def test_locked_test_change_brought_by_merging_another_branch_is_caught(tmp_path, capsys):
+    repo, base = _repo(tmp_path)
+    _commit(repo, {"web/recommendation_api/test_f.py": "def test_f():\n    assert False\n"}, "test")
+    _git(repo, "checkout", "-q", "-b", "agent/side", base)
+    _commit(repo, {"web/recommendation_api/test_f.py": "def test_f():\n    assert True\n"}, "side edits the same test")
+    _git(repo, "checkout", "-q", "agent/T-1")
+    _git(repo, "merge", "-q", "--no-edit", "-X", "theirs", "agent/side")
+    rc, out = _check(repo, base, _roles(tmp_path), capsys)
+    assert rc == 1 and "잠긴 테스트" in out
+
+
+def test_dev_merged_into_branch_still_does_not_count_even_after_side_commits(tmp_path, capsys):
+    repo, base = _repo(tmp_path)
+    _commit(repo, {"web/recommendation_api/test_f.py": "def test_f():\n    assert False\n"}, "test")
+    _git(repo, "checkout", "-q", "dev")
+    new_base = _commit(repo, {"ml/y.py": "Y = 1\n"}, "dev work")
+    _git(repo, "checkout", "-q", "agent/T-1")
+    _git(repo, "merge", "-q", "--no-edit", "dev")
+    _commit(repo, {"web/recommendation_api/app.py": "def f():\n    return 1\n"}, "code")
+    rc, out = _check(repo, new_base, _roles(tmp_path), capsys)
+    assert rc == 0, out
+
+
+def test_workflow_runs_green_check_in_both_agent_jobs():
+    import yaml
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/harness-check.yml").read_text(encoding="utf-8"))
+    for name, flag in (("agent-red-tests", "--skip-store"), ("agent-red-store", "--only-store")):
+        runs = " ".join(str(step.get("run", "")) for step in wf["jobs"][name]["steps"])
+        assert f"green-run {flag}" in runs, name

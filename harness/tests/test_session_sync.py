@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from harness.session_sync import changed_rule_files, render, run
+from harness.session_sync import changed_rule_files, removed_rule_files, render, run
 
 
 def test_only_rule_files_on_dev_are_compared_common_first():
@@ -80,3 +80,31 @@ def test_unreachable_remote_does_not_block(tmp_path):
     _, work = _setup(tmp_path)
     _git(work, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
     assert "받아 오지 못했다" in run(work, "origin", "dev")
+
+
+def test_rule_files_tracked_here_but_missing_on_dev_are_listed():
+    local = ["harness/AGENTS.md", "old/AGENTS.md", "web/AGENTS.md", "README.md", "x/old.py"]
+    assert removed_rule_files(local, ["harness/AGENTS.md", "web/AGENTS.md"]) == ["old/AGENTS.md"]
+
+
+def test_removed_rules_alone_are_not_reported_as_same_and_keep_the_limit():
+    out = render("origin/dev", [], lambda p: "", ["old/AGENTS.md"])
+    assert "최신판과 다르다" in out and "origin/dev에서 지워진 규칙 파일: old/AGENTS.md. 이 파일은 따르지 않는다." in out
+    many = render("origin/dev", [f"f{i}/AGENTS.md" for i in range(8)], lambda p: "가" * 2000, ["old/AGENTS.md"])
+    assert len(many) <= 7300 and "지워진 규칙 파일" in many
+
+
+def test_folder_rule_deleted_on_dev_but_still_on_this_pc_is_reported(tmp_path):
+    _, work = _setup(tmp_path)
+    (work / "web").mkdir()
+    (work / "web" / "AGENTS.md").write_text("웹 규칙\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-q", "-m", "web rules")
+    _git(work, "push", "-q", "origin", "dev")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", "-b", "dev", str(tmp_path / "remote.git"), str(other)], check=True, capture_output=True)
+    _git(other, "rm", "-q", "web/AGENTS.md")
+    _git(other, "commit", "-q", "-m", "drop web rules")
+    _git(other, "push", "-q", "origin", "dev")
+    out = run(work, "origin", "dev")
+    assert "최신판과 같다" not in out and "지워진 규칙 파일: web/AGENTS.md" in out

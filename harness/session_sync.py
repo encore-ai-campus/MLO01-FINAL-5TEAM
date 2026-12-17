@@ -19,22 +19,36 @@ COMMON = ("harness/AGENTS.md", "harness/context.md")
 MAX_CHARS = 7000  # 에이전트가 세션 첫머리에 받는 글의 한도(Claude Code 10,000자, Codex 약 2,500토큰) 안으로
 
 
+def is_rule_file(path: str) -> bool:
+    return path in COMMON or path.endswith("/AGENTS.md")
+
+
+def removed_rule_files(local_tracked: list[str], remote_names: list[str]) -> list[str]:
+    """이 PC에서 추적 중이지만 dev에는 없는 규칙 파일(dev에서 지워졌거나 이름이 바뀐 것)."""
+    remote = set(remote_names)
+    return sorted(p for p in local_tracked if is_rule_file(p) and p not in remote)
+
+
 def changed_rule_files(local_names: list[str], remote_names: list[str], differs) -> list[str]:
     """달라진 규칙 파일 목록. 공통 규칙이 먼저 오고, dev에 있는 폴더 규칙만 본다."""
-    rules = [p for p in remote_names if p in COMMON or p.endswith("/AGENTS.md")]
+    rules = [p for p in remote_names if is_rule_file(p)]
     rules.sort(key=lambda p: (p not in COMMON, p))
     return [p for p in rules if p not in local_names or differs(p)]
 
 
-def render(ref_label: str, changed: list[str], read_remote) -> str:
-    """에이전트에게 보여 줄 글을 만든다."""
-    if not changed:
+def render(ref_label: str, changed: list[str], read_remote, removed: list[str] | None = None) -> str:
+    """에이전트에게 보여 줄 글을 만든다. removed: dev에서 지워졌는데 이 PC에 남아 있는 규칙 파일."""
+    removed = removed or []
+    if not changed and not removed:
         return f"규칙 확인: 이 PC의 규칙 파일이 {ref_label} 최신판과 같다."
     lines = [
         f"규칙 확인: 이 PC의 규칙 파일이 {ref_label} 최신판과 다르다. 아래 최신판을 이 PC의 파일보다 먼저 따른다.",
         "지금 브랜치에서 규칙 파일 자체를 고치는 중이면 이 안내는 무시한다.",
-        "다른 파일: " + ", ".join(changed),
     ]
+    if changed:
+        lines.append("다른 파일: " + ", ".join(changed))
+    if removed:
+        lines.append(f"{ref_label}에서 지워진 규칙 파일: {', '.join(removed)}. 이 파일은 따르지 않는다.")
     left = []
     for path in changed:
         block = ["", f"===== {ref_label}:{path} =====", read_remote(path).rstrip()]
@@ -78,7 +92,8 @@ def run(repo: Path, remote: str, branch: str) -> str:
     def read_remote(path: str) -> str:
         return _git(repo, "show", f"{ref}:{path}").stdout.decode("utf-8", "replace")
 
-    return render(ref, changed_rule_files(local_names, remote_names, differs), read_remote)
+    removed = [p for p in removed_rule_files(names("ls-files"), remote_names) if (repo / p).is_file()]
+    return render(ref, changed_rule_files(local_names, remote_names, differs), read_remote, removed)
 
 
 def main(argv=None) -> int:
