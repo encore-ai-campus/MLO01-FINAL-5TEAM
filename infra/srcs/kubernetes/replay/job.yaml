@@ -30,7 +30,8 @@ spec:
             - "256"
           env:
             - name: KAFKA_BOOTSTRAP_SERVERS
-              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: KAFKA_BOOTSTRAP_SERVERS}
             - name: RUN_ID
               valueFrom:
                 configMapKeyRef: {name: redis-consumer-run, key: RUN_ID}

@@ -1,0 +1,218 @@
+"""All fixtures are local. No cluster client configuration or secrets are needed."""
+import copy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / 'argocd'))
+import check
+from airflow_release import release_patch
+
+
+def run_config():
+    return {'kind': 'ConfigMap', 'metadata': {'name': 'run-b-config'}, 'data': {
+        'RUN_ID': 'run-b', 'ACTION_TOPIC': 'actions', 'REFINED_TOPIC': 'refined',
+        'DATA06_REPLAY_SPEED': '10', check.RETENTION: '10800',
+        check.OFFSET: '{"actions":{"0":8,"1":9},"refined":{"0":0,"1":5}}',
+    }}
+
+
+class ContractTests(unittest.TestCase):
+    def test_repository_contracts(self):
+        inventory = check.read(HERE / 'contracts.yaml')['secrets']
+        for group in check.GROUPS:
+            with self.subTest(group=group):
+                check.check(group, inventory=inventory)
+
+    def test_missing_secret_key(self):
+        keys = check.read(HERE / 'contracts.yaml')['secrets']
+        keys['frontend-env'].remove('POSTGRES_PASSWORD')
+        with self.assertRaisesRegex(check.ConfigError, 'frontend-env'):
+            check.check('frontend', inventory=keys)
+        # The Redis consumer only requests REDIS_URL from this Secret.
+        check.check('pipeline', inventory=keys)
+
+    def test_plain_credentials_rejected_without_echoing_value(self):
+        for key, bad_value in [('DATABASE_DSN', 'fake-value'), ('ENDPOINT', 'https://x:y@host/')]:
+            with self.subTest(key=key), self.assertRaises(check.ConfigError) as err:
+                check.public_values({key: bad_value}, 'testing')
+            self.assertNotIn(bad_value, str(err.exception))
+
+    def test_missing_frontend_mode_or_wrong_value(self):
+        values = check.app_config('frontend')
+        for value in ('', 'debug'):
+            values['SCREEN_BEHAVIOR_SCOPE'] = value
+            with patch.object(check, 'app_config', return_value=values), self.assertRaises(check.ConfigError):
+                check.check('frontend')
+
+    def test_legacy_hash_must_match_file(self):
+        values = check.app_config('backend')
+        values['REC_RANKING_SELECTION_SHA256'] = '0' * 64
+        with patch.object(check, 'app_config', return_value=values), self.assertRaisesRegex(check.ConfigError, 'SHA-256'):
+            check.check('backend')
+
+    def test_secret_cannot_be_replaced_by_literal(self):
+        rule = check.read(HERE / 'contracts.yaml')['groups']['pipeline']['redis-consumer']
+        pod = check.workload('redis-consumer', rule)
+        entries = pod['containers'][0]['env']
+        entry = next(e for e in entries if e['name'] == 'DATA06_REDIS_URL')
+        entry.clear()
+        entry.update(name='DATA06_REDIS_URL', value='fake-value')
+        with patch.object(check, 'workload', return_value=pod), self.assertRaisesRegex(check.ConfigError, 'Secret'):
+            check.check('pipeline')
+
+    def test_run_patch_only_replaces_environment_references(self):
+        run = run_config()
+        check.check('pipeline', run=run)
+        for workload in ('redis-consumer', 'spark-decision', 'delta-loader'):
+            generated = check.run_patch(workload, run)
+            container, = generated['spec']['template']['spec']['containers']
+            self.assertEqual(set(container), {'name', 'env'})
+            self.assertEqual({v['name'] for v in container['env']}, run['data'].keys())
+            for item in container['env']:
+                self.assertEqual(item['valueFrom']['configMapKeyRef'],
+                                 {'name': 'run-b-config', 'key': item['name'], 'optional': False})
+
+    def test_no_sample_or_unpinned_resume(self):
+        with self.assertRaises(check.ConfigError):
+            check.validate_run(check.read(check.K8S / 'onprem/redis-consumer-run.yaml'), resumed=True)
+        for key in (check.OFFSET, check.RETENTION):
+            run = run_config()
+            del run['data'][key]
+            with self.assertRaises(check.ConfigError):
+                check.validate_run(run, resumed=True)
+
+    def test_mismatched_offsets_or_invalid_replay_contract_block_publish(self):
+        for key, value in [
+            ('DATA06_REPLAY_SPEED', 'nan'), ('DATA06_REPLAY_SPEED', '18'),
+            ('ACTION_TOPIC', 'refined'), ('RUN_ID', '../b'),
+            (check.OFFSET, '{"actions":{"0":8}}'),
+            (check.OFFSET, '{"actions":{"0":8,"1":2},"refined":{"0":1}}'),
+            (check.OFFSET, '{"actions":{"0":-2},"refined":{"0":1}}'),
+            (check.OFFSET, '{"actions":{"0":true},"refined":{"0":1}}'),
+        ]:
+            run = run_config()
+            run['data'][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check.validate_run(run, resumed=True)
+
+    def test_different_run_for_one_driver_is_rejected(self):
+        rule = check.read(HERE / 'contracts.yaml')['groups']['pipeline']['redis-consumer']
+        pod = check.workload('redis-consumer', rule)
+        entries = pod['containers'][0]['env']
+        next(e for e in entries if e['name'] == 'RUN_ID')['valueFrom']['configMapKeyRef']['name'] = 'other'
+        with patch.object(check, 'workload', return_value=pod), self.assertRaisesRegex(check.ConfigError, 'RUN_ID'):
+            check.check('pipeline')
+
+    def test_jenkins_checks_before_build(self):
+        for job, group in (('frontend', 'frontend'), ('backend', 'backend'), ('ml', 'airflow')):
+            script = (HERE.parent / job / 'Jenkinsfile').read_text(encoding='utf8')
+            self.assertLess(script.index('config/check.sh ' + group), script.index("container('docker')"))
+            self.assertLess(script.index('checkout scm'), script.index('config/check.sh'))
+            if job == 'backend':
+                self.assertIn('config/check.sh backend pipeline', script)
+
+
+class ReleaseTests(unittest.TestCase):
+    image = 'seonghyeonjo2/final-project:ml-train-sha-' + 'b' * 40
+
+    def setUp(self):
+        self.app = check.read(HERE.parent / 'argocd/apps/airflow.yaml')
+        self.app['metadata']['resourceVersion'] = '12345'
+        self.source = self.app['spec']['source']
+        self.release = release_patch(self.app, self.image)[1]['value']['patches'][0]
+        self.patches = [
+            {'target': {'kind': 'ConfigMap', 'name': 'airflow-executor'}, 'patch': 'template'},
+            {'target': {'kind': 'Deployment', 'name': 'airflow'}, 'patch': 'controller'},
+            self.release,
+            {'target': {'kind': 'ConfigMap', 'name': 'airflow-training'}, 'patch': 'training'},
+        ]
+        self.source['kustomize'] = {'patches': self.patches}
+
+    def test_replace_one_of_four_patches_with_revision_guard(self):
+        before = copy.deepcopy(self.app)
+        new = self.image[:-40] + 'a' * 40
+        guard, edit = release_patch(self.app, new)
+        self.assertEqual(guard, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': '12345'})
+        self.assertEqual(edit['op'], 'replace')
+        self.assertEqual(edit['path'], '/spec/source/kustomize/patches/2/patch')
+        self.assertEqual({op['path']: op['value'] for op in json.loads(edit['value'])},
+                         {'/data/image': new, '/data/gitCommit': 'a' * 40})
+        self.assertEqual(self.app, before)
+
+    def test_append_without_replacing_existing_list(self):
+        self.patches.remove(self.release)
+        _, edit = release_patch(self.app, self.image)
+        self.assertEqual(edit['path'], '/spec/source/kustomize/patches/-')
+        self.assertEqual(edit['op'], 'add')
+        self.source['kustomize'] = {'images': ['other']}
+        self.assertEqual(release_patch(self.app, self.image)[1]['path'], '/spec/source/kustomize/patches')
+
+    def test_conflicting_targets_or_custom_operations_rejected(self):
+        self.patches.append(self.release)
+        with self.assertRaises(ValueError):
+            release_patch(self.app, self.image)
+        self.patches.pop()
+        ops = json.loads(self.release['patch'])
+        ops.append({'op': 'replace', 'path': '/data/foo', 'value': 'x'})
+        self.release['patch'] = json.dumps(ops)
+        with self.assertRaises(ValueError):
+            release_patch(self.app, self.image)
+
+    def test_wrong_branch_or_untrusted_image_rejected(self):
+        for image in (self.image + "'bad", 'other:latest', self.image[:-1]):
+            with self.assertRaises(ValueError):
+                release_patch(self.app, image)
+        self.source['targetRevision'] = 'other'
+        with self.assertRaises(ValueError):
+            release_patch(self.app, self.image)
+
+@unittest.skipUnless(shutil.which('kubectl'), 'local kubectl kustomize not installed')
+class RenderTests(unittest.TestCase):
+    def render(self, path):
+        # These directories use local resources only. Never run apply or contact the API.
+        text = subprocess.check_output(['kubectl', 'kustomize', str(check.K8S / path)])
+        return {d['kind'] + '/' + d['metadata']['name']: d for d in yaml.safe_load_all(text)}
+
+    def test_runtime_maps_are_content_addressed_and_bound(self):
+        for name, container in (('frontend', 'django'), ('backend', 'fastapi')):
+            docs = self.render(name)
+            expected = check.app_config(name)
+            config, = [v for k, v in docs.items() if k.startswith('ConfigMap/' + name + '-runtime-')]
+            self.assertEqual(config['data'], expected)
+            pod = docs['Deployment/' + name]['spec']['template']['spec']
+            app, = [c for c in pod['containers'] if c['name'] == container]
+            env = {entry['name']: entry for entry in app['env']}
+            for key in expected:
+                self.assertEqual(env[key]['valueFrom']['configMapKeyRef']['name'], config['metadata']['name'])
+
+    def test_nov_full_overlay_keeps_its_own_bindings(self):
+        docs = self.render('overlays/spark-nov-full')
+        driver = docs['Deployment/spark-decision']['spec']['template']['spec']['containers'][0]
+        env = {entry['name']: entry for entry in driver['env']}
+        for key in run_config()['data']:
+            ref = env[key]['valueFrom']['configMapKeyRef']
+            self.assertEqual(ref['name'], 'nov-full-20261212-run')
+            self.assertFalse(ref.get('optional'))
+        self.assertNotIn('valueFrom', env['KAFKA_BOOTSTRAP_SERVERS'])
+
+    def test_airflow_worker_template_receives_release(self):
+        docs = self.render('airflow')
+        release = docs['ConfigMap/airflow-worker-release']['data']
+        template = yaml.safe_load(docs['ConfigMap/airflow-executor']['data']['pod_template_file.yaml'])
+        worker = template['spec']['containers'][0]
+        self.assertEqual(worker['image'], release['image'])
+        self.assertEqual(next(v['value'] for v in worker['env'] if v['name'] == 'ML_TRAINING_GIT_COMMIT'),
+                         release['gitCommit'])
+
+
+if __name__ == '__main__':
+    unittest.main()

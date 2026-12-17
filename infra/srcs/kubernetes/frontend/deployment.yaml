@@ -63,9 +63,14 @@ spec:
                 name: frontend-env
           env:
             - name: RECOMMENDATION_API_HOST
-              value: backend:80
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: RECOMMENDATION_API_HOST}
             - name: DATA06_INTEREST_STORAGE_FORMAT
-              value: compressed
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: DATA06_INTEREST_STORAGE_FORMAT}
+            - name: SCREEN_BEHAVIOR_SCOPE
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: SCREEN_BEHAVIOR_SCOPE}
           volumeMounts:
             - name: recommendation-token
               mountPath: /run/secrets

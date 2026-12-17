@@ -128,7 +128,8 @@ spec:
             - name: SPARK_IMAGE
               value: *sparkImage
             - name: KAFKA_BOOTSTRAP_SERVERS
-              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: KAFKA_BOOTSTRAP_SERVERS}
             - name: RUN_ID
               valueFrom:
                 configMapKeyRef: {name: redis-consumer-run, key: RUN_ID}
@@ -141,6 +142,12 @@ spec:
             - name: DATA06_REPLAY_SPEED
               valueFrom:
                 configMapKeyRef: {name: redis-consumer-run, key: DATA06_REPLAY_SPEED}
+            - name: DATA06_DECISION_ID_RETENTION_SECONDS
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: DATA06_DECISION_ID_RETENTION_SECONDS, optional: true}
+            - name: DATA06_STARTING_OFFSETS_JSON
+              valueFrom:
+                configMapKeyRef: {name: redis-consumer-run, key: DATA06_STARTING_OFFSETS_JSON, optional: true}
             - name: DATA06_CHECKPOINT_ROOT
               value: s3a://team5-shop-test/checkpoints/data08-crossvm
             - name: HADOOP_CONF_DIR

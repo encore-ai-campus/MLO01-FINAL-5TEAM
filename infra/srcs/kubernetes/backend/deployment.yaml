@@ -41,20 +41,26 @@ spec:
                 name: backend-env
           env:
             - name: CONVERSION_BUNDLE_BUCKET
-              value: team5-shop-test
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
             - name: CONVERSION_CURRENT_KEY
-              value: models/retraining/conversion_model/current.json
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_CURRENT_KEY}
             - name: CONVERSION_S3_ENDPOINT_URL
-              value: http://192.168.0.83:9000
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_S3_ENDPOINT_URL}
             - name: CONVERSION_BUNDLE_REFRESH_SECONDS
-              value: "5"
-            # New bundles carry their own verified ranking selection.
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_REFRESH_SECONDS}
             - name: REC_LEGACY_SELECTION_MODEL_VERSION
-              value: rec-2026.12.03-1
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_LEGACY_SELECTION_MODEL_VERSION}
             - name: REC_RANKING_SELECTION_FILE
-              value: /etc/recommendation/selection/serving-selection.json
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_RANKING_SELECTION_FILE}
             - name: REC_RANKING_SELECTION_SHA256
-              value: 4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_RANKING_SELECTION_SHA256}
           resources:
             requests:
               cpu: 1400m

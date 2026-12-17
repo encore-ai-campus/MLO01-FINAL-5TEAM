@@ -2,6 +2,10 @@
 
 Jenkins는 `dev`에서 체크아웃한 커밋을 테스트하고 통과한 이미지를 Docker Hub의 `seonghyeonjo2/final-project`에 게시한다. Argo CD의 세 Application은 모두 `dev`에서 배포 YAML을 읽는다. 배포할 이미지 태그는 Jenkins가 Application에 별도로 지정하며 Git에 다시 커밋하지 않는다.
 
+## 배포 설정 검사
+
+체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.
+
 ## Jenkins 준비
 
 1. `k8s-02`에 UID·GID 1000으로 쓸 수 있는 `/var/lib/jenkins-ci`를 준비한다. `jenkins-home`은 이 노드에 연결된 10Gi 로컬 볼륨이다.
@@ -34,7 +38,7 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 
 - `ARGOCD_DEPLOY_ENABLED`가 `true`일 때만 이미지 게시 후 [배포 스크립트](argocd/deploy-image.sh)를 실행한다. 이 값을 끄면 테스트와 게시까지 진행한다.
 - Jenkins에 SSH 키 `argocd-deploy-ssh`와 확인된 호스트 키 파일 `argocd-deploy-known-hosts`를 등록한다. 스크립트는 `192.168.0.228`에서 Argo CD CLI로 지정한 앱을 동기화한다.
-- [프론트](argocd/apps/frontend.yaml)와 [백엔드](argocd/apps/backend.yaml)는 Kustomize 이미지 값을 바꾼다. [Airflow](argocd/apps/airflow.yaml)는 `airflow-worker-release`의 `image`와 `gitCommit`을 함께 바꾼다. 학습 작업을 실행하는 파드에 사용할 설정이다.
+- [프론트](argocd/apps/frontend.yaml)와 [백엔드](argocd/apps/backend.yaml)는 Kustomize 이미지 값을 바꾼다. [Airflow](argocd/apps/airflow.yaml)는 `airflow-worker-release`의 `image`와 `gitCommit`을 함께 바꾼다. 학습 작업을 실행하는 파드에 사용할 설정이다. Application을 읽은 뒤 리소스 버전을 검사하는 JSON Patch로 해당 항목만 갱신한다. 버전 충돌이 발생하면 sync를 중단한다.
 
 배포 전에 기존 이미지와 커밋을 기록한다. 배포 후에는 Jenkins 로그의 커밋과 게시 태그, 아래 조회 결과, 웹 `/store/`와 추천 API 응답을 대조한다.
 

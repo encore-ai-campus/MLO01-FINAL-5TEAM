@@ -26,15 +26,20 @@ spec:
           args: ["--metrics-host", "0.0.0.0"]
           env:
             - name: KAFKA_BOOTSTRAP_SERVERS
-              value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: KAFKA_BOOTSTRAP_SERVERS}
             - name: CONVERSION_API_URL
-              value: http://backend/internal/conversion-predictions
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_API_URL}
             - name: CONVERSION_WORKER_TOPIC
-              value: rec_conversion_request
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_TOPIC}
             - name: CONVERSION_WORKER_FAILED_TOPIC
-              value: rec_conversion_request_failed
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_FAILED_TOPIC}
             - name: CONVERSION_WORKER_GROUP_ID
-              value: rec_conversion_request
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_GROUP_ID}
           ports:
             - name: metrics
               containerPort: 9108

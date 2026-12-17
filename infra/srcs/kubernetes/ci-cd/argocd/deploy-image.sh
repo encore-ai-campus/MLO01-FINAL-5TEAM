@@ -27,19 +27,17 @@ if [ "$2" != "$image_prefix$commit" ] || [ "${#commit}" -ne "$commit_length" ]; 
     exit 2
 fi
 
-if [ "$1" = airflow ]; then
-    patch=$(printf '%s' \
-        '{"spec":{"source":{"kustomize":{"patches":[{"target":{"kind":"ConfigMap","name":"airflow-worker-release"},"patch":"[{\"op\":\"replace\",\"path\":\"/data/image\",\"value\":\"' \
-        "$2" \
-        '\"},{\"op\":\"replace\",\"path\":\"/data/gitCommit\",\"value\":\"' \
-        "$commit" \
-        '\"}]"}]}}}}')
-    update="argocd app patch airflow --type merge --patch '$patch'"
-else
-    update="argocd app set $1 --kustomize-image $2"
-fi
+remote() {
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
+        -o IdentitiesOnly=yes -o ForwardAgent=no -o "UserKnownHostsFile=$ARGO_SSH_HOST_KEYS" \
+        -i "$ARGO_SSH_KEY" "$ARGO_SSH_USER@192.168.0.228" "$1"
+}
 
-ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
-    -o IdentitiesOnly=yes -o ForwardAgent=no -o "UserKnownHostsFile=$ARGO_SSH_HOST_KEYS" \
-    -i "$ARGO_SSH_KEY" "$ARGO_SSH_USER@192.168.0.228" \
-    "$update && argocd app sync $1"
+if [ "$1" = airflow ]; then
+    current=$(remote "argocd app get airflow -o json")
+    patch=$(printf '%s' "$current" | python3 "$(dirname "$0")/airflow_release.py" "$2")
+    # A failed compare-and-swap must never lead to sync.
+    remote "argocd app patch airflow --type json --patch '$patch' && argocd app sync airflow"
+else
+    remote "argocd app set $1 --kustomize-image $2 && argocd app sync $1"
+fi

@@ -23,6 +23,14 @@ pipeline {
             }
         }
 
+        stage('배포 설정 검증') {
+            steps {
+                container('python') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/config/check.sh airflow'
+                }
+            }
+        }
+
         stage('ML 추천·구매 전환 테스트') {
             steps {
                 container('python') {
@@ -105,7 +113,7 @@ pipeline {
                 environment name: 'ARGOCD_DEPLOY_ENABLED', value: 'true'
             }
             steps {
-                container('docker') {
+                container('python') {
                     withCredentials([
                         sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', keyFileVariable: 'ARGO_SSH_KEY', usernameVariable: 'ARGO_SSH_USER'),
                         file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')

@@ -47,6 +47,14 @@ pipeline {
                     }
                 }
 
+                stage('배포 설정 검증') {
+                    steps {
+                        container('python') {
+                            sh 'sh infra/srcs/kubernetes/ci-cd/config/check.sh frontend'
+                        }
+                    }
+                }
+
                 stage('상품 화면 및 오류 테스트') {
                     environment {
                         POSTGRES_PORT = '1'

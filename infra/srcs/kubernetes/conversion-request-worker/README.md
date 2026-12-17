@@ -8,6 +8,8 @@
 
 ## 배포 전 확인
 
+워커의 Kafka 주소·토픽·그룹과 API 주소는 [pipeline-config](../onprem/pipeline-config.yaml)에서 읽습니다. 워커를 교체하기 전에 같은 네임스페이스에 이 ConfigMap과 기존 추천 토큰이 준비됐는지 확인합니다. [오프라인 설정 검사](../ci-cd/config/README.md)에서 backend 그룹을 사용합니다.
+
 단일 워커를 Recreate 방식으로 교체하므로 새 파드가 준비될 때까지 소비가 잠시 멈춥니다. 리허설 중에는 4주-PM-03에 변경 내용과 적용 예정 시각을 먼저 공유합니다. 기존 Deployment와 코드 ConfigMap은 복구에 필요하므로 기존 리비전과 ConfigMap을 보존합니다.
 
 저장소 루트에서 Bash로 실행합니다. 기존에 추가된 코드 마운트까지 제거하기 위해 Deployment 전체를 교체합니다. 아래 단계에서는 서버 검증만 수행합니다.

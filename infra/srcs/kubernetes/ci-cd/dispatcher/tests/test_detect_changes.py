@@ -97,6 +97,17 @@ class SelectionTests(unittest.TestCase):
         manifest = self.select(K8S + "prometheus/components.yaml")
         self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
 
+    def test_config_change_does_not_rebuild_service_images(self):
+        code = self.select(K8S + 'ci-cd/config/check.py', K8S + 'ci-cd/config/contracts.yaml',
+                           K8S + 'ci-cd/argocd/airflow_release.py')
+        self.assertEqual(code['ci']['checks'], ['argocd', 'configuration'])
+        self.assertFalse(code['ci']['builds'])
+        self.assertFalse(any(code['cd_candidates'].values()))
+        config = self.select(K8S + 'onprem/pipeline-config.yaml', K8S + 'onprem/redis-consumer-run.yaml')
+        self.assertEqual(config['ci']['checks'], ['configuration'])
+        self.assertFalse(config['ci']['builds'])
+        self.assertEqual(config['cd_candidates']['manifests'], ['onprem'])
+
     def test_deployment_env_change_needs_no_build(self):
         result = self.select(K8S + "frontend/deployment.yaml", K8S + "backend/deployment.yaml")
         self.assertEqual(result["ci"]["validate_manifests"], ["backend", "frontend"])

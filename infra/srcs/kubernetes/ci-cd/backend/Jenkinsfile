@@ -31,6 +31,14 @@ pipeline {
                     }
                 }
 
+                stage('배포 설정 검증') {
+                    steps {
+                        container('python') {
+                            sh 'sh infra/srcs/kubernetes/ci-cd/config/check.sh backend pipeline'
+                        }
+                    }
+                }
+
                 stage('상품 추천 테스트') {
                     steps {
                         container('python') {
