@@ -104,6 +104,10 @@ async def recommend_detail(request, bundle, payload):
             continue
         if not isfinite(similarity):
             raise ValueError('Invalid relation similarity')
+        # Check the latest observation before ranking. A missing price must not revive an older one.
+        price = catalog[pid].get('price')
+        if type(price) not in (int, float) or not isfinite(price) or price <= 0:
+            continue
         seen.add(pid)
         items.append({**catalog[pid], 'rank': len(items) + 1, 'score': float(similarity)})
         if len(items) >= payload.get('limit', 10):
