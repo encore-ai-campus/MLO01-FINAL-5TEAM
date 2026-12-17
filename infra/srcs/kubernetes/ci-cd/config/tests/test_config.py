@@ -122,7 +122,8 @@ class ContractTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    image = 'seonghyeonjo2/final-project:ml-train-sha-' + 'b' * 40
+    tag_prefix = 'seonghyeonjo2/final-project:ml-train-sha-'
+    image = tag_prefix + 'b' * 40 + '@sha256:' + 'c' * 64
 
     def setUp(self):
         self.app = check.read(HERE.parent / 'argocd/apps/airflow.yaml')
@@ -139,7 +140,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_replace_one_of_four_patches_with_revision_guard(self):
         before = copy.deepcopy(self.app)
-        new = self.image[:-40] + 'a' * 40
+        new = self.tag_prefix + 'a' * 40 + '@sha256:' + 'd' * 64
         guard, edit = release_patch(self.app, new)
         self.assertEqual(guard, {'op': 'test', 'path': '/metadata/resourceVersion', 'value': '12345'})
         self.assertEqual(edit['op'], 'replace')
@@ -147,6 +148,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({op['path']: op['value'] for op in json.loads(edit['value'])},
                          {'/data/image': new, '/data/gitCommit': 'a' * 40})
         self.assertEqual(self.app, before)
+
+    def test_upgrade_legacy_tag_patch_to_pinned_image(self):
+        ops = json.loads(self.release['patch'])
+        next(op for op in ops if op['path'] == '/data/image')['value'] = self.image.split('@')[0]
+        self.release['patch'] = json.dumps(ops)
+        _, edit = release_patch(self.app, self.image)
+        values = {op['path']: op['value'] for op in json.loads(edit['value'])}
+        self.assertEqual(values, {'/data/image': self.image, '/data/gitCommit': 'b' * 40})
 
     def test_append_without_replacing_existing_list(self):
         self.patches.remove(self.release)
@@ -168,7 +177,8 @@ class ReleaseTests(unittest.TestCase):
             release_patch(self.app, self.image)
 
     def test_wrong_branch_or_untrusted_image_rejected(self):
-        for image in (self.image + "'bad", 'other:latest', self.image[:-1]):
+        for image in (self.image + "'bad", 'other:latest', self.image[:-1],
+                      self.image.split('@')[0], self.tag_prefix + 'a' * 7 + '@sha256:' + 'd' * 64):
             with self.assertRaises(ValueError):
                 release_patch(self.app, image)
         self.source['targetRevision'] = 'other'

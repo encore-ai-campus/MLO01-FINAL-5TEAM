@@ -35,8 +35,25 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 
 신규 클러스터에서는 `kubectl apply -k infra/srcs/kubernetes/ci-cd/argocd`로 Argo CD를 설치한다. CRD가 준비되면 `kubectl apply -f infra/srcs/kubernetes/ci-cd/argocd/apps/`로 Application을 등록한다. 기존 환경에서는 적용 전 현재 Application의 이미지와 패치를 비교해 유지한다.
 
-- CI는 [기존 배포 스크립트](argocd/deploy-image.sh)를 호출하지 않는다. 아래 설명은 별도 CD에서 사용할 세 Application에 해당한다. CI 잡에는 배포용 SSH 키를 연결하지 않는다.
-- [프론트](argocd/apps/frontend.yaml)와 [백엔드](argocd/apps/backend.yaml)는 Kustomize 이미지 값을 바꾼다. [Airflow](argocd/apps/airflow.yaml)는 `airflow-worker-release`의 `image`와 `gitCommit`을 함께 바꾼다. 학습 작업을 실행하는 파드에 사용할 설정이다. Application을 읽은 뒤 리소스 버전을 검사하는 JSON Patch로 해당 항목만 갱신한다. 버전 충돌이 발생하면 sync를 중단한다.
+CI는 `.ci-results/candidate.json`을 보관하고 종료한다. 별도 CD에서 성공한 Jenkins 실행의 아티팩트를 받아 사용한다. CI 잡에는 배포용 SSH 키를 연결하지 않는다.
+
+| Application | 후보의 이미지 키 | 태그의 커밋 길이 | 변경할 대상 |
+| --- | --- | --- | --- |
+| [frontend](argocd/apps/frontend.yaml) | `web` | 7자리 | `copy-static`, `django` |
+| [backend](argocd/apps/backend.yaml) | `api` | 7자리 | `fastapi` |
+| [airflow](argocd/apps/airflow.yaml) | `ml-train` | 40자리 | `airflow-worker-release`의 `image`, `gitCommit` |
+
+저장소 루트에서 아래 명령은 SSH 없이 후보의 이미지 주소만 출력한다.
+
+```sh
+python3 infra/srcs/kubernetes/ci-cd/argocd/image_release.py resolve frontend --candidate .ci-results/candidate.json
+```
+
+[배포 스크립트](argocd/deploy-image.sh)는 `deploy-image.sh <Application> --candidate <파일>`로 호출한다. 한 번에 표의 한 Application만 패치하고 동기화한다. 후보에 함께 기록된 장바구니·구매 전환 워커는 이 단계의 배포 대상에서 제외한다. Airflow 학습 진행 중 배포를 막는 기능은 아직 없으므로 교체 전에 진행 중인 실행을 확인한다.
+
+후보의 대상과 커밋, 저장소와 역할, 64자리 SHA-256을 검사한다. CI가 게시한 `태그@sha256:…`를 그대로 전달하며 태그만 있는 입력은 거절한다. 직접 주소를 넘기는 `deploy-image.sh <Application> <전체 이미지 주소>` 방식은 후보 파일과 커밋을 대조할 수 없으므로 검증된 기록을 사용한다.
+
+CD 에이전트에는 Python 3과 SSH 클라이언트가 필요하다. Application의 `dev` 원본과 리소스 버전을 확인한 뒤 Kustomize 패치를 변경한다. 프론트·백엔드는 기존에 같은 역할에 지정된 이미지 재정의 한 건만 함께 제거한다. 중복되거나 형식이 다르면 중단한다. 컨테이너 순서가 바뀌면 이름 검사에서 렌더링이 실패하므로 [패치 대상](argocd/image_release.py)도 함께 갱신한다.
 
 배포 전에 기존 이미지와 커밋을 기록한다. 배포 후에는 Jenkins 로그의 커밋과 게시 태그, 아래 조회 결과, 웹 `/store/`와 추천 API 응답을 대조한다.
 
@@ -46,4 +63,4 @@ kubectl -n default get deploy frontend backend -o custom-columns=APP:.metadata.n
 kubectl -n default get configmap airflow-worker-release -o yaml
 ```
 
-`Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 이미지 태그를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.
+`Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 digest 포함 이미지 주소를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.

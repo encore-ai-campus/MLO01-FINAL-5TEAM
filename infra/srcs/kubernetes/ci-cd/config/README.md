@@ -52,6 +52,6 @@ python infra/srcs/kubernetes/ci-cd/config/check.py pipeline --run-config run.yam
 
 CI는 배포 후보를 저장하고 종료한다. 아래 내용은 별도 배포 단계에서 사용한다.
 
-[배포 스크립트](../argocd/deploy-image.sh)는 Argo CD에서 현재 Application을 읽고 [릴리스 검사기](../argocd/airflow_release.py)로 JSON Patch를 만든다. `airflow-worker-release`의 이미지와 커밋을 함께 갱신한다. 다른 패치의 위치와 내용은 유지한다. 기존 항목이 없으면 추가한다. 기존 항목의 형식이 다르거나 중복되거나 조회 이후 리소스 버전이 달라지면 동기화 전에 중단한다.
+[배포 스크립트](../argocd/deploy-image.sh)는 Argo CD에서 현재 Application을 읽고 [공통 릴리스 검사기](../argocd/image_release.py)로 JSON Patch를 만든다. `ml-train-sha-<40자리 커밋>@sha256:<64자리 해시>` 형식을 확인하고 digest를 유지한다. `airflow-worker-release`의 이미지와 커밋을 함께 갱신한다. 다른 패치의 위치와 내용은 유지한다. 기존 항목이 없으면 추가한다. 기존 항목의 형식이 다르거나 중복되거나 조회 이후 리소스 버전이 달라지면 동기화 전에 중단한다.
 
 ML 배포 에이전트의 Python 컨테이너에는 Python 3과 SSH 클라이언트가 필요하다. 기존 배포 계정으로 `argocd app get airflow -o json`, JSON Patch, sync를 사용할 수 있어야 한다. 실패 시 현재 Application과 대상 커밋을 다시 비교한다. 전체 patches 배열을 덮어쓰지 않는다.

@@ -188,7 +188,10 @@ manifests:
 
 # 배포 코드가 아닌 검증 전용 경로
 checks:
-  argocd: [infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh, infra/srcs/kubernetes/ci-cd/argocd/airflow_release.py]
+  argocd:
+    - infra/srcs/kubernetes/ci-cd/argocd/*.sh
+    - infra/srcs/kubernetes/ci-cd/argocd/*.py
+    - infra/srcs/kubernetes/ci-cd/argocd/.gitattributes
   configuration: [infra/srcs/kubernetes/ci-cd/config/, infra/srcs/kubernetes/onprem/pipeline-config.yaml, infra/srcs/kubernetes/onprem/redis-consumer-run.yaml]
   spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
   data-pipeline: [data-pipeline/requirements*.txt, data-pipeline/experiments/, data-pipeline/scripts/feedback_backup/]
