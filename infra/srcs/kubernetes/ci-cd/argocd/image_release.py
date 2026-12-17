@@ -78,45 +78,56 @@ def legacy_image_ops(name, images):
 
 
 def application_patch(app, name, image):
-    target, changes = manifest_patch(name, image)
-    meta, source = app['metadata'], app['spec']['source']
-    if meta['name'] != name or meta['namespace'] != 'argocd':
-        raise ValueError('unexpected application')
-    if (source.get('targetRevision') != 'dev' or source.get('path') != 'infra/srcs/kubernetes/' + name
-            or source.get('repoURL') != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'):
+    return release_patch(app, name, name, [manifest_patch(name, image)])
+
+
+def release_patch(app, name, path, updates):
+    """One compare-and-swap for all selected resources in the same Application."""
+    meta, spec = app['metadata'], app['spec']
+    source, dest = spec['source'], spec['destination']
+    if (meta['name'] != name or meta['namespace'] != 'argocd' or spec.get('project') != 'default'
+            or dest.get('server') != 'https://kubernetes.default.svc' or dest.get('namespace') != 'default'
+            or dest.get('name') or app.get('operation') or meta.get('deletionTimestamp')):
+        raise ValueError('unexpected application, destination or active operation')
+    if (source.get('targetRevision') != 'dev' or source.get('path') != 'infra/srcs/kubernetes/' + path
+            or source.get('repoURL') != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'
+            or spec.get('sources') or any(key in source for key in ('plugin', 'directory', 'helm'))):
         raise ValueError('unexpected application source')
     if name == 'airflow':
-        airflow_policy.check_application(app['spec'])
-        # The metadata probe runs in the local cluster's default namespace.
-        dest = app['spec']['destination']
-        if (dest.get('server') != 'https://kubernetes.default.svc' or dest.get('namespace') != 'default'
-                or dest.get('name') or app.get('operation')):
-            raise ValueError('unexpected Airflow destination or another sync in progress')
+        airflow_policy.check_application(spec)
     version = meta['resourceVersion']
     if not isinstance(version, str) or not re.fullmatch('[0-9]+', version):
         raise ValueError('missing resourceVersion')
-
-    # No untrusted patch content is copied into the remote command.
+    config = source.get('kustomize') or {}
+    images = config.get('images', [])
+    if images and name not in CONTAINERS and any(REPO in item for item in images):
+        raise ValueError('conflicting Kustomize image override')
+    if not updates:
+        return []
     ops = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': version}]
-    payload = json.dumps(changes, separators=(',', ':'))
-    entry = {'target': target, 'patch': payload}
-    kustomize = source.get('kustomize')
-    if kustomize is None:
-        ops.append({'op': 'add', 'path': BASE, 'value': {'patches': [entry]}})
-        return ops
     if name in CONTAINERS:
-        ops.extend(legacy_image_ops(name, kustomize.get('images', [])))
-    patches = kustomize.get('patches')
-    if patches is None:
-        ops.append({'op': 'add', 'path': BASE + '/patches', 'value': [entry]})
-        return ops
+        ops.extend(legacy_image_ops(name, images))
+    entries = [{'target': target, 'patch': json.dumps(changes, separators=(',', ':'))}
+               for target, changes in updates]
+    if source.get('kustomize') is None:
+        ops.append({'op': 'add', 'path': BASE, 'value': {'patches': entries}})
+    elif config.get('patches') is None:
+        ops.append({'op': 'add', 'path': BASE + '/patches', 'value': entries})
+    else:
+        for entry in entries:
+            ops.append(upsert_patch(config['patches'], entry))
+    return ops
+
+
+def upsert_patch(patches, entry):
+    target, payload = entry['target'], entry['patch']
+    changes = json.loads(payload)
     if not isinstance(patches, list):
         raise ValueError('invalid patches')
     indices = [i for i, p in enumerate(patches)
                if (p.get('target') or {}).get('name') == target['name']]
     if not indices:
-        ops.append({'op': 'add', 'path': BASE + '/patches/-', 'value': entry})
-        return ops
+        return {'op': 'add', 'path': BASE + '/patches/-', 'value': entry}
     if len(indices) != 1:
         raise ValueError('duplicate release patches')
     index = indices[0]
@@ -133,8 +144,7 @@ def application_patch(app, name, image):
     if (not isinstance(current, list) or any(set(op) != {'op', 'path', 'value'} for op in current)
             or shape(current) != shape(changes)):
         raise ValueError('unexpected release operations')
-    ops.append({'op': 'replace', 'path': f'{BASE}/patches/{index}/patch', 'value': payload})
-    return ops
+    return {'op': 'replace', 'path': f'{BASE}/patches/{index}/patch', 'value': payload}
 
 
 def main(action, name, *args):

@@ -201,7 +201,7 @@ manifests:
   delta: [delta/*.yaml]
   feedback-bronze-1216: [feedback/*.yaml]
   replay: [replay/]
-  day-close: [day-close/job.yaml]
+  day-close: [day-close/job.yaml, day-close/kustomization.yaml]
   airflow: [airflow/*.yaml, airflow/dags/]
   airflow-task-release: [airflow/task/]
   mlflow: [mlflow/]
@@ -215,6 +215,8 @@ manifests:
 # 배포 코드가 아닌 검증 전용 경로
 checks:
   argocd:
+    - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
+    - infra/srcs/kubernetes/ci-cd/argocd/pending/
     - infra/srcs/kubernetes/ci-cd/argocd/*.sh
     - infra/srcs/kubernetes/ci-cd/argocd/*.py
     - infra/srcs/kubernetes/ci-cd/argocd/.gitattributes

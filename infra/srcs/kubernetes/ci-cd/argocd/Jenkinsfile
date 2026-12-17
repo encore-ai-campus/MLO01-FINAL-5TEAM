@@ -1,0 +1,71 @@
+// Pipeline from SCM, */dev. Only team5-ci can supply a releasable candidate.
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'onprem'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml'
+        }
+    }
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 150, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+    parameters {
+        string(name: 'CANDIDATE_JSON', defaultValue: '', description: 'Exact candidate archived by team5-ci')
+    }
+    stages {
+        stage('CI 후보 및 dev 커밋 확인') {
+            steps {
+                script {
+                    def revision = checkout scm
+                    if (revision.GIT_BRANCH != 'origin/dev' ||
+                        revision.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                        error('Only the team dev checkout may run CD.')
+                    }
+                    sh 'mkdir -p .ci-results'
+                    writeFile file: '.ci-results/candidate.json', text: params.CANDIDATE_JSON
+                }
+                container('python') {
+                    sh '''
+                        set -eu
+                        cd_dir=infra/srcs/kubernetes/ci-cd
+                        python3 -m venv /tmp/release-venv
+                        . /tmp/release-venv/bin/activate
+                        python3 -m pip install --disable-pip-version-check -q -r "$cd_dir/dispatcher/requirements.txt"
+                        python3 -B "$cd_dir/argocd/release.py" .ci-results/candidate.json > .ci-results/plan.json
+                        cat .ci-results/plan.json
+                    '''
+                }
+                archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+            }
+        }
+        stage('Argo CD 서비스 동기화') {
+            when { expression { env.CD_APPLY_ENABLED == 'true' } }
+            steps {
+                script {
+                    def causes = currentBuild.getBuildCauses()
+                    if (causes.size() != 1 || !causes[0].upstreamBuild ||
+                        causes[0].upstreamProject != 'team5-ci' ||
+                        !causes[0]._class?.endsWith('UpstreamCause')) {
+                        error('Manual or replayed candidates cannot access deployment credentials.')
+                    }
+                }
+                container('python') {
+                    withCredentials([
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                          keyFileVariable: 'ARGO_SSH_KEY'),
+                        file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                    ]) {
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            sh infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh --release .ci-results/candidate.json
+                        '''
+                    }
+                }
+            }
+        }
+    }
+}

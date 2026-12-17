@@ -202,6 +202,12 @@ pipeline {
                                     if (fileExists('.ci-results/airflow-task-release.json')) {
                                         archiveArtifacts artifacts: '.ci-results/airflow-task-release.json', fingerprint: true
                                     }
+                                    if (env.CD_TRIGGER_ENABLED == 'true') {
+                                        // The CD job validates its own checkout and owns all deployment credentials.
+                                        build job: 'team5-cd', wait: false, parameters: [
+                                            string(name: 'CANDIDATE_JSON', value: readFile('.ci-results/candidate.json'))
+                                        ]
+                                    }
                                 }
                             }
                         }

@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Release metadata only. This directory must never create a Pod or start a Job.
+configMapGenerator:
+  - name: day-close-template
+    options:
+      disableNameSuffixHash: true
+    literals:
+      - image=seonghyeonjo2/final-project:daily-batch-v1@sha256:1990c3911c5ca6054d75de5668fa7a5de11f8b31779422dd03fde4ac53fd9b37
+    files:
+      - job.yaml=job.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: day-close-template
+      fieldPath: data.image
+    targets:
+      - select:
+          kind: ConfigMap
+          name: day-close-template
+        fieldPaths:
+          - 'data.job\.yaml.spec.template.spec.initContainers.[name=quality].image'
+          - 'data.job\.yaml.spec.template.spec.initContainers.[name=rank].image'
+          - 'data.job\.yaml.spec.template.spec.containers.[name=publish].image'

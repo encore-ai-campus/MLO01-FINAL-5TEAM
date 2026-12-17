@@ -1,15 +1,10 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
-    echo 'Usage: deploy-image.sh <frontend|backend|airflow> (<image@sha256:...> | --candidate <candidate.json>)' >&2
-    exit 2
-fi
-
-# Resolve and validate before opening SSH. Never look up a digest by mutable tag.
-helper=$(dirname "$0")/image_release.py
-image=$(python3 -B "$helper" resolve "$@") || exit 2
-app=$1
+here=$(dirname "$0")
+helper=$here/image_release.py
+guard=$here/retraining_guard.py
+probe='timeout 30s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B -'
 
 remote() {
     ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
@@ -17,10 +12,7 @@ remote() {
         -i "$ARGO_SSH_KEY" "$ARGO_SSH_USER@192.168.0.228" "$1"
 }
 
-# The scheduler already has the metadata connection. Keep its credentials there.
-if [ "$app" = airflow ]; then
-    guard=$(dirname "$0")/retraining_guard.py
-    probe='timeout 30s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B -'
+wait_idle() {
     # Bound the wait and keep the original pinned candidate. Never retry a failed write.
     retries=${ML_RELEASE_RETRIES:-60}
     case "$retries" in
@@ -38,14 +30,17 @@ if [ "$app" = airflow ]; then
             *) echo 'Unknown Airflow state, refusing ML release' >&2; exit 1 ;;
         esac
     done
-fi
+}
 
-# Read after the wait so that the CAS does not use a stale resourceVersion.
-current=$(remote "argocd app get $app -o json")
-patch=$(printf '%s' "$current" | python3 -B "$helper" patch "$app" "$image")
-# A failed compare-and-swap must never lead to sync.
-apply="argocd app patch $app --type json --patch '$patch' && argocd app sync $app"
-if [ "$app" = airflow ]; then
+sync_app() {
+    apply=$sync
+    if [ "$patch" != '[]' ]; then
+        apply="argocd app patch $app --type json --patch '$patch' && $sync"
+    fi
+    if [ "$app" != airflow ]; then
+        remote "$apply"
+        return
+    fi
     # Keep the release gate closed until the scheduler actually reads both
     # values. On an uncertain write, do not automatically reopen admission.
     remote "set -eu
@@ -61,6 +56,53 @@ esac
 $apply || { rc=\$?; echo 'ML sync failed, verify the shared release gate before recovery' >&2; exit \$rc; }
 ready=\$(printf '%s\\n' \"\$program\" | timeout 210s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B - finish '$image')
 [ \"\$ready\" = READY ]" < "$guard"
-else
-    remote "$apply"
+}
+
+if [ "$#" = 2 ] && [ "$1" = --release ]; then
+    [ "${CD_APPLY_ENABLED:-false}" = true ] || { echo 'CD is disabled.' >&2; exit 2; }
+    candidate=$2
+    release() { python3 -B "$here/release.py" "$candidate" --action "$@"; }
+    queue=$(release queue)
+    # Only the validated commit and fixed Application names can reach the remote command.
+    set -- $queue
+    revision=$1
+    shift
+    if [ "$#" = 0 ]; then echo 'No eligible application in this candidate.'; exit 0; fi
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    for app do
+        if [ "$app" = airflow ]; then wait_idle; fi
+    done
+    # A single invalid Application must stop the entire batch before its first write.
+    for app do
+        remote "argocd app get $app --refresh -o json" > "$work/$app.json"
+        release patch --app "$app" < "$work/$app.json" > "$work/$app.patch"
+        if [ "$app" = airflow ]; then
+            remote "timeout 30s kubectl -n default get configmap airflow-worker-release -o json" > "$work/worker.json"
+            image=$(release worker --app "$app" --worker-file "$work/worker.json" < "$work/$app.json")
+        fi
+    done
+    for app do
+        echo "Sync $app at $revision"
+        patch=$(cat "$work/$app.patch")
+        sync="argocd app sync $app --revision $revision --timeout 300 && argocd app wait $app --operation --sync --health --timeout 300"
+        sync_app
+        remote "argocd app get $app --refresh -o json" > "$work/$app.after"
+        release verify --app "$app" < "$work/$app.after"
+        echo "Verified $app Synced / Healthy at $revision"
+    done
+    exit 0
 fi
+
+# Original single-image interface, including explicit rollback to a known good digest.
+if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+    echo 'Usage: deploy-image.sh --release candidate.json | <frontend|backend|airflow> (<image@sha256:...> | --candidate <candidate.json>)' >&2
+    exit 2
+fi
+image=$(python3 -B "$helper" resolve "$@") || exit 2
+app=$1
+if [ "$app" = airflow ]; then wait_idle; fi
+current=$(remote "argocd app get $app -o json")
+patch=$(printf '%s' "$current" | python3 -B "$helper" patch "$app" "$image")
+sync="argocd app sync $app"
+sync_app

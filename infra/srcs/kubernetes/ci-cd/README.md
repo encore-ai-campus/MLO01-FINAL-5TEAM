@@ -31,27 +31,47 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 
 [검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 10종](build/README.md)
 
-## 배포와 복구
+## 서비스별 CD
 
-일 배치 제어를 처음 전환할 때는 [전용 파드 템플릿과 ConfigMap 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 먼저 확인한다.
+[CD Jenkinsfile](argocd/Jenkinsfile)은 [후보 해석기](argocd/release.py)로 CI가 기록한 커밋과 이미지 digest를 검사한다. Docker Hub에서 최신 태그를 다시 고르지 않는다.
 
-신규 클러스터에서는 `kubectl apply -k infra/srcs/kubernetes/ci-cd/argocd`로 Argo CD를 설치한다. CRD가 준비되면 `kubectl apply -f infra/srcs/kubernetes/ci-cd/argocd/apps/`로 Application을 등록한다. 기존 환경에서는 적용 전 현재 Application의 이미지와 패치를 비교해 유지한다.
+### 잡 연결
 
-CI는 `.ci-results/candidate.json`을 보관하고 종료한다. 별도 CD에서 성공한 Jenkins 실행의 아티팩트를 받아 사용한다. CI 잡에는 배포용 SSH 키를 연결하지 않는다.
+1. 위의 통합 CI 잡 이름을 `team5-ci`로 지정한다. 별도 잡 `team5-cd`도 같은 저장소의 `*/dev`를 사용하고 Script Path를 `infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile`로 지정한다. CD 잡에는 Poll SCM을 설정하지 않는다.
+2. CI에서 `CI_PUBLISH_ENABLED=true`로 게시에 성공하고 `CD_TRIGGER_ENABLED=true`인 경우에만 보관한 `.ci-results/candidate.json`을 `CANDIDATE_JSON`으로 전달한다. CI는 CD 완료를 기다리지 않는다. Jenkins의 Pipeline Build Step 플러그인이 필요하다.
+3. CD는 체크아웃의 HEAD가 후보 커밋과 같을 때만 `.ci-results/plan.json`을 생성하고 보관한다. 기본값에서는 여기서 끝난다. `dev`가 앞서 갔다면 두 커밋을 섞지 말고 미배포분을 포함해 후보를 다시 만든다. 자동 전달을 끈 기간이나 CD 실패 후에는 CI 성공 기준이 앞서갈 수 있으므로 누락된 변경을 확인하고 필요하면 `FULL_REBUILD`를 사용한다.
+4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. `team5-ci`에서 직접 호출된 실행만 SSH 키 `argocd-deploy`와 호스트 키 파일 `argocd-known-hosts`를 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
 
-| Application | 후보의 이미지 키 | 태그의 커밋 길이 | 변경할 대상 |
-| --- | --- | --- | --- |
-| [frontend](argocd/apps/frontend.yaml) | `web` | 7자리 | `copy-static`, `django` |
-| [backend](argocd/apps/backend.yaml) | `api` | 7자리 | `fastapi` |
-| [airflow](argocd/apps/airflow.yaml) | `ml-train` | 40자리 | `airflow-worker-release`의 `image`, `gitCommit` |
-
-저장소 루트에서 아래 명령은 SSH 없이 후보의 이미지 주소만 출력한다.
+세 스위치는 기본적으로 꺼져 있다. 아래 명령은 같은 커밋의 체크아웃과 [파이썬 의존성](dispatcher/requirements.txt)을 사용해 SSH 접속 없이 계획만 출력한다.
 
 ```sh
-python3 infra/srcs/kubernetes/ci-cd/argocd/image_release.py resolve frontend --candidate .ci-results/candidate.json
+python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 ```
 
-[배포 스크립트](argocd/deploy-image.sh)는 `deploy-image.sh <Application> --candidate <파일>`로 호출한다. 한 번에 표의 한 Application만 패치하고 동기화한다. 후보에 함께 기록된 장바구니·구매 전환 워커는 이 단계의 배포 대상에서 제외한다. ML 이미지는 [재학습 상태 확인과 교체 절차](config/README.md#재학습-중-ml-이미지-교체-보류)를 거친다. 새 DAG 두 개를 먼저 반영하고 스케줄러와 학습 태스크가 같은 공유 볼륨을 사용하는지 확인한다.
+### 배포 대상과 보류 조건
+
+| 이미지 역할 | Application | 적용 범위 |
+| --- | --- | --- |
+| `web` | frontend, cart-worker | 정적 파일 복사, Django와 장바구니 워커에 같은 digest 사용 |
+| `api` | backend, conversion-request-worker | FastAPI와 구매 전환 워커에 같은 digest 사용 |
+| `mlflow` | mlflow | MLflow 서버 |
+| `airflow-control`, `ml-train` | airflow | 본체 또는 학습 파드 설정을 선택해 한 번에 동기화 |
+| `airflow-task` | airflow-task-release | 다음 일 배치 제어 파드의 템플릿. 이미지 없는 설정 변경은 보류 |
+| `daily-batch`, `data06` | day-close, replay | 각각 `day-close-template`, `replay-template` ConfigMap에 Job 명세만 기록 |
+| `data06` | redis-consumer | 컨슈머와 복구 감시기. 9-2까지 보류 |
+| `spark-stream` | spark, delta, feedback-bronze-1216 | 일반 판정과 Delta, #343 파일이 있을 때 피드백 적재. 9-2까지 보류 |
+| `spark-decision` | spark-nov-full | 11월 전체 재생용 판정. 9-2까지 보류 |
+
+- 신규 환경은 Argo CD와 CRD를 준비한 후 [일반 앱](argocd/apps/)을 검토해 등록한다. 기존 앱은 현재 이미지 패치를 보존한다. 자동 동기화는 켜지 않는다. 특히 `airflow-task-release`는 검증한 이미지로 패치하기 전에 자리표시자가 있는 템플릿을 동기화하지 않는다.
+- [보류 앱](argocd/pending/)은 체크포인트와 실행 ID 보호가 준비되기 전까지 등록하거나 동기화하지 않는다. 계획에 `hold-9-2`로 표시되며 실행 목록에서 제외한다. 두 판정 앱은 같은 Deployment를 소유하므로 한쪽만 선택한다. 기본은 `spark`이며 `--profile spark-nov-full`로 다른 쪽 계획을 볼 수 있다.
+- 재생·일 배치 Job을 생성하거나 교체하지 않는다. 외부 실행기가 새 ConfigMap을 읽도록 연결하고 실행 ID를 확인하기 전까지 기존 실행 경로에는 변화가 없다. `manual_manifests`는 자동 동기화 대상에서 빠진 별도 검토 항목이다.
+- Airflow 최초 전환은 [일 배치 제어 파드 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 따른다. [재학습 보호](config/README.md#재학습-중-ml-이미지-교체-보류)를 위해 두 DAG와 공유 볼륨을 먼저 준비한다. 재학습 중에는 대기하고, 본체만 바꿀 때 기존 학습 릴리스가 바뀔 수 있으면 중단한다.
+
+### 배포와 복구
+
+[배포 스크립트](argocd/deploy-image.sh)의 `--release`는 실행할 모든 앱의 원본·대상·커밋과 패치 형식을 먼저 검증한다. 대상별로 기존 리소스 버전을 확인해 패치하고 후보 커밋으로 동기화한 뒤 `Synced / Healthy`와 이미지 패치를 대조한다. 실패하면 다음 앱부터 중단한다. 앞에서 성공한 앱은 자동 복구하지 않는다. CI 성공과 CD 성공은 각 잡에서 따로 확인한다.
+
+기존 단일 이미지 인터페이스는 `frontend`, `backend`, `airflow`의 학습 이미지에만 사용할 수 있다. 워커가 함께 바뀌는 배포는 `--release`를 사용한다.
 
 후보의 대상과 커밋, 저장소와 역할, 64자리 SHA-256을 검사한다. CI가 게시한 `태그@sha256:…`를 그대로 전달하며 태그만 있는 입력은 거절한다. 직접 주소를 넘기는 `deploy-image.sh <Application> <전체 이미지 주소>` 방식은 후보 파일과 커밋을 대조할 수 없으므로 검증된 기록을 사용한다.
 
