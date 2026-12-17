@@ -10,9 +10,20 @@ from ml.retraining.steps import run_inputs, load_targets
 from category_reference import correct_december_categories
 from event_schema import legacy_event_columns
 
+access_key = os.getenv('AWS_ACCESS_KEY_ID', '')
+secret_key = os.getenv('AWS_SECRET_ACCESS_KEY', '')
+if not access_key.strip() or not secret_key.strip():
+    raise SystemExit('Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the local S3Mock service.')
+
 root=Path('/results'); spark=spark_session(root); spark.sparkContext.setLogLevel('ERROR')
 spark.conf.set('spark.databricks.delta.snapshotPartitions','2')
-s3=boto3.client('s3',endpoint_url='http://data0304-s3:9090',aws_access_key_id='local',aws_secret_access_key='local',region_name='us-east-1')
+s3 = boto3.client(
+    's3',
+    endpoint_url='http://data0304-s3:9090',
+    aws_access_key_id=access_key,
+    aws_secret_access_key=secret_key,
+    region_name='us-east-1',
+)
 report={}
 try:
     try: s3.create_bucket(Bucket='quality-local')
