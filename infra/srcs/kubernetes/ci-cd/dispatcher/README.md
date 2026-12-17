@@ -19,9 +19,24 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 - Git 밖에서 바뀐 ConfigMap, Secret, Argo CD 패치, 실제 파드 이미지는 감지할 수 없다. 배포 직전 별도로 대조해야 한다. 비밀 값은 이 파일이나 JSON에 넣지 않는다.
 
 [서비스별 이미지 빌드](../build/README.md)에서 같은 변경 감지 규칙을 사용한다.
-공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로, ML 공통 입력 변경은
-학습 이미지·Airflow 본체로 전파된다. 탐색 집계기와 Redis 소비 지연 코드는
-컨슈머 이미지에만 추가한다.
+공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
+탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
+
+## 학습 워커와 Airflow 본체
+
+| 변경 예시 | 새로 빌드할 이미지 |
+| --- | --- |
+| 추천 순위 학습, 구매 전환 학습, 학습 전용 의존성 | `ml-train` |
+| 추천 추론 `inference.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
+| `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py`, 공통 Airflow 런타임 | `ml-train`, `airflow-control` |
+| `Dockerfile.control` 또는 그 전용 `.dockerignore` | `airflow-control` |
+| `airflow/dags/`의 ConfigMap 원본 | 이미지 빌드 없이 배포 설정 검사 |
+
+추천·구매 전환 코드가 바뀌면 백엔드 호환성 검사도 실행한다. 학습 전용 변경의 이미지 배포 후보는
+`airflow-worker-release` 하나다. 본체는 DAG를 읽을 때 학습 워커의 생성 경로만 저장한다.
+워커가 태스크에서 처음으로 학습 기능을 호출할 때 실제 구현을 불러온다.
+[이미지별 DAG 검사](check_dags.py)는 로컬 DAG를 읽기 전용으로 연결해 본체의 Kubernetes 실행 설정과
+워커의 두 모델 학습 호출을 확인한다. 실제 학습과 모델 게시는 실행하지 않는다.
 
 ## 통합 Jenkins CI
 
@@ -37,12 +52,12 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 | --- | --- |
 | frontend | Django 상품·오류와 PostgreSQL 조회, 이미지 빌드 시 Node 테스트와 브라우저 시나리오 |
 | backend | 추천·구매 전환·쿠폰, 임시 PostgreSQL, 빌드 이미지 HTTP 응답 |
-| ml | 추천 및 전환 모델 테스트, 두 학습 모듈 로드 |
+| ml | 추천·전환 모델, 재학습 요청과 DAG 구성, 두 모델의 학습 태스크 호출 검사 |
 | redis-consumer | 소비 지연 모의 테스트, Redis·재생기 의존성, Parquet 읽기·쓰기 |
 | spark | 체크포인트·경로·메모리, 로컬 Spark에서 Delta 쓰기와 재조회 |
 | spark-decision | 11월 재현 이미지의 패치 체크섬, 판정 모듈 로드 |
 | day-close | 품질 집계, Soda·Delta와 마감 실행기 로드 |
-| airflow | 재학습 입력 요청 검증, KubernetesExecutor와 재학습 모듈 로드 |
+| airflow | 재학습 요청과 DAG 구성, KubernetesExecutor, 학습 소스 제외 확인 |
 | mlflow | MLflow·PostgreSQL 드라이버·객체 저장소 클라이언트 로드 |
 
 공통 검사 중 Docker CLI나 kubectl이 필요한 단위 테스트는 해당 도구가 설치된 환경에서만 실행된다. Ansible·Terraform 등의 변경에는 파일 구문과 공통 검사만 적용한다. 서버 연결과 실제 인프라 변경은 수행하지 않는다.

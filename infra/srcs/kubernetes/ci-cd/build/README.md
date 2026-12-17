@@ -39,14 +39,14 @@ sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$(git rev-parse HEAD)" fron
 | `spark` | `spark-stream` | data06 공통 단계와 같은 커넥터를 쓰는 행동 판정, Delta 적재 |
 | `day-close` | `daily-batch` | 같은 소스에서 만든 Spark 이미지와 일 배치 코드 |
 | `spark-decision` | `spark-decision` | 11월 재현 전용. 지정된 베이스 digest와 패치, 체크섬 유지 |
-| `ml` | `ml-train` | Airflow 호환성 단계와 공통 ML 소스에 학습 의존성 추가 |
-| `airflow` | `airflow-control` | 학습과 같은 소스에 Kubernetes 실행기 추가 |
+| `ml` | `ml-train` | 공통 Airflow 런타임 위에 재생 실행 코드, 모델 학습 소스와 학습 의존성 추가 |
+| `airflow` | `airflow-control` | 공통 Airflow 런타임 위에 Kubernetes 실행기, DAG 구성과 품질 검사에 필요한 파일만 추가 |
 | `mlflow` | `mlflow` | MLflow 서버 |
 
 Spark의 테이블 경로는 `data06/delta_paths.py`에서 처리한다. 기존 `table-paths.patch`를 다시 적용하지 않는다.
 API의 `team_model`은 호환성을 위해 기존 Git 커밋을 유지한다. 11월 재현 이미지는 비공개 베이스를 읽을 수 있어야 한다.
 학습과 Airflow가 공유하는 품질 검사 파일은 `ml/retraining/parquet_quality.py`의
-`CHECKER_FILES`를 따른다. 두 이미지가 공통으로 사용하는 단계에서 해시 계산까지 확인한다. 실제 비밀 값과 운영 설정은 빌드 인수에 넣지 않는다.
+`CHECKER_FILES`를 따른다. 두 이미지의 빌드에서 각각 해시 계산을 확인한다. 실제 비밀 값과 운영 설정은 빌드 인수에 넣지 않는다.
 
 ## 검증과 게시 경계
 

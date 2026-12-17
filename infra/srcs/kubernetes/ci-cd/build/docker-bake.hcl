@@ -53,9 +53,9 @@ target "ml" {
 
 target "airflow" {
   inherits = ["_common"]
-  context = "infra/srcs/kubernetes/airflow"
-  dockerfile = "Dockerfile.control"
-  contexts = { ml_source = "target:ml-base" }
+  context = "."
+  dockerfile = "infra/srcs/kubernetes/airflow/Dockerfile.control"
+  contexts = { airflow_runtime = "target:airflow-runtime" }
   tags = [image("airflow-control")]
 }
 

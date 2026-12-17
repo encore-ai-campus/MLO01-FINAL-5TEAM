@@ -57,15 +57,38 @@ class SelectionTests(unittest.TestCase):
         for file in ("inference.py", "serving_selection.py"):
             with self.subTest(file=file):
                 result = self.select("ml/rec_model/" + file)
-                self.assertEqual(result["ci"]["builds"], {"airflow": "airflow-control", "backend": "api", "ml": "ml-train"})
+                self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
         result = self.select("ml/rec_model/price_policy.py", "ml/conversion_model/storage.py")
         self.assertIn("backend", result["ci"]["checks"])
-        self.assertEqual(result["ci"]["builds"], {"airflow": "airflow-control", "ml": "ml-train"})
+        self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+
+    def test_training_changes_only_release_the_task_image(self):
+        for path in ("ml/rec_model/ranking_training.py", "ml/rec_model/handoff_training.py",
+                     "ml/conversion_model/models/lightgbm/training/fit.py",
+                     "ml/conversion_model/requirements-training.txt",
+                     "ml/retraining/recommendation_worker.py", "ml/retraining/conversion_worker.py",
+                     "ml/retraining/recommendation_stages.py", "mlops/replay_training.py",
+                     "mlops/deploy/airflow/Dockerfile", "mlops/deploy/airflow/Dockerfile.dockerignore"):
+            with self.subTest(path=path):
+                result = self.select(path)
+                self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+                self.assertEqual(result["cd_candidates"], {
+                    "images": {"ml-train": ["airflow-worker-release"]}, "manifests": []})
+
+    def test_mixed_training_and_api_change_keeps_control_unchanged(self):
+        result = self.select("ml/rec_model/ranking_training.py", "ml/rec_model/inference.py")
+        self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
+        self.assertEqual(result["ci"]["checks"], ["backend", "ml"])
+
+    def test_dag_config_only_validates_manifest(self):
+        result = self.select(K8S + "airflow/dags/common_model_retraining.py")
+        self.assertEqual(result["ci"], {"checks": ["airflow"], "builds": {},
+                                        "validate_manifests": ["airflow"]})
 
     def test_shared_features(self):
         result = self.select("libs/features/recommendation_interest.py")
-        self.assertEqual(result["ci"]["checks"], ["airflow", "backend", "day-close", "ml", "redis-consumer", "spark"])
-        self.assertEqual(set(result["ci"]["builds"]), {"airflow", "day-close", "ml", "redis-consumer", "spark"})
+        self.assertEqual(result["ci"]["checks"], ["backend", "day-close", "ml", "redis-consumer", "spark"])
+        self.assertEqual(set(result["ci"]["builds"]), {"day-close", "ml", "redis-consumer", "spark"})
 
     def test_data06_build_inputs(self):
         result = self.select("data-pipeline/data06/online_features/interest.py")
@@ -79,7 +102,7 @@ class SelectionTests(unittest.TestCase):
                              "web/recommendation_api/test_screen_state.py",
                              "ml/rec_model/tests/test_training.py",
                              K8S + "ci-cd/dispatcher/services.yaml", K8S + "ci-cd/frontend/Jenkinsfile")
-        self.assertEqual(result["ci"]["checks"], ["airflow", "backend", "dispatcher", "frontend", "ml"])
+        self.assertEqual(result["ci"]["checks"], ["backend", "dispatcher", "frontend", "ml"])
         self.assertFalse(result["ci"]["builds"])
         self.assertFalse(any(result["cd_candidates"].values()))
 
@@ -148,7 +171,8 @@ class SelectionTests(unittest.TestCase):
     def test_downstream_images_follow_actual_parent_stages(self):
         delta = self.select(K8S + "delta/Dockerfile")
         self.assertEqual(set(delta["ci"]["builds"]), {"spark", "day-close"})
-        for path in ("ml/retraining/steps.py", "mlops/deploy/airflow/Dockerfile.dockerignore"):
+        for path in ("ml/retraining/steps.py", "mlops/retraining_dag.py", "ml/retraining/airflow_tasks.py",
+                     "ml/retraining/targets.json", "infra/srcs/support/compatibility/airflow/requirements.txt"):
             self.assertEqual(set(self.select(path)["ci"]["builds"]), {"ml", "airflow"})
         legacy = self.select(K8S + "delta/table-paths.patch", K8S + "airflow/Dockerfile")
         self.assertFalse(legacy["ci"]["builds"])

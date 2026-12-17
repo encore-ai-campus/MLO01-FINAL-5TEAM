@@ -1,8 +1,17 @@
-# Start with the exact source used by the worker. Do not overlay it on an old application tree.
-FROM ml_source
+# The scheduler and DAG processor share the Airflow runtime, not the trainer.
+FROM airflow_runtime
 USER root
 RUN pip install --no-cache-dir --constraint /opt/stack/constraints.txt \
         'apache-airflow==3.4.0' 'apache-airflow-providers-cncf-kubernetes==10.25.0' \
     && pip check
+WORKDIR /opt/mlo
+ENV PYTHONPATH=/opt/mlo:/opt/mlo/data-pipeline
+COPY mlops/retraining_dag.py mlops/
+COPY ml/retraining/airflow_tasks.py ml/retraining/quality_inputs.py ml/retraining/resource_usage.py ml/retraining/steps.py ml/retraining/targets.json ml/retraining/
+# Keep the shared quality contract checked against the same sources as the worker.
+COPY ml/retraining/parquet_quality.py ml/retraining/
+COPY data-pipeline/data06/event_schema.py data-pipeline/data06/
+COPY data-pipeline/data09/daily_quality_batch.py data-pipeline/data09/quality_gate.py data-pipeline/data09/quality_summary.py data-pipeline/data09/verify_tools.py data-pipeline/data09/
+COPY data-pipeline/data09/events_contract.yaml data-pipeline/data09/required_event_checks.txt data-pipeline/data09/local-limits.json data-pipeline/data09/
 USER ubuntu
-RUN python -B -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor'
+RUN python -B -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor; from ml.retraining.parquet_quality import checker_metadata, shared_checker_root; checker_metadata(shared_checker_root())'

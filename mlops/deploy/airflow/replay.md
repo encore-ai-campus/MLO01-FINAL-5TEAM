@@ -4,7 +4,7 @@
 
 ## 적용 전에 확인할 설정
 
-- [워커 빌드 절차](../../../infra/srcs/kubernetes/ci-cd/ml/Jenkinsfile)는 [기본 이미지](Dockerfile)에 [학습 의존성](../../../infra/srcs/kubernetes/ci-cd/ml/Dockerfile)을 추가한다. #303과 #295가 포함된 최종 이미지와 전체 커밋을 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)에 함께 지정한다. Kustomize가 이를 태스크 파드에 주입한다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)도 같은 ML 코드로 빌드하고 배포 설정의 이미지 해시를 확인한다. 기존 이미지 태그로 덮어쓰지 않는다.
+- [워커 빌드 절차](../../../infra/srcs/kubernetes/ci-cd/ml/Jenkinsfile)는 [기본 이미지](Dockerfile)에 [학습 의존성](../../../infra/srcs/kubernetes/ci-cd/ml/Dockerfile)을 추가한다. #303과 #295가 포함된 최종 이미지와 전체 커밋을 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)에 함께 지정한다. Kustomize가 이를 태스크 파드에 주입한다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)는 DAG 구성과 품질 검사에 필요한 파일만 학습 이미지와 공유한다. 학습 전용 코드 변경 시 워커 이미지만 빌드하고, 공통 DAG 구성 코드나 Airflow 런타임 변경 시 두 이미지를 함께 빌드한다. 배포 설정의 이미지 해시도 확인한다. 기존 이미지 태그로 덮어쓰지 않는다.
 - 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. 초기값 0은 기존 고정 입력용이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
 
 ```yaml

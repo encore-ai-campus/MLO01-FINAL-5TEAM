@@ -16,7 +16,6 @@ run_python() {
 case "$target" in
     frontend) run_python -c 'import django; import store' ;;
     backend) run_python -c 'import fastapi, uvicorn' ;;
-    ml) run_python -c 'import pyarrow, sklearn; from ml.retraining import conversion_worker, recommendation_worker' ;;
     redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
     spark)
         docker run --rm --network none --entrypoint python3 -e SPARK_LOCAL_IP=127.0.0.1 \
@@ -31,8 +30,11 @@ case "$target" in
         docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/decision-fast/runtime.sha256
         run_python -c 'import refined, spark_decision'
         ;;
-    airflow)
-        run_python -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor; from mlops import replay_training'
+    airflow|ml)
+        dags="$PWD/infra/srcs/kubernetes/airflow/dags"
+        docker run --rm -i --network none --entrypoint python3 \
+            --mount "type=bind,source=$dags,target=/opt/team-dags,readonly" \
+            "$id" -B - "$target" < infra/srcs/kubernetes/ci-cd/dispatcher/check_dags.py
         ;;
     mlflow) run_python -c 'import mlflow, boto3, psycopg; print(mlflow.__version__)' ;;
     *) echo 'Unknown image test' >&2; exit 2 ;;

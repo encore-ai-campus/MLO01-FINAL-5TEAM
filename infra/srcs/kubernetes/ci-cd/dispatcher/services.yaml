@@ -46,8 +46,8 @@ pipelines:
   ml:
     image: ml-train
     targets: [airflow-worker-release]
-    sources: [infra/srcs/kubernetes/ci-cd/ml/Dockerfile]
-    shared: &ml_source
+    sources:
+      - infra/srcs/kubernetes/ci-cd/ml/Dockerfile
       - ml/
       - libs/
       - scripts/
@@ -55,6 +55,19 @@ pipelines:
       - data-pipeline/data06/redis_connection.py
       - data-pipeline/audit_2pct.py
       - data-pipeline/config*.json
+      - mlops/deploy/airflow/Dockerfile
+      - mlops/deploy/airflow/Dockerfile.dockerignore
+      - mlops/*.py
+    # Keep this list aligned with the explicit COPY inputs of Dockerfile.control.
+    shared: &airflow_shared
+      - infra/srcs/support/compatibility/
+      - mlops/retraining_dag.py
+      - ml/retraining/airflow_tasks.py
+      - ml/retraining/quality_inputs.py
+      - ml/retraining/resource_usage.py
+      - ml/retraining/steps.py
+      - ml/retraining/targets.json
+      - ml/retraining/parquet_quality.py
       - data-pipeline/data09/daily_quality_batch.py
       - data-pipeline/data09/quality_gate.py
       - data-pipeline/data09/quality_summary.py
@@ -63,10 +76,6 @@ pipelines:
       - data-pipeline/data09/local-limits.json
       - data-pipeline/data09/verify_tools.py
       - data-pipeline/data06/event_schema.py
-      - mlops/deploy/airflow/Dockerfile
-      - mlops/*.py
-      - infra/srcs/support/compatibility/
-      - mlops/deploy/airflow/Dockerfile.dockerignore
     checks: [infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
 
   # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
@@ -136,9 +145,10 @@ pipelines:
   airflow:
     image: airflow-control
     targets: [airflow]
-    shared: *ml_source
+    shared: *airflow_shared
     sources:
       - infra/srcs/kubernetes/airflow/Dockerfile.control
+      - infra/srcs/kubernetes/airflow/Dockerfile.control.dockerignore
     checks:
       - infra/srcs/kubernetes/airflow/Dockerfile
       - mlops/checks/check_*.py

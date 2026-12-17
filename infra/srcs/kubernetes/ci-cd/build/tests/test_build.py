@@ -67,11 +67,23 @@ class BuildSelectionTests(unittest.TestCase):
         self.assertIn("pull_policy: never", compose)
         self.assertIn("STOREFRONT_TEST_IMAGE", compose)
 
-    def test_control_gets_all_training_source_directories(self):
-        control = (K8S / "airflow/Dockerfile.control").read_text()
-        self.assertIn("FROM ml_source", control)
-        self.assertNotIn("ml-train-sha-", control)
-        self.assertNotIn("org.opencontainers.image.revision=", control)
+    def test_control_copy_inputs_and_change_rules_are_in_sync(self):
+        root = K8S / "airflow"
+        content = (root / "Dockerfile.control").read_text(encoding="utf8")
+        allowed = (root / "Dockerfile.control.dockerignore").read_text(encoding="utf8").splitlines()
+        self.assertEqual(allowed[0], "**")
+        files = {line[1:] for line in allowed if line.startswith("!") and not line.endswith("/")}
+        copied = {path for line in content.splitlines() if line.startswith("COPY ")
+                  for path in line.split()[1:-1]}
+        self.assertIn("FROM airflow_runtime", content)
+        self.assertIn("mlops/retraining_dag.py", copied)
+        self.assertEqual(files, copied)
+        self.assertEqual(copied, {s for s in RULES["pipelines"]["airflow"]["shared"] if not s.endswith("/")})
+        for source in copied:
+            with self.subTest(source=source):
+                self.assertTrue((builder.ROOT / source).is_file())
+                self.assertTrue({"ml", "airflow"}.issubset(selection(source)["ci"]["builds"]))
+        self.assertFalse(any(s.startswith(("ml/rec_model/", "ml/conversion_model/")) for s in copied))
 
     def test_shared_quality_contract_drives_both_builds(self):
         checker = runpy.run_path(str(builder.ROOT / "ml/retraining/parquet_quality.py"))
@@ -130,6 +142,10 @@ class BakeTests(unittest.TestCase):
             "feature_reader": "data-pipeline/data06", "recommendation_model": "ml/rec_model"})
         self.assertEqual(targets["day-close"]["contexts"], {"spark_runtime": "target:spark", "team-dev": "."})
         self.assertEqual(targets["spark"]["contexts"]["data_runtime"], "target:data-runtime")
-        self.assertEqual(targets["airflow"]["contexts"]["ml_source"], "target:ml-base")
+        self.assertEqual(targets["airflow"]["contexts"], {"airflow_runtime": "target:airflow-runtime"})
         self.assertEqual(targets["ml"]["contexts"]["ml_base"], "target:ml-base")
         self.assertEqual(targets["ml-base"]["contexts"]["airflow_runtime"], "target:airflow-runtime")
+
+    def test_control_and_worker_do_not_pull_each_other_into_bake(self):
+        self.assertEqual(set(self.bake("airflow")), {"airflow", "airflow-runtime"})
+        self.assertEqual(set(self.bake("ml")), {"ml", "ml-base", "airflow-runtime"})
