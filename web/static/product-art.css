@@ -1,0 +1,245 @@
+/* 쇼핑 홈과 추천 카드 */
+.picks-home .home-shortcuts, .picks-home .home-quick-links { display: none; }
+.picks-home .pick-context[hidden] { display: none; }
+.picks-home .header-inner .store-nav > .cart-shortcut:first-child::before { content: none; }
+.picks-home .category-nav > a[aria-current] { color: var(--accent); box-shadow: inset 0 -2px var(--highlight); }
+.picks-home .category-thumbnail.product-art { position: relative; }
+body.picks-home {
+  --forest: #183d32;
+  --primary: var(--forest);
+  --primary-dark: #0f2f26;
+  --primary-soft: #e1eee8;
+  --accent: #205b47;
+  --highlight: var(--forest);
+  --ink: #19221f;
+  --ink-secondary: #51615d;
+  --surface: #fff;
+  --line: #dfe5e2;
+  --line-strong: #c2ccc7;
+  background: var(--surface);
+  padding-bottom: 0;
+}
+.picks-home .store-shell { min-width: 0; max-width: 100%; }
+.picks-home .header-inner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 540px) auto;
+  min-height: 76px;
+  gap: 22px;
+}
+.picks-home .header-inner .store-nav { gap: 20px; }
+.picks-home .home-search { display: grid; grid-template-columns: minmax(0, 1fr) 44px; }
+.picks-home .home-search button { margin: 0; border-radius: 0 7px 7px 0; }
+.picks-home .category-nav > a, .picks-home .category-bar { min-height: 44px; }
+.picks-home .category-nav > a[aria-current] { font-weight: 750; }
+.picks-home .category-menu > summary { color: var(--forest); border-color: var(--line); }
+.picks-home .category-nav { scroll-snap-type: x proximity; }
+.picks-home .category-nav a { scroll-snap-align: start; }
+.picks-home .category-menu-panel { max-height: min(660px, calc(100dvh - 150px)); }
+.picks-home .store-main { padding-block: 26px 36px; }
+.picks-home .store-main .screen-shelf { margin-bottom: 24px; scroll-margin-top: 136px; }
+.picks-home .shelf-heading { margin-bottom: 10px; }
+.picks-home .store-main .screen-shelf h2, .category-jump h2 {
+  font-size: 20px; font-weight: 750; line-height: 1.45; letter-spacing: -.045em;
+}
+.picks-home #recent-shelf .shelf-grid > li { padding: 11px 14px; }
+.picks-home #recent-shelf .shelf-controls:has(button:disabled + button:disabled) { visibility: hidden; }
+.picks-home #popular-shelf .shelf-card::before {
+  top: 0; left: 12px; width: 24px; height: 26px; background: #414b50; font-size: 13px;
+}
+.picks-home #popular-shelf .shelf-card:first-child::before { background: var(--forest); }
+.picks-home .home-hero {
+  --ink-secondary: #e2ede9;
+  background: radial-gradient(ellipse at 12% 115%, #21483c, transparent 65%),
+              linear-gradient(110deg, #162d29, #202b2b 58%, #1e2428);
+}
+.picks-home .home-hero-inner {
+  display: grid; grid-template-columns: 248px minmax(0, 1fr);
+  align-items: center; gap: 26px; padding-block: 32px;
+}
+.picks-home .home-hero-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; }
+.picks-home .hero-label { display: inline-flex; color: #d4eee2; font-size: 11px; letter-spacing: .16em; }
+.picks-home .hero-label::before { width: 26px; height: 28px; }
+.picks-home .home-hero-copy p { font-size: 31px; margin: 13px 0 10px; line-height: 1.25; letter-spacing: -.055em; }
+.picks-home .hero-tagline { margin: 0; font-size: 14px; color: #ecf5f1; }
+.picks-home .home-hero-copy:has(.pick-context:not([hidden])) .hero-tagline { display: none; }
+.pick-context {
+  display: inline-flex; gap: 7px; align-items: center; padding: 5px 10px;
+  color: #d3f1e4; background: rgb(154 231 195 / 9%); border: 1px solid rgb(168 235 197 / 20%);
+  font-size: 12px; border-radius: 999px; line-height: 1.4; word-break: keep-all;
+}
+.pick-context::before { content: ""; background: #8bd9b5; border-radius: 50%; width: 6px; height: 6px; flex: none; }
+.picks-home .hero-link {
+  gap: 7px; min-height: 36px; padding: 0; margin: 16px 0 0; border: 0;
+  background: none; font-size: 13px; color: #e1ede7; font-weight: 500;
+}
+.picks-home .hero-link:hover { color: #fff; text-decoration: underline; text-underline-offset: 4px; }
+.picks-home .home-hero :focus-visible { outline: 2px solid #abe6c6; outline-offset: 2px; }
+.picks-home .home-hero .hero-categories { grid-column: 2; grid-row: 1; }
+.picks-home .home-hero:has(#recommendation-shelf[hidden]) .home-hero-inner {
+  display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); padding-block: 26px;
+}
+.picks-home .home-hero:has(#recommendation-shelf[hidden]) .home-hero-copy {
+  grid-column: 1; grid-row: 1; flex-direction: column; align-items: flex-start; gap: 10px;
+}
+.picks-home .home-hero:has(#recommendation-shelf[hidden]) .hero-label { display: inline-flex; }
+.picks-home .home-hero:has(#recommendation-shelf[hidden]) .hero-link { margin-top: 0; }
+.picks-home #recommendation-shelf-items {
+  --columns: 5;
+  min-width: 0; gap: 14px; grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+}
+.picks-home .home-hero .shelf-grid .shelf-card {
+  --ink: #fff;
+  padding: 0; min-width: 0; border: none; border-radius: 12px; background: none;
+}
+.picks-home .home-hero .shelf-card-link { min-width: 0; }
+.picks-home .home-hero .shelf-card-link:focus-visible { outline-offset: 3px; }
+.picks-home .home-hero .shelf-card-link .shelf-card-category { display: none; }
+.picks-home .home-hero .shelf-card-link .shelf-card-name {
+  margin: 2px 0 0; min-height: 0; font-size: 14px; line-height: 1.45; letter-spacing: -.025em;
+}
+.picks-home .home-hero .shelf-card .shelf-card-price { padding: 6px 0 0; font-size: 17px; }
+
+.picks-home .home-hero .shelf-card-reason {
+  margin: 5px 0 0; color: #aee4d0; font-size: 12px; line-height: 1.45; letter-spacing: -.02em;
+  word-break: keep-all; text-wrap: balance; overflow-wrap: anywhere;
+}
+.picks-home .home-hero .shelf-grid .category-thumbnail { height: 134px; border-radius: 12px; }
+.picks-home :is(#popular-shelf, #recommendation-shelf) .shelf-card-link[data-brand]::before { content: none; }
+
+/* 상품명·가격대와 조합하는 이미지 대체 그래픽 */
+.picks-home .shelf-card-link {
+  --tint: #dceeea; --tone: #afdad2; --type: #1d534d; --glass: #2b777a; --light: #83e1cc;
+}
+.picks-home .shelf-card-link[data-brand="samsung" i] {
+  --tint: #e6effd; --tone: #c0d5ef; --type: #173f70; --glass: #284598; --light: #79bcfc;
+}
+.picks-home .shelf-card-link[data-brand="apple" i] {
+  --tint: #f1f1f3; --tone: #c9ced7; --type: #353a48; --glass: #504e68; --light: #d2c8f4;
+}
+.picks-home .shelf-card-link[data-brand="xiaomi" i] {
+  --tint: #fff0e5; --tone: #f8cdaf; --type: #823f1b; --glass: #b44c39; --light: #ffd77e;
+}
+.picks-home #recent-shelf .category-thumbnail { background: var(--tint); }
+.picks-home :is(#popular-shelf, #recommendation-shelf) .product-art {
+  display: flex; align-items: center; justify-content: flex-start; isolation: isolate; overflow: hidden;
+  background: linear-gradient(125deg, var(--tint) 24%, var(--tone));
+  color: var(--type); container-type: inline-size;
+}
+.picks-home .art-caption {
+  position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-start;
+  gap: 7px; margin-left: 7%; max-width: 57%; line-height: 1.15;
+}
+.picks-home .art-caption strong {
+  font: 750 clamp(13px, 9.5cqi, 21px)/1.1 "Inter", Arial, sans-serif;
+  letter-spacing: -.045em; overflow-wrap: anywhere;
+}
+.art-caption span {
+  max-width: 100%; padding: 4px 7px; border-radius: 6px; background: rgb(255 255 255 / 78%);
+  font-size: 11px; font-weight: 650; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.picks-home #popular-shelf .art-caption { margin-top: 12px; }
+.category-jump { border-top: 1px solid var(--line); padding-top: 23px; }
+.category-jump:not(:has(.jump-links a)) { display: none; }
+.jump-links { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-top: 15px; }
+.jump-links a {
+  display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 12px 16px;
+  background: #f3f6f5; border-radius: 12px; color: var(--primary); font-size: 14px; font-weight: 600;
+}
+.jump-links img { width: 25px; height: 25px; opacity: .75; }
+.jump-links a::after {
+  content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 1px 1px 0 0;
+  transform: rotate(45deg); margin-left: auto; opacity: .65;
+}
+.jump-links a:hover { background: var(--primary-soft); }
+@media (max-width: 1179px) {
+  .picks-home .home-hero-inner { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-block: 22px; }
+  .picks-home .home-hero-copy {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px;
+  }
+  .picks-home .home-hero-copy p { font-size: 26px; margin: 0; }
+  .pick-context { grid-area: 1 / 2; justify-self: end; }
+  .picks-home .hero-link { margin: 0; grid-area: 2 / 2; justify-self: end; }
+}
+@media (max-width: 949px) {
+  .picks-home #recommendation-shelf-items { --columns: 4; }
+  .jump-links { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  body.picks-home { --store-gap: 12px; --store-gutter: 16px; }
+  .picks-home .header-inner {
+    grid-template-columns: minmax(0, 1fr) auto; gap: 9px; padding: 10px 0; min-height: 0;
+  }
+  .picks-home .header-inner .store-nav { gap: 10px; }
+  .picks-home .header-inner .brand-logo { width: min(126px, 100%); aspect-ratio: 2050 / 600; background-image: var(--logo); }
+  .picks-home .home-finder { grid-column: 1 / -1; width: 100%; }
+  .picks-home .home-search input[type="search"] { padding-inline: 12px; }
+  .picks-home .category-bar { gap: 14px; }
+  .picks-home .category-menu-panel { max-height: calc(100dvh - 165px); }
+  .picks-home .category-nav { gap: 20px; }
+  .picks-home .home-hero-inner { gap: 17px; padding-block: 19px 23px; }
+  .picks-home .home-hero-copy { grid-template-columns: 1fr auto; gap: 9px 5px; }
+  .picks-home .home-hero-copy p { grid-area: 2 / 1; font-size: clamp(21px, 5.9vw, 26px); }
+  .picks-home .hero-label { font-size: 10px; gap: 5px; letter-spacing: .11em; }
+  .picks-home .hero-label::before { width: 21px; height: 23px; }
+  .pick-context { font-size: 11px; padding: 4px 8px; gap: 5px; }
+  .picks-home .hero-link { font-size: 12px; }
+  .picks-home .home-hero:has(#recommendation-shelf[hidden]) .home-hero-inner { grid-template-columns: minmax(0, 1fr); }
+  .picks-home .home-hero:has(#recommendation-shelf[hidden]) .home-hero-copy { grid-column: 1; grid-row: auto; display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; text-align: center; }
+  .picks-home .home-hero .hero-categories { grid-column: 1; }
+  .picks-home .home-hero .hero-tagline { width: 100%; order: 3; }
+  .picks-home #recommendation-shelf-items { --columns: 2; gap: 14px var(--store-gap); }
+  .picks-home .home-hero .shelf-grid .category-thumbnail { height: clamp(100px, 29vw, 138px); }
+  .picks-home .home-hero .shelf-card-link .shelf-card-name { font-size: 13px; }
+  .picks-home .home-hero .shelf-card .shelf-card-price { font-size: 16px; }
+  .picks-home .store-main { padding-block: 20px 24px; }
+  .picks-home .store-main .screen-shelf { margin-bottom: 17px; scroll-margin-top: 170px; }
+  .picks-home .store-main .screen-shelf h2, .category-jump h2 { font-size: 18px; }
+  .picks-home #recent-shelf .shelf-grid > li { padding: 10px; }
+  .picks-home .shelf-heading { margin-bottom: 6px; }
+  .picks-home #popular-shelf .shelf-card::before { left: 10px; width: 20px; height: 23px; font-size: 12px; }
+  .jump-links { gap: 8px; margin-top: 12px; }
+  .jump-links a { flex-direction: column; justify-content: center; gap: 6px; font-size: 13px; padding: 12px 6px; }
+  .jump-links a::after { display: none; }
+}
+@media (max-width: 360px) {
+  .picks-home .home-hero-copy { grid-template-columns: minmax(0, 1fr); }
+  .pick-context { grid-area: auto; justify-self: start; }
+  .picks-home .hero-link { grid-area: auto; justify-self: start; }
+  .picks-home .hero-label { grid-row: 1; }
+  .picks-home .art-caption strong { font-size: 12px; }
+}
+
+/* 200 × 200 SVG의 비율을 유지하며 목록·상세·추천 카드 안에 맞춘다. */
+.store-page .category-thumbnail.lp-art:not(.product-art) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 28% 10%, #ffffffa6, transparent 78%),
+              linear-gradient(145deg, hsl(var(--lp-hue) 44% 93%), hsl(var(--lp-hue) 36% 85%));
+}
+.lp-art .lp-stage {
+  position: absolute; inset: 0; container-type: size; pointer-events: none;
+  display: grid; place-items: center; grid-template: 100% / 100%;
+}
+.lp-stage .lp-model {
+  position: relative; width: 100em; height: 100em;
+  font-size: min(1cqw, 1cqh);
+  filter: drop-shadow(.5em .8em .6em #1923312e) drop-shadow(1.6em 4em 3em #15233824);
+  --pigment: hsl(var(--lp-paint) 57% 48%);
+  --shine: hsl(var(--lp-paint) 84% 78%);
+  --shade: hsl(var(--lp-paint) 60% 23%);
+}
+.lp-illustration > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.store-page .lp-art.lp-compact .lp-model { font-size: min(.97cqw, .97cqh); }
+.store-page .lp-art.lp-wide .lp-stage { inset: 6% 2% 3% 50%; }
+.picks-home .lp-art.lp-wide .art-caption { max-width: 43%; }
+.lp-art.lp-wide .art-caption strong { max-width: 100%; }
+.store-page .lp-art.lp-wide .lp-model { font-size: min(.96cqw, .93cqh); }
+.store-page .lp-art.lp-small .lp-model { font-size: min(.93cqw, .9cqh); }
+.lp-art.lp-small .lp-stage { inset: 11% 0 0; }
+
+/* 홈 스마트폰은 기존 카드의 브랜드별 색상과 좌우 기울기를 유지한다. */
+.store-page .lp-wide.phone-art .lp-model { font-size: min(1.4cqw, .96cqh); }
+.picks-home .lp-wide.phone-art:not(.lp-fold) .art-caption { max-width: 50%; }
+.store-page .lp-wide.phone-art.lp-fold .lp-model { font-size: min(1.08cqw, .96cqh); }
+[data-brand="samsung" i] .phone-art.art-alt { --glass: #164e7e; --light: #87ece7; }

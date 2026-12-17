@@ -8,7 +8,7 @@
 </nav>
 {% if product %}
 <article class="detail-layout" data-historical="{{ product.historical|yesno:'true,false' }}" aria-labelledby="detail-title">
-  <span class="category-thumbnail category-thumbnail-detail"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="64" height="64" decoding="async"></span>
+  <span class="category-thumbnail category-thumbnail-detail" data-product-id="{{ product.id }}"><img class="category-icon" src="{% static product.category_icon|default:default_category_icon %}" alt="" width="64" height="64" decoding="async"></span>
   <div class="detail-info">
     <div class="detail-meta">
       {% if product.brand and product.brand != 'unknown' %}<span class="brand-name">{{ product.brand }}</span>{% endif %}
