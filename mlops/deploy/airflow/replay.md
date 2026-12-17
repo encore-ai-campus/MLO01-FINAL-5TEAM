@@ -50,7 +50,7 @@ ML 담당자가 `$ML_RETRAINING_OUTPUT_ROOT/<run_id>/incoming/`에 공통 요청
 
 ## 로컬 검증
 
-Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0, 워커 의존성, pytest, `fakeredis[lua]`, Kustomize를 지원하는 kubectl이 필요하다. 아래 명령은 클러스터와 통신하지 않는다.
+Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0, 워커 의존성, pytest, `fakeredis[lua]`, Kustomize를 지원하는 kubectl이 필요하다. 재생 수신기 재시작 시험은 `redis==7.4.1`과 `fakeredis[lua]==2.41.0` 조합으로 검증했다. 아래 명령은 클러스터와 통신하지 않는다.
 
 ```sh
 export PYTHONPATH="$PWD:$PWD/data-pipeline"

@@ -36,8 +36,7 @@ if os.environ.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor":
 
 # retry_policy stops validation and authorization errors with AirflowFailException.
 # apply retains its own publication and rollback policy (2 retries, 10 seconds).
-relations = common_model_retraining.get_task("rec_model.relations")
-relations.retries = 2
-relations.retry_delay = timedelta(seconds=45)
-for model in ("rec_model", "conversion_model"):
-    common_model_retraining.get_task(f"{model}.register").retries = 0
+for task_id in ("rec_model.relations", "rec_model.register", "conversion_model.register"):
+    target = common_model_retraining.get_task(task_id)
+    target.retries = 2
+    target.retry_delay = timedelta(seconds=45)
