@@ -9,9 +9,10 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None):
 
     Pass the full ranking of unique, display-eligible IDs after price checks.
     Counts are (impressions, clicked impressions) for this slot only. Pass None
-    if the lookup failed. The caller owns I/O and impression logging.
+    if the lookup failed and an empty mapping for a successful first lookup.
+    The caller owns I/O and impression logging.
     """
-    if type(slot) is not int or not 1 <= slot <= 10 or not isinstance(counts, Mapping) or not counts:
+    if type(slot) is not int or not 1 <= slot <= 10 or not isinstance(counts, Mapping):
         return None
     if (not isinstance(ordered_ids, Sequence) or isinstance(ordered_ids, (str, bytes, bytearray))
             or len(ordered_ids) <= 10):
@@ -28,7 +29,6 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None):
     # competes with eligible products beyond the visible top ten.
     choices = [items[slot - 1], *items[10:]]
     parameters = []
-    observed = False
     for product in choices:
         pair = counts.get(product, (0, 0))
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
@@ -36,9 +36,6 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None):
         shown, clicked = pair
         if type(shown) is not int or type(clicked) is not int or not 0 <= clicked <= shown:
             return None
-        observed |= shown > 0
         parameters.append((product, clicked + 1, shown - clicked + 1))
-    if not observed:
-        return None
     sampler = random if rng is None else rng
     return max(parameters, key=lambda row: sampler.betavariate(row[1], row[2]))[0]
