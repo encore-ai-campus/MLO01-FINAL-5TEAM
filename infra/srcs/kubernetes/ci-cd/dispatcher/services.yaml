@@ -69,7 +69,7 @@ pipelines:
       - mlops/deploy/airflow/Dockerfile.dockerignore
     checks: [infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
 
-  # 아래 항목은 후속 파이프라인의 입력 계획이다. 아직 실행할 Jenkins 잡은 아니다.
+  # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
   redis-consumer:
     image: data06
     targets: [redis-consumer, replay]

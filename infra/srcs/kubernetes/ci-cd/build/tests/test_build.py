@@ -56,10 +56,13 @@ class BuildSelectionTests(unittest.TestCase):
 
     def test_build_script_is_the_only_entrypoint_in_existing_jobs(self):
         for script, job in (("frontend/browser/run.sh", "frontend"),
-                            ("backend/build-and-check-image.sh", "backend"), ("ml/Jenkinsfile", "ml")):
+                            ("backend/build-and-check-image.sh", "backend"), ("dispatcher/build-image.sh", r'"\$target"')):
             content = (builder.HERE.parent / script).read_text(encoding="utf-8")
             self.assertRegex(content, r'build/build.sh"?' + r' build "[^"]+" ' + job)
             self.assertNotIn("docker build --platform", content)
+        for job in ("frontend", "backend", "ml"):
+            entry = (builder.HERE.parent / job / "Jenkinsfile").read_text(encoding="utf8")
+            self.assertIn("dispatcher/build-image.sh " + job, entry)
         compose = (builder.HERE.parent / "frontend/browser/compose.yaml").read_text()
         self.assertIn("pull_policy: never", compose)
         self.assertIn("STOREFRONT_TEST_IMAGE", compose)

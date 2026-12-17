@@ -1,0 +1,40 @@
+#!/bin/sh
+# Always run the verified image ID, without access to external services.
+set -eu
+target=$1
+image=$2
+revision=$3
+id=$(docker image inspect --format '{{.Id}}' "$image")
+actual=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
+if [ "$actual" != "$revision" ]; then
+    echo 'Image revision does not match the tested commit.' >&2
+    exit 1
+fi
+run_python() {
+    docker run --rm --network none --entrypoint python3 "$id" -B "$@"
+}
+case "$target" in
+    frontend) run_python -c 'import django; import store' ;;
+    backend) run_python -c 'import fastapi, uvicorn' ;;
+    ml) run_python -c 'import pyarrow, sklearn; from ml.retraining import conversion_worker, recommendation_worker' ;;
+    redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
+    spark)
+        docker run --rm --network none --entrypoint python3 -e SPARK_LOCAL_IP=127.0.0.1 \
+            -e 'PYSPARK_SUBMIT_ARGS=--master local[2] --driver-memory 1g pyspark-shell' \
+            "$id" -B /opt/data06/verify_image_runtime.py --spark-delta
+        ;;
+    day-close)
+        run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard'
+        run_python /opt/data09/run.py --help
+        ;;
+    spark-decision)
+        docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/decision-fast/runtime.sha256
+        run_python -c 'import refined, spark_decision'
+        ;;
+    airflow)
+        run_python -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor; from mlops import replay_training'
+        ;;
+    mlflow) run_python -c 'import mlflow, boto3, psycopg; print(mlflow.__version__)' ;;
+    *) echo 'Unknown image test' >&2; exit 2 ;;
+esac
+printf 'Verified %s %s\n' "$target" "$id"

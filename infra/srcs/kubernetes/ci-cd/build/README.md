@@ -60,8 +60,4 @@ python -m unittest discover -s infra/srcs/kubernetes/ci-cd/config/tests
 [변경 감지 규칙](../dispatcher/services.yaml), [빌드 정의](docker-bake.hcl), [대상 목록](build.sh)의
 이름을 맞춘다. 공통 단계와 의존 관계가 바뀔 때는 파생 이미지의 선택 테스트도 갱신한다.
 
-기존 Jenkins 웹·API·ML 잡은 개별 검사를 거쳐 같은 빌드 명령을 사용한다. 웹은 브라우저에서
-확인한 컨테이너의 이미지 ID를, API는 HTTP 검사를 통과한 이미지 ID를 게시용으로 태그한다.
-ML은 학습 모듈 로드를 확인한다. 기존 잡의 게시와 배포 조건은 각 Jenkinsfile에 남아 있다.
-이 디렉터리의 명령은 이미지를 게시하거나 Argo CD를 호출하지 않는다.
-나머지 여섯 대상의 Jenkins 잡과 두 수집기의 배포 설정은 별도 작업이다.
+[통합 Jenkins 잡](../dispatcher/Jenkinsfile)은 같은 빌드 명령을 사용한다. 웹은 브라우저에서 확인한 컨테이너의 이미지 ID를, API는 HTTP 검사를 통과한 이미지 ID를 게시용으로 태그한다. 다른 7종도 빌드한 이미지에서 [실행 검사](../dispatcher/smoke.sh)를 거친다. 이 디렉터리의 빌드 명령은 이미지 게시와 배포를 수행하지 않는다. 두 수집기의 배포 설정은 별도 작업이다.

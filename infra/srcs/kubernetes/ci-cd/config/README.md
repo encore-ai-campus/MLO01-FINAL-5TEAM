@@ -2,13 +2,13 @@
 
 Jenkins는 체크아웃한 커밋의 [필수 설정 목록](contracts.yaml)과 Kubernetes YAML을 이미지 빌드 전에 대조한다. 검사기에는 클러스터 접속 권한이 필요 없다. 이 폴더에는 Secret 원문, 실제 인증 파일, 운영 중인 실행의 오프셋을 넣지 않는다.
 
-| Jenkins 잡 | 검사 그룹 | 검사 대상 |
+| 수동 검사 잡 | 검사 그룹 | 검사 대상 |
 | --- | --- | --- |
 | frontend | frontend | Django, 장바구니 워커, 화면 시계, 압축 포맷 |
 | backend | backend, pipeline | FastAPI, 순위 판정 파일 해시, 구매 전환 워커, Redis 컨슈머, Spark, Delta, 재생기, 일 마감 |
 | ml | airflow | Airflow 서버, 태스크 파드, 학습 이미지와 Git 커밋, MLflow |
 
-데이터 처리 잡을 별도로 연결하기 전까지 backend가 공통 파이프라인 설정을 함께 검사한다. 이 검사는 Kafka 메시지를 발행하거나 재생·학습을 시작하지 않는다.
+[통합 CI](../dispatcher/Jenkinsfile)는 변경에 따른 서비스 테스트에 앞서 네 검사 그룹의 배포 설정을 모두 대조한다. 수동 backend 검사에는 공통 파이프라인 설정을 포함한다. 이 검사는 Kafka 메시지를 발행하거나 재생·학습을 시작하지 않는다.
 
 [이미지 버전과 실행별 차이](versions.md)에서 기본 YAML의 digest, 외부 코드 ConfigMap, 로컬 점검 기록과 대조하는 방법을 확인한다.
 
@@ -48,7 +48,9 @@ python infra/srcs/kubernetes/ci-cd/config/check.py pipeline --run-config run.yam
 
 패치는 실행 설정 참조만 바꾼다. 세 출력은 동일한 설정 파일에서 생성하고 각각 대상 overlay의 patches로 검토한다. 기존 체크포인트, 복구 CronJob, 전용 이미지와 리소스 옵션을 대조한 뒤 전환한다. 실행 중인 드라이버를 중복 기동하거나 재생 Job을 재생성하지 않는다. [기존 nov-full 전용 설정](../../overlays/spark-nov-full/README.md)은 별도 경로로 유지한다.
 
-## Airflow 학습 이미지 변경
+## 별도 CD에서 Airflow 학습 이미지 변경
+
+CI는 배포 후보를 저장하고 종료한다. 아래 내용은 별도 배포 단계에서 사용한다.
 
 [배포 스크립트](../argocd/deploy-image.sh)는 Argo CD에서 현재 Application을 읽고 [릴리스 검사기](../argocd/airflow_release.py)로 JSON Patch를 만든다. `airflow-worker-release`의 이미지와 커밋을 함께 갱신한다. 다른 패치의 위치와 내용은 유지한다. 기존 항목이 없으면 추가한다. 기존 항목의 형식이 다르거나 중복되거나 조회 이후 리소스 버전이 달라지면 동기화 전에 중단한다.
 

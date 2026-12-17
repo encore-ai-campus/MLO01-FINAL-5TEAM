@@ -1,147 +1,47 @@
+// Manual verification only. The dispatcher owns Poll SCM and registry credentials.
 pipeline {
     agent none
-
     options {
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
-        timeout(time: 15, unit: 'MINUTES')
+        timeout(time: 30, unit: 'MINUTES')
     }
-
-    triggers {
-        pollSCM('H/2 * * * *')
-    }
-
     stages {
-        stage('소스 체크아웃 및 테스트') {
+        stage('소스 및 설정 검사') {
             agent {
                 kubernetes {
                     cloud 'onprem'
                     yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-agent.yaml'
                 }
             }
-
-            stages {
-                stage('Checkout') {
-                    steps {
-                        checkout scm
-                        script {
-                            env.API_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
-                        }
-                        echo "Testing backend commit ${env.API_COMMIT}"
-                    }
+            steps {
+                checkout scm
+                script {
+                    env.CI_REVISION = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    env.CI_TAG = 'team5-manual:api-sha-' + env.CI_REVISION.substring(0, 7)
                 }
-
-                stage('배포 설정 검증') {
-                    steps {
-                        container('python') {
-                            sh 'sh infra/srcs/kubernetes/ci-cd/config/check.sh backend pipeline'
-                        }
-                    }
-                }
-
-                stage('상품 추천 테스트') {
-                    steps {
-                        container('python') {
-                            sh '''
-                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh \\
-                                    test_common_online_features test_ranking_selection test_fallback_popularity
-                            '''
-                        }
-                    }
-                }
-
-                stage('구매 전환 예측 테스트') {
-                    environment {
-                        CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
-                    }
-                    steps {
-                        container('python') {
-                            sh '''
-                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
-                                    test_conversion_bundle test_prediction_feedback test_conversion_request_worker \\
-                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_commit_loss_and_concurrent_replays_preserve_original_prediction \\
-                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_published_marker_retries_without_republishing_feedback
-                            '''
-                        }
-                    }
-                }
-
-                stage('화면 상태·쿠폰 테스트') {
-                    environment {
-                        CONVERSION_TEST_DSN = 'postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci'
-                    }
-                    steps {
-                        container('python') {
-                            sh '''
-                                sh infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh --postgres \\
-                                    test_screen_state test_conversion_pg_coupon \\
-                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_read_only_retry_and_only_one_http_claim \\
-                                    test_conversion_pg_failover.ConversionPgFailoverTests.test_coupon_commit_loss_does_not_issue_coupon_twice
-                            '''
-                        }
-                    }
+                sh 'git archive --format=tar --output=.ci-source.tar HEAD'
+                stash name: 'source', includes: '.ci-source.tar'
+                container('python') {
+                    sh 'sh infra/srcs/kubernetes/ci-cd/config/check.sh backend pipeline'
+                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/run-tests.sh'
                 }
             }
         }
-
-        stage('API 이미지 빌드·HTTP 검증·게시') {
+        stage('이미지 빌드 및 실행 검사') {
             agent {
                 kubernetes {
                     cloud 'onprem'
                     yamlFile 'infra/srcs/kubernetes/ci-cd/backend/api-build-agent.yaml'
                 }
             }
-
             steps {
-                checkout scm
-                sh 'git checkout --detach "$API_COMMIT"'
-
-                script {
-                    def shortSha = env.API_COMMIT.substring(0, 7)
-                    env.API_PUBLISH_IMAGE = "seonghyeonjo2/final-project:api-sha-${shortSha}"
-                }
-
+                unstash 'source'
+                sh 'tar -xf .ci-source.tar'
                 container('docker') {
-                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/build-and-check-image.sh'
-
-                    withCredentials([usernamePassword(
-                        credentialsId: 'dockerhub-push',
-                        usernameVariable: 'DOCKERHUB_USERNAME',
-                        passwordVariable: 'DOCKERHUB_TOKEN'
-                    )]) {
-                        sh '''
-                            set +x
-                            set -eu
-
-                            docker image inspect "$API_PUBLISH_IMAGE" >/dev/null
-                            printf '%s' "$DOCKERHUB_TOKEN" |
-                                docker login --username "$DOCKERHUB_USERNAME" --password-stdin
-                            trap 'docker logout >/dev/null 2>&1 || true' EXIT
-
-                            if result=$(docker buildx imagetools inspect "$API_PUBLISH_IMAGE" 2>&1); then
-                                printf '이미 게시된 태그를 유지합니다: %s\\n' "$API_PUBLISH_IMAGE"
-                            elif printf '%s\\n' "$result" | grep -Eqi 'manifest unknown|no such manifest|: not found$'; then
-                                docker push "$API_PUBLISH_IMAGE"
-                            else
-                                printf '%s\\n' "$result" >&2
-                                exit 1
-                            fi
-                        '''
-                    }
-
-                    script {
-                        if (env.ARGOCD_DEPLOY_ENABLED == 'true') {
-                            withCredentials([
-                                sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', keyFileVariable: 'ARGO_SSH_KEY', usernameVariable: 'ARGO_SSH_USER'),
-                                file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
-                            ]) {
-                                sh 'sh infra/srcs/kubernetes/ci-cd/argocd/deploy-image.sh backend "$API_PUBLISH_IMAGE"'
-                            }
-                        }
-                    }
+                    sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh backend "$CI_REVISION" "$CI_TAG"'
                 }
             }
-
             post {
                 always {
                     archiveArtifacts artifacts: '.api-image-ci-*/results/*.log', allowEmptyArchive: true
