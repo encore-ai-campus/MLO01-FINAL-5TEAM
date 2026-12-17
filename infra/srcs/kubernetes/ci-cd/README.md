@@ -2,6 +2,10 @@
 
 [통합 CI](dispatcher/Jenkinsfile)는 `dev` 변경을 한 번 감지하고 서비스별 검사와 이미지 빌드를 선택한다. 게시가 활성화되면 Docker Hub의 `seonghyeonjo2/final-project`에 게시하고 검증된 digest를 배포 후보로 저장한다. Argo CD 실행은 별도 단계로 분리한다.
 
+프론트·백엔드·Airflow의 Argo CD Application은 `dev`에서 배포 YAML을 읽는다. Jenkins의 CD 잡은 검증된 이미지 버전을 Application에 지정하며 Git에 다시 커밋하지 않는다.
+
+Spark Operator용 앱 3개(`spark-operator`, `spark-decision`, `spark-delta`)는 Jenkins 이미지 변경 스크립트 대상에서 제외한다. [Spark Operator 전환 절차](../spark-operator/README.md)에 따라 Operator부터 수동 동기화한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다. 이 앱들은 아래의 기존 Deployment 기반 스트리밍 배포와 구분한다.
+
 ## 배포 설정 검사
 
 체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.
