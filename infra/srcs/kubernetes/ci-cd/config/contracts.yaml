@@ -69,6 +69,12 @@ groups:
         redis-consumer-run: *stream
         delta-storage: [DATA06_BRONZE_DELTA_URI, DATA06_SILVER_DELTA_URI, DATA06_GOLD_DELTA_URI, DATA06_CHECKPOINT_ROOT]
       mounts: [delta-rustfs-credentials]
+    feedback-bronze-1216:
+      file: feedback/deployment.yaml
+      optional: true
+      kind: Deployment
+      container: feedback
+      mounts: [delta-rustfs-credentials]
     event-replay:
       file: replay/job.yaml
       container: producer

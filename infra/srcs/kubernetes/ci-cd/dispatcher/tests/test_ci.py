@@ -49,6 +49,42 @@ class Plans(unittest.TestCase):
         self.assertEqual(release['images']['api']['targets'], ['backend', 'conversion-request-worker'])
         self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
 
+    def test_optional_feedback_follows_the_selected_commit_including_full_builds(self):
+        path = 'infra/srcs/kubernetes/feedback/deployment.yaml'
+        target = 'feedback-bronze-1216'
+        first = self.commit('data-pipeline/data06/feedback.py')
+        local_file = self.repo / path
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text('untracked', encoding='utf8')
+        for full in (False, True):
+            plan = ci.prepare(self.repo, self.base, first, full=full)
+            self.assertEqual(plan['cd_candidates']['images']['spark-stream'], ['spark', 'delta'])
+
+        merged = self.commit(path, 'infra/srcs/kubernetes/feedback/kustomization.yaml')
+        config_only = ci.prepare(self.repo, first, merged)
+        self.assertEqual(config_only['ci'], {'checks': ['spark'], 'builds': {},
+                                            'validate_manifests': [target]})
+        self.assertEqual(ci.candidate(config_only, {}, True)['manifests'], [target])
+
+        next_head = self.commit('data-pipeline/data06/feedback_storage.py')
+        # The committed tree is authoritative even with local files missing.
+        local_file.unlink()
+        for full in (False, True):
+            plan = ci.prepare(self.repo, merged, next_head, full=full)
+            result = ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
+            self.assertEqual(result['images']['spark-stream'], {
+                'image': f'{ci.REPO}:spark-stream-sha-{next_head[:7]}@{DIGEST}',
+                'targets': ['spark', 'delta', target],
+            })
+            self.assertNotIn(target, plan['ci']['builds'])
+            self.assertEqual(result['manifests'], [])
+
+        self.git('add', '-u', '--', path)
+        deleted = self.commit('data-pipeline/data06/stream.py')
+        plan = ci.prepare(self.repo, next_head, deleted)
+        self.assertEqual(plan['cd_candidates']['images']['spark-stream'], ['spark', 'delta'])
+        self.assertNotIn(target, plan['cd_candidates']['manifests'])
+
     def test_missing_baseline_or_unknown_file_never_publishes(self):
         head = self.commit('unmapped/new.py')
         for base in (None, self.base):

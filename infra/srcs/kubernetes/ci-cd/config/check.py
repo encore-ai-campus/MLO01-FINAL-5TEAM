@@ -89,6 +89,14 @@ def validate_run(doc, *, resumed=False):
         require(offsets[topics[0]].keys() == offsets[topics[1]].keys(), 'partition sets differ')
 
 
+def active_workloads(rules):
+    """A service awaiting its manifest is optional only while the file is absent."""
+    for name, rule in rules.items():
+        if rule.get('optional') and not (K8S / rule['file']).exists():
+            continue
+        yield name, rule
+
+
 def workload(name, rule):
     docs = documents(K8S / rule['file'])
     if name == 'airflow-task-template':
@@ -97,14 +105,21 @@ def workload(name, rule):
         pod = yaml.safe_load(template['data']['pod_template_file.yaml'])
         require(pod['metadata']['name'] == name, 'wrong task template')
         return pod['spec']
-    obj, = [doc for doc in docs if doc['kind'] in ('Deployment', 'Job') and
-            doc['metadata'].get('name', doc['metadata'].get('generateName', '').rstrip('-')) == name]
+    matching = [doc for doc in docs if doc['kind'] in ('Deployment', 'Job') and
+                doc['metadata'].get('name', doc['metadata'].get('generateName', '').rstrip('-')) == name]
+    require(len(matching) == 1, f"{rule['file']}: expected a single workload named {name}")
+    obj = matching[0]
+    if 'kind' in rule:
+        require(obj['kind'] == rule['kind'] and obj['metadata'].get('name') == name,
+                f"{name}: expected {rule['kind']} with an explicit name")
     return obj['spec']['template']['spec']
 
 
 def check_pod(name, rule, pod, maps, secrets):
     containers = pod['containers']
-    container, = [c for c in containers if c['name'] == rule['container']]
+    selected = [c for c in containers if c['name'] == rule['container']]
+    require(len(selected) == 1, f"{name}: expected a single {rule['container']} container")
+    container = selected[0]
     entries = container.get('env', [])
     env = {v['name']: v for v in entries}
     require(len(env) == len(entries), f'{name}: duplicate env')
@@ -214,7 +229,7 @@ def check(group, run=None, inventory=None):
                 f'{group}: wrong Argo CD source')
 
     required = {'team5-dockerhub': set(secrets['team5-dockerhub'])}
-    for name, rule in contract['groups'][group].items():
+    for name, rule in active_workloads(contract['groups'][group]):
         pod = workload(name, rule)
         check_pod(name, rule, pod, maps, secrets)
         try:

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,46 @@ class ContractTests(unittest.TestCase):
             check.check('frontend', inventory=keys)
         # The Redis consumer only requests REDIS_URL from this Secret.
         check.check('pipeline', inventory=keys)
+
+    def test_feedback_pipeline_contract_before_and_after_manifest_arrives(self):
+        name = 'feedback-bronze-1216'
+        rules = check.read(HERE / 'contracts.yaml')['groups']['pipeline']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {'onprem/pipeline-config.yaml', 'onprem/redis-consumer-run.yaml', 'delta/storage.yaml'}
+            files.update(r['file'] for key, r in rules.items() if key != name)
+            for file in files:
+                (root / file).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(check.K8S / file, root / file)
+
+            path = root / 'feedback/deployment.yaml'
+            path.parent.mkdir()
+            image = 'seonghyeonjo2/final-project:spark-stream-sha-1234567@sha256:' + 'd' * 64
+            container = {'name': 'feedback', 'image': image, 'volumeMounts': [
+                {'name': 'credentials', 'mountPath': '/etc/delta-credentials', 'readOnly': True}]}
+            pod = {'containers': [container], 'imagePullSecrets': [{'name': 'team5-dockerhub'}],
+                   'volumes': [{'name': 'credentials', 'secret': {'secretName': 'delta-rustfs-credentials',
+                                'items': [{'key': 'rustfs-spark.jceks', 'path': 'rustfs-spark.jceks'}]}}]}
+            doc = {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': name},
+                   'spec': {'template': {'spec': pod}}}
+
+            with patch.object(check, 'K8S', root):
+                check.check('pipeline')
+                path.write_text(yaml.safe_dump(doc), encoding='utf8')
+                check.check('pipeline')
+                for field, key, value in (
+                    (doc, 'kind', 'Job'), (doc['metadata'], 'name', 'other'),
+                    (container, 'name', 'driver'), (container, 'image', image.split('@')[0]),
+                    (container, 'image', image.replace('spark-stream-', 'api-')),
+                    (container, 'image', image.replace('sha-1234567', 'v1')),
+                ):
+                    with self.subTest(key=key, value=value), patch.dict(field, {key: value}):
+                        path.write_text(yaml.safe_dump(doc), encoding='utf8')
+                        with self.assertRaises(check.ConfigError):
+                            check.check('pipeline')
+                path.write_text('', encoding='utf8')
+                with self.assertRaises(check.ConfigError):
+                    check.check('pipeline')
 
     def test_plain_credentials_rejected_without_echoing_value(self):
         for key, bad_value in [('DATABASE_DSN', 'fake-value'), ('ENDPOINT', 'https://x:y@host/')]:

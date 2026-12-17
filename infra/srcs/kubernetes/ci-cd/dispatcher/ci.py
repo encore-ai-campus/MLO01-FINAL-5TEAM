@@ -23,12 +23,7 @@ def prepare(repo, base, head, full=False):
     rules = load_rules()
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
-    plan = detect(repo, base or None, head, rules)
-    if full and not plan['review_required']:
-        jobs = rules['pipelines']
-        plan['ci']['checks'] = sorted(set(plan['ci']['checks']) | PIPELINES)
-        plan['ci']['builds'] = {k: v['image'] for k, v in jobs.items()}
-        plan['cd_candidates']['images'] = {v['image']: v['targets'] for v in jobs.values()}
+    plan = detect(repo, base or None, head, rules, full=full)
     plan['full'] = full
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):

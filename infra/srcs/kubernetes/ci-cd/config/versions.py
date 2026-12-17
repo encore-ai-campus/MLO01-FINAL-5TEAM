@@ -17,6 +17,7 @@ ROLES = {
     'backend': 'api', 'conversion-request-worker': 'api',
     'redis-consumer': 'data06', 'event-replay': 'data06',
     'spark-decision': 'spark-stream', 'delta-loader': 'spark-stream',
+    'feedback-bronze-1216': 'spark-stream',
     'day-close': 'daily-batch', 'airflow': 'airflow-control', 'mlflow': 'mlflow',
     'airflow-task-template': 'ml-train', 'cloudflared': 'cloudflared',
 }
@@ -36,7 +37,9 @@ def validate_images(name, pod):
     for container, image in refs.items():
         role = 'api' if (name, container) == ('redis-consumer', 'provide-prometheus-client') else ROLES[name]
         prefix = re.escape(REGISTRY + ':' + role) + r'-(?:sha-[0-9a-f]{7}|v[0-9]+)'
-        if (name, container) == ('frontend', 'nginx'):
+        if name == 'feedback-bronze-1216':
+            prefix = re.escape(REGISTRY + ':' + role) + r'-sha-[0-9a-f]{7}'
+        elif (name, container) == ('frontend', 'nginx'):
             prefix = r'nginx:stable-alpine'
         elif name == 'cloudflared':
             prefix = r'cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+'
@@ -175,7 +178,7 @@ def main():
     groups = check.read(check.HERE / 'contracts.yaml')['groups']
     for group, rules in groups.items():
         check.check(group)
-        for name, rule in rules.items():
+        for name, rule in check.active_workloads(rules):
             if name == 'airflow-task-template':
                 continue
             pod = check.workload(name, rule)

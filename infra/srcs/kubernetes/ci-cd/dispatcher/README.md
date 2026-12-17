@@ -22,6 +22,21 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
 탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
 
+## 피드백 적재 서비스 (#343)
+
+`feedback-bronze-1216`의 `feedback` 컨테이너는 Spark와 Delta가 쓰는 `spark-stream` 이미지를 공유한다.
+[선택 규칙](services.yaml)은 빌드할 커밋에 `infra/srcs/kubernetes/feedback/deployment.yaml`이 포함됐는지 확인한다.
+로컬의 미추적 파일과 다른 워크트리의 파일은 판단에 사용하지 않는다.
+
+| Git 커밋의 상태 | 검사 및 배포 후보 |
+| --- | --- |
+| 배포 파일이 없음 | 기존 `spark`, `delta`만 이미지 후보에 포함 |
+| 피드백 YAML만 추가·수정 | Spark 검사와 Deployment·컨테이너·이미지 검증, 피드백 매니페스트만 후보로 기록 |
+| 배포 파일이 있고 Spark 이미지를 빌드 | 일반·전체 빌드 모두 같은 digest의 사용처에 `feedback-bronze-1216` 추가 |
+
+CI는 입력 데이터를 적재하지 않는다. 실제 배포 연동은 9-1에서 진행한다.
+체크포인트와 실행 ID 보호는 9-2에 포함하며, 그 전에는 피드백 배포 후보를 자동 적용하지 않는다.
+
 ## 학습 워커와 Airflow 본체
 
 | 변경 예시 | 새로 빌드할 이미지 |
@@ -54,7 +69,7 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 | backend | 추천·구매 전환·쿠폰, 임시 PostgreSQL, 빌드 이미지 HTTP 응답 |
 | ml | 추천·전환 모델, 재학습 요청과 DAG 구성, 두 모델의 학습 태스크 호출 검사 |
 | redis-consumer | 소비 지연 모의 테스트, Redis·재생기 의존성, Parquet 읽기·쓰기 |
-| spark | 체크포인트·경로·메모리, 로컬 Spark에서 Delta 쓰기와 재조회 |
+| spark | 체크포인트·경로·메모리, 피드백 저장소 및 적재 명령, 로컬 Delta 쓰기와 재조회 |
 | spark-decision | 11월 재현 이미지의 패치 체크섬, 판정 모듈 로드 |
 | day-close | 품질 집계, Soda·Delta와 마감 실행기 로드 |
 | airflow | 재학습 요청과 DAG 구성, KubernetesExecutor, 학습 소스 제외 확인 |

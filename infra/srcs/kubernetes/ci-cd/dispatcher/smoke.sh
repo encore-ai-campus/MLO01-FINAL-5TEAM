@@ -18,6 +18,12 @@ case "$target" in
     backend) run_python -c 'import fastapi, uvicorn' ;;
     redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
     spark)
+        # Inspect the feedback CLI without opening Kafka, storage or a streaming query.
+        feedback_help=$(run_python /opt/data06/stream.py --feedback-stage ingest --help)
+        case "$feedback_help" in
+            *--feedback-stage*ingest*) ;;
+            *) echo 'Missing feedback ingest command' >&2; exit 1 ;;
+        esac
         docker run --rm --network none --entrypoint python3 -e SPARK_LOCAL_IP=127.0.0.1 \
             -e 'PYSPARK_SUBMIT_ARGS=--master local[2] --driver-memory 1g pyspark-shell' \
             "$id" -B /opt/data06/verify_image_runtime.py --spark-delta

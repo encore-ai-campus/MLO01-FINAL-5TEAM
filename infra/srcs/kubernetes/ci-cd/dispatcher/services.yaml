@@ -100,10 +100,13 @@ pipelines:
   spark:
     image: spark-stream
     targets: [spark, delta]
+    # Activate only after the deployment is part of the commit being built.
+    optional_targets:
+      feedback-bronze-1216: feedback/deployment.yaml
     shared: *data06
     sources:
       - infra/srcs/kubernetes/delta/Dockerfile
-    checks: [data-pipeline/tests/, infra/srcs/kubernetes/delta/table-paths.patch]
+    checks: [data-pipeline/tests/, infra/srcs/kubernetes/delta/table-paths.patch, infra/srcs/kubernetes/feedback/]
 
   spark-decision:
     image: spark-decision
@@ -175,6 +178,7 @@ manifests:
   spark-delta: [spark-operator/streaming/delta.yaml]
   spark-nov-full: [overlays/spark-nov-full/*.yaml]
   delta: [delta/*.yaml]
+  feedback-bronze-1216: [feedback/*.yaml]
   replay: [replay/]
   day-close: [day-close/job.yaml]
   airflow: [airflow/*.yaml, airflow/dags/]

@@ -29,8 +29,9 @@ def load_rules(path=CONFIG):
             raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
 
     images = set()
+    fields = {"image", "targets", "sources", "shared", "checks", "optional_targets"}
     for name, pipeline in rules["pipelines"].items():
-        if not isinstance(pipeline, dict) or set(pipeline) - {"image", "targets", "sources", "shared", "checks"}:
+        if not isinstance(pipeline, dict) or set(pipeline) - fields:
             raise ValueError(f"Unknown rule in {name}")
         image = pipeline["image"]
         if not isinstance(image, str) or not image or image in images:
@@ -41,6 +42,13 @@ def load_rules(path=CONFIG):
         for key in ("shared", "checks"):
             if key in pipeline:
                 validate_list(pipeline[key])
+        optional = pipeline.get("optional_targets", {})
+        if not isinstance(optional, dict):
+            raise ValueError(f"Invalid optional targets for {name}")
+        for target, file in optional.items():
+            if (target in pipeline["targets"] or target not in rules["manifests"]
+                    or not isinstance(file, str) or not file or not matches(file, rules["manifests"][target])):
+                raise ValueError(f"Invalid optional target {target} for {name}")
     if not images:
         raise ValueError("No image pipelines configured")
     for group in ("manifests", "checks"):
@@ -59,11 +67,21 @@ def matches(path, patterns):
     return False
 
 
-def plan(paths, rules, *, bootstrap=False):
+def plan(paths, rules, *, bootstrap=False, full=False, present=None):
     pipelines = rules["pipelines"]
     checks, builds, manifests = set(), set(), set()
     ignored, unmapped = [], []
     files = sorted(set(paths))
+    # Pure path simulations can supply the tree explicitly. Git callers always do.
+    present = set(files) if present is None else present
+    missing = {target for spec in pipelines.values()
+               for target, file in spec.get("optional_targets", {}).items()
+               if K8S + file not in present}
+
+    def targets(job):
+        spec = pipelines[job]
+        return spec["targets"] + [name for name in spec.get("optional_targets", {}) if name not in missing]
+
     for path in files:
         p = PurePosixPath(path)
         if (
@@ -99,7 +117,7 @@ def plan(paths, rules, *, bootstrap=False):
 
     # Never turn an uncertain comparison into permission to roll out everything.
     review = bootstrap or bool(unmapped)
-    if review:
+    if review or full:
         checks.update(pipelines)
         builds.update(pipelines)
 
@@ -116,9 +134,9 @@ def plan(paths, rules, *, bootstrap=False):
         },
         "cd_candidates": {
             "images": {} if review else {
-                image: pipelines[job]["targets"] for job, image in images.items()
+                image: targets(job) for job, image in images.items()
             },
-            "manifests": [] if review else sorted(manifests),
+            "manifests": [] if review else sorted(manifests - missing),
         },
     }
 
@@ -127,7 +145,7 @@ def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo)
 
 
-def detect(repo, base, head, rules):
+def detect(repo, base, head, rules, *, full=False):
     def resolve(revision):
         return git(repo, "rev-parse", "--verify", "--end-of-options",
                    revision + "^{commit}").decode("ascii").strip()
@@ -140,10 +158,17 @@ def detect(repo, base, head, rules):
         diff = git(repo, "diff", "--no-relative", "--no-renames", "--name-only", "-z",
                    previous, current, "--")
         paths = [p.decode("utf-8", "surrogateescape") for p in diff.split(b"\0") if p]
+    # A local, untracked #343 file must never enable a release for a different HEAD.
+    optional = {K8S + file for spec in rules["pipelines"].values()
+                for file in spec.get("optional_targets", {}).values()}
+    present = set()
+    if optional:
+        entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", *sorted(optional))
+        present = {item.decode("utf-8") for item in entries.split(b"\0") if item}
     return {
         "base": previous,
         "head": current,
-        **plan(paths, rules, bootstrap=previous is None),
+        **plan(paths, rules, bootstrap=previous is None, full=full, present=present),
     }
 
 

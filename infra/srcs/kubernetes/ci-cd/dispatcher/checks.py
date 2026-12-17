@@ -41,6 +41,9 @@ def main():
     if checks & {'spark', 'spark-decision', 'redis-consumer', 'day-close', 'data-pipeline'}:
         for test in ('checkpoint_paths', 'delta_paths', 'spark_memory', 'quality_summary'):
             python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
+    if 'spark' in checks:
+        for test in ('feedback_storage', 'bronze_feedback_storage'):
+            python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
     if checks & {'airflow', 'ml'}:
         python('-m', 'unittest', 'mlops.checks.test_replay_training')
     if checks & {'monitoring', 'redis-consumer'}:
