@@ -41,6 +41,13 @@ def worker(*, daily=False):
 
 class TriggerTraining(TriggerDagRunOperator):
     def execute(self, context):
+        # Skip before reserving the cutoff. The next replay poll can submit it.
+        try:
+            os.stat("/opt/airflow/shared/.ml-image-release")
+        except FileNotFoundError:
+            pass
+        else:
+            raise AirflowSkipException("ML worker image change in progress")
         from mlops.replay_training import next_training
 
         with replay_services() as (client, schedule, s3):

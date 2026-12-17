@@ -49,7 +49,7 @@ CI는 `.ci-results/candidate.json`을 보관하고 종료한다. 별도 CD에서
 python3 infra/srcs/kubernetes/ci-cd/argocd/image_release.py resolve frontend --candidate .ci-results/candidate.json
 ```
 
-[배포 스크립트](argocd/deploy-image.sh)는 `deploy-image.sh <Application> --candidate <파일>`로 호출한다. 한 번에 표의 한 Application만 패치하고 동기화한다. 후보에 함께 기록된 장바구니·구매 전환 워커는 이 단계의 배포 대상에서 제외한다. Airflow 학습 진행 중 배포를 막는 기능은 아직 없으므로 교체 전에 진행 중인 실행을 확인한다.
+[배포 스크립트](argocd/deploy-image.sh)는 `deploy-image.sh <Application> --candidate <파일>`로 호출한다. 한 번에 표의 한 Application만 패치하고 동기화한다. 후보에 함께 기록된 장바구니·구매 전환 워커는 이 단계의 배포 대상에서 제외한다. ML 이미지는 [재학습 상태 확인과 교체 절차](config/README.md#재학습-중-ml-이미지-교체-보류)를 거친다. 새 DAG 두 개를 먼저 반영하고 스케줄러와 학습 태스크가 같은 공유 볼륨을 사용하는지 확인한다.
 
 후보의 대상과 커밋, 저장소와 역할, 64자리 SHA-256을 검사한다. CI가 게시한 `태그@sha256:…`를 그대로 전달하며 태그만 있는 입력은 거절한다. 직접 주소를 넘기는 `deploy-image.sh <Application> <전체 이미지 주소>` 방식은 후보 파일과 커밋을 대조할 수 없으므로 검증된 기록을 사용한다.
 

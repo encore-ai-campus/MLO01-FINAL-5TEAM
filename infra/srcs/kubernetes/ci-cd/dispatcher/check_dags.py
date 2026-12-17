@@ -6,6 +6,31 @@ from pathlib import Path
 from unittest.mock import patch
 
 
+def check_release_gate(training, trigger):
+    from airflow.sdk.exceptions import AirflowRescheduleException, AirflowSkipException
+
+    stat = os.stat
+
+    def switching(path, *args, **kwargs):
+        if path == "/opt/airflow/shared/.ml-image-release":
+            return True
+        return stat(path, *args, **kwargs)
+
+    with patch.object(os, "stat", side_effect=switching):
+        try:
+            training.get_task("request").pre_execute({})
+        except AirflowRescheduleException:
+            pass
+        else:
+            raise ValueError("Training request did not defer during image change")
+        try:
+            trigger.execute({})
+        except AirflowSkipException:
+            pass
+        else:
+            raise ValueError("Replay attempted to reserve a new cutoff during image change")
+
+
 def load_dags():
     from airflow.sdk import DAG
 
@@ -25,6 +50,7 @@ def load_dags():
     trigger = dags["replay_automation"].get_task("trigger_training")
     if trigger.trigger_dag_id != training.dag_id or "close_day" not in trigger.upstream_task_ids:
         raise ValueError("Replay must trigger the common training DAG after day close")
+    check_release_gate(training, trigger)
     dags["rustfs_d_backup_daily"].get_task("backup_and_verify")
     if "ml.retraining.recommendation_worker" in sys.modules:
         raise ValueError("Parsing DAGs must not import the training worker")

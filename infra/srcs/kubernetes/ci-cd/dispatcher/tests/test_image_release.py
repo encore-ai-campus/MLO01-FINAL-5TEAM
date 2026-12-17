@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import os
+import sqlite3
 from pathlib import Path
 import shlex
 import shutil
@@ -19,6 +20,7 @@ sys.path[:0] = [str(HERE), str(ARGO)]
 import ci
 import detect_changes
 import image_release as cd
+import retraining_guard as guard
 from airflow_release import release_patch
 
 HEAD = '1234567890abcdef' * 2 + '12345678'
@@ -44,39 +46,171 @@ def application(name):
     return app
 
 
-# Source the actual script with a shell function in place of SSH. Never evaluate the command.
+# Execute the real remote shell conditions in a temporary directory. No external
+# commands are on PATH there, even if the script were to misspell one of the fakes.
+REMOTE = r"""
+cat() { while IFS= read -r line; do printf '%s\n' "$line"; done; }
+timeout() {
+    case "$*" in
+        '30s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B -') ;;
+        '30s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B - begin '*)
+            echo "${15}" > owner ;;
+        '210s kubectl -n default exec -i deployment/airflow -c scheduler -- python -B - finish '*)
+            read -r owner < owner
+            [ "$owner" = "${15}" ] || exit 91
+            echo ready >> trace
+            echo READY
+            return ;;
+        *) exit 92 ;;
+    esac
+    read -r first || exit 93
+    case "$first" in *Airflow*metadata*) ;; *) exit 94 ;; esac
+    index=0
+    if [ -f index ]; then read -r index < index; fi
+    read -r state < "state-$index" || exit 95
+    echo $((index + 1)) > index
+    echo "probe $state" >> trace
+    case "$state" in FAIL) echo IDLE; return 1 ;; EMPTY) return 0 ;; *) echo "$state" ;; esac
+}
+flock() {
+    [ "$*" = '-n -E 75 9' ] || exit 96
+    echo lock >> trace
+    return "$TEST_LOCK"
+}
+argocd() {
+    case "$*" in
+        'app get '*) echo "argocd $*" >> trace; read -r app < app.json; echo "$app" ;;
+        'app patch '*)
+            printf 'argocd' >> trace
+            for arg do printf " '%s'" "$arg" >> trace; done
+            echo >> trace
+            return "$TEST_PATCH" ;;
+        'app sync '*) echo "argocd $*" >> trace ;;
+        *) exit 97 ;;
+    esac
+}
+"""
+
 STUB = """
 ssh() {
     for command do :; done
-    printf '%s\\n' "$command" >> trace
-    case "$command" in
-        'argocd app get '*) cat app.json ;;
-        'argocd app patch '*) return 0 ;;
-        *) exit 99 ;;
-    esac
+    HOME="$PWD" PATH='' "$TEST_SHELL" -c "$TEST_REMOTE
+$command"
 }
+sleep() { echo "wait $1" >> trace; }
 python3() { "$TEST_PYTHON" "$@"; }
 . "$0"
 """
 
 
-def deploy(name, *arguments, candidate=None, app=None):
-    shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
+def deploy(name, *arguments, candidate=None, app=None, states=('IDLE', 'IDLE'),
+           retries=0, lock=0, patch_status=0):
+    shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else shutil.which('sh')
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        for script in ('deploy-image.sh', 'image_release.py'):
+        for script in ('deploy-image.sh', 'image_release.py', 'retraining_guard.py'):
             shutil.copyfile(ARGO / script, root / script)
-        (root / 'app.json').write_text(json.dumps(app or application(name)), encoding='utf8')
+        (root / 'app.json').write_text(json.dumps(app or application(name)) + '\n', encoding='utf8', newline='\n')
+        for index, state in enumerate(states):
+            (root / f'state-{index}').write_text(state + '\n', encoding='utf8', newline='\n')
         if candidate is not None:
             (root / 'candidate.json').write_text(json.dumps(candidate), encoding='utf8')
             arguments = ('--candidate', 'candidate.json')
         result = subprocess.run(
             [shell, '-c', STUB, './deploy-image.sh', name, *arguments], cwd=root,
             env=dict(os.environ, TEST_PYTHON=Path(sys.executable).as_posix(),
+                     TEST_SHELL=Path(shell).as_posix(), TEST_REMOTE=REMOTE,
+                     TEST_LOCK=str(lock), TEST_PATCH=str(patch_status), ML_RELEASE_RETRIES=str(retries),
                      ARGO_SSH_USER='fixture', ARGO_SSH_KEY='unused', ARGO_SSH_HOST_KEYS='unused'),
             capture_output=True, text=True)
         log = root / 'trace'
         return result, log.read_text().splitlines() if log.exists() else []
+
+
+class TrainingStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE dag (dag_id TEXT, is_stale INTEGER, has_import_errors INTEGER);
+            CREATE TABLE dag_run (dag_id TEXT, state TEXT);
+            CREATE TABLE task_instance (dag_id TEXT, task_id TEXT, state TEXT);
+            INSERT INTO dag VALUES ('common_model_retraining', 0, 0);
+            INSERT INTO dag_run VALUES ('common_model_retraining', 'success'),
+                                       ('common_model_retraining', 'failed'),
+                                       ('replay_automation', 'running');
+            INSERT INTO task_instance VALUES ('replay_automation', 'close_day', 'running'),
+                                             ('replay_automation', 'trigger_training', NULL);
+        """)
+
+    def test_finished_runs_and_unrelated_work_are_safe(self):
+        self.db.execute('PRAGMA query_only = ON')
+        self.assertEqual(guard.status(self.db), 'IDLE')
+
+    def test_active_or_unrecognized_runs_without_any_worker_pods(self):
+        for state in ('queued', 'running', 'unknown', None):
+            with self.subTest(state=state):
+                self.db.execute("INSERT INTO dag_run VALUES ('common_model_retraining', ?)", (state,))
+                self.assertEqual(guard.status(self.db), 'BUSY')
+                self.db.rollback()
+
+    def test_outstanding_work_or_pending_replay_trigger(self):
+        for dag, task in [('common_model_retraining', 'rec_model.apply'), ('replay_automation', 'trigger_training')]:
+            for state in ('scheduled', 'queued', 'running', 'up_for_retry', 'deferred', 'up_for_reschedule'):
+                with self.subTest(task=task, state=state):
+                    self.db.execute('INSERT INTO task_instance VALUES (?, ?, ?)', (dag, task, state))
+                    self.assertEqual(guard.status(self.db), 'BUSY')
+                    self.db.rollback()
+
+    def test_missing_duplicate_stale_or_unparseable_dag_is_not_idle(self):
+        for change in ('DELETE FROM dag', 'INSERT INTO dag SELECT * FROM dag',
+                       'UPDATE dag SET is_stale=1', 'UPDATE dag SET has_import_errors=1',
+                       'UPDATE dag SET has_import_errors=NULL'):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.db.execute(change)
+                guard.status(self.db)
+            self.db.rollback()
+
+
+    def test_gate_holds_until_scheduler_sees_image_and_commit(self):
+        image = receipt()['images']['ml-train']['image']
+        with tempfile.TemporaryDirectory() as directory:
+            gate = Path(directory) / '.ml-image-release'
+            template = Path(directory) / 'pod.yaml'
+            with patch.object(guard, 'GATE', gate), patch.object(guard, 'TEMPLATE', template), \
+                    patch.object(guard, 'DAGS', HERE.parents[1] / 'airflow/dags'), \
+                    patch.object(guard, 'main', return_value='IDLE'), patch.object(guard.time, 'sleep'):
+                self.assertEqual(guard.begin(image), 'IDLE')
+                self.assertEqual(gate.read_text(), image)
+                with self.assertRaises(FileExistsError):
+                    guard.begin('other')
+                with self.assertRaises(ValueError):
+                    guard.finish('other')
+                container = {'name': 'base', 'image': image,
+                             'env': [{'name': 'ML_TRAINING_GIT_COMMIT', 'value': 'old'}]}
+                template.write_text(json.dumps({'spec': {'containers': [container]}}))
+                with self.assertRaises(TimeoutError):
+                    guard.finish(image)
+                self.assertTrue(gate.exists())
+                container['env'][0]['value'] = HEAD
+                template.write_text(json.dumps({'spec': {'containers': [container]}}))
+                self.assertEqual(guard.finish(image), 'READY')
+                self.assertFalse(gate.exists())
+
+    def test_gate_only_stays_closed_for_an_admitted_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            gate = Path(directory) / '.ml-image-release'
+            with patch.object(guard, 'GATE', gate), patch.object(guard, 'DAGS', HERE.parents[1] / 'airflow/dags'):
+                with patch.object(guard, 'main', return_value='BUSY'):
+                    self.assertEqual(guard.begin('image'), 'BUSY')
+                self.assertFalse(gate.exists())
+                with patch.object(guard, 'main', side_effect=RuntimeError):
+                    with self.assertRaises(RuntimeError):
+                        guard.begin('image')
+                self.assertFalse(gate.exists())
+                with patch.object(guard, 'DAGS', gate.parent), self.assertRaises(FileNotFoundError):
+                    guard.begin('image')
+                self.assertFalse(gate.exists())
 
 
 class ReleaseTests(unittest.TestCase):
@@ -87,10 +221,16 @@ class ReleaseTests(unittest.TestCase):
                 image = candidate['images'][role]['image']
                 result, calls = deploy(name, candidate=candidate)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(calls[0], f'argocd app get {name} -o json')
-                args = shlex.split(calls[1])
+                expected = [f'argocd app get {name} -o json']
+                if name == 'airflow':
+                    expected = ['probe IDLE', *expected, 'lock', 'probe IDLE']
+                    self.assertEqual(calls[-1], 'ready')
+                actions = calls[:-1] if name == 'airflow' else calls
+                self.assertEqual(actions[:-2], expected)
+                args = shlex.split(actions[-2])
                 self.assertEqual(args[:7], ['argocd', 'app', 'patch', name, '--type', 'json', '--patch'])
-                self.assertEqual(args[8:], ['&&', 'argocd', 'app', 'sync', name])
+                self.assertEqual(len(args), 8)
+                self.assertEqual(actions[-1], f'argocd app sync {name}')
                 ops = json.loads(args[7])
                 self.assertEqual(ops[0], {'op': 'test', 'path': '/metadata/resourceVersion', 'value': '38'})
                 self.assertIn(image, args[7])
@@ -99,6 +239,41 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(direct, calls)
                 if name == 'airflow':
                     self.assertEqual(release_patch(application(name), image), ops)
+
+    def test_active_training_expires_without_writes_or_waits_for_idle(self):
+        candidate = receipt()
+        result, calls = deploy('airflow', candidate=candidate, states=('BUSY', 'BUSY'), retries=1)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(calls, ['probe BUSY', 'wait 30', 'probe BUSY'])
+        result, calls = deploy('airflow', candidate=candidate, states=('BUSY', 'IDLE', 'IDLE'), retries=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[:5], ['probe BUSY', 'wait 30', 'probe IDLE', 'argocd app get airflow -o json', 'lock'])
+        self.assertEqual(calls[5], 'probe IDLE')
+        self.assertIn(candidate['images']['ml-train']['image'], calls[6])
+        self.assertEqual(calls[7:], ['argocd app sync airflow', 'ready'])
+
+    def test_training_started_during_planning_or_metadata_failed(self):
+        candidate = receipt()
+        for states in [('IDLE', 'BUSY'), ('FAIL',), ('EMPTY',), ('UNKNOWN',),
+                       ('IDLE', 'FAIL'), ('IDLE', 'EMPTY'), ('IDLE', 'UNKNOWN')]:
+            with self.subTest(states=states):
+                result, calls = deploy('airflow', candidate['images']['ml-train']['image'], states=states)
+                self.assertEqual(result.returncode, 75 if 'BUSY' in states else 1, result.stderr)
+                self.assertNotIn('patch', str(calls))
+                self.assertNotIn('sync', str(calls))
+
+    def test_conflicts_and_invalid_wait_do_not_sync(self):
+        candidate = receipt()
+        for options, code in [({'lock': 75}, 75), ({'patch_status': 3}, 3), ({'retries': '-1'}, 2)]:
+            with self.subTest(options=options):
+                result, calls = deploy('airflow', candidate=candidate, **options)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertNotIn('sync', str(calls))
+                self.assertEqual('patch' in str(calls), 'patch_status' in options)
+        app = application('airflow')
+        app['spec']['destination']['namespace'] = 'other'
+        with self.assertRaises(ValueError):
+            cd.application_patch(app, 'airflow', candidate['images']['ml-train']['image'])
 
     def test_bad_image_or_receipt_fails_before_ssh(self):
         candidate = receipt()

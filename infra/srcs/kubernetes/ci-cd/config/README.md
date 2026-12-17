@@ -55,3 +55,21 @@ CI는 배포 후보를 저장하고 종료한다. 아래 내용은 별도 배포
 [배포 스크립트](../argocd/deploy-image.sh)는 Argo CD에서 현재 Application을 읽고 [공통 릴리스 검사기](../argocd/image_release.py)로 JSON Patch를 만든다. `ml-train-sha-<40자리 커밋>@sha256:<64자리 해시>` 형식을 확인하고 digest를 유지한다. `airflow-worker-release`의 이미지와 커밋을 함께 갱신한다. 다른 패치의 위치와 내용은 유지한다. 기존 항목이 없으면 추가한다. 기존 항목의 형식이 다르거나 중복되거나 조회 이후 리소스 버전이 달라지면 동기화 전에 중단한다.
 
 ML 배포 에이전트의 Python 컨테이너에는 Python 3과 SSH 클라이언트가 필요하다. 기존 배포 계정으로 `argocd app get airflow -o json`, JSON Patch, sync를 사용할 수 있어야 한다. 실패 시 현재 Application과 대상 커밋을 다시 비교한다. 전체 patches 배열을 덮어쓰지 않는다.
+
+### 재학습 중 ML 이미지 교체 보류
+
+[배포 스크립트](../argocd/deploy-image.sh)의 `airflow` 경로에서만 [상태 검사](../argocd/retraining_guard.py)를 실행한다. CI의 검사·게시, 웹과 API 배포는 이 대기를 거치지 않는다. 프론트와 백엔드는 기존 Argo CD 접근 권한을 사용한다.
+
+먼저 [공통 재학습 DAG](../../airflow/dags/common_model_retraining.py)와 [재생 DAG](../../airflow/dags/replay_automation.py)의 새 버전을 반영한다. 스케줄러와 태스크가 같은 `airflow-shared` 볼륨의 파일을 볼 수 있어야 한다. 제어 서버에서 `flock`, `timeout`, `kubectl` 및 `default`의 Airflow 스케줄러 컨테이너에 대한 exec 권한이 필요하다. 이 권한은 별도 CD 계정에 한정한다. 메타데이터 DB 자격 증명은 컨테이너 안에 둔다.
+
+1. Airflow 3.4 PostgreSQL 메타데이터를 읽기 전용으로 조회한다. `common_model_retraining`의 미완료 실행, 미완료 태스크, `replay_automation.trigger_training`이 있으면 30초 간격으로 기본 60회 재시도한다. `ML_RELEASE_RETRIES=0`은 즉시 보류한다. 대기 한도 도달과 잠금 충돌은 종료 코드 75다. DAG 누락·파싱 오류·상태 조회 실패 시 배포를 중단한다.
+2. 대기 후 Application을 다시 읽는다. 제어 서버에서 동시 배포를 막고 스케줄러가 `/opt/airflow/shared/.ml-image-release` 파일을 배타적으로 만든 다음 한 번 더 조회한다. 이미 시작한 실행이 있으면 이번에 생성한 파일을 회수하고 패치 전에 끝낸다. 이 파일이 있으면 자동 요청은 마감을 예약하기 전에 건너뛰고, 수동 요청의 첫 태스크는 30초 후로 재예약한다.
+3. 이미지와 커밋을 함께 패치하고 동기화한다. 스케줄러에 마운트된 `pod_template_file.yaml`에서 `base` 이미지 digest 포함 전체 주소와 `ML_TRAINING_GIT_COMMIT`이 모두 일치하면 보류를 해제한다. 이 경로 밖에서 실행하는 직접 패치·동기화에는 이 보호가 적용되지 않는다.
+
+패치·동기화 결과가 불분명하거나 180초 안에 템플릿 반영을 확인하지 못하면 보류 파일을 유지한다. 먼저 동시 배포가 없는지 확인하고 Application 패치, `airflow-worker-release`, 실제 스케줄러 템플릿을 대조한다. 의도한 버전으로 동기화가 끝났다면 아래 명령으로 같은 후보를 다시 확인하고 보류를 해제한다. 제어 서버의 저장소 루트에서 실행하며 `<검증한 전체 이미지 주소>`에는 해당 후보의 digest를 포함한다.
+
+```sh
+kubectl -n default exec -i deployment/airflow -c scheduler -- python -B - finish '<검증한 전체 이미지 주소>' < infra/srcs/kubernetes/ci-cd/argocd/retraining_guard.py
+```
+
+패치 자체가 거절돼 이전 버전을 유지하기로 했다면 진행 중인 동기화가 없고 세 곳 모두 이전 버전임을 확인한 후 담당자가 해당 보류 파일만 회수한다. 재학습 요청 파일, 재생 실행 ID와 체크포인트는 변경하지 않는다.

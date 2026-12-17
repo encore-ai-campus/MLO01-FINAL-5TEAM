@@ -83,6 +83,12 @@ def application_patch(app, name, image):
     if (source.get('targetRevision') != 'dev' or source.get('path') != 'infra/srcs/kubernetes/' + name
             or source.get('repoURL') != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'):
         raise ValueError('unexpected application source')
+    if name == 'airflow':
+        # The metadata probe runs in the local cluster's default namespace.
+        dest = app['spec']['destination']
+        if (dest.get('server') != 'https://kubernetes.default.svc' or dest.get('namespace') != 'default'
+                or dest.get('name') or app.get('operation')):
+            raise ValueError('unexpected Airflow destination or another sync in progress')
     version = meta['resourceVersion']
     if not isinstance(version, str) or not re.fullmatch('[0-9]+', version):
         raise ValueError('missing resourceVersion')
