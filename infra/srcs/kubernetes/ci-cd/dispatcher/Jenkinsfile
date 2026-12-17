@@ -155,7 +155,7 @@ pipeline {
                                                 }
                                             }
                                             withEnv(["API_IMAGE=${modelImages.backend}", "ML_IMAGE=${modelImages.ml}"]) {
-                                                sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE"'
+                                                sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE" --http'
                                             }
                                         }
                                         if (publish) {

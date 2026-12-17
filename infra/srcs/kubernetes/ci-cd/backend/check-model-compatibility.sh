@@ -10,6 +10,8 @@ image_id() {
 }
 api=$(image_id "$1")
 ml=$(image_id "$2")
+shift 2
+if [ "$#" -gt 1 ] || { [ "$#" = 1 ] && [ "$1" != --http ]; }; then exit 2; fi
 here=$(dirname "$0")
 test -s "$here/make_model_case.py"
 test -s "$here/verify_model_case.py"
@@ -24,6 +26,10 @@ run() {
         "$id" -B "$@"
 }
 printf 'Compatibility: API %s, ML %s\n' "$api" "$ml"
-run "$ml" - < "$here/make_model_case.py" > "$case_file"
+run "$ml" - "$@" < "$here/make_model_case.py" > "$case_file"
 test -s "$case_file"
 run "$api" -c "$verifier" < "$case_file"
+if [ "$#" = 1 ]; then
+    test -s "$here/check-model-http.sh"
+    sh "$here/check-model-http.sh" "$api" "$case_file"
+fi

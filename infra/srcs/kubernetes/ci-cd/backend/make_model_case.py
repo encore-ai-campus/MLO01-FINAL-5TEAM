@@ -28,16 +28,17 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def recommendation(root):
+def recommendation(root, generation):
     # A learnable pair in each group. Use the real ranker and registration schema.
     probe = np.zeros((2, len(FEATURES)), dtype=np.float32)
-    probe[1, 0] = 1
+    # For the same catalog, the old model favors rank 1, the new one ranks it last.
+    probe[:, FEATURES.index('cf_rank')] = [2, 1] if generation == 2 else [1, 2]
     query = {'items': [10, 20], 'truth': {20}, 'features': probe}
     ranker, _, _ = fit_ranker([query] * 64, [query] * 8, {'seed': 42, 'threads': 1})
     model = ranker.model_to_string().encode()
     policy = encode(load_policy())
-    context = {'run_id': 'ci', 'candidate_version': 'rec-2026.01.01-2',
-               'current_version': 'rec-2026.01.01-1', 'targets': load_targets()}
+    context = {'run_id': 'ci', 'candidate_version': f'rec-2026.01.01-{generation}',
+               'current_version': f'rec-2026.01.01-{generation - 1}', 'targets': load_targets()}
     # The comparison is synthetic. Only the model packaging contract is under test.
     comparison = {**recommendation_report(), **{k: context[k] for k in
                   ('run_id', 'candidate_version', 'current_version')}}
@@ -61,12 +62,12 @@ def recommendation(root):
             'scores': ranker.predict(probe, num_threads=1).tolist()}
 
 
-def conversion(root):
+def conversion(root, generation):
     train, labels, validation, truths = small_rows()
     rows = [row for _, row in validation]
     path = root / 'logistic.json'
     fit_logistic(matrix(train), np.asarray(labels), matrix(rows), np.asarray(truths),
-                 path, regularization=(.1,))
+                 path, regularization=(.1 if generation == 2 else .5,))
     model = LogisticModel.load(path)
     raw = [model.predict(row)['purchase_probability'] for row in rows]
     cal = root / 'calibration.json'
@@ -74,7 +75,7 @@ def conversion(root):
     metadata = {'input_version': 'sequence-input-v1', 'files_sha256': {path.name: digest(path.read_bytes())}}
     payload, bundle = purchase_payload(path, metadata, cal)
     current = {'mlflow_model': REGISTRY_NAMES['conversion_model'],
-               'conversion_model_version': 'conversion-2026.01.01-2',
+               'conversion_model_version': f'conversion-2026.01.01-{generation}',
                'bundle_key': 'conversion/purchase.json', 'bundle_sha256': digest(payload),
                'settings': {'input_version': bundle.input_version, 'coupon': json.loads(payload)['coupon']}}
     return {'objects': {'conversion/current.json': encode(current).decode(),
@@ -83,7 +84,14 @@ def conversion(root):
             'expected': [bundle.predict(row) for row in rows]}
 
 
-if __name__ == '__main__':
+def train_pair(generation):
     with TemporaryDirectory() as tmp, redirect_stdout(sys.stderr):
-        result = {'recommendation': recommendation(Path(tmp)), 'conversion': conversion(Path(tmp))}
+        return {'recommendation': recommendation(Path(tmp), generation),
+                'conversion': conversion(Path(tmp), generation)}
+
+
+if __name__ == '__main__':
+    result = train_pair(2)
+    if sys.argv[1:] == ['--http']:
+        result['next'] = train_pair(3)
     json.dump(result, sys.stdout, allow_nan=False)

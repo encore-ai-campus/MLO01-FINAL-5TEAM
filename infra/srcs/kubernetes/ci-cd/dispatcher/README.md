@@ -112,12 +112,28 @@ CI는 입력 데이터를 적재하지 않는다. 실제 배포 연동은 9-1에
 
 1. 학습 이미지가 [합성 데이터로 작은 모델 두 개를 학습](../backend/make_model_case.py)하고 추천 순위 판정 파일과 보정된 구매 전환 모델을 만든다.
 2. API 이미지가 [실제 모델 로더](../backend/verify_model_case.py)로 묶음을 읽는다. 추천 입력 버전·순위 판정 해시·점수, 구매 전환 피처·보정 확률·쿠폰 판정을 대조한다.
-3. 이미지 조회, 모델 생성, 해시 검증 또는 결과 비교에 실패하면 게시 단계 전에 중단한다. 검사용 컨테이너는 네트워크를 차단하고 임시 파일로 데이터를 주고받는다. 운영 모델과 HTTP 응답은 이 검사 범위에 포함되지 않는다.
+3. 통합 잡은 `--http`로 [모델 HTTP 검사](../backend/check-model-http.sh)를 실행한다. 두 세대의 합성 모델을 사용하며, 이미지 조회·모델 생성·결과 비교 중 하나라도 실패하면 해당 이미지 게시와 배포 후보 생성을 중단한다.
 
-두 이미지가 로컬에 있으면 저장소 루트에서 아래 순서로 지정한다.
+[HTTP 검사 코드](../backend/check-model-http.py)는 API 이미지의 기본 기동 명령을 사용하고 워커 수를 1로 고정한다.
+임시 PostgreSQL 18과 Redis 8.2, API가 외부 통신이 차단된 네트워크의 루프백만 공유한다.
+PostgreSQL에는 실제 구매 전환 테이블과 [시험용 상품·관계 데이터](../backend/model-http.sql)를 넣는다.
+S3 객체 조회는 로컬 HTTP 서버로 재현하며 API의 모델 로더와 해시 검사를 그대로 거친다.
+
+| 순서 | 통과 기준 |
+| --- | --- |
+| 첫 모델 로드 | 두 버전 조회 API의 모델 버전과 SHA-256이 합성 모델과 일치한다. 홈 추천이 HTTP 200, `is_fallback=false`로 상품 2·3·4를 반환한다. |
+| 잘못된 순위 판정 파일 게시 | 외부 체크섬은 유효하지만 모델 해시가 다른 파일을 거부한 로그가 남는다. 재조회 후에도 기존 버전과 추천 순서가 유지된다. |
+| 정상 모델 교체 | 같은 API 프로세스에서 두 모델의 새 버전과 SHA-256을 읽는다. 같은 요청에 상품 3·4·5가 나온다. |
+| 구매 전환 | 각 버전의 시험 요청 4건에서 보정 확률과 쿠폰 대상 여부를 대조한다. 예측 ID·버전·묶음 해시·확률이 PostgreSQL에 저장된 값과 일치한다. `source=test`라 Kafka로 발행하지 않는다. |
+
+상품 번호는 시험용 카탈로그에만 적용한다. 모델 저장소가 없을 때의 [대체 추천·인증 검사](../backend/check-image-http.py)는 기존 API 빌드에서 별도로 실행한다.
+
+로컬에 API와 학습 이미지가 있으면 저장소 루트에서 아래와 같이 실행한다. 예시 태그를 각 로컬 이미지 이름으로 바꾼다.
+PostgreSQL과 Redis는 스크립트에 고정된 digest가 없으면 Docker가 해당 공개 이미지를 내려받는다.
+`--http`를 생략하면 첫 모델의 로더와 예측 결과만 빠르게 비교한다.
 
 ```sh
-sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci local-ml:ci
+sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci local-ml:ci --http
 ```
 
 ### 게시 조건과 재시도

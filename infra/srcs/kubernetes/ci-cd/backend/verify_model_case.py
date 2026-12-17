@@ -70,3 +70,6 @@ if __name__ == '__main__':
     case = json.load(sys.stdin)
     recommendation(case['recommendation'])
     conversion(case['conversion'])
+    if 'next' in case:
+        recommendation(case['next']['recommendation'])
+        conversion(case['next']['conversion'])
