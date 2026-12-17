@@ -1,6 +1,8 @@
 # On-Premises CI/CD
 
-Jenkins는 `dev`에서 체크아웃한 커밋을 테스트하고 통과한 이미지를 Docker Hub의 `seonghyeonjo2/final-project`에 게시한다. Argo CD의 세 Application은 모두 `dev`에서 배포 YAML을 읽는다. 배포할 이미지 태그는 Jenkins가 Application에 별도로 지정하며 Git에 다시 커밋하지 않는다.
+Jenkins는 `dev`에서 체크아웃한 커밋을 테스트하고 통과한 이미지를 Docker Hub의 `seonghyeonjo2/final-project`에 게시한다. 프론트·백엔드·Airflow의 세 Application은 모두 `dev`에서 배포 YAML을 읽는다. 배포할 이미지 태그는 Jenkins가 Application에 별도로 지정하며 Git에 다시 커밋하지 않는다.
+
+Spark 앱 3개는 Jenkins 이미지 변경 스크립트 대상에서 제외한다. [Spark Operator 전환 절차](../spark-operator/README.md)에 따라 Operator부터 수동 동기화한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다.
 
 ## Jenkins 준비
 
