@@ -12,7 +12,7 @@ from delta_contract import FEEDBACK, feedback_rows
 from refined import delta_exists, delta_merge, kafka_stream, run_query
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint
-from feedback_storage import feedback_table, pin_feedback_storage
+from feedback_storage import feedback_table, pin_feedback_storage, selected_table_name
 
 
 FIELDS = {
@@ -115,7 +115,7 @@ def ingest(spark, args, root):
         rows = parse(batch.where(F.get_json_object('value', '$.schema_version').isNull())).persist()
         try:
             if rows.isEmpty():
-                write_feedback(batch, feedback_table(root, 'feedback_raw'))
+                write_feedback(batch, feedback_table(root, selected_table_name()))
                 if args.fail_after_delta and not batch.isEmpty():
                     raise RuntimeError(FAIL_AFTER_DELTA)
                 return
@@ -138,7 +138,7 @@ def ingest(spark, args, root):
                 if matches.where(F.col('new.payload_hash') != F.col('old.stored_hash')).take(1):
                     raise ValueError('Conflicting payload for the same feedback log ID')
             delta_merge(canonical, table, key_fields)
-            write_feedback(batch, feedback_table(root, 'feedback_raw'))
+            write_feedback(batch, feedback_table(root, selected_table_name()))
             if args.fail_after_delta:
                 raise RuntimeError(FAIL_AFTER_DELTA)
             print(f'FEEDBACK_COMMITTED batch={batch_id}', flush=True)
@@ -149,8 +149,8 @@ def ingest(spark, args, root):
 
 
 def inspect(spark, root):
-    if delta_exists(spark, feedback_table(root, 'feedback_raw')):
-        modern = spark.read.format('delta').load(str(feedback_table(root, 'feedback_raw'))).where('schema_version IS NOT NULL')
+    if delta_exists(spark, feedback_table(root, selected_table_name())):
+        modern = spark.read.format('delta').load(str(feedback_table(root, selected_table_name()))).where('schema_version IS NOT NULL')
         if not modern.isEmpty():
             for row in link_feedback(modern).select('replay_run_id', 'source', 'log_id',
                     'matched_impression', 'matched_prediction_id').toLocalIterator():
