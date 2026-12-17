@@ -108,7 +108,7 @@ def deploy(name, *arguments, candidate=None, app=None, states=('IDLE', 'IDLE'),
     shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else shutil.which('sh')
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        for script in ('deploy-image.sh', 'image_release.py', 'retraining_guard.py'):
+        for script in ('deploy-image.sh', 'image_release.py', 'airflow_policy.py', 'retraining_guard.py'):
             shutil.copyfile(ARGO / script, root / script)
         (root / 'app.json').write_text(json.dumps(app or application(name)) + '\n', encoding='utf8', newline='\n')
         for index, state in enumerate(states):
@@ -296,6 +296,43 @@ class ReleaseTests(unittest.TestCase):
         result, calls = deploy('frontend', candidate=candidate)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
+
+    def test_ml_policy_conflicts_stop_before_lock_patch_and_sync(self):
+        for key in ('ML_REQUIRE_CUTOFF_MANIFESTS', 'ML_SHARED_QUALITY_CHECKER_ROOT'):
+            app = application('airflow')
+            app['spec']['ignoreDifferences'][1]['jsonPointers'].append('/data/' + key)
+            result, calls = deploy('airflow', candidate=receipt(), app=app)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('ignoreDifferences', result.stderr)
+            self.assertEqual(calls, ['probe IDLE', 'argocd app get airflow -o json'])
+
+    def test_block_old_application_overrides_without_removing_them(self):
+        for name, path in [('airflow-config', '/data/ML_TRAINING_GIT_COMMIT'),
+                           ('airflow-training', '/data/ML_REQUIRE_CUTOFF_MANIFESTS'),
+                           ('airflow-training', '/data/ML_SHARED_QUALITY_CHECKER_ROOT'),
+                           ('airflow-executor', '/data/pod_template_file.yaml'),
+                           ('airflow-training', '/data'), ('airflow-.*', '/data')]:
+            with self.subTest(name=name, path=path):
+                app = application('airflow')
+                override = {'target': {'kind': 'ConfigMap', 'name': name},
+                            'patch': json.dumps([{'op': 'replace', 'path': path, 'value': 'not-logged'}])}
+                app['spec']['source']['kustomize'] = {'patches': [override]}
+                before = deepcopy(app)
+                with self.assertRaises(cd.airflow_policy.PolicyError) as error:
+                    cd.application_patch(app, 'airflow', receipt()['images']['ml-train']['image'])
+                self.assertEqual(app, before)
+                self.assertNotIn('not-logged', str(error.exception))
+
+    def test_legacy_cutoff_override_never_reaches_sync(self):
+        app = application('airflow')
+        app['spec']['source']['kustomize'] = {'patches': [{
+            'target': {'kind': 'ConfigMap', 'name': 'airflow-training'},
+            'patch': '[{"op":"add","path":"/data/ML_REQUIRE_CUTOFF_MANIFESTS","value":"1"}]',
+        }]}
+        result, calls = deploy('airflow', candidate=receipt(), app=app)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ConfigMap patch', result.stderr)
+        self.assertEqual(calls, ['probe IDLE', 'argocd app get airflow -o json'])
 
     def test_wrong_source_stops_before_patch(self):
         app = application('backend')

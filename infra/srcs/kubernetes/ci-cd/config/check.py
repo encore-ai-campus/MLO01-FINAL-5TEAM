@@ -15,6 +15,8 @@ from versions import validate_images
 HERE = Path(__file__).resolve().parent
 K8S = HERE.parents[1]
 sys.path.insert(0, str(K8S.parents[2] / 'data-pipeline/data06'))
+sys.path.insert(0, str(HERE.parent / 'argocd'))
+import airflow_policy
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
 
 RUN_MAP = 'redis-consumer-run'
@@ -146,6 +148,16 @@ def check_pod(name, rule, pod, maps, secrets):
     for cm in rule.get('configFrom', []):
         require(cm in maps and any(s.get('configMapRef') == {'name': cm} for s in sources),
                 f'{name}: missing ConfigMap {cm}')
+    if name in ('airflow', 'airflow-task-template'):
+        for component in containers + pod.get('initContainers', []):
+            direct = {item['name']: item for item in component.get('env', [])}
+            require(not {'ML_REQUIRE_CUTOFF_MANIFESTS', 'ML_SHARED_QUALITY_CHECKER_ROOT'} & direct.keys(),
+                    'Airflow: explicit env shadows training policy')
+            if name == 'airflow-task-template' and component['name'] == 'base':
+                require(direct.get('ML_TRAINING_GIT_COMMIT') == {'name': 'ML_TRAINING_GIT_COMMIT', 'value': ''},
+                        'Airflow: use the release commit in the worker template')
+            else:
+                require('ML_TRAINING_GIT_COMMIT' not in direct, 'Airflow: explicit env shadows release commit')
     if name == 'airflow':
         for component in containers + pod['initContainers']:
             require(component['envFrom'] == sources, 'airflow: inconsistent service inputs')
@@ -180,6 +192,29 @@ def check_app(name, values, pod):
     require(hashlib.sha256(content).hexdigest() == expected, 'legacy selection SHA-256 mismatch')
 
 
+def check_worker_bindings(kustomization):
+    # The Jenkins plan pod has Python but no kubectl. Check all three release
+    # bindings here as well as checking the rendered resources in local tests.
+    base = r'data.pod_template_file\.yaml.spec.containers.[name=base]'
+    expected = {
+        ('airflow-config', 'data.ML_TRAINING_GIT_COMMIT'): 'data.gitCommit',
+        ('airflow-executor', base + '.image'): 'data.image',
+        ('airflow-executor', base + '.env.[name=ML_TRAINING_GIT_COMMIT].value'): 'data.gitCommit',
+    }
+    found = set()
+    for binding in kustomization.get('replacements', []):
+        for target in binding['targets']:
+            for path in target['fieldPaths']:
+                key = (target['select'].get('name'), path)
+                if key not in expected:
+                    continue
+                require(key not in found and target['select']['kind'] == 'ConfigMap' and binding['source'] == {
+                    'kind': 'ConfigMap', 'name': 'airflow-worker-release', 'fieldPath': expected[key]
+                }, 'Airflow: wrong worker release source')
+                found.add(key)
+    require(found == set(expected), 'Airflow: missing worker image or commit binding')
+
+
 def check_airflow(maps):
     release = maps['airflow-worker-release']
     commit = release['gitCommit']
@@ -188,6 +223,10 @@ def check_airflow(maps):
         release['image']), 'Airflow worker image and gitCommit differ')
     require(maps['airflow-training'].get('ML_REQUIRE_CUTOFF_MANIFESTS') == '1',
             'Airflow: cutoff input manifests are required')
+    require(maps['airflow-training'].get('ML_SHARED_QUALITY_CHECKER_ROOT') == '/opt/mlo/data-pipeline',
+            'Airflow: use the quality checker bundled in the image')
+    require(maps['airflow-config'].get('ML_TRAINING_GIT_COMMIT') == '',
+            'Airflow: let the worker release supply the training Git commit')
     require(maps['airflow-control-config']['AIRFLOW__CORE__EXECUTOR'] == 'KubernetesExecutor',
             'Airflow executor')
     for key in ('MODEL_BUCKET', 'MODEL_PREFIX', 'MODEL_VERSION_API', 'AWS_ENDPOINT_URL_S3'):
@@ -223,8 +262,15 @@ def check(group, run=None, inventory=None):
                     cm = doc['metadata']['name']
                     maps[cm] = public_values(doc['data'], cm)
         check_airflow(maps)
+        check_worker_bindings(read(K8S / 'airflow/kustomization.yaml'))
     if group != 'pipeline':
-        source = read(K8S / f'ci-cd/argocd/apps/{group}.yaml')['spec']['source']
+        spec = read(K8S / f'ci-cd/argocd/apps/{group}.yaml')['spec']
+        if group == 'airflow':
+            try:
+                airflow_policy.check_application(spec)
+            except airflow_policy.PolicyError as exc:
+                raise ConfigError(str(exc)) from exc
+        source = spec['source']
         require(source['targetRevision'] == 'dev' and source['path'] == f'infra/srcs/kubernetes/{group}',
                 f'{group}: wrong Argo CD source')
 

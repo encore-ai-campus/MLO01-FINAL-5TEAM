@@ -55,6 +55,8 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/image_release.py resolve frontend --c
 
 후보의 대상과 커밋, 저장소와 역할, 64자리 SHA-256을 검사한다. CI가 게시한 `태그@sha256:…`를 그대로 전달하며 태그만 있는 입력은 거절한다. 직접 주소를 넘기는 `deploy-image.sh <Application> <전체 이미지 주소>` 방식은 후보 파일과 커밋을 대조할 수 없으므로 검증된 기록을 사용한다.
 
+ML 배포는 [Airflow 동기화 범위](config/README.md#airflow-동기화-범위)를 먼저 확인한다. 기존 비교 예외와 중복 패치가 남아 있으면 해당 릴리스는 중단된다.
+
 CD 에이전트에는 Python 3과 SSH 클라이언트가 필요하다. Application의 `dev` 원본과 리소스 버전을 확인한 뒤 Kustomize 패치를 변경한다. 프론트·백엔드는 기존에 같은 역할에 지정된 이미지 재정의 한 건만 함께 제거한다. 중복되거나 형식이 다르면 중단한다. 컨테이너 순서가 바뀌면 이름 검사에서 렌더링이 실패하므로 [패치 대상](argocd/image_release.py)도 함께 갱신한다.
 
 배포 전에 기존 이미지와 커밋을 기록한다. 배포 후에는 Jenkins 로그의 커밋과 게시 태그, 아래 조회 결과, 웹 `/store/`와 추천 API 응답을 대조한다.

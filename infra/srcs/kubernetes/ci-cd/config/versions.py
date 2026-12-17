@@ -105,6 +105,27 @@ def compare_job(name, refs, snapshot):
     return latest.split('/')[-1]
 
 
+def airflow_override_warnings(app):
+    """Saved audit data includes selectors and patch paths, not the patch bodies."""
+    from airflow_policy import PolicyError, check_ignore_rules, check_paths, protected_map
+
+    if not app:
+        return ['Airflow Application was not captured']
+    warnings = []
+    try:
+        check_ignore_rules(app.get('ignore'), app.get('syncOptions'))
+    except PolicyError as exc:
+        warnings.append(str(exc))
+    for patch in app.get('patches', []):
+        target = patch.get('target') or {}
+        try:
+            if protected_map(target):
+                check_paths(target['name'], patch['paths'])
+        except PolicyError:
+            warnings.append('Review ConfigMap patch for ' + target.get('name', 'unspecified target'))
+    return warnings
+
+
 def compare_worker(config, snapshot):
     release = config['airflow-worker-release']
     inventory = snapshot['inventory']
@@ -116,7 +137,7 @@ def compare_worker(config, snapshot):
         raise ValueError('Airflow: worker release, executor, commit or cutoff policy differs')
 
 
-def compare_bindings(patches, snapshot):
+def compare_bindings(patches, snapshot, *, absent_optional=()):
     """Compare the historical component separately from the deployable defaults."""
     inventory = snapshot['inventory']
     workloads = {key.split('/')[-1]: spec for key, spec in inventory.items()
@@ -159,6 +180,13 @@ def compare_bindings(patches, snapshot):
                     observed = old['env'][entry['name']]['configMapKeyRef']
                     if any(ref[k] != observed[k] for k in ('name', 'key')) or ref.get('optional'):
                         raise ValueError(f'{name}: different run ConfigMap reference')
+    # The snapshot can predate a service's optional manifest. Keep its code
+    # mounts visible, without claiming they were checked against a local file.
+    for name in sorted(absent_optional):
+        external = {entry for entry in code if entry[0] == name}
+        if external:
+            print(name, 'snapshot only, optional manifest missing. Unverified code mounts:', len(external))
+            code -= external
     if code != bound:
         raise ValueError('Python ConfigMap bindings differ from the comparison component')
     return sorted({name for name, _, _ in code})
@@ -176,9 +204,12 @@ def main():
         refs = {c['name']: c['image'] for c in tunnel['containers']}
         print('cloudflared matching pods', compare_deployment('cloudflared', refs, snapshot))
     groups = check.read(check.HERE / 'contracts.yaml')['groups']
+    absent_optional = set()
     for group, rules in groups.items():
         check.check(group)
-        for name, rule in check.active_workloads(rules):
+        active = dict(check.active_workloads(rules))
+        absent_optional.update(rules.keys() - active.keys())
+        for name, rule in active.items():
             if name == 'airflow-task-template':
                 continue
             pod = check.workload(name, rule)
@@ -192,9 +223,13 @@ def main():
         config = {d['metadata']['name']: d['data'] for path in ('components.yaml', 'worker-release.yaml')
                   for d in check.documents(K8S / 'airflow' / path) if d['kind'] == 'ConfigMap'}
         compare_worker(config, snapshot)
-        print('Airflow release and cutoff policy match', snapshot['start'])
+        print('Airflow release and cutoff values match', snapshot['start'])
+        app = snapshot['inventory'].get('argocd/Application/airflow')
+        for warning in airflow_override_warnings(app):
+            print('Airflow snapshot review:', warning)
         patches = check.documents(check.HERE / 'observed-20261217/bindings.yaml')
-        print('Code overrides in comparison component only:', ', '.join(compare_bindings(patches, snapshot)))
+        matched = compare_bindings(patches, snapshot, absent_optional=absent_optional)
+        print('Code overrides in comparison component only:', ', '.join(matched))
     print('Image references verified. Runtime overrides and deployment health require a separate review.')
 
 

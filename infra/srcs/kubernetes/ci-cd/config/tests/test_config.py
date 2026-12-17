@@ -33,6 +33,64 @@ class ContractTests(unittest.TestCase):
             with self.subTest(group=group):
                 check.check(group, inventory=inventory)
 
+    def test_airflow_preserves_only_replay_storage_and_approved_inputs(self):
+        app = check.read(HERE.parent / 'argocd/apps/airflow.yaml')
+        rules = app['spec']['ignoreDifferences']
+        self.assertEqual({r['name']: set(r['jsonPointers']) for r in rules}, {
+            'airflow-config': {'/data/ML_RETRAINING_OUTPUT_ROOT'},
+            'airflow-training': {
+                '/data/REPLAY_RUN_ID', '/data/REPLAY_FIRST_CUTOFF_UTC', '/data/REPLAY_INTERVAL_HOURS',
+                '/data/ML_RECOMMENDATION_INPUT_MANIFEST', '/data/ML_RECOMMENDATION_INPUT_SHA256',
+                '/data/ML_CONVERSION_RUN_SPEC', '/data/ML_CONVERSION_SAMPLES',
+                '/data/ML_CONVERSION_SNAPSHOT', '/data/ML_CONVERSION_SPEC_SHA256',
+                '/data/MLFLOW_EXPERIMENT_ID',
+            },
+        })
+
+    def test_airflow_ci_rejects_unsafe_ignore_rules(self):
+        path = HERE.parent / 'argocd/apps/airflow.yaml'
+        read = check.read
+        for change in (
+            lambda s: s['ignoreDifferences'][0]['jsonPointers'].append('/data/ML_TRAINING_GIT_COMMIT'),
+            lambda s: s['ignoreDifferences'][1]['jsonPointers'].remove('/data/REPLAY_RUN_ID'),
+            lambda s: s['ignoreDifferences'][1].update(jsonPointers=['/data']),
+            lambda s: s['ignoreDifferences'][1].update(namespace='other'),
+            lambda s: s['ignoreDifferences'][1].update(jqPathExpressions=['.data']),
+            lambda s: s['ignoreDifferences'].append({'kind': '*', 'group': '*'}),
+            lambda s: s.pop('syncPolicy'),
+            lambda s: s['syncPolicy']['syncOptions'].append('RespectIgnoreDifferences=false'),
+        ):
+            app = read(path)
+            change(app['spec'])
+            with self.subTest(change=change), patch.object(
+                    check, 'read', side_effect=lambda file: app if file == path else read(file)), \
+                    self.assertRaisesRegex(check.ConfigError, 'Airflow'):
+                check.check('airflow')
+
+    def test_missing_or_redirected_commit_binding_fails_without_kubectl(self):
+        path = check.K8S / 'airflow/kustomization.yaml'
+        for bad in ('missing', 'redirected', 'duplicate'):
+            config = check.read(path)
+            commit = next(r for r in config['replacements'] if r['source']['fieldPath'] == 'data.gitCommit')
+            if bad == 'missing':
+                commit['targets'].pop()
+            elif bad == 'redirected':
+                commit['source']['name'] = 'old-release'
+            else:
+                commit['targets'].append(commit['targets'][0])
+            with self.subTest(bad=bad), self.assertRaisesRegex(check.ConfigError, 'Airflow'):
+                check.check_worker_bindings(config)
+
+    def test_explicit_env_cannot_disable_worker_policy(self):
+        contract = check.read(HERE / 'contracts.yaml')
+        name = 'airflow-task-template'
+        rule = contract['groups']['airflow'][name]
+        pod = check.workload(name, rule)
+        pod['containers'][0]['env'].append({'name': 'ML_REQUIRE_CUTOFF_MANIFESTS', 'value': '0'})
+        maps = {'airflow-config': {}, 'airflow-training': {}}
+        with self.assertRaisesRegex(check.ConfigError, 'shadows training policy'):
+            check.check_pod(name, rule, pod, maps, contract['secrets'])
+
     def test_missing_secret_key(self):
         keys = check.read(HERE / 'contracts.yaml')['secrets']
         keys['frontend-env'].remove('POSTGRES_PASSWORD')
@@ -172,10 +230,12 @@ class ReleaseTests(unittest.TestCase):
         self.source = self.app['spec']['source']
         self.release = release_patch(self.app, self.image)[1]['value']['patches'][0]
         self.patches = [
-            {'target': {'kind': 'ConfigMap', 'name': 'airflow-executor'}, 'patch': 'template'},
+            {'target': {'kind': 'ConfigMap', 'name': 'airflow-executor'},
+             'patch': json.dumps([{'op': 'add', 'path': '/metadata/labels/team', 'value': 'ml'}])},
             {'target': {'kind': 'Deployment', 'name': 'airflow'}, 'patch': 'controller'},
             self.release,
-            {'target': {'kind': 'ConfigMap', 'name': 'airflow-training'}, 'patch': 'training'},
+            {'target': {'kind': 'ConfigMap', 'name': 'airflow-training'},
+             'patch': json.dumps([{'op': 'replace', 'path': '/data/REPLAY_RUN_ID', 'value': 'demo'}])},
         ]
         self.source['kustomize'] = {'patches': self.patches}
 
@@ -261,6 +321,10 @@ class RenderTests(unittest.TestCase):
         template = yaml.safe_load(docs['ConfigMap/airflow-executor']['data']['pod_template_file.yaml'])
         worker = template['spec']['containers'][0]
         self.assertEqual(worker['image'], release['image'])
+        self.assertEqual(docs['ConfigMap/airflow-config']['data']['ML_TRAINING_GIT_COMMIT'], release['gitCommit'])
+        training = docs['ConfigMap/airflow-training']['data']
+        self.assertEqual(training['ML_REQUIRE_CUTOFF_MANIFESTS'], '1')
+        self.assertEqual(training['ML_SHARED_QUALITY_CHECKER_ROOT'], '/opt/mlo/data-pipeline')
         self.assertEqual(next(v['value'] for v in worker['env'] if v['name'] == 'ML_TRAINING_GIT_COMMIT'),
                          release['gitCommit'])
 

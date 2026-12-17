@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import sys
 
+import airflow_policy
+
 REPO = 'seonghyeonjo2/final-project'
 BASE = '/spec/source/kustomize'
 # Application -> CI image key, candidate target, tag commit length.
@@ -84,6 +86,7 @@ def application_patch(app, name, image):
             or source.get('repoURL') != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'):
         raise ValueError('unexpected application source')
     if name == 'airflow':
+        airflow_policy.check_application(app['spec'])
         # The metadata probe runs in the local cluster's default namespace.
         dest = app['spec']['destination']
         if (dest.get('server') != 'https://kubernetes.default.svc' or dest.get('namespace') != 'default'

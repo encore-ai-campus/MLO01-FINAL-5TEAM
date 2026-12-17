@@ -58,12 +58,31 @@ class ImageTests(unittest.TestCase):
         release = maps['airflow-worker-release']
         for obj, key, bad in ((release, 'gitCommit', '0' * 40),
                               (release, 'image', release['image'].split('@')[0]),
+                              (maps['airflow-config'], 'ML_TRAINING_GIT_COMMIT', 'f' * 40),
+                              (maps['airflow-training'], 'ML_SHARED_QUALITY_CHECKER_ROOT', '/tmp/old'),
                               (maps['airflow-training'], 'ML_REQUIRE_CUTOFF_MANIFESTS', '0')):
             original = obj[key]
             obj[key] = bad
             with self.subTest(key=key), self.assertRaises(check.ConfigError):
                 check.check_airflow(maps)
             obj[key] = original
+
+    def test_snapshot_flags_old_exclusions_and_patch_paths_separately(self):
+        spec = check.read(HERE.parent / 'argocd/apps/airflow.yaml')['spec']
+        app = {'ignore': spec['ignoreDifferences'], 'syncOptions': spec['syncPolicy']['syncOptions'],
+               'patches': [{'target': {'name': 'airflow-worker-release', 'kind': 'ConfigMap'},
+                            'paths': ['/data/image', '/data/gitCommit']},
+                           {'target': {'name': 'airflow', 'kind': 'Deployment'},
+                            'paths': ['/spec/template/spec/containers/0/image']}]}
+        self.assertEqual(versions.airflow_override_warnings(app), [])
+        app['ignore'][0]['jsonPointers'].append('/data/ML_TRAINING_GIT_COMMIT')
+        for name, key in (('airflow-executor', 'pod_template_file.yaml'),
+                          ('airflow-training', 'ML_REQUIRE_CUTOFF_MANIFESTS')):
+            app['patches'].append({'target': {'kind': 'ConfigMap', 'name': name}, 'paths': ['/data/' + key]})
+        warnings = versions.airflow_override_warnings(app)
+        self.assertEqual(len(warnings), 3)
+        for clue in ('ignoreDifferences', 'airflow-executor', 'airflow-training'):
+            self.assertIn(clue, ' '.join(warnings))
 
     def test_each_replica_is_required(self):
         name = 'backend'
@@ -85,6 +104,20 @@ class ImageTests(unittest.TestCase):
         snapshot = {'inventory': {prefix + 'b': {'containers': {'producer': {'image': IMAGE_ID}}}},
                     'status': {prefix + k: {'completionTime': k, 'succeeded': k != 'c'} for k in 'abc'}}
         self.assertEqual(versions.compare_job('event-replay', {'producer': IMAGE}, snapshot), 'event-replay-b')
+
+    def test_snapshot_only_feedback_is_reported_until_its_manifest_exists(self):
+        from unittest.mock import patch
+
+        name = 'feedback-bronze-1216'
+        snapshot = {'inventory': {
+            'default/Deployment/' + name: {'volumes': {'source': {'name': 'feedback-code'}}},
+            'default/ConfigMap/feedback-code': {'keys': ['feedback.py']},
+        }}
+        with patch('builtins.print') as report:
+            self.assertEqual(versions.compare_bindings([], snapshot, absent_optional={name}), [])
+            report.assert_called_once_with(name, 'snapshot only, optional manifest missing. Unverified code mounts:', 1)
+        with self.assertRaisesRegex(ValueError, 'bindings'):
+            versions.compare_bindings([], snapshot)
 
     def test_code_mount_must_be_immutable_and_match(self):
         patch = check.documents(COMPONENT / 'bindings.yaml')[0]

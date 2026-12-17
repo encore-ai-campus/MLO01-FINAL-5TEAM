@@ -6,7 +6,7 @@
 
 - [통합 CI의 이미지 선택 규칙](../../../infra/srcs/kubernetes/ci-cd/dispatcher/README.md#일-배치-제어-이미지)에 따라 일 배치 제어 파드와 학습 파드를 구분한다. `close_day`는 `airflow-task-release`의 전용 템플릿이 필요하다. 스케줄러에서 파일을 확인한 다음 새 DAG를 활성화한다.
 - `trigger_training`과 재학습 태스크는 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)의 학습 이미지와 전체 커밋을 사용한다. 학습 중에는 교체하지 않는다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)에는 DAG 구성과 품질 검사에 필요한 파일만 포함한다. 각 이미지의 digest를 확인하고 기존 태그를 덮어쓰지 않는다.
-- 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. 초기값 0은 기존 고정 입력용이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
+- 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. Git 기본값은 1이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
 
 ```yaml
 REPLAY_RUN_ID: "october-synthetic"
@@ -18,7 +18,7 @@ ML_REQUIRE_CUTOFF_MANIFESTS: "1"
 첫 마감은 ML 담당자가 정한 UTC 시각이다. 예를 들어 01시에 시작해 간격을 6으로 정하면 01시, 07시, 13시, 19시 순으로 확인한다. 현재 ML 정책 T-RET-07의 시연 최소 간격은 6시간이다. 간격을 지정해도 모델 평가 기간은 바뀌지 않는다. 새 재생에는 고유 ID를 사용한다. 기존 실행 중에는 마감 설정을 바꾸지 않는다.
 
 - 재생 생산자는 `--remote-control`로 시작하고 날짜 경계에서 대기하게 둔다. `--no-day-pause`를 함께 사용하지 않는다. `frontend-env/REDIS_URL`이 가리키는 재생 Redis와 `MODEL_BUCKET`의 일 배치 품질 보고서 읽기 권한을 확인한다.
-- [Argo CD 설정](../../../infra/srcs/kubernetes/ci-cd/argocd/apps/airflow.yaml)은 기존 클러스터의 위 네 값을 동기화에서 제외한다. 실제 값을 클러스터에서 확인한다. 새 배포 시에는 [Kustomize 설정](../../../infra/srcs/kubernetes/airflow/kustomization.yaml)으로 `airflow-dag`를 생성하고 기존 단일 파일 마운트를 디렉터리 마운트로 전환한다. `.airflowignore`는 Kubernetes의 `..data`와 버전 디렉터리를 제외한다.
+- [Argo CD 설정](../../../infra/srcs/kubernetes/ci-cd/argocd/apps/airflow.yaml)은 기존 재생 ID·첫 마감·간격을 보존한다. 마감 검증 여부는 [Git에서 관리](../../../infra/srcs/kubernetes/ci-cd/config/README.md#airflow-동기화-범위)하므로 `ML_REQUIRE_CUTOFF_MANIFESTS=1`이 적용됐는지 확인한다. 새 배포 시에는 [Kustomize 설정](../../../infra/srcs/kubernetes/airflow/kustomization.yaml)으로 `airflow-dag`를 생성하고 기존 단일 파일 마운트를 디렉터리 마운트로 전환한다. `.airflowignore`는 Kubernetes의 `..data`와 버전 디렉터리를 제외한다.
 - VM의 286번 실행기와 SSH 연결을 준비하고 세 DAG의 파싱 결과를 확인한다. 공통 재학습 DAG를 먼저 활성화하고 재생 자동 실행 DAG를 마지막에 활성화한다.
 
 ## 일 배치와 재개

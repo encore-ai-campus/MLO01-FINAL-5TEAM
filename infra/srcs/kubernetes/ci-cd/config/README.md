@@ -48,6 +48,30 @@ python infra/srcs/kubernetes/ci-cd/config/check.py pipeline --run-config run.yam
 
 패치는 실행 설정 참조만 바꾼다. 세 출력은 동일한 설정 파일에서 생성하고 각각 대상 overlay의 patches로 검토한다. 기존 체크포인트, 복구 CronJob, 전용 이미지와 리소스 옵션을 대조한 뒤 전환한다. 실행 중인 드라이버를 중복 기동하거나 재생 Job을 재생성하지 않는다. [기존 nov-full 전용 설정](../../overlays/spark-nov-full/README.md)은 별도 경로로 유지한다.
 
+## Airflow 동기화 범위
+
+[Airflow Application](../argocd/apps/airflow.yaml)의 `ignoreDifferences`는 기존 ConfigMap의 실행별 입력 11개에만 적용한다.
+`RespectIgnoreDifferences=true`를 유지한다. 처음 생성하는 ConfigMap에는 보존할 기존 값이 없으므로, 재생 ID·마감 시각·간격과 입력 경로를 준비한 뒤 DAG를 활성화한다.
+
+| 관리 주체 | 항목 | 확인 기준 |
+| --- | --- | --- |
+| 학습 릴리스 | `ML_TRAINING_GIT_COMMIT` | [학습 릴리스](../../airflow/worker-release.yaml)의 `gitCommit`을 Kustomize가 `airflow-config`와 학습 파드에 주입한다. 이미지의 전체 커밋과 일치해야 한다. |
+| Git | `ML_REQUIRE_CUTOFF_MANIFESTS`, `ML_SHARED_QUALITY_CHECKER_ROOT` | [학습 설정](../../airflow/components.yaml)에서 각각 `1`과 `/opt/mlo/data-pipeline`을 사용한다. |
+| 실행 환경 | `ML_RETRAINING_OUTPUT_ROOT` | 공유 볼륨의 기존 출력 경로를 유지한다. |
+| 재생 담당자 | `REPLAY_RUN_ID`, `REPLAY_FIRST_CUTOFF_UTC`, `REPLAY_INTERVAL_HOURS` | 같은 재생을 이어갈 때 세 값을 보존한다. |
+| 모델·실험 담당자 | 추천 입력 경로·SHA-256, 구매 전환 명세·샘플·스냅샷·SHA-256, `MLFLOW_EXPERIMENT_ID` | 기존 승인 입력과 실험 ID를 보존한다. 마감별 입력 검사는 계속 수행한다. |
+
+[공통 검사기](../argocd/airflow_policy.py)는 CI에서 Git의 Application을, ML 배포 시에는 Argo CD에서 읽은 Application을 검사한다.
+기존 규칙이 다르거나 설정 패치가 학습 정책이나 파드 템플릿을 덮으면 ML 릴리스 패치와 동기화 전에 중단한다. 설정을 자동 삭제하지 않는다.
+이 세 ConfigMap에 별도 패치가 필요하면 명시적인 이름과 JSON Patch를 사용한다. 허용되는 변경은 위의 실행별 값과 개별 라벨·주석이다.
+
+### 기존 설치를 전환할 때
+
+1. 기존 Application의 비교 예외와 Kustomize 패치 원문, 실행별 입력을 보관한다. 공유 저장소 경로가 유효한지 확인한다.
+2. `airflow-executor`의 `pod_template_file.yaml` 전체 패치에서 필요한 마운트·리소스가 Git에 반영됐는지 대조한다. `airflow-training`의 마감 검증 패치도 비교한다. 같은 값이어도 중복 패치는 이후 Git 변경을 가릴 수 있다.
+3. 재생·학습 작업이 안전하게 끝난 뒤 충돌하는 패치만 별도로 정리한다. 컨트롤러 이미지와 학습 릴리스 패치를 일괄 삭제하지 않는다. [일 배치 전용 템플릿](../dispatcher/README.md#일-배치-제어-이미지)도 먼저 준비한다.
+4. Application 자체에 새 규칙을 반영하고 동기화 전에 예상 차이를 확인한다. 기존 실행 입력이 보존되고 학습 릴리스·ConfigMap·실행 템플릿의 커밋이 일치해야 한다. 이미 실행 중인 파드의 환경변수는 ConfigMap 갱신만으로 바뀌지 않는다.
+
 ## 별도 CD에서 Airflow 학습 이미지 변경
 
 CI는 배포 후보를 저장하고 종료한다. 아래 내용은 별도 배포 단계에서 사용한다.

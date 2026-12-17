@@ -58,4 +58,8 @@ python -m unittest discover -s infra/srcs/kubernetes/ci-cd/config/tests
 python infra/srcs/kubernetes/ci-cd/config/versions.py --snapshot outputs/audit338-20261217-1726/live.json
 ```
 
+`Airflow snapshot review`는 [현재 동기화 기준](README.md#airflow-동기화-범위)과 과거 점검 기록의 차이를 표시한다. 12월 17일 기록은 학습 이미지와 마감 검사 값이 같아도 예전 비교 예외, `airflow-executor`의 전체 파드 템플릿 패치, `airflow-training`의 마감 검증 패치가 남아 있었다. 기록에는 패치 대상과 경로만 있어 기존 패치 원문은 전환 전에 별도로 검토한다.
+
+`snapshot only`는 해당 선택적 배포 파일이 체크아웃한 커밋에 없어 검사하지 못한 코드 마운트다. #343 배포 파일이 없을 때 `feedback-bronze-1216`의 3개 마운트가 여기에 해당한다. 파일이 포함되면 일반 서비스와 같은 기준으로 대조한다.
+
 검사는 클러스터와 통신하지 않는다. 스냅샷의 `inventory`에서 워크로드, ConfigMap 참조와 버전을 읽고 `status`에서 파드별 준비 상태와 이미지 ID, Job 성공 시각을 확인한다. 새 릴리스에서 기존 점검 기록과 차이가 생기면 새 기록과 변경 사유를 검토한다. Jenkins가 Argo CD에 지정하는 이미지 재정의는 Git 기본값보다 우선할 수 있다.
