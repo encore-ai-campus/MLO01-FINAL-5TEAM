@@ -18,6 +18,17 @@ def validate_serving_limits(policy):
         raise ValueError('Serving requires at most 100 candidates and 10 recommendations')
 
 
+def has_display_price(price):
+    """Check the numeric catalog price already selected at the replay read time."""
+    from math import isfinite
+
+    return type(price) in (int, float) and price > 0 and isfinite(price)
+
+
+def priced_items(ordered_ids, catalog):
+    return [product for product in ordered_ids if has_display_price(catalog.get(product, {}).get('price'))]
+
+
 def item_reason(sources):
     # Prefer the most direct observed source when an item entered by several paths.
     for source, reason in (
@@ -67,7 +78,7 @@ def request_team_candidates(state, event, neighbors, weights, *, prior_interest:
 
 
 def rank_team_request(state, event, relations, *, mode='rules', rec_model_version, ranker_version=None,
-                      booster=None, personalized_only=False, **request_inputs):
+                      booster=None, personalized_only=False, inspect_display_order=None, **request_inputs):
     """Rank against one pinned relation reader and report the loaded versions."""
     if not isinstance(rec_model_version, str) or not rec_model_version.strip():
         raise ValueError('A pinned recommendation bundle version is required')
@@ -75,6 +86,8 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
         raise ValueError('A pinned relation version is required')
     if mode not in ('rules', 'hybrid'):
         raise ValueError('Unknown recommendation ranking mode')
+    if inspect_display_order is not None and (not personalized_only or not callable(inspect_display_order)):
+        raise ValueError('Inspect only the personalized pre-price order')
     if mode == 'hybrid':
         field, ranking_mode = 'demo_ranking_mode', 'protected_interest_then_lightgbm'
     else:
@@ -90,8 +103,7 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
         scores = hybrid_replay.score_hybrid(booster, query)
     else:
         scores = recent_scores(query)
-    # Keep the existing history, candidate generation and ranking. The screen
-    # removes only candidates without direct interest or positive relation evidence.
+    # Screen eligibility is applied after ranking, without changing the input matrix.
     evidence = {
         product: sorted({row['item_id'] for row in query['evidence'][product]
                          if row['contribution'] > 0})
@@ -105,8 +117,15 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
         personalization_sources[product] = sorted(sources)
     items = ranked_items(query, 'ranker', scores, k=len(query['items']))
     if personalized_only:
-        # Filter before the limit so popular filler cannot crowd out personal items.
-        items = [product for product in items if personalization_sources[product]]
+        # Use the pinned catalog, never the price of an earlier interest event.
+        # Take the limit only after both filters so later personal candidates can fill gaps.
+        if state.now > request_inputs['prior_interest'].as_of:
+            raise ValueError('Catalog observation follows the replay read time')
+        personal = [product for product in items if personalization_sources[product]]
+        items = priced_items(personal, state.metadata)
+        if inspect_display_order is not None:
+            # Local comparison only. Do not expose hidden candidates in the API response.
+            inspect_display_order(tuple(personal))
     items = items[:state.c['recommendation_limit']]
     return {
         'rec_model_version': rec_model_version, 'retriever_version': relations.version,

@@ -196,15 +196,24 @@
     return basis === "personalized" || basis === "product_relations";
   }
 
-  function hasPersonalizedEvidence(basis, item) {
+  function personalSource(basis, item) {
     const related = Array.isArray(item?.related_product_ids) &&
       item.related_product_ids.some(seed => productId.test(String(seed)));
     // Previously saved relation-only responses also carry genuine personal evidence.
-    if (basis === "product_relations") return related;
-    if (basis !== "personalized" || !Array.isArray(item?.personalization_sources)) return false;
-    return item.personalization_sources.some(source => source === "session_interest" ||
-      source === "prior_visit_interest" || (source === "cf" && related));
+    if (basis === "product_relations") return related ? "cf" : null;
+    if (basis !== "personalized" || !Array.isArray(item?.personalization_sources)) return null;
+    // Match the priority of ml.rec_model.inference.item_reason, independent of array order.
+    const sources = item.personalization_sources;
+    if (sources.includes("session_interest")) return "session_interest";
+    if (sources.includes("prior_visit_interest")) return "prior_visit_interest";
+    return related && sources.includes("cf") ? "cf" : null;
   }
+
+  const personalReasons = {
+    session_interest: "이번 세션에서 관심을 보인 상품",
+    prior_visit_interest: "이전 세션에서 관심을 보인 상품",
+    cf: "최근 관심 상품과 함께 관심받은 상품",
+  };
 
   // Only store display data. A browser cookie can span multiple judged sessions and replay runs.
   function previousList(scope, cards, meta) {
@@ -575,7 +584,7 @@
     updateRecentNavigation();
   }
 
-  function display(visit, cards, kind, requestId, meta = null, target = shelf) {
+  function display(visit, cards, kind, requestId, meta = null, target = shelf, reasons = null) {
     if (target === popularTarget && kind === "popular") {
       if (!visit.restoredPopular) rememberPopular(cards, meta);
       // A refresh with unchanged cards must not create a second exposure for the same visit.
@@ -594,6 +603,12 @@
       const impressionId = meta && meta.request_id ? uuid() : null;
       const card = { productId: id, position, impressionId, reported: false };
       const { li, link } = cardElements(row, target);
+      if (reasons?.has(id)) {
+        const reason = document.createElement("span");
+        reason.className = "shelf-card-reason";
+        reason.textContent = reasons.get(id);
+        li.append(reason);
+      }
       if (impressionId && data.clickUrl) {
         link.addEventListener("click", () => {
           if (!visit.current()) return;
@@ -648,10 +663,22 @@
     }
     const rows = new Map((result.items || []).map(item => [String(item.product_id ?? item.item_id), item]));
     const relatedShelf = !detailPage && !homePopular && !popular && result.is_fallback === false;
-    const cards = result.recommendations.map(String).filter(id => productId.test(id))
-      .filter(id => !relatedShelf || hasPersonalizedEvidence(result.recommendation_basis, rows.get(id)))
-      .map(id => displayCard({ ...rows.get(id), id })).filter(Boolean)
-      .filter(card => !homePopular || (Number.isFinite(card.price) && card.price > 0)).slice(0, 10);
+    // Keep explanations scoped to this response, out of saved lists and feedback.
+    const reasons = new Map();
+    const cards = [];
+    for (const id of result.recommendations.map(String)) {
+      if (!productId.test(id)) continue;
+      const item = rows.get(id);
+      if (relatedShelf) {
+        const source = personalSource(result.recommendation_basis, item);
+        if (!source) continue;
+        if (homePage && item.reason === personalReasons[source]) reasons.set(id, item.reason);
+      }
+      const card = displayCard({ ...item, id });
+      if (!card || (homePopular && !(card.price > 0))) continue;
+      cards.push(card);
+      if (cards.length === 10) break;
+    }
     if (relatedShelf && !cards.length) {
       display(visit, [], "updated", result.request_id, null, target);
       target.hidden = true;
@@ -670,7 +697,7 @@
       interest7d_as_of_at: result.interest7d_as_of_at ?? null,
     } : null;
     if (homePopular && meta) meta.is_fallback = true;
-    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target);
+    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target, reasons);
     if (!homePopular) displayRecent(result.recent_viewed_products, !popular && !result.is_fallback);
     if (result.status === "unavailable") shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";
     if (!detailPage && !popular && result.is_fallback === false && cards.length && scope && scope === result.session_scope) {

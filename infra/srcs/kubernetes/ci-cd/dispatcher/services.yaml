@@ -1,0 +1,233 @@
+# 저장소 루트 기준. 끝의 /는 디렉터리 전체, *는 한 경로 요소 안에서만 일치.
+# 여러 파이프라인에 일치하면 모두 선택한다. 한 이미지는 한 번만 빌드한다.
+pipelines:
+  frontend:
+    image: web
+    targets: [frontend, cart-worker]
+    sources:
+      - web/Dockerfile
+      - web/.dockerignore
+      - web/requirements.txt
+      - web/manage.py
+      - web/cartsite/
+      - web/store/
+      - web/static/
+      - web/templates/
+    checks:
+      - web/tests/
+      - web/compose.yaml
+      - web/.env.example
+      - data-pipeline/data08/
+      - web/pg_failover_test_support.py
+      - infra/srcs/kubernetes/ci-cd/frontend/
+      - infra/srcs/kubernetes/frontend/nginx-config.yaml
+
+  backend:
+    image: api
+    targets: [backend, conversion-request-worker]
+    sources:
+      - web/recommendation_api/
+      - data-pipeline/data06/online_features/
+      - data-pipeline/data06/redis_connection.py
+      - ml/rec_model/inference.py
+      - ml/rec_model/serving_selection.py
+    # team_model은 별도 커밋에 고정되어 있다. 현재 소스와의 호환성만 검사한다.
+    checks:
+      - web/pg_failover_test_support.py
+      - web/compose.recommendations.yaml
+      - web/.env.example
+      - ml/rec_model/
+      - ml/conversion_model/
+      - libs/features/
+      - data-pipeline/reco/
+      - data-pipeline/audit_2pct.py
+      - infra/srcs/kubernetes/ci-cd/backend/
+
+  ml:
+    image: ml-train
+    targets: [airflow-worker-release]
+    sources:
+      - infra/srcs/kubernetes/ci-cd/ml/Dockerfile
+      - ml/
+      - libs/
+      - scripts/
+      - data-pipeline/reco/
+      - data-pipeline/data06/redis_connection.py
+      - data-pipeline/audit_2pct.py
+      - data-pipeline/config*.json
+      - mlops/deploy/airflow/Dockerfile
+      - mlops/deploy/airflow/Dockerfile.dockerignore
+      - mlops/model_versions.py
+      - mlops/quality_publication.py
+      - mlops/replay_clock.py
+      - mlops/replay_training.py
+      - mlops/version_api.py
+    # Keep this list aligned with the explicit COPY inputs of Dockerfile.control.
+    shared: &airflow_shared
+      - infra/srcs/support/compatibility/
+      - mlops/retraining_dag.py
+      - ml/retraining/airflow_tasks.py
+      - ml/retraining/quality_inputs.py
+      - ml/retraining/resource_usage.py
+      - ml/retraining/steps.py
+      - ml/retraining/targets.json
+      - ml/retraining/parquet_quality.py
+      - data-pipeline/data09/daily_quality_batch.py
+      - data-pipeline/data09/quality_gate.py
+      - data-pipeline/data09/quality_summary.py
+      - data-pipeline/data09/events_contract.yaml
+      - data-pipeline/data09/required_event_checks.txt
+      - data-pipeline/data09/local-limits.json
+      - data-pipeline/data09/verify_tools.py
+      - data-pipeline/data06/event_schema.py
+    checks: [mlops/test_*.py, infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
+
+  # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
+  redis-consumer:
+    image: data06
+    targets: [redis-consumer, replay]
+    # Collectors share the consumer image but do not yet have managed deployments.
+    sources:
+      - data-pipeline/data09/exploration_collector.py
+      - data-pipeline/data09/bandit_counts.py
+      - data-pipeline/data09/recommendation_metrics.py
+      - infra/srcs/kubernetes/prometheus/redis_lag.py
+    shared: &data06
+      - data-pipeline/data06/
+      - data-pipeline/reco/replay*.py
+      - data-pipeline/reco/kafka_replay.py
+      - data-pipeline/reco/__init__.py
+      - data-pipeline/scripts/start*.sh
+      - libs/
+    checks: [data-pipeline/tests/]
+
+  spark:
+    image: spark-stream
+    targets: [spark, delta]
+    # Activate only after the deployment is part of the commit being built.
+    optional_targets:
+      feedback-bronze-1216: feedback/deployment.yaml
+    shared: *data06
+    sources:
+      - infra/srcs/kubernetes/delta/Dockerfile
+    checks: [data-pipeline/tests/, infra/srcs/kubernetes/delta/table-paths.patch, infra/srcs/kubernetes/feedback/]
+
+  spark-decision:
+    image: spark-decision
+    targets: [spark-nov-full]
+    sources:
+      - infra/srcs/kubernetes/overlays/spark-nov-full/.dockerignore
+      - infra/srcs/kubernetes/overlays/spark-nov-full/.gitattributes
+      - infra/srcs/kubernetes/overlays/spark-nov-full/Dockerfile
+      - infra/srcs/kubernetes/overlays/spark-nov-full/decision.patch
+      - infra/srcs/kubernetes/overlays/spark-nov-full/runtime.sha256
+      - infra/srcs/kubernetes/overlays/spark-nov-full/executor.yaml
+    checks: [infra/srcs/kubernetes/overlays/spark-nov-full/prepare_patch.py]
+
+  day-close:
+    image: daily-batch
+    targets: [day-close]
+    shared: *data06
+    sources:
+      - infra/srcs/kubernetes/delta/Dockerfile
+      - data-pipeline/data09/daily_quality_batch.py
+      - data-pipeline/data09/quality_gate.py
+      - data-pipeline/data09/quality_summary.py
+      - data-pipeline/data09/verify_tools.py
+      - data-pipeline/data09/events_contract.yaml
+      - data-pipeline/data09/required_event_checks.txt
+      - data-pipeline/data09/local-limits.json
+      - data-pipeline/data09/fallback_popularity.py
+      - data-pipeline/data09/publish_fallback_popularity.py
+      - data-pipeline/data06/completion_guard.py
+      - infra/srcs/kubernetes/day-close/Dockerfile
+      - infra/srcs/kubernetes/day-close/run.py
+    checks:
+      - data-pipeline/tests/
+      - data-pipeline/data09/
+      - mlops/deploy/day-close-286/
+      - infra/srcs/kubernetes/day-close/boundary_*.py
+      - infra/test/day_close_boundary_test.py
+
+  airflow:
+    image: airflow-control
+    targets: [airflow]
+    shared: *airflow_shared
+    sources:
+      - infra/srcs/kubernetes/airflow/Dockerfile.control
+      - infra/srcs/kubernetes/airflow/Dockerfile.control.dockerignore
+    checks:
+      - infra/srcs/kubernetes/airflow/Dockerfile
+      - mlops/checks/check_*.py
+      - mlops/checks/test_replay*.py
+      - mlops/deploy/airflow/
+      - infra/srcs/kubernetes/airflow/dags/
+
+  airflow-task:
+    image: airflow-task
+    targets: [airflow-task-release]
+    sources:
+      - infra/srcs/kubernetes/airflow/Dockerfile.task
+      - infra/srcs/kubernetes/airflow/Dockerfile.task.dockerignore
+      - infra/srcs/support/compatibility/
+      - mlops/replay_clock.py
+      - mlops/replay_daily.py
+      - ml/retraining/steps.py
+      - ml/retraining/targets.json
+      - data-pipeline/reco/__init__.py
+      - data-pipeline/reco/replay_redis.py
+      - data-pipeline/reco/replay_resume.py
+      - data-pipeline/data06/redis_connection.py
+    checks: [mlops/checks/test_replay_daily.py, infra/srcs/kubernetes/airflow/task/]
+
+  mlflow:
+    image: mlflow
+    targets: [mlflow]
+    sources: [mlops/deploy/mlflow/Dockerfile, mlops/deploy/mlflow/.dockerignore]
+    checks: [mlops/deploy/mlflow/, mlops/checks/mlflow_smoke.py]
+
+# 이미지 외의 배포 후보. 경로는 infra/srcs/kubernetes/ 기준이다.
+manifests:
+  frontend: [frontend/]
+  backend: [backend/]
+  cart-worker: [cart-worker/]
+  conversion-request-worker: [conversion-request-worker/]
+  redis-consumer: [redis-consumer/]
+  spark: [spark/]
+  spark-operator: [spark-operator/values.yaml]
+  spark-decision: [spark-operator/streaming/decision.yaml]
+  spark-delta: [spark-operator/streaming/delta.yaml]
+  spark-nov-full: [overlays/spark-nov-full/*.yaml]
+  delta: [delta/*.yaml]
+  feedback-bronze-1216: [feedback/*.yaml]
+  replay: [replay/]
+  day-close: [day-close/job.yaml, day-close/kustomization.yaml]
+  airflow: [airflow/*.yaml, airflow/dags/]
+  airflow-task-release: [airflow/task/]
+  mlflow: [mlflow/]
+  cloudflared: [cloudflared/]
+  discord-notifier: [discord-notifier/]
+  monitoring: [grafana/, prometheus/*.yaml, prometheus/*.yml, metrics-server/, process-exporter/]
+  onprem: [onprem/]
+  argocd: [ci-cd/argocd/*.yaml, ci-cd/argocd/apps/]
+  jenkins: [ci-cd/jenkins.yaml]
+
+# 배포 코드가 아닌 검증 전용 경로
+checks:
+  argocd:
+    - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
+    - infra/srcs/kubernetes/ci-cd/argocd/pending/
+    - infra/srcs/kubernetes/ci-cd/argocd/*.sh
+    - infra/srcs/kubernetes/ci-cd/argocd/*.py
+    - infra/srcs/kubernetes/ci-cd/argocd/.gitattributes
+  configuration: [infra/srcs/kubernetes/ci-cd/config/, infra/srcs/kubernetes/onprem/pipeline-config.yaml, infra/srcs/kubernetes/onprem/redis-consumer-run.yaml]
+  spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
+  data-pipeline: [data-pipeline/requirements*.txt, data-pipeline/experiments/, data-pipeline/scripts/feedback_backup/]
+  dispatcher: [infra/srcs/kubernetes/ci-cd/dispatcher/]
+  build: [infra/srcs/kubernetes/ci-cd/build/]
+  monitoring:
+    - web/monitoring/
+    - infra/srcs/kubernetes/prometheus/redis_lag.py
+    - infra/test/redis_lag_test.py
+  ansible: [infra/srcs/ansible/]
+  infrastructure: [infra/srcs/terraform/, infra/srcs/vm/, infra/srcs/support/nextcloud/, infra/srcs/support/rustfs/]

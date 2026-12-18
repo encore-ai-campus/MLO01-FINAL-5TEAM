@@ -65,6 +65,7 @@ services:
       <<: *model-environment
       MLO_TRAINING_WORKER: mlops.checks.check_airflow:CheckWorker
       MODEL_VERSION_API: http://api:8000
+      MODEL_VERSION_TOKEN_FILE: /run/configs/local-api-token
       AIRFLOW__CORE__DAGS_FOLDER: /tmp/team-dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
@@ -73,4 +74,12 @@ services:
     working_dir: /work
     volumes:
       - ../..:/work:ro
+    configs:
+      - source: local-api-token
+        target: /run/configs/local-api-token
     command: ["python", "-m", "mlops.checks.check_airflow", "start"]
+
+configs:
+  # The disposable version API ignores auth. Never mount a team credential in this fixture.
+  local-api-token:
+    content: local-version-test-only

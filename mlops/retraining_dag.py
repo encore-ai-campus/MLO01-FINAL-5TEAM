@@ -3,6 +3,7 @@ import math
 import os
 from time import monotonic, sleep
 from datetime import datetime, timezone
+from functools import cached_property
 from importlib import import_module
 
 from airflow.sdk import DAG, get_current_context, task
@@ -164,8 +165,8 @@ def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=Non
         def request():
             run = get_current_context()["dag_run"]
             spec = run.conf
-            if run.run_id != spec["run_id"]:
-                raise ValueError("Trigger the DAG with the frozen replay run ID")
+            if not isinstance(spec, dict) or run.run_id != spec.get("run_id"):
+                raise ValueError("The Airflow run ID must match the ML request's run_id")
             return spec
 
         @task
@@ -189,6 +190,24 @@ def shared_dag(training_worker, *, dag_id="common_model_retraining", targets=Non
     return dag
 
 
+class _TaskWorker:
+    """Resolve and reuse the worker only when a task calls a training method."""
+
+    def __init__(self, factory_path):
+        self.module, self.function = factory_path.split(":")
+        if not self.module or not self.function:
+            raise ValueError("Expected a training worker module:factory")
+
+    @cached_property
+    def instance(self):
+        return getattr(import_module(self.module), self.function)()
+
+    def __getattr__(self, method):
+        # Introspection and copying during DAG serialization must not load the trainer.
+        if method.startswith("_"):
+            raise AttributeError(method)
+        return getattr(self.instance, method)
+
+
 def configured_dag(factory_path):
-    module, function = factory_path.split(":")
-    return shared_dag(getattr(import_module(module), function)())
+    return shared_dag(_TaskWorker(factory_path))

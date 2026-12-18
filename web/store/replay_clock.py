@@ -1,5 +1,6 @@
 """화면과 행동 접수가 한 요청에서 같은 실행과 시각을 사용하도록 한다."""
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -67,6 +68,14 @@ def _read_current_clock(client) -> ReplayClock:
     except (RedisError, UnicodeError, ValueError, TypeError, OverflowError, OSError) as exc:
         reason = "redis_timeout" if isinstance(exc, RedisTimeoutError) else None
         raise ReplayClockUnavailable("현재 재생 상태를 읽을 수 없습니다.", failure_reason=reason) from exc
+
+    # Select the screen traffic clock independently from the background replayer.
+    # Default keeps the existing simulation behavior for unchanged deployments.
+    scope = os.environ.get("SCREEN_BEHAVIOR_SCOPE", "auto")
+    if scope not in {"auto", "live"}:
+        raise ReplayClockUnavailable("화면 행동 모드 설정이 올바르지 않습니다.")
+    if scope == "live":
+        return ReplayClock("no_replay", None, observed_at, observed_at)
 
     status = fields.get("status")
     if not fields or status == "no_replay":

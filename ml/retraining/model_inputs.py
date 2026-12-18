@@ -99,6 +99,8 @@ def model_run_inputs(request, audit, targets):
         checked_pair(request, audit=audit, targets=targets)
         verify_attempt(request, audit)
         return common
+    if "performance_input" in request:
+        raise ValueError("Performance-triggered runs require paired cutoff manifests")
     ref = configured_manifest(common["model"])
     if ref is None:
         return common

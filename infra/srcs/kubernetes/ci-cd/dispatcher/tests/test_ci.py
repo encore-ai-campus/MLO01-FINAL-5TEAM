@@ -1,0 +1,267 @@
+"""Exercise the dispatcher offline, including a stand-in for the Docker CLI."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import ci
+from checks import validate_files
+
+SHA = '1234567890' * 4
+DIGEST = 'sha256:' + 'b' * 64
+
+
+class Plans(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git('init', '-q')
+        self.base = self.commit('README.md')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
+                                        *args], cwd=self.repo, text=True).strip()
+
+    def commit(self, *files):
+        for name in files:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n', encoding='utf8')
+        self.git('add', '--', *files)
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def test_multiple_merges_use_previous_success_and_keep_exact_targets(self):
+        self.commit('web/store/views.py')
+        head = self.commit('web/recommendation_api/main.py')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(set(plan['tags']), {'frontend', 'backend'})
+        release = ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
+        self.assertEqual(release['commit'], head)
+        self.assertEqual(release['images']['api']['targets'], ['backend', 'conversion-request-worker'])
+        self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
+
+    def test_optional_feedback_follows_the_selected_commit_including_full_builds(self):
+        path = 'infra/srcs/kubernetes/feedback/deployment.yaml'
+        target = 'feedback-bronze-1216'
+        first = self.commit('data-pipeline/data06/feedback.py')
+        local_file = self.repo / path
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text('untracked', encoding='utf8')
+        for full in (False, True):
+            plan = ci.prepare(self.repo, self.base, first, full=full)
+            self.assertEqual(plan['cd_candidates']['images']['spark-stream'], ['spark', 'delta'])
+
+        merged = self.commit(path, 'infra/srcs/kubernetes/feedback/kustomization.yaml')
+        config_only = ci.prepare(self.repo, first, merged)
+        self.assertEqual(config_only['ci'], {'checks': ['spark'], 'builds': {},
+                                            'validate_manifests': [target]})
+        self.assertEqual(ci.candidate(config_only, {}, True)['manifests'], [target])
+
+        next_head = self.commit('data-pipeline/data06/feedback_storage.py')
+        # The committed tree is authoritative even with local files missing.
+        local_file.unlink()
+        for full in (False, True):
+            plan = ci.prepare(self.repo, merged, next_head, full=full)
+            result = ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
+            self.assertEqual(result['images']['spark-stream'], {
+                'image': f'{ci.REPO}:spark-stream-sha-{next_head[:7]}@{DIGEST}',
+                'targets': ['spark', 'delta', target],
+            })
+            self.assertNotIn(target, plan['ci']['builds'])
+            self.assertEqual(result['manifests'], [])
+
+        self.git('add', '-u', '--', path)
+        deleted = self.commit('data-pipeline/data06/stream.py')
+        plan = ci.prepare(self.repo, next_head, deleted)
+        self.assertEqual(plan['cd_candidates']['images']['spark-stream'], ['spark', 'delta'])
+        self.assertNotIn(target, plan['cd_candidates']['manifests'])
+
+    def test_missing_baseline_or_unknown_file_never_publishes(self):
+        head = self.commit('unmapped/new.py')
+        for base in (None, self.base):
+            plan = ci.prepare(self.repo, base, head, full=True)
+            self.assertEqual(set(plan['tags']), ci.PIPELINES)
+            self.assertTrue(plan['review_required'])
+            with self.assertRaises(ValueError):
+                ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
+
+    def test_daily_controller_has_its_own_image_and_minimal_pod(self):
+        head = self.commit('mlops/replay_daily.py')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(plan['ci']['builds'], {'airflow-task': 'airflow-task'})
+        result = ci.candidate(plan, {'airflow-task': DIGEST}, True)
+        release = ci.task_release(result)
+        self.assertEqual(release['metadata'], {'name': 'airflow-task-release', 'namespace': 'default'})
+        spec = yaml.safe_load(release['data']['daily-task.yaml'])['spec']
+        base, = spec['containers']
+        self.assertEqual(base['name'], 'base')
+        self.assertEqual(base['image'], f'{ci.REPO}:airflow-task-sha-{head[:7]}@{DIGEST}')
+        self.assertFalse(spec['automountServiceAccountToken'])
+        self.assertNotIn('envFrom', base)
+        self.assertNotIn('ML_TRAINING_GIT_COMMIT', str(spec))
+        self.assertNotIn('recommendation-token', str(spec))
+        self.assertNotIn('REC_POSTGRES_DSN', str(spec))
+        mounts = {v['name']: v for v in spec['volumes']}
+        self.assertEqual(mounts['dags']['configMap']['items'],
+                         [{'key': 'replay_automation.py', 'path': 'replay_automation.py'}])
+        configs = yaml.safe_load_all((HERE.parents[1] / 'airflow/components.yaml').read_bytes())
+        objects = {o['metadata']['name']: o for o in configs if o['kind'] in {'ConfigMap', 'Deployment'}}
+        for env in base['env']:
+            ref = env['valueFrom'].get('configMapKeyRef')
+            if ref:
+                self.assertIn(ref['key'], objects[ref['name']]['data'])
+        volumes = objects['airflow']['spec']['template']['spec']['volumes']
+        executor, = [v for v in volumes if v['name'] == 'executor']
+        ml, daily = [s['configMap'] for s in executor['projected']['sources']]
+        self.assertEqual(ml['name'], 'airflow-executor')
+        self.assertEqual(daily['name'], release['metadata']['name'])
+        self.assertEqual(daily['items'], [{'key': 'daily-task.yaml', 'path': 'daily-task.yaml'}])
+        entry = result['images']['airflow-task']
+        for wrong in [base['image'].replace('airflow-task-', 'ml-train-'),
+                      base['image'].split('@')[0], base['image'][:-1]]:
+            with patch.dict(entry, image=wrong), self.assertRaises(ValueError):
+                ci.task_release(result)
+        with patch.dict(entry, targets=['airflow-worker-release']), self.assertRaises(ValueError):
+            ci.task_release(result)
+
+    def test_replay_clock_is_shared_but_training_and_daily_logic_are_not(self):
+        head = self.commit('mlops/replay_clock.py')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(set(plan['tags']), {'airflow-task', 'ml'})
+        self.assertEqual(plan['cd_candidates']['images'], {
+            'airflow-task': ['airflow-task-release'], 'ml-train': ['airflow-worker-release']})
+        next_head = self.commit('mlops/replay_training.py')
+        self.assertEqual(set(ci.prepare(self.repo, head, next_head)['tags']), {'ml'})
+
+    def test_full_build_and_shared_ml_tag(self):
+        plan = ci.prepare(self.repo, self.base, self.base, full=True)
+        self.assertEqual(len(plan['tags']), 10)
+        self.assertEqual(plan['tags']['ml'], f'{ci.REPO}:ml-train-sha-{self.base}')
+        self.assertEqual(plan['cd_candidates']['images']['data06'], ['redis-consumer', 'replay'])
+
+    def test_docs_tests_and_yaml_do_not_build_or_use_credentials(self):
+        head = self.commit('guide.md', 'web/store/test_shop.py', 'infra/srcs/kubernetes/backend/deployment.yaml')
+        plan = ci.prepare(self.repo, self.base, head)
+        self.assertEqual(plan['tags'], {})
+        self.assertEqual(plan['ci']['checks'], ['frontend'])
+        self.assertEqual(ci.candidate(plan, {}, True)['manifests'], ['backend'])
+
+    def test_wrong_checkout_incomplete_or_malformed_receipts_block_release(self):
+        head = self.commit('web/store/cart.py')
+        with self.assertRaises(ValueError):
+            ci.prepare(self.repo, self.base, self.base)
+        plan = ci.prepare(self.repo, self.base, head)
+        for receipts in ({}, {'frontend': 'bad'}, {'ml': DIGEST}):
+            with self.assertRaises(ValueError):
+                ci.candidate(plan, receipts, True)
+        with self.assertRaises(ValueError):
+            ci.candidate(plan, {'frontend': DIGEST}, False)
+
+    def test_reject_invalid_manifest(self):
+        bad = self.repo / 'invalid.yaml'
+        bad.write_text('invalid: [', encoding='utf8')
+        with self.assertRaises(yaml.YAMLError):
+            validate_files([str(bad)])
+
+    def test_single_poller_and_no_deployment_access(self):
+        for job in ('frontend', 'backend', 'ml', 'dispatcher'):
+            text = (HERE.parent / job / 'Jenkinsfile').read_text(encoding='utf8')
+            self.assertEqual(text.count('pollSCM('), int(job == 'dispatcher'))
+            self.assertNotIn('deploy-image.sh', text)
+            self.assertNotIn('argocd-deploy', text)
+            self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
+        self.assertEqual(text.count('checkout scm'), 1)
+        self.assertIn('GIT_PREVIOUS_SUCCESSFUL_COMMIT', text)
+        self.assertIn("mode == 'normal'", text)
+        self.assertIn("revision.GIT_BRANCH == 'origin/dev'", text)
+        self.assertIn('publish = trusted &&', text)
+        self.assertLess(text.index('if (!trusted)'), text.index('dockerhub-pull'))
+        self.assertLess(text.index('build-image.sh'), text.index('dockerhub-push'))
+        self.assertLess(text.index('publish.sh'), text.index('ci.py collect'))
+        self.assertFalse(yaml.safe_load((HERE / 'plan-agent.yaml').read_text())['spec']['automountServiceAccountToken'])
+
+
+# The shell runs inside an isolated PATH. No real registry or Docker daemon is needed.
+FAKE = """#!/bin/sh
+set -eu
+echo "$1" >> trace
+case "$1" in
+  image)
+    case "$4" in
+      *Labels*) echo "$SHA" ;;
+      *RepoDigests*) echo "seonghyeonjo2/final-project@$DIGEST" ;;
+      *) if [ "$MODE" = conflict ] && [ -f pulled ]; then echo different; else echo tested; fi ;;
+    esac ;;
+  login) read -r secret || [ "$secret" = dummy ] ;;
+  pull)
+    if [ "$MODE" = missing ] && [ ! -f pushed ]; then echo 'manifest unknown' >&2; exit 1; fi
+    if [ "$MODE" = denied ]; then echo 'unauthorized' >&2; exit 1; fi
+    touch pulled ;;
+  push) touch pushed ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+class PublishTests(unittest.TestCase):
+    def attempt(self, mode, tag=None):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fake = root / 'docker'
+            fake.write_text(FAKE, encoding='utf8', newline='\n')
+            fake.chmod(0o700)
+            shutil.copyfile(HERE / 'publish.sh', root / 'publish.sh')
+            shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
+            result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
+                                      'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
+                                      'sh publish.sh "$TAG" "$SHA"'], cwd=root,
+                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=DIGEST,
+                                             DOCKERHUB_USERNAME='fixture', DOCKERHUB_TOKEN='dummy',
+                                             TAG=tag or f'{ci.REPO}:web-sha-{SHA[:7]}'),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 99)
+            self.assertNotIn('dummy', result.stdout + result.stderr)
+            trace = root / 'trace'
+            return result, trace.read_text().splitlines() if trace.exists() else []
+
+    def test_first_publish_and_read_back(self):
+        result, commands = self.attempt('missing')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), DIGEST)
+        self.assertEqual(commands.count('push'), 1)
+        self.assertEqual(commands.count('pull'), 2)
+
+    def test_existing_verified_image_is_reused(self):
+        result, commands = self.attempt('exists', f'{ci.REPO}:ml-train-sha-{SHA}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('push', commands)
+        self.assertEqual(result.stdout.strip(), DIGEST)
+
+    def test_wrong_image_or_auth_failure_never_pushes(self):
+        for mode in ('conflict', 'denied'):
+            result, commands = self.attempt(mode)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('pull', commands)
+            self.assertNotIn('push', commands)
+
+    def test_publish_daily_controller_receipt(self):
+        result, commands = self.attempt('missing', f'{ci.REPO}:airflow-task-sha-{SHA[:7]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), DIGEST)
+        self.assertEqual(commands.count('push'), 1)
+
+    def test_wrong_tag_blocked_before_login(self):
+        for tag in ('other/app:web-sha-1234567', f'{ci.REPO}:web-sha-7654321', f'{ci.REPO}:latest'):
+            result, commands = self.attempt('missing', tag)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(commands)

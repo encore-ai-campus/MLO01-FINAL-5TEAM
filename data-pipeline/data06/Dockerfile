@@ -11,7 +11,7 @@ RUN python3 -m pip install --no-cache-dir --target /opt/data06-python -r /opt/da
 RUN python3 -m pip install --no-cache-dir --no-deps --target /opt/data06-python delta-spark==4.4.1
 COPY data-pipeline/data06/ivy.xml /opt/data06/ivy.xml
 
-# Same connector versions as infra/srcs/kubernetes/delta/Dockerfile.
+# Shared by the Redis consumer, streaming, replay and daily batch images.
 # Resolve at build time so the runtime smoke test needs no external network.
 FROM runtime_base AS connectors
 RUN set -eu; \
@@ -28,7 +28,7 @@ RUN set -eu; \
         if ! ls "$SPARK_HOME/jars/$module"-[0-9]*.jar >/dev/null 2>&1; then cp "$jar" "/resolved/$filename"; fi; \
     done
 
-FROM runtime_base
+FROM runtime_base AS data_runtime
 COPY --from=connectors /resolved/ /opt/spark/jars/
 COPY data-pipeline/data06/ivy.xml data-pipeline/data06/event_schema.py data-pipeline/data06/stream.py data-pipeline/data06/refined.py data-pipeline/data06/spark_decision.py data-pipeline/data06/feedback.py data-pipeline/data06/recover_redis.py data-pipeline/data06/bootstrap_redis.py data-pipeline/data06/redis_contract.py data-pipeline/data06/redis_kafka.py data-pipeline/data06/recent_actions.py data-pipeline/data06/tool_kafka.py data-pipeline/data06/delta_contract.py data-pipeline/data06/feature_history.py data-pipeline/data06/october_price_bands.py /opt/data06/
 COPY data-pipeline/data06/online_features/__init__.py data-pipeline/data06/online_features/daily_interest.py data-pipeline/data06/online_features/interest.py data-pipeline/data06/online_features/interest_storage.py /opt/data06/online_features/
@@ -37,7 +37,7 @@ COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection
 COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
 COPY data-pipeline/data06/delta_paths.py /opt/data06/
-COPY data-pipeline/data06/feedback_storage.py /opt/data06/
+COPY data-pipeline/data06/feedback_storage.py data-pipeline/data06/migrate_feedback.py /opt/data06/
 COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
 COPY data-pipeline/data06/delta_memory.py data-pipeline/data06/spark_memory.py /opt/data06/
 COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
@@ -49,3 +49,7 @@ COPY data-pipeline/data06/verify_image_runtime.py /opt/data06/verify_image_runti
 RUN sed -i 's/\r$//' /opt/data06/scripts/*.sh && chmod 0755 /opt/data06/scripts/*.sh
 COPY data-pipeline/data06/web_analysis.py /opt/data06/
 ENV PYTHONDONTWRITEBYTECODE=1
+
+FROM data_runtime AS consumer
+COPY data-pipeline/data09/exploration_collector.py data-pipeline/data09/bandit_counts.py data-pipeline/data09/recommendation_metrics.py /opt/data09/
+COPY infra/srcs/kubernetes/prometheus/redis_lag.py /opt/monitoring/redis_lag.py

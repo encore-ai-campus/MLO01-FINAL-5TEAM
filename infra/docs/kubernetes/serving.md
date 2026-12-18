@@ -32,30 +32,21 @@ print(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": auth}}}))
 
 ## FastAPI 백엔드 배포
 
-FastAPI는 `web/recommendation_api`에서 빌드한 `seonghyeonjo2/final-project:api-v1`을 사용합니다. [백엔드 Deployment](../../srcs/kubernetes/backend/deployment.yaml)
+FastAPI는 `web/recommendation_api`에서 빌드한 API 이미지를 사용합니다. [백엔드 Deployment](../../srcs/kubernetes/backend/deployment.yaml)
 
 프론트와 같은 네임스페이스에 다음 입력을 준비합니다.
 
-- `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django는 기존 구성에서 `backend:80`, Envoy 구성에서 `127.0.0.1:8081`을 사용합니다.
+- `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django의 연결 주소는 프론트 Kustomize 설정의 `frontend-runtime`에서 관리합니다. Envoy 구성은 `127.0.0.1:8081`을 사용합니다.
 - `backend-env` Secret에 실제 `REC_FEATURE_REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `CONVERSION_DATABASE_DSN`을 설정합니다. 추천 모델 묶음을 사용할 때는 `REC_BUNDLE_BUCKET`, `REC_CURRENT_KEY`, `REC_RELATION_DSN`을 함께 설정하고 객체 저장소 접근 권한을 제공합니다.
-- FastAPI는 구매 전환 모델을 `conversion-models` PVC에서 읽습니다. 파드 안의 경로는 `/models/conversion`이며 읽기 전용입니다.
+- 구매 전환 모델은 RustFS의 current.json을 통해 불러옵니다. [백엔드 Kustomize 설정](../../srcs/kubernetes/backend/kustomization.yaml)에서 버킷, 객체 키, 엔드포인트, 갱신 주기와 기존 추천 모델용 판정 정보를 관리합니다. 기존 conversion-models PVC의 유지 여부는 별도로 판단합니다.
 
-On-Premises에서는 모델 파일을 담은 공유 볼륨을 먼저 준비합니다. [PVC 매니페스트](../../srcs/kubernetes/onprem/conversion-models-pvc.yaml)는 `default` 네임스페이스에서 StorageClass가 없는 기존 PV `onprem-conversion-models`를 지정합니다. PV는 `ReadOnlyMany`와 64Mi 이상의 용량을 제공해야 합니다. 백엔드를 다른 네임스페이스에 배포할 때는 PVC의 `metadata.namespace`도 같은 값으로 맞춥니다.
+[설정 검사](../../srcs/kubernetes/ci-cd/config/README.md)를 거친 뒤 수동 설치 시에는 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/backend/`를 사용합니다. `kubectl -n "$NS" rollout status deployment/backend`로 준비 상태를 확인합니다. 준비 검사는 HTTP `/metrics`를 사용합니다. 추천과 모델 로딩 결과는 실제 요청으로 별도 확인합니다.
 
-`default`에 배포할 때는 `infra/`에서 다음 명령을 실행하고 PVC 상태가 `Bound`인지 확인합니다.
-
-```sh
-kubectl apply -f srcs/kubernetes/onprem/conversion-models-pvc.yaml
-kubectl -n default get pvc conversion-models
-```
-
-`infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/backend/`를 실행합니다. `kubectl -n "$NS" rollout status deployment/backend`로 파드가 준비되었는지 확인합니다. 백엔드의 준비 검사는 TCP 8000 포트 연결을 확인합니다. 추천·모델 로딩 결과는 실제 쇼핑몰 요청으로 확인합니다.
-
-[백엔드 HPA](../../srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 1~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `1400m`의 60%인 `840m`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa backend -w`로 사용률과 복제 수를 확인합니다.
+[백엔드 HPA](../../srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 2~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `1400m`의 60%인 `840m`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa backend -w`로 사용률과 복제 수를 확인합니다.
 
 ## 쇼핑몰 프론트 배포
 
-`dev`의 `web/Dockerfile`로 빌드한 `seonghyeonjo2/final-project:web-v1`을 Django, 정적 파일 초기화 컨테이너, 장바구니 워커가 함께 사용합니다. [프론트 Deployment](../../srcs/kubernetes/frontend/deployment.yaml)
+`web/Dockerfile`로 빌드한 이미지를 Django와 정적 파일 초기화 컨테이너에서 함께 사용합니다. 장바구니 워커는 별도 Deployment에서 버전을 지정합니다. [프론트 Deployment](../../srcs/kubernetes/frontend/deployment.yaml)
 
 같은 네임스페이스에 `frontend-env` Secret을 준비합니다. Django 기동에는 `DJANGO_SECRET_KEY`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`가 필요합니다. `DJANGO_ALLOWED_HOSTS`에는 `localhost`와 서비스 호스트명, 외부 접속 호스트명을 쉼표로 구분해 넣습니다. 임시 터널 주소가 매번 바뀌는 시연에서는 `.trycloudflare.com`으로 해당 하위 도메인을 허용할 수 있습니다. 장바구니·행동 이벤트에 사용할 `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`를 지정합니다.
 
@@ -69,13 +60,13 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 새 DB 연결에서 첫 주소에 접속할 수 없으면 PostgreSQL 드라이버가 다음 주소를 시도합니다. 기존 배포의 Secret을 변경했다면 같은 네임스페이스에서 `kubectl -n "$NS" rollout restart deployment/frontend deployment/cart-worker`로 두 앱의 환경변수를 갱신합니다. 장애 전환 후에는 새 장바구니 쓰기가 성공하는지 확인합니다. 끊긴 연결에서 이미 실행 중이던 요청은 실패할 수 있습니다.
 
-앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/frontend/`로 적용합니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
+앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/frontend/`로 적용합니다. [프론트 Kustomize 설정](../../srcs/kubernetes/frontend/kustomization.yaml)의 화면 행동 모드와 압축 형식은 생성된 ConfigMap을 통해 전달됩니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
 
-[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 1~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
+[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(Envoy 포함 파드당 400m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
 ## 장바구니 워커 배포
 
-[장바구니 워커](../../srcs/kubernetes/cart-worker/deployment.yaml)는 프론트와 같은 Django 이미지와 `frontend-env` Secret을 사용합니다. DB 마이그레이션을 마친 뒤 프론트와 같은 네임스페이스에서 `infra/` 기준으로 `kubectl -n "$NS" apply -f srcs/kubernetes/cart-worker/`를 실행합니다. 워커는 PostgreSQL에 커밋된 장바구니 행동을 Redis에 반영하며 프론트 복제 수와 독립적으로 실행됩니다.
+[장바구니 워커](../../srcs/kubernetes/cart-worker/deployment.yaml)는 Django 이미지와 `frontend-env` Secret을 사용합니다. DB 마이그레이션을 마친 뒤 프론트와 같은 네임스페이스에서 `infra/` 기준으로 `kubectl -n "$NS" apply -f srcs/kubernetes/cart-worker/`를 실행합니다. 워커는 PostgreSQL에 커밋된 장바구니 행동을 Redis에 반영하며 프론트 복제 수와 독립적으로 실행됩니다.
 
 ## 워커 장애 대응 배포 계획 (#345)
 
@@ -104,7 +95,7 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 ## 쇼핑몰 시연용 Quick Tunnel
 
-아래는 Envoy 도입 전 리비전의 절차입니다. Envoy 구성에서는 위 배포 계획을 따릅니다.
+아래 절차는 Envoy 도입 전 리비전에 해당합니다. Envoy 구성은 위 배포 계획을 따릅니다.
 
 [프론트 Service](../../srcs/kubernetes/frontend/service.yaml)를 먼저 만들고 같은 네임스페이스에 [Quick Tunnel Deployment](../../srcs/kubernetes/cloudflared/deployment.yaml)를 적용합니다. 터널 파드는 외부 DNS로 Cloudflare 주소를 조회하고, Kubernetes가 환경변수로 전달한 `frontend` Service의 IP와 포트로 쇼핑몰 요청을 보냅니다. Service는 요청을 프론트 파드의 Nginx 포트 `8080`으로 전달합니다. 터널은 복제본 1개의 독립 Deployment입니다. 프론트 HPA가 파드를 늘릴 때도 터널은 하나입니다.
 

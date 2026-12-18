@@ -1808,6 +1808,16 @@ body:has(#popular-shelf[hidden]) .home-shortcuts [href="#popular-shelf"] { displ
   font-size: 14px; line-height: 19px; font-weight: 600;
 }
 .home-hero .shelf-card .shelf-card-price { padding: 5px 5px 4px; font-size: 16px; }
+/* 같은 줄에서 상품명 길이나 이유 유무가 달라도 가격의 높이를 맞춘다. */
+@supports (grid-template-rows: subgrid) {
+  .home-hero .shelf-grid:has(.shelf-card-reason) > .shelf-card {
+    display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0;
+  }
+}
+.home-hero .shelf-card-reason {
+  margin: 1px 5px 0; color: var(--ink-secondary); font-size: 12px; line-height: 1.45;
+  word-break: keep-all; text-wrap: balance; overflow-wrap: anywhere;
+}
 .home-hero:has(.hero-category, #recommendation-shelf:not([hidden])) + .store-main .home-breadcrumb { display: none; }
 .home-hero:has(.hero-category, #recommendation-shelf:not([hidden])) + .store-main .page-heading {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0;
@@ -1841,4 +1851,88 @@ body:has(#popular-shelf[hidden]) .home-shortcuts [href="#popular-shelf"] { displ
   .home-hero .shelf-grid .shelf-card { padding: 6px; }
   .home-hero .shelf-card-link[data-brand]::before { top: 11px; left: 11px; font-size: 9px; }
   .home-hero .shelf-card-link .shelf-card-name { font-size: 13px; }
+}
+
+/* 로그인 */
+.store-page .header-inner .store-nav .account-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
+  white-space: nowrap;
+  min-width: 50px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+.account-link::before {
+  content: "";
+  width: 22px;
+  height: 21px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='black' stroke-width='1.7'%3E%3Ccircle cx='11' cy='5.5' r='4.2'/%3E%3Cpath d='M2 21v-2a9 7 0 0 1 18 0v2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.store-page .header-inner .store-nav .account-link:hover { color: var(--primary); }
+@media (max-width: 380px) {
+  .store-page .header-inner .store-nav { gap: 4px; }
+  .store-page .header-inner .store-nav > a,
+  .store-page .header-inner .store-nav .account-link { min-width: 45px; }
+}
+.login-panel input { background: var(--surface); color: var(--ink); }
+.login-panel .login-hint { color: var(--muted); font-size: 14px; line-height: 1.65; }
+.login-page {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.login-panel {
+  width: min(100%, 424px);
+  padding: clamp(24px, 6vw, 40px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgb(15 23 42 / 5%);
+}
+.login-panel .brand-logo { width: min(47vw, 170px); }
+.login-panel h1 { margin: 32px 0 24px; font-size: 26px; letter-spacing: -.04em; }
+.login-panel label { display: block; margin: 18px 0 8px; font-size: 14px; font-weight: 700; }
+.login-panel input, .login-panel form button {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+}
+.login-panel input::placeholder { color: var(--muted); font-size: 14px; }
+.login-panel form button {
+  margin-top: 26px;
+  color: #fff;
+  font-weight: 700;
+  background: var(--primary);
+  border: 0;
+}
+.login-panel form button:hover { background: var(--primary-dark); }
+.login-continue {
+  display: block;
+  margin-top: 16px;
+  padding: 8px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--ink-secondary);
+}
+.login-continue:hover { text-decoration: underline; }
+.login-error {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 14px;
 }

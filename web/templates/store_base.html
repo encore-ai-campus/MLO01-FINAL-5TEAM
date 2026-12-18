@@ -9,20 +9,23 @@
   <meta property="og:image" content="{% static 'logos/loupang-logo-original.png' %}">
   <link rel="icon" type="image/png" href="{% static 'logos/loupang-symbol-light.png' %}">
   <link rel="icon" media="(prefers-color-scheme: dark)" type="image/png" href="{% static 'logos/loupang-symbol-dark.png' %}">
-  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=loupang-cat-1">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=home-reasons-260">
   {% block structured_data %}{% endblock %}
+  <link rel="stylesheet" href="{% static 'product-art.css' %}?v=loupang-1">
+  <script src="{% static 'product-art.js' %}?v=loupang-1" defer></script>
   <script src="{% static 'cart_common.js' %}?v=product-labels-20261214" defer></script>
   <script src="{% static 'storefront.js' %}?v=store-search-20261214" defer></script>
-  <script src="{% static 'screen_recommendations.js' %}?v=product-labels-20261214" defer></script>
-  <script src="{% static 'screen_flow.js' %}?v=storefront-20261214" defer></script>
+  <script src="{% static 'screen_recommendations.js' %}?v=home-reasons-260" defer></script>
+  <script src="{% static 'screen_flow.js' %}?v=257-login" defer></script>
 </head>
-<body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
+<body class="store-page{% if screen == 'home' %} picks-home{% endif %}" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-default-category-icon="{{ default_category_icon }}"
       data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
-      data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"
+      {% if not analysis_disabled %}data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"{% endif %}
+      data-analysis-disabled="{{ analysis_disabled|yesno:'true,false' }}"
       data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
       data-reflection-url="{% url 'screen-reflection' %}" data-coupon-url="{% url 'screen-coupon' %}"
-      data-replay-status="{{ replay_status }}" data-replay-run-id="{{ replay_run_id|default:'' }}" data-auth-state="{{ auth_state }}"
+      data-replay-status="{{ replay_status }}" data-replay-run-id="{{ replay_run_id|default:'' }}" {% if not login_unavailable %}data-auth-state="{{ auth_state }}"{% endif %}
       data-scope-observed-at="{{ scope_observed_at|default:'' }}"
       data-purchase-timeout-ms="{{ purchase_timeout_ms }}"
       data-poll-interval-ms="{{ reflection_poll_interval_ms|default:'300' }}" data-poll-timeout-ms="{{ reflection_timeout_ms|default:'10000' }}">
@@ -60,11 +63,18 @@
       </div>
       {% endif %}
       <nav class="store-nav" aria-label="상점 메뉴">
-        <a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>
+        {% if screen != 'home' %}<a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>{% endif %}
         <a href="{% url 'store-cart' %}{{ time_query }}" class="cart-shortcut">
           <span class="bag-icon" aria-hidden="true"></span><span>장바구니</span>
           <span id="store-nav-qty" class="nav-quantity">{{ cart_quantity|intcomma }}</span>
         </a>
+        {% if auth_state == 'auth' or login_unavailable %}
+        <form method="post" action="{% url 'store-logout' %}">
+          {% csrf_token %}<button class="account-link" type="submit">로그아웃</button>
+        </form>
+        {% else %}
+        <a class="account-link" href="{% url 'store-login' %}">로그인</a>
+        {% endif %}
       </nav>
     </div>
     {% if category_departments %}
@@ -96,6 +106,7 @@
         </nav>
       </details>
       <nav class="store-nav category-nav" aria-label="상품 카테고리 바로가기">
+        {% if screen == 'home' %}<a href="{% url 'store-home' %}{{ time_query }}" aria-current="page">홈</a>{% endif %}
         {% for department in category_departments %}
         <a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if active_department.key == department.key %} class="is-active"{% endif %}{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }}</a>
         {% endfor %}
@@ -118,6 +129,7 @@
       </div>
     </dialog>
     {% endif %}
+    {% if login_unavailable %}<p class="store-error" role="status">로그인 상태를 확인할 수 없어 계정 정보 없이 표시합니다.</p>{% endif %}
     {% if unavailable_message %}<p class="store-error" role="status">{{ unavailable_message }}</p>
     {% elif cart_unavailable %}<p class="store-error" role="status">장바구니를 잠시 이용할 수 없습니다.</p>{% endif %}
     {% block content %}{% endblock %}

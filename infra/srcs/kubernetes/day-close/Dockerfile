@@ -1,4 +1,4 @@
-FROM team5/data06-delta:0331c73-medallion AS dependencies
+FROM spark_runtime AS dependencies
 USER root
 # Pin Soda's PySpark dependency to the Spark distribution already in the image.
 # Keep pip's dependency metadata; use the distribution's Python and JVM files.

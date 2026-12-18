@@ -2,7 +2,13 @@
 
 Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, Delta 적재를 기동합니다. 같은 실행 ID로 이벤트를 재생하고 해당 범위의 적재가 끝나면 하루를 마감합니다. 배포 명령은 `infra/`에서 실행합니다. `NS`에 앱 네임스페이스를 지정하고 같은 곳에 [팀 이미지 다운로드용 Secret](serving.md#비공개-docker-hub-이미지-인증)을 준비합니다.
 
+## 공통 설정과 실행 선택
+
+기본 Spark·Delta·Redis 컨슈머·재생기는 [pipeline-config](../../srcs/kubernetes/onprem/pipeline-config.yaml)의 브로커 설정을 사용합니다. 새로 설치할 때에는 이 ConfigMap을 먼저 대상 네임스페이스에 준비합니다. `redis-consumer-run`은 새 샘플용이며 기존 실행에는 실행별 ConfigMap을 사용합니다. [실행별 검사 및 패치 생성](../../srcs/kubernetes/ci-cd/config/README.md)에서 토픽·배속·보존 시간·오프셋을 대조합니다. 아래 기본 설치 예시는 새 실행을 기준으로 합니다.
+
 ## Spark 행동 판정
+
+> 2026-12-16 공용 `spark-decision`은 `nov-full-20261212-run`을 사용한다. 이 실행에는 아래 기본 설치 명령을 적용하지 않는다. [판정 이미지 전환 절차](../../srcs/kubernetes/overlays/spark-nov-full/README.md)에서 실행별 설정과 기존 코드 마운트 제거 방법을 확인한다.
 
 `spark-decision`은 `dev`의 `stream.py --stage decision --continuous`로 원본 Kafka 토픽을 읽고 상태·거부 사유·원본 오프셋을 정제 토픽의 같은 파티션 번호에 발행합니다. `dev`의 기본 설정은 Spark 상태 저장, Kafka 트랜잭션 발행, 1초 트리거, 트리거당 최대 1,000개 오프셋입니다. 드라이버는 1.5 vCPU·3 GiB, 실행기 2개는 각각 2 vCPU·4 GiB를 요청합니다. 판정 작업 한 벌의 합계는 **5.5 vCPU·11 GiB**입니다. [판정 YAML](../../srcs/kubernetes/spark/decision.yaml) · [공통 Spark 자원](../../srcs/kubernetes/spark/resources.yaml) · [dev 판정 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/data-pipeline/data06/refined.py)
 

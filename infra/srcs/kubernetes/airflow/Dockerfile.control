@@ -1,6 +1,17 @@
-FROM seonghyeonjo2/final-project:ml-train-sha-9ba91a0f71eb54ea837da93befebd2103bc5c2da@sha256:b5c301aa9973e1b281107b9d82168352df92cc30276a783dbca6414fa5e2bc3f AS training
-FROM seonghyeonjo2/final-project:airflow-v1.6@sha256:d3934ab6588408c597f861b4a1c8ec12f02d0e2507fd3461643667ab02d54437
-COPY --from=training /opt/mlo/ml/ /opt/mlo/ml/
-COPY --from=training /opt/mlo/mlops/ /opt/mlo/mlops/
-COPY --from=training /opt/mlo/libs/ /opt/mlo/libs/
-LABEL org.opencontainers.image.revision=9ba91a0f71eb54ea837da93befebd2103bc5c2da
+# The scheduler and DAG processor share the Airflow runtime, not the trainer.
+FROM airflow_runtime
+USER root
+RUN pip install --no-cache-dir --constraint /opt/stack/constraints.txt \
+        'apache-airflow==3.4.0' 'apache-airflow-providers-cncf-kubernetes==10.25.0' \
+    && pip check
+WORKDIR /opt/mlo
+ENV PYTHONPATH=/opt/mlo:/opt/mlo/data-pipeline
+COPY mlops/retraining_dag.py mlops/
+COPY ml/retraining/airflow_tasks.py ml/retraining/quality_inputs.py ml/retraining/resource_usage.py ml/retraining/steps.py ml/retraining/targets.json ml/retraining/
+# Keep the shared quality contract checked against the same sources as the worker.
+COPY ml/retraining/parquet_quality.py ml/retraining/
+COPY data-pipeline/data06/event_schema.py data-pipeline/data06/
+COPY data-pipeline/data09/daily_quality_batch.py data-pipeline/data09/quality_gate.py data-pipeline/data09/quality_summary.py data-pipeline/data09/verify_tools.py data-pipeline/data09/
+COPY data-pipeline/data09/events_contract.yaml data-pipeline/data09/required_event_checks.txt data-pipeline/data09/local-limits.json data-pipeline/data09/
+USER ubuntu
+RUN python -B -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor; from ml.retraining.parquet_quality import checker_metadata, shared_checker_root; checker_metadata(shared_checker_root())'

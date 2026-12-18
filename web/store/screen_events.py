@@ -20,6 +20,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError, RedisError
 from .catalog_history import cards_for_product_ids
 from .models import CartAction
 from .projection import redis_client
+from .accounts import account_unavailable, realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .views import api_error, cart_db_unavailable, guest_id
 
@@ -195,6 +196,8 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
             return api_error("다른 행동에 사용한 이벤트 ID입니다.", 409)
         if ack:
             return JsonResponse(json.loads(ack))
+        if message["user_id"] is not None and message["user_id"] != user_id:
+            return api_error("다른 로그인 세션에서 시작한 행동입니다.", 409)
         if clock.run_id != message["replay_run_id"]:
             return api_error("행동을 기록할 재생 실행이 변경되었습니다.", 409)
         remaining_seconds(deadline)
@@ -257,8 +260,9 @@ def admit_behavior(request, payload, kind, guest):
         store = redis_client()
         clock = read_clock(request, client=store)
         topic = clock.behavior_topic
-        user = getattr(request, "user", None)
-        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        if not realtime_allowed(request):
+            topic = None
+        user_id = analysis_user_id(request)
         remaining_seconds(deadline)
         job = _workers.submit(publish_in_worker, kind, payload, user_id, guest, clock, topic, store, deadline)
         # 응답이 끝나도 실제 작업이 끝날 때까지 자리를 점유한다. 대기 작업이 쌓이지 않는다.
@@ -300,6 +304,10 @@ def record_behavior(request, kind="view"):
     if kind != "view" and guest is None:
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
     try:
+        if account_unavailable(request):
+            raise ScreenUnavailable
+        if kind != "purchase" and not realtime_allowed(request):
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_behavior(request, payload, kind, guest)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError, InterfaceError) as error:
         if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):

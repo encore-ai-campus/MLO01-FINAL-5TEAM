@@ -151,7 +151,7 @@ class ConversionWorker:
             if any(record.get(key) != value for key, value in comparison_inputs.items()):
                 raise ValueError("Comparison inputs differ from the current evaluation or candidate")
         else:
-            report = trial.compare(prepared.evaluation, prepared.source, fixed, root / "candidate/logistic.json",
+            report = trial.compare(prepared.evaluation, prepared.comparison_source, fixed, root / "candidate/logistic.json",
                 context["evaluation_period_utc"], context["targets"]["T-RET-04"],
                 minimum_visits_per_label=context["targets"]["T-RET-02"]["conversion_sessions_per_label"],
                 model_versions={"current": context["current_version"], "candidate": candidate})

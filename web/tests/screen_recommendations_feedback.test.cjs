@@ -741,7 +741,7 @@ const jsonReply = value => ({ ok: true, json: async () => value });
 const recommendationReply = (requestId, items, extra = {}) => jsonReply({
   request_id: requestId, is_fallback: false, session_scope: "home-scope",
   recommendation_basis: extra.is_fallback === true ? "popular" : "product_relations",
-  recommendations: items.map(item => item.product_id),
+  recommendations: items.map(item => item.item_id ?? item.product_id),
   items: items.map(item => ({ related_product_ids: ["9001"], ...item })), ...extra,
 });
 
@@ -854,6 +854,37 @@ test("홈은 여러 조회·장바구니·이전 관심 근거를 허용하고 �
   const cache = JSON.parse(app.localStorage.getItem("deskroom.recommendations.v3." + app.session));
   assert.equal(cache.meta.recommendation_basis, "personalized");
   assert.deepEqual(cache.cards.map(card => card.id), ["1002", "1003", "1004"]);
+  app.close();
+});
+
+test("홈 추천은 상품 ID별 근거와 일치하는 ML 문구만 표시하고 이전 목록에는 저장하지 않는다", async () => {
+  const current = "이번 세션에서 관심을 보인 상품";
+  const prior = "이전 세션에서 관심을 보인 상품";
+  const related = "최근 관심 상품과 함께 관심받은 상품";
+  const items = [
+    { item_id: "1001", personalization_sources: ["cf", "prior_visit_interest", "session_interest"], reason: current },
+    { item_id: "1002", personalization_sources: ["cf", "prior_visit_interest"], reason: prior },
+    { item_id: "1003", personalization_sources: ["cf"], reason: related },
+    { item_id: "1004", personalization_sources: ["session_interest"], reason: prior },
+    { item_id: "1005", personalization_sources: ["session_interest"] },
+    { item_id: "1006", personalization_sources: ["cf"], reason: "<b>임의 문구</b>" },
+    { item_id: "1007", personalization_sources: ["cf"], reason: related, related_product_ids: [] },
+  ];
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    if (isHomePopular(options)) return recommendationReply("popular", [{ ...items[0], price: 100 }], { is_fallback: true });
+    return recommendationReply("reasons", items, {
+      recommendation_basis: "personalized", recommendations: ["1003", "1001", "1002", "1004", "1005", "1006", "1007"],
+      recent_viewed_products: [{ id: items[0].item_id }],
+    });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  const reasons = app.shelfItems.children.map(card => card.querySelector(".shelf-card-reason")?.textContent);
+  assert.deepEqual(reasons, [related, current, prior, undefined, undefined, undefined]);
+  assert.equal(app.popularItems.querySelector(".shelf-card-reason"), null);
+  assert.equal(app.recentItems.querySelector(".shelf-card-reason"), null);
+  const cached = app.localStorage.getItem("deskroom.recommendations.v3." + app.session);
+  assert.ok(cached && !cached.includes(current) && !cached.includes("related_product_ids"));
   app.close();
 });
 

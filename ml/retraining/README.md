@@ -22,7 +22,7 @@
 
 ## 입력과 실행
 
-- 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. 성능 저하 감시 신호는 별도 경로다.
+- 공통 DAG에 `max_active_runs=1`을 설정한다. 정기 실행은 재생 시각 기준 기본 168시간, 시연 6시간이다. 트리거 중복 제거와 두 모델에 걸친 실행 잠금은 188번 공통 템플릿에서 맡는다. [성능 하락에 따른 요청 준비](docs/PERFORMANCE_START.md)는 정기 실행과 구분한다.
 - `run_id`는 카드의 실행 ID 규칙대로 영문·숫자·밑줄·하이픈만 허용한다. 두 모델 모두 입력 준비 전에 검사한다. 공통 DAG는 Airflow 실행 번호와 요청의 `run_id`가 같은지도 확인한다.
 - 일반 Delta 재생의 `request`에 `run_id, model, mode, current_version, sample_version, snapshot_id, delta_versions, cutoff_utc`를 담는다. 고정 공식 Parquet의 명시적인 demo 품질 계약은 아래 203번 절과 [공식 입력 준비](docs/FROZEN_INPUT_PREPARATION.md)를 따른다. 구매·추천 처리 작업에는 학습 소스의 전체 Git 커밋을 `code_version`으로 전달하거나 처리 작업 이미지 빌드에서 기록한 `ML_TRAINING_GIT_COMMIT`을 제공한다. 두 값이 있으면 같아야 한다. 시작 단계에서 커밋을 고정하고 학습·비교에서도 확인한다. 누락, 짧은 해시 또는 불일치 시 중단한다. 직전 실행이 있으면 그 실행에서 확인한 `previous_cutoff_utc`도 전달한다. 이 값은 주기 검사에 사용하며, 처리 작업이 이전 실행을 자동 조회하지 않는다. 각 처리 작업은 시작 시 고정한 입력 표 버전과 공용 2%를 읽는다.
 - 데이터 담당의 `data-pipeline/data09/events_contract.yaml`에는 팀 dev `24ad16bf` 기준 필수 검사 10개가 정의돼 있다. 같은 폴더의 `quality_gate.py`가 실제 검사명 집합과 수행 건수, 통과·실패 합계를 계약과 대조한다. 수행 건수가 10이어도 필수 검사 하나가 빠지고 다른 검사가 중복되면 `missing_check`로 기록하고 하위 실행을 차단한다.
@@ -48,6 +48,12 @@
 
 `sources`는 기존 모델별 입력 중 해당 마감에 준비한 값이다. 구매 `conversion_model`에는 `worker_inputs`와 스냅샷 파일 해시, 학습 설정, 비교 모델과 해시, 게시 정보를 넣는다. 추천 `rec_model`에는 표본 명세, 선택 근거, 행동·요청 및 관계표 등 기존 입력 참조와 검증 시작 시각, 게시 정보를 넣는다. 경로는 공유 ML 폴더에 있어야 한다. 상대 경로로 읽는 추천 파일은 생성될 명세의 폴더를 기준으로 한다. `request`·`quality_audit`·`binding`·`evaluation_period_utc`는 전달된 공통 요청, 모델별 설정과 감사 기록으로만 채운다. ML은 원본·표본·정답·평가 기간을 새로 정하지 않는다.
 
+구매 재생에서 마감 이후의 평가 자료가 별도 스냅샷이면 `sources.conversion_model.evaluation_snapshot`을 지정한다. 생략하면 기존 단일 스냅샷 검사를 유지한다. 분리할 때는 다음 기준을 적용한다.
+
+- `worker_inputs`와 `export_sha256`은 학습·검증용이다. 자료의 종료 경계는 `cutoff_utc`와 같아야 한다. 마감 정각부터의 관측·세션 결과·확정 정답이나 예측보다 늦은 행동이 있으면 중단한다. 미확정 세션에는 이후 결과를 채우지 않는다.
+- `evaluation_snapshot`에는 월말 폴더 절대 경로 `snapshot`, 별도의 `snapshot_id`, 네 파일의 `export_sha256`, 각각 `path`와 `sha256`을 담은 `quality_audit`·`team_labels`·`confirmations`를 넣는다. 월말 감사의 실행 ID는 원본 재생 ID다. 두 스냅샷은 재생 ID·공식 2% 명단·표 버전·입력 및 정답 버전이 같아야 한다. 정답과 확정 시각은 각 스냅샷 ID로 따로 검증한다.
+- 평가 구간은 요청에 고정된 `evaluation_period_utc`를 사용한다. 시작은 마감 이상, 종료는 월말 자료의 종료 경계 이하다. 평가 행과 비교에 필요한 행동 순서는 월말 자료에서만 읽는다. 구간 간 세션 중복, 마감 자료와 평가의 예측 ID 중복, 파일 해시 불일치가 있으면 중단한다. 월말 검증 근거는 `training_input.evaluation_snapshot`에 별도로 기록한다.
+
 고정 명세 두 경로가 모두 설정된 경우에는 기존 두 경로와 출력 폴더가 공유하는 디렉터리 안에서만 입력을 읽는다. `ML_CONVERSION_RUN_SPEC` 또는 `ML_RECOMMENDATION_INPUT_MANIFEST`가 비어 있거나 없으면 마감별 명세와 참조 자료는 `ML_RETRAINING_OUTPUT_ROOT` 아래에 있어야 한다. 실행 요청에 적힌 경로로 허용 범위를 넓히지 않는다. 기존 고정 요청의 설정 요건은 그대로 유지한다.
 
 마감별 구매 입력 검사는 비교용 파일 해시를 대조한 뒤 현재 구매 모델의 입력 6개와 선택한 보정 파일의 모델 연결, 장바구니 유무별 확률 두 개를 검증한다. 평가 행이 있으면 비교용 LightGBM을 읽고 변환기의 열 순서를 모델과 맞춰 본 뒤 첫 행의 입력 변환까지 확인한다. 학습과 예측은 수행하지 않는다.
@@ -57,6 +63,10 @@
 마감별 입력에서는 학습 전에 `T-RET-02`를 적용한다. 구매는 평가 구간에서 두 비교 모델 모두에 유효한 확정 행을 세션별로 한 번씩 세어 구매와 미구매가 각각 `conversion_sessions_per_label` 이상이어야 한다. 추천은 평가 요청 중 구매 정답이 있는 요청이 `rec_purchase_requests` 이상이어야 한다. 학습·검증용 요청은 세지 않는다. 기준을 충족하면 `check.json`의 `checks.<모델>.evaluation_counts`에 건수를 기록한다. 공용 품질 단계와 두 워커는 이 건수를 다시 검사하고 워커는 실제 선택 결과와 대조한다. 기존에 건수 없이 발급된 마감별 검사 기록은 새 실행에서 다시 생성한다.
 
 한쪽이라도 기준 미달이면 해당 건수와 기준을 오류에 남기고 양쪽 학습·등록·게시 전에 중단한다. 검사 기록이 없으면 자동 요청을 보내지 않는다. 입력 형식이나 평가 기간이 먼저 맞지 않으면 해당 사유에서 중단한다. 학습 후 비교 단계의 기존 판정 기준은 유지한다.
+
+두 마감별 명세를 갖춘 공통 요청을 준비할 때와 `input_check` 키 없이 직접 요청할 때는 구매 스냅샷의 처리 완료 경계를 먼저 확인한다. 구매 평가 자료가 별도로 없고 `complete_before_utc`가 구매 평가 종료 시각보다 이르면, 감사 정보·원천 버전·표본 명단과 관련 파일 해시를 대조한 뒤 `Insufficient replay coverage`에 두 시각과 평가 시작 시각을 남긴다. 추천 요청 파일은 해시만 확인하고 행을 해석하지 않는다. 이 거절로 통과 기록을 발행하지 않으며 두 모델 모두 학습할 수 없다. 직접 요청은 공용 감사 저장소를 읽기 전 단계에서 거절될 수 있다.
+
+처리 완료 경계가 평가 종료 시각과 같으면 이 사유로 거절하지 않는다. 별도 구매 평가 자료(`evaluation_snapshot`)가 있으면 기존 구매 워커가 그 자료의 기간과 감사를 확인한다. 어느 경우든 직접 요청에 정상적인 양쪽 검사 기록이 없으면 실행을 허용하지 않는다. 1시간 재생 시험의 최종 증빙은 팀 Airflow에서 자료 범위 부족 사유와 양쪽 학습 미시작을 확인한 기록이다.
 
 명세를 쓰기 전과 다시 읽을 때 두 모델의 배포 버전이 실제 달력 날짜를 포함하고 현재 버전과 다른지, 피처 버전이 공백이 아닌 문자열인지 확인한다. 어느 한쪽이라도 틀리면 두 모델 모두 학습을 시작하지 않는다. 워커도 게시 정보를 저장하기 전에 같은 조건을 검사한다.
 
@@ -188,12 +198,14 @@ python -m ml.retraining.replay_approval --legacy-key "$LEGACY_KEY" \
 | `sample_manifest` | 기존 공용 2% 명세(`version`, `tiers` 형식)의 `path`, `sha256`. 연결된 사용자 목록도 기존 `team_users`로 검수한다. |
 | `events`, `requests` | 각각 Parquet 또는 JSONL 파일의 `path`, `sha256`. 상대 경로는 이 명세의 위치를 기준으로 한다. 파일 이름·수정 시각 대신 실제 내용 해시를 확인한다. |
 | `publication` | 새 배포 버전, 입력 정의 버전, 공통 학습·호출 정책. |
-| `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`. 준비 정각의 요청에는 사용하지 않는다. |
-| `interest_batches` | 제공된 배치별 `cutoff_utc`, `available_at_utc`. 빈 목록은 배치가 없던 것으로 확인된 경우에만 쓴다. |
+| `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`가 필요하다. 준비 시각은 재생 기준 UTC 초 단위로 기록한다. 시각이 누락되거나 읽기 시각과 같거나 늦으면 요청을 거절한다. |
+| `interest_batches` | 각 항목의 `cutoff_utc`는 중복 없는 UTC 자정, `available_at_utc`는 실제 게시 시각(UTC, 소수점 아래 최대 6자리)이다. 게시 시각이 읽기 시각보다 이른 배치만 사용한다. 배치가 없었다고 확인한 경우에만 빈 배열 `[]`을 쓴다. 필드 누락, 빈 객체, 문자열과 `null`은 거절한다. |
 | `validation_start_utc`, `evaluation_period_utc` | 학습·조기종료 경계와 독립 평가 구간. 기존 단계의 마감·12월 제외·시연 6시간 검사를 그대로 적용한다. |
 | `candidate_relation_ready_at_utc` | 고정 평가에서 비교할 새 상품 관계 테이블의 재생 시각상 사용 가능 시각. 실제 PostgreSQL ready 확인 시각과 별개이며 임의로 마감 시각을 복사하지 않는다. |
 | `current_bundle` | 현재 `version`, `mode`, `retriever_version`, `ready_at_utc`. `hybrid`이면 `ranker`의 경로·SHA-256도 필요하다. |
 | `serving_check_path` | 등록 후 서비스 검수 결과 파일의 위치. 미지정·파일 없음이면 통과하지 않는다. `run_id`, `rec_model_version`, `retriever_version`, `live_feature_version`, `status`, `checked_at_utc`를 대조한다. 실제 서비스 검수 수행 자체를 대신하지 않는다. |
+
+초기 이력과 재생 중 생성한 일별 관심 배치를 함께 쓰면 원본에서 초기 배치로 확인한 가장 이른 마감 한 개에만 `seed_input: true`를 표시한다. 이후 일별 배치가 공개되면 해당 배치의 관심 집계에는 초기 마감부터의 재생 행동만 넣는다. 이전 구매 제외, 상품 정보와 현재 세션 이력은 그대로 유지한다. 표시가 없는 기존 명세에는 별도 시작 경계를 가정하지 않는다. 게시 시각이 확인되지 않은 날은 자정으로 대신하지 않는다.
 
 이벤트 파일은 `event_id`, `event_time_utc`, `source_file`, `source_row`, `session_id`, `raw_session_id`, `user_id`, `product_id`, `event_type`, `price`를 읽는다. 브랜드·카테고리는 있는 값을 사용한다. 현재 REES46 학습기의 내부 키는 숫자형이므로 ID 문자열을 손실 없이 변환할 수 있어야 한다. 시각을 초 단위로 잘라 바꾸지 않으며, 하위 초 정밀도 입력이면 명시적으로 중단한다. 행은 제공된 시간·동시각 행동 순서를 유지한다.
 
