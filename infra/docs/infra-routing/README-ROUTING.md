@@ -25,6 +25,8 @@
 | 배포 복구 회귀 검사 | [test_rollout.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_rollout.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_rollout.py.md) |
 | CI/CD 빌드·배포 계획 회귀 검사 | [test_plan_regression.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py.md) |
 | On-Premises Inventory | [hosts.yml](../../srcs/ansible/inventories/onprem/hosts.yml) | [호스트와 서비스 그룹](ansible/inventories/onprem/hosts.yml.md) |
+| Discord CI 요약 | [notify_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/notify_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/notify_ci.py.md) |
+| CI 알림 회귀 검사 | [test_notify_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_notify_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_notify_ci.py.md) |
 | 통합 CI와 배포 후보 생성 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/dispatcher/Jenkinsfile.md) |
 | Spark Operator 검증과 이미지 후보 | [operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/operator_ci.py.md) |
 | Spark Operator 이미지 회귀 검사 | [test_operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py.md) |
