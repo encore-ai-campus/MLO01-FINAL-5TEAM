@@ -96,6 +96,33 @@ def validate_modern_feedback(modern):
         raise ValueError('Invalid feedback record for the 9.6 table')
 
 
+def merge_feedback(rows, path, keys):
+    """Prune only by actual identity columns. Retries can have new Kafka offsets."""
+    from delta.tables import DeltaTable
+
+    # Materialize the deduplicated input once so the filter and MERGE agree.
+    cached = rows.persist()
+    try:
+        sample = cached.select(*keys).take(129)
+        if not sample:
+            return
+        if len(sample) > 128 or any(
+                value is None or len(value) > 256 for row in sample
+                for value in (row.log_id, row.replay_run_id or '')):
+            return delta_merge(cached, path, keys)
+        runs = {row.replay_run_id for row in sample}
+        run = F.col('t.replay_run_id')
+        scope = run.isNull() if None in runs else F.lit(False)
+        if runs - {None}:
+            scope = scope | run.isin(sorted(runs - {None}))
+        scope = scope & F.col('t.log_id').isin(sorted({row.log_id for row in sample}))
+        condition = scope & matching_fields('t', 's', keys)
+        (DeltaTable.forPath(rows.sparkSession, str(path)).alias('t')
+         .merge(cached.alias('s'), condition).whenNotMatchedInsertAll().execute())
+    finally:
+        cached.unpersist()
+
+
 def write_feedback(batch, path):
     canonical = normalize_replay_run(feedback_rows(batch))
     validate_modern_feedback(canonical.where('schema_version IS NOT NULL'))
@@ -110,6 +137,7 @@ def write_feedback(batch, path):
             'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at', 'is_exploration') if name not in existing]
         if additions:
             batch.sparkSession.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({', '.join(additions)})")
+        return merge_feedback(rows, path, keys)
     delta_merge(rows, path, keys)
 
 
