@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 from runpy import run_path
 import sqlite3
@@ -12,7 +13,6 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import fakeredis
 import yaml
 
 
@@ -24,13 +24,17 @@ def package_dags(dags):
     release = maps["airflow-worker-release"]
     commit = release["gitCommit"]
     dockerfile = (config / "Dockerfile.control").read_text(encoding="utf8").splitlines()
-    assert f"FROM {release['image']} AS training" in dockerfile
-    assert f"LABEL org.opencontainers.image.revision={commit}" in dockerfile
-    assert f":ml-train-sha-{commit}@sha256:" in release["image"]
+    assert "FROM airflow_runtime" in dockerfile
+    assert not any("ml-train-sha-" in line or "--from=training" in line for line in dockerfile)
+    repo = re.escape("seonghyeonjo2/final-project")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert re.fullmatch(rf"{repo}:ml-train-sha-{commit}@sha256:[0-9a-f]{{64}}", release["image"])
     deployment = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "airflow")
     spec = deployment["spec"]["template"]["spec"]
     images = {c["image"] for c in spec["initContainers"] + spec["containers"]}
-    assert len(images) == 1 and f":airflow-control-sha-{commit[:7]}@sha256:" in next(iter(images))
+    # The controller and trainer can ship from different commits.
+    assert len(images) == 1
+    assert re.fullmatch(rf"{repo}:airflow-control-sha-[0-9a-f]{{7}}@sha256:[0-9a-f]{{64}}", next(iter(images)))
     worker = yaml.safe_load(maps["airflow-executor"]["pod_template_file.yaml"])["spec"]["containers"][0]
     env = {v["name"]: v["value"] for v in worker["env"]}
     assert worker["image"] == release["image"]
@@ -153,6 +157,7 @@ def check(home):
     from replay_automation import dag
 
     inputs = CutoffInputsTests()
+    import fakeredis
     client = fakeredis.FakeRedis(decode_responses=True)
     client.set("rec:clock:writer", "test", ex=300)
     conn = sqlite3.connect(db)
