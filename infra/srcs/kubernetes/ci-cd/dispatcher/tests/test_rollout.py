@@ -13,6 +13,11 @@ import yaml
 CI = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CI / 'argocd'))
 import rollout as cd
+import release_lock
+
+
+def batch(*apps):
+    return {'applications': {app: {'action': 'sync', 'images': {}} for app in apps}}
 import service_probe as probe
 import release
 
@@ -121,33 +126,44 @@ class Release(unittest.TestCase):
                 self.shell.side_effect = subprocess.CalledProcessError(1, 'deploy')
                 with patch.object(cd, 'restore', side_effect=[RuntimeError('busy') if fail else None, None]) as restore:
                     with self.assertRaises(subprocess.CalledProcessError):
-                        cd.apply('candidate', self.root, 'abc')
+                        cd.apply('candidate', self.root, 'abc', batch(*names))
                     self.assertEqual([c.args[0] for c in restore.call_args_list], names[::-1])
-                self.assertEqual(swap.call_count, 1 if fail else 2)
+                self.assertEqual(swap.call_count, 2)
+                remaining = ('frontend',) if fail else ('cart', 'frontend', 'redis')
+                swap.assert_called_with(remaining, self.root.name, '')
         self.assertIn('lock-retained', cd.REPORT.read_text())
 
     def test_success_and_early_refusal(self):
         self.shell.return_value.returncode = 0
         with patch.object(cd, 'swap') as swap, patch.object(cd, 'admission') as check:
-            cd.apply('candidate', self.root, 'sha')
-            self.assertEqual(swap.call_args.args, (self.root.name, ''))
+            cd.apply('candidate', self.root, 'sha', batch('frontend'))
+            self.assertEqual(swap.call_args.args, (('frontend',), self.root.name, ''))
             check.side_effect = RuntimeError('active')
             with self.assertRaises(RuntimeError):
-                cd.apply('candidate', self.root, 'sha')
+                cd.apply('candidate', self.root, 'sha', batch('frontend'))
             self.assertEqual(self.shell.call_count, 1)
 
     def test_contention_and_admission_denial(self):
-        with patch.object(cd, 'get', return_value={'data': {'owner': 'other'}}):
-            with self.assertRaises(RuntimeError):
-                cd.swap('', 'mine')
-            with self.assertRaises(RuntimeError):
-                cd.swap('mine', '')
+        scopes = ('frontend', 'pipeline')
+        data = dict.fromkeys(release_lock.SLOTS, '')
+        data.update(owner=release_lock.SCHEMA, frontend='mine', pipeline='mine', airflow='other')
+        cm = {'metadata': {'uid': 'lock-id'}, 'data': data}
+        with patch.object(cd, 'get', return_value=cm), patch.object(cd, 'kube') as kube, \
+                patch.object(cd.policy_checks, 'check_lock_activity') as check:
+            for requested, expected, new in ((scopes, '', 'mine'), (('airflow',), 'mine', '')):
+                with self.assertRaises(RuntimeError):
+                    cd.swap(requested, expected, new)
+            kube.assert_not_called()
+            cd.admission('mine', scopes)
+            call, = kube.call_args_list
+            self.assertEqual(call.kwargs['denied'], 'pipeline')
+            self.assertIn('--dry-run=server', call.args)
+            self.assertEqual(json.loads(call.kwargs['body'])['kind'], 'Job')
+            check.assert_called_once_with(cd, scopes)
+            kube.reset_mock()
+            cd.admission('mine', ('frontend',))
+            kube.assert_not_called()
         self.remote.assert_not_called()
-        with patch.object(cd, 'get', return_value={'data': {'owner': 'mine'}}), \
-                patch.object(cd, 'kube') as kube, patch.object(cd, 'idle'):
-            cd.admission('mine')
-            self.assertEqual(kube.call_count, 2)
-            self.assertTrue(all(c.kwargs['denied'] and '--dry-run=server' in c.args for c in kube.call_args_list))
 
     def test_restore_rechecks_version_and_health(self):
         rev = 'a' * 40
@@ -216,7 +232,16 @@ class Release(unittest.TestCase):
             for c in pod['containers']:
                 self.assertIn('readinessProbe', c)
                 self.assertIn('preStop', c['lifecycle'])
-        cm, policy, binding = yaml.safe_load_all((CI / 'argocd/release-lock.yaml').read_bytes())
-        self.assertEqual(cm['metadata']['name'], binding['spec']['paramRef']['name'])
-        self.assertEqual(binding['spec']['policyName'], policy['metadata']['name'])
-        self.assertEqual(binding['spec']['validationActions'], ['Deny'])
+        cm, *objects = yaml.safe_load_all((CI / 'argocd/release-lock.yaml').read_bytes())
+        self.assertEqual(cm['data'], dict.fromkeys(release_lock.SLOTS, '') | {'owner': release_lock.SCHEMA})
+        self.assertEqual(len(objects), 6)
+        names = set()
+        for policy, binding in zip(objects[::2], objects[1::2]):
+            self.assertEqual(cm['metadata']['name'], binding['spec']['paramRef']['name'])
+            self.assertEqual(binding['spec']['policyName'], policy['metadata']['name'])
+            self.assertEqual(binding['spec']['validationActions'], ['Deny'])
+            validation, = policy['spec']['validations']
+            scope = validation['message'].split('/')[-1]
+            names.add(scope)
+            self.assertIn(f"params.data['{scope}'] == ''", validation['expression'])
+        self.assertEqual(names, set(release_lock.PROBES))

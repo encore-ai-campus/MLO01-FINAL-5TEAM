@@ -11,6 +11,7 @@ import deployment_policy as policy
 import discord_approval
 import operator_cd
 import release
+import release_lock
 import stream_guard
 
 
@@ -150,8 +151,7 @@ def worker(cd, name):
 def check_worker_recovery(cd, app):
     # A rollback replaces the worker again. Never kill a new in-flight request.
     rule = policy.RULES[app]
-    active = shared(cd)
-    decision = policy.decide(rule, {**active, **worker(cd, app)})
+    decision = policy.decide(rule, worker(cd, app))
     cd.audit(app, 'policy', phase='before-recovery', **decision)
     if decision['decision'] != 'ALLOW':
         raise RuntimeError('unsafe worker recovery')
@@ -176,29 +176,37 @@ def streaming(cd, name):
                 **probe(cd, name, deployment, containers[0], json.dumps(state)))
 
 
-def shared(cd):
-    jobs = cd.get('jobs')['items']
+def lock_activity(cd, scope):
+    if scope in ('pipeline', 'redis'):
+        jobs = cd.get('jobs')['items']
+        if not isinstance(jobs, list):
+            raise ValueError('invalid job list')
+        return {scope + '_idle': not stream_guard.active(jobs, scope)}
+    if scope != 'airflow':
+        return {}
     tasks = cd.get('pods', '-l', 'app=airflow-task')['items']
-    if not isinstance(jobs, list) or not isinstance(tasks, list):
-        raise ValueError('invalid job or pod list')
+    if not isinstance(tasks, list):
+        raise ValueError('invalid pod list')
     phases = {p['status']['phase'] for p in tasks}
     status = cd.kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B', '-',
                      body=(cd.HERE / 'retraining_guard.py').read_text(encoding='utf8')).strip()
     terminal = {'Succeeded', 'Failed'}
     known = terminal | {'Pending', 'Running'}
-    return dict(jobs_idle=not stream_guard.active(jobs),
-                tasks_idle=phases <= terminal if phases <= known else None,
+    return dict(tasks_idle=phases <= terminal if phases <= known else None,
                 training_idle={'IDLE': True, 'BUSY': False}.get(status))
 
 
-def check_lock_activity(cd):
-    decision = policy.decide(policy.LOCK, shared(cd))
-    if decision['decision'] == 'ALLOW':
-        return
-    cd.audit('shared-lock', 'policy', phase='after-lock', **decision)
-    if decision['decision'] == 'WAIT':
+def check_lock_activity(cd, scopes):
+    waiting = False
+    for scope in scopes:
+        decision = policy.decide(policy.lock_rule((scope,)), lock_activity(cd, scope))
+        if decision['decision'] != 'ALLOW':
+            cd.audit('lock/' + scope, 'policy', phase='after-lock', **decision)
+            if decision['decision'] == 'BLOCK':
+                raise RuntimeError('unknown work state after lock acquisition')
+            waiting = True
+    if waiting:
         raise Deferred('protected activity after lock acquisition')
-    raise RuntimeError('unknown work state after lock acquisition')
 
 
 def observe(cd, plan, selected):
@@ -210,8 +218,11 @@ def observe(cd, plan, selected):
             cd.audit(name, 'observation-unavailable', reason=type(exc).__name__)
             return {}
 
-    common = read('shared-lock', shared, cd)
-    results = {'shared-lock': common}
+    results = {}
+    for scope in release_lock.scopes_for(selected):
+        name = 'lock/' + scope
+        results[name] = read(name, lock_activity, cd, scope)
+    common = {}
     if any('replay_idle' in rule.wait_for for rule in selected.values()):
         common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))
     if any('dags_idle' in rule.wait_for for rule in selected.values()):

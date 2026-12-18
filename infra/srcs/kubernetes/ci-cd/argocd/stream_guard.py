@@ -14,17 +14,22 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def active(jobs):
+def active(jobs, scope=None):
+    if scope not in (None, 'pipeline', 'redis'):
+        raise ValueError('unexpected job scope')
     for job in jobs:
         meta = job['metadata']
-        names = (meta['name'], meta.get('labels', {}).get('app', ''),
-                 job['spec']['template'].get('metadata', {}).get('labels', {}).get('app', ''))
-        if any(n.startswith(('event-replay', 'replay', 'day-close', 'redis-db0', 'redis-recovery'))
-               for n in names) or any('replay' in str(c.get('command', []) + c.get('args', []))
-                                      for c in job['spec']['template']['spec']['containers']):
-            if not any(c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
-                       for c in job.get('status', {}).get('conditions', [])):
-                return True
+        template = job['spec']['template']
+        names = (meta['name'], meta.get('generateName', ''), meta.get('labels', {}).get('app', ''),
+                 template.get('metadata', {}).get('labels', {}).get('app', ''))
+        pipeline = scope != 'redis' and (
+            any(n.startswith(('event-replay', 'replay', 'day-close')) for n in names)
+            or any('replay' in arg for c in template['spec']['containers']
+                   for arg in c.get('command', []) + c.get('args', [])))
+        redis = scope != 'pipeline' and any(n.startswith(('redis-db0', 'redis-recovery')) for n in names)
+        if (pipeline or redis) and not any(c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
+                                          for c in job.get('status', {}).get('conditions', [])):
+            return True
     return False
 
 

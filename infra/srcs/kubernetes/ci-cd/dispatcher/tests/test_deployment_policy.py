@@ -13,6 +13,7 @@ import activity_probe as probe
 import deployment_policy as policy
 import policy_checks as checks
 import rollout as cd
+import release_lock
 
 
 def plan(*jobs, **options):
@@ -21,8 +22,9 @@ def plan(*jobs, **options):
 
 def clear(plan):
     selected, _ = policy.targets(plan)
+    locks = {'lock/' + scope: policy.lock_rule((scope,)) for scope in release_lock.scopes_for(selected)}
     return {name: dict.fromkeys(rule.required + rule.wait_for, True)
-            for name, rule in {**selected, 'shared-lock': policy.LOCK}.items()}
+            for name, rule in {**selected, **locks}.items()}
 
 
 class Decisions(unittest.TestCase):
@@ -47,12 +49,12 @@ class Decisions(unittest.TestCase):
         facts = clear(batch)
         facts['spark']['caught_up'] = False
         facts['cart-worker']['cart_idle'] = False
-        facts['airflow-worker-release']['training_idle'] = False
+        facts['lock/airflow']['training_idle'] = False
         result = policy.evaluate(batch, facts)
         self.assertEqual(result['decision'], 'WAIT')
         for service in ('frontend', 'backend', 'delta'):
             self.assertEqual(result['services'][service]['decision'], 'ALLOW')
-        for service in ('cart-worker', 'spark', 'airflow-worker-release'):
+        for service in ('cart-worker', 'spark', 'lock/airflow'):
             self.assertEqual(result['services'][service]['decision'], 'WAIT')
         facts['spark']['matching_run'] = False
         result = policy.evaluate(batch, facts)
@@ -85,13 +87,38 @@ class Decisions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 policy.targets({'applications': {name: {'action': 'sync', 'images': {}}}})
 
-    def test_shared_lock_is_stricter_than_web(self):
-        batch = plan('frontend')
+    def test_web_releases_do_not_wait_for_training_or_replay(self):
+        batch = plan('frontend', 'backend')
         facts = clear(batch)
-        facts['shared-lock']['training_idle'] = False
+        facts['lock/airflow'] = {'training_idle': False}
+        facts['lock/pipeline'] = {'pipeline_idle': False}
         report = policy.evaluate(batch, facts)
-        self.assertEqual(report['services']['frontend']['decision'], 'ALLOW')
-        self.assertEqual(report['decision'], 'WAIT')
+        self.assertEqual(report['decision'], 'ALLOW')
+        self.assertEqual(set(report['services']), set(facts) - {'lock/airflow', 'lock/pipeline'})
+        facts['lock/redis']['redis_idle'] = False
+        self.assertEqual(policy.evaluate(batch, facts)['decision'], 'WAIT')
+        dependent = plan('frontend', 'ml')
+        evidence = clear(dependent)
+        evidence['lock/airflow']['training_idle'] = False
+        self.assertEqual(policy.evaluate(dependent, evidence)['decision'], 'WAIT')
+
+    def test_patch_checks_only_requested_slots_and_configmap_identity(self):
+        data = dict.fromkeys(release_lock.SLOTS, '')
+        data.update(owner=release_lock.SCHEMA, airflow='other')
+        cm = dict(data=data, metadata={'uid': 'id'})
+        scopes = release_lock.scopes_for(('frontend', 'cart-worker'))
+        patch = release_lock.change_owners(cm, scopes, '', 'candidate')
+        expected = ['/data/' + key for key in scopes]
+        self.assertEqual([entry['path'] for entry in patch if entry['op'] == 'replace'], expected)
+        self.assertEqual([entry['path'] for entry in patch if entry['op'] == 'test'],
+                         ['/metadata/uid', '/data/owner', *expected])
+        self.assertFalse(any(cm['data'][key] for key in scopes))
+        with self.assertRaisesRegex(release_lock.Busy, 'airflow'):
+            release_lock.change_owners(cm, ('frontend', 'airflow'), '', 'candidate')
+        self.assertEqual(cm['data']['frontend'], '')
+        for owner in ('', 'legacy-deployer'):
+            with self.assertRaisesRegex(RuntimeError, 'incompatible'):
+                release_lock.change_owners(dict(cm, data=dict(data, owner=owner)), scopes, '', 'candidate')
 
     def test_suspended_operator_needs_approval(self):
         batch = plan('spark', profile='operator', streams=True)
@@ -127,20 +154,20 @@ class Observations(unittest.TestCase):
     def test_active_jobs_failed_reads_and_training(self):
         api = Mock()
         job = dict(metadata={'name': 'event-replay-a'}, spec={'template': {'spec': {'containers': []}}})
-        for name in ('event-replay-a', 'day-close-test', 'redis-db0-rebuild', 'redis-recovery-x'):
-            job['metadata']['name'] = name
-            api.get.side_effect = [{'items': [job]}, {'items': []}]
-            api.HERE = ARGO
-            api.kube.return_value = 'BUSY'
-            facts = checks.shared(api)
-            self.assertFalse(facts['jobs_idle'])
-            self.assertFalse(facts['training_idle'])
-        api.get.side_effect = [{'items': []}, {'items': [{'status': {'phase': 'Pending'}}]}]
-        api.kube.return_value = 'IDLE'
-        self.assertFalse(checks.shared(api)['tasks_idle'])
-        api.get.side_effect = [{'items': []}, {'items': []}]
-        api.kube.return_value = 'unknown'
-        self.assertIsNone(checks.shared(api)['training_idle'])
+        for scope, prefix in (('pipeline', 'event-replay'), ('pipeline', 'day-close'),
+                              ('redis', 'redis-db0'), ('redis', 'redis-recovery')):
+            job['metadata']['name'] = prefix + '-a'
+            api.get.return_value = {'items': [job]}
+            for candidate in ('pipeline', 'redis'):
+                self.assertEqual(checks.lock_activity(api, candidate)[candidate + '_idle'], candidate != scope)
+        api.kube.assert_not_called()
+        api.HERE = ARGO
+        api.get.return_value = {'items': [{'status': {'phase': 'Pending'}}]}
+        for status, expected in [('BUSY', False), ('IDLE', True), ('unknown', None)]:
+            api.kube.return_value = status
+            facts = checks.lock_activity(api, 'airflow')
+            self.assertFalse(facts['tasks_idle'])
+            self.assertIs(facts['training_idle'], expected)
 
     def test_request_processing_and_missing_partitions(self):
         prefix = 'rec_conversion_request_'
@@ -247,16 +274,15 @@ class ReleaseGate(unittest.TestCase):
     def test_no_approval_from_candidate_and_no_credential_leak(self):
         batch = dict(commit=SHA, applications={'cloudflared': dict(action='sync', images={})},
                      approved=True, facts={'approved': True, 'tunnel_safe': True})
-        with patch.object(checks, 'shared', return_value=clear(batch)['shared-lock']), \
-                patch.object(checks, 'tunnel_safe', return_value=True), \
+        with patch.object(checks, 'tunnel_safe', return_value=True), \
                 patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='false'), \
                 self.assertRaisesRegex(RuntimeError, 'blocked'):
             checks.enforce(cd, batch)
         self.assertIn('unsafe:approved', cd.REPORT.read_text())
-        with patch.object(checks, 'shared', side_effect=ValueError('confidential-value')), \
+        with patch.object(checks, 'lock_activity', side_effect=ValueError('confidential-value')), \
                 self.assertRaisesRegex(RuntimeError, 'blocked'):
-            checks.enforce(cd, batch)
-        self.assertIn('unknown:jobs_idle', cd.REPORT.read_text())
+            checks.enforce(cd, plan('frontend'))
+        self.assertIn('unknown:redis_idle', cd.REPORT.read_text())
         self.assertNotIn('confidential-value', cd.REPORT.read_text())
 
     def test_activity_after_admission_prevents_journal_write(self):
@@ -279,6 +305,14 @@ class ReleaseGate(unittest.TestCase):
         lock.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_lock_contention_defers_without_writing(self):
+        with patch.object(cd, 'swap', side_effect=release_lock.Busy('occupied scopes: frontend')) as lock, \
+                patch.object(cd.subprocess, 'run') as shell, self.assertRaises(checks.Deferred):
+            self.original_apply('candidate', self.root, SHA, plan('frontend'))
+        lock.assert_called_once_with(('cart', 'frontend', 'redis'), '', self.root.name)
+        shell.assert_not_called()
+        self.assertIn('lock-busy', cd.REPORT.read_text())
+
     def test_operator_only_never_bypasses_lock(self):
         batch = plan('spark', profile='operator', streams=True)
         with patch.object(checks, 'observe', return_value={}), \
@@ -288,15 +322,15 @@ class ReleaseGate(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_lock_rechecks_activity_and_fails_closed(self):
-        facts = dict.fromkeys(policy.LOCK.wait_for, True)
-        with patch.object(checks, 'shared', return_value=facts):
-            cd.idle()
+        facts = {'tasks_idle': True, 'training_idle': True}
+        with patch.object(checks, 'lock_activity', return_value=facts):
+            checks.check_lock_activity(cd, ('airflow',))
             facts['training_idle'] = False
             with self.assertRaises(checks.Deferred):
-                cd.idle()
-            facts['jobs_idle'] = None
+                checks.check_lock_activity(cd, ('airflow',))
+            facts['tasks_idle'] = None
             with self.assertRaisesRegex(RuntimeError, 'unknown'):
-                cd.idle()
+                checks.check_lock_activity(cd, ('airflow',))
 
     def test_operator_rechecks_each_approval_before_writing(self):
         batch = plan('spark', profile='operator', streams=True)
@@ -315,9 +349,9 @@ class ReleaseGate(unittest.TestCase):
     def test_realistic_rolling_plan_and_cart_recheck(self):
         batch = plan('frontend')
         api = Mock(HERE=ARGO, CHECK=cd.CHECK)
-        api.get.side_effect = [{'items': []}, {'items': []}, dict(status=dict(readyReplicas=2, availableReplicas=2)),
+        api.get.side_effect = [{'items': []}, dict(status=dict(readyReplicas=2, availableReplicas=2)),
                                {'spec': {'replicas': 1}, 'status': {'replicas': 1}}]
-        api.kube.side_effect = ['IDLE', json.dumps({'redis_ok': True, 'cart_idle': False})]
+        api.kube.side_effect = [json.dumps({'redis_ok': True, 'cart_idle': False})]
         node = dict(metadata={'name': 'one'}, spec={}, status=dict(
             allocatable={'cpu': '2', 'memory': '2Gi'}, conditions=[{'type': 'Ready', 'status': 'True'}]))
         api.remote.side_effect = ['\n---\n'.join((release.K8S / 'frontend' / f).read_text(encoding='utf8')
@@ -326,7 +360,10 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaises(checks.Deferred):
             checks.enforce(api, batch)
         decisions = {c.args[0]: c.kwargs['decision'] for c in api.audit.call_args_list if c.args[1] == 'policy'}
-        self.assertEqual(decisions, {'frontend': 'ALLOW', 'cart-worker': 'WAIT', 'shared-lock': 'ALLOW'})
+        self.assertEqual(decisions, {'frontend': 'ALLOW', 'cart-worker': 'WAIT',
+                                     'lock/frontend': 'ALLOW', 'lock/cart': 'ALLOW', 'lock/redis': 'ALLOW'})
+        self.assertEqual(api.get.call_args_list[0].args, ('jobs',))
+        self.assertEqual(api.kube.call_count, 1)
 
     def test_jenkins_does_not_record_a_wait_as_success(self):
         script = (ARGO / 'Jenkinsfile').read_text(encoding='utf8')
@@ -337,7 +374,7 @@ class ReleaseGate(unittest.TestCase):
         self.assertLess(script.index('rolloutVerified = true', wait), script.index('success.py cd'))
 
     def test_recovery_waits_for_worker_to_finish(self):
-        with patch.object(cd, 'admission'), patch.object(checks, 'shared', return_value={'jobs_idle': True}), \
+        with patch.object(cd, 'admission'), \
                 patch.object(checks, 'worker', return_value=dict(single_worker=True, cart_idle=False, redis_ok=True)), \
                 self.assertRaisesRegex(RuntimeError, 'unsafe worker recovery'):
             cd.restore('cart-worker', {}, 'owner', self.root, SHA)
@@ -346,22 +383,23 @@ class ReleaseGate(unittest.TestCase):
 
     def test_wait_exit_before_and_after_first_write(self):
         import subprocess
-        # The existing batch entry point remains in place. Exercise the roll-back boundary directly.
+        # Use the same scope both before and after writing the first journal record.
+        batch = plan('frontend')
         with patch.object(cd, 'swap') as lock, patch.object(cd, 'admission'), \
                 patch.object(cd.subprocess, 'run', side_effect=subprocess.CalledProcessError(75, 'fixture')), \
                 patch.object(cd, 'restore') as restore:
             with self.assertRaises(checks.Deferred):
-                self.original_apply('fixture', self.root, SHA)
+                self.original_apply('fixture', self.root, SHA, batch)
             restore.assert_not_called()
             (self.root / 'journal').write_text('frontend\n')
             (self.root / 'frontend.json').write_text('{}')
             with self.assertRaises(subprocess.CalledProcessError):
-                self.original_apply('fixture', self.root, SHA)
+                self.original_apply('fixture', self.root, SHA, batch)
             restore.assert_called_once()
             self.assertEqual(lock.call_count, 4)
             with patch.object(cd, 'admission', side_effect=checks.Deferred('busy')), \
                     self.assertRaisesRegex(RuntimeError, 'after deployment started'):
-                self.original_apply('fixture', self.root, SHA)
+                self.original_apply('fixture', self.root, SHA, batch)
             self.assertEqual(restore.call_count, 2)
 
     def test_feedback_stream_uses_its_own_identity(self):

@@ -1,6 +1,8 @@
 """Service-level admission decisions. No cluster access, waits or mutations here."""
 from dataclasses import dataclass
 
+import release_lock
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -12,13 +14,13 @@ class Rule:
 
 WEB = Rule('rolling', ('rolling_safe', 'two_ready'), ('surge_capacity',))
 STREAM = Rule('conditional', ('single_writer', 'matching_run', 'checkpoint_valid', 'quality_ok'),
-              ('jobs_idle', 'replay_idle', 'batches_committed', 'caught_up'))
-OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('jobs_idle', 'replay_idle'))
+              ('replay_idle', 'batches_committed', 'caught_up'))
+OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('replay_idle',))
 RULES = {
     'frontend': WEB,
     'backend': WEB,
     'cloudflared': Rule('manual', ('approved', 'tunnel_safe')),
-    'cart-worker': Rule('conditional', ('single_worker', 'redis_ok'), ('jobs_idle', 'cart_idle')),
+    'cart-worker': Rule('conditional', ('single_worker', 'redis_ok'), ('cart_idle',)),
     'conversion-request-worker': Rule('conditional', ('single_worker', 'metrics_valid'),
                                       ('requests_idle', 'published_and_committed')),
     'redis-consumer': STREAM,
@@ -29,16 +31,16 @@ RULES = {
     'spark-decision': OPERATOR,
     'spark-delta': OPERATOR,
     'airflow': Rule('conditional', ('quality_ok',),
-                    ('jobs_idle', 'tasks_idle', 'training_idle', 'dags_idle', 'replay_idle')),
-    'airflow-worker-release': Rule('next-run', (), ('training_idle', 'tasks_idle')),
+                    ('dags_idle', 'replay_idle')),
+    'airflow-worker-release': Rule('next-run', (), ()),
     'airflow-task-release': Rule('next-run', ('quality_ok',),
-                                 ('tasks_idle', 'jobs_idle', 'replay_idle', 'dags_idle')),
-    'replay': Rule('next-run', ('quality_ok',), ('jobs_idle', 'replay_idle')),
-    'day-close': Rule('next-run', ('quality_ok',), ('jobs_idle', 'tasks_idle', 'replay_idle', 'dags_idle')),
-    'mlflow': Rule('conditional', (), ('training_idle', 'tracking_idle')),
+                                 ('replay_idle', 'dags_idle')),
+    'replay': Rule('next-run', ('quality_ok',), ('replay_idle',)),
+    'day-close': Rule('next-run', ('quality_ok',), ('replay_idle', 'dags_idle')),
+    'mlflow': Rule('conditional', (), ('tracking_idle',)),
 }
-# 10-5 will split the Kubernetes lock. Until then every actual sync shares these checks.
-LOCK = Rule('shared-lock', (), ('jobs_idle', 'tasks_idle', 'training_idle'))
+def lock_rule(scopes):
+    return Rule('scoped-lock', wait_for=release_lock.activity_fields(scopes))
 
 
 def decide(rule, facts):
@@ -89,9 +91,10 @@ def evaluate(plan, observations):
     services = {name: decide(rule, observations.get(name, {})) for name, rule in selected.items()}
     # Excluded targets never join the sync queue, nor can they veto an independent release.
     decisions = [item['decision'] for item in services.values()]
-    if selected:
-        lock = decide(LOCK, observations.get('shared-lock', {}))
-        services['shared-lock'] = lock
+    for scope in release_lock.scopes_for(selected):
+        name = 'lock/' + scope
+        lock = decide(lock_rule((scope,)), observations.get(name, {}))
+        services[name] = lock
         decisions.append(lock['decision'])
     for app, reason in excluded.items():
         services[app] = dict(mode='excluded', decision='BLOCK', reasons=[reason])

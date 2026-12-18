@@ -225,13 +225,13 @@ class OperatorCD(unittest.TestCase):
             self.run_batch()
         self.assertEqual(self.live, before)
         self.assertEqual(self.calls[-2:], [('spark-delta', 'c'*40), ('spark-decision', 'c'*40)])
-        self.lock.assert_called_with(self.root.name, '')
+        self.lock.assert_called_with(('airflow', 'pipeline', 'redis'), self.root.name, '')
 
     def test_failed_recovery_keeps_lock(self):
         self.fail.update([('spark-delta', SHA), ('spark-decision', 'c'*40)])
         with self.assertRaises(RuntimeError):
             self.run_batch()
-        self.lock.assert_called_once_with('', self.root.name)
+        self.lock.assert_called_once_with(('airflow', 'pipeline', 'redis'), '', self.root.name)
 
     def test_changed_checkpoint_blocks_restore(self):
         app = 'spark-delta'

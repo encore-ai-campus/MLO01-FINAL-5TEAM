@@ -17,10 +17,11 @@ import yaml
 import release
 import operator_cd
 import policy_checks
+import deployment_policy
+import release_lock
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path('.ci-results/deployment.jsonl')
-LOCK = 'team5-release-lock'
 SAFE = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', *release.TEMPLATES}
 CHECK = {'frontend': 'django', 'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
          'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
@@ -48,7 +49,8 @@ def remote(*args, body='', denied=False):
            '-i', env['ARGO_SSH_KEY'], '--', env['ARGO_SSH_USER'] + '@192.168.0.228', shlex.join(args)]
     res = subprocess.run(cmd, input=body, text=True, capture_output=True, timeout=360)
     if denied:
-        need(res.returncode and 'team5-release-in-progress' in res.stderr, 'admission not enforced')
+        need(res.returncode and 'team5-release-in-progress/' + denied in res.stderr,
+             'admission not enforced for ' + denied)
     else:
         need(not res.returncode, 'remote command failed: ' + ' '.join(args[:3]))
     return res.stdout
@@ -62,28 +64,19 @@ def get(*args):
     return json.loads(kube('get', *args, '-o', 'json'))
 
 
-def swap(expected, new):
-    cm = get('configmap', LOCK)
-    need(cm['data']['owner'] == expected, 'deployment lock busy or ownership lost')
-    patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': cm['metadata']['resourceVersion']},
-             {'op': 'test', 'path': '/data/owner', 'value': expected},
-             {'op': 'replace', 'path': '/data/owner', 'value': new}]
-    kube('patch', 'configmap', LOCK, '--type=json', '-p', json.dumps(patch))
+def swap(scopes, expected, new):
+    cm = get('configmap', release_lock.NAME)
+    patch = release_lock.change_owners(cm, scopes, expected, new)
+    kube('patch', 'configmap', release_lock.NAME, '--type=json', '-p', json.dumps(patch))
 
 
-def idle():
-    policy_checks.check_lock_activity(sys.modules[__name__])
-
-
-def admission(owner):
-    need(get('configmap', LOCK)['data']['owner'] == owner, 'lock lost')
-    for kind in ['Job', 'Pod']:
-        pod = dict(restartPolicy='Never', containers=[{'name': 'check', 'image': 'example.invalid/test'}])
-        body = dict(kind=kind, apiVersion='v1' if kind == 'Pod' else 'batch/v1',
-                    metadata=dict(name='team5-lock-test-' + owner, labels={'app': 'airflow-task'}),
-                    spec=pod if kind == 'Pod' else {'template': {'spec': pod}})
-        kube('create', '--dry-run=server', '-f', '-', body=json.dumps(body), denied=True)
-    idle()
+def admission(owner, scopes):
+    release_lock.check_owners(get('configmap', release_lock.NAME), scopes, owner)
+    for scope in scopes:
+        if scope in release_lock.PROBES:
+            body = release_lock.dry_run_request(scope, owner)
+            kube('create', '--dry-run=server', '-f', '-', body=json.dumps(body), denied=scope)
+    policy_checks.check_lock_activity(sys.modules[__name__], scopes)
 
 
 def containers(pod):
@@ -241,7 +234,7 @@ def stream_proof(app, folder):
 
 
 def restore(app, record, owner, folder, revision):
-    admission(owner)
+    admission(owner, release_lock.scopes_for((app,)))
     if app in ('cart-worker', 'conversion-request-worker'):
         policy_checks.check_worker_recovery(sys.modules[__name__], app)
     if app not in SAFE:
@@ -292,7 +285,7 @@ def hook(folder, action, app, work):
     need(item['action'] in ('sync', 'guarded'), 'unexpected app')
     record = folder / (app + '.json')
     if action in ('start', 'pre-sync'):
-        admission(folder.name)
+        admission(folder.name, release_lock.scopes_for((app,)))
         need(record.is_file(), 'snapshot required')
     operator_cd.legacy_guard(sys.modules[__name__], app)
     if action == 'pre-sync':
@@ -324,14 +317,21 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision, plan=None):
+def apply(candidate, folder, revision, plan):
     owner = folder.name
-    swap('', owner)
-    unlock = True
+    selected, _ = deployment_policy.targets(plan)
+    scopes = release_lock.scopes_for(selected)
     try:
-        admission(owner)
+        swap(scopes, '', owner)
+    except release_lock.Busy as exc:
+        audit('batch', 'lock-busy', scopes=scopes, reason=str(exc))
+        raise policy_checks.Deferred('another deployment owns a required scope') from exc
+    retained = set()
+    try:
+        audit('batch', 'locked', owner=owner, scopes=scopes)
+        admission(owner, scopes)
         cd = sys.modules[__name__]
-        operator = (plan or {}).get('suspended_operator', {})
+        operator = plan.get('suspended_operator', {})
         records = {app: operator_cd.baseline(cd, app, item) for app, item in operator.items()}
         subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
                        check=True, env=dict(os.environ, CD_RECORD=str(folder)))
@@ -346,7 +346,7 @@ def apply(candidate, folder, revision, plan=None):
             raise policy_checks.Deferred('activity detected before first change') from failure
         audit('batch', 'failed', reason=type(failure).__name__)
         if journal.exists():
-            unlock = False
+            retained.update(scopes)
             failed = []
             for app in reversed(journal.read_text().splitlines()):
                 try:
@@ -358,15 +358,16 @@ def apply(candidate, folder, revision, plan=None):
                 except Exception as exc:
                     failed.append(app)
                     audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
-            unlock = not failed
+            retained = set(release_lock.scopes_for(failed))
         if isinstance(failure, policy_checks.Deferred):
             raise RuntimeError('activity detected after deployment started') from failure
         raise
     finally:
-        if unlock:
-            swap(owner, '')
-        else:
-            audit('batch', 'lock-retained', owner=owner)
+        if retained:
+            audit('batch', 'lock-retained', owner=owner, scopes=sorted(retained))
+        clear = tuple(scope for scope in scopes if scope not in retained)
+        if clear:
+            swap(clear, owner, '')
 
 
 def main(candidate):
