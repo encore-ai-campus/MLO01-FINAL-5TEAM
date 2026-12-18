@@ -26,6 +26,10 @@
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
 | 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |
+| 서비스별 배포 허용·대기·차단 | [deployment_policy.py](../../srcs/kubernetes/ci-cd/argocd/deployment_policy.py) | [입력과 동작](kubernetes/ci-cd/argocd/deployment_policy.py.md) |
+| 배포 직전 작업 상태 확인 | [policy_checks.py](../../srcs/kubernetes/ci-cd/argocd/policy_checks.py) | [입력과 동작](kubernetes/ci-cd/argocd/policy_checks.py.md) |
+| 서비스 작업 상태 읽기 | [activity_probe.py](../../srcs/kubernetes/ci-cd/argocd/activity_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/activity_probe.py.md) |
+| 서비스별 배포 정책 회귀 검사 | [test_deployment_policy.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_deployment_policy.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_deployment_policy.py.md) |
 | 배포 검증과 복구 | [rollout.py](../../srcs/kubernetes/ci-cd/argocd/rollout.py) | [입력과 동작](kubernetes/ci-cd/argocd/rollout.py.md) |
 | 파드 응답 검사 | [service_probe.py](../../srcs/kubernetes/ci-cd/argocd/service_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/service_probe.py.md) |
 | 재생 Job 생성 | [start.py](../../srcs/kubernetes/replay/start.py) | [입력과 동작](kubernetes/replay/start.py.md) |

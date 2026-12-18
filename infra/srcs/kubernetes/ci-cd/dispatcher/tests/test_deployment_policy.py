@@ -1,0 +1,404 @@
+"""No network, credentials or live inputs. Use actual release plans with local observations."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from test_release import ARGO, SHA, receipt, release
+import activity_probe as probe
+import deployment_policy as policy
+import policy_checks as checks
+import rollout as cd
+
+
+def plan(*jobs, **options):
+    return release.build_plan(receipt(*jobs, feedback=True), feedback=True, **options)
+
+
+def clear(plan):
+    selected, _ = policy.targets(plan)
+    return {name: dict.fromkeys(rule.required + rule.wait_for, True)
+            for name, rule in {**selected, 'shared-lock': policy.LOCK}.items()}
+
+
+class Decisions(unittest.TestCase):
+    def test_complete_coverage_and_strict_evidence(self):
+        required = set(release.ORDER) | {'airflow-worker-release', 'spark-decision', 'spark-delta'}
+        self.assertEqual(set(policy.RULES), required)
+        for app, rule in policy.RULES.items():
+            facts = dict.fromkeys(rule.required + rule.wait_for, True)
+            self.assertEqual(policy.decide(rule, facts)['decision'], 'ALLOW')
+            for key in facts:
+                with self.subTest(app=app, key=key):
+                    expected = 'WAIT' if key in rule.wait_for else 'BLOCK'
+                    self.assertEqual(policy.decide(rule, dict(facts, **{key: False}))['decision'], expected)
+                    for unknown in (None, 'true', 1, [], {}):
+                        self.assertEqual(policy.decide(rule, dict(facts, **{key: unknown}))['decision'], 'BLOCK')
+                    missing = facts.copy()
+                    missing.pop(key)
+                    self.assertEqual(policy.decide(rule, missing)['reasons'], ['unknown:' + key])
+
+    def test_mixed_candidate_does_not_split_or_promote(self):
+        batch = plan('frontend', 'backend', 'spark', 'ml', streams=True)
+        facts = clear(batch)
+        facts['spark']['caught_up'] = False
+        facts['cart-worker']['cart_idle'] = False
+        facts['airflow-worker-release']['training_idle'] = False
+        result = policy.evaluate(batch, facts)
+        self.assertEqual(result['decision'], 'WAIT')
+        for service in ('frontend', 'backend', 'delta'):
+            self.assertEqual(result['services'][service]['decision'], 'ALLOW')
+        for service in ('cart-worker', 'spark', 'airflow-worker-release'):
+            self.assertEqual(result['services'][service]['decision'], 'WAIT')
+        facts['spark']['matching_run'] = False
+        result = policy.evaluate(batch, facts)
+        self.assertEqual(result['decision'], 'BLOCK')
+        self.assertEqual(result['services']['spark']['reasons'], ['unsafe:matching_run', 'pending:caught_up'])
+
+    def test_config_changes_and_manual_services(self):
+        candidate = dict(schema=1, commit=SHA, images={}, manifests=[
+            'frontend', 'monitoring', 'jenkins', 'onprem', 'argocd', 'spark-operator',
+            'discord-notifier', 'airflow-task-release', 'delta'])
+        batch = release.build_plan(candidate, feedback=True, streams=True)
+        evidence = clear(batch)
+        result = policy.evaluate(batch, evidence)
+        self.assertEqual(result['decision'], 'ALLOW')
+        for name in candidate['manifests'][1:]:
+            self.assertEqual(result['services'][name]['decision'], 'BLOCK')
+        evidence['frontend']['rolling_safe'] = False
+        self.assertEqual(policy.evaluate(batch, evidence)['decision'], 'BLOCK')
+        batch['applications'].pop('frontend')
+        with patch.object(checks, 'observe') as observe:
+            self.assertEqual(checks.enforce(Mock(), batch), 'SKIP')
+            observe.assert_not_called()
+
+    def test_manual_only_and_profile_cannot_be_promoted(self):
+        batch = plan('spark', 'spark-decision', streams=True, profile='spark-nov-full')
+        result = policy.evaluate(batch, clear(batch))
+        self.assertEqual(result['services']['spark']['reasons'], ['inactive-profile'])
+        self.assertEqual(result['services']['spark-nov-full']['decision'], 'ALLOW')
+        for name in ('spark', 'other', 'jenkins'):
+            with self.assertRaises(ValueError):
+                policy.targets({'applications': {name: {'action': 'sync', 'images': {}}}})
+
+    def test_shared_lock_is_stricter_than_web(self):
+        batch = plan('frontend')
+        facts = clear(batch)
+        facts['shared-lock']['training_idle'] = False
+        report = policy.evaluate(batch, facts)
+        self.assertEqual(report['services']['frontend']['decision'], 'ALLOW')
+        self.assertEqual(report['decision'], 'WAIT')
+
+    def test_suspended_operator_needs_approval(self):
+        batch = plan('spark', profile='operator', streams=True)
+        facts = clear(batch)
+        self.assertEqual(policy.evaluate(batch, facts)['decision'], 'ALLOW')
+        for name in ('spark-delta', 'spark-decision'):
+            self.assertIn(name, batch['suspended_operator'])
+            facts[name]['approved'] = False
+            self.assertEqual(policy.evaluate(batch, facts)['decision'], 'BLOCK')
+
+    def test_missing_tasks_and_held_profiles_never_activate(self):
+        self.assertEqual(policy.evaluate(plan('spark'), {})['decision'], 'SKIP')
+        batch = plan('day-close', 'airflow-task', 'redis-consumer', 'ml')
+        facts = clear(batch)
+        for name in ('replay', 'day-close', 'airflow-task-release', 'airflow-worker-release'):
+            self.assertEqual(policy.evaluate(batch, facts)['services'][name]['mode'], 'next-run')
+
+
+class Observations(unittest.TestCase):
+    def test_replay_clock_and_quality(self):
+        client = Mock()
+        client.hvals.return_value = []
+        for state in ('replaying', 'operator_paused', 'waiting_daily_batch', 'no_replay'):
+            client.hgetall.return_value = dict(status=state, last_run_id='r',
+                                              replay_run_id='' if state == 'no_replay' else 'r')
+            self.assertEqual(probe.clock(client)['replay_idle'], state == 'no_replay')
+        client.hvals.return_value = ['{"blocked":{"attempt":2}}']
+        self.assertFalse(probe.clock(client)['quality_ok'])
+        client.hgetall.return_value['status'] = 'unknown'
+        with self.assertRaises(ValueError):
+            probe.clock(client)
+
+    def test_active_jobs_failed_reads_and_training(self):
+        api = Mock()
+        job = dict(metadata={'name': 'event-replay-a'}, spec={'template': {'spec': {'containers': []}}})
+        for name in ('event-replay-a', 'day-close-test', 'redis-db0-rebuild', 'redis-recovery-x'):
+            job['metadata']['name'] = name
+            api.get.side_effect = [{'items': [job]}, {'items': []}]
+            api.HERE = ARGO
+            api.kube.return_value = 'BUSY'
+            facts = checks.shared(api)
+            self.assertFalse(facts['jobs_idle'])
+            self.assertFalse(facts['training_idle'])
+        api.get.side_effect = [{'items': []}, {'items': [{'status': {'phase': 'Pending'}}]}]
+        api.kube.return_value = 'IDLE'
+        self.assertFalse(checks.shared(api)['tasks_idle'])
+        api.get.side_effect = [{'items': []}, {'items': []}]
+        api.kube.return_value = 'unknown'
+        self.assertIsNone(checks.shared(api)['training_idle'])
+
+    def test_request_processing_and_missing_partitions(self):
+        prefix = 'rec_conversion_request_'
+        text = '\n'.join(prefix + key + '{partition="0"} ' + str(value)
+                         for key, value in [('lag_available', 1), ('lag', 0), ('buffered', 0)])
+        text += '\n' + prefix + 'in_flight 0'
+        self.assertTrue(all(probe.conversion(text).values()))
+        self.assertFalse(probe.conversion(text.replace('in_flight 0', 'in_flight 1'))['requests_idle'])
+        self.assertFalse(probe.conversion(text.replace('lag{partition="0"} 0', 'lag{partition="0"} 3'))
+                         ['published_and_committed'])
+        for bad in ('', text + '\n' + text, text.replace('buffered{partition="0"', 'buffered{partition="1"')):
+            with self.assertRaises(ValueError):
+                probe.conversion(bad)
+
+    def test_spark_completed_vs_in_flight(self):
+        for latest, expected in ((1, True), (2, False)):
+            source = 'v1\n{}\n{"actions":{"0":14}}\n'
+            with patch.object(probe.subprocess, 'run', side_effect=[
+                    Mock(stdout=source), Mock(stdout=f'/offsets/{latest}\n')]):
+                self.assertEqual(probe.spark_offsets('s3a://test/folder', 1),
+                                 (expected, {'actions': {'0': 14}}))
+
+    def test_no_offset_commit_and_missing_partitions(self):
+        client = Mock()
+        meta = Mock(error=None, partitions={0: None, 1: None})
+        client.list_topics.return_value.topics = {'input': meta}
+        client.get_watermark_offsets.return_value = (3, 11)
+        with patch.dict(sys.modules, confluent_kafka=Mock()):
+            for last, expected in [(11, True), (10, False)]:
+                self.assertEqual(probe.caught_up(client, ['input'], {'input': {'0': 11, '1': last}}), expected)
+            for invalid in ({}, {'0': 11}, {'0': 1, '1': 11}, {'0': 12, '1': 11}):
+                with self.assertRaises(ValueError):
+                    probe.caught_up(client, ['input'], {'input': invalid})
+        client.commit.assert_not_called()
+        client.subscribe.assert_not_called()
+
+    def test_capacity_requires_one_schedulable_node(self):
+        node = dict(metadata={'name': 'one'}, spec={}, status=dict(
+            allocatable={'cpu': '2', 'memory': '2Gi'}, conditions=[{'type': 'Ready', 'status': 'True'}]))
+        pod = dict(containers=[dict(resources=dict(requests={'cpu': '1400m', 'memory': '1.6Gi'}))])
+        allocations = 'one 100m,250m 128Mi,128Mi <none> <none> <none> <none>'
+        self.assertTrue(checks.capacity([node], allocations, pod))
+        self.assertFalse(checks.capacity([node], allocations.replace('250m', '600m'), pod))
+        self.assertFalse(checks.capacity([node], allocations.replace('128Mi', '512Mi'), pod))
+        node['spec']['unschedulable'] = True
+        self.assertFalse(checks.capacity([node], allocations, pod))
+        with self.assertRaises(ValueError):
+            checks.capacity([node], '', pod)
+
+    def test_tunnel_single_replica_requires_bound_window(self):
+        now = datetime.now(timezone.utc)
+        interval = dict(start=(now - timedelta(minutes=3)).isoformat(),
+                        end=(now + timedelta(minutes=5)).isoformat(), commit=SHA)
+        with patch.object(checks, 'rendered', return_value={'strategy': {'type': 'Recreate'}}), \
+                patch.dict(os.environ, CD_TUNNEL_WINDOW=json.dumps(interval)):
+            self.assertTrue(checks.tunnel_safe(Mock(), SHA))
+            self.assertFalse(checks.tunnel_safe(Mock(), 'b'*40))
+            self.assertEqual(policy.decide(policy.RULES['cloudflared'],
+                                           dict(approved=False, tunnel_safe=True))['decision'], 'BLOCK')
+
+    def test_approval_requires_matching_unexpired_plan(self):
+        with patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='true'), \
+                patch.object(checks.discord_approval, 'verify'), \
+                patch.object(checks.discord_approval, 'load_request', return_value=({'commit': SHA}, {})), \
+                patch.object(Path, 'read_bytes') as read:
+            for hours, expected in ((-1, False), (1, True), (7, False)):
+                read.return_value = json.dumps({'time': (datetime.now(timezone.utc) -
+                                                         timedelta(hours=hours)).isoformat()}).encode()
+                self.assertEqual(checks.approved({'commit': SHA}), expected)
+            self.assertFalse(checks.approved({'commit': 'c'*40}))
+
+
+class ReleaseGate(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(cd, 'REPORT', self.root / 'deployment.jsonl'))
+        self.enterContext(patch.object(cd, 'remote', side_effect=AssertionError('SSH disabled')))
+        self.enterContext(patch.dict(os.environ, CD_APPLY_ENABLED='true'))
+        self.original_apply = cd.apply
+        self.launch = self.enterContext(patch.object(cd, 'apply'))
+
+    def test_preflight_without_writes_and_ledger_order(self):
+        batch = plan('frontend')
+        facts = clear(batch)
+        with patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                patch.object(checks, 'observe', return_value=facts):
+            cd.main('candidate')
+            self.launch.assert_called_once()
+            self.assertEqual(json.loads(cd.REPORT.read_text().splitlines()[0])['event'], 'candidate')
+            facts['cart-worker']['cart_idle'] = False
+            with self.assertRaises(checks.Deferred):
+                cd.main('candidate')
+            facts['frontend']['two_ready'] = False
+            with self.assertRaisesRegex(RuntimeError, 'blocked'):
+                cd.main('candidate')
+        self.launch.assert_called_once()
+        decisions = [json.loads(row) for row in cd.REPORT.read_text().splitlines()]
+        self.assertEqual([row['decision'] for row in decisions if row['app'] == 'frontend'],
+                         ['ALLOW', 'ALLOW', 'BLOCK'])
+        self.assertEqual([row['decision'] for row in decisions if row['app'] == 'cart-worker'],
+                         ['ALLOW', 'WAIT', 'WAIT'])
+        self.assertFalse(any(row['event'] in ('started', 'verified') for row in decisions))
+
+    def test_no_approval_from_candidate_and_no_credential_leak(self):
+        batch = dict(commit=SHA, applications={'cloudflared': dict(action='sync', images={})},
+                     approved=True, facts={'approved': True, 'tunnel_safe': True})
+        with patch.object(checks, 'shared', return_value=clear(batch)['shared-lock']), \
+                patch.object(checks, 'tunnel_safe', return_value=True), \
+                patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='false'), \
+                self.assertRaisesRegex(RuntimeError, 'blocked'):
+            checks.enforce(cd, batch)
+        self.assertIn('unsafe:approved', cd.REPORT.read_text())
+        with patch.object(checks, 'shared', side_effect=ValueError('confidential-value')), \
+                self.assertRaisesRegex(RuntimeError, 'blocked'):
+            checks.enforce(cd, batch)
+        self.assertIn('unknown:jobs_idle', cd.REPORT.read_text())
+        self.assertNotIn('confidential-value', cd.REPORT.read_text())
+
+    def test_activity_after_admission_prevents_journal_write(self):
+        batch = plan('backend')
+        worker = 'conversion-request-worker'
+        (self.root / 'stream-plan').write_text(json.dumps(batch))
+        (self.root / (worker + '.json')).write_text('{}')
+        facts = clear(batch)
+        facts[worker]['requests_idle'] = False
+        with patch.object(checks, 'observe', return_value=facts), patch.object(cd, 'admission'), \
+                self.assertRaises(checks.Deferred):
+            cd.hook(self.root, 'start', worker, self.root)
+        self.assertFalse((self.root / 'journal').exists())
+
+    def test_activity_unavailable_never_allows_or_locks(self):
+        batch = plan('mlflow')
+        with patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                patch.object(cd, 'swap') as lock, self.assertRaisesRegex(RuntimeError, 'blocked'):
+            cd.main('candidate')
+        lock.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_operator_only_never_bypasses_lock(self):
+        batch = plan('spark', profile='operator', streams=True)
+        with patch.object(checks, 'observe', return_value={}), \
+                patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                self.assertRaisesRegex(RuntimeError, 'blocked'):
+            cd.main('candidate')
+        self.launch.assert_not_called()
+
+    def test_lock_rechecks_activity_and_fails_closed(self):
+        facts = dict.fromkeys(policy.LOCK.wait_for, True)
+        with patch.object(checks, 'shared', return_value=facts):
+            cd.idle()
+            facts['training_idle'] = False
+            with self.assertRaises(checks.Deferred):
+                cd.idle()
+            facts['jobs_idle'] = None
+            with self.assertRaisesRegex(RuntimeError, 'unknown'):
+                cd.idle()
+
+    def test_operator_rechecks_each_approval_before_writing(self):
+        batch = plan('spark', profile='operator', streams=True)
+        apps = list(batch['suspended_operator'])
+        facts = clear(batch)
+        facts[apps[-1]]['approved'] = False
+        with patch.object(cd, 'swap'), patch.object(cd, 'admission'), patch.object(cd.subprocess, 'run'), \
+                patch.object(cd.operator_cd, 'baseline', return_value={}), \
+                patch.object(cd.operator_cd, 'deploy') as deploy, \
+                patch.object(checks, 'observe', return_value=facts) as read, \
+                self.assertRaisesRegex(RuntimeError, 'blocked'):
+            self.original_apply('candidate', self.root, SHA, batch)
+        self.assertEqual([list(call.args[2]) for call in read.call_args_list], [[name] for name in apps])
+        self.assertEqual([list(call.args[3]) for call in deploy.call_args_list], [[apps[0]]])
+
+    def test_realistic_rolling_plan_and_cart_recheck(self):
+        batch = plan('frontend')
+        api = Mock(HERE=ARGO, CHECK=cd.CHECK)
+        api.get.side_effect = [{'items': []}, {'items': []}, dict(status=dict(readyReplicas=2, availableReplicas=2)),
+                               {'spec': {'replicas': 1}, 'status': {'replicas': 1}}]
+        api.kube.side_effect = ['IDLE', json.dumps({'redis_ok': True, 'cart_idle': False})]
+        node = dict(metadata={'name': 'one'}, spec={}, status=dict(
+            allocatable={'cpu': '2', 'memory': '2Gi'}, conditions=[{'type': 'Ready', 'status': 'True'}]))
+        api.remote.side_effect = ['\n---\n'.join((release.K8S / 'frontend' / f).read_text(encoding='utf8')
+                                                for f in ('deployment.yaml', 'hpa.yaml')),
+                                  json.dumps({'items': [node]}), 'one 250m 1Gi <none> <none> <none> <none>']
+        with self.assertRaises(checks.Deferred):
+            checks.enforce(api, batch)
+        decisions = {c.args[0]: c.kwargs['decision'] for c in api.audit.call_args_list if c.args[1] == 'policy'}
+        self.assertEqual(decisions, {'frontend': 'ALLOW', 'cart-worker': 'WAIT', 'shared-lock': 'ALLOW'})
+
+    def test_jenkins_does_not_record_a_wait_as_success(self):
+        script = (ARGO / 'Jenkinsfile').read_text(encoding='utf8')
+        wait = script.index('status == 75')
+        self.assertLess(script.index('rollout.py'), wait)
+        self.assertIn("currentBuild.result = 'ABORTED'", script[wait:])
+        self.assertLess(script.index('status != 0', wait), script.index('success.py cd'))
+        self.assertLess(script.index('rolloutVerified = true', wait), script.index('success.py cd'))
+
+    def test_recovery_waits_for_worker_to_finish(self):
+        with patch.object(cd, 'admission'), patch.object(checks, 'shared', return_value={'jobs_idle': True}), \
+                patch.object(checks, 'worker', return_value=dict(single_worker=True, cart_idle=False, redis_ok=True)), \
+                self.assertRaisesRegex(RuntimeError, 'unsafe worker recovery'):
+            cd.restore('cart-worker', {}, 'owner', self.root, SHA)
+        cd.remote.assert_not_called()
+        self.assertIn('before-recovery', cd.REPORT.read_text())
+
+    def test_wait_exit_before_and_after_first_write(self):
+        import subprocess
+        # The existing batch entry point remains in place. Exercise the roll-back boundary directly.
+        with patch.object(cd, 'swap') as lock, patch.object(cd, 'admission'), \
+                patch.object(cd.subprocess, 'run', side_effect=subprocess.CalledProcessError(75, 'fixture')), \
+                patch.object(cd, 'restore') as restore:
+            with self.assertRaises(checks.Deferred):
+                self.original_apply('fixture', self.root, SHA)
+            restore.assert_not_called()
+            (self.root / 'journal').write_text('frontend\n')
+            (self.root / 'frontend.json').write_text('{}')
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.original_apply('fixture', self.root, SHA)
+            restore.assert_called_once()
+            self.assertEqual(lock.call_count, 4)
+            with patch.object(cd, 'admission', side_effect=checks.Deferred('busy')), \
+                    self.assertRaisesRegex(RuntimeError, 'after deployment started'):
+                self.original_apply('fixture', self.root, SHA)
+            self.assertEqual(restore.call_count, 2)
+
+    def test_feedback_stream_uses_its_own_identity(self):
+        api = Mock()
+        doc = {'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
+                        'template': {'spec': {'containers': [{'command': ['--kafka', 'fixture']}]}}},
+               'status': {'replicas': 1}}
+        api.get.return_value = doc
+        app = 'feedback-bronze-1216'
+        for run in (app, 'wrong'):
+            with patch.object(checks, 'probe', side_effect=[
+                    dict(identity=['uri', 'query'], positions={'committed': 1}, run=run),
+                    dict(batches_committed=True, caught_up=True)]):
+                facts = checks.streaming(api, app)
+                self.assertEqual(facts['matching_run'], run == app)
+
+    def test_git_hpa_cannot_shrink_or_freeze_pods(self):
+        api = Mock()
+        deployment = (release.K8S / 'backend/deployment.yaml').read_text(encoding='utf8')
+        hpa = (release.K8S / 'backend/hpa.yaml').read_text(encoding='utf8')
+        for docs in (deployment, deployment + '\n---\n' + hpa.replace('minReplicas: 2', 'minReplicas: 1'),
+                     deployment.replace('spec:', 'spec:\n  replicas: 2', 1) + '\n---\n' + hpa):
+            api.remote.return_value = docs
+            with self.assertRaises(ValueError):
+                checks.rendered(api, 'backend', SHA)
+
+    def test_mlflow_active_training(self):
+        history = [json.dumps({'experiments': [{'experiment_id': '7'}]}), '{}', '{"runs":[{}]}']
+        with patch.object(probe, 'request', side_effect=history):
+            self.assertFalse(probe.tracking_idle())
+        with patch.object(probe, 'request', return_value='{"experiments":[],"next_page_token":"next"}'), \
+                self.assertRaises(ValueError):
+            probe.tracking_idle()
+
+    def test_clock_cannot_switch_between_reads(self):
+        client = Mock()
+        client.hgetall.side_effect = [dict(status='no_replay', last_run_id='r'),
+                                      dict(status='replaying', last_run_id='s')]
+        with self.assertRaises(ValueError):
+            probe.clock(client)

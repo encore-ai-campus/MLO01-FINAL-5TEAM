@@ -70,8 +70,9 @@ class OperatorCD(unittest.TestCase):
             self.assertEqual(action, 'wait')
 
     def run_batch(self):
-        with patch.object(cd.subprocess, 'run'):
-            cd.apply('candidate', self.root, SHA, self.items)
+        batch = dict(commit=SHA, applications={}, suspended_operator=self.items)
+        with patch.object(cd.subprocess, 'run'), patch.object(cd.policy_checks, 'enforce'):
+            cd.apply('candidate', self.root, SHA, batch)
 
     def test_profile_gates(self):
         for profile, enabled in [('spark', True), ('operator', False), ('operator', True)]:
@@ -97,11 +98,14 @@ class OperatorCD(unittest.TestCase):
         import os
         flags = dict(CD_APPLY_ENABLED='true', CD_SPARK_PROFILE='operator')
         with patch.object(os, 'getenv', side_effect=flags.get), \
-                patch.object(cd.subprocess, 'check_output', side_effect=[
-                    SHA, json.dumps(dict(commit=SHA, suspended_operator=self.items))]), \
+                patch.object(cd.subprocess, 'check_output', return_value=json.dumps(
+                    dict(commit=SHA, applications={}, suspended_operator=self.items))), \
+                patch.object(cd.policy_checks, 'enforce', return_value='ALLOW') as policy, \
                 patch.object(cd, 'apply') as run:
             cd.main('candidate')
-            self.assertEqual(run.call_args.args[2:], (SHA, self.items))
+            policy.assert_called_once()
+            self.assertEqual(run.call_args.args[2:], (SHA, dict(commit=SHA, applications={},
+                                                               suspended_operator=self.items)))
 
     def test_recovery_refuses_activation(self):
         app = 'spark-decision'
@@ -186,7 +190,8 @@ class OperatorCD(unittest.TestCase):
         (self.root / 'stream-plan').write_text(json.dumps(dict(
             applications={'spark': dict(action='guarded', images={})})))
         (self.root / 'spark.json').write_text('{}')
-        with patch.object(op, 'legacy_guard', side_effect=[None, RuntimeError('cutover')]) as guard:
+        with patch.object(cd.policy_checks, 'enforce'), \
+                patch.object(op, 'legacy_guard', side_effect=[None, RuntimeError('cutover')]) as guard:
             cd.hook(self.root, 'start', 'spark', self.root)
             with self.assertRaisesRegex(RuntimeError, 'cutover'):
                 cd.hook(self.root, 'pre-sync', 'spark', self.root)

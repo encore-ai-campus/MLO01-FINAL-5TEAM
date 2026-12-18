@@ -16,7 +16,7 @@ import yaml
 
 import release
 import operator_cd
-import stream_guard
+import policy_checks
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path('.ci-results/deployment.jsonl')
@@ -72,13 +72,7 @@ def swap(expected, new):
 
 
 def idle():
-    jobs = get('jobs')['items']
-    need(not stream_guard.active(jobs), 'protected job active')
-    tasks = get('pods', '-l', 'app=airflow-task')['items']
-    need(all(p['status']['phase'] in ('Succeeded', 'Failed') for p in tasks), 'Airflow task active')
-    status = kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B', '-',
-                  body=(HERE / 'retraining_guard.py').read_text(encoding='utf8'))
-    need(status.strip() == 'IDLE', 'training busy')
+    policy_checks.check_lock_activity(sys.modules[__name__])
 
 
 def admission(owner):
@@ -248,6 +242,8 @@ def stream_proof(app, folder):
 
 def restore(app, record, owner, folder, revision):
     admission(owner)
+    if app in ('cart-worker', 'conversion-request-worker'):
+        policy_checks.check_worker_recovery(sys.modules[__name__], app)
     if app not in SAFE:
         # Explicit, per-application compatibility decision for this exact revision pair.
         approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
@@ -310,6 +306,7 @@ def hook(folder, action, app, work):
             (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
             audit(app, 'checkpoint-before', positions=json.loads((work / (app + '.baseline')).read_bytes())['positions'])
     elif action == 'start':
+        policy_checks.enforce(sys.modules[__name__], plan, app=app)
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
@@ -327,21 +324,27 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision, operator=None):
+def apply(candidate, folder, revision, plan=None):
     owner = folder.name
     swap('', owner)
     unlock = True
     try:
         admission(owner)
         cd = sys.modules[__name__]
-        records = {app: operator_cd.baseline(cd, app, item) for app, item in (operator or {}).items()}
+        operator = (plan or {}).get('suspended_operator', {})
+        records = {app: operator_cd.baseline(cd, app, item) for app, item in operator.items()}
         subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
                        check=True, env=dict(os.environ, CD_RECORD=str(folder)))
-        if records:
-            operator_cd.deploy(cd, folder, revision, records)
+        for app, record in records.items():
+            policy_checks.enforce(cd, plan, app=app)
+            operator_cd.deploy(cd, folder, revision, {app: record})
     except BaseException as failure:
-        audit('batch', 'failed', reason=type(failure).__name__)
         journal = folder / 'journal'
+        deferred = isinstance(failure, policy_checks.Deferred) or (
+            isinstance(failure, subprocess.CalledProcessError) and failure.returncode == 75)
+        if deferred and not journal.exists():
+            raise policy_checks.Deferred('activity detected before first change') from failure
+        audit('batch', 'failed', reason=type(failure).__name__)
         if journal.exists():
             unlock = False
             failed = []
@@ -356,6 +359,8 @@ def apply(candidate, folder, revision, operator=None):
                     failed.append(app)
                     audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
             unlock = not failed
+        if isinstance(failure, policy_checks.Deferred):
+            raise RuntimeError('activity detected after deployment started') from failure
         raise
     finally:
         if unlock:
@@ -366,21 +371,16 @@ def apply(candidate, folder, revision, operator=None):
 
 def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
-    queue = subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate, '--action', 'queue'],
-                                    text=True).split()
-    operator = None
-    if os.getenv('CD_SPARK_PROFILE') == 'operator':
-        plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
-        need(plan['commit'] == queue[0], 'candidate changed')
-        operator = plan.get('suspended_operator')
-    if len(queue) < 2 and not operator:
-        audit('batch', 'nothing-to-deploy')
-        return
+    plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
     with tempfile.TemporaryDirectory() as path:
         folder = Path(path) / uuid.uuid4().hex
         folder.mkdir()
-        audit('batch', 'candidate', revision=queue[0], owner=folder.name)
-        apply(candidate, folder, queue[0], operator)
+        audit('batch', 'candidate', revision=plan['commit'], owner=folder.name)
+        decision = policy_checks.enforce(sys.modules[__name__], plan)
+        if decision == 'SKIP':
+            audit('batch', 'nothing-to-deploy')
+            return
+        apply(candidate, folder, plan['commit'], plan)
 
 
 if __name__ == '__main__':
@@ -390,6 +390,9 @@ if __name__ == '__main__':
         else:
             action, app, work = sys.argv[1:]
             hook(Path(os.environ['CD_RECORD']), action, app, Path(work))
+    except policy_checks.Deferred as exc:
+        audit('batch', 'deferred', reason=str(exc))
+        sys.exit(75)
     except Exception as exc:
         reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         audit('batch', 'error', reason=reason)

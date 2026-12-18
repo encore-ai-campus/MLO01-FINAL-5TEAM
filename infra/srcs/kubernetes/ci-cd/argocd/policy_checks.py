@@ -1,0 +1,258 @@
+"""Collect CD policy observations using the existing read-only rollout clients."""
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
+import os
+import re
+
+import yaml
+
+import deployment_policy as policy
+import discord_approval
+import operator_cd
+import release
+import stream_guard
+
+
+class Deferred(RuntimeError):
+    """The release has not started. Do not record it as successfully deployed."""
+
+
+def quantity(text):
+    match = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?)(n|u|m|[KMGTPE]i|[kMGTPE])?', str(text))
+    if not match:
+        raise ValueError('unsupported Kubernetes quantity')
+    value, suffix = match.groups()
+    scales = {'n': -9, 'u': -6, 'm': -3, None: 0, 'k': 3, 'M': 6, 'G': 9, 'T': 12, 'P': 15, 'E': 18}
+    scale = 10 ** Decimal(scales[suffix]) if suffix in scales else 1024 ** ('KMGTPE'.index(suffix[0]) + 1)
+    return Decimal(value) * scale
+
+
+def capacity(nodes, allocations, pod):
+    """Conservative request budget for one surge pod. Not a scheduler simulation."""
+    free = {}
+    for node in nodes:
+        spec, status = node['spec'], node['status']
+        if (spec.get('unschedulable') or node['metadata'].get('deletionTimestamp')
+                or any(t['effect'] in ('NoSchedule', 'NoExecute') for t in spec.get('taints', []))
+                or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in status['conditions'])):
+            continue
+        labels = node['metadata'].get('labels', {})
+        if all(labels.get(k) == v for k, v in pod.get('nodeSelector', {}).items()):
+            free[node['metadata']['name']] = [quantity(status['allocatable'][k]) for k in ('cpu', 'memory')]
+    if not nodes or not allocations.strip():
+        raise ValueError('missing pod requests')
+    for line in allocations.splitlines():
+        node, cpu, memory, init_cpu, init_memory, overhead_cpu, overhead_memory = line.split()
+        if node not in free:
+            continue
+        for i, fields in enumerate(((cpu, init_cpu, overhead_cpu), (memory, init_memory, overhead_memory))):
+            # Counting every init container can under-estimate free capacity but never grants extra.
+            free[node][i] -= sum(quantity(v) for group in fields for v in group.split(',') if v != '<none>')
+    if pod.get('affinity') or pod.get('nodeName') or pod.get('resources'):
+        raise ValueError('unsupported scheduling constraints')
+    need = []
+    for key in ('cpu', 'memory'):
+        containers = pod['containers'] + pod.get('initContainers', [])
+        requests = [quantity(c.get('resources', {}).get('requests', {}).get(key, 0)) for c in containers]
+        need.append(sum(requests) + quantity(pod.get('overhead', {}).get(key, 0)))
+    if min(need) <= 0:
+        raise ValueError('missing resource requests')
+    return any(cpu >= need[0] and memory >= need[1] for cpu, memory in free.values())
+
+
+def rendered(cd, app, revision):
+    docs = [doc for doc in yaml.safe_load_all(cd.remote('argocd', 'app', 'manifests', app, '--revision', revision))
+            if doc and doc['metadata']['name'] == app and doc['metadata'].get('namespace', 'default') == 'default']
+    spec, = [doc['spec'] for doc in docs if doc['kind'] == 'Deployment']
+    if app in ('frontend', 'backend'):
+        hpa, = [doc['spec'] for doc in docs if doc['kind'] == 'HorizontalPodAutoscaler']
+        target = hpa['scaleTargetRef']
+        if ('replicas' in spec or hpa['minReplicas'] < 2 or target['kind'] != 'Deployment'
+                or target['name'] != app):
+            raise ValueError('unsafe HPA or replica override')
+    return spec
+
+
+def rolling(spec):
+    strategy = spec['strategy']
+    update = strategy.get('rollingUpdate', {})
+    return (strategy['type'] == 'RollingUpdate' and update.get('maxUnavailable') == 0
+            and update.get('maxSurge') == 1 and not spec.get('paused'))
+
+
+def web(cd, app, revision):
+    live = cd.get('deployment', app)
+    desired = rendered(cd, app, revision)
+    nodes = json.loads(cd.remote('kubectl', 'get', 'nodes', '-o', 'json'))['items']
+    # Only resource requests leave the control plane. No Pod specs or environment values.
+    columns = ('NODE:.spec.nodeName,CPU:.spec.containers[*].resources.requests.cpu,'
+               'RAM:.spec.containers[*].resources.requests.memory,ICPU:.spec.initContainers[*].resources.requests.cpu,'
+               'IRAM:.spec.initContainers[*].resources.requests.memory,OC:.spec.overhead.cpu,OM:.spec.overhead.memory')
+    allocations = cd.remote('kubectl', 'get', 'pods', '-A', '--field-selector=status.phase!=Succeeded,status.phase!=Failed',
+                            '--no-headers', '-o', 'custom-columns=' + columns)
+    return dict(rolling_safe=rolling(desired) and desired.get('minReadySeconds', 0) >= 10
+                and desired['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 60,
+                two_ready=min(live['status']['readyReplicas'], live['status']['availableReplicas']) >= 2,
+                surge_capacity=capacity(nodes, allocations, desired['template']['spec']))
+
+
+def approved(plan):
+    if os.getenv('CD_DISCORD_APPROVAL_ENABLED') != 'true':
+        return False
+    out = discord_approval.OUT
+    discord_approval.verify(out)
+    saved, _ = discord_approval.load_request(out)
+    record = json.loads((out / 'discord-approval.json').read_bytes())
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(record['time'])
+    return saved == plan and timedelta() <= age <= timedelta(hours=6)
+
+
+def tunnel_safe(cd, revision):
+    desired = rendered(cd, 'cloudflared', revision)
+    live = cd.get('deployment', 'cloudflared')
+    if (rolling(desired) and desired.get('replicas', 1) >= 2
+            and live['status'].get('availableReplicas', 0) >= 2):
+        return True
+    # One approved maintenance interval is bound to one commit, never a permanent bypass.
+    window = json.loads(os.getenv('CD_TUNNEL_WINDOW', '{}'))
+    now = datetime.now(timezone.utc)
+    return (window.get('commit') == revision and
+            datetime.fromisoformat(window['start']) <= now < datetime.fromisoformat(window['end']))
+
+
+def probe(cd, name, deployment, container, *args, script='activity_probe.py'):
+    raw = cd.kube('exec', '-i', 'deployment/' + deployment, '-c', container,
+                  '--', 'python3', '-B', '-', name, *args, body=(cd.HERE / script).read_text(encoding='utf8'))
+    facts = json.loads(raw.strip().splitlines()[-1], object_pairs_hook=release.unique)
+    if not isinstance(facts, dict):
+        raise ValueError('invalid service observation')
+    if script == 'activity_probe.py':
+        outputs = {
+            'clock': {'replay_idle', 'quality_ok'},
+            'cart-worker': {'redis_ok', 'cart_idle'},
+            'conversion-request-worker': {'metrics_valid', 'requests_idle', 'published_and_committed'},
+            'airflow': {'dags_idle'},
+            'mlflow': {'tracking_idle'},
+        }
+        if facts.keys() != outputs.get(name, {'batches_committed', 'caught_up'}):
+            raise ValueError('invalid observation fields')
+    return facts
+
+
+def worker(cd, name):
+    live = cd.get('deployment', name)
+    only_one = (live['spec']['replicas'] == 1 and live['status']['replicas'] == 1
+                and not live['status'].get('terminatingReplicas'))
+    return dict(single_worker=only_one, **probe(cd, name, name, cd.CHECK[name]))
+
+
+def check_worker_recovery(cd, app):
+    # A rollback replaces the worker again. Never kill a new in-flight request.
+    rule = policy.RULES[app]
+    active = shared(cd)
+    decision = policy.decide(rule, {**active, **worker(cd, app)})
+    cd.audit(app, 'policy', phase='before-recovery', **decision)
+    if decision['decision'] != 'ALLOW':
+        raise RuntimeError('unsafe worker recovery')
+
+
+def streaming(cd, name):
+    deployment, containers = release.WORKLOADS[name][0]
+    live = cd.get('deployment', deployment)
+    spec = live['spec']
+    state = probe(cd, name, deployment, containers[0], script='stream_probe.py')
+    expected = name if name == 'feedback-bronze-1216' else os.getenv('CD_STREAM_RUN_ID')
+    if state['run'] != expected or not expected:
+        return dict(matching_run=False)
+    if name == 'feedback-bronze-1216':
+        pod = spec['template']['spec']['containers'][0]
+        args = pod.get('command', []) + pod.get('args', [])
+        state['brokers'] = args[args.index('--kafka') + 1]
+    return dict(single_writer=spec['replicas'] == 1 and spec['strategy']['type'] == 'Recreate'
+                and live['status']['replicas'] == 1 and not live['status'].get('terminatingReplicas'),
+                matching_run=True,
+                checkpoint_valid=bool(state['identity'] and state['positions']),
+                **probe(cd, name, deployment, containers[0], json.dumps(state)))
+
+
+def shared(cd):
+    jobs = cd.get('jobs')['items']
+    tasks = cd.get('pods', '-l', 'app=airflow-task')['items']
+    if not isinstance(jobs, list) or not isinstance(tasks, list):
+        raise ValueError('invalid job or pod list')
+    phases = {p['status']['phase'] for p in tasks}
+    status = cd.kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B', '-',
+                     body=(cd.HERE / 'retraining_guard.py').read_text(encoding='utf8')).strip()
+    terminal = {'Succeeded', 'Failed'}
+    known = terminal | {'Pending', 'Running'}
+    return dict(jobs_idle=not stream_guard.active(jobs),
+                tasks_idle=phases <= terminal if phases <= known else None,
+                training_idle={'IDLE': True, 'BUSY': False}.get(status))
+
+
+def check_lock_activity(cd):
+    decision = policy.decide(policy.LOCK, shared(cd))
+    if decision['decision'] == 'ALLOW':
+        return
+    cd.audit('shared-lock', 'policy', phase='after-lock', **decision)
+    if decision['decision'] == 'WAIT':
+        raise Deferred('protected activity after lock acquisition')
+    raise RuntimeError('unknown work state after lock acquisition')
+
+
+def observe(cd, plan, selected):
+    # Only collect checks needed for this phase. Exceptions leave the required evidence missing.
+    def read(name, fn, *args):
+        try:
+            return fn(*args)
+        except Exception as exc:
+            cd.audit(name, 'observation-unavailable', reason=type(exc).__name__)
+            return {}
+
+    common = read('shared-lock', shared, cd)
+    results = {'shared-lock': common}
+    if any('replay_idle' in rule.wait_for for rule in selected.values()):
+        common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))
+    if any('dags_idle' in rule.wait_for for rule in selected.values()):
+        common.update(read('airflow', probe, cd, 'airflow', 'airflow', 'scheduler'))
+    for name, rule in selected.items():
+        facts = results[name] = common.copy()
+        if rule is policy.WEB:
+            facts.update(read(name, web, cd, name, plan['commit']))
+        elif rule is policy.STREAM:
+            facts.update(read(name, streaming, cd, name))
+        elif name in ('cart-worker', 'conversion-request-worker'):
+            facts.update(read(name, worker, cd, name))
+        elif name == 'mlflow':
+            facts.update(read(name, probe, cd, name, name, cd.CHECK[name]))
+        elif name == 'cloudflared':
+            facts['approved'] = read(name, approved, plan)
+            facts['tunnel_safe'] = read(name, tunnel_safe, cd, plan['commit'])
+        elif rule is policy.OPERATOR:
+            facts['approved'] = read(name, approved, plan)
+            facts['suspended'] = bool(read(name, operator_cd.idle, cd, name))
+    return results
+
+
+def enforce(cd, plan, *, app=None):
+    scope = plan
+    if app in plan.get('suspended_operator', {}):
+        scope = {'applications': {}, 'suspended_operator': {app: plan['suspended_operator'][app]}}
+    elif app is not None:
+        scope = {'applications': {app: plan['applications'][app]}}
+    selected, _ = policy.targets(scope)
+    observations = observe(cd, plan, selected) if selected else {}
+    report = policy.evaluate(scope, observations)
+    for name, item in report['services'].items():
+        cd.audit(name, 'policy', phase='before-lock' if app is None else 'before-sync', **item)
+    cd.audit('batch', 'policy-result', decision=report['decision'], target=app)
+    for name, item in report['services'].items():
+        print(name, item['decision'], *item['reasons'], flush=True)
+    if report['decision'] == 'BLOCK':
+        raise RuntimeError('deployment policy blocked')
+    if report['decision'] == 'WAIT':
+        raise Deferred('deployment deferred until work is idle')
+    if app is not None and report['decision'] != 'ALLOW':
+        raise RuntimeError('ineligible sync target')
+    return report['decision']
