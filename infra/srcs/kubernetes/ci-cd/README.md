@@ -4,7 +4,11 @@
 
 프론트·백엔드·Airflow의 Argo CD Application은 `dev`에서 배포 YAML을 읽는다. Jenkins의 CD 잡은 검증된 이미지 버전을 Application에 지정하며 Git에 다시 커밋하지 않는다.
 
-Spark Operator용 앱 3개(`spark-operator`, `spark-decision`, `spark-delta`)는 Jenkins 이미지 변경 스크립트 대상에서 제외한다. [Spark Operator 전환 절차](../spark-operator/README.md)에 따라 Operator부터 수동 동기화한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다. 이 앱들은 아래의 기존 Deployment 기반 스트리밍 배포와 구분한다.
+[Spark Operator 전환 절차](../spark-operator/README.md)에 따라 컨트롤러와 두 앱의 최초 등록은 수동으로 진행한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다.
+
+`CD_SPARK_PROFILE=operator`와 `CD_STREAM_ENABLED=true`를 함께 선택하면 CD가 같은 dev 커밋과 spark-stream digest로 두 앱의 후보를 다시 계산한다. 실제 변경에는 기존 `CD_APPLY_ENABLED=true`와 Jenkins 상위 작업 검사가 필요하다. 기존 판정·Delta Deployment는 제외하고, 피드백 등 다른 대상은 각자의 정책을 유지한다.
+
+이미 등록된 `spark-decision`과 `spark-delta`가 모두 중지 상태이고 관련 파드가 없어야 한다. CD는 Argo CD의 디렉터리 원본을 같은 경로의 Kustomize 원본으로 전환해 앱별로 한 리소스만 렌더링한다. 이미지 외 명세 차이가 있으면 동기화를 차단한다. 실패 시 역순으로 이전 원본과 리비전을 복원하며, 실행 시작이나 설정 변경으로 복구가 불가능하면 잠금을 유지한다. `verified-suspended`는 중지 상태에서의 이미지 확인만 의미한다. 실제 실행 전환과 체크포인트 검증은 별도 절차로 진행한다.
 
 ## 배포 설정 검사
 
@@ -79,7 +83,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 | --- | --- |
 | `CD_STREAM_ENABLED=true` | 검증된 이미지가 있는 앱을 `guarded`로 계획한다. 실제 적용에는 `CD_APPLY_ENABLED=true`도 필요하다. |
 | `CD_STREAM_RUN_ID` | 현재 이어갈 실행 ID를 CD 쪽에서 독립적으로 지정한다. 피드백은 매니페스트에 고정된 `feedback-bronze-1216`만 허용한다. |
-| `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. |
+| `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. `operator`는 중지된 두 SparkApplication의 이미지 준비 전용이다. |
 
 1. 먼저 [실행 중인 컨테이너의 검사 코드](argocd/stream_probe.py)가 읽을 수 있는 상태인지 확인한다. CD 계정은 Deployment·Job·ConfigMap 조회와 해당 파드의 `exec` 권한이 필요하다. `exec`는 명령을 실행할 수 있는 권한이므로 신뢰하는 CD 잡으로 접근을 제한한다.
 2. [검사기](argocd/stream_guard.py)는 실행 중인 재생·일 마감·Redis 복구 Job, 단일 작성자 상태, 사용 중인 명령·볼륨·환경 설정과 대상 명세를 확인한다. 일시정지됐어도 끝나지 않은 재생 Job이 있으면 보류한다. 여러 파드로 운영 중인 컨슈머도 자동으로 축소하지 않고 중단한다.

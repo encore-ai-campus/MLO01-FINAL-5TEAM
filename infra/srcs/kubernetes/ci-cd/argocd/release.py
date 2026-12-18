@@ -78,7 +78,7 @@ def load_rules():
 def build_plan(candidate, *, feedback, profile='spark', streams=False):
     sha = candidate['commit']
     if (type(candidate['schema']) is not int or candidate['schema'] != 1
-            or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full')):
+            or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
         raise ValueError('invalid candidate schema, commit or Spark profile')
     rules = load_rules()
     roles = {v['image']: v for v in rules['pipelines'].values()}
@@ -120,13 +120,19 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
             action = 'guarded' if streams and selected[name] else 'hold-stream'
         if name in ('spark', 'spark-nov-full') and name != profile:
             action = 'inactive-profile'
+        if profile == 'operator' and name == 'delta':
+            action = 'inactive-profile'
         # The daily worker has no bootstrapped image in Git. Do not publish a placeholder.
         if name == 'airflow-task-release' and not selected[name]:
             action = 'needs-task-image'
         apps[name] = {'action': action, 'images': selected[name],
                       'path': PATHS.get(name, name),
                       'template_only': name in TEMPLATES}
-    return {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
+    result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
+    if profile == 'operator' and streams and 'spark-stream' in candidate['images']:
+        import operator_cd
+        result['suspended_operator'] = operator_cd.plan(candidate)
+    return result
 
 
 def patches(name, item, app):
@@ -211,7 +217,7 @@ def unique(entries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
-    parser.add_argument('--profile', choices=('spark', 'spark-nov-full'), default=os.environ.get('CD_SPARK_PROFILE', 'spark'))
+    parser.add_argument('--profile', choices=('spark', 'spark-nov-full', 'operator'), default=os.environ.get('CD_SPARK_PROFILE', 'spark'))
     parser.add_argument('--action', choices=('plan', 'queue', 'patch', 'verify', 'worker'), default='plan')
     parser.add_argument('--app')
     parser.add_argument('--worker-file', type=Path)

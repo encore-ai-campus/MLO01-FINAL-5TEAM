@@ -15,6 +15,7 @@ import uuid
 import yaml
 
 import release
+import operator_cd
 import stream_guard
 
 HERE = Path(__file__).resolve().parent
@@ -279,14 +280,18 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision):
+def apply(candidate, folder, revision, operator=None):
     owner = folder.name
     swap('', owner)
     unlock = True
     try:
         admission(owner)
+        cd = sys.modules[__name__]
+        records = {app: operator_cd.baseline(cd, app, item) for app, item in (operator or {}).items()}
         subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
                        check=True, env=dict(os.environ, CD_RECORD=str(folder)))
+        if records:
+            operator_cd.deploy(cd, folder, revision, records)
     except BaseException as failure:
         audit('batch', 'failed', reason=type(failure).__name__)
         journal = folder / 'journal'
@@ -295,7 +300,11 @@ def apply(candidate, folder, revision):
             failed = []
             for app in reversed(journal.read_text().splitlines()):
                 try:
-                    restore(app, json.loads((folder / (app + '.json')).read_bytes()), owner, folder, revision)
+                    record = json.loads((folder / (app + '.json')).read_bytes())
+                    if app in operator_cd.ci.APPS:
+                        operator_cd.synchronize(cd, app, record, owner, revision, recovering=True)
+                    else:
+                        restore(app, record, owner, folder, revision)
                 except Exception as exc:
                     failed.append(app)
                     audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
@@ -312,14 +321,19 @@ def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
     queue = subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate, '--action', 'queue'],
                                     text=True).split()
-    if len(queue) < 2:
+    operator = None
+    if os.getenv('CD_SPARK_PROFILE') == 'operator':
+        plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
+        need(plan['commit'] == queue[0], 'candidate changed')
+        operator = plan.get('suspended_operator')
+    if len(queue) < 2 and not operator:
         audit('batch', 'nothing-to-deploy')
         return
     with tempfile.TemporaryDirectory() as path:
         folder = Path(path) / uuid.uuid4().hex
         folder.mkdir()
         audit('batch', 'candidate', revision=queue[0], owner=folder.name)
-        apply(candidate, folder, queue[0])
+        apply(candidate, folder, queue[0], operator)
 
 
 if __name__ == '__main__':
