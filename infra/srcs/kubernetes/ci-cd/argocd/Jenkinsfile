@@ -2,152 +2,230 @@
 def notifyRun = false
 def noticeStep = 'plan'
 def rolloutVerified = false
+def timerRun = false
+def autoRecheck = false
+def candidateReady = false
 
 pipeline {
-    agent {
-        kubernetes {
-            cloud 'onprem'
-            yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml'
-        }
+    agent none
+    triggers {
+        cron(env.CD_APPLY_ENABLED == 'true' && env.CD_RECHECK_ENABLED == 'true' ? 'H/5 * * * *' : '')
     }
     options {
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
         timeout(time: 150, unit: 'MINUTES')
-        buildDiscarder(logRotator(numToKeepStr: '30'))
+        // Idle timer builds count toward Jenkins job history too.
+        buildDiscarder(logRotator(
+            daysToKeepStr: env.CD_APPLY_ENABLED == 'true' && env.CD_RECHECK_ENABLED == 'true' ? '7' : '',
+            numToKeepStr: env.CD_APPLY_ENABLED == 'true' && env.CD_RECHECK_ENABLED == 'true' ? '2400' : '30'))
     }
     parameters {
         string(name: 'REDEPLOY_SERVICE', defaultValue: '', description: 'Admin only. Restore one last verified image on current dev.')
         string(name: 'CANDIDATE_JSON', defaultValue: '', description: 'Exact candidate archived by team5-ci')
     }
     stages {
-        stage('CI 후보 및 dev 커밋 확인') {
-            steps {
-                script {
-                    def revision = checkout scm
-                    if (revision.GIT_BRANCH != 'origin/dev' ||
-                        revision.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
-                        error('Only the team dev checkout may run CD.')
-                    }
-                    sh 'mkdir -p .ci-results'
-                    if (params.REDEPLOY_SERVICE) {
-                        def manual = currentBuild.getBuildCauses()
-                        if (env.CD_REDEPLOY_ENABLED != 'true' || params.CANDIDATE_JSON ||
-                            manual.size() != 1 || !manual[0]._class?.endsWith('UserIdCause') ||
-                            manual[0].userId != 'admin') {
-                            error('Only a manual admin build may select a recorded deployment.')
-                        }
-                    } else {
-                        writeFile file: '.ci-results/candidate.json', text: params.CANDIDATE_JSON
-                    }
-                    if (env.CD_APPLY_ENABLED == 'true') {
-                        def causes = currentBuild.getBuildCauses()
-                        if (!params.REDEPLOY_SERVICE && (causes.size() != 1 || !causes[0].upstreamBuild ||
-                            causes[0].upstreamProject != 'team5-ci' ||
-                            !causes[0]._class?.endsWith('UpstreamCause'))) {
-                            error('Manual or replayed candidates cannot access deployment credentials.')
-                        }
-                        notifyRun = true
-                    }
+        stage('CD 후보 처리') {
+            when {
+                beforeAgent true
+                anyOf {
+                    not { triggeredBy 'TimerTrigger' }
+                    expression { env.CD_APPLY_ENABLED == 'true' && env.CD_RECHECK_ENABLED == 'true' }
                 }
-                container('python') {
-                    sh '''
-                        set -eu
-                        cd_dir=infra/srcs/kubernetes/ci-cd
-                        python3 -m venv /tmp/release-venv
-                        . /tmp/release-venv/bin/activate
-                        python3 -m pip install --disable-pip-version-check -q -r "$cd_dir/dispatcher/requirements.txt"
-                        if [ -n "${REDEPLOY_SERVICE:-}" ]; then
-                            python3 -B "$cd_dir/dispatcher/recovery.py" redeploy "$REDEPLOY_SERVICE"
-                        fi
-                        python3 -B "$cd_dir/argocd/release.py" .ci-results/candidate.json > .ci-results/plan.json
-                        cat .ci-results/plan.json
-                    '''
-                }
-                archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
             }
-        }
-        stage('Argo CD 서비스 동기화') {
-            when { expression { env.CD_APPLY_ENABLED == 'true' } }
-            steps {
-                container('python') {
-                    script { noticeStep = 'approval' }
-                    if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
-                        sh '''
-                            set -eu
-                            . /tmp/release-venv/bin/activate
-                            python3 -m pip install --disable-pip-version-check -q -r infra/srcs/kubernetes/ci-cd/argocd/requirements-discord.txt
-                        '''
-                        withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
-                            sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml'
+                }
+            }
+            stages {
+                stage('CI 후보 및 dev 커밋 확인') {
+                    steps {
+                        script {
+                            def causes = currentBuild.getBuildCauses()
+                            timerRun = causes.size() == 1 && causes[0]._class == 'hudson.triggers.TimerTrigger$TimerTriggerCause'
+                            def applying = env.CD_APPLY_ENABLED == 'true'
+                            autoRecheck = applying && env.CD_RECHECK_ENABLED == 'true' && !params.REDEPLOY_SERVICE
+                            if (timerRun) {
+                                if (!autoRecheck || params.REDEPLOY_SERVICE || params.CANDIDATE_JSON) {
+                                    error('A scheduled recheck can only read a stored candidate.')
+                                }
+                                def available
+                                container('python') {
+                                    available = sh(returnStatus: true,
+                                        script: 'test -f /var/lib/team5-success/pending-cd.json') == 0
+                                }
+                                if (!available) {
+                                    currentBuild.description = '재검사 대상 없음'
+                                    return
+                                }
+                            }
+                            def revision = checkout scm
+                            if (revision.GIT_BRANCH != 'origin/dev' ||
+                                revision.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                                error('Only the team dev checkout may run CD.')
+                            }
+                            sh 'mkdir -p .ci-results'
+                            def sourceBuild = ''
+                            if (params.REDEPLOY_SERVICE) {
+                                if (env.CD_REDEPLOY_ENABLED != 'true' || params.CANDIDATE_JSON ||
+                                    causes.size() != 1 || !causes[0]._class?.endsWith('UserIdCause') ||
+                                    causes[0].userId != 'admin') {
+                                    error('Only a manual admin build may select a recorded deployment.')
+                                }
+                            } else if (!timerRun) {
+                                if (applying && (causes.size() != 1 || !causes[0].upstreamBuild ||
+                                    causes[0].upstreamProject != 'team5-ci' ||
+                                    !causes[0]._class?.endsWith('UpstreamCause'))) {
+                                    error('Manual or replayed candidates cannot access deployment credentials.')
+                                }
+                                if (applying) {
+                                    sourceBuild = causes[0].upstreamBuild.toString()
+                                }
+                                writeFile file: '.ci-results/candidate.json', text: params.CANDIDATE_JSON
+                            }
+                            container('python') {
+                                def pending = 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py'
+                                if (timerRun) {
+                                    def result = sh(returnStatus: true, script: pending + ' take')
+                                    if (result == 3) {
+                                        currentBuild.description = '재검사 대상 없음'
+                                        return
+                                    }
+                                    if (result != 0) {
+                                        error('저장된 배포 후보를 읽지 못했습니다.')
+                                    }
+                                }
+                                notifyRun = applying
+                                sh '''
+                                    set -eu
+                                    cd_dir=infra/srcs/kubernetes/ci-cd
+                                    python3 -m venv /tmp/release-venv
+                                    . /tmp/release-venv/bin/activate
+                                    python3 -m pip install --disable-pip-version-check -q -r "$cd_dir/dispatcher/requirements.txt"
+                                    if [ -n "${REDEPLOY_SERVICE:-}" ]; then
+                                        python3 -B "$cd_dir/dispatcher/recovery.py" redeploy "$REDEPLOY_SERVICE"
+                                    fi
+                                    python3 -B "$cd_dir/argocd/release.py" .ci-results/candidate.json > .ci-results/plan.json
+                                    cat .ci-results/plan.json
+                                '''
+                                if (autoRecheck) {
+                                    withEnv(["CD_PENDING_SOURCE_BUILD=${sourceBuild}"]) {
+                                        sh pending + ' prepare'
+                                    }
+                                }
+                                archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+                                candidateReady = true
+                            }
                         }
-                        script { noticeStep = 'recheck' }
-                        sh '''
-                            set -eu
-                            . /tmp/release-venv/bin/activate
-                            dir=infra/srcs/kubernetes/ci-cd/argocd
-                            python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
-                            cmp .ci-results/plan.json .ci-results/plan.rechecked.json
-                            python3 -I -B "$dir/discord_approval.py" verify
-                        '''
                     }
-                    script { noticeStep = 'preflight' }
-                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
-                    script {
-                        noticeStep = 'rollout'
-                        int status
-                        withCredentials([
-                            sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
-                                              keyFileVariable: 'ARGO_SSH_KEY'),
-                            file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
-                        ]) {
-                            status = sh(returnStatus: true, script: '''
-                                set -eu
-                                . /tmp/release-venv/bin/activate
-                                python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
-                            ''')
+                }
+                stage('Argo CD 서비스 동기화') {
+                    when { expression { candidateReady && env.CD_APPLY_ENABLED == 'true' } }
+                    steps {
+                        container('python') {
+                            script { noticeStep = 'approval' }
+                            if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
+                                script {
+                                    int approvalStatus = 3
+                                    if (timerRun) {
+                                        approvalStatus = sh(returnStatus: true, script:
+                                            'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py approval')
+                                        if (!(approvalStatus in [0, 3])) {
+                                            error('저장된 Discord 승인을 검증하지 못했습니다.')
+                                        }
+                                    }
+                                    if (approvalStatus == 3) {
+                                        sh '''
+                                            set -eu
+                                            . /tmp/release-venv/bin/activate
+                                            python3 -m pip install --disable-pip-version-check -q -r infra/srcs/kubernetes/ci-cd/argocd/requirements-discord.txt
+                                        '''
+                                        withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
+                                            sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+                                        }
+                                    }
+                                    noticeStep = 'recheck'
+                                }
+                                sh '''
+                                    set -eu
+                                    . /tmp/release-venv/bin/activate
+                                    dir=infra/srcs/kubernetes/ci-cd/argocd
+                                    python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
+                                    cmp .ci-results/plan.json .ci-results/plan.rechecked.json
+                                    python3 -I -B "$dir/discord_approval.py" verify
+                                '''
+                            }
+                            script {
+                                noticeStep = 'preflight'
+                                if (autoRecheck) {
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py verify'
+                                }
+                            }
+                            sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
+                            script {
+                                noticeStep = 'rollout'
+                                int status
+                                withCredentials([
+                                    sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                                      keyFileVariable: 'ARGO_SSH_KEY'),
+                                    file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                                ]) {
+                                    status = sh(returnStatus: true, script: '''
+                                        set -eu
+                                        . /tmp/release-venv/bin/activate
+                                        python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
+                                    ''')
+                                }
+                                if (status == 75) {
+                                    currentBuild.result = 'ABORTED'
+                                    currentBuild.description = '배포 대기 · 실행 중인 작업이나 가용 자원 확인 필요'
+                                    if (autoRecheck) {
+                                        sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py save'
+                                        currentBuild.description = '배포 대기 · 예약 실행에서 자동 재검사'
+                                        notifyRun = !timerRun
+                                    }
+                                    echo '배포 대기 사유는 deployment.jsonl에서 확인하세요.'
+                                } else if (status != 0) {
+                                    error('배포 정책 차단 또는 배포 실패. deployment.jsonl을 확인하세요.')
+                                } else {
+                                    rolloutVerified = true
+                                    noticeStep = 'record'
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
+                                    archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
+                                }
+                            }
                         }
-                        if (status == 75) {
-                            currentBuild.result = 'ABORTED'
-                            currentBuild.description = '배포 대기 · 실행 중인 작업이나 가용 자원 확인 필요'
-                            echo '배포 대기 사유는 deployment.jsonl에서 확인하세요. 자동 재시도는 하지 않습니다.'
-                        } else if (status != 0) {
-                            error('배포 정책 차단 또는 배포 실패. deployment.jsonl을 확인하세요.')
-                        } else {
-                            rolloutVerified = true
-                            noticeStep = 'record'
-                            sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
-                            archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
+                    }
+                    post {
+                        always {
+                            archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
                         }
                     }
                 }
             }
             post {
                 always {
-                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
-                }
-            }
-        }
-    }
-    post {
-        always {
-            script {
-                if (notifyRun && env.CD_DISCORD_ENABLED == 'true') {
-                    def result = currentBuild.currentResult
-                    try {
-                        timeout(time: 1, unit: 'MINUTES') {
-                            container('python') {
-                                withEnv(["CD_NOTICE_RESULT=${result}", "CD_NOTICE_STEP=${noticeStep}",
-                                         "CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
-                                    withCredentials([string(credentialsId: 'team5-cd-discord-webhook',
-                                                            variable: 'CD_DISCORD_WEBHOOK')]) {
-                                        sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
+                    script {
+                        if (notifyRun && env.CD_DISCORD_ENABLED == 'true') {
+                            def result = currentBuild.currentResult
+                            try {
+                                timeout(time: 1, unit: 'MINUTES') {
+                                    container('python') {
+                                        withEnv(["CD_NOTICE_RESULT=${result}", "CD_NOTICE_STEP=${noticeStep}",
+                                                 "CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
+                                            withCredentials([string(credentialsId: 'team5-cd-discord-webhook',
+                                                                    variable: 'CD_DISCORD_WEBHOOK')]) {
+                                                sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
+                                            }
+                                        }
                                     }
                                 }
+                            } catch (Exception ignored) {
+                                echo 'Discord 배포 결과 알림 실패. 기존 배포 결과를 유지합니다.'
                             }
                         }
-                    } catch (Exception ignored) {
-                        echo 'Discord 배포 결과 알림 실패. 기존 배포 결과를 유지합니다.'
                     }
                 }
             }
