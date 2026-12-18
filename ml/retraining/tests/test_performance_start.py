@@ -10,7 +10,8 @@ from ml.conversion_model.tests.test_october_training import fixture
 from ml.rec_model.serving_selection import RULES
 from ml.retraining.model_inputs import model_run_inputs
 from ml.retraining.performance_decline import review_performance
-from ml.retraining.performance_start import TRIGGER, prepare_decline_request
+from ml.retraining.performance_start import TRIGGER, performance_gate, prepare_decline_request
+from ml.retraining.steps import load_targets
 from ml.retraining.tests import test_cutoff_inputs as pair
 
 
@@ -59,6 +60,45 @@ class PerformanceStartTests(TestCase):
     def prepare(self, targets=None):
         return prepare_decline_request(self.request, self.sources, self.objects, "fixture",
                                        targets=self.targets if targets is None else targets)
+
+    def save_shared_windows(self, first, second, last_count=500):
+        for row, day, score, count in zip(self.windows, (21, 24), (first, second), (500, last_count)):
+            end = f"2019-11-{day + 3}T00:00:00Z"
+            row.update(start_utc=f"2019-11-{day}T00:00:00Z", end_utc=end, available_at_utc=end,
+                       valid_purchase_requests=count, normal_requests=count, ndcg_at_10=score)
+        self.save()
+
+    def test_shared_policy_boundaries_and_training_minimum_are_independent(self):
+        targets = load_targets()
+        self.assertEqual(targets["T-DRIFT-01"], {
+            "baseline_ndcg": .342398, "drop_fraction": .1, "period_seconds": 259200,
+            "minimum_requests": 500, "consecutive": 2})
+        self.save_shared_windows(.3081582, .3081582)
+        decision = performance_gate(self.request, targets)
+        self.assertTrue(decision["trigger"])
+        self.assertEqual(decision["reason"], "sustained_drop")
+        self.assertEqual(decision["ndcg_limit"], .3081582)
+        # A valid performance signal cannot waive the separate training-data minimum.
+        with self.assertRaisesRegex(ValueError, "below T-RET-02"):
+            prepare_decline_request(self.request, self.sources, self.objects, "fixture")
+        self.assertFalse((self.case.output / self.request["run_id"] / "inputs" / "request.json").exists())
+        self.case.train.assert_not_called()
+
+    def test_shared_policy_blocks_short_windows_and_insufficient_evidence(self):
+        with self.assertRaisesRegex(ValueError, "align"):
+            prepare_decline_request(self.request, self.sources, self.objects, "fixture")
+        with patch("ml.retraining.performance_start.prepare_cutoff_request") as builder:
+            for first, second, count, reason in (
+                (.3081583, .3081582, 500, "await_next_window"),
+                (.3081582, .3081583, 500, "within_range"),
+                (.3081582, .3081582, 499, "insufficient_requests"),
+            ):
+                with self.subTest(reason=reason):
+                    self.save_shared_windows(first, second, count)
+                    result = prepare_decline_request(self.request, self.sources, self.objects, "fixture")
+                    self.assertEqual(result["decision"]["reason"], reason)
+                    self.assertIsNone(result["request"])
+            builder.assert_not_called()
 
     @patch.dict(os.environ, ML_REQUIRE_CUTOFF_MANIFESTS="1")
     def test_sustained_drop_crosses_real_input_gates_and_stops_before_training(self):
@@ -163,8 +203,9 @@ class PerformanceStartTests(TestCase):
         self.assertFalse(self.case.output.exists())
 
     def test_unset_policy_or_injected_decision_cannot_release_a_request(self):
+        missing = {k: v for k, v in self.targets.items() if k != "T-DRIFT-01"}
         with self.assertRaisesRegex(ValueError, "T-DRIFT-01"):
-            self.prepare(self.case.targets)
+            self.prepare(missing)
         with self.assertRaisesRegex(ValueError, "T-DRIFT-01"):
             self.prepare({**self.targets, "T-DRIFT-01": {}})
         self.request["performance_input"]["trigger"] = True
