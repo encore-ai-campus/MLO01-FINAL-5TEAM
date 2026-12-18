@@ -60,6 +60,21 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 ```
 
+### 서비스별 마지막 성공 버전
+
+[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각만 남긴다.
+
+| 구분 | 갱신 조건 | 유지 조건 |
+|---|---|---|
+| CI | 신뢰된 dev에서 검사와 게시를 마치고 모든 이미지의 digest를 확인한 배포 후보를 생성한 경우 | 검사 전용, 실패, 게시 생략, 변경 대상에서 제외 |
+| CD | 전체 배포 명령이 성공하고 대상별 검증 로그의 이미지가 계획과 일치한 경우 | 승인 대기, 배포 생략, 보류, 부분 실패, 복구, 중지 상태의 Operator 이미지 준비 |
+
+하나의 이미지를 공유해도 `frontend`와 `cart-worker`는 따로 관리한다. `airflow`와 `airflow-worker-release`도 분리한다. 템플릿의 성공은 다음 작업에 사용할 이미지 검증을 의미한다. 설정만 배포한 경우 CD 커밋은 배포 설정의 리비전이고 digest는 실제 확인한 이미지 기준이다. CI는 게시 성공 시점에 기록하므로 이후 CD 호출이 실패해도 게시 이력은 유지한다. 기존 변경 감지 기준인 `GIT_PREVIOUS_SUCCESSFUL_COMMIT`은 그대로 사용한다.
+
+운영 준비 시 `k8s-02`에서 UID·GID 1000이 쓸 수 있도록 `/var/lib/team5-ci-success`와 `/var/lib/team5-cd-success`를 각각 준비한다. [전용 PV·PVC](dispatcher/success-volumes.yaml)를 별도로 등록하고 두 PVC가 Bound인지 확인한 후 통합 잡을 사용한다. 로컬 볼륨은 노드에 종속되며 Jenkins 홈과 분리된다. CI는 게시 결과 수집 파드에만 CI 볼륨을 연결한다. [CD 에이전트](dispatcher/cd-agent.yaml)는 계획 단계부터 CD 볼륨이 필요하다.
+
+기존 빌드를 소급해서 채우지 않는다. 첫 성공 전에는 해당 서비스 기록이 없다. 파일이 손상되거나 빌드 번호가 이전 기록보다 작거나 같으면 덮어쓰지 않는다. 잡 재생성 시 빌드 번호를 보존해야 한다. CD가 성공한 직후 저장에 실패하면 이전 기록과 실제 배포가 다를 수 있다. 이때 `deployment.jsonl`과 실제 이미지 digest를 대조하고 원인을 해결한 뒤 다시 검증한다.
+
 ### 배포 대상과 보류 조건
 
 | 이미지 역할 | Application | 적용 범위 |

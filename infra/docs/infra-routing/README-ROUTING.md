@@ -7,6 +7,10 @@
 | 중지된 SparkApplication 이미지 준비 | [operator_cd.py](../../srcs/kubernetes/ci-cd/argocd/operator_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/operator_cd.py.md) |
 | SparkApplication 배포 회귀 검사 | [test_operator_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py.md) |
 | SparkApplication 공통 리소스 | [Kustomization](../../srcs/kubernetes/spark-operator/streaming/Kustomization) | [입력과 동작](kubernetes/spark-operator/streaming/Kustomization.md) |
+| 서비스별 성공 버전 저장 | [success.py](../../srcs/kubernetes/ci-cd/dispatcher/success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/success.py.md) |
+| 서비스별 성공 이력 회귀 검사 | [test_success.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_success.py.md) |
+| Jenkins CD 영속 기록 에이전트 | [cd-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/cd-agent.yaml.md) |
+| CI·CD 성공 기록 전용 볼륨 | [success-volumes.yaml](../../srcs/kubernetes/ci-cd/dispatcher/success-volumes.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/success-volumes.yaml.md) |
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
 | 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |

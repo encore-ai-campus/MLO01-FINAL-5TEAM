@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) |
-| 시그니처 | `Declarative Pipeline` |
-| 파라미터 | 상위 CI 빌드, 배포 후보, CD_APPLY_ENABLED |
-| 호출 | 후보 검증 후 허용된 CI 호출만 배포한다. |
-| 기능 | 배포 결과와 복구 기록을 실행 산출물로 보관한다. |
+| 시그니처 | `pipeline` |
+| 파라미터 | CANDIDATE_JSON, CD_APPLY_ENABLED, BUILD_NUMBER |
+| 호출 | release.py, success.py preflight, rollout.py, success.py cd |
+| 기능 | 배포 전 기록 저장소를 확인하고 검증을 마친 후 서비스별 배포 성공 기록을 저장한다. |

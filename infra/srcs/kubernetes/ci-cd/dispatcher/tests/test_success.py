@@ -1,0 +1,147 @@
+"""Exercise the real dispatcher candidate and CD plan with local files only."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from test_release import receipt, release, SHA, DISPATCH
+import success as ledger
+
+
+def evidence(plan):
+    events = [dict(event='candidate', revision=plan['commit'])]
+    for app, item in plan['applications'].items():
+        if item['action'] not in ('guarded', 'sync'):
+            continue
+        state = {}
+        for target, ref in item['images'].items():
+            if target == 'airflow-worker-release':
+                state['training'] = dict(worker=ref, commit=plan['commit'])
+            elif app in release.TEMPLATES:
+                state['template'] = ref
+            else:
+                for name, containers in release.WORKLOADS.get(app, [(app, ['main'])]):
+                    state[name] = dict.fromkeys(containers, ref)
+        events.append(dict(app=app, event='verified', state=state))
+    return events
+
+
+class Success(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ci = self.root / 'ci'
+        self.cd = self.root / 'cd'
+        self.ci.mkdir()
+        self.cd.mkdir()
+        self.candidate = receipt('frontend')
+        self.plan = release.build_plan(self.candidate, feedback=False)
+        self.events = evidence(self.plan)
+
+    def test_separate_revisions_and_retained_services(self):
+        old = ledger.published(self.candidate)
+        ledger.update(self.ci, 'ci', 12, old)
+        deployed = ledger.deployed(self.candidate, self.plan, self.events)
+        ledger.update(self.cd, 'cd', 2, deployed)
+        newer = ledger.published(receipt('frontend', sha='f'*40))
+        ledger.update(self.ci, 'ci', 13, newer)
+        ledger.update(self.ci, 'ci', 14, ledger.published(receipt('backend')))
+        ci = ledger.read(self.ci / 'success.json', 'ci')['services']
+        cd = ledger.read(self.cd / 'success.json', 'cd')['services']
+        self.assertEqual(ci['frontend']['commit'], 'f'*40)
+        self.assertEqual(cd['cart-worker']['commit'], SHA)
+        self.assertNotIn('backend', cd)
+        self.assertEqual(ci['backend']['digest'], ci['backend']['image'].split('@')[1])
+        self.assertEqual(ci['frontend']['build'], 13)
+
+    def test_all_roles_and_profiles(self):
+        candidate = receipt(feedback=True)
+        ci = ledger.published(candidate)
+        for profile in ('spark', 'spark-nov-full', 'operator'):
+            plan = release.build_plan(candidate, feedback=True, streams=True, profile=profile)
+            cd = ledger.deployed(candidate, plan, evidence(plan))
+            self.assertEqual(cd, {name: row for name, row in ci.items()
+                                 if name not in ('spark', 'spark-nov-full', 'delta')
+                                 or name == profile or name == 'delta' and profile != 'operator'})
+            self.assertNotEqual(cd['airflow']['digest'], cd['airflow-worker-release']['digest'])
+
+    def test_training_only_does_not_advance_controller(self):
+        candidate = receipt('ml')
+        plan = release.build_plan(candidate, feedback=False)
+        self.assertEqual(set(ledger.deployed(candidate, plan, evidence(plan))), {'airflow-worker-release'})
+
+    def test_held_and_suspended_not_deployed(self):
+        candidate = receipt('spark')
+        for profile in ('spark', 'operator'):
+            plan = release.build_plan(candidate, feedback=False, streams=profile == 'operator', profile=profile)
+            self.assertEqual(ledger.deployed(candidate, plan, [dict(event='verified-suspended')]), {})
+
+    def test_manifest_only_uses_actual_digest(self):
+        candidate = dict(self.candidate, images={}, manifests=['frontend'])
+        plan = release.build_plan(candidate, feedback=False)
+        image = ledger.published(receipt('frontend', sha='b'*40))['frontend']['image']
+        state = dict(frontend=dict(django=image, nginx='nginx:alpine'))
+        events = [self.events[0], dict(event='verified', app='frontend', state=state)]
+        result = ledger.deployed(candidate, plan, events)['frontend']
+        self.assertEqual(result, ledger.receipt(SHA, image))
+
+    def test_manifest_only_pinned_legacy_tag(self):
+        candidate = dict(self.candidate, images={}, manifests=['cart-worker'])
+        plan = release.build_plan(candidate, feedback=False)
+        image = 'seonghyeonjo2/final-project:web-v1@sha256:' + '3'*64
+        events = [self.events[0], dict(event='verified', app='cart-worker',
+                                      state={'cart-worker': {'cart-worker': image}})]
+        result = ledger.deployed(candidate, plan, events)
+        self.assertEqual(result['cart-worker']['digest'], 'sha256:' + '3'*64)
+        with self.assertRaises(ValueError):
+            ledger.receipt(SHA, image, 'web')
+        with self.assertRaises(ValueError):
+            ledger.receipt(SHA, image.split('@')[0])
+
+    def test_incomplete_or_rolled_back_never_promoted(self):
+        for events in ([], self.events[:-1], self.events + [self.events[-1]],
+                       *[self.events + [dict(event=x)] for x in ('failed', 'restored', 'manual-recovery', 'lock-retained')]):
+            with self.assertRaises(ValueError):
+                ledger.deployed(self.candidate, self.plan, events)
+
+    def test_wrong_digest_or_commit(self):
+        self.events[1]['state']['frontend']['main'] += '0'
+        with self.assertRaises(ValueError):
+            ledger.deployed(self.candidate, self.plan, self.events)
+        self.candidate['commit'] = 'b'*40
+        with self.assertRaises(ValueError):
+            ledger.published(self.candidate)
+
+    def test_write_failure_and_stale_build(self):
+        rows = ledger.published(self.candidate)
+        ledger.update(self.ci, 'ci', 3, rows)
+        path = self.ci / 'success.json'
+        original = path.read_bytes()
+        with patch.object(ledger.os, 'replace', side_effect=OSError), self.assertRaises(OSError):
+            ledger.update(self.ci, 'ci', 4, rows)
+        with self.assertRaises(ValueError):
+            ledger.update(self.ci, 'ci', 2, rows)
+        with self.assertRaises(ValueError):
+            ledger.update(self.ci, 'cd', 5, rows)
+        self.assertEqual(original, path.read_bytes())
+        path.write_text('{')
+        with self.assertRaises(ValueError):
+            ledger.update(self.ci, 'ci', 5, rows)
+        self.assertEqual(path.read_text(), '{')
+
+    def test_agent_and_job_boundaries(self):
+        volumes = list(yaml.safe_load_all((DISPATCH / 'success-volumes.yaml').read_bytes()))
+        claims = {v['metadata']['name'] for v in volumes if v['kind'] == 'PersistentVolumeClaim'}
+        self.assertEqual(claims, {'team5-ci-success', 'team5-cd-success'})
+        self.assertEqual(len({v['spec']['local']['path'] for v in volumes if v['kind'] == 'PersistentVolume'}), 2)
+        pod = yaml.safe_load((DISPATCH / 'cd-agent.yaml').read_bytes())['spec']
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual(pod['volumes'][0]['persistentVolumeClaim']['claimName'], 'team5-cd-success')
+        ci = (DISPATCH / 'Jenkinsfile').read_text(encoding='utf8')
+        cd = (DISPATCH.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(ci.index('operator_ci.py collect'), ci.index('success.py ci'))
+        self.assertLess(ci.index('success.py ci'), ci.index("build job: 'team5-cd'"))
+        self.assertLess(cd.index('success.py preflight'), cd.index('rollout.py'))
+        self.assertLess(cd.index('rollout.py'), cd.index('success.py cd'))

@@ -3,7 +3,7 @@ pipeline {
     agent {
         kubernetes {
             cloud 'onprem'
-            yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml'
         }
     }
     options {
@@ -53,6 +53,7 @@ pipeline {
                     }
                 }
                 container('python') {
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
                     withCredentials([
                         sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
                                           keyFileVariable: 'ARGO_SSH_KEY'),
@@ -64,6 +65,8 @@ pipeline {
                             python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
                         '''
                     }
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
+                    archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
                 }
             }
             post {

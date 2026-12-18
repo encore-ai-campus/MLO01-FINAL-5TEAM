@@ -1,0 +1,147 @@
+"""Persistent per-target receipts. CI and CD each own a separate local PVC."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+OUT = Path('.ci-results')
+ROOT = Path('/var/lib/team5-success')
+COMMIT = re.compile('[0-9a-f]{40}')
+IMAGE = re.compile(r'seonghyeonjo2/final-project:([a-z0-9-]+)@(sha256:[0-9a-f]{64})')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def receipt(commit, image, role=None):
+    match = IMAGE.fullmatch(image)
+    require(COMMIT.fullmatch(commit) and match, 'Expected full commit and immutable image')
+    if role is not None:
+        tag = commit if role == 'ml-train' else commit[:7]
+        require(match[1] == f'{role}-sha-{tag}', 'Wrong image role or commit')
+    return dict(commit=commit, image=image, digest=match[2])
+
+
+def published(candidate):
+    entries = {}
+    require(candidate['schema'] == 1, 'Unknown candidate')
+    for role, item in candidate['images'].items():
+        record = receipt(candidate['commit'], item['image'], role)
+        require(item['targets'], 'Missing service')
+        for target in item['targets']:
+            require(re.fullmatch('[a-z0-9-]+', target) and target not in entries, 'Invalid service')
+            entries[target] = record
+    return entries
+
+
+def observed(app, state):
+    if 'template' in state:
+        return state['template']
+    name = {'spark': 'spark-decision', 'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}.get(app, app)
+    images = {v for k, v in state[name].items() if k != 'nginx'}
+    require(len(images) == 1, 'Mixed deployed images')
+    return images.pop()
+
+
+def deployed(candidate, plan, events):
+    commit = candidate['commit']
+    require(plan['commit'] == commit, 'Plan mismatch')
+    expected = published(candidate)
+    selected = {app: item for app, item in plan['applications'].items()
+                if item['action'] in ('sync', 'guarded')}
+    if not selected:
+        return {}
+    require(events and events[0]['event'] == 'candidate' and events[0]['revision'] == commit,
+            'Missing rollout start')
+    entries = {}
+    for row in events:
+        require(row['event'] not in ('failed', 'error', 'restored', 'manual-recovery', 'lock-retained'),
+                'Unsuccessful rollout')
+        if row['event'] != 'verified':
+            continue
+        app, state = row['app'], row['state']
+        require(app in selected, 'Unexpected verification')
+        item = selected.pop(app)
+        # The scheduler and the training template share one Argo Application.
+        for target, image in (item['images'] or {app: None}).items():
+            actual = state['training']['worker'] if target == 'airflow-worker-release' else observed(app, state)
+            if image is not None:
+                require(image == actual == expected[target]['image'], 'Unexpected deployed digest')
+            # For a configuration-only sync, commit identifies the manifest, not the image source.
+            entries[target] = receipt(commit, actual)
+    require(not selected, 'Incomplete verification')
+    return entries
+
+
+def read(path, phase):
+    if not path.exists():
+        return {'schema': 1, 'phase': phase, 'services': {}}
+    data = json.loads(path.read_bytes())
+    require(data['schema'] == 1 and data['phase'] == phase, 'Wrong state volume')
+    for entry in data['services'].values():
+        require(receipt(entry['commit'], entry['image'])['digest'] == entry['digest']
+                and type(entry['build']) is int and entry['build'] > 0, 'Corrupt success record')
+    return data
+
+
+def update(root, phase, build, changes):
+    # Jenkins serializes each job. Lock the read/merge/replace as well on Linux agents.
+    path = root / 'success.json'
+    with (root / '.lock').open('a') as lock:
+        if os.name == 'posix':
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        data = read(path, phase)
+        services = data['services']
+        require(build > max((v['build'] for v in services.values()), default=0), 'Stale build')
+        if not changes:
+            return data
+        now = datetime.now(timezone.utc).isoformat()
+        for name, record in changes.items():
+            services[name] = dict(record, build=build, time=now)
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+            try:
+                tmp.write(json.dumps(data, sort_keys=True, indent=2).encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        return data
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('phase', choices=['ci', 'cd', 'preflight'])
+    args = parser.parse_args()
+    phase = args.phase if args.phase == 'ci' else 'cd'
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')
+    build = int(os.environ['BUILD_NUMBER'])
+    if args.phase == 'preflight':
+        update(ROOT, phase, build, {})
+        with (OUT / 'deployment.jsonl').open('x', encoding='utf8'):
+            pass
+        return
+    candidate = json.loads((OUT / 'candidate.json').read_bytes())
+    if phase == 'ci':
+        changes = published(candidate)
+    else:
+        plan = json.loads((OUT / 'plan.json').read_bytes())
+        events = [json.loads(line) for line in (OUT / 'deployment.jsonl').read_bytes().splitlines()]
+        changes = deployed(candidate, plan, events)
+    data = update(ROOT, phase, build, changes)
+    (OUT / (phase + '-success.json')).write_text(json.dumps(data, indent=2, sort_keys=True), encoding='utf8')
+
+
+if __name__ == '__main__':
+    main()

@@ -198,7 +198,9 @@ pipeline {
                         error('Unclassified paths. Check plan.json and update services.yaml before publishing.')
                     }
                     if (publish) {
-                        podTemplate(cloud: 'onprem', yaml: pods['dispatcher/plan-agent']) {
+                        podTemplate(cloud: 'onprem', yaml: pods['dispatcher/plan-agent'],
+                            volumes: [persistentVolumeClaim(claimName: 'team5-ci-success',
+                                mountPath: '/var/lib/team5-success', readOnly: false)]) {
                             node(POD_LABEL) {
                                 unstash 'source'
                                 sh 'tar -xf .ci-source.tar'
@@ -218,6 +220,10 @@ pipeline {
                                     if (fileExists('.ci-results/airflow-task-release.json')) {
                                         archiveArtifacts artifacts: '.ci-results/airflow-task-release.json', fingerprint: true
                                     }
+                                    container('python') {
+                                        sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py ci'
+                                    }
+                                    archiveArtifacts artifacts: '.ci-results/ci-success.json', fingerprint: true
                                     if (env.CD_TRIGGER_ENABLED == 'true') {
                                         // The CD job validates its own checkout and owns all deployment credentials.
                                         build job: 'team5-cd', wait: false, parameters: [

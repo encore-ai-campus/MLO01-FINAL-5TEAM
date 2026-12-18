@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app.kubernetes.io/name: jenkins-success-cd
+spec:
+  serviceAccountName: jenkins-agent
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  volumes:
+    - name: success
+      persistentVolumeClaim:
+        claimName: team5-cd-success
+  containers:
+    - name: jnlp
+      image: jenkins/inbound-agent:jdk21
+      workingDir: /home/jenkins/agent
+      resources:
+        requests: {cpu: 250m, memory: 512Mi}
+        limits: {memory: 1Gi}
+    - name: python
+      volumeMounts:
+        - name: success
+          mountPath: /var/lib/team5-success
+      image: python:3.12-bookworm
+      command: ["cat"]
+      tty: true
+      workingDir: /home/jenkins/agent
+      env:
+        - name: HOME
+          value: /home/jenkins/agent
+      resources:
+        requests: {cpu: 250m, memory: 256Mi}
+        limits: {memory: 2Gi}
