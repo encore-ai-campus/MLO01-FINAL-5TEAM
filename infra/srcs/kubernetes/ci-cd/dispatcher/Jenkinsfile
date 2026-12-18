@@ -52,10 +52,11 @@ pipeline {
                             set -- --head "$CI_REVISION" --base "${CI_BASE:-}"
                             if [ "${FULL_REBUILD:-false}" = true ]; then set -- "$@" --full; fi
                             "$py" -B "$dispatch/ci.py" plan "$@"
+                            "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
                         '''
                     }
                     archiveArtifacts artifacts: '.ci-results/plan.json', fingerprint: true
-                    stash name: 'plan', includes: '.ci-results/plan.json'
+                    stash name: 'plan', includes: '.ci-results/plan.json,.ci-results/operator-inputs.json'
                     checks = readFile('.ci-results/checks').tokenize()
                     builds = readFile('.ci-results/builds').tokenize()
                     mode = readFile('.ci-results/mode').trim()
@@ -134,6 +135,17 @@ pipeline {
                                                     } else {
                                                         sh buildCmd
                                                     }
+                                                    if (target == 'spark') {
+                                                        sh '''
+                                                            set -eu
+                                                            help=$(docker run --rm --pull never --network none --entrypoint python3 "$IMAGE" -B /opt/data06/stream.py --stage decision --help)
+                                                            printf '%s\\n' "$help" | grep -Eq -- '--stage .*decision[,}]'
+                                                            printf '%s\\n' "$help" | grep -Eq -- '--stage .*delta[,}]'
+                                                            for flag in --run-id --continuous --topic --refined-topic --kafka --delta-batch-size --trigger; do
+                                                                printf '%s\\n' "$help" | grep -Eq -- "^[[:space:]]+$flag([[:space:]]|$)"
+                                                            done
+                                                        '''
+                                                    }
                                                 } finally {
                                                     if (target == 'frontend' || target == 'backend') {
                                                         archiveArtifacts artifacts: '.storefront-browser-*/results/*,.api-image-ci-*/results/*.log', allowEmptyArchive: true
@@ -196,6 +208,10 @@ pipeline {
                                 }
                                 container('python') {
                                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py collect --publish --head "$CI_REVISION"'
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/operator_ci.py collect "$CI_REVISION"'
+                                }
+                                if (fileExists('.ci-results/spark-operator-release.json')) {
+                                    archiveArtifacts artifacts: '.ci-results/spark-operator-release.json', fingerprint: true
                                 }
                                 if (fileExists('.ci-results/candidate.json')) {
                                     archiveArtifacts artifacts: '.ci-results/candidate.json', fingerprint: true

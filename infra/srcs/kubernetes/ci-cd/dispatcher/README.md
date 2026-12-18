@@ -22,6 +22,16 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
 탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
 
+## Spark Operator 이미지 검토
+
+[검사 도구](operator_ci.py)는 공통 spark-stream 빌드, Operator 설정 또는 전용 테스트, Spark Argo CD 앱 변경 시 [Operator 검사](../../../../test/spark_operator_test.py)를 실행한다. 명세만 바뀌면 이미지를 다시 빌드하지 않는다. [로컬 검증 절차](../../spark-operator/README.md)에 따라 SPARK_HELM_RENDER와 ARGO_APPLICATION_CRD를 제공하면 스키마까지 검사한다. 두 입력이 준비되지 않으면 스키마 검사는 건너뛴다.
+
+1. 계획 단계에서 행동 판정과 Delta의 이름, 단계, 실행 파일, 이미지 고정, 개별 이미지 재정의 여부와 정지 상태를 검사한다. 공통 이미지 빌드 대상이면 기존 이미지와 원본 명세 해시를 보관한다.
+2. 빌드한 이미지에서 네트워크를 차단하고 두 단계와 필수 옵션 지원 여부를 확인한다. 게시 후에는 spark.digest와 candidate.json의 동일 커밋·태그·digest를 대조한다.
+3. Jenkins가 `.ci-results/spark-operator-release.json`을 별도 보관한다. spark-decision과 spark-delta의 검토용 변경안은 이름, 정지 상태와 기존 이미지를 확인한 뒤 /spec/image만 교체하도록 구성한다. 11월 전용 spark-decision 이미지는 사용하지 않는다.
+
+이 산출물은 CD 잡에 전달하지 않는다. 기존 Deployment의 배포 정책과 SparkApplication의 suspend 설정은 유지한다. 자동 전환과 복구는 별도 작업이다.
+
 ## 피드백 적재 서비스 (#343)
 
 `feedback-bronze-1216`의 `feedback` 컨테이너는 Spark와 Delta가 쓰는 `spark-stream` 이미지를 공유한다.
