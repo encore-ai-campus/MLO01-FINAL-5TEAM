@@ -156,8 +156,12 @@ class ReleasePlan(unittest.TestCase):
                         continue
                     spec = resource['spec']['template']['spec']
                     for c in spec.get('initContainers', []) + spec['containers']:
-                        if c['name'] == 'nginx':
-                            self.assertTrue(c['image'].startswith('nginx:'))
+                        if name == 'frontend' and c['name'] in ('nginx', 'envoy'):
+                            original = yaml.safe_load((release.K8S / item['path'] / 'deployment.yaml').read_bytes())
+                            original = original['spec']['template']['spec']
+                            expected = next(item['image'] for item in original['containers']
+                                            if item['name'] == c['name'])
+                            self.assertEqual(c['image'], expected)
                             continue
                         self.assertEqual(c['image'], item['images'][name])
                         seen.add(deployment)

@@ -21,16 +21,19 @@ class WebFailoverRelease(unittest.TestCase):
         self.assertEqual(source['cd_candidates']['manifests'], ['backend', 'cloudflared', 'frontend'])
         source.update(head=SHA, base='b' * 40, tags={})
         candidate = ci.candidate(source, {}, True)
-        plan = release.build_plan(candidate, feedback=False)
-        self.assertEqual(plan['manual_manifests'], ['cloudflared'])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for name in ('cloudflared', 'frontend', 'backend'):
-                path = root / name / 'kustomization.yaml'
-                path.parent.mkdir()
-                path.touch()
+            for name in ('frontend', 'backend', 'cloudflared'):
+                (root / name).mkdir()
+            for name in ('frontend', 'backend'):
+                (root / name / 'kustomization.yaml').touch()
             with patch.object(release, 'K8S', root):
+                manual = release.preview(release.build_plan(candidate, feedback=False))
+                self.assertEqual(manual['manual_manifests'], ['cloudflared'])
+                self.assertNotIn('cloudflared', manual['applications'])
+                (root / 'cloudflared/kustomization.yaml').touch()
                 plan = release.preview(release.build_plan(candidate, feedback=False))
+        self.assertEqual(plan['manual_manifests'], [])
         self.assertEqual(list(plan['applications']), ['backend', 'frontend', 'cloudflared'])
         for app, item in plan['applications'].items():
             self.assertEqual(item['images'], {})
