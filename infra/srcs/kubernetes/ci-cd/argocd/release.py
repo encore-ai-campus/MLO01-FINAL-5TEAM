@@ -1,0 +1,271 @@
+"""Resolve a CI candidate into an offline Argo CD plan. No cluster or SSH client here."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import yaml
+
+import image_release as images
+
+
+HERE = Path(__file__).resolve().parent
+K8S = HERE.parents[1]
+ROOT = K8S.parents[2]
+# These apps require an explicit opt-in and runtime checks in deploy-image.sh.
+PENDING = {'redis-consumer', 'spark', 'spark-nov-full', 'delta', 'feedback-bronze-1216'}
+PATHS = {'spark-nov-full': 'overlays/spark-nov-full', 'feedback-bronze-1216': 'feedback',
+         'airflow-task-release': 'airflow/task'}
+TEMPLATES = {'airflow-task-release': 'airflow-task-release', 'replay': 'replay-template',
+             'day-close': 'day-close-template'}
+# Target -> (Deployment, ordered container names). Init containers precede the main containers.
+WORKLOADS = {
+    'cart-worker': [('cart-worker', ['cart-worker'])],
+    'conversion-request-worker': [('conversion-request-worker', ['worker'])],
+    'mlflow': [('mlflow', ['mlflow'])],
+    'redis-consumer': [('redis-consumer', ['redis-consumer']), ('redis-recovery-watcher', ['watcher'])],
+    'spark': [('spark-decision', ['driver'])],
+    'spark-nov-full': [('spark-decision', ['driver'])],
+    'delta': [('delta-loader', ['driver'])],
+    'feedback-bronze-1216': [('feedback-bronze-1216', ['feedback'])],
+    'airflow': [('airflow', ['migrate', 'api', 'scheduler', 'dag-processor'])],
+}
+# Both the worker-release ConfigMap and the scheduler belong to the same Application.
+APP = {'airflow-worker-release': 'airflow'}
+# Never sync two Applications owning the same spark-decision Deployment.
+ORDER = ['mlflow', 'airflow-task-release', 'airflow', 'backend', 'conversion-request-worker',
+         'frontend', 'cloudflared', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'spark',
+         'spark-nov-full', 'delta', 'feedback-bronze-1216']
+EXECUTOR = {'spark': (2, 'SPARK_IMAGE'), 'spark-nov-full': (0, 'SPARK_IMAGE'), 'delta': (2, 'DELTA_IMAGE')}
+
+
+def replace_image(slot, name, image, field='image'):
+    return [{'op': 'test', 'path': slot + '/name', 'value': name},
+            {'op': 'replace', 'path': slot + '/' + field, 'value': image}]
+
+
+def updates(target, image):
+    if target in ('frontend', 'backend', 'airflow-worker-release'):
+        return [images.manifest_patch(APP.get(target, target), image)]
+    if target in TEMPLATES:
+        return [({'kind': 'ConfigMap', 'name': TEMPLATES[target]},
+                 [{'op': 'replace', 'path': '/data/image', 'value': image}])]
+    entries = []
+    for name, containers in WORKLOADS[target]:
+        operations = []
+        for index, container in enumerate(containers):
+            if container == 'migrate':
+                slot = 'initContainers/0'
+            else:
+                position = index - 1 if name == 'airflow' else index
+                slot = f'containers/{position}'
+            prefix = '/spec/template/spec/' + slot
+            operations.extend(replace_image(prefix, container, image))
+            if target in EXECUTOR:
+                pos, var = EXECUTOR[target]
+                operations.extend(replace_image(f'{prefix}/env/{pos}', var, image, 'value'))
+        entries.append(({'kind': 'Deployment', 'name': name}, operations))
+    return entries
+
+
+def load_rules():
+    return yaml.safe_load((HERE.parent / 'dispatcher/services.yaml').read_bytes())
+
+
+def build_plan(candidate, *, feedback, profile='spark', streams=False):
+    redeploy = None
+    target = os.environ.get('REDEPLOY_SERVICE')
+    if target or 'redeploy' in candidate:
+        sys.path.insert(0, str(HERE.parent / 'dispatcher'))
+        import recovery
+        redeploy = recovery.validate(candidate, target, os.environ.get('CD_REDEPLOY_ENABLED') == 'true',
+                                      recovery.success.ROOT, ROOT)
+    sha = candidate['commit']
+    if (type(candidate['schema']) is not int or candidate['schema'] != 1
+            or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
+        raise ValueError('invalid candidate schema, commit or Spark profile')
+    rules = load_rules()
+    roles = {v['image']: v for v in rules['pipelines'].values()}
+    selected = {}
+    if redeploy:
+        if target == 'feedback-bronze-1216' and not feedback:
+            raise ValueError('missing feedback Deployment')
+        selected[APP.get(target, target)] = {target: redeploy['image']}
+    for role, entry in candidate['images'].items():
+        spec = roles[role]
+        targets = list(spec['targets'])
+        if feedback:
+            targets.extend(spec.get('optional_targets', {}))
+        length = 40 if role == 'ml-train' else 7
+        image = entry['image']
+        expected = f'{images.REPO}:{role}-sha-{sha[:length]}@sha256:'
+        if not re.fullmatch(re.escape(expected) + '[a-f0-9]{64}', image):
+            raise ValueError('unexpected registry, image role, commit or digest')
+        if not isinstance(entry['targets'], list) or sorted(entry['targets']) != sorted(targets):
+            raise ValueError('candidate targets differ from this checkout')
+        for target in targets:
+            selected.setdefault(APP.get(target, target), {})[target] = image
+
+    manifests = candidate['manifests']
+    if not isinstance(manifests, list) or not set(manifests) <= rules['manifests'].keys():
+        raise ValueError('unknown manifest')
+    if 'feedback-bronze-1216' in manifests and not feedback:
+        raise ValueError('missing feedback Deployment')
+    review = []
+    for name in manifests:
+        if name == 'cloudflared' and not (K8S / 'cloudflared/kustomization.yaml').is_file():
+            review.append(name)
+        elif name in ORDER:
+            selected.setdefault(name, {})
+        else:
+            review.append(name)
+    if set(selected) - set(ORDER):
+        raise ValueError('missing CD mapping')
+    apps = {}
+    for name in ORDER:
+        if name not in selected:
+            continue
+        action = 'sync'
+        if name in PENDING:
+            action = 'guarded' if streams and selected[name] else 'hold-stream'
+        if name in ('spark', 'spark-nov-full') and name != profile:
+            action = 'inactive-profile'
+        if profile == 'operator' and name == 'delta':
+            action = 'inactive-profile'
+        # The daily worker has no bootstrapped image in Git. Do not publish a placeholder.
+        if name == 'airflow-task-release' and not selected[name]:
+            action = 'needs-task-image'
+        apps[name] = {'action': action, 'images': selected[name],
+                      'path': PATHS.get(name, name),
+                      'template_only': name in TEMPLATES}
+    result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
+    if redeploy:
+        if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):
+            raise ValueError('Service disabled or inactive Spark profile')
+        result['redeploy'] = redeploy
+    if profile == 'operator' and streams and 'spark-stream' in candidate['images']:
+        import operator_cd
+        result['suspended_operator'] = operator_cd.plan(candidate)
+    return result
+
+
+def patches(name, item, app):
+    entries = [entry for target, ref in item['images'].items() for entry in updates(target, ref)]
+    return images.release_patch(app, name, item['path'], entries)
+
+
+def application_file(name):
+    return HERE / ('pending' if name in PENDING else 'apps') / (name + '.yaml')
+
+
+def preview(plan):
+    for name, item in plan['applications'].items():
+        app = yaml.safe_load(application_file(name).read_bytes())
+        app['metadata']['resourceVersion'] = '0'
+        if not (K8S / item['path'] / 'kustomization.yaml').is_file():
+            raise ValueError('missing Kustomization: ' + name)
+        # Use a synthetic version for local validation. Never reuse it on a cluster.
+        patches(name, item, app)
+        item['patches'] = [{'target': t, 'patch': json.dumps(ops, separators=(',', ':'))}
+                           for target, image in item['images'].items() for t, ops in updates(target, image)]
+    return plan
+
+
+def current_worker(app):
+    # A control-only release must not roll back an independently deployed training image.
+    release = yaml.safe_load((K8S / 'airflow/worker-release.yaml').read_bytes())['data']
+    overrides = (app['spec']['source'].get('kustomize') or {}).get('patches', [])
+    for patch in overrides:
+        if (patch.get('target') or {}).get('name') == 'airflow-worker-release':
+            ops = json.loads(patch['patch'])
+            ref = ops[0]['value']
+            target, expected = images.manifest_patch('airflow', ref)
+            if target != patch['target'] or ops != expected:
+                raise ValueError('unexpected worker release patch')
+            release = {'image': ref, 'gitCommit': ops[1]['value']}
+    if images.image_commit('airflow', release['image']) != release['gitCommit']:
+        raise ValueError('inconsistent worker release')
+    return release['image']
+
+
+def worker_to_guard(item, app, live):
+    if 'airflow-worker-release' in item['images']:
+        return item['images']['airflow-worker-release']
+    expected = current_worker(app)
+    commit = images.image_commit('airflow', expected)
+    if live['image'] != expected or live['gitCommit'] != commit:
+        raise ValueError('control-only sync would replace the current training release')
+    return expected
+
+
+def validate_live(plan, name, app, *, finished=False):
+    item = plan['applications'][name]
+    if item['action'] not in ('sync', 'guarded'):
+        raise ValueError('not eligible for automatic sync')
+    spec, status = app['spec'], app['status']
+    if (status['sync']['revision'] != plan['commit'] or spec.get('syncPolicy', {}).get('automated') is not None
+            or status['sync']['status'] not in ('Synced', 'OutOfSync')
+            or any(c['type'].endswith('Error') for c in status.get('conditions', []))):
+        raise ValueError('unexpected dev revision, automation or comparison error')
+    ops = patches(name, item, app)
+    if finished:
+        if status['sync']['status'] != 'Synced' or status['health']['status'] != 'Healthy':
+            raise ValueError('expected Synced / Healthy')
+        actual = (spec['source'].get('kustomize') or {}).get('patches', [])
+        for entry in item['patches']:
+            found = [p for p in actual if p.get('target') == entry['target']]
+            if len(found) != 1 or json.loads(found[0]['patch']) != json.loads(entry['patch']):
+                raise ValueError('published patch differs from the verified candidate')
+    return ops
+
+
+def unique(entries):
+    result = {}
+    for key, value in entries:
+        if key in result:
+            raise ValueError('duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('--profile', choices=('spark', 'spark-nov-full', 'operator'), default=os.environ.get('CD_SPARK_PROFILE', 'spark'))
+    parser.add_argument('--action', choices=('plan', 'queue', 'patch', 'verify', 'worker'), default='plan')
+    parser.add_argument('--app')
+    parser.add_argument('--worker-file', type=Path)
+    args = parser.parse_args()
+    candidate = json.loads(args.candidate.read_bytes(), object_pairs_hook=unique)
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    if candidate['commit'] != sha:
+        raise ValueError('candidate and CD checkout differ')
+    feedback = subprocess.check_output(
+        ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
+    plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,
+                              streams=os.environ.get('CD_STREAM_ENABLED') == 'true'))
+    if args.action == 'plan':
+        print(json.dumps(plan, indent=2))
+    elif args.action == 'queue':
+        print(sha, *(n for n, v in plan['applications'].items() if v['action'] in ('sync', 'guarded')))
+    else:
+        app = json.load(sys.stdin)
+        ops = validate_live(plan, args.app, app, finished=args.action == 'verify')
+        if args.action == 'patch':
+            encoded = json.dumps(ops, separators=(',', ':'))
+            if "'" in encoded:
+                raise ValueError('invalid JSON patch')
+            print(encoded)
+        elif args.action == 'worker' and args.app == 'airflow':
+            live = json.loads(args.worker_file.read_bytes(), object_pairs_hook=unique)['data']
+            print(worker_to_guard(plan['applications']['airflow'], app, live))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError, OSError, yaml.YAMLError) as exc:
+        sys.exit(f'Release refused: {exc}')

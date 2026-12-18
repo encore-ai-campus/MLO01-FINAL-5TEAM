@@ -1,0 +1,279 @@
+# Strategic merge patches only for the 2026-12-17 snapshot. Never apply as resources.
+# Pre-existing immutable ConfigMaps are external. No code, offsets or credentials are copied.
+# The Redis init command reproduces the observed mount using the pinned helper image.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  template:
+    spec:
+      volumes:
+      - name: screen-live-clock
+        configMap:
+          name: screen-live-clock-0756393dad8d
+      containers:
+      - name: django
+        volumeMounts:
+        - name: screen-live-clock
+          mountPath: /app/store/replay_clock.py
+          subPath: replay_clock.py
+          readOnly: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conversion-request-worker
+  namespace: default
+spec:
+  template:
+    spec:
+      volumes:
+      - name: conversion-worker-code
+        configMap:
+          name: conversion-worker-code-a202b7cb4f83
+      containers:
+      - name: worker
+        volumeMounts:
+        - name: conversion-worker-code
+          mountPath: /app/conversion_request_worker.py
+          subPath: conversion_request_worker.py
+          readOnly: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-consumer
+spec:
+  template:
+    spec:
+      volumes:
+      - name: redis-users
+        configMap:
+          name: nov-full-redis-writes-e8a80e59a2
+      - name: metrics-library
+        emptyDir: {}
+      containers:
+      - name: redis-consumer
+        volumeMounts:
+        - name: redis-users
+          mountPath: /opt/data06/redis_kafka.py
+          subPath: redis_kafka.py
+          readOnly: true
+        - name: metrics-library
+          mountPath: /opt/data06/prometheus_client
+          subPath: prometheus_client
+          readOnly: true
+        env:
+        - name: RUN_ID
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_ID
+              name: nov-full-20261212-run
+              optional: false
+        - name: ACTION_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: ACTION_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: REFINED_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: REFINED_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_REPLAY_SPEED
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_REPLAY_SPEED
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_DECISION_ID_RETENTION_SECONDS
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_DECISION_ID_RETENTION_SECONDS
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_STARTING_OFFSETS_JSON
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_STARTING_OFFSETS_JSON
+              name: nov-full-20261212-run
+              optional: false
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: 9110
+          periodSeconds: 5
+          timeoutSeconds: 2
+      initContainers:
+      - name: provide-prometheus-client
+        image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        command:
+        - python3
+        - -c
+        - import shutil, prometheus_client; from pathlib import Path; shutil.copytree(Path(prometheus_client.__file__).parent,
+          "/shared/prometheus_client", dirs_exist_ok=True)
+        volumeMounts:
+        - name: metrics-library
+          mountPath: /shared
+  replicas: 3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-decision
+spec:
+  template:
+    spec:
+      volumes:
+      - name: long-start-offset-code
+        configMap:
+          name: nov-full-key-order-3643d7a24b51
+      - name: decision-fast-code
+        configMap:
+          name: nov-full-key-order-3643d7a24b51
+      containers:
+      - name: driver
+        volumeMounts:
+        - name: long-start-offset-code
+          mountPath: /opt/data06/refined.py
+          subPath: refined.py
+          readOnly: true
+        - name: decision-fast-code
+          mountPath: /opt/data06/spark_decision.py
+          subPath: spark_decision.py
+          readOnly: true
+        - name: decision-fast-code
+          mountPath: /opt/decision-fast
+          readOnly: true
+        env:
+        - name: RUN_ID
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_ID
+              name: nov-full-20261212-run
+              optional: false
+        - name: ACTION_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: ACTION_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: REFINED_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: REFINED_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_REPLAY_SPEED
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_REPLAY_SPEED
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_DECISION_ID_RETENTION_SECONDS
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_DECISION_ID_RETENTION_SECONDS
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_STARTING_OFFSETS_JSON
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_STARTING_OFFSETS_JSON
+              name: nov-full-20261212-run
+              optional: false
+        resources:
+          limits:
+            memory: 4Gi
+          requests:
+            cpu: 1500m
+            memory: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: delta-loader
+spec:
+  template:
+    spec:
+      volumes:
+      - name: long-start-offset-code
+        configMap:
+          name: nov-full-delta-event-prune-4baecc647ec9
+      containers:
+      - name: driver
+        volumeMounts:
+        - name: long-start-offset-code
+          mountPath: /opt/data06/refined.py
+          subPath: refined.py
+          readOnly: true
+        - name: long-start-offset-code
+          mountPath: /opt/data06/delta_memory.py
+          subPath: delta_memory.py
+          readOnly: true
+        - name: long-start-offset-code
+          mountPath: /opt/data06/feature_history.py
+          subPath: feature_history.py
+          readOnly: true
+        env:
+        - name: RUN_ID
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_ID
+              name: nov-full-20261212-run
+              optional: false
+        - name: ACTION_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: ACTION_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: REFINED_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: REFINED_TOPIC
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_REPLAY_SPEED
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_REPLAY_SPEED
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_DECISION_ID_RETENTION_SECONDS
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_DECISION_ID_RETENTION_SECONDS
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_STARTING_OFFSETS_JSON
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_STARTING_OFFSETS_JSON
+              name: nov-full-20261212-run
+              optional: false
+        - name: DATA06_DELTA_BOUNDED_HISTORY_COLLECT
+          value: '1'
+        - name: DATA06_DELTA_BROADCAST_SESSION_KEYS
+          value: '1'
+        - name: DATA06_DELTA_CACHE_RELEASE_BATCHES
+          value: '2'
+        - name: DATA06_DELTA_EVENT_ID_PRUNING
+          value: '1'
+        - name: DATA06_DELTA_HISTORY_MAX_ROWS
+          value: '64000'
+        - name: DATA06_DELTA_RECENT_HISTORY_FILTER
+          value: '1'
+        - name: DATA06_DELTA_SCHEDULER_METRICS
+          value: '1'
+        - name: DATA06_DELTA_STATIC_HISTORY_FILTER
+          value: '1'
+        resources:
+          limits:
+            memory: 5Gi
+          requests:
+            cpu: 1500m
+            memory: 5Gi

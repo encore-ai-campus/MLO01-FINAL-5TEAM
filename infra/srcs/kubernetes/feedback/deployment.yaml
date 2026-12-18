@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feedback-bronze-1216
+  namespace: default
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: feedback-bronze-1216
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: feedback-bronze-1216
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: feedback
+          # Use the image's /opt/data06 code without ConfigMap overrides.
+          image: seonghyeonjo2/final-project:spark-stream-sha-86d27e4@sha256:d5bcee0e1af7fed4af3879c3decc8d688b850060532f56a59f76858c6a619771
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -u
+            - /opt/data06/stream.py
+            - --feedback-stage
+            - ingest
+            - --run-id
+            - feedback-bronze-1216
+            - --topic
+            - rec_feedback
+            - --kafka
+            - 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+            - --continuous
+            - --trigger
+            - 30 seconds
+            - --batch-size
+            - '50000'
+          env:
+            - name: HADOOP_CONF_DIR
+              value: /opt/hadoop/conf
+            - name: PYSPARK_SUBMIT_ARGS
+              value: --master local[1] --driver-memory 1500m --conf spark.sql.session.timeZone=UTC pyspark-shell
+            - name: DATA06_FEEDBACK_DELTA_URI
+              value: s3a://team5-shop-test/silver/shop_events
+            # Keep this root and --run-id together to resume the existing stream.
+            - name: DATA06_CHECKPOINT_ROOT
+              value: s3a://team5-shop-test/checkpoints/data08-crossvm/feedback-6ac79500
+            - name: DATA06_FEEDBACK_TABLE_NAME
+              value: bronze_feedback
+          resources:
+            limits:
+              cpu: '1'
+              memory: 3Gi
+            requests:
+              cpu: 350m
+              memory: 1600Mi
+          volumeMounts:
+            - mountPath: /opt/hadoop/conf
+              name: hadoop-conf
+              readOnly: true
+            - mountPath: /etc/delta-credentials
+              name: rustfs-credentials
+              readOnly: true
+            - mountPath: /state
+              name: state
+      imagePullSecrets:
+        - name: team5-dockerhub
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - configMap:
+            items:
+              - key: core-site.xml
+                path: core-site.xml
+            name: delta-storage
+          name: hadoop-conf
+        - name: rustfs-credentials
+          secret:
+            items:
+              - key: rustfs-spark.jceks
+                path: rustfs-spark.jceks
+            secretName: delta-rustfs-credentials
+        - name: state
+          persistentVolumeClaim:
+            claimName: delta-state

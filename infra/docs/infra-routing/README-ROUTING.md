@@ -4,7 +4,40 @@
 
 | 구성 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|---|
+| 중지된 SparkApplication 이미지 준비 | [operator_cd.py](../../srcs/kubernetes/ci-cd/argocd/operator_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/operator_cd.py.md) |
+| SparkApplication 배포 회귀 검사 | [test_operator_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py.md) |
+| SparkApplication 공통 리소스 | [Kustomization](../../srcs/kubernetes/spark-operator/streaming/Kustomization) | [입력과 동작](kubernetes/spark-operator/streaming/Kustomization.md) |
+| 서비스별 성공 버전 저장 | [success.py](../../srcs/kubernetes/ci-cd/dispatcher/success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/success.py.md) |
+| 서비스별 성공 이력 회귀 검사 | [test_success.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_success.py.md) |
+| Jenkins CD 영속 기록 에이전트 | [cd-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/cd-agent.yaml.md) |
+| CI·CD 성공 기록 전용 볼륨 | [success-volumes.yaml](../../srcs/kubernetes/ci-cd/dispatcher/success-volumes.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/success-volumes.yaml.md) |
+| 서비스별 복구 버전 선택 | [recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/recovery.py.md) |
+| 성공 버전 선택 회귀 검사 | [test_recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery.py.md) |
+| 수동 재빌드 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile.md) |
+| 재빌드 기록 조회 파드 | [agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/rebuild/agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/rebuild/agent.yaml.md) |
+| Discord 배포 승인 | [discord_approval.py](../../srcs/kubernetes/ci-cd/argocd/discord_approval.py) | [입력과 동작](kubernetes/ci-cd/argocd/discord_approval.py.md) |
+| 배포 승인 회귀 검사 | [test_discord_approval.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py.md) |
+| Discord 승인 의존성 | [requirements-discord.txt](../../srcs/kubernetes/ci-cd/argocd/requirements-discord.txt) | [입력과 동작](kubernetes/ci-cd/argocd/requirements-discord.txt.md) |
+| Discord 배포 결과 알림 | [notify_cd.py](../../srcs/kubernetes/ci-cd/argocd/notify_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/notify_cd.py.md) |
+| 배포 결과 알림 회귀 검사 | [test_notify_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py.md) |
+| 프론트 컨테이너 이미지 검증 정책 | [container-policy.json](../../srcs/kubernetes/ci-cd/argocd/container-policy.json) | [입력과 동작](kubernetes/ci-cd/argocd/container-policy.json.md) |
+| 웹 장애 대응 배포 회귀 검사 | [test_web_failover_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_web_failover_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_web_failover_release.py.md) |
+| Cloudflare 터널 Argo CD 앱 | [cloudflared.yaml](../../srcs/kubernetes/ci-cd/argocd/apps/cloudflared.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/apps/cloudflared.yaml.md) |
+| Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
+| Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
+| 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |
+| 배포 검증과 복구 | [rollout.py](../../srcs/kubernetes/ci-cd/argocd/rollout.py) | [입력과 동작](kubernetes/ci-cd/argocd/rollout.py.md) |
+| 파드 응답 검사 | [service_probe.py](../../srcs/kubernetes/ci-cd/argocd/service_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/service_probe.py.md) |
+| 재생 Job 생성 | [start.py](../../srcs/kubernetes/replay/start.py) | [입력과 동작](kubernetes/replay/start.py.md) |
+| 이미지 릴리스 회귀 검사 | [test_image_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_image_release.py.md) |
+| 배포 복구 회귀 검사 | [test_rollout.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_rollout.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_rollout.py.md) |
+| CI/CD 빌드·배포 계획 회귀 검사 | [test_plan_regression.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py.md) |
 | On-Premises Inventory | [hosts.yml](../../srcs/ansible/inventories/onprem/hosts.yml) | [호스트와 서비스 그룹](ansible/inventories/onprem/hosts.yml.md) |
+| Discord CI 요약 | [notify_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/notify_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/notify_ci.py.md) |
+| CI 알림 회귀 검사 | [test_notify_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_notify_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_notify_ci.py.md) |
+| 통합 CI와 배포 후보 생성 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/dispatcher/Jenkinsfile.md) |
+| Spark Operator 검증과 이미지 후보 | [operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/operator_ci.py.md) |
+| Spark Operator 이미지 회귀 검사 | [test_operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py.md) |
 | On-Premises 통합 배포 | [onprem.yml](../../srcs/ansible/playbooks/onprem.yml) | [실행 순서와 입력](ansible/playbooks/onprem.yml.md) |
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
@@ -34,7 +67,7 @@
 | 일 마감 실행 | [실행 파일](../../srcs/kubernetes/day-close/run.py) | [품질 검사·집계·게시 호출](kubernetes/day-close/run.py.md) |
 | 일 마감 이미지 | [Dockerfile](../../srcs/kubernetes/day-close/Dockerfile) | [data09 코드와 Spark 의존성](kubernetes/day-close/Dockerfile.md) |
 | Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
-| 재학습 DAG 등록 | [dag.yaml](../../srcs/kubernetes/airflow/dag.yaml) | [공통 DAG와 워커 팩토리](kubernetes/airflow/dag.yaml.md) |
+| Airflow DAG 등록 | [kustomization.yaml](../../srcs/kubernetes/airflow/kustomization.yaml) | [DAG와 학습 워커 버전](kubernetes/airflow/kustomization.yaml.md) |
 | Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
 | Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
 | MLflow 추적 서버 | [components.yaml](../../srcs/kubernetes/mlflow/components.yaml) | [내부 Service·PostgreSQL·RustFS 연결](kubernetes/mlflow/components.yaml.md) |
@@ -43,7 +76,7 @@
 | 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |
 | 프론트 CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/frontend/hpa.yaml) | [대상과 확장 범위](kubernetes/frontend/hpa.yaml.md) |
 | 프론트 Nginx 설정 | [nginx-config.yaml](../../srcs/kubernetes/frontend/nginx-config.yaml) | [정적 파일과 Django 경로](kubernetes/frontend/nginx-config.yaml.md) |
-| SSD 용량 수집 일정 | [`teamstorage.cron`](../../srcs/support/nextcloud/teamstorage.cron) | [경로와 역할](support/nextcloud/teamstorage.cron.md) |
+| SSD 용량 수집 일정 | [teamstorage.cron](../../srcs/support/nextcloud/teamstorage.cron) | [경로와 역할](support/nextcloud/teamstorage.cron.md) |
 | SSD 표시 앱 정보 | [`teamstorage/appinfo/info.xml`](../../srcs/support/nextcloud/teamstorage/appinfo/info.xml) | [경로와 역할](support/nextcloud/teamstorage/appinfo/info.xml.md) |
 | 파일 화면에 SSD 표시 등록 | [`teamstorage/lib/AppInfo/Application.php`](../../srcs/support/nextcloud/teamstorage/lib/AppInfo/Application.php) | [경로와 역할](support/nextcloud/teamstorage/lib/AppInfo/Application.php.md) |
 | SSD 측정값 조회 | [`teamstorage/lib/Controller/SpaceController.php`](../../srcs/support/nextcloud/teamstorage/lib/Controller/SpaceController.php) | [경로와 역할](support/nextcloud/teamstorage/lib/Controller/SpaceController.php.md) |
@@ -51,15 +84,15 @@
 | SSD 막대 모양 | [`teamstorage/css/sidebar.css`](../../srcs/support/nextcloud/teamstorage/css/sidebar.css) | [경로와 역할](support/nextcloud/teamstorage/css/sidebar.css.md) |
 | Nextcloud 환경 설정 예제 | [`.env.example`](../../srcs/support/nextcloud/.env.example) | [설정 항목](support/nextcloud/.env.example.md) |
 | Docker 이미지 빌드 | [`Dockerfile`](../../srcs/support/compatibility/Dockerfile) | [경로와 역할](support/compatibility/Dockerfile.md) |
-| Spark 패키지 목록 | [`requirements.txt`](../../srcs/support/compatibility/requirements.txt) | [경로와 역할](support/compatibility/requirements.txt.md) |
+| Spark 패키지 목록 | [requirements.txt](../../srcs/support/compatibility/requirements.txt) | [경로와 역할](support/compatibility/requirements.txt.md) |
 | Airflow 패키지 목록 | [`airflow/requirements.txt`](../../srcs/support/compatibility/airflow/requirements.txt) | [경로와 역할](support/compatibility/airflow/requirements.txt.md) |
-| 개발 서비스 정의 | [`compose.yaml`](../../srcs/support/compatibility/compose.yaml) | [경로와 역할](support/compatibility/compose.yaml.md) |
-| 통합 검사 서비스 | [`compose.integration.yaml`](../../srcs/support/compatibility/compose.integration.yaml) | [경로와 역할](support/compatibility/compose.integration.yaml.md) |
+| 개발 서비스 정의 | [compose.yaml](../../srcs/support/compatibility/compose.yaml) | [경로와 역할](support/compatibility/compose.yaml.md) |
+| 통합 검사 서비스 | [compose.integration.yaml](../../srcs/support/compatibility/compose.integration.yaml) | [경로와 역할](support/compatibility/compose.integration.yaml.md) |
 | pgvector 초기화 | [`init-vector.sql`](../../srcs/support/compatibility/init-vector.sql) | [경로와 역할](support/compatibility/init-vector.sql.md) |
 | Spark 기본 설정 | [`spark-defaults.conf`](../../srcs/support/compatibility/spark-defaults.conf) | [경로와 역할](support/compatibility/spark-defaults.conf.md) |
-| 기본 호환성 검사 | [`smoke.py`](../../srcs/support/compatibility/smoke.py) | [경로와 역할](support/compatibility/smoke.py.md) |
-| 통합 호환성 검사 | [`integration.py`](../../srcs/support/compatibility/integration.py) | [경로와 역할](support/compatibility/integration.py.md) |
-| Windows 통합 검사 실행 | [`verify.ps1`](../../srcs/support/compatibility/verify.ps1) | [경로와 역할](support/compatibility/verify.ps1.md) |
+| 기본 호환성 검사 | [smoke.py](../../srcs/support/compatibility/smoke.py) | [경로와 역할](support/compatibility/smoke.py.md) |
+| 통합 호환성 검사 | [integration.py](../../srcs/support/compatibility/integration.py) | [경로와 역할](support/compatibility/integration.py.md) |
+| Windows 통합 검사 실행 | [verify.ps1](../../srcs/support/compatibility/verify.ps1) | [경로와 역할](support/compatibility/verify.ps1.md) |
 
 ## PostgreSQL 운영 Ansible
 

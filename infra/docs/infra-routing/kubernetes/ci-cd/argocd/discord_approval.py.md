@@ -1,0 +1,9 @@
+# Discord 배포 승인
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [discord_approval.py](../../../../../srcs/kubernetes/ci-cd/argocd/discord_approval.py) |
+| 시그니처 | `def load_request(out)` · `def ids(value)` · `def verify(out)` · `def make_view(discord, guild_id, channel_id, approvers)` · `class make_view.ApprovalView(discord.ui.View)` · `def make_view.ApprovalView.__init__(self)` · `def make_view.ApprovalView.callback_for(self, action)` · `async def make_view.ApprovalView.callback_for.callback(interaction)` · `async def make_view.ApprovalView.on_timeout(self)` · `async def ask(discord, env, plan, binding)` · `async def ask.request()` · `def main()` |
+| 파라미터 | `out` · `value` · `discord` · `guild_id` · `channel_id` · `approvers` · `self` · `action` · `interaction` · `env` · `plan` · `binding` |
+| 호출 | `Path` · `main` · `sys.exit` · `ValueError` · `json.loads` · `re.fullmatch` · `sha256` · `all` · `int` · `item.strip` · `value.split` · `any` · `expected.items` · `load_request` · `ApprovalView` · `asyncio.Lock` · `asyncio.get_running_loop` · `loop.time` · `secrets.token_hex` · `discord.ui.Button` · `loop.create_future` · `self.add_item` · `self.callback_for` · `super` · `interaction.response.defer` · `interaction.response.send_message` · `self.decision.done` · `self.decision.set_result` · `RuntimeError` · `asyncio.create_task` · `asyncio.gather` · `asyncio.wait` · `client.start` · `discord.AllowedMentions.none` · `discord.Client` · `discord.Intents.none` · `ids` · `pending.result` · `request` · `task.cancel` · `asyncio.shield` · `asyncio.timeout` · `asyncio.wait_for` · `channel.send` · `client.fetch_channel` · `client.wait_until_ready` · `datetime.now` · `dict` · `discord.Embed` · `embed.add_field` · `isinstance` · `make_view` · `plan.get` · `print` · `view.decision.cancel` · `view.decision.done` · `view.message.edit` · `view.stop` · `ask` · `asyncio.run` · `json.dump` · `verify` |
+| 기능 | 현재 CD 후보에 대해 Discord 버튼 결정을 받고 승인된 계획의 해시를 재확인한다. |

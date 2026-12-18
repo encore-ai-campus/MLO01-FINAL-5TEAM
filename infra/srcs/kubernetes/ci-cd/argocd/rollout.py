@@ -1,0 +1,396 @@
+"""Journaled Jenkins CD. Credentials and raw manifests never enter the artifact."""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import yaml
+
+import release
+import operator_cd
+import stream_guard
+
+HERE = Path(__file__).resolve().parent
+REPORT = Path('.ci-results/deployment.jsonl')
+LOCK = 'team5-release-lock'
+SAFE = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', *release.TEMPLATES}
+CHECK = {'frontend': 'django', 'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
+         'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
+CONTAINER_POLICY = json.loads((HERE / 'container-policy.json').read_bytes())
+DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
+
+
+def need(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def audit(app, event, **data):
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    row = dict(time=datetime.now(timezone.utc).isoformat(), app=app, event=event, **data)
+    with REPORT.open('a', encoding='utf8') as log:
+        print(json.dumps(row, sort_keys=True), file=log, flush=True)
+    print(app, event, flush=True)
+
+
+def remote(*args, body='', denied=False):
+    env = os.environ
+    cmd = ['ssh', '-oBatchMode=yes', '-oConnectTimeout=10', '-oStrictHostKeyChecking=yes',
+           '-oIdentitiesOnly=yes', '-oForwardAgent=no', '-oUserKnownHostsFile=' + env['ARGO_SSH_HOST_KEYS'],
+           '-i', env['ARGO_SSH_KEY'], '--', env['ARGO_SSH_USER'] + '@192.168.0.228', shlex.join(args)]
+    res = subprocess.run(cmd, input=body, text=True, capture_output=True, timeout=360)
+    if denied:
+        need(res.returncode and 'team5-release-in-progress' in res.stderr, 'admission not enforced')
+    else:
+        need(not res.returncode, 'remote command failed: ' + ' '.join(args[:3]))
+    return res.stdout
+
+
+def kube(*args, **kwargs):
+    return remote('kubectl', '-n', 'default', *args, **kwargs)
+
+
+def get(*args):
+    return json.loads(kube('get', *args, '-o', 'json'))
+
+
+def swap(expected, new):
+    cm = get('configmap', LOCK)
+    need(cm['data']['owner'] == expected, 'deployment lock busy or ownership lost')
+    patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': cm['metadata']['resourceVersion']},
+             {'op': 'test', 'path': '/data/owner', 'value': expected},
+             {'op': 'replace', 'path': '/data/owner', 'value': new}]
+    kube('patch', 'configmap', LOCK, '--type=json', '-p', json.dumps(patch))
+
+
+def idle():
+    jobs = get('jobs')['items']
+    need(not stream_guard.active(jobs), 'protected job active')
+    tasks = get('pods', '-l', 'app=airflow-task')['items']
+    need(all(p['status']['phase'] in ('Succeeded', 'Failed') for p in tasks), 'Airflow task active')
+    status = kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B', '-',
+                  body=(HERE / 'retraining_guard.py').read_text(encoding='utf8'))
+    need(status.strip() == 'IDLE', 'training busy')
+
+
+def admission(owner):
+    need(get('configmap', LOCK)['data']['owner'] == owner, 'lock lost')
+    for kind in ['Job', 'Pod']:
+        pod = dict(restartPolicy='Never', containers=[{'name': 'check', 'image': 'example.invalid/test'}])
+        body = dict(kind=kind, apiVersion='v1' if kind == 'Pod' else 'batch/v1',
+                    metadata=dict(name='team5-lock-test-' + owner, labels={'app': 'airflow-task'}),
+                    spec=pod if kind == 'Pod' else {'template': {'spec': pod}})
+        kube('create', '--dry-run=server', '-f', '-', body=json.dumps(body), denied=True)
+    idle()
+
+
+def containers(pod):
+    return pod.get('initContainers', []) + pod['containers']
+
+
+def rendered_images(app, revision):
+    manifests = remote('argocd', 'app', 'manifests', app, '--revision', revision)
+    matches = [doc for doc in yaml.safe_load_all(manifests) if doc and doc['kind'] == 'Deployment'
+               and doc['metadata']['name'] == app and doc['metadata'].get('namespace', 'default') == 'default']
+    need(len(matches) == 1, 'expected exactly one rendered Deployment: ' + app)
+    return {c['name']: c['image'] for c in containers(matches[0]['spec']['template']['spec'])}
+
+
+def policy_images(app, images, expected, desired):
+    policy = CONTAINER_POLICY[app]
+    required = {container for container, rule in policy.items() if not rule.get('optional')}
+    need(required <= images.keys() <= policy.keys(), 'container policy differs from live deployment')
+    if desired is not None:
+        need(images.keys() == desired.keys(), 'container policy differs from rendered deployment')
+    released = {images[c] for c, rule in policy.items() if c in images and rule['image'] == 'release'}
+    need(len(released) <= 1, 'mixed release images')
+    for container, image in images.items():
+        rule = policy[container]
+        source = rule['image']
+        need(source in ('release', 'manifest'), 'unknown container image source: ' + container)
+        if desired is not None:
+            need(desired[container] == image, 'unexpected rendered image: ' + container)
+        if expected is not None and source == 'release':
+            need(expected == image, 'unexpected release image: ' + container)
+
+
+def inspect_deploy(name, app, expected, *, desired=None):
+    obj = get('deployment', name)
+    spec = obj['spec']
+    n = spec['replicas']
+    status = obj['status']
+    need(n >= (2 if app in ('frontend', 'backend') else 1) and
+         status['observedGeneration'] == obj['metadata']['generation'] and
+         all(status[k] == n for k in ['updatedReplicas', 'availableReplicas', 'readyReplicas']),
+         'rollout not ready')
+    images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
+    need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
+    policy = CONTAINER_POLICY.get(app)
+    if policy:
+        policy_images(app, images, expected, desired)
+    elif expected:
+        need(all(ref == expected for ref in images.values()), 'unexpected image')
+    selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
+    pods = [p for p in get('pods', '-l', selector)['items'] if not p['metadata'].get('deletionTimestamp')]
+    need(len(pods) == n, 'pod count')
+    facts = []
+    for p in pods:
+        need({c['name']: c['image'] for c in containers(p['spec'])} == images, 'mixed pod images')
+        stats = p['status']
+        need(all(c['ready'] and c.get('imageID') for c in stats['containerStatuses'])
+             and len(stats['containerStatuses']) == len(p['spec']['containers']), 'container not ready')
+        observed = stats['containerStatuses'] + stats.get('initContainerStatuses', [])
+        need({c['name'] for c in observed} == set(images), 'missing runtime images')
+        for entry in observed:
+            container = entry['name']
+            need(entry['imageID'].endswith(images[container].split('@')[-1]), 'runtime digest mismatch')
+            if policy:
+                method = policy[container]['verify']
+                if method == 'completed':
+                    state = entry['state'].get('terminated', {})
+                    need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
+                else:
+                    need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
+        if app in CHECK:
+            raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
+                       app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
+            facts.append(json.loads(raw.strip().splitlines()[-1]))
+    return images, facts
+
+
+def inspect_app(app, refs, *, desired=None):
+    result = {}
+    if app in release.TEMPLATES:
+        cm = get('configmap', release.TEMPLATES[app])['data']
+        key = 'daily-task.yaml' if app == 'airflow-task-release' else 'job.yaml'
+        template = yaml.safe_load(cm[key])
+        pod = template['spec'] if key == 'daily-task.yaml' else template['spec']['template']['spec']
+        image = cm.get('image') or pod['containers'][0]['image']
+        need(DIGEST.search(image) and refs.get(app, image) == image and
+             all(c['image'] == image for c in containers(pod)), 'template image')
+        return {'template': image, 'checksum': hashlib.sha256(cm[key].encode()).hexdigest()}
+    for name, _ in release.WORKLOADS.get(app, [(app, [])]):
+        images, facts = inspect_deploy(name, app, refs.get(app), desired=desired)
+        result[name] = images
+        if app == 'backend':
+            need(all(f == facts[0] for f in facts), 'model mismatch between pods')
+            result['models'] = facts[0]
+        if app == 'airflow':
+            data = get('configmap', 'airflow-worker-release')['data']
+            need(all(f['worker'] == data['image'] and f['commit'] == data['gitCommit'] for f in facts)
+                 and refs.get('airflow-worker-release', data['image']) == data['image'], 'worker mismatch')
+            result['training'] = data['image']
+        if facts:
+            audit(app, 'probed', observations=facts)
+    return result
+
+
+def verify(app, refs, prior=None, *, desired=None):
+    for attempt in range(6):
+        try:
+            state = inspect_app(app, refs, desired=desired)
+            if prior is not None:
+                need(state == prior, 'recovery differs from original')
+            return state
+        except Exception:
+            if attempt == 5:
+                raise
+            time.sleep(5)
+
+
+def expected_source(source, ops):
+    doc = {'spec': {'source': json.loads(json.dumps(source))}}
+    for op in ops:
+        if op['op'] == 'test':
+            continue
+        parts = op['path'].split('/')[1:]
+        node = doc
+        for key in parts[:-1]:
+            node = node[int(key)] if isinstance(node, list) else node[key]
+        last = parts[-1]
+        if op['op'] == 'remove':
+            node.pop(int(last))
+        elif last == '-':
+            node.append(op['value'])
+        else:
+            node[last] = op['value']
+    return doc['spec']['source']
+
+
+def snapshot(app, current, ops):
+    history = current['status']['history'][-1]
+    revision = history['revision']
+    need(re.fullmatch('[0-9a-f]{40}', revision), 'invalid previous revision')
+    source = current['spec']['source']
+    need(history['source'] == source, 'previous release differs from app overrides')
+    baseline = verify(app, {})
+    audit(app, 'baseline', revision=revision, state=baseline,
+          sourceSHA256=hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest())
+    return dict(source=source, revision=revision, state=baseline, target=expected_source(source, ops),
+                uid=current['metadata']['uid'], destination=current['spec']['destination'])
+
+
+def stream_proof(app, folder):
+    name, names = release.WORKLOADS[app][0]
+    old = json.loads((folder / (app + '.baseline')).read_bytes())
+    current = json.loads(kube('exec', '-i', 'deployment/'+name, '-c', names[0], '--', 'python3', '-B', '-', app,
+                              body=(HERE / 'stream_probe.py').read_text(encoding='utf8')))
+    need(current == old, 'stream progressed or changed; manual compatibility review required')
+
+
+def restore(app, record, owner, folder, revision):
+    admission(owner)
+    if app not in SAFE:
+        # Explicit, per-application compatibility decision for this exact revision pair.
+        approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
+        need(approved.get(app) == [revision, record['revision']], 'no approved backwards compatibility')
+        if app in release.PENDING:
+            operator_cd.legacy_guard(sys.modules[__name__], app)
+            stream_proof(app, folder)
+        if app == 'airflow':
+            kube('exec', 'deployment/airflow', '-c', 'scheduler', '--', 'test', '!', '-e',
+                 '/opt/airflow/shared/.ml-image-release')
+    current = json.loads(remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
+    spec = current['spec']
+    need(current['metadata']['uid'] == record['uid'] and spec['destination'] == record['destination']
+         and spec['project'] == 'default' and not spec.get('sources') and not current.get('operation')
+         and spec.get('syncPolicy', {}).get('automated') is None and not current['metadata'].get('deletionTimestamp')
+         and spec['source'] in (record['target'], record['source'])
+         and current['status']['history'][-1]['revision'] in (revision, record['revision']),
+         'concurrent operation or configuration drift')
+    args = ('argocd', 'app')
+    if spec['source'] != record['source']:
+        patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': current['metadata']['resourceVersion']},
+                 {'op': 'replace', 'path': '/spec/source', 'value': record['source']}]
+        remote(*args, 'patch', app, '--type', 'json', '--patch', json.dumps(patch))
+    resources = []
+    if app in release.PENDING:
+        for name, _ in release.WORKLOADS[app]:
+            resources.extend(['--resource', 'apps:Deployment:' + name])
+    operator_cd.legacy_guard(sys.modules[__name__], app)
+    remote(*args, 'sync', app, '--revision', record['revision'], *resources, '--timeout', '300')
+    remote(*args, 'wait', app, '--operation', '--health', '--timeout', '300')
+    final = json.loads(remote(*args, 'get', app, '--refresh', '-o', 'json'))
+    status = final['status']
+    need(final['spec']['source'] == record['source'] and status['health']['status'] == 'Healthy'
+         and status['operationState']['phase'] == 'Succeeded'
+         and status['operationState']['syncResult']['revision'] == record['revision'], 'restore revision')
+    operator_cd.legacy_guard(sys.modules[__name__], app)
+    verify(app, {}, record['state'])
+    if app in release.PENDING:
+        stream_proof(app, folder)
+    audit(app, 'restored', revision=record['revision'], state=record['state'])
+
+
+def hook(folder, action, app, work):
+    plan = json.loads((work / 'stream-plan').read_bytes())
+    item = plan['applications'][app]
+    need(item['action'] in ('sync', 'guarded'), 'unexpected app')
+    record = folder / (app + '.json')
+    if action in ('start', 'pre-sync'):
+        admission(folder.name)
+        need(record.is_file(), 'snapshot required')
+    operator_cd.legacy_guard(sys.modules[__name__], app)
+    if action == 'pre-sync':
+        need(app in operator_cd.LEGACY, 'unexpected pre-sync target')
+        return
+    if action == 'save':
+        value = snapshot(app, json.loads((work / (app + '.json')).read_bytes()),
+                         json.loads((work / (app + '.patch')).read_bytes()))
+        record.write_text(json.dumps(value), encoding='utf8')
+        if app in release.PENDING:
+            (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
+            audit(app, 'checkpoint-before', positions=json.loads((work / (app + '.baseline')).read_bytes())['positions'])
+    elif action == 'start':
+        with (folder / 'journal').open('a', encoding='ascii') as log:
+            print(app, file=log, flush=True)
+        audit(app, 'started', images=item['images'])
+    elif action == 'check':
+        desired = rendered_images(app, plan['commit']) if app in CONTAINER_POLICY else None
+        state = verify(app, item['images'], desired=desired)
+        if app == 'backend':
+            old = json.loads(record.read_bytes())['state']['models']
+            for key in ('rec_model', 'conversion_model'):
+                need(state['models'][key] == old[key], 'unplanned model change')
+        if app in release.PENDING:
+            audit(app, 'checkpoint-after', positions=json.loads((work / 'probe').read_bytes())['positions'])
+        audit(app, 'verified', state=state)
+    else:
+        raise ValueError('unknown hook')
+
+
+def apply(candidate, folder, revision, operator=None):
+    owner = folder.name
+    swap('', owner)
+    unlock = True
+    try:
+        admission(owner)
+        cd = sys.modules[__name__]
+        records = {app: operator_cd.baseline(cd, app, item) for app, item in (operator or {}).items()}
+        subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
+                       check=True, env=dict(os.environ, CD_RECORD=str(folder)))
+        if records:
+            operator_cd.deploy(cd, folder, revision, records)
+    except BaseException as failure:
+        audit('batch', 'failed', reason=type(failure).__name__)
+        journal = folder / 'journal'
+        if journal.exists():
+            unlock = False
+            failed = []
+            for app in reversed(journal.read_text().splitlines()):
+                try:
+                    record = json.loads((folder / (app + '.json')).read_bytes())
+                    if app in operator_cd.ci.APPS:
+                        operator_cd.synchronize(cd, app, record, owner, revision, recovering=True)
+                    else:
+                        restore(app, record, owner, folder, revision)
+                except Exception as exc:
+                    failed.append(app)
+                    audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
+            unlock = not failed
+        raise
+    finally:
+        if unlock:
+            swap(owner, '')
+        else:
+            audit('batch', 'lock-retained', owner=owner)
+
+
+def main(candidate):
+    need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
+    queue = subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate, '--action', 'queue'],
+                                    text=True).split()
+    operator = None
+    if os.getenv('CD_SPARK_PROFILE') == 'operator':
+        plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
+        need(plan['commit'] == queue[0], 'candidate changed')
+        operator = plan.get('suspended_operator')
+    if len(queue) < 2 and not operator:
+        audit('batch', 'nothing-to-deploy')
+        return
+    with tempfile.TemporaryDirectory() as path:
+        folder = Path(path) / uuid.uuid4().hex
+        folder.mkdir()
+        audit('batch', 'candidate', revision=queue[0], owner=folder.name)
+        apply(candidate, folder, queue[0], operator)
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv) == 2:
+            main(sys.argv[1])
+        else:
+            action, app, work = sys.argv[1:]
+            hook(Path(os.environ['CD_RECORD']), action, app, Path(work))
+    except Exception as exc:
+        reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+        audit('batch', 'error', reason=reason)
+        sys.exit('Release failed: ' + reason)

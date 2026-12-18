@@ -1,0 +1,132 @@
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from test_release import ARGO
+import discord_approval as approval
+
+try:
+    import discord
+except ImportError:
+    discord = None
+
+
+class ApprovalReceipt(unittest.TestCase):
+    def test_only_matching_approved_plan_and_build(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BUILD_NUMBER="24"):
+            folder = Path(tmp)
+            sha = "a" * 40
+            (folder / "candidate.json").write_text(json.dumps({"commit": sha}))
+            plan = folder / "plan.json"
+            plan.write_text(json.dumps({"commit": sha, "applications": {}}))
+            _, binding = approval.load_request(folder)
+            receipt = folder / "discord-approval.json"
+            for decision, build in (("reject", "24"), ("expired", "24"), ("approve", "23")):
+                receipt.write_text(json.dumps(dict(binding, decision=decision, build=build)))
+                with self.assertRaises(ValueError):
+                    approval.verify(folder)
+            receipt.write_text(json.dumps(dict(binding, decision="approve", build="24")))
+            approval.verify(folder)
+            plan.write_text(json.dumps({"commit": sha, "applications": {"frontend": {}}}))
+            with self.assertRaises(ValueError):
+                approval.verify(folder)
+
+    def test_jenkins_gate_before_deployment_credentials(self):
+        script = (ARGO / "Jenkinsfile").read_text(encoding="utf8")
+        self.assertLess(script.index("UpstreamCause"), script.index("discord_approval.py request"))
+        self.assertLess(script.index("discord_approval.py request"), script.index("discord_approval.py\" verify"))
+        self.assertLess(script.index("discord_approval.py\" verify"), script.index("argocd-deploy"))
+        self.assertIn("cmp .ci-results/plan.json .ci-results/plan.rechecked.json", script)
+
+    def test_id_config_rejects_empty_or_malformed(self):
+        for value in ("", "all", "112345678901234567,", "foo, 112345678901234567"):
+            with self.assertRaises(ValueError):
+                approval.ids(value)
+        self.assertEqual(approval.ids("112345678901234567, 212345678901234567"),
+                         {112345678901234567, 212345678901234567})
+
+
+@unittest.skipIf(discord is None, "Install requirements-discord.txt for button callback tests")
+class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
+    def setup_view(self):
+        view = approval.make_view(discord, 10, 20, {40})
+        view.message = SimpleNamespace(id=30)
+        return view
+
+    def interaction(self, *, guild=10, channel=20, message=30, user=40, bot=False):
+        return SimpleNamespace(guild_id=guild, channel_id=channel, message=SimpleNamespace(id=message),
+                               user=SimpleNamespace(id=user, bot=bot), id=50,
+                               response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()))
+
+    async def test_allowlist_and_context_then_first_decision(self):
+        view = self.setup_view()
+        approve, reject = view.children
+        for invalid in (dict(guild=1), dict(channel=1), dict(message=1), dict(user=1), dict(bot=True)):
+            click = self.interaction(**invalid)
+            await approve.callback(click)
+            click.response.send_message.assert_awaited_once()
+            self.assertFalse(view.decision.done())
+        click = self.interaction()
+        await reject.callback(click)
+        await approve.callback(self.interaction())
+        self.assertEqual(view.decision.result(), ("reject", 40, 50))
+        self.assertNotEqual(approve.custom_id, self.setup_view().children[0].custom_id)
+
+    async def test_expired_and_failed_acknowledgement(self):
+        view = self.setup_view()
+        click = self.interaction()
+        click.response.defer.side_effect = RuntimeError("Mock timeout")
+        with self.assertRaises(RuntimeError):
+            await view.children[0].callback(click)
+        self.assertFalse(view.decision.done())
+        await view.on_timeout()
+        await view.children[0].callback(self.interaction())
+        self.assertEqual(view.decision.result(), ("expired", None, None))
+
+    async def test_concurrent_clicks_accept_once(self):
+        view = self.setup_view()
+        click, other = self.interaction(), self.interaction()
+        await asyncio.gather(view.children[0].callback(click), view.children[1].callback(other))
+        self.assertEqual(view.decision.result(), ("approve", 40, 50))
+        click.response.defer.assert_awaited_once()
+        other.response.defer.assert_not_awaited()
+
+    async def test_gateway_request_produces_matching_approval(self):
+        guild = 112345678901234567
+        channel_id = 212345678901234567
+        user = 312345678901234567
+        channel = SimpleNamespace(guild=SimpleNamespace(id=guild))
+        message = SimpleNamespace(id=30, edit=AsyncMock())
+        click_tasks = []
+
+        async def send(content, *, embed, view):
+            self.assertEqual(embed.fields[0].value, "a" * 40)
+            click = self.interaction(guild=guild, channel=channel_id, user=user)
+            click_tasks.append(asyncio.create_task(view.children[0].callback(click)))
+            return message
+
+        channel.send = AsyncMock(side_effect=send)
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.fetch_channel.return_value = channel
+
+        async def connect(*args, **kwargs):
+            await asyncio.Future()
+
+        client.start.side_effect = connect
+        env = dict(CD_DISCORD_CHANNEL_ID=str(channel_id), CD_DISCORD_GUILD_ID=str(guild),
+                   CD_DISCORD_APPROVER_IDS=str(user), CD_DISCORD_BOT_TOKEN="test-token", BUILD_NUMBER="24")
+        plan = {"applications": {"frontend": {"action": "sync", "images": {}}}}
+        binding = {"commit": "a" * 40, "plan_sha256": "b" * 64, "candidate_sha256": "c" * 64}
+        with patch.object(discord, "Client", return_value=client), patch.object(discord, "TextChannel", SimpleNamespace):
+            record = await asyncio.wait_for(approval.ask(discord, env, plan, binding), timeout=2)
+        await asyncio.gather(*click_tasks)
+        self.assertEqual(record["decision"], "approve")
+        self.assertEqual(record["message_id"], message.id)
+        self.assertEqual(record["plan_sha256"], binding["plan_sha256"])
+        message.edit.assert_awaited_once_with(content="배포 승인", view=None)

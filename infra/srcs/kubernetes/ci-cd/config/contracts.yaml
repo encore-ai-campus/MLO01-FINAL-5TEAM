@@ -1,0 +1,110 @@
+# Names only. Keep Secret objects and values out of the repository.
+secrets:
+  team5-dockerhub: [.dockerconfigjson]
+  frontend-env: [DJANGO_SECRET_KEY, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, POSTGRES_PORT, REDIS_URL, KAFKA_BOOTSTRAP_SERVERS]
+  backend-env: [REC_FEATURE_REDIS_URL, KAFKA_BOOTSTRAP_SERVERS, CONVERSION_DATABASE_DSN, REC_BUNDLE_BUCKET, REC_CURRENT_KEY, REC_RELATION_DSN]
+  recommendation-token: [recommendation_token]
+  delta-rustfs-credentials: [rustfs-spark.jceks]
+  airflow-metadata: [AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, AIRFLOW__CORE__FERNET_KEY, AIRFLOW__API_AUTH__JWT_SECRET, AIRFLOW__API__SECRET_KEY]
+  airflow-login: [passwords.json]
+  airflow-backup-discord: [url]
+  airflow-model-access: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, REC_POSTGRES_DSN]
+  mlflow-env: [MLFLOW_BACKEND_STORE_URI, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+  fallback-publisher: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+
+groups:
+  frontend:
+    frontend:
+      file: frontend/deployment.yaml
+      container: django
+      config:
+        frontend-runtime: [RECOMMENDATION_API_HOST, DATA06_INTEREST_STORAGE_FORMAT, SCREEN_BEHAVIOR_SCOPE]
+      secretFrom: frontend-env
+      mounts: [recommendation-token]
+    cart-worker:
+      file: cart-worker/deployment.yaml
+      container: cart-worker
+      secretFrom: frontend-env
+
+  backend:
+    backend:
+      file: backend/deployment.yaml
+      container: fastapi
+      config:
+        backend-runtime: [CONVERSION_BUNDLE_BUCKET, CONVERSION_CURRENT_KEY, CONVERSION_S3_ENDPOINT_URL,
+                          CONVERSION_BUNDLE_REFRESH_SECONDS, REC_LEGACY_SELECTION_MODEL_VERSION,
+                          REC_RANKING_SELECTION_FILE, REC_RANKING_SELECTION_SHA256]
+      secretFrom: backend-env
+      mounts: [recommendation-token]
+    conversion-request-worker:
+      file: conversion-request-worker/deployment.yaml
+      container: worker
+      config:
+        pipeline-config: [KAFKA_BOOTSTRAP_SERVERS, CONVERSION_API_URL, CONVERSION_WORKER_TOPIC,
+                          CONVERSION_WORKER_FAILED_TOPIC, CONVERSION_WORKER_GROUP_ID]
+      mounts: [recommendation-token]
+
+  pipeline:
+    redis-consumer:
+      file: redis-consumer/deployment.yaml
+      container: redis-consumer
+      config:
+        pipeline-config: [KAFKA_BOOTSTRAP_SERVERS, DATA06_INTEREST_STORAGE_FORMAT, DATA06_USER_STATE_STORAGE_FORMAT]
+        redis-consumer-run: &stream [RUN_ID, ACTION_TOPIC, REFINED_TOPIC, DATA06_REPLAY_SPEED,
+                                    DATA06_DECISION_ID_RETENTION_SECONDS, DATA06_STARTING_OFFSETS_JSON]
+      secretKeys:
+        DATA06_REDIS_URL: [frontend-env, REDIS_URL]
+    spark-decision:
+      file: spark/decision.yaml
+      container: driver
+      config:
+        pipeline-config: [KAFKA_BOOTSTRAP_SERVERS]
+        redis-consumer-run: *stream
+      mounts: [delta-rustfs-credentials]
+    delta-loader:
+      file: delta/deployment.yaml
+      container: driver
+      config:
+        pipeline-config: [KAFKA_BOOTSTRAP_SERVERS]
+        redis-consumer-run: *stream
+        delta-storage: [DATA06_BRONZE_DELTA_URI, DATA06_SILVER_DELTA_URI, DATA06_GOLD_DELTA_URI, DATA06_CHECKPOINT_ROOT]
+      mounts: [delta-rustfs-credentials]
+    feedback-bronze-1216:
+      file: feedback/deployment.yaml
+      optional: true
+      kind: Deployment
+      container: feedback
+      mounts: [delta-rustfs-credentials]
+    event-replay:
+      file: replay/job.yaml
+      container: producer
+      config:
+        pipeline-config: [KAFKA_BOOTSTRAP_SERVERS]
+        redis-consumer-run: [RUN_ID, ACTION_TOPIC, DATA06_REPLAY_SPEED]
+    day-close:
+      file: day-close/job.yaml
+      container: publish
+      config:
+        delta-storage: [DATA06_SILVER_DELTA_URI]
+      secretFrom: fallback-publisher
+
+  airflow:
+    airflow:
+      file: airflow/components.yaml
+      container: scheduler
+      configFrom: [airflow-config, airflow-control-config, airflow-training]
+      secretFrom: airflow-metadata
+      mounts: [airflow-login, airflow-backup-discord]
+    airflow-task-template:
+      file: airflow/executor.yaml
+      container: base
+      configFrom: [airflow-config, airflow-training]
+      secretFrom: airflow-model-access
+      mounts: [recommendation-token]
+    mlflow:
+      file: mlflow/components.yaml
+      container: mlflow
+      secretKeys:
+        MLFLOW_BACKEND_STORE_URI: [mlflow-env, MLFLOW_BACKEND_STORE_URI]
+        AWS_ACCESS_KEY_ID: [mlflow-env, AWS_ACCESS_KEY_ID]
+        AWS_SECRET_ACCESS_KEY: [mlflow-env, AWS_SECRET_ACCESS_KEY]

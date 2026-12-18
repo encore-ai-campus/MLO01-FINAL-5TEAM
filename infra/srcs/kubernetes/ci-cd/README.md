@@ -1,8 +1,24 @@
 # On-Premises CI/CD
 
-Jenkins는 `dev`에서 체크아웃한 커밋을 테스트하고 통과한 이미지를 Docker Hub의 `seonghyeonjo2/final-project`에 게시한다. 프론트·백엔드·Airflow의 세 Application은 모두 `dev`에서 배포 YAML을 읽는다. 배포할 이미지 태그는 Jenkins가 Application에 별도로 지정하며 Git에 다시 커밋하지 않는다.
+[통합 CI](dispatcher/Jenkinsfile)는 `dev` 변경을 한 번 감지하고 서비스별 검사와 이미지 빌드를 선택한다. 게시가 활성화되면 Docker Hub의 `seonghyeonjo2/final-project`에 게시하고 검증된 digest를 배포 후보로 저장한다. Argo CD 실행은 별도 단계로 분리한다.
 
-Spark 앱 3개는 Jenkins 이미지 변경 스크립트 대상에서 제외한다. [Spark Operator 전환 절차](../spark-operator/README.md)에 따라 Operator부터 수동 동기화한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다.
+프론트·백엔드·Airflow의 Argo CD Application은 `dev`에서 배포 YAML을 읽는다. Jenkins의 CD 잡은 검증된 이미지 버전을 Application에 지정하며 Git에 다시 커밋하지 않는다.
+
+[Spark Operator 전환 절차](../spark-operator/README.md)에 따라 컨트롤러와 두 앱의 최초 등록은 수동으로 진행한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다.
+
+`CD_SPARK_PROFILE=operator`와 `CD_STREAM_ENABLED=true`를 함께 선택하면 CD가 같은 dev 커밋과 spark-stream digest로 두 앱의 후보를 다시 계산한다. 실제 변경에는 기존 `CD_APPLY_ENABLED=true`와 Jenkins 상위 작업 검사가 필요하다. 기존 판정·Delta Deployment는 제외하고, 피드백 등 다른 대상은 각자의 정책을 유지한다.
+
+이미 등록된 `spark-decision`과 `spark-delta`가 모두 중지 상태이고 관련 파드가 없어야 한다. CD는 Argo CD의 디렉터리 원본을 같은 경로의 Kustomize 원본으로 전환해 앱별로 한 리소스만 렌더링한다. 이미지 외 명세 차이가 있으면 동기화를 차단한다. 실패 시 역순으로 이전 원본과 리비전을 복원하며, 실행 시작이나 설정 변경으로 복구가 불가능하면 잠금을 유지한다. `verified-suspended`는 중지 상태에서의 이미지 확인만 의미한다. 실제 실행 전환과 체크포인트 검증은 별도 절차로 진행한다.
+
+기존 `spark`·`spark-nov-full`은 `spark-decision-operator`, `delta`는 `delta-loader-operator`와 대조한다. 배포와 복구 시 동기화 직전과 완료 후에도 확인한다. 해당 SparkApplication이 없거나 안전하게 중지돼 있고, 종료되지 않은 관련 파드가 없으며, 기존 Deployment의 목표 복제 수가 1이어야 한다. CRD 미설치·목록 조회 실패·권한 부족은 안전 확인 실패로 처리한다. CD 계정에는 default 네임스페이스의 SparkApplication과 Pod 목록 조회, Deployment 조회 권한이 필요하다.
+
+이 검사는 Jenkins CD 경로에 적용된다. 수동 전환은 배포와 동시에 진행하지 않는다. 중지 해제, 복제 수 변경, 데이터·체크포인트 이동은 수행하지 않는다.
+
+## 배포 설정 검사
+
+체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.
+
+배포 전 [이미지와 실행 설정 대조 기록](config/versions.md)에서 이미지에 포함된 코드와 실행별 마운트가 다른 서비스를 확인한다.
 
 ## Jenkins 준비
 
@@ -18,25 +34,110 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 
 [설치 YAML](jenkins.yaml)의 플러그인 목록은 파드 시작 시 `install-plugins`가 읽는다. 기존 설치에서 목록만 변경하면 실행 중인 파드는 유지된다. 진행 중인 빌드가 끝난 뒤 컨트롤러를 재시작하고 설치 로그를 확인한다.
 
-## 잡과 이미지
+## Jenkins 잡과 이미지
 
-각 잡에서 **Pipeline script from SCM**을 선택하고 저장소 브랜치를 `*/dev`로 설정한다. Script Path는 아래 링크의 파일 경로 앞에 `infra/srcs/kubernetes/ci-cd/`를 붙인다. 빌드 에이전트는 Kubernetes 클라우드 `onprem`에서 실행된다.
+1. 통합 CI용 **Pipeline script from SCM** 잡 하나에 저장소 `https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git`, 브랜치 `*/dev`, Script Path `infra/srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile`을 설정한다. shallow clone은 끈다. 신뢰하는 브랜치만 빌드한다.
+2. 기존 잡에 따로 지정한 Poll SCM과 자동 실행 트리거를 확인하고 전환 시 중복을 해제한다. [프론트](frontend/Jenkinsfile)·[백엔드](backend/Jenkinsfile)·[ML](ml/Jenkinsfile) 파일은 수동 검사와 로컬 이미지 빌드만 수행한다. 기존 잡에 저장된 트리거는 파일 수정만으로 즉시 반영되지 않는다.
+3. `onprem` 클라우드에서 파드를 순차 실행한다. 11월 재현용 베이스 이미지와 [API·ML 비교용 이미지](dispatcher/README.md#api와-학습-모델-호환성)를 받는 `dockerhub-pull`은 읽기 전용 계정과 토큰으로 등록한다. 게시할 때만 별도 `dockerhub-push`가 필요하다. 두 자격 증명 모두 Jenkins의 Username with password 형식을 사용한다.
+4. 첫 수동 실행으로 기준점을 만든 후 2분마다 변경을 확인한다. 게시 기본값은 꺼짐이다. 게시를 허용한 환경에서만 `CI_PUBLISH_ENABLED=true`를 설정하고 첫 전체 게시에는 `FULL_REBUILD`를 사용한다. 소스 브랜치에 이 파일들이 병합되어 있어야 한다.
 
-| Script Path 뒷부분 | 게시 전 검사 | 이미지 태그 |
+[검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 10종](build/README.md)
+
+## 서비스별 CD
+
+[CD Jenkinsfile](argocd/Jenkinsfile)은 [후보 해석기](argocd/release.py)로 CI가 기록한 커밋과 이미지 digest를 검사한다. Docker Hub에서 최신 태그를 다시 고르지 않는다.
+
+### 잡 연결
+
+1. 위의 통합 CI 잡 이름을 `team5-ci`로 지정한다. 별도 잡 `team5-cd`도 같은 저장소의 `*/dev`를 사용하고 Script Path를 `infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile`로 지정한다. CD 잡에는 Poll SCM을 설정하지 않는다.
+2. CI에서 `CI_PUBLISH_ENABLED=true`로 게시에 성공하고 `CD_TRIGGER_ENABLED=true`인 경우에만 보관한 `.ci-results/candidate.json`을 `CANDIDATE_JSON`으로 전달한다. CI는 CD 완료를 기다리지 않는다. Jenkins의 Pipeline Build Step 플러그인이 필요하다.
+3. CD는 체크아웃의 HEAD가 후보 커밋과 같을 때만 `.ci-results/plan.json`을 생성하고 보관한다. 기본값에서는 여기서 끝난다. `dev`가 앞서 갔다면 두 커밋을 섞지 말고 미배포분을 포함해 후보를 다시 만든다. 자동 전달을 끈 기간이나 CD 실패 후에는 CI 성공 기준이 앞서갈 수 있으므로 누락된 변경을 확인하고 필요하면 `FULL_REBUILD`를 사용한다.
+4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. `team5-ci`에서 직접 호출된 실행만 SSH 키 `argocd-deploy`와 호스트 키 파일 `argocd-known-hosts`를 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
+
+세 스위치는 기본적으로 꺼져 있다. 아래 명령은 같은 커밋의 체크아웃과 [파이썬 의존성](dispatcher/requirements.txt)을 사용해 SSH 접속 없이 계획만 출력한다.
+
+```sh
+python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
+```
+
+### 서비스별 마지막 성공 버전
+
+[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각만 남긴다.
+
+| 구분 | 갱신 조건 | 유지 조건 |
+|---|---|---|
+| CI | 신뢰된 dev에서 검사와 게시를 마치고 모든 이미지의 digest를 확인한 배포 후보를 생성한 경우 | 검사 전용, 실패, 게시 생략, 변경 대상에서 제외 |
+| CD | 전체 배포 명령이 성공하고 대상별 검증 로그의 이미지가 계획과 일치한 경우 | 승인 대기, 배포 생략, 보류, 부분 실패, 복구, 중지 상태의 Operator 이미지 준비 |
+
+하나의 이미지를 공유해도 `frontend`와 `cart-worker`는 따로 관리한다. `airflow`와 `airflow-worker-release`도 분리한다. 템플릿의 성공은 다음 작업에 사용할 이미지 검증을 의미한다. 설정만 배포한 경우 CD 커밋은 배포 설정의 리비전이고 digest는 실제 확인한 이미지 기준이다. CI는 게시 성공 시점에 기록하므로 이후 CD 호출이 실패해도 게시 이력은 유지한다. 기존 변경 감지 기준인 `GIT_PREVIOUS_SUCCESSFUL_COMMIT`은 그대로 사용한다.
+
+### 성공 버전 수동 선택
+
+두 작업 모두 `*/dev` 전체 이력을 체크아웃하고 [서비스 목록](dispatcher/services.yaml)의 배포 대상 하나를 입력한다. 예를 들어 장바구니는 `cart-worker`, 학습 파드는 `airflow-worker-release`를 쓴다. Jenkins의 `admin`이 직접 실행한다. 성공 기록이 없거나 해당 커밋이 현재 dev 이력에 없으면 중단한다.
+
+- **재빌드** — 별도 잡 `team5-rebuild`에 [재빌드 Jenkinsfile](dispatcher/rebuild/Jenkinsfile)을 지정하고 `SERVICE`를 입력한다. [읽기 전용 에이전트](dispatcher/rebuild/agent.yaml)가 CI 성공 커밋을 추출한다. 임시 Docker에서 해당 소스를 빌드하고 이미지 실행 검사를 수행한다. 원래 게시한 digest와 새 로컬 이미지 ID는 서로 다른 값이다. `rebuild.json`과 `local-image-id`만 보관하고 이미지는 파드 종료 시 사라진다. 전체 CI 재실행, 게시, 배포 및 성공 기록 갱신은 하지 않는다.
+- **재배포** — 기존 `team5-cd`에서 `CD_REDEPLOY_ENABLED=true`를 별도로 허용하고 `CANDIDATE_JSON`을 비운 채 `REDEPLOY_SERVICE`를 입력한다. `CD_APPLY_ENABLED`가 꺼져 있으면 계획만 만든다. [버전 선택기](dispatcher/recovery.py)가 마지막 CD 성공 기록의 SHA 태그와 digest를 재확인한다. 현재 dev 설정으로 해당 Application을 동기화하므로 공유 설정 변경도 반영될 수 있다. Git 전체를 이전 시점으로 되돌리거나 이미 같은 이미지의 파드를 강제로 재시작하지 않는다. 기존 스트리밍 보호와 재학습 검사를 유지한다. 성공 시 CD 커밋은 이번 설정 리비전으로 갱신한다.
+
+운영 준비 시 `k8s-02`에서 UID·GID 1000이 쓸 수 있도록 `/var/lib/team5-ci-success`와 `/var/lib/team5-cd-success`를 각각 준비한다. [전용 PV·PVC](dispatcher/success-volumes.yaml)를 별도로 등록하고 두 PVC가 Bound인지 확인한 후 통합 잡을 사용한다. 로컬 볼륨은 노드에 종속되며 Jenkins 홈과 분리된다. CI는 게시 결과 수집 파드에만 CI 볼륨을 연결한다. [CD 에이전트](dispatcher/cd-agent.yaml)는 계획 단계부터 CD 볼륨이 필요하다.
+
+기존 빌드를 소급해서 채우지 않는다. 첫 성공 전에는 해당 서비스 기록이 없다. 파일이 손상되거나 빌드 번호가 이전 기록보다 작거나 같으면 덮어쓰지 않는다. 잡 재생성 시 빌드 번호를 보존해야 한다. CD가 성공한 직후 저장에 실패하면 이전 기록과 실제 배포가 다를 수 있다. 이때 `deployment.jsonl`과 실제 이미지 digest를 대조하고 원인을 해결한 뒤 다시 검증한다.
+
+### 배포 대상과 보류 조건
+
+| 이미지 역할 | Application | 적용 범위 |
 | --- | --- | --- |
-| [frontend/Jenkinsfile](frontend/Jenkinsfile) | Django 상품 화면·오류, PostgreSQL 조회, Chromium 화면 이동 | `web-sha-<커밋 앞 7자리>` |
-| [backend/Jenkinsfile](backend/Jenkinsfile) | 추천, 구매 전환, 화면 상태·쿠폰, 빌드 이미지 HTTP 응답 | `api-sha-<커밋 앞 7자리>` |
-| [ml/Jenkinsfile](ml/Jenkinsfile) | 추천·구매 전환 테스트, 이미지에서 학습 모듈 불러오기 | `ml-train-sha-<커밋 40자리>` |
+| `web` | frontend, cart-worker | 정적 파일 복사, Django와 장바구니 워커에 같은 digest 사용 |
+| `api` | backend, conversion-request-worker | FastAPI와 구매 전환 워커에 같은 digest 사용 |
+| `mlflow` | mlflow | MLflow 서버 |
+| `airflow-control`, `ml-train` | airflow | 본체 또는 학습 파드 설정을 선택해 한 번에 동기화 |
+| `airflow-task` | airflow-task-release | 다음 일 배치 제어 파드의 템플릿. 이미지 없는 설정 변경은 보류 |
+| `daily-batch`, `data06` | day-close, replay | 각각 `day-close-template`, `replay-template` ConfigMap에 Job 명세만 기록 |
+| `data06` | redis-consumer | 컨슈머와 복구 감시기 (보호 조건 적용) |
+| `spark-stream` | spark, delta, feedback-bronze-1216 | 일반 판정과 Delta, #343 파일이 있을 때 피드백 적재 (보호 조건 적용) |
+| `spark-decision` | spark-nov-full | 11월 전체 재생용 판정 (보호 조건 적용) |
 
-웹과 API는 첫 잡 실행 후 Jenkinsfile의 Poll SCM 설정으로 2분마다 변경을 확인한다. ML을 같은 주기로 실행하려면 잡에서 Poll SCM을 `H/2 * * * *`로 설정한다. 게시용 Jenkins 자격 증명은 `dockerhub-push`이며 이미 게시한 태그는 유지한다.
+- 신규 환경은 Argo CD와 CRD를 준비한 후 [일반 앱](argocd/apps/)을 검토해 등록한다. 기존 앱은 현재 이미지 패치를 보존한다. 자동 동기화는 켜지 않는다. 특히 `airflow-task-release`는 검증한 이미지로 패치하기 전에 자리표시자가 있는 템플릿을 동기화하지 않는다.
+- [스트리밍 앱](argocd/pending/)은 일반 앱과 별도로 관리한다. 두 Spark 판정 앱은 같은 Deployment를 소유하므로 하나만 등록한다. #343의 배포 파일이 커밋에 포함된 경우에만 피드백 앱을 사용한다.
+- CD는 재생·일 배치 템플릿만 갱신한다. [실행기 연결과 복구 절차](../../../docs/kubernetes/release.md)를 확인한다. `manual_manifests`는 별도 검토한다.
+- Airflow 최초 전환은 [일 배치 제어 파드 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 따른다. [재학습 보호](config/README.md#재학습-중-ml-이미지-교체-보류)를 위해 두 DAG와 공유 볼륨을 먼저 준비한다. 재학습 중에는 대기하고, 본체만 바꿀 때 기존 학습 릴리스가 바뀔 수 있으면 중단한다.
 
-## 배포와 복구
+### 스트리밍 배포 보호
 
-신규 클러스터에서는 `kubectl apply -k infra/srcs/kubernetes/ci-cd/argocd`로 Argo CD를 설치한다. CRD가 준비되면 `kubectl apply -f infra/srcs/kubernetes/ci-cd/argocd/apps/`로 Application을 등록한다. 기존 환경에서는 적용 전 현재 Application의 이미지와 패치를 비교해 유지한다.
+기본값은 `hold-stream`이다. 설정만 바뀐 경우에도 자동으로 동기화하지 않는다. 기존 실행을 이어가는 이미지 교체만 지원한다. 초기 설치, 실행 변경, 체크포인트 이관, Redis 복구 세대 변경은 별도 작업이다.
 
-- `ARGOCD_DEPLOY_ENABLED`가 `true`일 때만 이미지 게시 후 [배포 스크립트](argocd/deploy-image.sh)를 실행한다. 이 값을 끄면 테스트와 게시까지 진행한다.
-- Jenkins에 SSH 키 `argocd-deploy-ssh`와 확인된 호스트 키 파일 `argocd-deploy-known-hosts`를 등록한다. 스크립트는 `192.168.0.228`에서 Argo CD CLI로 지정한 앱을 동기화한다.
-- [프론트](argocd/apps/frontend.yaml)와 [백엔드](argocd/apps/backend.yaml)는 Kustomize 이미지 값을 바꾼다. [Airflow](argocd/apps/airflow.yaml)는 `airflow-worker-release`의 `image`와 `gitCommit`을 함께 바꾼다. 학습 작업을 실행하는 파드에 사용할 설정이다.
+| CD 잡 설정 | 용도 |
+| --- | --- |
+| `CD_STREAM_ENABLED=true` | 검증된 이미지가 있는 앱을 `guarded`로 계획한다. 실제 적용에는 `CD_APPLY_ENABLED=true`도 필요하다. |
+| `CD_STREAM_RUN_ID` | 현재 이어갈 실행 ID를 CD 쪽에서 독립적으로 지정한다. 피드백은 매니페스트에 고정된 `feedback-bronze-1216`만 허용한다. |
+| `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. `operator`는 중지된 두 SparkApplication의 이미지 준비 전용이다. |
+
+1. 먼저 [실행 중인 컨테이너의 검사 코드](argocd/stream_probe.py)가 읽을 수 있는 상태인지 확인한다. CD 계정은 Deployment·Job·ConfigMap 조회와 해당 파드의 `exec` 권한이 필요하다. `exec`는 명령을 실행할 수 있는 권한이므로 신뢰하는 CD 잡으로 접근을 제한한다.
+2. [검사기](argocd/stream_guard.py)는 실행 중인 재생·일 마감·Redis 복구 Job, 단일 작성자 상태, 사용 중인 명령·볼륨·환경 설정과 대상 명세를 확인한다. 일시정지됐어도 끝나지 않은 재생 Job이 있으면 보류한다. 여러 파드로 운영 중인 컨슈머도 자동으로 축소하지 않고 중단한다.
+3. Spark와 Delta는 `/state/split/<실행 ID>`, 피드백은 `/state/feedback/<실행 ID>`의 `*.location.json`을 확인한다. S3A 경로와 일치해야 하며 Java와 Hadoop FsShell로 읽은 쿼리 ID, 완료 배치와 대응하는 오프셋 로그가 필요하다. Redis 컨슈머는 `<실행 ID>-redis-group`의 모든 파티션에 Kafka 보존 범위 내 커밋이 있어야 한다. 구독·오프셋 초기화·커밋은 수행하지 않는다.
+4. 배포 전 전체 대상, 앱 패치 후 동기화 직전, 동기화 후에 검사한다. 쿼리 ID·파티션 구성·실행 설정이 바뀌거나 처리 위치가 후퇴하면 다음 단계로 진행하지 않는다. 동기화 범위는 대상 Deployment로 제한한다. Redis 컨슈머는 복구 감시기를 함께 교체하므로 해당 설정과 외부 마운트가 먼저 준비돼 있어야 한다.
+5. 자동 동기화를 끈다. 일괄 배포는 [잠금 정책](argocd/release-lock.yaml)을 먼저 검사한다. 잠금 대상 외의 실행기는 별도 조율이 필요하다.
+
+### 배포와 복구
+
+[컨테이너 정책](argocd/container-policy.json)은 Django와 정적 파일 복사의 웹 이미지, FastAPI의 API 이미지를 배포 후보와 대조한다. 설정만 배포하면 Argo CD 렌더링에 남아 있는 기존 이미지 오버라이드를 검증한다. Nginx와 Envoy는 렌더링된 각자의 SHA-256 digest를 사용한다. 파드의 실제 이미지 digest와 Ready 상태를 확인하고 정적 파일 복사는 종료 코드 0을 확인한다. Envoy가 Git Deployment에 추가되면 실제 파드에도 있어야 한다. 복구 검증은 배포 전 이미지와 서비스 상태를 기준으로 한다.
+
+### 워커 장애 대응 배포 (#345)
+
+프론트·백엔드의 ConfigMap, Headless Service, PDB 변경과 Kustomize가 준비된 cloudflared 경로는 이미지 없이 배포 후보를 만들 수 있다. Jenkins의 게시와 CD 실행 조건은 기존 설정을 따른다. Argo CD는 대상 커밋의 전체 Application을 동기화하며 현재 이미지 오버라이드를 보존한다. 배포 검증은 Argo CD가 렌더링한 Deployment의 컨테이너 이미지와 실제 파드의 digest·Ready 상태를 비교한다. 프론트 카탈로그와 백엔드 모델·추천 검증도 계속 실행한다.
+
+[cloudflared Application](argocd/apps/cloudflared.yaml)은 `dev`의 Kustomize 경로를 사용한다. Kustomization이 준비되기 전에는 계획에서 수동 검토로 남긴다. 처음 연결할 때는 기존 터널 리소스의 소유권을 확인하고, 승인받은 첫 동기화로 이력을 남긴 뒤 CD 흐름에 포함한다. cloudflared와 Envoy의 외부 이미지 digest는 배포 로그에서 확인한다. 팀 이미지 게시 기록에는 넣지 않는다. 터널 자동 복구는 기존 운영 정책의 `CD_RECOVERY_PAIRS`를 따른다. 터널 파드 Ready 확인과 공개 주소 장애 전환 시험은 별도로 기록한다.
+
+`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 해시가 붙는 Envoy ConfigMap 교체 후 남은 이전 리소스는 Argo CD 동기화 상태에 영향을 줄 수 있다. #345의 Kustomize 설정에서 생성 ConfigMap에 `argocd.argoproj.io/compare-options: IgnoreExtraneous`를 붙이는 방법을 검토하고, 미사용 리소스 정리는 별도로 확인한다. 기존 복구는 이전 리비전과 파드 상태를 검증하며 일괄 삭제 없이 동작한다.
+
+[일괄 배포](argocd/rollout.py)는 기존 버전과 앱 설정을 보관하고 각 동기화 후 파드와 서비스 응답을 검사한다. 실패 시 후속 배포를 중지하고 복구 가능한 앱부터 역순으로 복원한다. [전제 조건과 수동 복구 기준](../../../docs/kubernetes/release.md)을 먼저 확인한다.
+
+기존 단일 이미지 인터페이스는 `frontend`, `backend`, `airflow`의 학습 이미지에만 사용할 수 있다. 워커가 함께 바뀌는 배포는 `--release`를 사용한다.
+
+후보의 대상과 커밋, 저장소와 역할, 64자리 SHA-256을 검사한다. CI가 게시한 `태그@sha256:…`를 그대로 전달하며 태그만 있는 입력은 거절한다. 직접 주소를 넘기는 `deploy-image.sh <Application> <전체 이미지 주소>` 방식은 후보 파일과 커밋을 대조할 수 없으므로 검증된 기록을 사용한다.
+
+ML 배포는 [Airflow 동기화 범위](config/README.md#airflow-동기화-범위)를 먼저 확인한다. 기존 비교 예외와 중복 패치가 남아 있으면 해당 릴리스는 중단된다.
+
+CD 에이전트에는 Python 3과 SSH 클라이언트가 필요하다. Application의 `dev` 원본과 리소스 버전을 확인한 뒤 Kustomize 패치를 변경한다. 프론트·백엔드는 기존에 같은 역할에 지정된 이미지 재정의 한 건만 함께 제거한다. 중복되거나 형식이 다르면 중단한다. 컨테이너 순서가 바뀌면 이름 검사에서 렌더링이 실패하므로 [패치 대상](argocd/image_release.py)도 함께 갱신한다.
 
 배포 전에 기존 이미지와 커밋을 기록한다. 배포 후에는 Jenkins 로그의 커밋과 게시 태그, 아래 조회 결과, 웹 `/store/`와 추천 API 응답을 대조한다.
 
@@ -46,4 +147,4 @@ kubectl -n default get deploy frontend backend -o custom-columns=APP:.metadata.n
 kubectl -n default get configmap airflow-worker-release -o yaml
 ```
 
-`Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 이미지 태그를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.
+`Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 digest 포함 이미지 주소를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.

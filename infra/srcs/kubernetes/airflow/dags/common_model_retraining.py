@@ -25,6 +25,22 @@ def registration_pod():
 
 common_model_retraining: DAG = configured_dag(os.environ["MLO_TRAINING_WORKER"])
 
+
+# Gate new workers before they can use ML code during an image change.
+def wait_for_ml_release(context):
+    from datetime import datetime, timezone
+    from airflow.sdk.exceptions import AirflowRescheduleException
+
+    try:
+        os.stat("/opt/airflow/shared/.ml-image-release")
+    except FileNotFoundError:
+        return
+    raise AirflowRescheduleException(datetime.now(timezone.utc) + timedelta(seconds=30))
+
+
+# The task runner loads the DAG in the worker. Do not store a lock in the DAG definition.
+common_model_retraining.get_task("request").pre_execute = wait_for_ml_release
+
 # Only the control pods create task pods. Local runs and worker reparses need no override.
 if os.environ.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor":
     for model in ("rec_model", "conversion_model"):
@@ -36,8 +52,7 @@ if os.environ.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor":
 
 # retry_policy stops validation and authorization errors with AirflowFailException.
 # apply retains its own publication and rollback policy (2 retries, 10 seconds).
-relations = common_model_retraining.get_task("rec_model.relations")
-relations.retries = 2
-relations.retry_delay = timedelta(seconds=45)
-for model in ("rec_model", "conversion_model"):
-    common_model_retraining.get_task(f"{model}.register").retries = 0
+for task_id in ("rec_model.relations", "rec_model.register", "conversion_model.register"):
+    target = common_model_retraining.get_task(task_id)
+    target.retries = 2
+    target.retry_delay = timedelta(seconds=45)

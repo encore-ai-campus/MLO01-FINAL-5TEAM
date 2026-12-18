@@ -12,7 +12,7 @@ from delta_contract import FEEDBACK, feedback_rows
 from refined import delta_exists, delta_merge, kafka_stream, run_query
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint
-from feedback_storage import feedback_table, pin_feedback_storage, selected_table_name
+from feedback_storage import ensure_exploration_column, feedback_table, pin_feedback_storage, selected_table_name
 
 
 FIELDS = {
@@ -136,7 +136,8 @@ def write_feedback(batch, path):
         additions = [f'`{name}` {FEEDBACK[name]}' for name in (
             'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at', 'is_exploration') if name not in existing]
         if additions:
-            batch.sparkSession.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({', '.join(additions)})")
+            quoted = str(path).replace('`', '``')
+            batch.sparkSession.sql(f"ALTER TABLE delta.`{quoted}` ADD COLUMNS ({', '.join(additions)})")
         return merge_feedback(rows, path, keys)
     delta_merge(rows, path, keys)
 
@@ -144,13 +145,16 @@ def write_feedback(batch, path):
 def ingest(spark, args, root):
     checkpoint = selected_checkpoint(spark, root, 'checkpoint', namespace='feedback')
     table = feedback_table(root, 'logs')
+    destination = feedback_table(root, selected_table_name())
+    if delta_exists(spark, destination):
+        ensure_exploration_column(spark, destination)
     source = kafka_stream(spark, args, args.topic)
 
     def process(batch, batch_id):
         rows = parse(batch.where(F.get_json_object('value', '$.schema_version').isNull())).persist()
         try:
             if rows.isEmpty():
-                write_feedback(batch, feedback_table(root, selected_table_name()))
+                write_feedback(batch, destination)
                 if args.fail_after_delta and not batch.isEmpty():
                     raise RuntimeError(FAIL_AFTER_DELTA)
                 return
@@ -173,7 +177,7 @@ def ingest(spark, args, root):
                 if matches.where(F.col('new.payload_hash') != F.col('old.stored_hash')).take(1):
                     raise ValueError('Conflicting payload for the same feedback log ID')
             delta_merge(canonical, table, key_fields)
-            write_feedback(batch, feedback_table(root, selected_table_name()))
+            write_feedback(batch, destination)
             if args.fail_after_delta:
                 raise RuntimeError(FAIL_AFTER_DELTA)
             print(f'FEEDBACK_COMMITTED batch={batch_id}', flush=True)

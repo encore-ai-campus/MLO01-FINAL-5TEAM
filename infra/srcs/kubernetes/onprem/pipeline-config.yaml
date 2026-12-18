@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pipeline-config
+  namespace: default
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+  DATA06_INTEREST_STORAGE_FORMAT: compressed
+  DATA06_USER_STATE_STORAGE_FORMAT: compressed
+  CONVERSION_API_URL: http://backend/internal/conversion-predictions
+  CONVERSION_WORKER_TOPIC: rec_conversion_request
+  CONVERSION_WORKER_FAILED_TOPIC: rec_conversion_request_failed
+  CONVERSION_WORKER_GROUP_ID: rec_conversion_request

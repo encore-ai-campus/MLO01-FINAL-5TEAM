@@ -138,13 +138,48 @@ def pod_json(args, target, container, script, *values):
                            'python3', '-B', '-c', script, *values))
 
 
+def release_input(args, name, attempt):
+    """Resolve only the next Job. Existing days and retries retain their image."""
+    previous = name if attempt == 1 else name.replace(f'-a{attempt}-auto', f'-a{attempt-1}-auto')
+    raw = kube(args.namespace, 'get', 'job', previous, '--ignore-not-found', '-o', 'json')
+    if raw.strip():
+        old = json.loads(raw)['spec']['template']['spec']
+        images = {c['image'] for c in old['initContainers'] + old['containers']}
+        image, = images
+    else:
+        if attempt > 1:
+            raise ValueError('Missing previous day-close attempt')
+        data = json.loads(kube(args.namespace, 'get', 'configmap', 'day-close-template', '-o', 'json'))['data']
+        manifest = yaml.safe_load(data['job.yaml'])
+        image = data['image']
+        pod = manifest['spec']['template']['spec']
+        stages = pod['initContainers'] + pod['containers']
+        if (manifest['kind'] != 'Job' or [c['name'] for c in stages] != ['quality', 'rank', 'publish']
+                or any(c['image'] != image for c in stages)):
+            raise ValueError('Invalid day-close release')
+    if not re.fullmatch(r'seonghyeonjo2/final-project:daily-batch-(?:sha-[0-9a-f]{7}|v[0-9]+)@sha256:[0-9a-f]{64}', image):
+        raise ValueError('Unpinned day-close image')
+    # Keep the control-plane approved service account, commands, mounts and secrets.
+    # The release ConfigMap supplies only the image for the three approved stages.
+    approved = yaml.safe_load(args.template.read_text(encoding='utf-8'))
+    spec = approved['spec']['template']['spec']
+    if [c['name'] for c in spec['initContainers'] + spec['containers']] != ['quality', 'rank', 'publish']:
+        raise ValueError('Unexpected local day-close template')
+    return approved, image
+
+
 def day_job(args, cutoff, record, receipt, completion, completion_path):
-    manifest = yaml.safe_load(args.template.read_text(encoding='utf-8'))
     date = (cutoff - timedelta(days=1)).date().isoformat()
     run_tag = hashlib.sha256(args.run_id.encode()).hexdigest()[:12]
     mode = 'auto' if getattr(args, 'automatic', False) else 'fallback' if args.publish_fallback else 'stage'
     attempt = args.attempt if args.retry_day == date else 1
     name = f'day-close-{run_tag}-{date}-a{attempt}-{mode}'
+    if getattr(args, 'release_template', False):
+        from copy import copy
+        args = copy(args)
+        manifest, args.image = release_input(args, name, attempt)
+    else:
+        manifest = yaml.safe_load(args.template.read_text(encoding='utf-8'))
     top = manifest['metadata']
     top.pop('generateName', None)
     top['name'] = name
@@ -290,6 +325,7 @@ def main():
     parser.add_argument('--state-pod', default='deployment/delta-loader')
     parser.add_argument('--state-container', default='driver')
     parser.add_argument('--image')
+    parser.add_argument('--release-template', action='store_true')
     parser.add_argument('--automatic', action='store_true')
     parser.add_argument('--online', action='store_true')
     parser.add_argument('--spark-publisher', action='store_true')
@@ -309,6 +345,8 @@ def main():
     parser.add_argument('--publish-fallback', action='store_true',
                         help='Enable existing fallback-only publisher after explicit approval')
     args = parser.parse_args()
+    if args.release_template and (not args.automatic or args.namespace != 'default'):
+        parser.error('Release templates are for default automatic day-close jobs')
     args.silver_root = args.silver_root.rstrip('/')
     if (not re.fullmatch(r'[a-z0-9-]{1,63}', args.run_id)
             or not re.fullmatch(r'[A-Za-z0-9_.-]{1,249}', args.action_topic)
@@ -318,7 +356,7 @@ def main():
             or bool(args.retry_day) != (args.attempt > 1)):
         parser.error('Invalid run, source topic, shared receipt path, or retry parameters')
     if args.automatic and (not all((args.kafka, args.refined_topic, args.redis_group,
-                                  args.bronze_root, args.start_offsets, args.image))
+                                  args.bronze_root, args.start_offsets, args.image or args.release_template))
                            or args.publish_fallback or args.wait_seconds < 1
                            or not args.bronze_root.startswith('s3a://')
                            or args.action_topic == args.refined_topic):

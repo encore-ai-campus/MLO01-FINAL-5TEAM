@@ -4,8 +4,11 @@
 
 ## 적용 전에 확인할 설정
 
-- [워커 빌드 절차](../../../infra/srcs/kubernetes/ci-cd/ml/Jenkinsfile)는 [기본 이미지](Dockerfile)에 [학습 의존성](../../../infra/srcs/kubernetes/ci-cd/ml/Dockerfile)을 추가한다. #303과 #295가 포함된 최종 이미지와 전체 커밋을 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)에 함께 지정한다. Kustomize가 이를 태스크 파드에 주입한다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)도 같은 ML 코드로 빌드하고 배포 설정의 이미지 해시를 확인한다. 기존 이미지 태그로 덮어쓰지 않는다.
-- 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. 초기값 0은 기존 고정 입력용이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
+일 마감 실행기에 `--release-template` 지원이 포함된 뒤 SSH 요청을 만드는 프로세스에 `DAY_CLOSE_RELEASE_TEMPLATE=true`를 설정하면 새 작업이 배포된 이미지 digest를 읽는다. 기본값은 기존 실행 설정이다. [릴리스 조건과 재시도 정책](../../../infra/docs/kubernetes/release.md)
+
+- [통합 CI의 이미지 선택 규칙](../../../infra/srcs/kubernetes/ci-cd/dispatcher/README.md#일-배치-제어-이미지)에 따라 일 배치 제어 파드와 학습 파드를 구분한다. `close_day`는 `airflow-task-release`의 전용 템플릿이 필요하다. 스케줄러에서 파일을 확인한 다음 새 DAG를 활성화한다.
+- `trigger_training`과 재학습 태스크는 [worker-release.yaml](../../../infra/srcs/kubernetes/airflow/worker-release.yaml)의 학습 이미지와 전체 커밋을 사용한다. 학습 중에는 교체하지 않는다. [본체 이미지](../../../infra/srcs/kubernetes/airflow/Dockerfile.control)에는 DAG 구성과 품질 검사에 필요한 파일만 포함한다. 각 이미지의 digest를 확인하고 기존 태그를 덮어쓰지 않는다.
+- 공용 [airflow-training](../../../infra/srcs/kubernetes/airflow/components.yaml)의 `ML_REQUIRE_CUTOFF_MANIFESTS`를 **자동화 환경에서는 1로 유지**한다. Git 기본값은 1이다. 재생 ID·첫 마감·간격은 **매 재생마다 명시**한다. 아래 값은 합성 시험 예시다.
 
 ```yaml
 REPLAY_RUN_ID: "october-synthetic"
@@ -17,7 +20,7 @@ ML_REQUIRE_CUTOFF_MANIFESTS: "1"
 첫 마감은 ML 담당자가 정한 UTC 시각이다. 예를 들어 01시에 시작해 간격을 6으로 정하면 01시, 07시, 13시, 19시 순으로 확인한다. 현재 ML 정책 T-RET-07의 시연 최소 간격은 6시간이다. 간격을 지정해도 모델 평가 기간은 바뀌지 않는다. 새 재생에는 고유 ID를 사용한다. 기존 실행 중에는 마감 설정을 바꾸지 않는다.
 
 - 재생 생산자는 `--remote-control`로 시작하고 날짜 경계에서 대기하게 둔다. `--no-day-pause`를 함께 사용하지 않는다. `frontend-env/REDIS_URL`이 가리키는 재생 Redis와 `MODEL_BUCKET`의 일 배치 품질 보고서 읽기 권한을 확인한다.
-- [Argo CD 설정](../../../infra/srcs/kubernetes/ci-cd/argocd/apps/airflow.yaml)은 기존 클러스터의 위 네 값을 동기화에서 제외한다. 실제 값을 클러스터에서 확인한다. 새 배포 시에는 [Kustomize 설정](../../../infra/srcs/kubernetes/airflow/kustomization.yaml)으로 `airflow-dag`를 생성하고 기존 단일 파일 마운트를 디렉터리 마운트로 전환한다. `.airflowignore`는 Kubernetes의 `..data`와 버전 디렉터리를 제외한다.
+- [Argo CD 설정](../../../infra/srcs/kubernetes/ci-cd/argocd/apps/airflow.yaml)은 기존 재생 ID·첫 마감·간격을 보존한다. 마감 검증 여부는 [Git에서 관리](../../../infra/srcs/kubernetes/ci-cd/config/README.md#airflow-동기화-범위)하므로 `ML_REQUIRE_CUTOFF_MANIFESTS=1`이 적용됐는지 확인한다. 새 배포 시에는 [Kustomize 설정](../../../infra/srcs/kubernetes/airflow/kustomization.yaml)으로 `airflow-dag`를 생성하고 기존 단일 파일 마운트를 디렉터리 마운트로 전환한다. `.airflowignore`는 Kubernetes의 `..data`와 버전 디렉터리를 제외한다.
 - VM의 286번 실행기와 SSH 연결을 준비하고 세 DAG의 파싱 결과를 확인한다. 공통 재학습 DAG를 먼저 활성화하고 재생 자동 실행 DAG를 마지막에 활성화한다.
 
 ## 일 배치와 재개
@@ -50,7 +53,7 @@ ML 담당자가 `$ML_RETRAINING_OUTPUT_ROOT/<run_id>/incoming/`에 공통 요청
 
 ## 로컬 검증
 
-Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0, 워커 의존성, pytest, `fakeredis[lua]`, Kustomize를 지원하는 kubectl이 필요하다. 아래 명령은 클러스터와 통신하지 않는다.
+Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0, 워커 의존성, pytest, `fakeredis[lua]`, Kustomize를 지원하는 kubectl이 필요하다. 재생 수신기 재시작 시험은 `redis==7.4.1`과 `fakeredis[lua]==2.41.0` 조합으로 검증했다. 아래 명령은 클러스터와 통신하지 않는다.
 
 ```sh
 export PYTHONPATH="$PWD:$PWD/data-pipeline"

@@ -23,6 +23,29 @@ def load_source(name):
 
 
 class VMRunnerTests(TestCase):
+    def test_release_image_and_retry(self):
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(namespace='default', template=ARCHIVE / 'batch-template.json')
+        job = json.loads(args.template.read_bytes())
+        pod = job['spec']['template']['spec']
+        image = 'seonghyeonjo2/final-project:daily-batch-sha-1234567@sha256:' + 'a' * 64
+        for item in pod['initContainers'] + pod['containers']:
+            item['image'] = image
+        data = {'data': {'job.yaml': json.dumps(job), 'image': image}}
+        with patch.object(self.runner, 'kube', side_effect=['', json.dumps(data)]) as kube:
+            _, actual = self.runner.release_input(args, 'day-close-r-a1-auto', 1)
+            self.assertEqual(actual, image)
+            self.assertEqual(kube.call_args.args[2:4], ('configmap', 'day-close-template'))
+        with patch.object(self.runner, 'kube', return_value=json.dumps(job)) as kube:
+            _, actual = self.runner.release_input(args, 'day-close-r-a2-auto', 2)
+            self.assertEqual(actual, image)
+            self.assertEqual(kube.call_args.args[3], 'day-close-r-a1-auto')
+            self.assertEqual(kube.call_count, 1)
+        data['data']['image'] = 'untrusted'
+        with patch.object(self.runner, 'kube', side_effect=['', json.dumps(data)]), self.assertRaises(ValueError):
+            self.runner.release_input(args, 'day-close-r-a1-auto', 1)
+
     def setUp(self):
         with patch.object(sys, "path", [str(ROOT / "data-pipeline/data09"), *sys.path]):
             self.runner = load_source("boundary_runner")

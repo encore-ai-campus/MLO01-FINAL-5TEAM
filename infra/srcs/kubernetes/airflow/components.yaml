@@ -22,8 +22,8 @@ data:
   REPLAY_RUN_ID: ""
   REPLAY_FIRST_CUTOFF_UTC: ""
   REPLAY_INTERVAL_HOURS: ""
-  # Set to 1 for replay automation. Preserve fixed-input runs in standalone environments.
-  ML_REQUIRE_CUTOFF_MANIFESTS: "0"
+  # Require validated input manifests for each scheduled training cutoff.
+  ML_REQUIRE_CUTOFF_MANIFESTS: "1"
   MODEL_BUCKET: team5-shop-test
   AWS_ENDPOINT_URL_S3: http://192.168.0.83:9000
   AWS_DEFAULT_REGION: us-east-1
@@ -96,7 +96,7 @@ spec:
         runAsGroup: 1000
       initContainers:
         - name: migrate
-          image: &image seonghyeonjo2/final-project:airflow-control-sha-d42cea9@sha256:f8d112fc0e12faf2e8f61997b29b09a3431be21b0323b005b1908745bc392b30
+          image: &image seonghyeonjo2/final-project:airflow-control-sha-27e1cbd@sha256:91612146323df3ccba01ede060e5c2fd73423c05d94c9c3bc0055f9a083efa3d
           imagePullPolicy: IfNotPresent
           args:
             - sh
@@ -190,7 +190,18 @@ spec:
         - name: dags
           configMap: {name: airflow-dag}
         - name: executor
-          configMap: {name: airflow-executor}
+          projected:
+            sources:
+              - configMap:
+                  name: airflow-executor
+                  items:
+                    - {key: pod_template_file.yaml, path: pod_template_file.yaml}
+              # The daily worker is released separately. Never substitute the ML pod template.
+              - configMap:
+                  name: airflow-task-release
+                  optional: true
+                  items:
+                    - {key: daily-task.yaml, path: daily-task.yaml}
         - name: shared
           persistentVolumeClaim: {claimName: airflow-shared}
         - name: login-source

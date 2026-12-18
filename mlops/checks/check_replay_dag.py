@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 from runpy import run_path
 import sqlite3
@@ -12,16 +13,28 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import fakeredis
 import yaml
 
 
 def package_dags(dags):
     """Render locally and reproduce the symlinks Kubernetes creates for a ConfigMap volume."""
     config = Path(__file__).resolve().parents[2] / "infra/srcs/kubernetes/airflow"
-    resources = yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(config)]))
+    resources = list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(config)])))
     maps = {r["metadata"]["name"]: r["data"] for r in resources if r["kind"] == "ConfigMap"}
     release = maps["airflow-worker-release"]
+    commit = release["gitCommit"]
+    dockerfile = (config / "Dockerfile.control").read_text(encoding="utf8").splitlines()
+    assert "FROM airflow_runtime" in dockerfile
+    assert not any("ml-train-sha-" in line or "--from=training" in line for line in dockerfile)
+    repo = re.escape("seonghyeonjo2/final-project")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert re.fullmatch(rf"{repo}:ml-train-sha-{commit}@sha256:[0-9a-f]{{64}}", release["image"])
+    deployment = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "airflow")
+    spec = deployment["spec"]["template"]["spec"]
+    images = {c["image"] for c in spec["initContainers"] + spec["containers"]}
+    # The controller and trainer can ship from different commits.
+    assert len(images) == 1
+    assert re.fullmatch(rf"{repo}:airflow-control-sha-[0-9a-f]{{7}}@sha256:[0-9a-f]{{64}}", next(iter(images)))
     worker = yaml.safe_load(maps["airflow-executor"]["pod_template_file.yaml"])["spec"]["containers"][0]
     env = {v["name"]: v["value"] for v in worker["env"]}
     assert worker["image"] == release["image"]
@@ -42,13 +55,17 @@ def check_training_pods(dags):
     from kubernetes.client import ApiClient
 
     auth = {f"{model}.{step}" for model in ("rec_model", "conversion_model") for step in ("register", "apply")}
-    delays = {"rec_model.relations": 45, "rec_model.apply": 10, "conversion_model.apply": 10}
+    delays = {
+        "rec_model.relations": 45,
+        "rec_model.register": 45,
+        "conversion_model.register": 45,
+        "rec_model.apply": 10,
+        "conversion_model.apply": 10,
+    }
     for executor in ("LocalExecutor", "KubernetesExecutor"):
         with patch.dict(os.environ, AIRFLOW__CORE__EXECUTOR=executor):
             dag = run_path(str(dags / "common_model_retraining.py"))["common_model_retraining"]
         assert {t.task_id for t in dag.tasks if t.retries} == set(delays)
-        for model in ("rec_model", "conversion_model"):
-            assert dag.get_task(f"{model}.register").retries == 0, model
         for task_id, delay in delays.items():
             task = dag.get_task(task_id)
             assert (task.retries, task.retry_delay.total_seconds()) == (2, delay), task_id
@@ -140,6 +157,7 @@ def check(home):
     from replay_automation import dag
 
     inputs = CutoffInputsTests()
+    import fakeredis
     client = fakeredis.FakeRedis(decode_responses=True)
     client.set("rec:clock:writer", "test", ex=300)
     conn = sqlite3.connect(db)

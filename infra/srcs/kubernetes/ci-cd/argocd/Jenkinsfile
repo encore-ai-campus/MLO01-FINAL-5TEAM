@@ -1,0 +1,147 @@
+// Pipeline from SCM, */dev. Only team5-ci supplies new images. Admin recovery reads the CD PVC.
+def notifyRun = false
+def noticeStep = 'plan'
+def rolloutVerified = false
+
+pipeline {
+    agent {
+        kubernetes {
+            cloud 'onprem'
+            yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml'
+        }
+    }
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 150, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+    }
+    parameters {
+        string(name: 'REDEPLOY_SERVICE', defaultValue: '', description: 'Admin only. Restore one last verified image on current dev.')
+        string(name: 'CANDIDATE_JSON', defaultValue: '', description: 'Exact candidate archived by team5-ci')
+    }
+    stages {
+        stage('CI 후보 및 dev 커밋 확인') {
+            steps {
+                script {
+                    def revision = checkout scm
+                    if (revision.GIT_BRANCH != 'origin/dev' ||
+                        revision.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                        error('Only the team dev checkout may run CD.')
+                    }
+                    sh 'mkdir -p .ci-results'
+                    if (params.REDEPLOY_SERVICE) {
+                        def manual = currentBuild.getBuildCauses()
+                        if (env.CD_REDEPLOY_ENABLED != 'true' || params.CANDIDATE_JSON ||
+                            manual.size() != 1 || !manual[0]._class?.endsWith('UserIdCause') ||
+                            manual[0].userId != 'admin') {
+                            error('Only a manual admin build may select a recorded deployment.')
+                        }
+                    } else {
+                        writeFile file: '.ci-results/candidate.json', text: params.CANDIDATE_JSON
+                    }
+                    if (env.CD_APPLY_ENABLED == 'true') {
+                        def causes = currentBuild.getBuildCauses()
+                        if (!params.REDEPLOY_SERVICE && (causes.size() != 1 || !causes[0].upstreamBuild ||
+                            causes[0].upstreamProject != 'team5-ci' ||
+                            !causes[0]._class?.endsWith('UpstreamCause'))) {
+                            error('Manual or replayed candidates cannot access deployment credentials.')
+                        }
+                        notifyRun = true
+                    }
+                }
+                container('python') {
+                    sh '''
+                        set -eu
+                        cd_dir=infra/srcs/kubernetes/ci-cd
+                        python3 -m venv /tmp/release-venv
+                        . /tmp/release-venv/bin/activate
+                        python3 -m pip install --disable-pip-version-check -q -r "$cd_dir/dispatcher/requirements.txt"
+                        if [ -n "${REDEPLOY_SERVICE:-}" ]; then
+                            python3 -B "$cd_dir/dispatcher/recovery.py" redeploy "$REDEPLOY_SERVICE"
+                        fi
+                        python3 -B "$cd_dir/argocd/release.py" .ci-results/candidate.json > .ci-results/plan.json
+                        cat .ci-results/plan.json
+                    '''
+                }
+                archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+            }
+        }
+        stage('Argo CD 서비스 동기화') {
+            when { expression { env.CD_APPLY_ENABLED == 'true' } }
+            steps {
+                container('python') {
+                    script { noticeStep = 'approval' }
+                    if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            python3 -m pip install --disable-pip-version-check -q -r infra/srcs/kubernetes/ci-cd/argocd/requirements-discord.txt
+                        '''
+                        withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
+                            sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+                        }
+                        script { noticeStep = 'recheck' }
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            dir=infra/srcs/kubernetes/ci-cd/argocd
+                            python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
+                            cmp .ci-results/plan.json .ci-results/plan.rechecked.json
+                            python3 -I -B "$dir/discord_approval.py" verify
+                        '''
+                    }
+                    script { noticeStep = 'preflight' }
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
+                    script { noticeStep = 'rollout' }
+                    withCredentials([
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                          keyFileVariable: 'ARGO_SSH_KEY'),
+                        file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                    ]) {
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
+                        '''
+                    }
+                    script {
+                        rolloutVerified = true
+                        noticeStep = 'record'
+                    }
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
+                    archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+    }
+    post {
+        always {
+            script {
+                if (notifyRun && env.CD_DISCORD_ENABLED == 'true') {
+                    def result = currentBuild.currentResult
+                    try {
+                        timeout(time: 1, unit: 'MINUTES') {
+                            container('python') {
+                                withEnv(["CD_NOTICE_RESULT=${result}", "CD_NOTICE_STEP=${noticeStep}",
+                                         "CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
+                                    withCredentials([string(credentialsId: 'team5-cd-discord-webhook',
+                                                            variable: 'CD_DISCORD_WEBHOOK')]) {
+                                        sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        echo 'Discord 배포 결과 알림 실패. 기존 배포 결과를 유지합니다.'
+                    }
+                }
+            }
+        }
+    }
+}

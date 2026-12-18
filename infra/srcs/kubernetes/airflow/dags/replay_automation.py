@@ -36,11 +36,21 @@ def worker(*, daily=False):
     ])
     if daily:
         base.resources = k8s.V1ResourceRequirements(requests={"cpu": "150m", "memory": "512Mi"})
-    return {"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(containers=[base], volumes=volumes))}
+    config = {"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(containers=[base], volumes=volumes))}
+    if daily:
+        config["pod_template_file"] = "/opt/airflow/executor/daily-task.yaml"
+    return config
 
 
 class TriggerTraining(TriggerDagRunOperator):
     def execute(self, context):
+        # Skip before reserving the cutoff. The next replay poll can submit it.
+        try:
+            os.stat("/opt/airflow/shared/.ml-image-release")
+        except FileNotFoundError:
+            pass
+        else:
+            raise AirflowSkipException("ML worker image change in progress")
         from mlops.replay_training import next_training
 
         with replay_services() as (client, schedule, s3):
@@ -61,7 +71,7 @@ with DAG(
     @task.branch(executor_config=worker(daily=True), execution_timeout=timedelta(minutes=65), retries=0)
     def close_day():
         from mlops.replay_daily import DailyBlocked, poll_daily
-        from mlops.replay_training import due_now
+        from mlops.replay_clock import due_now
 
         context = get_current_context()
         with replay_services(daily=True) as (client, schedule, s3):

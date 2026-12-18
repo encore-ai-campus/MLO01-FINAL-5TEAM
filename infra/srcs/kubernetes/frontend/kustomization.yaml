@@ -7,3 +7,11 @@ resources:
   - hpa.yaml
   - nginx-config.yaml
   - pdb.yaml
+
+# Use live Redis time for storefront traffic during background replay.
+configMapGenerator:
+  - name: frontend-runtime
+    literals:
+      - RECOMMENDATION_API_HOST=backend:80
+      - DATA06_INTEREST_STORAGE_FORMAT=compressed
+      - SCREEN_BEHAVIOR_SCOPE=live
