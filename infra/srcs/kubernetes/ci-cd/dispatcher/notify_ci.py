@@ -1,14 +1,69 @@
-"""One bounded, mention-free CI summary. Only the Jenkins post step binds the secret."""
+"""Send one bounded CI summary with optional test-failure mentions."""
 import json
 import os
 from pathlib import Path
 import re
 import sys
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 
-REPO = "https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM"
+REPO_PATH = "encore-ai-campus/MLO01-FINAL-5TEAM"
+REPO = f"https://github.com/{REPO_PATH}"
+DISCORD_ID = re.compile(r"[1-9][0-9]{16,19}")
+GITHUB_LOGIN = re.compile(r"[a-zA-Z0-9-]{1,39}(?:\[bot\])?")
 RESULTS = {"SUCCESS": ("성공", 0x36B37E), "FAILURE": ("실패", 0xD83C3E),
            "ABORTED": ("중단", 0x87909F), "UNSTABLE": ("불안정", 0xF0AB00)}
+
+
+def merged_pr(sha):
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ValueError("Invalid revision")
+    conn = HTTPSConnection("api.github.com", timeout=5)
+    try:
+        conn.request("GET", f"/repos/{REPO_PATH}/commits/{sha}/pulls",
+                     headers={"Accept": "application/vnd.github+json", "User-Agent": "team5-jenkins-ci"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return None
+        matches = []
+        for pr in json.load(response):
+            if (pr.get("base", {}).get("ref") == "dev" and pr.get("merged_at") and
+                    pr.get("merge_commit_sha") == sha):
+                matches.append(pr)
+        if len(matches) == 1:
+            pr, = matches
+            login = (pr.get("user") or {}).get("login", "")
+            if GITHUB_LOGIN.fullmatch(login) and type(pr["number"]) is int and pr["number"] > 0:
+                return pr["number"], login
+        return None
+    finally:
+        conn.close()
+
+
+def failure_mentions(env, sha):
+    recipients = []
+    owner = env.get("CI_DISCORD_TEST_FAILURE_CONTACT_ID", "").strip()
+    if not DISCORD_ID.fullmatch(owner):
+        return recipients, None
+    step = env["NOTICE_STEP"]
+    if (env["NOTICE_RESULT"] != "FAILURE" or
+            not (step == "공통 검사" or step.startswith(("소스 테스트 ", "이미지 검사 "))) or
+            step in env["NOTICE_PASSED"].split(", ")):
+        return recipients, None
+    recipients.append(owner)
+    try:
+        pr = merged_pr(sha)
+    except (OSError, HTTPException, ValueError, KeyError, AttributeError, TypeError):
+        pr = None
+    if pr:
+        _, login = pr
+        try:
+            mapping = json.loads(env.get("CI_DISCORD_GITHUB_USER_MAP") or "{}")
+            author = mapping.get(login.lower(), "") if isinstance(mapping, dict) else ""
+            if isinstance(author, str) and DISCORD_ID.fullmatch(author) and author != owner:
+                recipients.append(author)
+        except ValueError:
+            pass
+    return recipients, pr
 
 
 def payload(env, plan):
@@ -44,7 +99,15 @@ def payload(env, plan):
     field("배포 후보", env["NOTICE_CANDIDATE"])
     card = {"title": f"CI {status} · dev · #{env['BUILD_NUMBER']}", "color": color,
             "description": f"[커밋 {sha[:7]}]({REPO}/commit/{sha})", "fields": fields}
-    return {"allowed_mentions": {"parse": []}, "embeds": [card]}
+    recipients, pr = failure_mentions(env, sha)
+    if pr:
+        number, login = pr
+        field("관련 PR", f"[#{number}]({REPO}/pull/{number}) · {login}")
+    result = {"allowed_mentions": {"parse": []}, "embeds": [card]}
+    if recipients:
+        result["content"] = " ".join(f"<@{user_id}>" for user_id in recipients) + " CI 검사에 실패했어요."
+        result["allowed_mentions"]["users"] = recipients
+    return result
 
 
 def send(url, card):
