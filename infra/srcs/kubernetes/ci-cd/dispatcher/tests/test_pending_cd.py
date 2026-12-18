@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from test_release import ARGO, SHA, receipt, release
+from test_success import evidence
 import pending_cd as pending
 
 
@@ -40,58 +41,87 @@ class PendingCD(unittest.TestCase):
         rows.extend(dict(event=event, reason='protected job active') for event in events)
         (out / 'deployment.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf8')
 
+    def register(self):
+        self.assertEqual(pending.register(self.root, self.out, self.now, 19), 0)
+        self.assertEqual(pending.prepare(self.root, self.out, self.now), 0)
+
     def waiting(self):
-        pending.prepare(self.root, self.out, self.now, 19)
+        self.register()
         self.audit(self.out, 'deferred')
         pending.save(self.root, self.out, self.now)
         return self.root / pending.PENDING
 
     def load_new(self, name='next', age=300):
         out = self.workspace(name)
-        self.assertTrue(pending.take(self.root, out, self.now + age))
+        self.assertEqual(pending.take(self.root, out, self.now + age), 0)
         (out / 'plan.json').write_bytes((self.out / 'plan.json').read_bytes())
         return out
 
-    def test_wait_survives_agent_restart_and_is_consumed_on_retry(self):
+    def test_agent_loss_before_rollout_keeps_candidate_until_verified_success(self):
         path = self.waiting()
         out = self.load_new()
-        self.assertFalse(path.exists())
+        self.assertTrue(path.exists())
         self.assertEqual((out / 'candidate.json').read_bytes(), (self.out / 'candidate.json').read_bytes())
-        self.assertFalse(pending.take(self.root, self.workspace('duplicate'), self.now + 300))
+        # Jenkins dies before or after plan validation. Another workspace reads the same candidate.
+        pending.prepare(self.root, out, self.now + 300)
+        out = self.load_new('replacement', 600)
+        pending.prepare(self.root, out, self.now + 600)
+        pending.begin(self.root, out, self.now + 600, self.plan)
         self.audit(out, 'locked', 'deferred')
-        pending.save(self.root, out, self.now + 300)
-        record = json.loads(path.read_bytes())
+        pending.save(self.root, out, self.now + 600)
+        record = pending.read(path)
         self.assertEqual((record['attempts'], record['created'], record['source_build']), (2, self.now, 19))
-        final = self.load_new('final', age=600)
-        pending.prepare(self.root, final, self.now + 600, None)
+
+        final = self.load_new('final', 900)
+        pending.prepare(self.root, final, self.now + 900)
+        pending.begin(self.root, final, self.now + 900, self.plan)
+        rows = evidence(self.plan) + [dict(event='release-complete')]
+        (final / 'deployment.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf8')
+        records = pending.success.deployed(self.candidate, self.plan, rows)
+        summary = pending.success.update(self.root, 'cd', 8, records)
+        pending.atomic_write(final / 'cd-success.json', summary)
+        pending.finish(self.root, final, self.now + 900)
         self.assertFalse(path.exists())
-        self.assertFalse((self.root / 'success.json').exists())
+
+    def test_interrupted_apply_does_not_automatically_replay(self):
+        path = self.waiting()
+        out = self.load_new()
+        pending.prepare(self.root, out, self.now + 300)
+        pending.begin(self.root, out, self.now + 300, self.plan)
+        self.assertEqual(pending.take(self.root, self.workspace('interrupted'), self.now + 600), 3)
+        new = self.workspace('new')
+        self.write(new, receipt('backend'))
+        self.assertEqual(pending.register(self.root, new, self.now + 601, 22), 3)
+        record = pending.read(path)
+        self.assertEqual(record['state'], 'applying')
+        self.assertEqual(set(record['required']['images']), {'api', 'web'})
+        self.audit(out, 'verified')
+        with self.assertRaises((ValueError, KeyError)):
+            pending.finish(self.root, out, self.now + 601)
+        self.assertTrue(path.exists())
 
     def test_wait_after_change_or_without_final_deferred_cannot_be_saved(self):
-        pending.prepare(self.root, self.out, self.now, 19)
+        self.register()
         for events in [('started', 'deferred'), ('staging-suspended', 'deferred'),
                        ('lock-retained', 'deferred'), ('failed', 'deferred'), ('deferred', 'error'), ('verified',), ()]:
             self.audit(self.out, *events)
             with self.assertRaisesRegex(ValueError, 'waiting before changes'):
                 pending.save(self.root, self.out, self.now)
-        self.assertFalse((self.root / pending.PENDING).exists())
+        self.assertTrue((self.root / pending.PENDING).exists())
 
-    def test_expiry_new_dev_or_changed_settings_discards_pending(self):
-        for index, change in enumerate(('expired', 'dev', 'settings')):
-            path = self.waiting()
-            now = self.now
-            with patch.dict(pending.os.environ):
-                if change == 'expired':
-                    now += pending.TTL
-                elif change == 'dev':
-                    self.remote.return_value = 'c'*40
-                else:
-                    pending.os.environ['CD_STREAM_RUN_ID'] = 'new-run'
-                self.assertFalse(pending.take(self.root, self.workspace(str(index)), now))
-            self.remote.return_value = SHA
-            self.assertFalse(path.exists())
+    def test_expiry_or_setting_change_replans_without_losing_same_commit(self):
+        for index, change in enumerate(('expired', 'settings')):
+            path = self.waiting() if index == 0 else self.root / pending.PENDING
+            now = self.now + pending.TTL if change == 'expired' else self.now + pending.TTL + 300
+            if change == 'settings':
+                pending.os.environ['CD_STREAM_RUN_ID'] = 'new-run'
+            out = self.workspace(str(index))
+            self.assertEqual(pending.take(self.root, out, now), 0)
+            self.assertEqual(pending.read(path)['created'], now)
+            self.assertIsNone(pending.read(path)['plan_hash'])
+            self.assertNotIn('approval', pending.read(path))
 
-    def test_failed_git_fetch_preserves_pending_but_changed_plan_does_not_resume(self):
+    def test_failed_fetch_or_changed_plan_keeps_pending(self):
         path = self.waiting()
         self.remote.side_effect = OSError('temporarily unreachable')
         with self.assertRaises(OSError):
@@ -100,23 +130,121 @@ class PendingCD(unittest.TestCase):
         self.remote.side_effect = None
         out = self.load_new()
         (out / 'plan.json').write_text(json.dumps(dict(self.plan, manual_manifests=['jenkins'])), encoding='utf8')
-        with self.assertRaisesRegex(ValueError, 'changed'):
-            pending.prepare(self.root, out, self.now + 300, None)
-        self.assertFalse(path.exists())
-
-    def test_new_ci_build_replaces_pending_but_old_ci_cannot_claim_it(self):
-        path = self.waiting()
-        with self.assertRaisesRegex(ValueError, 'newer CI'):
-            pending.prepare(self.root, self.out, self.now, 18)
+        with self.assertRaisesRegex(ValueError, 'plan changed'):
+            pending.prepare(self.root, out, self.now + 300)
         self.assertTrue(path.exists())
-        pending.prepare(self.root, self.out, self.now + 1, 20)
-        self.assertFalse(path.exists())
-        record = pending.verify(self.out, self.now + 1)
-        self.assertEqual((record['source_build'], record['created']), (20, self.now))
+
+    def test_incoming_targets_are_saved_before_dev_lookup(self):
+        path = self.waiting()
+        self.remote.side_effect = OSError('temporarily unreachable')
+        out = self.workspace('incoming')
+        self.write(out, receipt('backend', sha='c' * 40))
+        with self.assertRaises(OSError):
+            pending.register(self.root, out, self.now + 1, 20)
+        self.assertEqual(set(pending.read(path)['required']['images']), {'api', 'web'})
+        self.remote.side_effect = None
+        self.remote.return_value = 'c' * 40
+        retry = self.workspace('network-returned')
+        self.assertEqual(pending.take(self.root, retry, self.now + 300), 4)
+        self.assertEqual(set(pending.read(retry / pending.REBUILD)['published']), {'api'})
+
+    def test_docs_only_dev_requests_rebuild_and_throttles_duplicates(self):
+        path = self.waiting()
+        self.remote.return_value = 'c' * 40
+        out = self.workspace('docs-only')
+        self.assertEqual(pending.take(self.root, out, self.now + 300), 4)
+        request = pending.read(out / pending.REBUILD)
+        self.assertEqual(request, dict(commit='c' * 40, images={'web': ['cart-worker', 'frontend']},
+                                       manifests=[], published={}))
+        retry = self.workspace('retry')
+        self.assertEqual(pending.take(self.root, retry, self.now + 600), 4)
+        self.assertFalse((retry / pending.REBUILD).exists())
+        self.assertEqual(pending.read(path)['candidate']['commit'], SHA)
+
+    def test_new_ci_subset_preserves_union_until_latest_candidate_covers_it(self):
+        self.candidate['manifests'] = ['frontend']
+        self.write(self.out, self.candidate)
+        path = self.waiting()
+        head = 'c' * 40
+        self.local.return_value = self.remote.return_value = head
+        out = self.workspace('backend')
+        new = receipt('backend', sha=head)
+        self.write(out, new)
+        self.assertEqual(pending.register(self.root, out, self.now + 1, 20), 4)
+        request = pending.read(out / pending.REBUILD)
+        self.assertEqual(request['manifests'], ['frontend'])
+        self.assertEqual(set(request['images']), {'api', 'web'})
+        self.assertEqual(request['published'], {'api': new['images']['api']['image']})
+        self.assertEqual(pending.read(path)['candidate'], self.candidate)
+        complete = self.workspace('combined')
+        current = receipt('frontend', 'backend', sha=head, manifests=['frontend'])
+        self.plan = release.build_plan(current, feedback=False)
+        self.write(complete, current)
+        self.assertEqual(pending.register(self.root, complete, self.now + 2, 21), 0)
+        self.assertEqual(pending.prepare(self.root, complete, self.now + 2), 0)
+        self.assertEqual(pending.read(path)['candidate'], current)
+        self.assertNotIn('approval', pending.read(path))
+
+    def test_delayed_older_ci_candidate_adds_targets_without_overwriting_newer_candidate(self):
+        self.register()
+        old = self.workspace('old')
+        self.write(old, receipt('backend', sha='b' * 40))
+        self.assertEqual(pending.register(self.root, old, self.now + 1, 18), 4)
+        record = pending.read(self.root / pending.PENDING)
+        self.assertEqual(record['source_build'], 19)
+        self.assertEqual(set(record['required']['images']), {'web', 'api'})
+
+    def test_previously_waiting_stream_is_retained_if_policy_holds_it_during_partial_release(self):
+        self.candidate = receipt('frontend', 'spark')
+        self.plan = release.build_plan(self.candidate, feedback=False, streams=True)
+        self.write(self.out, self.candidate)
+        path = self.waiting()
+        pending.os.environ['CD_STREAM_ENABLED'] = 'false'
+        out = self.load_new()
+        held = release.build_plan(self.candidate, feedback=False)
+        self.plan = held
+        self.write(out, self.candidate)
+        # Reuse the exact archived candidate bytes, with only the plan recomputed.
+        (out / 'candidate.json').write_bytes((self.out / 'candidate.json').read_bytes())
+        pending.prepare(self.root, out, self.now + 300)
+        pending.begin(self.root, out, self.now + 300, held)
+        rows = evidence(held) + [dict(event='release-complete')]
+        (out / 'deployment.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf8')
+        entries = pending.success.deployed(self.candidate, held, rows)
+        pending.atomic_write(out / 'cd-success.json', pending.success.update(self.root, 'cd', 8, entries))
+        pending.finish(self.root, out, self.now + 300)
+        record = pending.read(path)
+        self.assertEqual(record['state'], 'review')
+        self.assertEqual(record['required'], dict(images={'spark-stream': ['delta', 'spark']}, manifests=[]))
+
+    def test_failed_rebuild_request_write_keeps_new_intents(self):
+        path = self.waiting()
+        self.remote.return_value = 'c' * 40
+        out = self.workspace('interrupted-request')
+        self.write(out, receipt('backend', sha='c' * 40))
+        write = pending.atomic_write
+
+        def fail_request(path, data):
+            if path.name == pending.REBUILD:
+                raise OSError('workspace interrupted')
+            write(path, data)
+
+        with patch.object(pending, 'atomic_write', side_effect=fail_request), self.assertRaises(OSError):
+            pending.register(self.root, out, self.now + 1, 20)
+        self.assertEqual(set(pending.read(path)['required']['images']), {'api', 'web'})
+
+    def test_dev_advance_between_prepare_and_wait_still_saves_attempt(self):
+        path = self.waiting()
+        out = self.load_new()
+        pending.prepare(self.root, out, self.now + 300)
+        self.remote.return_value = 'c' * 40
+        self.audit(out, 'deferred')
+        pending.save(self.root, out, self.now + 300)
+        self.assertEqual(pending.read(path)['attempts'], 2)
 
     def test_discord_approval_reused_only_for_exact_plan_within_window(self):
         pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'true'
-        pending.prepare(self.root, self.out, self.now, 19)
+        self.register()
         self.audit(self.out, 'deferred')
         folder = self.out
         _, binding = pending.discord_approval.load_request(folder)
@@ -126,28 +254,32 @@ class PendingCD(unittest.TestCase):
         pending.save(self.root, folder, self.now)
         out = self.load_new()
         pending.os.environ['BUILD_NUMBER'] = '9'
+        pending.prepare(self.root, out, self.now + 300)
         self.assertTrue(pending.restore_approval(out, self.now + 300))
         active = json.loads((out / 'discord-approval.json').read_bytes())
         self.assertEqual((active['build'], active['approved_build'], active['time']), ('9', '8', timestamp))
         self.audit(out, 'deferred')
         pending.save(self.root, out, self.now + 300)
         retry = self.load_new('expired', pending.APPROVAL_TTL)
+        pending.prepare(self.root, retry, self.now + pending.APPROVAL_TTL)
         self.assertFalse(pending.restore_approval(retry, self.now + pending.APPROVAL_TTL))
         self.assertFalse((retry / 'discord-approval.json').exists())
 
     def test_manual_redeploy_not_queued_and_rejected_approval_does_not_save(self):
         self.write(self.out, dict(self.candidate, redeploy={'target': 'frontend'}))
         with self.assertRaisesRegex(ValueError, 'Invalid automatic'):
-            pending.prepare(self.root, self.out, self.now, 19)
+            pending.register(self.root, self.out, self.now, 19)
         self.write(self.out, self.candidate)
         pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'true'
-        pending.prepare(self.root, self.out, self.now, 19)
+        self.register()
         self.audit(self.out, 'deferred')
         _, binding = pending.discord_approval.load_request(self.out)
         pending.atomic_write(self.out / 'discord-approval.json', dict(**binding, decision='reject', build='8'))
         with self.assertRaisesRegex(ValueError, 'approval'):
             pending.save(self.root, self.out, self.now)
-        self.assertFalse((self.root / pending.PENDING).exists())
+        pending.rejected(self.root, self.out, self.now)
+        self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
+        self.assertEqual(pending.take(self.root, self.workspace('rejected'), self.now + 300), 3)
 
     def test_jenkins_only_rechecks_persisted_candidates_with_timer(self):
         script = (ARGO / 'Jenkinsfile').read_text(encoding='utf8')

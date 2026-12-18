@@ -50,6 +50,34 @@ class Plans(unittest.TestCase):
         self.assertEqual(release['images']['api']['targets'], ['backend', 'conversion-request-worker'])
         self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
 
+
+    def test_carried_roles_are_built_again_on_a_new_commit_and_same_commit_receipts_are_reused(self):
+        first = self.commit('web/recommendation_api/main.py',
+                            'infra/srcs/kubernetes/frontend/deployment.yaml')
+        head = self.commit('docs/next.md')
+        carry = dict(commit=first, images={'api': ['backend', 'conversion-request-worker']},
+                     manifests=['frontend'], published={'api': f'{ci.REPO}:api-sha-{first[:7]}@{DIGEST}'})
+        plan = ci.prepare(self.repo, first, head, carry=carry)
+        self.assertEqual(plan['reused'], {})
+        self.assertEqual(plan['ci']['builds'], {'backend': 'api'})
+        self.assertEqual(plan['validate_carried_manifests'], ['infra/srcs/kubernetes/frontend/deployment.yaml'])
+        release = ci.candidate(plan, {'backend': DIGEST}, True)
+        self.assertEqual(release['commit'], head)
+        self.assertEqual(release['manifests'], ['frontend'])
+        self.assertEqual(release['images']['api']['image'], f'{ci.REPO}:api-sha-{head[:7]}@{DIGEST}')
+        self.git('checkout', '--detach', first)
+        same_head = ci.prepare(self.repo, first, first, carry=carry)
+        self.assertEqual(same_head['reused'], {'backend': carry['published']['api']})
+        bad = dict(carry, published={'api': release['images']['api']['image']})
+        with self.assertRaisesRegex(ValueError, 'verified receipt'):
+            ci.prepare(self.repo, first, first, carry=bad)
+
+    def test_carried_optional_target_cannot_silently_disappear(self):
+        carry = dict(commit=self.base, images={'spark-stream': ['spark', 'delta', 'feedback-bronze-1216']},
+                     manifests=[], published={})
+        with self.assertRaisesRegex(ValueError, 'Pending image targets'):
+            ci.prepare(self.repo, self.base, self.base, carry=carry)
+
     def test_optional_feedback_follows_the_selected_commit_including_full_builds(self):
         path = 'infra/srcs/kubernetes/feedback/deployment.yaml'
         target = 'feedback-bronze-1216'

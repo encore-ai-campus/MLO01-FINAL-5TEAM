@@ -2,6 +2,7 @@
 def pods = [:]
 def checks = []
 def builds = []
+def reused = []
 def tags = [:]
 def modelImages = [:]
 def mode = ''
@@ -24,6 +25,7 @@ pipeline {
     }
     triggers { pollSCM('H/2 * * * *') }
     parameters {
+        string(name: 'CD_CARRY_JSON', defaultValue: '', description: 'Only team5-cd may resume retained targets.')
         booleanParam(name: 'FULL_REBUILD', defaultValue: false, description: '직전 성공 기준이 있는 경우 10종 전체를 다시 검사하고 빌드')
     }
     stages {
@@ -42,6 +44,15 @@ pipeline {
                     env.CI_REVISION = revision.GIT_COMMIT
                     env.CI_BASE = revision.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: ''
                     echo "CI ${env.CI_BASE ?: 'bootstrap'} -> ${env.CI_REVISION}"
+                    if (params.CD_CARRY_JSON) {
+                        def causes = currentBuild.getBuildCauses()
+                        if (!trusted || causes.size() != 1 || !causes[0].upstreamBuild ||
+                            causes[0].upstreamProject != 'team5-cd' ||
+                            !causes[0]._class?.endsWith('UpstreamCause')) {
+                            error('Only the trusted CD job can request a rebuild of pending targets.')
+                        }
+                        writeFile file: '.cd-carry.json', text: params.CD_CARRY_JSON
+                    }
                     // Stash only tracked content once. A later merge cannot change a running build.
                     sh 'git archive --format=tar --output=.ci-source.tar HEAD'
                     stash name: 'source', includes: '.ci-source.tar'
@@ -58,6 +69,7 @@ pipeline {
                             "$py" -m pip install -q --disable-pip-version-check -r "$dispatch/requirements.txt"
                             set -- --head "$CI_REVISION" --base "${CI_BASE:-}"
                             if [ "${FULL_REBUILD:-false}" = true ]; then set -- "$@" --full; fi
+                            if [ -n "${CD_CARRY_JSON:-}" ]; then set -- "$@" --carry .cd-carry.json; fi
                             "$py" -B "$dispatch/ci.py" plan "$@"
                             "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
                         '''
@@ -67,18 +79,19 @@ pipeline {
                     hasPlan = true
                     checks = readFile('.ci-results/checks').tokenize()
                     builds = readFile('.ci-results/builds').tokenize()
+                    reused = readFile('.ci-results/reused').tokenize()
                     mode = readFile('.ci-results/mode').trim()
                     for (target in builds) {
                         tags[target] = readFile(".ci-results/${target}.tag").trim()
                     }
-                    if (builds.contains('backend') || builds.contains('ml')) {
+                    if ((builds + reused).any { it in ['backend', 'ml'] }) {
                         for (target in ['backend', 'ml']) {
                             modelImages[target] = readFile(".ci-results/compat-${target}").trim()
                         }
                     }
                     publish = trusted && env.CI_PUBLISH_ENABLED == 'true' && mode == 'normal'
                     lastStep = '공통 검사'
-                    echo "Checks=${checks} builds=${builds} mode=${mode} publish=${publish}"
+                    echo "Checks=${checks} builds=${builds} reused=${reused} mode=${mode} publish=${publish}"
                     container('python') {
                         sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py'
                     }
@@ -117,13 +130,16 @@ pipeline {
                 script {
                     // Keep the two models and their reader on one disposable Docker daemon.
                     // No publication credentials are bound until both have passed.
-                    for (leader in builds) {
+                    def leaders = reused.containsAll(['backend', 'ml']) ? builds + ['backend'] : builds
+                    for (leader in leaders) {
                         if (leader == 'ml' && builds.contains('backend')) {
                             continue
                         }
-                        def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] : [leader]
-                        lastStep = "이미지 검사 ${group.join(' + ')}"
-                        stage("Image ${group.join(' + ')}") {
+                        def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] :
+                            builds.contains(leader) ? [leader] : []
+                        def label = group ? group.join(' + ') : 'backend + ml (pinned)'
+                        lastStep = "이미지 검사 ${label}"
+                        stage("Image ${label}") {
                             def kind = leader == 'frontend' ? 'frontend/web-browser-agent' :
                                 leader == 'backend' ? 'backend/api-build-agent' : 'ml/ml-build-agent'
                             podTemplate(cloud: 'onprem', yaml: pods[kind]) {
@@ -165,11 +181,10 @@ pipeline {
                                             }
                                         }
                                         if (leader == 'backend' || leader == 'ml') {
-                                            if (group.size() == 1) {
+                                            for (other in ['backend', 'ml'] - group) {
                                                 if (!trusted) {
                                                     error('Private baseline requires trusted dev. Run the pair check locally with two image IDs.')
                                                 }
-                                                def other = leader == 'ml' ? 'backend' : 'ml'
                                                 withEnv(["REFERENCE=${modelImages[other]}"]) {
                                                     withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
                                                         usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {

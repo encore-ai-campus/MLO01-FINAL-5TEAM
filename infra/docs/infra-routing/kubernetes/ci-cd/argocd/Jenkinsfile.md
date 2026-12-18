@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) |
-| 시그니처 | `pipeline` · `stage/CD 후보 처리` · `stage/CI 후보 및 dev 커밋 확인` · `stage/Argo CD 서비스 동기화` |
-| 파라미터 | CANDIDATE_JSON, REDEPLOY_SERVICE, CD_REDEPLOY_ENABLED, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_PENDING_SOURCE_BUILD, CD_DISCORD_APPROVAL_ENABLED, CD_TUNNEL_WINDOW, CD_DISCORD_GUILD_ID, CD_DISCORD_CHANNEL_ID, CD_DISCORD_APPROVER_IDS, CD_DISCORD_ENABLED, team5-cd-discord-webhook, BUILD_NUMBER |
-| 호출 | recovery.py redeploy, release.py, pending_cd.py take·prepare·approval·verify·save, discord_approval.py, success.py preflight, rollout.py, success.py cd, notify_cd.py |
-| 기능 | CI 후보, 관리자 재배포, 예약 실행을 구분한다. 변경 전 대기만 볼륨에 보관하고, 예약 실행은 저장한 후보와 현재 dev, 계획 및 승인 상태를 대조한다. 배포 검증 성공 시에만 배포 이력을 갱신한다. |
+| 시그니처 | `pipeline` · `stage/Argo CD 서비스 동기화` |
+| 파라미터 | CANDIDATE_JSON, REDEPLOY_SERVICE, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_PENDING_SOURCE_BUILD, CD_MANAGE_PENDING, CD_DISCORD_APPROVAL_ENABLED, CD_CARRY_JSON, CD_DISCORD_ENABLED, BUILD_NUMBER |
+| 호출 | pending_cd.py register·take·prepare·approval·rejected·verify·save·finish, release.py, discord_approval.py, success.py preflight·cd, rollout.py, notify_cd.py, team5-ci |
+| 기능 | 신뢰된 CI 후보를 CD 볼륨에 먼저 등록한다. 예약 실행은 후보를 보존하며 읽고 최신 dev CI가 필요하면 team5-ci를 비동기로 호출한다. 실제 적용과 CD 성공 기록이 모두 끝난 후 완료 처리한다. |

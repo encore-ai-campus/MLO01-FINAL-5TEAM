@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile) |
-| 시그니처 | `pipeline` · `stage/서비스별 소스 테스트` · `stage/<dynamic>` · `stage/선택 이미지 빌드 및 실행 검사` · `stage/게시 결과와 배포 후보 기록` |
-| 파라미터 | CI_PUBLISH_ENABLED, CD_TRIGGER_ENABLED, BUILD_NUMBER, CI_REVISION, CI_DISCORD_ENABLED, team5-ci-discord-webhook |
-| 호출 | ci.py, operator_ci.py, success.py ci, team5-cd, notify_ci.py |
-| 기능 | 검사와 이미지 게시 후 서비스별 CI 성공 기록을 저장하고 조건에 따라 배포 후보를 CD 잡에 전달한다. 신뢰된 dev 잡에서 알림을 켜면 종료 시 CI 결과를 한 번 요약한다. |
+| 시그니처 | `pipeline` · `stage/서비스별 소스 테스트` · `stage/<dynamic>` · `stage/선택 이미지 빌드 및 실행 검사` · `stage/<dynamic>` · `stage/게시 결과와 배포 후보 기록` |
+| 파라미터 | CD_CARRY_JSON, FULL_REBUILD, CI_PUBLISH_ENABLED, CD_TRIGGER_ENABLED, CI_REVISION, BUILD_NUMBER |
+| 호출 | ci.py plan --carry·collect, operator_ci.py, success.py ci, team5-cd, notify_ci.py |
+| 기능 | 기존 dev 폴링에 더해 신뢰된 team5-cd가 넘긴 보존 대상을 받아 테스트한다. 같은 커밋에서 검증된 digest는 새로 게시하지 않으며 최종 후보를 CD에 전달한다. |

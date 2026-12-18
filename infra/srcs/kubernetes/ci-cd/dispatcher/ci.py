@@ -13,7 +13,34 @@ PIPELINES = {'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
 
 
-def prepare(repo, base, head, full=False):
+def read_carry(path):
+    carry = json.loads(path.read_bytes())
+    if (set(carry) != {'commit', 'images', 'manifests', 'published'}
+            or not re.fullmatch('[a-f0-9]{40}', carry['commit'])
+            or not isinstance(carry['images'], dict) or not isinstance(carry['published'], dict)
+            or not isinstance(carry['manifests'], list)
+            or any(not isinstance(names, list) for names in carry['images'].values())):
+        raise ValueError('Invalid pending CD rebuild request')
+    return carry
+
+
+def reuse_receipts(plan, carry):
+    if carry is None or carry['commit'] != plan['head']:
+        return {}
+    tags = plan['tags']
+    result = {}
+    for job, role in plan['ci']['builds'].items():
+        image = carry['published'].get(role)
+        if image is None:
+            continue
+        ref, _, checksum = image.partition('@')
+        if ref != tags[job] or not re.fullmatch('sha256:[a-f0-9]{64}', checksum):
+            raise ValueError(f'Unexpected verified receipt for {job}')
+        result[job] = image
+    return result
+
+
+def prepare(repo, base, head, full=False, carry=None):
     from detect_changes import detect, load_rules
     if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
         raise ValueError('Use the full checkout and previous successful commit IDs')
@@ -23,7 +50,7 @@ def prepare(repo, base, head, full=False):
     rules = load_rules()
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
-    plan = detect(repo, base or None, head, rules, full=full)
+    plan = detect(repo, base or None, head, rules, full=full, carry=carry)
     plan['full'] = full
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):
@@ -31,6 +58,8 @@ def prepare(repo, base, head, full=False):
             raise ValueError('Invalid image role')
         sha = head if job == 'ml' else head[:7]
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
+    if carry is not None:
+        plan['reused'] = reuse_receipts(plan, carry)
     return plan
 
 
@@ -98,18 +127,23 @@ def main():
     parser.add_argument('--head', required=True)
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--carry', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     if args.action == 'plan':
-        plan = prepare(ROOT, args.base, args.head, args.full)
+        carry = read_carry(args.carry) if args.carry is not None else None
+        plan = prepare(ROOT, args.base, args.head, args.full, carry)
+        reused = plan.get('reused', {})
         plan['model_pair'] = model_pair(plan['tags'])
+        plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
         OUT.mkdir(exist_ok=False)
         for job, ref in plan['model_pair'].items():
             (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
         (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
         # Only validated service names and tags cross into the Jenkins pipeline.
         (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')
-        (OUT / 'builds').write_text(' '.join(plan['tags']), encoding='ascii')
+        (OUT / 'builds').write_text(' '.join(sorted(plan['tags'].keys() - reused.keys())), encoding='ascii')
+        (OUT / 'reused').write_text(' '.join(reused), encoding='ascii')
         (OUT / 'mode').write_text('unmapped' if plan['unmapped'] else
                                   'bootstrap' if plan['review_required'] else 'normal', encoding='ascii')
         for job, tag in plan['tags'].items():
@@ -120,6 +154,10 @@ def main():
         if args.head != plan['head']:
             raise ValueError('Commit differs from plan')
         receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
+        reused = plan.get('reused', {})
+        if receipts.keys() & reused.keys():
+            raise ValueError('New receipts cannot replace a carried digest')
+        receipts.update({job: image.split('@')[1] for job, image in reused.items()})
         result = candidate(plan, receipts, args.publish)
         if 'airflow-task' in result['images']:
             (OUT / 'airflow-task-release.json').write_text(

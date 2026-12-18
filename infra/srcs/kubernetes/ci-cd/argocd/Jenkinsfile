@@ -6,6 +6,15 @@ def timerRun = false
 def autoRecheck = false
 def candidateReady = false
 
+def requestPendingRebuild() {
+    if (fileExists('.ci-results/pending-rebuild.json')) {
+        build job: 'team5-ci', wait: false, parameters: [
+            string(name: 'CD_CARRY_JSON', value: readFile('.ci-results/pending-rebuild.json'))
+        ]
+    }
+    currentBuild.description = '배포 대기 · 최신 dev에서 다시 검증'
+}
+
 pipeline {
     agent none
     triggers {
@@ -89,12 +98,33 @@ pipeline {
                                 def pending = 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py'
                                 if (timerRun) {
                                     def result = sh(returnStatus: true, script: pending + ' take')
+                                    if (result == 4) {
+                                        requestPendingRebuild()
+                                        return
+                                    }
                                     if (result == 3) {
                                         currentBuild.description = '재검사 대상 없음'
                                         return
                                     }
                                     if (result != 0) {
                                         error('저장된 배포 후보를 읽지 못했습니다.')
+                                    }
+                                }
+                                if (autoRecheck && !timerRun) {
+                                    int result
+                                    withEnv(["CD_PENDING_SOURCE_BUILD=${sourceBuild}"]) {
+                                        result = sh(returnStatus: true, script: pending + ' register')
+                                    }
+                                    if (result == 4) {
+                                        requestPendingRebuild()
+                                        return
+                                    }
+                                    if (result == 3) {
+                                        currentBuild.description = '저장된 배포 후보 유지 · 배포 상태 확인 필요'
+                                        return
+                                    }
+                                    if (result != 0) {
+                                        error('새 CI 후보를 저장하지 못했습니다.')
                                     }
                                 }
                                 notifyRun = applying
@@ -111,8 +141,13 @@ pipeline {
                                     cat .ci-results/plan.json
                                 '''
                                 if (autoRecheck) {
-                                    withEnv(["CD_PENDING_SOURCE_BUILD=${sourceBuild}"]) {
-                                        sh pending + ' prepare'
+                                    def result = sh(returnStatus: true, script: pending + ' prepare')
+                                    if (result == 4) {
+                                        requestPendingRebuild()
+                                        return
+                                    }
+                                    if (result != 0) {
+                                        error('저장된 후보와 배포 계획이 일치하지 않습니다.')
                                     }
                                 }
                                 archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
@@ -143,7 +178,14 @@ pipeline {
                                             python3 -m pip install --disable-pip-version-check -q -r infra/srcs/kubernetes/ci-cd/argocd/requirements-discord.txt
                                         '''
                                         withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
-                                            sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+                                            approvalStatus = sh(returnStatus: true, script:
+                                                '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request')
+                                        }
+                                        if (approvalStatus != 0) {
+                                            if (autoRecheck) {
+                                                sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py rejected'
+                                            }
+                                            error('Discord 승인 절차가 완료되지 않았습니다.')
                                         }
                                     }
                                     noticeStep = 'recheck'
@@ -172,11 +214,13 @@ pipeline {
                                                       keyFileVariable: 'ARGO_SSH_KEY'),
                                     file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
                                 ]) {
-                                    status = sh(returnStatus: true, script: '''
-                                        set -eu
-                                        . /tmp/release-venv/bin/activate
-                                        python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
-                                    ''')
+                                    withEnv(["CD_MANAGE_PENDING=${autoRecheck}"]) {
+                                        status = sh(returnStatus: true, script: '''
+                                            set -eu
+                                            . /tmp/release-venv/bin/activate
+                                            python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
+                                        ''')
+                                    }
                                 }
                                 if (status == 75) {
                                     currentBuild.result = 'ABORTED'
@@ -193,6 +237,9 @@ pipeline {
                                     rolloutVerified = true
                                     noticeStep = 'record'
                                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
+                                    if (autoRecheck) {
+                                        sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py finish'
+                                    }
                                     archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
                                 }
                             }

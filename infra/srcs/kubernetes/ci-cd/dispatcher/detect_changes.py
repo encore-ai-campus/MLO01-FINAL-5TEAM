@@ -67,7 +67,7 @@ def matches(path, patterns):
     return False
 
 
-def plan(paths, rules, *, bootstrap=False, full=False, present=None):
+def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None):
     pipelines = rules["pipelines"]
     checks, builds, manifests = set(), set(), set()
     ignored, unmapped = [], []
@@ -115,6 +115,19 @@ def plan(paths, rules, *, bootstrap=False, full=False, present=None):
         if not matched:
             unmapped.append(path)
 
+    if carry:
+        jobs = {spec["image"]: job for job, spec in pipelines.items()}
+        for role, names in carry["images"].items():
+            job = jobs.get(role)
+            if job is None or not set(names) <= set(targets(job)):
+                raise ValueError(f"Pending image targets require review: {role}")
+            checks.add(job)
+            builds.add(job)
+        names = set(carry["manifests"])
+        if not names <= rules["manifests"].keys() - missing:
+            raise ValueError("Pending manifest targets require review")
+        manifests.update(names)
+
     # Never turn an uncertain comparison into permission to roll out everything.
     review = bootstrap or bool(unmapped)
     if review or full:
@@ -145,7 +158,7 @@ def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo)
 
 
-def detect(repo, base, head, rules, *, full=False):
+def detect(repo, base, head, rules, *, full=False, carry=None):
     def resolve(revision):
         return git(repo, "rev-parse", "--verify", "--end-of-options",
                    revision + "^{commit}").decode("ascii").strip()
@@ -165,11 +178,14 @@ def detect(repo, base, head, rules, *, full=False):
     if optional:
         entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", *sorted(optional))
         present = {item.decode("utf-8") for item in entries.split(b"\0") if item}
-    return {
-        "base": previous,
-        "head": current,
-        **plan(paths, rules, bootstrap=previous is None, full=full, present=present),
-    }
+    result = plan(paths, rules, bootstrap=previous is None, full=full, present=present, carry=carry)
+    if carry and carry["manifests"]:
+        entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", K8S)
+        files = [item.decode("utf-8") for item in entries.split(b"\0") if item]
+        result["validate_carried_manifests"] = sorted(
+            file for file in files if any(matches(file[len(K8S):], rules["manifests"][name])
+                                          for name in carry["manifests"]))
+    return {"base": previous, "head": current, **result}
 
 
 def main():

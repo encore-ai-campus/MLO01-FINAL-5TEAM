@@ -1,4 +1,4 @@
-"""Persist a CD candidate only while its deployment has made no changes."""
+"""Keep pending release intent on the CD volume across agent and dev changes."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -17,6 +17,8 @@ import discord_approval
 
 PENDING = 'pending-cd.json'
 TICKET = 'pending-ticket.json'
+REBUILD = 'pending-rebuild.json'
+REBUILD_INTERVAL = 15 * 60
 TTL = 24 * 60 * 60
 SETTINGS = ('CD_STREAM_ENABLED', 'CD_SPARK_PROFILE', 'CD_STREAM_RUN_ID', 'CD_RECOVERY_PAIRS',
             'CD_TUNNEL_WINDOW', 'CD_DISCORD_APPROVAL_ENABLED', 'CD_DISCORD_GUILD_ID',
@@ -76,6 +78,9 @@ def validate(record):
         raise ValueError('Invalid pending record')
     if record['candidate_hash'] != digest(candidate) or json.loads(record['candidate_text']) != candidate:
         raise ValueError('Pending candidate changed')
+    intents(candidate)
+    if record.get('state', 'waiting') not in ('waiting', 'applying', 'review'):
+        raise ValueError('Invalid pending state')
     return candidate
 
 
@@ -83,62 +88,250 @@ def expired(record, now):
     return not 0 <= now - record['created'] < TTL
 
 
+def intents(candidate):
+    images = {role: set(entry['targets']) for role, entry in candidate['images'].items()}
+    return images, set(candidate['manifests'])
+
+
+def required(record):
+    value = record.get('required', record['candidate'])
+    if value is record['candidate']:
+        return intents(value)
+    return {role: set(targets) for role, targets in value['images'].items()}, set(value['manifests'])
+
+
+def union(previous, incoming):
+    images, manifests = required(previous)
+    added, names = intents(incoming)
+    for role, targets in added.items():
+        images.setdefault(role, set()).update(targets)
+    return dict(images={role: sorted(targets) for role, targets in images.items()},
+                manifests=sorted(manifests | names))
+
+
+def covers(candidate, record):
+    actual, manifests = intents(candidate)
+    images, names = required(record)
+    return names <= manifests and all(targets <= actual.get(role, set()) for role, targets in images.items())
+
+
+def make_record(candidate_text, source_build, now):
+    candidate = json.loads(candidate_text)
+    record = dict(schema=1, candidate=candidate, candidate_text=candidate_text,
+                  candidate_hash=digest(candidate), plan_hash=None, settings=settings(),
+                  source_build=source_build, created=now, attempts=0)
+    validate(record)
+    return record
+
+
+def request_rebuild(path, out, record, head, now):
+    payload = dict(record['required'] if 'required' in record else union(record, record['candidate']),
+                   commit=head, published={})
+    for seed in (record['candidate'], record.get('seed')):
+        if seed is not None and seed['commit'] == head:
+            for role, entry in seed['images'].items():
+                if role not in payload['images']:
+                    continue
+                ref = payload['published'].setdefault(role, entry['image'])
+                if ref != entry['image']:
+                    raise ValueError('Conflicting verified digests for the same commit')
+    key = digest(payload)
+    last = record.get('rebuild', {})
+    send = last.get('key') != key or now - last['time'] >= REBUILD_INTERVAL
+    if send:
+        record['rebuild'] = dict(key=key, time=now)
+    atomic_write(path, record)
+    if send:
+        atomic_write(out / REBUILD, payload)
+    print('Pending CD intent retained; a current dev candidate must cover all pending targets.')
+    return 4
+
+
 def take(root, out, now):
     path = root / PENDING
     if not path.exists():
-        return False
+        return 3
     record = read(path)
     candidate = validate(record)
-    if expired(record, now) or record['settings'] != settings() or candidate['commit'] != dev():
-        path.unlink()
-        print('Pending CD candidate expired or no longer matches dev or CD settings.')
-        return False
-    if revision() != candidate['commit']:
+    if record.get('state', 'waiting') != 'waiting':
+        if record.get('rebuild_only') and record['settings'] != settings():
+            return request_rebuild(path, out, record, dev(), now)
+        print('Pending CD needs review before another attempt.')
+        return 3
+    head = dev()
+    if (candidate['commit'] != head or not covers(candidate, record)
+            or record.get('rebuild_only') is True):
+        return request_rebuild(path, out, record, head, now)
+    if revision() != head:
         raise ValueError('Scheduled checkout has not caught up with dev')
-    # Jenkins serializes the job. Once taken, only a verified no-write WAIT can requeue it.
+    if expired(record, now) or record['settings'] != settings():
+        # Replan and request a fresh approval for these same already verified images.
+        renewed = make_record(record['candidate_text'], record['source_build'], now)
+        renewed['attempts'] = record['attempts']
+        if 'waiting' in record:
+            renewed['waiting'] = record['waiting']
+        record = renewed
+        atomic_write(path, record)
     (out / 'candidate.json').write_bytes(record['candidate_text'].encode())
-    atomic_write(out / TICKET, record)
-    path.unlink()
-    return True
+    return 0
 
 
-def prepare(root, out, now, source_build):
-    candidate_text = (out / 'candidate.json').read_bytes().decode()
-    candidate = json.loads(candidate_text)
-    plan = read(out / 'plan.json')
-    if candidate['commit'] != plan['commit'] or candidate['commit'] != revision():
-        raise ValueError('Candidate, plan and checkout must match')
-    if source_build is None:
-        verify(out, now)
-        return
-    if candidate['commit'] != dev():
-        raise ValueError('A newer dev commit is already available')
-    record = dict(schema=1, candidate=candidate, candidate_text=candidate_text,
-                  candidate_hash=digest(candidate), plan_hash=digest(plan), settings=settings(),
-                  source_build=source_build, created=now, attempts=0)
-    validate(record)
+def register(root, out, now, source_build):
     path = root / PENDING
+    record = make_record((out / 'candidate.json').read_bytes().decode(), source_build, now)
+    candidate = record['candidate']
     if path.exists():
         previous = read(path)
         validate(previous)
+        if (previous['source_build'] == source_build and
+                previous['candidate_hash'] != record['candidate_hash']):
+            raise ValueError('CI build supplied conflicting candidates')
+        combined = union(previous, candidate)
+        previous['required'] = combined
+        if previous.get('state') == 'applying':
+            atomic_write(path, previous)
+            print('Pending CD may have changed the cluster; reconcile it before another deployment.')
+            return 3
         if previous['source_build'] > source_build:
-            raise ValueError('A newer CI build already has a pending candidate')
-        if all(record[key] == previous[key] for key in ('settings', 'candidate_hash', 'plan_hash')):
-            if not expired(previous, now):
-                record.update(created=previous['created'], attempts=previous['attempts'])
-        path.unlink()
+            atomic_write(path, previous)
+            if covers(previous['candidate'], previous):
+                return 3
+            return request_rebuild(path, out, previous, dev(), now)
+        if source_build >= previous.get('seed_source_build', previous['source_build']):
+            previous['seed'] = candidate
+            previous['seed_source_build'] = source_build
+        atomic_write(path, previous)
+        head = dev()
+        if candidate['commit'] != head or not covers(candidate, previous):
+            previous['state'] = 'waiting'
+            return request_rebuild(path, out, previous, head, now)
+        record['required'] = combined
+        if 'waiting' in previous:
+            record['waiting'] = previous['waiting']
+        if (previous.get('state', 'waiting') == 'waiting' and not previous.get('rebuild_only')
+                and not expired(previous, now)
+                and all(record[key] == previous[key] for key in ('settings', 'candidate_hash', 'candidate_text'))):
+            record.update(created=previous['created'], attempts=previous['attempts'],
+                          plan_hash=previous['plan_hash'])
+            if 'approval' in previous:
+                record['approval'] = previous['approval']
+    else:
+        atomic_write(path, record)
+        head = dev()
+    if candidate['commit'] != head:
+        return request_rebuild(path, out, record, head, now)
+    atomic_write(path, record)
+    return 0
+
+
+def prepare(root, out, now):
+    path = root / PENDING
+    record = read(path)
+    candidate = validate(record)
+    plan = read(out / 'plan.json')
+    if (record.get('state', 'waiting') != 'waiting' or not covers(candidate, record)
+            or candidate['commit'] != plan['commit'] or candidate['commit'] != revision()
+            or record['candidate_text'].encode() != (out / 'candidate.json').read_bytes()
+            or record['settings'] != settings() or expired(record, now)):
+        raise ValueError('Candidate, plan, checkout or CD settings changed')
+    head = dev()
+    if candidate['commit'] != head:
+        return request_rebuild(path, out, record, head, now)
+    plan_hash = digest(plan)
+    if record['plan_hash'] not in (None, plan_hash):
+        raise ValueError('Saved deployment plan changed')
+    record['plan_hash'] = plan_hash
+    atomic_write(path, record)
     atomic_write(out / TICKET, record)
+    return 0
 
 
-def verify(out, now):
+def verify(out, now, *, current=True):
     record = read(out / TICKET)
     validate(record)
-    if (expired(record, now) or record['settings'] != settings()
+    if ((current and (expired(record, now) or record['candidate']['commit'] != dev()))
+            or record['settings'] != settings()
             or record['candidate_text'].encode() != (out / 'candidate.json').read_bytes()
             or record['plan_hash'] != digest(read(out / 'plan.json'))
-            or record['candidate']['commit'] != revision() or record['candidate']['commit'] != dev()):
+            or record['candidate']['commit'] != revision()):
         raise ValueError('Candidate, plan, current dev or CD settings changed')
     return record
+
+
+def active(root, out, now, *, current=True):
+    ticket = verify(out, now, current=current)
+    record = read(root / PENDING)
+    validate(record)
+    if any(record[key] != ticket[key] for key in
+           ('candidate_text', 'plan_hash', 'settings', 'source_build', 'created')):
+        raise ValueError('Pending CD ticket was replaced')
+    return record
+
+
+def begin(root, out, now, plan):
+    record = active(root, out, now)
+    if record.get('state', 'waiting') != 'waiting' or record['plan_hash'] != digest(plan):
+        raise ValueError('Pending CD attempt or rollout plan changed')
+    record['state'] = 'applying'
+    atomic_write(root / PENDING, record)
+
+
+def finish(root, out, now):
+    record = active(root, out, now, current=False)
+    events = audit_rows(out)
+    plan = read(out / 'plan.json')
+    changes = success.deployed(record['candidate'], plan, events)
+    ledger = read(out / 'cd-success.json')
+    build = int(os.environ['BUILD_NUMBER'])
+    if (ledger != success.read(root / 'success.json', 'cd')
+            or any(any(ledger['services'][name].get(key) != value
+                       for key, value in dict(receipt, build=build).items())
+                   for name, receipt in changes.items())):
+        raise ValueError('Verified deployment ledger was not persisted')
+    if record.get('state') == 'applying' and events and events[-1]['event'] == 'release-complete':
+        if retain_blocked(record, plan):
+            atomic_write(root / PENDING, record)
+        else:
+            (root / PENDING).unlink()
+    elif events and events[-1]['event'] == 'nothing-to-deploy':
+        retain_blocked(record, plan)
+        record['state'] = 'review'
+        atomic_write(root / PENDING, record)
+    else:
+        raise ValueError('Missing deployment attempt')
+
+
+def retain_blocked(record, plan):
+    # Preserve previously eligible WAIT targets if policy now holds them, even if other apps synced.
+    waiting = record.get('waiting')
+    if not waiting:
+        return False
+    applied = {name for name, item in plan['applications'].items()
+               if item['action'] in ('sync', 'guarded')}
+    deployed_targets = {target for name in applied for target in plan['applications'][name]['images']}
+    if plan.get('suspended_operator'):
+        deployed_targets.update(('spark', 'delta'))
+    remaining = {role: sorted(set(targets) - deployed_targets)
+                 for role, targets in waiting['images'].items() if set(targets) - deployed_targets}
+    manifests = sorted(set(waiting['manifests']) - applied)
+    if not remaining and not manifests:
+        return False
+    record.update(state='review', rebuild_only=True, required=dict(images=remaining, manifests=manifests))
+    record.pop('approval', None)
+    return True
+
+
+def rejected(root, out, now):
+    path = out / 'discord-approval.json'
+    if not path.exists():
+        return
+    record = active(root, out, now, current=False)
+    _, binding = discord_approval.load_request(out)
+    decision = read(path)
+    if (decision['decision'] in ('reject', 'expired') and decision['build'] == os.environ['BUILD_NUMBER']
+            and all(decision[key] == value for key, value in binding.items())):
+        record['state'] = 'review'
+        atomic_write(root / PENDING, record)
 
 
 def restore_approval(out, now):
@@ -166,47 +359,62 @@ def restore_approval(out, now):
     return True
 
 
+def audit_rows(out):
+    return [json.loads(line) for line in (out / 'deployment.jsonl').read_bytes().splitlines()]
+
+
 def save(root, out, now):
-    rows = [json.loads(line) for line in (out / 'deployment.jsonl').read_bytes().splitlines()]
+    rows = audit_rows(out)
     if (not rows or rows[-1]['event'] != 'deferred'
             or any(row['event'] in ('started', 'staging-suspended', 'verified', 'verified-suspended', 'failed',
                                     'error', 'restored', 'manual-recovery', 'lock-retained') for row in rows)):
         raise ValueError('Only a deployment waiting before changes can be saved')
-    record = verify(out, now)
+    record = active(root, out, now, current=False)
     if rows[0]['event'] != 'candidate' or rows[0]['revision'] != record['candidate']['commit']:
         raise ValueError('Wait audit belongs to a different candidate')
     if os.getenv('CD_DISCORD_APPROVAL_ENABLED') == 'true':
         discord_approval.verify(out)
         record['approval'] = read(out / 'discord-approval.json')
-    path = root / PENDING
-    if path.exists():
-        raise ValueError('Another candidate is already pending')
+    plan = read(out / 'plan.json')
+    eligible = {name: item for name, item in plan['applications'].items()
+                if item['action'] in ('sync', 'guarded')}
+    names = eligible.keys()
+    targets = {target for item in eligible.values() for target in item['images']}
+    if plan.get('suspended_operator'):
+        targets.update(('spark', 'delta'))
+    waiting = record.get('waiting', {'images': {}, 'manifests': []})
+    images, manifests = intents(record['candidate'])
+    for role, eligible_targets in images.items():
+        if eligible_targets & targets:
+            waiting['images'][role] = sorted(set(waiting['images'].get(role, ())) | (eligible_targets & targets))
+    waiting['manifests'] = sorted(set(waiting['manifests']) | (manifests & names))
+    record['waiting'] = waiting
+    record['state'] = 'waiting'
     record['attempts'] += 1
     record['last_checked'] = now
     record['last_reason'] = rows[-1]['reason']
-    atomic_write(path, record)
+    atomic_write(root / PENDING, record)
     print('Pending CD candidate saved for the next scheduled check.')
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('take', 'prepare', 'verify', 'save', 'approval'))
+    parser.add_argument('action', choices=('take', 'register', 'prepare', 'verify', 'save',
+                                          'approval', 'finish', 'rejected'))
     args = parser.parse_args()
     if os.getenv('CD_RECHECK_ENABLED') != 'true' or os.getenv('CD_APPLY_ENABLED') != 'true':
         raise ValueError('Scheduled CD recheck is disabled')
     success.require_mount()
     now = int(time.time())
-    if args.action == 'take':
-        return 0 if take(success.ROOT, success.OUT, now) else 3
-    if args.action == 'prepare':
-        origin = os.getenv('CD_PENDING_SOURCE_BUILD')
-        prepare(success.ROOT, success.OUT, now, int(origin) if origin else None)
-    elif args.action == 'verify':
-        verify(success.OUT, now)
+    root, out = success.ROOT, success.OUT
+    if args.action == 'register':
+        return register(root, out, now, int(os.environ['CD_PENDING_SOURCE_BUILD']))
+    if args.action == 'verify':
+        active(root, out, now)
     elif args.action == 'approval':
-        return 0 if restore_approval(success.OUT, now) else 3
+        return 0 if restore_approval(out, now) else 3
     else:
-        save(success.ROOT, success.OUT, now)
+        return dict(take=take, prepare=prepare, save=save, finish=finish, rejected=rejected)[args.action](root, out, now)
     return 0
 
 

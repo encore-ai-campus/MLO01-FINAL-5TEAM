@@ -410,7 +410,12 @@ def main(candidate):
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')
             return
+        if os.getenv('CD_MANAGE_PENDING') == 'true':
+            import pending_cd
+            pending_cd.success.require_mount()
+            pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
         apply(candidate, folder, plan['commit'], plan)
+        audit('batch', 'release-complete')
 
 
 if __name__ == '__main__':
