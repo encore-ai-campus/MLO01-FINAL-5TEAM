@@ -6,4 +6,4 @@
 | 시그니처 | `class Rule` · `def lock_rule(scopes)` · `def decide(rule, facts)` · `def targets(plan)` · `def evaluate(plan, observations)` |
 | 파라미터 | `scopes` · `rule` · `facts` · `plan` · `observations` |
 | 호출 | `Rule` · `release_lock.activity_fields` · `blocked.append` · `dict` · `facts.get` · `type` · `waiting.append` · `RULES.get` · `ValueError` · `plan.get` · `decide` · `decisions.append` · `excluded.items` · `lock_rule` · `observations.get` · `release_lock.scopes_for` · `selected.items` · `services.values` · `targets` |
-| 기능 | 검증된 배포 계획에서 대상을 분리한다. 서비스와 대상에 필요한 잠금별로 관측값을 평가하고 차단, 대기, 허용 순으로 적용한다. |
+| 기능 | 서비스와 잠금 별 조건으로 허용·대기·차단을 판정한다. 워커는 단일 복제본, 정상 저장소 또는 Kafka 상태 및 작업 마무리 지원을 확인한다. |

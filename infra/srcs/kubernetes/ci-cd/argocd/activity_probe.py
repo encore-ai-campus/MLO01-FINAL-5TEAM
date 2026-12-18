@@ -2,6 +2,7 @@
 from http.client import HTTPConnection
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -163,13 +164,15 @@ def main(name):
         os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cartsite.settings')
         import django
         django.setup()
-        from store.projection import CartAction, redis_client
+        from store.projection import redis_client
         client = redis_client()
         if name == 'clock':
             return clock(client)
-        return dict(redis_ok=client.ping(), cart_idle=not CartAction.objects.filter(delivery_status='pending').exists())
+        # The drain acknowledgement covers current transactions; the DB outbox may still grow.
+        return dict(redis_ok=client.ping(), drain_supported=Path('/tmp/team5-worker-drain/ready').is_file())
     if name == 'conversion-request-worker':
-        return conversion(request(9108, '/metrics'))
+        return dict(conversion(request(9108, '/metrics')),
+                    drain_supported=Path('/tmp/team5-worker-drain/ready').is_file())
     if name == 'mlflow':
         return dict(tracking_idle=tracking_idle())
     if name == 'airflow':

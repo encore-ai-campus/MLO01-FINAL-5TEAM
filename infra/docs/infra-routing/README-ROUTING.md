@@ -33,6 +33,8 @@
 | 서비스별 배포 잠금 범위 | [release_lock.py](../../srcs/kubernetes/ci-cd/argocd/release_lock.py) | [입력과 동작](kubernetes/ci-cd/argocd/release_lock.py.md) |
 | 대기 배포 후보 저장과 재검사 | [pending_cd.py](../../srcs/kubernetes/ci-cd/argocd/pending_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/pending_cd.py.md) |
 | 대기 배포 후보 재검사 회귀 검사 | [test_pending_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_pending_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_pending_cd.py.md) |
+| 워커 교체 전 작업 마무리 | [worker_drain.py](../../srcs/kubernetes/ci-cd/argocd/worker_drain.py) | [입력과 동작](kubernetes/ci-cd/argocd/worker_drain.py.md) |
+| 워커 작업 마무리 회귀 검사 | [test_worker_drain.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_worker_drain.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_worker_drain.py.md) |
 | 배포 검증과 복구 | [rollout.py](../../srcs/kubernetes/ci-cd/argocd/rollout.py) | [입력과 동작](kubernetes/ci-cd/argocd/rollout.py.md) |
 | 파드 응답 검사 | [service_probe.py](../../srcs/kubernetes/ci-cd/argocd/service_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/service_probe.py.md) |
 | 재생 Job 생성 | [start.py](../../srcs/kubernetes/replay/start.py) | [입력과 동작](kubernetes/replay/start.py.md) |

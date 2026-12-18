@@ -48,13 +48,13 @@ class Decisions(unittest.TestCase):
         batch = plan('frontend', 'backend', 'spark', 'ml', streams=True)
         facts = clear(batch)
         facts['spark']['caught_up'] = False
-        facts['cart-worker']['cart_idle'] = False
+        facts['lock/redis']['redis_idle'] = False
         facts['lock/airflow']['training_idle'] = False
         result = policy.evaluate(batch, facts)
         self.assertEqual(result['decision'], 'WAIT')
         for service in ('frontend', 'backend', 'delta'):
             self.assertEqual(result['services'][service]['decision'], 'ALLOW')
-        for service in ('cart-worker', 'spark', 'lock/airflow'):
+        for service in ('lock/redis', 'spark', 'lock/airflow'):
             self.assertEqual(result['services'][service]['decision'], 'WAIT')
         facts['spark']['matching_run'] = False
         result = policy.evaluate(batch, facts)
@@ -257,7 +257,7 @@ class ReleaseGate(unittest.TestCase):
             cd.main('candidate')
             self.launch.assert_called_once()
             self.assertEqual(json.loads(cd.REPORT.read_text().splitlines()[0])['event'], 'candidate')
-            facts['cart-worker']['cart_idle'] = False
+            facts['lock/redis']['redis_idle'] = False
             with self.assertRaises(checks.Deferred):
                 cd.main('candidate')
             facts['frontend']['two_ready'] = False
@@ -268,7 +268,7 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual([row['decision'] for row in decisions if row['app'] == 'frontend'],
                          ['ALLOW', 'ALLOW', 'BLOCK'])
         self.assertEqual([row['decision'] for row in decisions if row['app'] == 'cart-worker'],
-                         ['ALLOW', 'WAIT', 'WAIT'])
+                         ['ALLOW', 'ALLOW', 'ALLOW'])
         self.assertFalse(any(row['event'] in ('started', 'verified') for row in decisions))
 
     def test_no_approval_from_candidate_and_no_credential_leak(self):
@@ -291,10 +291,21 @@ class ReleaseGate(unittest.TestCase):
         (self.root / 'stream-plan').write_text(json.dumps(batch))
         (self.root / (worker + '.json')).write_text('{}')
         facts = clear(batch)
-        facts[worker]['requests_idle'] = False
         with patch.object(checks, 'observe', return_value=facts), patch.object(cd, 'admission'), \
-                self.assertRaises(checks.Deferred):
+                patch.object(cd.worker_drain, 'verify', side_effect=RuntimeError('worker resumed')), \
+                self.assertRaisesRegex(RuntimeError, 'worker resumed'):
             cd.hook(self.root, 'start', worker, self.root)
+        self.assertFalse((self.root / 'journal').exists())
+
+    def test_linked_backend_waits_for_conversion_worker_gate(self):
+        batch = plan('backend')
+        (self.root / 'stream-plan').write_text(json.dumps(batch), encoding='utf8')
+        (self.root / 'backend.json').write_text('{}', encoding='utf8')
+        with patch.object(cd, 'admission'), patch.object(checks, 'enforce'), \
+                patch.object(cd.worker_drain, 'verify', side_effect=RuntimeError('worker restarted')) as drain, \
+                self.assertRaisesRegex(RuntimeError, 'worker restarted'):
+            cd.hook(self.root, 'start', 'backend', self.root)
+        drain.assert_called_once_with(cd, self.root, 'conversion-request-worker')
         self.assertFalse((self.root / 'journal').exists())
 
     def test_activity_unavailable_never_allows_or_locks(self):
@@ -350,17 +361,18 @@ class ReleaseGate(unittest.TestCase):
         batch = plan('frontend')
         api = Mock(HERE=ARGO, CHECK=cd.CHECK)
         api.get.side_effect = [{'items': []}, dict(status=dict(readyReplicas=2, availableReplicas=2)),
-                               {'spec': {'replicas': 1}, 'status': {'replicas': 1}}]
-        api.kube.side_effect = [json.dumps({'redis_ok': True, 'cart_idle': False})]
+                               {'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}},
+                                'status': {'replicas': 1}}]
+        api.kube.side_effect = [json.dumps({'redis_ok': True, 'drain_supported': False})]
         node = dict(metadata={'name': 'one'}, spec={}, status=dict(
             allocatable={'cpu': '2', 'memory': '2Gi'}, conditions=[{'type': 'Ready', 'status': 'True'}]))
         api.remote.side_effect = ['\n---\n'.join((release.K8S / 'frontend' / f).read_text(encoding='utf8')
                                                 for f in ('deployment.yaml', 'hpa.yaml')),
                                   json.dumps({'items': [node]}), 'one 250m 1Gi <none> <none> <none> <none>']
-        with self.assertRaises(checks.Deferred):
+        with self.assertRaisesRegex(RuntimeError, 'blocked'):
             checks.enforce(api, batch)
         decisions = {c.args[0]: c.kwargs['decision'] for c in api.audit.call_args_list if c.args[1] == 'policy'}
-        self.assertEqual(decisions, {'frontend': 'ALLOW', 'cart-worker': 'WAIT',
+        self.assertEqual(decisions, {'frontend': 'ALLOW', 'cart-worker': 'BLOCK',
                                      'lock/frontend': 'ALLOW', 'lock/cart': 'ALLOW', 'lock/redis': 'ALLOW'})
         self.assertEqual(api.get.call_args_list[0].args, ('jobs',))
         self.assertEqual(api.kube.call_count, 1)
@@ -374,12 +386,17 @@ class ReleaseGate(unittest.TestCase):
         self.assertLess(script.index('rolloutVerified = true', wait), script.index('success.py cd'))
 
     def test_recovery_waits_for_worker_to_finish(self):
-        with patch.object(cd, 'admission'), \
-                patch.object(checks, 'worker', return_value=dict(single_worker=True, cart_idle=False, redis_ok=True)), \
-                self.assertRaisesRegex(RuntimeError, 'unsafe worker recovery'):
-            cd.restore('cart-worker', {}, 'owner', self.root, SHA)
-        cd.remote.assert_not_called()
-        self.assertIn('before-recovery', cd.REPORT.read_text())
+        source = {'path': 'old'}
+        record = {'source': source, 'target': source, 'uid': 'app-id',
+                  'destination': {}, 'revision': SHA, 'state': {}}
+        app = {'metadata': {'uid': 'app-id'},
+               'spec': {'project': 'default', 'destination': {}, 'source': source},
+               'status': {'history': [{'revision': SHA}]}}
+        with patch.object(cd, 'admission'), patch.object(cd, 'remote', return_value=json.dumps(app)) as remote, \
+                patch.object(cd.worker_drain, 'wait', side_effect=checks.Deferred('worker busy')), \
+                self.assertRaises(checks.Deferred):
+            cd.restore('cart-worker', record, 'owner', self.root, SHA)
+        remote.assert_called_once_with('argocd', 'app', 'get', 'cart-worker', '--refresh', '-o', 'json')
 
     def test_wait_exit_before_and_after_first_write(self):
         import subprocess

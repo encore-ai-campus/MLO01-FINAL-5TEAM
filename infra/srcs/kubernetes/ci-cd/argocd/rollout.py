@@ -19,6 +19,7 @@ import operator_cd
 import policy_checks
 import deployment_policy
 import release_lock
+import worker_drain
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path('.ci-results/deployment.jsonl')
@@ -235,8 +236,6 @@ def stream_proof(app, folder):
 
 def restore(app, record, owner, folder, revision):
     admission(owner, release_lock.scopes_for((app,)))
-    if app in ('cart-worker', 'conversion-request-worker'):
-        policy_checks.check_worker_recovery(sys.modules[__name__], app)
     if app not in SAFE:
         # Explicit, per-application compatibility decision for this exact revision pair.
         approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
@@ -255,6 +254,17 @@ def restore(app, record, owner, folder, revision):
          and spec['source'] in (record['target'], record['source'])
          and current['status']['history'][-1]['revision'] in (revision, record['revision']),
          'concurrent operation or configuration drift')
+    if app in worker_drain.WORKERS:
+        cd = sys.modules[__name__]
+        worker_drain.wait(cd, folder, app)
+        fresh = json.loads(remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
+        need(fresh['metadata']['uid'] == current['metadata']['uid']
+             and fresh['spec'] == spec and not fresh.get('operation')
+             and not fresh['metadata'].get('deletionTimestamp')
+             and fresh['status']['history'][-1] == current['status']['history'][-1],
+             'application changed during recovery drain')
+        current = fresh
+        worker_drain.verify(cd, folder, app)
     args = ('argocd', 'app')
     if spec['source'] != record['source']:
         patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': current['metadata']['resourceVersion']},
@@ -284,22 +294,34 @@ def hook(folder, action, app, work):
     item = plan['applications'][app]
     need(item['action'] in ('sync', 'guarded'), 'unexpected app')
     record = folder / (app + '.json')
-    if action in ('start', 'pre-sync'):
+    if action in ('drain', 'start', 'pre-sync'):
         admission(folder.name, release_lock.scopes_for((app,)))
         need(record.is_file(), 'snapshot required')
     operator_cd.legacy_guard(sys.modules[__name__], app)
     if action == 'pre-sync':
         need(app in operator_cd.LEGACY, 'unexpected pre-sync target')
         return
+    cd = sys.modules[__name__]
     if action == 'save':
+        if app in worker_drain.WORKERS:
+            spec = policy_checks.rendered(cd, app, plan['commit'])
+            worker_drain.check_spec(spec)
+            need(spec['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 90,
+                 'worker termination grace is too short')
         value = snapshot(app, json.loads((work / (app + '.json')).read_bytes()),
                          json.loads((work / (app + '.patch')).read_bytes()))
         record.write_text(json.dumps(value), encoding='utf8')
         if app in release.PENDING:
             (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
             audit(app, 'checkpoint-before', positions=json.loads((work / (app + '.baseline')).read_bytes())['positions'])
+    elif action == 'drain':
+        need(app in worker_drain.WORKERS, 'unexpected drain target')
+        worker_drain.wait(cd, folder, app)
     elif action == 'start':
-        policy_checks.enforce(sys.modules[__name__], plan, app=app)
+        policy_checks.enforce(cd, plan, app=app)
+        worker = {'frontend': 'cart-worker', 'backend': 'conversion-request-worker'}.get(app, app)
+        if worker in worker_drain.WORKERS and plan['applications'].get(worker, {}).get('action') == 'sync':
+            worker_drain.verify(cd, folder, worker)
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
@@ -327,6 +349,7 @@ def apply(candidate, folder, revision, plan):
         audit('batch', 'lock-busy', scopes=scopes, reason=str(exc))
         raise policy_checks.Deferred('another deployment owns a required scope') from exc
     retained = set()
+    unsafe_workers = set()
     try:
         audit('batch', 'locked', owner=owner, scopes=scopes)
         admission(owner, scopes)
@@ -347,6 +370,7 @@ def apply(candidate, folder, revision, plan):
         audit('batch', 'failed', reason=type(failure).__name__)
         if journal.exists():
             retained.update(scopes)
+            unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
             failed = []
             for app in reversed(journal.read_text().splitlines()):
                 try:
@@ -359,15 +383,20 @@ def apply(candidate, folder, revision, plan):
                     failed.append(app)
                     audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
             retained = set(release_lock.scopes_for(failed))
+            unsafe_workers.intersection_update(failed)
         if isinstance(failure, policy_checks.Deferred):
             raise RuntimeError('activity detected after deployment started') from failure
         raise
     finally:
+        left_drained = worker_drain.cleanup(sys.modules[__name__], folder, unsafe_workers)
+        retained.update(release_lock.scopes_for(left_drained))
         if retained:
             audit('batch', 'lock-retained', owner=owner, scopes=sorted(retained))
         clear = tuple(scope for scope in scopes if scope not in retained)
         if clear:
             swap(clear, owner, '')
+        if left_drained:
+            raise RuntimeError('worker drain cleanup requires manual recovery')
 
 
 def main(candidate):

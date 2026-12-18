@@ -131,8 +131,8 @@ def probe(cd, name, deployment, container, *args, script='activity_probe.py'):
     if script == 'activity_probe.py':
         outputs = {
             'clock': {'replay_idle', 'quality_ok'},
-            'cart-worker': {'redis_ok', 'cart_idle'},
-            'conversion-request-worker': {'metrics_valid', 'requests_idle', 'published_and_committed'},
+            'cart-worker': {'redis_ok', 'drain_supported'},
+            'conversion-request-worker': {'metrics_valid', 'requests_idle', 'published_and_committed', 'drain_supported'},
             'airflow': {'dags_idle'},
             'mlflow': {'tracking_idle'},
         }
@@ -144,17 +144,9 @@ def probe(cd, name, deployment, container, *args, script='activity_probe.py'):
 def worker(cd, name):
     live = cd.get('deployment', name)
     only_one = (live['spec']['replicas'] == 1 and live['status']['replicas'] == 1
+                and live['spec']['strategy']['type'] == 'Recreate' and not live['spec'].get('paused')
                 and not live['status'].get('terminatingReplicas'))
     return dict(single_worker=only_one, **probe(cd, name, name, cd.CHECK[name]))
-
-
-def check_worker_recovery(cd, app):
-    # A rollback replaces the worker again. Never kill a new in-flight request.
-    rule = policy.RULES[app]
-    decision = policy.decide(rule, worker(cd, app))
-    cd.audit(app, 'policy', phase='before-recovery', **decision)
-    if decision['decision'] != 'ALLOW':
-        raise RuntimeError('unsafe worker recovery')
 
 
 def streaming(cd, name):

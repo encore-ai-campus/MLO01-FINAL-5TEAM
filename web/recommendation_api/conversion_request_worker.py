@@ -31,6 +31,7 @@ from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, Topi
 LOGGER = logging.getLogger('conversion_request_worker')
 PREFIX = 'rec_conversion_request_'
 _TCP_QUICKACK = getattr(socket, 'TCP_QUICKACK', None)
+DRAIN_DIR = Path('/tmp/team5-worker-drain')
 
 
 class Metrics:
@@ -257,6 +258,7 @@ class Partition:
     high: int = 0
     lag_available: int = 0
     watermark_at: float = field(default_factory=monotonic)
+    rewind: int | None = None
 
     def completed_offset(self):
         position = self.committed
@@ -338,7 +340,7 @@ class WatermarkReader:
 
 
 class ConversionRequestWorker:
-    def __init__(self, consumer, producer, api, args, *, metrics=None, watermark_consumer=None):
+    def __init__(self, consumer, producer, api, args, *, metrics=None, watermark_consumer=None, drain_dir=None):
         self.consumer, self.producer, self.api, self.args = consumer, producer, api, args
         self.metrics = metrics or Metrics()
         self.partitions = {}
@@ -346,6 +348,8 @@ class ConversionRequestWorker:
         self.futures = {}
         self.executor = ThreadPoolExecutor(max_workers=args.concurrency, thread_name_prefix='conversion-http')
         self.stop = Event()
+        self.drain_dir = drain_dir
+        self.interrupted_drain = None
         self.last_commit = self.last_metrics = 0.0
         self.next_watermark = 0.0
         self.watermark_cursor = 0
@@ -391,7 +395,13 @@ class ConversionRequestWorker:
 
     def forget(self, partitions):
         for part in partitions:
-            self.partitions.pop(part.partition, None)
+            state = self.partitions.pop(part.partition, None)
+            if state is not None and state.pending:
+                token = self.drain_token()
+                if token is not None:
+                    # Later assignment cannot confirm the prior owner's unfinished offsets.
+                    self.interrupted_drain = token
+                    (self.drain_dir / 'ack').unlink(missing_ok=True)
         self.order = deque(number for number in self.order if number in self.partitions)
         if self.watermarks is not None:
             self.watermarks.set_partitions(self.partitions.values())
@@ -537,11 +547,26 @@ class ConversionRequestWorker:
             paused = (stopping or total >= self.args.max_buffered
                       or len(state.pending) >= self.args.max_partition_buffered)
             if paused != state.paused:
-                operation = self.consumer.pause if paused else self.consumer.resume
-                operation([TopicPartition(self.args.topic, state.number)])
+                part = TopicPartition(self.args.topic, state.number)
+                if paused:
+                    self.consumer.pause([part])
+                else:
+                    if state.rewind is not None:
+                        self.consumer.seek(TopicPartition(self.args.topic, state.number, state.rewind))
+                        state.rewind = None
+                    self.consumer.resume([part])
                 state.paused = paused
 
-    def receive(self, message):
+    def drain_token(self):
+        if self.drain_dir is None:
+            return None
+        try:
+            return (self.drain_dir / 'request').read_text(encoding='ascii')
+        except FileNotFoundError:
+            (self.drain_dir / 'ack').unlink(missing_ok=True)
+            return None
+
+    def receive(self, message, *, draining=False):
         if message.error():
             if message.error().code() == KafkaError._PARTITION_EOF:
                 return
@@ -556,6 +581,12 @@ class ConversionRequestWorker:
             raise RuntimeError('Kafka delivered an unexpected repeated position')
         if state.pending and offset <= next(reversed(state.pending)):
             raise RuntimeError('Kafka request positions are not increasing')
+        if draining:
+            # Poll still services rebalances and may return a prefetched message.
+            # Never stage it or advance its offset. Rewind before fetching on cancel.
+            if state.rewind is None:
+                state.rewind = offset
+            return
         request_id = str(uuid5(NAMESPACE_URL, f'{message.topic()}:{message.partition()}:{offset}'))
         state.pending[offset] = Pending(message, request_id)
         state.high = max(state.high, offset + 1)
@@ -616,6 +647,9 @@ class ConversionRequestWorker:
     def run(self):
         stopping_at = None
         try:
+            if self.drain_dir is not None:
+                self.drain_dir.mkdir(mode=0o700, exist_ok=True)
+                (self.drain_dir / 'ready').touch()
             self.consumer.subscribe([self.args.topic], on_assign=self.assigned,
                                     on_revoke=self.revoked, on_lost=self.lost)
             while True:
@@ -627,13 +661,24 @@ class ConversionRequestWorker:
                 if now - self.last_commit >= self.args.commit_interval_seconds:
                     self.commit()
                     self.last_commit = now
-                self.control_fetch(stopping_at is not None)
+                token = self.drain_token()
+                frozen = token is not None or stopping_at is not None
+                self.control_fetch(frozen)
                 self.dispatch()
                 self.update_metrics()
-                if stopping_at is not None:
-                    if (not any(state.pending for state in self.partitions.values())
-                            or now - stopping_at >= self.args.shutdown_seconds):
-                        break
+                settled = not self.futures and not any(state.pending for state in self.partitions.values())
+                if token is not None and settled and token != self.interrupted_drain:
+                    ack = self.drain_dir / 'ack'
+                    try:
+                        acknowledged = ack.read_text(encoding='ascii')
+                    except FileNotFoundError:
+                        acknowledged = None
+                    if acknowledged != token:
+                        temp = self.drain_dir / 'ack.tmp'
+                        temp.write_text(token, encoding='ascii')
+                        temp.replace(ack)
+                if stopping_at is not None and (settled or now - stopping_at >= self.args.shutdown_seconds):
+                    break
                 if any(future.done() for future in self.futures):
                     poll_timeout = 0.0
                 elif self.futures or any(not request.complete and request.failure is None
@@ -644,9 +689,11 @@ class ConversionRequestWorker:
                     poll_timeout = 0.05
                 message = self.consumer.poll(poll_timeout)
                 if message is not None:
-                    self.receive(message)
-                    if stopping_at is None:
-                        self.control_fetch(False)
+                    # A request received during this poll is included only if the gate is still open.
+                    frozen = frozen or self.stop.is_set() or self.drain_token() is not None
+                    self.control_fetch(frozen)
+                    self.receive(message, draining=frozen)
+                    if not frozen:
                         for _ in range(63):
                             total = sum(len(state.pending) for state in self.partitions.values())
                             if (total >= self.args.max_buffered
@@ -655,8 +702,11 @@ class ConversionRequestWorker:
                             next_msg = self.consumer.poll(0.0)
                             if next_msg is None:
                                 break
-                            self.receive(next_msg)
-                            self.control_fetch(False)
+                            frozen = self.stop.is_set() or self.drain_token() is not None
+                            self.control_fetch(frozen)
+                            self.receive(next_msg, draining=frozen)
+                            if frozen:
+                                break
         finally:
             try:
                 self.collect()
@@ -766,7 +816,7 @@ def main(argv=None):
         'socket.timeout.ms': max(5000, math.ceil(args.watermark_timeout_seconds * 1000)),
     })
     worker = ConversionRequestWorker(consumer, producer, api, args,
-                                     watermark_consumer=watermark_consumer)
+                                     watermark_consumer=watermark_consumer, drain_dir=DRAIN_DIR)
     server = worker.metrics.serve(args.metrics_host, args.metrics_port)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: worker.stop.set())

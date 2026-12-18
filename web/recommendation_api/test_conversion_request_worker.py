@@ -5,7 +5,8 @@ from concurrent.futures import wait
 from pathlib import Path
 import re
 import signal
-from threading import Event
+from threading import Event, Thread
+import tempfile
 from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
@@ -312,6 +313,7 @@ class ConversionRequestWorkerTests(unittest.TestCase):
             patch.object(Path, 'read_text', return_value='worker-test'),
             patch('conversion_request_worker.logging.basicConfig'),
             patch('conversion_request_worker.Consumer', side_effect=[primary, reader]),
+            patch('conversion_request_worker.DRAIN_DIR', Path(self.enterContext(tempfile.TemporaryDirectory()))),
             patch('conversion_request_worker.Producer'),
             patch.object(Metrics, 'serve'),
             patch('conversion_request_worker.signal.signal', side_effect=signals.__setitem__),
@@ -324,6 +326,89 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         reader.subscribe.assert_not_called()
         reader.poll.assert_not_called()
         reader.close.assert_called_once()
+
+    def test_drain_waits_for_commit_and_rewinds_unaccepted_prefetch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        token = '1' * 32
+        first_started, complete_http, allow_commit, seek_seen = Event(), Event(), Event(), Event()
+        errors = []
+        args = _make_args()
+        args.commit_interval_seconds = 0.02
+        blocked = Event()
+
+        def predict():
+            first_started.set()
+            if not complete_http.wait(4):
+                raise RuntimeError('Fixture waited too long')
+            return ApiResult('stored')
+
+        api = ScriptedApi({'first': predict, 'prefetch': ApiResult('stored')})
+        consumer = FakeConsumer({0: 10}, {0: (0, 12)})
+        confirmed = consumer.commit
+        consumer.commit = lambda offsets, asynchronous: (
+            confirmed(offsets, asynchronous) if allow_commit.is_set() else [])
+        consumer.seek = Mock(side_effect=lambda _: seek_seen.set())
+        consumer.pause = Mock(side_effect=lambda _: blocked.set())
+        first = FakeMessage(args.topic, 0, 10, b'first')
+        prefetched = FakeMessage(args.topic, 0, 11, b'prefetch')
+        poll_messages = [first]
+        consumer.subscribe = lambda topics, on_assign, **_: on_assign(consumer, [TopicPartition(args.topic, 0)])
+        consumer.close = Mock()
+
+        def poll(timeout):
+            sleep(min(timeout, 0.01))
+            return poll_messages.pop(0) if poll_messages else None
+
+        consumer.poll = poll
+        worker = ConversionRequestWorker(consumer, FakeProducer(), api, args, drain_dir=root)
+
+        def run():
+            try:
+                worker.run()
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(first_started.wait(3))
+            (root / 'request').write_text(token, encoding='ascii')
+            self.assertTrue(blocked.wait(3))
+            poll_messages.append(prefetched)
+            deadline = monotonic() + 3
+            while worker.partitions[0].rewind is None and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(worker.partitions[0].rewind, 11)
+            self.assertFalse((root / 'ack').exists())
+            complete_http.set()
+            deadline = monotonic() + 3
+            while not worker.partitions[0].pending[10].complete and monotonic() < deadline:
+                sleep(0.01)
+            self.assertTrue(worker.partitions[0].pending[10].complete)
+            self.assertFalse((root / 'ack').exists())
+            allow_commit.set()
+            deadline = monotonic() + 3
+            while not (root / 'ack').exists() and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual((root / 'ack').read_text(encoding='ascii'), token)
+            self.assertEqual(consumer.committed_offsets, {0: 11})
+            self.assertEqual(api.calls, ['first'])
+            (root / 'request').unlink()
+            self.assertTrue(seek_seen.wait(3))
+            self.assertEqual(consumer.seek.call_args.args[0].offset, 11)
+            poll_messages.append(prefetched)
+            deadline = monotonic() + 3
+            while consumer.committed_offsets[0] != 12 and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(consumer.committed_offsets, {0: 12})
+            self.assertEqual(api.calls, ['first', 'prefetch'])
+        finally:
+            complete_http.set()
+            allow_commit.set()
+            worker.stop.set()
+            thread.join(8)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors)
 
     def test_six_partitions_keep_valid_samples_for_a_full_watermark_sweep(self):
         consumer = FakeConsumer({i: 10 for i in range(6)}, {i: (0, 15) for i in range(6)})
