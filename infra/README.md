@@ -15,7 +15,9 @@ On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에
 
 ## 장애 검증
 
-[워커 장애 감지·추천 응답 검증 (#345)](docs/verification/worker-failover.md)
+워커 1대 장애 시 추천 응답 목표는 7초, 프론트·백엔드 복제본 복구 목표는 120초입니다. 두 목표 모두 새 설정으로 재검증해야 합니다.
+
+[설계 근거](docs/architecture/345-web-failover.md) · [노드 설정](docs/ansible/onprem.md) · [웹 배포와 복원](docs/kubernetes/serving.md) · [워커 장애 시험 기록](docs/verification/worker-failover.md)
 
 ## 배치 근거와 비용
 

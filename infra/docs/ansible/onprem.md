@@ -100,6 +100,10 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml -K
 
 ## 노드 장애 감지 설정 (#345)
 
+**적용 전 확인** — [플레이북](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml)의 기존 장애 판단 값은 15초입니다. [새 설계](../architecture/345-web-failover.md)는 `--node-monitor-grace-period=35s`로 변경하고 `--node-monitor-period=2s`를 유지합니다. 아래 실행 명령은 플레이북에 35초가 반영된 뒤 사용합니다.
+
+kubelet은 `nodeLeaseDurationSeconds: 20`으로 Lease를 약 5초마다 갱신하며 `nodeStatusUpdateFrequency`는 5초입니다. 노드 5대의 Lease 갱신과 Ready 상태를 확인합니다. 프론트·백엔드의 30초 퇴거 대기는 [각 Deployment](../kubernetes/serving.md)에서 관리합니다.
+
 클러스터 구축 후 점검 시간에 전체 노드를 대상으로 실행합니다. 변경이 있는 kubelet을 한 대씩 재시작하고 실제 설정과 Ready 상태를 확인한 뒤, 컨트롤 플레인의 장애 판단 설정을 적용합니다. 기존 노드 가입과 데이터는 유지됩니다. 실행 전에 관리 WSL에서 다음 구문을 검사할 수 있습니다.
 
 ```bash
