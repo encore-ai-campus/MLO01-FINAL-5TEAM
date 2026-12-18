@@ -93,6 +93,37 @@ Cloudflare와 Spark Operator의 승인은 `CD_DISCORD_APPROVAL_ENABLED=true`일 
 
 웹과 API는 RollingUpdate 중 maxUnavailable 0, maxSurge 1, minReadySeconds 10을 적용한다. 추가 파드 한 개를 수용할 자원이 필요하다. 종료 유예는 60초다. Nginx는 10초 뒤 정상 종료를 요청하고 앱은 종료 전 15초 대기한다. 실제 무중단 여부는 별도 환경에서 교체 내내 연속 요청으로 확인한다.
 
+## 배포 후 스트리밍 적재 검증 (10-8)
+
+[로컬 Compose 구성](../../srcs/support/stream-release/compose.yaml)에서 Kafka, Redis와 Spark 실행 컨테이너를 분리한다. 내부 네트워크만 사용하고 호스트 포트를 공개하지 않는다. 저장소를 읽기 전용으로 연결하고, 전용 볼륨에 테스트 Delta 테이블과 체크포인트를 둔다. 이미 PC에 있는 Kafka·Redis·Spark 이미지를 사용한다.
+
+[검증 스크립트](../../srcs/support/stream-release/verify_resume.py)는 두 실행에서 실제 팀 파이프라인의 행동 판정, Delta 적재, 피드백 적재와 Redis 소비자를 실행한다.
+
+1. 빈 Delta 스냅샷과 Kafka의 시작 위치를 기준으로 Redis 준비 상태를 확인한 뒤 워커를 기동한다. 새 행동과 피드백을 Kafka에 1건씩 보낸다. 저장된 행과 Redis 상태, 커밋된 처리 위치를 기록한다.
+2. 기존 실행 컨테이너를 끝내고 같은 볼륨을 연결한 새 컨테이너에서 워커를 시작한다. 기존 Spark 체크포인트와 Redis 상태를 확인한 뒤 새 행동과 새 피드백을 1건씩 보낸다.
+3. 기존 행이 그대로 있고 새 이벤트가 `bronze_behavior`, `silver_behavior`, `bronze_feedback`에 정확히 한 번 들어갔는지 확인한다. Spark 체크포인트의 쿼리 ID가 유지되며 커밋과 Delta 버전이 증가해야 한다. Redis에는 같은 사용자의 두 이벤트와 조회 상품이 저장되고 Kafka 소비 그룹이 다음 처리 위치를 기록해야 한다. Redis가 커밋한 데이터 위치와 Spark가 기록한 토픽 끝 위치는 별도로 확인한다. Kafka 트랜잭션 제어 레코드는 소비자에게 이벤트로 전달되지 않아 두 위치가 다를 수 있다.
+
+리포지터리 루트에서 다음 PowerShell 명령으로 실행한다. Spark 실행 이미지에는 Spark·Delta·Kafka 커넥터와 런타임 Python 패키지가 있어야 한다. 각 실행은 로컬의 새 Compose 프로젝트에서 시작한다.
+
+```powershell
+$env:STREAM_SMOKE_IMAGE = 'team5-ci343-local:spark-stream-sha-86d27e4'
+$streamProject = 'team5-stream-smoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
+$streamCompose = @('--context', 'desktop-linux', 'compose', '-p', $streamProject, '-f', 'infra/srcs/support/stream-release/compose.yaml')
+docker @streamCompose up -d --wait kafka redis
+if ($LASTEXITCODE -ne 0) { throw '로컬 스트리밍 검증 실패' }
+docker @streamCompose run --rm --no-deps -T smoke baseline
+if ($LASTEXITCODE -ne 0) { throw '로컬 스트리밍 검증 실패' }
+docker @streamCompose run --rm --no-deps -T smoke replacement
+if ($LASTEXITCODE -ne 0) { throw '로컬 스트리밍 검증 실패' }
+docker @streamCompose --profile verify down --volumes
+```
+
+두 실행에 각각 `STREAM_SMOKE_VERIFIED`가 있어야 통과다. 결과에는 이벤트 ID, Delta 버전, Spark 쿼리 ID와 커밋 배치, Redis 이벤트 이력과 소비 위치가 남는다. 이 시험의 저장소는 로컬 볼륨이다. 실제 Argo CD 동기화와 RustFS의 S3A 체크포인트는 별도 검증 범위다.
+
+로컬 검증 실행 `cd-stream-3b43433a5607`에서 세 Delta 테이블은 각각 1행에서 2행, 버전 1에서 2가 됐다. Spark 쿼리 ID 세 개가 유지됐고 Redis에는 기존 이벤트와 새 이벤트가 각각 한 번씩 반영됐다.
+
+같은 시험에서 정제 토픽의 끝 위치는 4였고, Redis가 마지막 데이터 레코드를 저장한 뒤 기록한 다음 소비 위치는 3이었다. 기존 CD 지연 검사를 이 값으로 직접 실행했을 때 적재가 완료된 상태도 대기로 판정했다. 트랜잭션 제어 위치만 남은 경우를 구분하는 기존 CD 검사 변경은 별도로 진행한다.
+
 ## 실패와 복구
 
 - Jenkins 산출물 `.ci-results/deployment.jsonl`에서 후보 커밋, 잠금 소유자, 앱별 기준 이미지와 검증·복구 결과를 확인한다. 원본 source와 복구 순서는 실행 중 임시 디렉터리에만 보관한다. 에이전트가 강제 종료되면 자동 복구를 보장하지 않는다.
