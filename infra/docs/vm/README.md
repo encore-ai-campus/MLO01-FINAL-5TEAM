@@ -21,6 +21,16 @@ Windows PC 5대에서 VMware Workstation으로 Ubuntu Server 24.04 LTS(x86-64) V
 2. Ubuntu 설치 때 VM 이름과 같은 로그인 계정, 표의 게스트 호스트명, 해당 사설 IP를 설정합니다. Kubernetes 역할은 인벤토리 이름을 노드 이름으로 사용하므로 워커 네 대가 각각 `k8s-01`부터 `k8s-04`로 등록됩니다.
 3. 게스트에서 OpenSSH와 배포 계정의 sudo 접근을 준비합니다. WSL의 배포 공개키를 각 계정의 `~/.ssh/authorized_keys`에 등록하고, VM 지문과 대조한 호스트 키를 WSL에 저장합니다. [서버 접속·사양 점검과 Ansible 배포](../ansible/onprem.md)
 
+## PC 1 Redis VM 디스크와 VMware 메모리 설정
+
+Redis 게스트의 `/var/lib/redis`는 D드라이브의 `D:\VMs\onprem\redis-data-345\redis-data.vmdk`를 사용합니다. 컨트롤 플레인과 etcd는 C드라이브에 있습니다. Redis VM 설정 파일과 `.vmem`은 C드라이브에 있습니다.
+
+1. Redis의 RDB·AOF 백업을 만들고 체크섬과 자동 복구 준비 상태를 확인합니다. 쓰기 유입을 잠시 멈춘 뒤 Redis VM을 정상 종료합니다.
+2. `C:\VMs\onprem\redis\redis.vmx`를 백업하고 `MemTrimRate = "0"`을 한 번만 설정합니다. VMware Workstation의 메모리 페이지 자동 회수가 Redis VM에서 비활성화됩니다.
+3. Redis VM을 다시 켜고 VMware 로그의 `MemTrimRate`, RDB·AOF 로드 결과, DB 0·1 복구 확인 표시를 검사한 뒤 쓰기 서비스를 재개합니다. 되돌릴 때는 Redis VM을 정상 종료한 뒤 백업한 `.vmx`를 복원합니다.
+
+변경 전 유휴 후 RDB 저장은 392초, 변경 후 37분 유휴 상태에서는 76초였습니다. 저장 중 6초간 `.vmem` 읽기는 546.22 MiB에서 0.64 MiB로 줄었습니다. 두 시험의 유휴 시간은 달랐습니다. [재생 중 저장과 워커 장애 검증](../verification/worker-failover.md)
+
 ## 이전 개발 VM 구축 기록
 
 아래는 #2에서 정한 팀원별 단일 개발 VM의 설치·스냅샷 절차입니다. 6 vCPU·16 GB·150 GB 및 Host-Only 네트워크 예시는 당시 환경 기준입니다.

@@ -156,6 +156,7 @@
 | 소스 | 문서 |
 |---|---|
 | [ansible/playbooks/kubernetes.yml](../../srcs/ansible/playbooks/kubernetes.yml) | [Kubernetes 클러스터 배포](ansible/playbooks/kubernetes.yml.md) |
+| [ansible/playbooks/kubernetes-node-monitor.yml](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml) | [Kubernetes 노드 장애 감지](ansible/playbooks/kubernetes-node-monitor.yml.md) |
 | [ansible/roles/kubernetes/defaults/main.yml](../../srcs/ansible/roles/kubernetes/defaults/main.yml) | [Kubernetes 기본 버전과 네트워크 대역](ansible/roles/kubernetes/defaults/main.yml.md) |
 | [ansible/roles/kubernetes/tasks/validate.yml](../../srcs/ansible/roles/kubernetes/tasks/validate.yml) | [대상 노드와 네트워크 대역 검사](ansible/roles/kubernetes/tasks/validate.yml.md) |
 | [ansible/roles/kubernetes/tasks/inspect.yml](../../srcs/ansible/roles/kubernetes/tasks/inspect.yml) | [기존 클러스터 식별](ansible/roles/kubernetes/tasks/inspect.yml.md) |
