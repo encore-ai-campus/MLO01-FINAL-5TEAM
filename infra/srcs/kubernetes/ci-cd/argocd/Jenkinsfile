@@ -125,9 +125,9 @@ pipeline {
                     when { expression { candidateReady && env.CD_APPLY_ENABLED == 'true' } }
                     steps {
                         container('python') {
-                            script { noticeStep = 'approval' }
-                            if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
-                                script {
+                            script {
+                                noticeStep = 'approval'
+                                if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
                                     int approvalStatus = 3
                                     if (timerRun) {
                                         approvalStatus = sh(returnStatus: true, script:
@@ -147,15 +147,15 @@ pipeline {
                                         }
                                     }
                                     noticeStep = 'recheck'
+                                    sh '''
+                                        set -eu
+                                        . /tmp/release-venv/bin/activate
+                                        dir=infra/srcs/kubernetes/ci-cd/argocd
+                                        python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
+                                        cmp .ci-results/plan.json .ci-results/plan.rechecked.json
+                                        python3 -I -B "$dir/discord_approval.py" verify
+                                    '''
                                 }
-                                sh '''
-                                    set -eu
-                                    . /tmp/release-venv/bin/activate
-                                    dir=infra/srcs/kubernetes/ci-cd/argocd
-                                    python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
-                                    cmp .ci-results/plan.json .ci-results/plan.rechecked.json
-                                    python3 -I -B "$dir/discord_approval.py" verify
-                                '''
                             }
                             script {
                                 noticeStep = 'preflight'
