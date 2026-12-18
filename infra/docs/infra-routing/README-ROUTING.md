@@ -18,6 +18,8 @@
 | Discord 배포 승인 | [discord_approval.py](../../srcs/kubernetes/ci-cd/argocd/discord_approval.py) | [입력과 동작](kubernetes/ci-cd/argocd/discord_approval.py.md) |
 | 배포 승인 회귀 검사 | [test_discord_approval.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py.md) |
 | Discord 승인 의존성 | [requirements-discord.txt](../../srcs/kubernetes/ci-cd/argocd/requirements-discord.txt) | [입력과 동작](kubernetes/ci-cd/argocd/requirements-discord.txt.md) |
+| Discord 배포 결과 알림 | [notify_cd.py](../../srcs/kubernetes/ci-cd/argocd/notify_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/notify_cd.py.md) |
+| 배포 결과 알림 회귀 검사 | [test_notify_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py.md) |
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
 | 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |

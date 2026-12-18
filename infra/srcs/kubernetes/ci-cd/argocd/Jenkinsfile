@@ -1,4 +1,8 @@
 // Pipeline from SCM, */dev. Only team5-ci supplies new images. Admin recovery reads the CD PVC.
+def notifyRun = false
+def noticeStep = 'plan'
+def rolloutVerified = false
+
 pipeline {
     agent {
         kubernetes {
@@ -36,6 +40,15 @@ pipeline {
                     } else {
                         writeFile file: '.ci-results/candidate.json', text: params.CANDIDATE_JSON
                     }
+                    if (env.CD_APPLY_ENABLED == 'true') {
+                        def causes = currentBuild.getBuildCauses()
+                        if (!params.REDEPLOY_SERVICE && (causes.size() != 1 || !causes[0].upstreamBuild ||
+                            causes[0].upstreamProject != 'team5-ci' ||
+                            !causes[0]._class?.endsWith('UpstreamCause'))) {
+                            error('Manual or replayed candidates cannot access deployment credentials.')
+                        }
+                        notifyRun = true
+                    }
                 }
                 container('python') {
                     sh '''
@@ -57,15 +70,8 @@ pipeline {
         stage('Argo CD 서비스 동기화') {
             when { expression { env.CD_APPLY_ENABLED == 'true' } }
             steps {
-                script {
-                    def causes = currentBuild.getBuildCauses()
-                    if (!params.REDEPLOY_SERVICE && (causes.size() != 1 || !causes[0].upstreamBuild ||
-                        causes[0].upstreamProject != 'team5-ci' ||
-                        !causes[0]._class?.endsWith('UpstreamCause'))) {
-                        error('Manual or replayed candidates cannot access deployment credentials.')
-                    }
-                }
                 container('python') {
+                    script { noticeStep = 'approval' }
                     if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
                         sh '''
                             set -eu
@@ -75,6 +81,7 @@ pipeline {
                         withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
                             sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
                         }
+                        script { noticeStep = 'recheck' }
                         sh '''
                             set -eu
                             . /tmp/release-venv/bin/activate
@@ -84,7 +91,9 @@ pipeline {
                             python3 -I -B "$dir/discord_approval.py" verify
                         '''
                     }
+                    script { noticeStep = 'preflight' }
                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
+                    script { noticeStep = 'rollout' }
                     withCredentials([
                         sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
                                           keyFileVariable: 'ARGO_SSH_KEY'),
@@ -96,6 +105,10 @@ pipeline {
                             python3 -B infra/srcs/kubernetes/ci-cd/argocd/rollout.py .ci-results/candidate.json
                         '''
                     }
+                    script {
+                        rolloutVerified = true
+                        noticeStep = 'record'
+                    }
                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
                     archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
                 }
@@ -103,6 +116,30 @@ pipeline {
             post {
                 always {
                     archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+    }
+    post {
+        always {
+            script {
+                if (notifyRun && env.CD_DISCORD_ENABLED == 'true') {
+                    def result = currentBuild.currentResult
+                    try {
+                        timeout(time: 1, unit: 'MINUTES') {
+                            container('python') {
+                                withEnv(["CD_NOTICE_RESULT=${result}", "CD_NOTICE_STEP=${noticeStep}",
+                                         "CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
+                                    withCredentials([string(credentialsId: 'team5-cd-discord-webhook',
+                                                            variable: 'CD_DISCORD_WEBHOOK')]) {
+                                        sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        echo 'Discord 배포 결과 알림 실패. 기존 배포 결과를 유지합니다.'
+                    }
                 }
             }
         }
