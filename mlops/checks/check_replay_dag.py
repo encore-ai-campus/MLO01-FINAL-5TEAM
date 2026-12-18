@@ -19,9 +19,18 @@ import yaml
 def package_dags(dags):
     """Render locally and reproduce the symlinks Kubernetes creates for a ConfigMap volume."""
     config = Path(__file__).resolve().parents[2] / "infra/srcs/kubernetes/airflow"
-    resources = yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(config)]))
+    resources = list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(config)])))
     maps = {r["metadata"]["name"]: r["data"] for r in resources if r["kind"] == "ConfigMap"}
     release = maps["airflow-worker-release"]
+    commit = release["gitCommit"]
+    dockerfile = (config / "Dockerfile.control").read_text(encoding="utf8").splitlines()
+    assert f"FROM {release['image']} AS training" in dockerfile
+    assert f"LABEL org.opencontainers.image.revision={commit}" in dockerfile
+    assert f":ml-train-sha-{commit}@sha256:" in release["image"]
+    deployment = next(r for r in resources if r["kind"] == "Deployment" and r["metadata"]["name"] == "airflow")
+    spec = deployment["spec"]["template"]["spec"]
+    images = {c["image"] for c in spec["initContainers"] + spec["containers"]}
+    assert len(images) == 1 and f":airflow-control-sha-{commit[:7]}@sha256:" in next(iter(images))
     worker = yaml.safe_load(maps["airflow-executor"]["pod_template_file.yaml"])["spec"]["containers"][0]
     env = {v["name"]: v["value"] for v in worker["env"]}
     assert worker["image"] == release["image"]
@@ -42,13 +51,17 @@ def check_training_pods(dags):
     from kubernetes.client import ApiClient
 
     auth = {f"{model}.{step}" for model in ("rec_model", "conversion_model") for step in ("register", "apply")}
-    delays = {"rec_model.relations": 45, "rec_model.apply": 10, "conversion_model.apply": 10}
+    delays = {
+        "rec_model.relations": 45,
+        "rec_model.register": 45,
+        "conversion_model.register": 45,
+        "rec_model.apply": 10,
+        "conversion_model.apply": 10,
+    }
     for executor in ("LocalExecutor", "KubernetesExecutor"):
         with patch.dict(os.environ, AIRFLOW__CORE__EXECUTOR=executor):
             dag = run_path(str(dags / "common_model_retraining.py"))["common_model_retraining"]
         assert {t.task_id for t in dag.tasks if t.retries} == set(delays)
-        for model in ("rec_model", "conversion_model"):
-            assert dag.get_task(f"{model}.register").retries == 0, model
         for task_id, delay in delays.items():
             task = dag.get_task(task_id)
             assert (task.retries, task.retry_delay.total_seconds()) == (2, delay), task_id
