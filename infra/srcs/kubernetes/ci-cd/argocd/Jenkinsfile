@@ -66,6 +66,24 @@ pipeline {
                     }
                 }
                 container('python') {
+                    if (env.CD_DISCORD_APPROVAL_ENABLED == 'true') {
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            python3 -m pip install --disable-pip-version-check -q -r infra/srcs/kubernetes/ci-cd/argocd/requirements-discord.txt
+                        '''
+                        withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
+                            sh '/tmp/release-venv/bin/python -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+                        }
+                        sh '''
+                            set -eu
+                            . /tmp/release-venv/bin/activate
+                            dir=infra/srcs/kubernetes/ci-cd/argocd
+                            python3 -B "$dir/release.py" .ci-results/candidate.json > .ci-results/plan.rechecked.json
+                            cmp .ci-results/plan.json .ci-results/plan.rechecked.json
+                            python3 -I -B "$dir/discord_approval.py" verify
+                        '''
+                    }
                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py preflight'
                     withCredentials([
                         sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
@@ -84,7 +102,7 @@ pipeline {
             }
             post {
                 always {
-                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl', allowEmptyArchive: true, fingerprint: true
+                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
                 }
             }
         }
