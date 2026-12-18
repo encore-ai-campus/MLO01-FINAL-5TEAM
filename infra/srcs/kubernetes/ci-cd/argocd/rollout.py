@@ -24,6 +24,7 @@ LOCK = 'team5-release-lock'
 SAFE = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', *release.TEMPLATES}
 CHECK = {'frontend': 'django', 'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
          'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
+CONTAINER_POLICY = json.loads((HERE / 'container-policy.json').read_bytes())
 DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
 
 
@@ -95,7 +96,27 @@ def containers(pod):
     return pod.get('initContainers', []) + pod['containers']
 
 
-def inspect_deploy(name, app, expected):
+def policy_images(name, app, images, expected, desired):
+    policy = CONTAINER_POLICY[app]
+    required = {container for container, rule in policy.items() if not rule.get('optional')}
+    need(required <= images.keys() <= policy.keys(), 'container policy differs from live deployment')
+    manifest = {}
+    if desired:
+        deployment = yaml.safe_load((release.K8S / app / 'deployment.yaml').read_bytes())
+        need(deployment['metadata']['name'] == name, 'unexpected manifest deployment')
+        manifest = {c['name']: c['image'] for c in containers(deployment['spec']['template']['spec'])}
+        need(images.keys() == manifest.keys(), 'container policy differs from Git deployment')
+    released = {images[c] for c, rule in policy.items() if c in images and rule['image'] == 'release'}
+    need(len(released) == 1, 'mixed release images')
+    for container, image in images.items():
+        rule = policy[container]
+        source = rule['image']
+        need(source in ('release', 'manifest'), 'unknown container image source: ' + container)
+        target = (expected if source == 'release' else None) or manifest.get(container)
+        need(target is None or target == image, 'unexpected image: ' + container)
+
+
+def inspect_deploy(name, app, expected, *, desired=False):
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -106,8 +127,11 @@ def inspect_deploy(name, app, expected):
          'rollout not ready')
     images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
-    if expected:
-        need(all(ref == expected for key, ref in images.items() if key != 'nginx'), 'unexpected image')
+    policy = CONTAINER_POLICY.get(app)
+    if policy:
+        policy_images(name, app, images, expected, desired)
+    elif expected:
+        need(all(ref == expected for ref in images.values()), 'unexpected image')
     selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
     pods = [p for p in get('pods', '-l', selector)['items'] if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
@@ -120,7 +144,15 @@ def inspect_deploy(name, app, expected):
         observed = stats['containerStatuses'] + stats.get('initContainerStatuses', [])
         need({c['name'] for c in observed} == set(images), 'missing runtime images')
         for entry in observed:
-            need(entry['imageID'].endswith(images[entry['name']].split('@')[-1]), 'runtime digest mismatch')
+            container = entry['name']
+            need(entry['imageID'].endswith(images[container].split('@')[-1]), 'runtime digest mismatch')
+            if policy:
+                method = policy[container]['verify']
+                if method == 'completed':
+                    state = entry['state'].get('terminated', {})
+                    need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
+                else:
+                    need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
         if app in CHECK:
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
@@ -128,7 +160,7 @@ def inspect_deploy(name, app, expected):
     return images, facts
 
 
-def inspect_app(app, refs):
+def inspect_app(app, refs, *, desired=False):
     result = {}
     if app in release.TEMPLATES:
         cm = get('configmap', release.TEMPLATES[app])['data']
@@ -140,7 +172,7 @@ def inspect_app(app, refs):
              all(c['image'] == image for c in containers(pod)), 'template image')
         return {'template': image, 'checksum': hashlib.sha256(cm[key].encode()).hexdigest()}
     for name, _ in release.WORKLOADS.get(app, [(app, [])]):
-        images, facts = inspect_deploy(name, app, refs.get(app))
+        images, facts = inspect_deploy(name, app, refs.get(app), desired=desired)
         result[name] = images
         if app == 'backend':
             need(all(f == facts[0] for f in facts), 'model mismatch between pods')
@@ -155,10 +187,10 @@ def inspect_app(app, refs):
     return result
 
 
-def verify(app, refs, prior=None):
+def verify(app, refs, prior=None, *, desired=False):
     for attempt in range(6):
         try:
-            state = inspect_app(app, refs)
+            state = inspect_app(app, refs, desired=desired)
             if prior is not None:
                 need(state == prior, 'recovery differs from original')
             return state
@@ -276,7 +308,7 @@ def hook(folder, action, app, work):
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
     elif action == 'check':
-        state = verify(app, item['images'])
+        state = verify(app, item['images'], desired=True)
         if app == 'backend':
             old = json.loads(record.read_bytes())['state']['models']
             for key in ('rec_model', 'conversion_model'):

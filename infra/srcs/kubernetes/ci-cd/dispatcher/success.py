@@ -43,7 +43,12 @@ def observed(app, state):
     if 'template' in state:
         return state['template']
     name = {'spark': 'spark-decision', 'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}.get(app, app)
-    images = {v for k, v in state[name].items() if k != 'nginx'}
+    containers = state[name]
+    if app == 'frontend':
+        policy_path = Path(__file__).resolve().parents[1] / 'argocd/container-policy.json'
+        policy = json.loads(policy_path.read_bytes())[app]
+        containers = {key: containers[key] for key, rule in policy.items() if rule['image'] == 'release'}
+    images = set(containers.values())
     require(len(images) == 1, 'Mixed deployed images')
     return images.pop()
 

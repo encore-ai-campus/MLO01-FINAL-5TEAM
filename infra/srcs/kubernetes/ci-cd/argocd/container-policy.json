@@ -1,0 +1,21 @@
+{
+  "frontend": {
+    "copy-static": {
+      "image": "release",
+      "verify": "completed"
+    },
+    "django": {
+      "image": "release",
+      "verify": "ready"
+    },
+    "nginx": {
+      "image": "manifest",
+      "verify": "ready"
+    },
+    "envoy": {
+      "image": "manifest",
+      "verify": "ready",
+      "optional": true
+    }
+  }
+}

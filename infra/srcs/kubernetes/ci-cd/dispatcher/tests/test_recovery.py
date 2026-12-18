@@ -71,7 +71,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(list(entries), ['frontend'])
         self.assertEqual(entries['frontend']['commit'], self.head)
         self.assertIn('web-sha-' + self.old[:7] + '@', entries['frontend']['image'])
-        events[-1]['state']['frontend']['main'] = request['redeploy']['image'][:-1] + 'a'
+        events[-1]['state']['frontend']['django'] = request['redeploy']['image'][:-1] + 'a'
         with self.assertRaises(ValueError):
             success.deployed(request, plan, events)
 

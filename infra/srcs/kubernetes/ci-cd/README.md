@@ -119,6 +119,8 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 ### 배포와 복구
 
+[프론트 컨테이너 정책](argocd/container-policy.json)은 Django와 정적 파일 복사의 웹 이미지를 배포 후보와 대조한다. 설정만 배포하면 Git Deployment의 웹 이미지를 사용한다. Nginx와 Envoy는 각자 Git에 기록된 SHA-256 digest를 사용한다. 파드의 실제 이미지 digest와 Ready 상태를 확인하고 정적 파일 복사는 종료 코드 0을 확인한다. Envoy가 Git Deployment에 추가되면 실제 파드에도 있어야 한다. 복구 검증은 배포 전 이미지와 서비스 상태를 기준으로 한다.
+
 [일괄 배포](argocd/rollout.py)는 기존 버전과 앱 설정을 보관하고 각 동기화 후 파드와 서비스 응답을 검사한다. 실패 시 후속 배포를 중지하고 복구 가능한 앱부터 역순으로 복원한다. [전제 조건과 수동 복구 기준](../../../docs/kubernetes/release.md)을 먼저 확인한다.
 
 기존 단일 이미지 인터페이스는 `frontend`, `backend`, `airflow`의 학습 이미지에만 사용할 수 있다. 워커가 함께 바뀌는 배포는 `--release`를 사용한다.

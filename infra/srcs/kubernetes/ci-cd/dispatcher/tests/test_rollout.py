@@ -60,6 +60,55 @@ class Release(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cd.inspect_deploy('demo', 'demo', 'repo@'+digest)
 
+    def test_frontend_separate_images_and_init_completion(self):
+        def image(repo, digit):
+            return repo + '@sha256:' + digit * 64
+
+        manifest_web = image('team/web', '1')
+        candidate = image('team/web', '2')
+        nginx = image('nginx', '3')
+        envoy = image('envoyproxy/envoy', '4')
+        spec = dict(initContainers=[dict(name='copy-static', image=candidate)],
+                    containers=[dict(name='django', image=candidate), dict(name='nginx', image=nginx),
+                                dict(name='envoy', image=envoy)])
+        import copy
+        manifest = copy.deepcopy(spec)
+        manifest['initContainers'][0]['image'] = manifest_web
+        manifest['containers'][0]['image'] = manifest_web
+        statuses = [dict(name=c['name'], ready=True, imageID=c['image']) for c in spec['containers']]
+        init_status = dict(name='copy-static', imageID=candidate, state={'terminated': {'exitCode': 0}})
+        status = dict(observedGeneration=1, updatedReplicas=2, availableReplicas=2, readyReplicas=2)
+        deploy = dict(metadata=dict(generation=1), status=status, spec=dict(
+            replicas=2, selector=dict(matchLabels={'app': 'frontend'}), template=dict(spec=spec)))
+        pods = {'items': [dict(metadata={'name': str(n)}, spec=spec, status=dict(
+            containerStatuses=statuses, initContainerStatuses=[init_status])) for n in range(2)]}
+
+        def inspect(*, desired=True):
+            with patch.object(cd, 'get', side_effect=[deploy, pods]), patch.object(cd, 'kube', return_value='{}'), \
+                    patch.object(cd.yaml, 'safe_load', return_value=dict(metadata={'name': 'frontend'},
+                                                                        spec={'template': {'spec': manifest}})):
+                return cd.inspect_deploy('frontend', 'frontend', candidate, desired=desired)[0]
+
+        self.assertEqual(inspect()['envoy'], envoy)
+        statuses[-1]['imageID'] = image('envoyproxy/envoy', '5')
+        with self.assertRaisesRegex(RuntimeError, 'runtime digest mismatch'):
+            inspect()
+        statuses[-1]['imageID'] = envoy
+        init_status['state']['terminated']['exitCode'] = 1
+        with self.assertRaisesRegex(RuntimeError, 'init container did not complete'):
+            inspect()
+        init_status['state']['terminated']['exitCode'] = 0
+        spec['containers'][-1]['image'] = statuses[-1]['imageID'] = image('envoyproxy/envoy', '5')
+        with self.assertRaisesRegex(RuntimeError, 'unexpected image: envoy'):
+            inspect()
+        self.assertEqual(inspect(desired=False)['envoy'], image('envoyproxy/envoy', '5'))
+        spec['containers'].pop()
+        statuses.pop()
+        with self.assertRaisesRegex(RuntimeError, 'differs from Git'):
+            inspect()
+        manifest['containers'].pop()
+        self.assertNotIn('envoy', inspect())
+
     def test_partial_failure_reverse_order_and_failed_recovery(self):
         for fail in [False, True]:
             with self.subTest(fail=fail), patch.object(cd, 'admission'), patch.object(cd, 'swap') as swap:

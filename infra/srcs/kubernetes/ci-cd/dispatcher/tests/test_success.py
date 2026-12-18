@@ -23,7 +23,7 @@ def evidence(plan):
             elif app in release.TEMPLATES:
                 state['template'] = ref
             else:
-                for name, containers in release.WORKLOADS.get(app, [(app, ['main'])]):
+                for name, containers in release.WORKLOADS.get(app, [(app, ['copy-static', 'django'] if app == 'frontend' else ['main'])]):
                     state[name] = dict.fromkeys(containers, ref)
         events.append(dict(app=app, event='verified', state=state))
     return events
@@ -82,7 +82,8 @@ class Success(unittest.TestCase):
         candidate = dict(self.candidate, images={}, manifests=['frontend'])
         plan = release.build_plan(candidate, feedback=False)
         image = ledger.published(receipt('frontend', sha='b'*40))['frontend']['image']
-        state = dict(frontend=dict(django=image, nginx='nginx:alpine'))
+        state = dict(frontend=dict(django=image, **{'copy-static': image},
+                                   nginx='nginx@sha256:' + 'e'*64, envoy='envoy@sha256:' + 'f'*64))
         events = [self.events[0], dict(event='verified', app='frontend', state=state)]
         result = ledger.deployed(candidate, plan, events)['frontend']
         self.assertEqual(result, ledger.receipt(SHA, image))
@@ -107,7 +108,7 @@ class Success(unittest.TestCase):
                 ledger.deployed(self.candidate, self.plan, events)
 
     def test_wrong_digest_or_commit(self):
-        self.events[1]['state']['frontend']['main'] += '0'
+        self.events[1]['state']['frontend']['django'] += '0'
         with self.assertRaises(ValueError):
             ledger.deployed(self.candidate, self.plan, self.events)
         self.candidate['commit'] = 'b'*40
