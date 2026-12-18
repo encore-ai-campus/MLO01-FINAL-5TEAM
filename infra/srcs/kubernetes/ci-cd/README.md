@@ -119,7 +119,15 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 ### 배포와 복구
 
-[프론트 컨테이너 정책](argocd/container-policy.json)은 Django와 정적 파일 복사의 웹 이미지를 배포 후보와 대조한다. 설정만 배포하면 Git Deployment의 웹 이미지를 사용한다. Nginx와 Envoy는 각자 Git에 기록된 SHA-256 digest를 사용한다. 파드의 실제 이미지 digest와 Ready 상태를 확인하고 정적 파일 복사는 종료 코드 0을 확인한다. Envoy가 Git Deployment에 추가되면 실제 파드에도 있어야 한다. 복구 검증은 배포 전 이미지와 서비스 상태를 기준으로 한다.
+[컨테이너 정책](argocd/container-policy.json)은 Django와 정적 파일 복사의 웹 이미지, FastAPI의 API 이미지를 배포 후보와 대조한다. 설정만 배포하면 Argo CD 렌더링에 남아 있는 기존 이미지 오버라이드를 검증한다. Nginx와 Envoy는 렌더링된 각자의 SHA-256 digest를 사용한다. 파드의 실제 이미지 digest와 Ready 상태를 확인하고 정적 파일 복사는 종료 코드 0을 확인한다. Envoy가 Git Deployment에 추가되면 실제 파드에도 있어야 한다. 복구 검증은 배포 전 이미지와 서비스 상태를 기준으로 한다.
+
+### 워커 장애 대응 배포 (#345)
+
+프론트·백엔드의 ConfigMap, Headless Service, PDB 변경과 Kustomize가 준비된 cloudflared 경로는 이미지 없이 배포 후보를 만들 수 있다. Jenkins의 게시와 CD 실행 조건은 기존 설정을 따른다. Argo CD는 대상 커밋의 전체 Application을 동기화하며 현재 이미지 오버라이드를 보존한다. 배포 검증은 Argo CD가 렌더링한 Deployment의 컨테이너 이미지와 실제 파드의 digest·Ready 상태를 비교한다. 프론트 카탈로그와 백엔드 모델·추천 검증도 계속 실행한다.
+
+[cloudflared Application](argocd/apps/cloudflared.yaml)은 `dev`의 Kustomize 경로를 사용한다. Kustomization이 준비되기 전에는 계획에서 수동 검토로 남긴다. 처음 연결할 때는 기존 터널 리소스의 소유권을 확인하고, 승인받은 첫 동기화로 이력을 남긴 뒤 CD 흐름에 포함한다. cloudflared와 Envoy의 외부 이미지 digest는 배포 로그에서 확인한다. 팀 이미지 게시 기록에는 넣지 않는다. 터널 자동 복구는 기존 운영 정책의 `CD_RECOVERY_PAIRS`를 따른다. 터널 파드 Ready 확인과 공개 주소 장애 전환 시험은 별도로 기록한다.
+
+`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 해시가 붙는 Envoy ConfigMap 교체 후 남은 이전 리소스는 Argo CD 동기화 상태에 영향을 줄 수 있다. #345의 Kustomize 설정에서 생성 ConfigMap에 `argocd.argoproj.io/compare-options: IgnoreExtraneous`를 붙이는 방법을 검토하고, 미사용 리소스 정리는 별도로 확인한다. 기존 복구는 이전 리비전과 파드 상태를 검증하며 일괄 삭제 없이 동작한다.
 
 [일괄 배포](argocd/rollout.py)는 기존 버전과 앱 설정을 보관하고 각 동기화 후 파드와 서비스 응답을 검사한다. 실패 시 후속 배포를 중지하고 복구 가능한 앱부터 역순으로 복원한다. [전제 조건과 수동 복구 기준](../../../docs/kubernetes/release.md)을 먼저 확인한다.
 

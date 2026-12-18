@@ -48,7 +48,7 @@ class ReleasePlan(unittest.TestCase):
         plan = release.preview(release.build_plan(result, feedback=False))
         apps = plan['applications']
         self.assertEqual(len(result['images']), 10)
-        self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING)
+        self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING - {'cloudflared'})
         self.assertNotIn('feedback-bronze-1216', apps)
         self.assertEqual(apps['spark']['action'], 'hold-stream')
         self.assertEqual(apps['spark-nov-full']['action'], 'inactive-profile')

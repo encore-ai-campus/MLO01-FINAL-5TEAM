@@ -84,10 +84,12 @@ class Release(unittest.TestCase):
             containerStatuses=statuses, initContainerStatuses=[init_status])) for n in range(2)]}
 
         def inspect(*, desired=True):
-            with patch.object(cd, 'get', side_effect=[deploy, pods]), patch.object(cd, 'kube', return_value='{}'), \
-                    patch.object(cd.yaml, 'safe_load', return_value=dict(metadata={'name': 'frontend'},
-                                                                        spec={'template': {'spec': manifest}})):
-                return cd.inspect_deploy('frontend', 'frontend', candidate, desired=desired)[0]
+            rendered = {c['name']: c['image'] for c in cd.containers(manifest)}
+            for name in ('django', 'copy-static'):
+                rendered[name] = candidate
+            with patch.object(cd, 'get', side_effect=[deploy, pods]), patch.object(cd, 'kube', return_value='{}'):
+                # Argo CD may retain the previous web override during a config-only update.
+                return cd.inspect_deploy('frontend', 'frontend', None, desired=rendered if desired else None)[0]
 
         self.assertEqual(inspect()['envoy'], envoy)
         statuses[-1]['imageID'] = image('envoyproxy/envoy', '5')
@@ -99,12 +101,12 @@ class Release(unittest.TestCase):
             inspect()
         init_status['state']['terminated']['exitCode'] = 0
         spec['containers'][-1]['image'] = statuses[-1]['imageID'] = image('envoyproxy/envoy', '5')
-        with self.assertRaisesRegex(RuntimeError, 'unexpected image: envoy'):
+        with self.assertRaisesRegex(RuntimeError, 'unexpected rendered image: envoy'):
             inspect()
         self.assertEqual(inspect(desired=False)['envoy'], image('envoyproxy/envoy', '5'))
         spec['containers'].pop()
         statuses.pop()
-        with self.assertRaisesRegex(RuntimeError, 'differs from Git'):
+        with self.assertRaisesRegex(RuntimeError, 'differs from rendered'):
             inspect()
         manifest['containers'].pop()
         self.assertNotIn('envoy', inspect())

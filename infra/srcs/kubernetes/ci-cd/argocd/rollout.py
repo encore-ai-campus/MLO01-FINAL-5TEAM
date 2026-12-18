@@ -96,27 +96,33 @@ def containers(pod):
     return pod.get('initContainers', []) + pod['containers']
 
 
-def policy_images(name, app, images, expected, desired):
+def rendered_images(app, revision):
+    manifests = remote('argocd', 'app', 'manifests', app, '--revision', revision)
+    matches = [doc for doc in yaml.safe_load_all(manifests) if doc and doc['kind'] == 'Deployment'
+               and doc['metadata']['name'] == app and doc['metadata'].get('namespace', 'default') == 'default']
+    need(len(matches) == 1, 'expected exactly one rendered Deployment: ' + app)
+    return {c['name']: c['image'] for c in containers(matches[0]['spec']['template']['spec'])}
+
+
+def policy_images(app, images, expected, desired):
     policy = CONTAINER_POLICY[app]
     required = {container for container, rule in policy.items() if not rule.get('optional')}
     need(required <= images.keys() <= policy.keys(), 'container policy differs from live deployment')
-    manifest = {}
-    if desired:
-        deployment = yaml.safe_load((release.K8S / app / 'deployment.yaml').read_bytes())
-        need(deployment['metadata']['name'] == name, 'unexpected manifest deployment')
-        manifest = {c['name']: c['image'] for c in containers(deployment['spec']['template']['spec'])}
-        need(images.keys() == manifest.keys(), 'container policy differs from Git deployment')
+    if desired is not None:
+        need(images.keys() == desired.keys(), 'container policy differs from rendered deployment')
     released = {images[c] for c, rule in policy.items() if c in images and rule['image'] == 'release'}
-    need(len(released) == 1, 'mixed release images')
+    need(len(released) <= 1, 'mixed release images')
     for container, image in images.items():
         rule = policy[container]
         source = rule['image']
         need(source in ('release', 'manifest'), 'unknown container image source: ' + container)
-        target = (expected if source == 'release' else None) or manifest.get(container)
-        need(target is None or target == image, 'unexpected image: ' + container)
+        if desired is not None:
+            need(desired[container] == image, 'unexpected rendered image: ' + container)
+        if expected is not None and source == 'release':
+            need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=False):
+def inspect_deploy(name, app, expected, *, desired=None):
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -129,7 +135,7 @@ def inspect_deploy(name, app, expected, *, desired=False):
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
     policy = CONTAINER_POLICY.get(app)
     if policy:
-        policy_images(name, app, images, expected, desired)
+        policy_images(app, images, expected, desired)
     elif expected:
         need(all(ref == expected for ref in images.values()), 'unexpected image')
     selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
@@ -160,7 +166,7 @@ def inspect_deploy(name, app, expected, *, desired=False):
     return images, facts
 
 
-def inspect_app(app, refs, *, desired=False):
+def inspect_app(app, refs, *, desired=None):
     result = {}
     if app in release.TEMPLATES:
         cm = get('configmap', release.TEMPLATES[app])['data']
@@ -187,7 +193,7 @@ def inspect_app(app, refs, *, desired=False):
     return result
 
 
-def verify(app, refs, prior=None, *, desired=False):
+def verify(app, refs, prior=None, *, desired=None):
     for attempt in range(6):
         try:
             state = inspect_app(app, refs, desired=desired)
@@ -308,7 +314,8 @@ def hook(folder, action, app, work):
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
     elif action == 'check':
-        state = verify(app, item['images'], desired=True)
+        desired = rendered_images(app, plan['commit']) if app in CONTAINER_POLICY else None
+        state = verify(app, item['images'], desired=desired)
         if app == 'backend':
             old = json.loads(record.read_bytes())['state']['models']
             for key in ('rec_model', 'conversion_model'):

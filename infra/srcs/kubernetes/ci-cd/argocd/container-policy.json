@@ -17,5 +17,22 @@
       "verify": "ready",
       "optional": true
     }
+  },
+  "backend": {
+    "fastapi": {
+      "image": "release",
+      "verify": "ready"
+    }
+  },
+  "cloudflared": {
+    "cloudflared": {
+      "image": "manifest",
+      "verify": "ready"
+    },
+    "envoy": {
+      "image": "manifest",
+      "verify": "ready",
+      "optional": true
+    }
   }
 }

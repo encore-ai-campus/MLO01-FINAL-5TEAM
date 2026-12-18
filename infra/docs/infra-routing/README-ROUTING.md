@@ -21,6 +21,8 @@
 | Discord 배포 결과 알림 | [notify_cd.py](../../srcs/kubernetes/ci-cd/argocd/notify_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/notify_cd.py.md) |
 | 배포 결과 알림 회귀 검사 | [test_notify_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_notify_cd.py.md) |
 | 프론트 컨테이너 이미지 검증 정책 | [container-policy.json](../../srcs/kubernetes/ci-cd/argocd/container-policy.json) | [입력과 동작](kubernetes/ci-cd/argocd/container-policy.json.md) |
+| 웹 장애 대응 배포 회귀 검사 | [test_web_failover_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_web_failover_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_web_failover_release.py.md) |
+| Cloudflare 터널 Argo CD 앱 | [cloudflared.yaml](../../srcs/kubernetes/ci-cd/argocd/apps/cloudflared.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/apps/cloudflared.yaml.md) |
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
 | 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |

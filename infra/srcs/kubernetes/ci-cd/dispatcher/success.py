@@ -78,6 +78,10 @@ def deployed(candidate, plan, events):
         app, state = row['app'], row['state']
         require(app in selected, 'Unexpected verification')
         item = selected.pop(app)
+        if app == 'cloudflared':
+            # Public images belong to the manifests and rollout audit, not the CI image ledger.
+            require(not item['images'], 'Unexpected tunnel release image')
+            continue
         # The scheduler and the training template share one Argo Application.
         for target, image in (item['images'] or {app: None}).items():
             actual = state['training']['worker'] if target == 'airflow-worker-release' else observed(app, state)

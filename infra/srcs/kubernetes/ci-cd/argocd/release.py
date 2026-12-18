@@ -37,7 +37,7 @@ WORKLOADS = {
 APP = {'airflow-worker-release': 'airflow'}
 # Never sync two Applications owning the same spark-decision Deployment.
 ORDER = ['mlflow', 'airflow-task-release', 'airflow', 'backend', 'conversion-request-worker',
-         'frontend', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'spark',
+         'frontend', 'cloudflared', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'spark',
          'spark-nov-full', 'delta', 'feedback-bronze-1216']
 EXECUTOR = {'spark': (2, 'SPARK_IMAGE'), 'spark-nov-full': (0, 'SPARK_IMAGE'), 'delta': (2, 'DELTA_IMAGE')}
 
@@ -116,7 +116,9 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         raise ValueError('missing feedback Deployment')
     review = []
     for name in manifests:
-        if name in ORDER:
+        if name == 'cloudflared' and not (K8S / 'cloudflared/kustomization.yaml').is_file():
+            review.append(name)
+        elif name in ORDER:
             selected.setdefault(name, {})
         else:
             review.append(name)
