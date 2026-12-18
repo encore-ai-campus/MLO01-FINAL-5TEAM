@@ -50,6 +50,18 @@ class ApprovalReceipt(unittest.TestCase):
         self.assertEqual(approval.ids("112345678901234567, 212345678901234567"),
                          {112345678901234567, 212345678901234567})
 
+    def test_primary_approver_required_and_deduplicated(self):
+        primary = "112345678901234567"
+        other = "212345678901234567"
+        for invalid in ({}, {"CD_DISCORD_PRIMARY_APPROVER_ID": ""},
+                        {"CD_DISCORD_PRIMARY_APPROVER_ID": f"{primary},{other}"}):
+            with self.assertRaises(ValueError):
+                approval.approver_ids(invalid)
+        env = {"CD_DISCORD_PRIMARY_APPROVER_ID": primary}
+        self.assertEqual(approval.approver_ids(env), {int(primary)})
+        env["CD_DISCORD_APPROVER_IDS"] = f"{other},{primary}"
+        self.assertEqual(approval.approver_ids(env), {int(primary), int(other)})
+
 
 @unittest.skipIf(discord is None, "Install requirements-discord.txt for button callback tests")
 class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
@@ -100,11 +112,14 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         guild = 112345678901234567
         channel_id = 212345678901234567
         user = 312345678901234567
+        other = 412345678901234567
         channel = SimpleNamespace(guild=SimpleNamespace(id=guild))
         message = SimpleNamespace(id=30, edit=AsyncMock())
         click_tasks = []
 
-        async def send(content, *, embed, view):
+        async def send(content, *, embed, view, allowed_mentions):
+            self.assertEqual(content.splitlines()[0], f"<@{user}> <@{other}>")
+            self.assertEqual(allowed_mentions.to_dict(), {"users": [user, other], "parse": []})
             self.assertEqual(embed.fields[0].value, "a" * 40)
             click = self.interaction(guild=guild, channel=channel_id, user=user)
             click_tasks.append(asyncio.create_task(view.children[0].callback(click)))
@@ -120,7 +135,8 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
 
         client.start.side_effect = connect
         env = dict(CD_DISCORD_CHANNEL_ID=str(channel_id), CD_DISCORD_GUILD_ID=str(guild),
-                   CD_DISCORD_APPROVER_IDS=str(user), CD_DISCORD_BOT_TOKEN="test-token", BUILD_NUMBER="24")
+                   CD_DISCORD_PRIMARY_APPROVER_ID=str(user), CD_DISCORD_APPROVER_IDS=str(other),
+                   CD_DISCORD_BOT_TOKEN="test-token", BUILD_NUMBER="24")
         plan = {"applications": {"frontend": {"action": "sync", "images": {}}}}
         binding = {"commit": "a" * 40, "plan_sha256": "b" * 64, "candidate_sha256": "c" * 64}
         with patch.object(discord, "Client", return_value=client), patch.object(discord, "TextChannel", SimpleNamespace):

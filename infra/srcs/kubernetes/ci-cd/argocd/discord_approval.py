@@ -35,6 +35,12 @@ def ids(value):
     return {int(item) for item in parts}
 
 
+def approver_ids(env):
+    primary, = ids(env.get("CD_DISCORD_PRIMARY_APPROVER_ID", ""))
+    extra = env.get("CD_DISCORD_APPROVER_IDS", "").strip()
+    return {primary} | (ids(extra) if extra else set())
+
+
 def verify(out):
     _, expected = load_request(out)
     record = json.loads((out / "discord-approval.json").read_bytes())
@@ -89,7 +95,12 @@ def make_view(discord, guild_id, channel_id, approvers):
 async def ask(discord, env, plan, binding):
     channel_id, = ids(env["CD_DISCORD_CHANNEL_ID"])
     guild_id, = ids(env["CD_DISCORD_GUILD_ID"])
-    approvers = ids(env["CD_DISCORD_APPROVER_IDS"])
+    approvers = approver_ids(env)
+    ordered = sorted(approvers)
+    mentions = " ".join(f"<@{user_id}>" for user_id in ordered)
+    content = f"{mentions}\n10분 안에 응답해 주세요."
+    if len(ordered) > 100 or len(content) > 2000:
+        raise ValueError("Too many Discord approvers for one request")
     client = discord.Client(intents=discord.Intents.none(), allowed_mentions=discord.AllowedMentions.none())
 
     async def request():
@@ -108,7 +119,11 @@ async def ask(discord, env, plan, binding):
             if plan.get("suspended_operator"):
                 embed.add_field(name="Spark Operator", value="중지 상태에서 변경을 준비합니다. 이미지 정보는 Jenkins 계획 파일을 확인하세요.", inline=False)
             view = make_view(discord, guild_id, channel_id, approvers)
-            view.message = await channel.send("10분 안에 응답해 주세요.", embed=embed, view=view)
+            allowed = discord.AllowedMentions(
+                everyone=False, roles=False, users=[discord.Object(id=user_id) for user_id in ordered],
+                replied_user=False,
+            )
+            view.message = await channel.send(content, embed=embed, view=view, allowed_mentions=allowed)
         try:
             result = await asyncio.wait_for(asyncio.shield(view.decision), WAIT_SECONDS)
         except TimeoutError:
