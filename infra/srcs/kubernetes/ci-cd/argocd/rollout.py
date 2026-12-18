@@ -215,6 +215,7 @@ def restore(app, record, owner, folder, revision):
         approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
         need(approved.get(app) == [revision, record['revision']], 'no approved backwards compatibility')
         if app in release.PENDING:
+            operator_cd.legacy_guard(sys.modules[__name__], app)
             stream_proof(app, folder)
         if app == 'airflow':
             kube('exec', 'deployment/airflow', '-c', 'scheduler', '--', 'test', '!', '-e',
@@ -236,6 +237,7 @@ def restore(app, record, owner, folder, revision):
     if app in release.PENDING:
         for name, _ in release.WORKLOADS[app]:
             resources.extend(['--resource', 'apps:Deployment:' + name])
+    operator_cd.legacy_guard(sys.modules[__name__], app)
     remote(*args, 'sync', app, '--revision', record['revision'], *resources, '--timeout', '300')
     remote(*args, 'wait', app, '--operation', '--health', '--timeout', '300')
     final = json.loads(remote(*args, 'get', app, '--refresh', '-o', 'json'))
@@ -243,6 +245,7 @@ def restore(app, record, owner, folder, revision):
     need(final['spec']['source'] == record['source'] and status['health']['status'] == 'Healthy'
          and status['operationState']['phase'] == 'Succeeded'
          and status['operationState']['syncResult']['revision'] == record['revision'], 'restore revision')
+    operator_cd.legacy_guard(sys.modules[__name__], app)
     verify(app, {}, record['state'])
     if app in release.PENDING:
         stream_proof(app, folder)
@@ -254,6 +257,13 @@ def hook(folder, action, app, work):
     item = plan['applications'][app]
     need(item['action'] in ('sync', 'guarded'), 'unexpected app')
     record = folder / (app + '.json')
+    if action in ('start', 'pre-sync'):
+        admission(folder.name)
+        need(record.is_file(), 'snapshot required')
+    operator_cd.legacy_guard(sys.modules[__name__], app)
+    if action == 'pre-sync':
+        need(app in operator_cd.LEGACY, 'unexpected pre-sync target')
+        return
     if action == 'save':
         value = snapshot(app, json.loads((work / (app + '.json')).read_bytes()),
                          json.loads((work / (app + '.patch')).read_bytes()))
@@ -262,8 +272,6 @@ def hook(folder, action, app, work):
             (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
             audit(app, 'checkpoint-before', positions=json.loads((work / (app + '.baseline')).read_bytes())['positions'])
     elif action == 'start':
-        admission(folder.name)
-        need(record.is_file(), 'snapshot required')
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])

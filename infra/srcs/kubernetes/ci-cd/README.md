@@ -10,6 +10,10 @@
 
 이미 등록된 `spark-decision`과 `spark-delta`가 모두 중지 상태이고 관련 파드가 없어야 한다. CD는 Argo CD의 디렉터리 원본을 같은 경로의 Kustomize 원본으로 전환해 앱별로 한 리소스만 렌더링한다. 이미지 외 명세 차이가 있으면 동기화를 차단한다. 실패 시 역순으로 이전 원본과 리비전을 복원하며, 실행 시작이나 설정 변경으로 복구가 불가능하면 잠금을 유지한다. `verified-suspended`는 중지 상태에서의 이미지 확인만 의미한다. 실제 실행 전환과 체크포인트 검증은 별도 절차로 진행한다.
 
+기존 `spark`·`spark-nov-full`은 `spark-decision-operator`, `delta`는 `delta-loader-operator`와 대조한다. 배포와 복구 시 동기화 직전과 완료 후에도 확인한다. 해당 SparkApplication이 없거나 안전하게 중지돼 있고, 종료되지 않은 관련 파드가 없으며, 기존 Deployment의 목표 복제 수가 1이어야 한다. CRD 미설치·목록 조회 실패·권한 부족은 안전 확인 실패로 처리한다. CD 계정에는 default 네임스페이스의 SparkApplication과 Pod 목록 조회, Deployment 조회 권한이 필요하다.
+
+이 검사는 Jenkins CD 경로에 적용된다. 수동 전환은 배포와 동시에 진행하지 않는다. 중지 해제, 복제 수 변경, 데이터·체크포인트 이동은 수행하지 않는다.
+
 ## 배포 설정 검사
 
 체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.

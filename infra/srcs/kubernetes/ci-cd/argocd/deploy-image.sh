@@ -62,6 +62,7 @@ sync_stream() {
     remote "argocd app patch $app --type json --patch '$patch'"
     # An override is not a rollout. Automatic sync must remain disabled.
     stream_check ready
+    case "$app" in spark|spark-nov-full|delta) checkpoint pre-sync ;; esac
     remote "argocd app sync $app --revision $revision $resources --timeout 300 && argocd app wait $app --operation --sync --health --timeout 300"
     stream_check after
 }
@@ -109,11 +110,11 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     release plan > "$work/stream-plan"
-    for app do
+    for app in "$@"; do
         if [ "$app" = airflow ]; then wait_idle; fi
     done
     # A single invalid Application must stop the entire batch before its first write.
-    for app do
+    for app in "$@"; do
         remote "argocd app get $app --refresh -o json" > "$work/$app.json"
         release patch --app "$app" < "$work/$app.json" > "$work/$app.patch"
         if stream_target; then stream_check before; fi
@@ -123,7 +124,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
         fi
         checkpoint save
     done
-    for app do
+    for app in "$@"; do
         checkpoint start
         echo "Sync $app at $revision"
         patch=$(cat "$work/$app.patch")

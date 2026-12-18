@@ -128,6 +128,78 @@ class OperatorCD(unittest.TestCase):
                                 status=dict(phase='Running'))]}]), self.assertRaisesRegex(RuntimeError, 'pod'):
             op.idle(cd, 'spark-delta')
 
+    def legacy(self, app='spark', *, pods=(), replicas=1, missing=False):
+        def read(kind, *args):
+            if kind == 'pods':
+                return {'items': list(pods)}
+            if kind == 'deployment':
+                self.assertEqual(args[0], 'delta-loader' if app == 'delta' else 'spark-decision')
+                return dict(metadata={}, spec=dict(replicas=replicas))
+            self.assertEqual(kind, 'sparkapplications.sparkoperator.k8s.io')
+            return {'items': [] if missing else list(self.live.values())}
+        with patch.object(cd, 'get', side_effect=read):
+            op.legacy_guard(cd, app)
+
+    def test_profiles_and_independent_cutover(self):
+        self.live['spark-decision-operator']['spec']['suspend'] = False
+        for app in ('spark', 'spark-nov-full'):
+            with self.assertRaisesRegex(RuntimeError, 'suspended'):
+                self.legacy(app)
+        self.legacy('delta')
+        self.legacy(missing=True)
+        with self.assertRaisesRegex(RuntimeError, 'disabled'):
+            self.legacy(missing=True, replicas=0)
+
+    def test_orphan_after_operator_removal(self):
+        for meta in [dict(name='spark-decision-operator-driver'),
+                     dict(name='executor', labels={op.GROUP + '/app-name': 'spark-decision-operator'}),
+                     dict(name='driver', ownerReferences=[dict(kind=op.KIND, name='spark-decision-operator')])]:
+            pod = dict(metadata=meta, status=dict(phase='Pending'))
+            with self.assertRaisesRegex(RuntimeError, 'pod'):
+                self.legacy(missing=True, pods=[pod])
+            pod['status']['phase'] = 'Succeeded'
+            self.legacy(missing=True, pods=[pod])
+
+    def test_operator_transition(self):
+        live = self.live['delta-loader-operator']
+        for state in ('SUBMITTED', 'RUNNING', 'PENDING_RERUN', 'UNKNOWN'):
+            live['status'] = dict(applicationState=dict(state=state))
+            with self.assertRaisesRegex(RuntimeError, 'suspended'):
+                self.legacy('delta')
+        live['status'] = dict(executorState={'executor': 'RUNNING'})
+        with self.assertRaisesRegex(RuntimeError, 'suspended'):
+            self.legacy('delta')
+        live['status'] = {}
+        live['metadata']['deletionTimestamp'] = 'now'
+        with self.assertRaisesRegex(RuntimeError, 'suspended'):
+            self.legacy('delta')
+
+    def test_missing_access_blocks_only_legacy_spark(self):
+        with patch.object(cd, 'get', side_effect=RuntimeError('forbidden')) as read:
+            for app in ('redis-consumer', 'feedback-bronze-1216', 'frontend'):
+                op.legacy_guard(cd, app)
+            read.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'forbidden'):
+                op.legacy_guard(cd, 'delta')
+
+    def test_guard_rechecked_before_sync(self):
+        (self.root / 'stream-plan').write_text(json.dumps(dict(
+            applications={'spark': dict(action='guarded', images={})})))
+        (self.root / 'spark.json').write_text('{}')
+        with patch.object(op, 'legacy_guard', side_effect=[None, RuntimeError('cutover')]) as guard:
+            cd.hook(self.root, 'start', 'spark', self.root)
+            with self.assertRaisesRegex(RuntimeError, 'cutover'):
+                cd.hook(self.root, 'pre-sync', 'spark', self.root)
+            self.assertEqual(guard.call_count, 2)
+
+    def test_approved_recovery_cannot_restart_legacy(self):
+        approved = json.dumps({'delta': [SHA, 'c'*40]})
+        with patch.object(cd.os, 'environ', {'CD_RECOVERY_PAIRS': approved}), \
+                patch.object(op, 'legacy_guard', side_effect=RuntimeError('cutover')), \
+                patch.object(cd, 'remote') as remote, self.assertRaisesRegex(RuntimeError, 'cutover'):
+            cd.restore('delta', {'revision': 'c'*40}, 'owner', self.root, SHA)
+        remote.assert_not_called()
+
     def test_success(self):
         self.run_batch()
         self.assertEqual(self.calls, [(app, SHA) for app in self.items])

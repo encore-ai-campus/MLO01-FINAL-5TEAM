@@ -56,21 +56,49 @@ def application(cd, app):
     return current
 
 
+# One stage may move to the Operator before the other.
+LEGACY = {'spark': 'spark-decision', 'spark-nov-full': 'spark-decision', 'delta': 'spark-delta'}
+
+
+def legacy_guard(cd, app):
+    if app not in LEGACY:
+        return
+    name = ci.APPS[LEGACY[app]][1]
+    # A successful empty list is distinct from an inaccessible API or malformed output.
+    items = cd.get('sparkapplications.' + GROUP)['items']
+    matches = [obj for obj in items if obj['metadata']['name'] == name]
+    cd.need(len(matches) <= 1, 'ambiguous SparkApplication')
+    check_idle(cd, name, matches[0] if matches else None)
+    deployment = name.removesuffix('-operator')
+    live = cd.get('deployment', deployment)
+    cd.need(live['spec']['replicas'] == 1 and not live['metadata'].get('deletionTimestamp')
+            and not live['spec'].get('paused'), 'legacy writer disabled or transitioning')
+
+
 def idle(cd, app):
     _, name = ci.APPS[app]
     live = cd.get('sparkapplications.' + GROUP, name)
-    state = live.get('status', {})
-    cd.need(live['metadata']['name'] == name and live['metadata']['namespace'] == 'default'
-            and live['spec']['suspend'] is True and not live['metadata'].get('deletionTimestamp')
-            and state.get('applicationState', {}).get('state', '') in ('', 'SUSPENDED', 'COMPLETED')
-            and not any(v in ('RUNNING', 'PENDING') for v in state.get('executorState', {}).values()),
-            'SparkApplication is not safely suspended')
+    check_idle(cd, name, live)
+    return live
+
+
+def check_idle(cd, name, live):
+    if live is not None:
+        state = live.get('status', {})
+        cd.need(live['metadata']['name'] == name and live['metadata']['namespace'] == 'default'
+                and live['spec']['suspend'] is True and not live['metadata'].get('deletionTimestamp')
+                and state.get('applicationState', {}).get('state', '') in ('', 'SUSPENDED', 'COMPLETED')
+                and all(v in ('COMPLETED', 'FAILED', 'SUCCEEDED')
+                        for v in state.get('executorState', {}).values()),
+                'SparkApplication is not safely suspended')
+    # Check even after deletion. Drivers and executors can outlive their owner.
     for pod in cd.get('pods')['items']:
         meta = pod['metadata']
-        if (meta['name'].startswith(name + '-') or meta.get('labels', {}).get('sparkoperator.k8s.io/app-name') == name
-                or any(r['uid'] == live['metadata']['uid'] for r in meta.get('ownerReferences', []))):
+        if (meta['name'].startswith(name + '-') or meta.get('labels', {}).get(GROUP + '/app-name') == name
+                or any((r.get('kind') == KIND and r.get('name') == name)
+                       or (live is not None and r['uid'] == live['metadata']['uid'])
+                       for r in meta.get('ownerReferences', []))):
             cd.need(pod['status']['phase'] in ('Failed', 'Succeeded'), 'Operator pod still active')
-    return live
 
 
 def baseline(cd, app, item):
