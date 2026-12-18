@@ -82,7 +82,7 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 [설계](../architecture/345-web-failover.md) 기준이며 배포와 [재시험](../verification/worker-failover.md)은 아직 남아 있습니다. 기존 frontend·backend ClusterIP를 유지합니다. Airflow와 예측 워커는 기존 backend를 사용합니다.
 
 1. 배포 전 세 구성의 기존 리비전과 복제본 수를 기록합니다. 프론트와 백엔드가 각각 서로 다른 워커에 있고 남은 워커에 대체 파드를 띄울 자원이 있는지 확인합니다.
-2. 두 Deployment에 `node.kubernetes.io/not-ready`와 `node.kubernetes.io/unreachable` 각각의 `NoExecute` toleration이 `tolerationSeconds: 30`으로 반영됐는지 확인합니다. 현재 초안에는 이 설정이 빠져 있습니다. 다른 파드의 퇴거 대기는 유지합니다.
+2. 두 Deployment에 `node.kubernetes.io/not-ready`와 `node.kubernetes.io/unreachable` 각각의 `NoExecute` toleration이 `tolerationSeconds: 30`으로 반영됐는지 확인합니다. 다른 파드의 퇴거 대기는 유지합니다.
 3. `infra/`에서 각 디렉터리를 `kubectl kustomize srcs/kubernetes/<디렉터리>`로 렌더링합니다. Envoy DNS 이름은 default 네임스페이스를 사용하므로 대상과 일치해야 합니다. 승인 후 backend → frontend → cloudflared 순으로 단계별 적용하고 Ready와 실제 추천 응답을 확인합니다. Envoy 설정을 포함하려면 각 디렉터리에 `apply -k`를 사용합니다.
 4. [터널 Envoy](../../srcs/kubernetes/cloudflared/config/envoy.yaml)는 로컬 8080에서 frontend-headless의 8080으로, [프론트 Envoy](../../srcs/kubernetes/frontend/config/envoy.yaml)는 로컬 8081에서 backend-headless의 8000으로 전달합니다. 두 구간 모두 1초 간격으로 검사하고 연속 실패 3회에 제외, 성공 2회에 복귀시킵니다.
 5. 아래 재시도 정책과 렌더링한 설정을 대조합니다. 재전송이 허용되는 상황과 금지되는 상황을 각각 시험합니다.
@@ -98,7 +98,7 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 | 터널 → 프론트 주문·장바구니·로그인 POST | 재시도 | 재전송 금지 | 추천 GET 제한을 적용하지 않음 |
 | Django → FastAPI `POST /internal/recommendations`, `POST /internal/recommendations/detail` | 재시도 | 재전송 금지 | 5초 |
 
-**배포 전 확인 사항** — 현재 YAML 초안에는 추천 GET과 내부 추천 POST의 `connect-failure` 재시도만 있습니다. 추천 GET의 `per_try_timeout: 3s`와 주문·장바구니·로그인 POST의 연결 실패 재시도는 미반영입니다. 그 밖의 경로에는 일괄 재시도를 추가하지 않습니다. 기존 backend Service를 직접 호출하는 Airflow와 구매 전환 예측 워커는 이 정책을 거치지 않습니다.
+**배포 전 확인 사항** — 추천 GET에만 `per_try_timeout: 3s`를 설정합니다. 터널의 POST 연결 실패 재시도는 `/store/login/`, `/api/cart/{add,update,remove,clear}/`, `/api/behavior/{cart,purchase}/`에 한정합니다. 내부 추천 POST 두 경로도 `connect-failure`만 허용합니다. 그 밖의 경로에는 일괄 재시도를 추가하지 않습니다. 기존 backend Service를 직접 호출하는 Airflow와 구매 전환 예측 워커는 이 정책을 거치지 않습니다.
 
 외부 6.8초에는 내부 호출 시간도 포함됩니다. HTTP 503 응답은 이 정책의 재시도 대상이 아닙니다. [설계 근거](../architecture/345-web-failover.md)와 [시험 절차](../verification/worker-failover.md)를 참고합니다.
 
