@@ -146,6 +146,90 @@ class CutoffInputsTests(unittest.TestCase):
             from ml.retraining.cutoff_inputs import per_cutoff
             self.assertFalse(per_cutoff(common))
 
+    def short_source(self):
+        common, sources, objects = self.request(raw=True)
+        # Put recommendation first and keep its checksum valid despite an unreadable request.
+        common["models"] = dict(reversed(common["models"].items()))
+        path = self.root / "anonymous.jsonl"
+        path.write_bytes(b'{"user_id":null}\n')
+        sources["rec_model"]["requests"] = ref(path)
+        conversion = sources["conversion_model"]
+        metadata = Path(conversion["worker_inputs"]["snapshot"]) / "snapshot.json"
+        write_json(metadata, {**read_json(metadata), "complete_before_utc": "2019-10-01T01:00:00Z"})
+        conversion["export_sha256"][metadata.name] = digest(metadata)
+        return common, sources, objects
+
+    def test_short_range_blocks_automatic_preparation_and_direct_quality_before_requests(self):
+        common, sources, objects = self.short_source()
+        reason = "Insufficient replay coverage.*2019-10-01.*2019-10-30"
+        with patch("ml.retraining.recommendation_inputs.FrozenRecommendationInputs.requests",
+                   side_effect=AssertionError("Must not parse request rows")):
+            with self.assertRaisesRegex(ValueError, reason):
+                prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+            folder = self.output / common["run_id"] / "inputs"
+            direct = dict(common, input_mode=MODE, input_manifests={m: ref(folder / (m + ".json")) for m in MODELS})
+            with self.assertRaisesRegex(ValueError, reason):
+                load_quality_audit(objects, "fixture", direct)
+            self.assertFalse((folder / "request.json").exists())
+            self.assertFalse((folder / "check.json").exists())
+        self.train.assert_not_called()
+
+    def test_short_range_does_not_mask_changed_request_bytes(self):
+        common, sources, objects = self.short_source()
+        Path(sources["rec_model"]["requests"]["path"]).write_bytes(b"{}\n")
+        with self.assertRaisesRegex(ValueError, "changed worker input|checksum"):
+            prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+
+    def test_short_range_does_not_mask_changed_snapshot_bytes(self):
+        common, sources, objects = self.short_source()
+        folder = Path(sources["conversion_model"]["worker_inputs"]["snapshot"])
+        (folder / "truth.jsonl").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "pinned snapshot"):
+            prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+
+    def test_short_range_does_not_mask_changed_sample(self):
+        common, sources, objects = self.short_source()
+        (self.root / "shared.txt").write_bytes(b"1\n")
+        with self.assertRaisesRegex(ValueError, "user count|checksum"):
+            prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+
+    def test_exact_coverage_still_requires_a_successful_input_check(self):
+        common = self.request()
+        common.pop("input_check")
+        path = Path(common["input_manifests"]["conversion_model"]["path"])
+        spec = read_json(path)
+        meta = Path(spec["worker_inputs"]["snapshot"]) / "snapshot.json"
+        write_json(meta, {**read_json(meta), "complete_before_utc": spec["evaluation_period_utc"][1]})
+        spec["export_sha256"][meta.name] = digest(meta)
+        write_json(path, spec)
+        common["input_manifests"]["conversion_model"] = ref(path)
+        with self.assertRaisesRegex(ValueError, "absolute input path|input check"):
+            load_quality_audit(Mock(), "unused", common)
+
+    def test_short_range_does_not_mask_wrong_source_identity(self):
+        common, sources, objects = self.short_source()
+        purchase = sources["conversion_model"]
+        meta = Path(purchase["worker_inputs"]["snapshot"]) / "snapshot.json"
+        write_json(meta, {**read_json(meta), "snapshot_id": "unrelated"})
+        purchase["export_sha256"][meta.name] = digest(meta)
+        with self.assertRaisesRegex(ValueError, "Invalid replay snapshot"):
+            prepare_cutoff_request(common, sources, objects, "fixture", targets=self.targets)
+
+    def test_separate_evaluation_does_not_use_training_end_as_evaluation_coverage(self):
+        common = self.request()
+        common.pop("input_check")
+        ref_key = common["input_manifests"]["conversion_model"]
+        path = Path(ref_key["path"])
+        spec = read_json(path)
+        meta = Path(spec["worker_inputs"]["snapshot"]) / "snapshot.json"
+        write_json(meta, {**read_json(meta), "complete_before_utc": common["cutoff_utc"]})
+        spec["export_sha256"][meta.name] = digest(meta)
+        spec["evaluation_snapshot"] = {"snapshot_id": "monthly"}
+        write_json(path, spec)
+        common["input_manifests"]["conversion_model"] = ref(path)
+        with self.assertRaisesRegex(ValueError, "absolute input path|input check"):
+            load_quality_audit(Mock(), "unused", common)
+
     def test_insufficient_truth_blocks_both_models_before_request(self):
         common, sources, objects = self.request(raw=True)
         for field in ("conversion_sessions_per_label", "rec_purchase_requests"):

@@ -130,6 +130,59 @@ def verify_attempt(request, audit):
         raise ValueError("Quality audit attempt differs from the replay request")
 
 
+def _check_replay_coverage(request, specs):
+    """Explain a short shared export before either adapter parses its rows. Never grant a pass."""
+    from ml.conversion_model.storage import read_json
+    from ml.conversion_model.workflows.train_october import SNAPSHOT_FILES
+    from ml.retraining.steps import utc, validate_quality_audit
+    from scripts.team_sample_manifest import load_samples
+
+    purchase = specs["conversion_model"]
+    if "evaluation_snapshot" in purchase:
+        # The training snapshot deliberately stops at the cutoff. The purchase
+        # adapter checks the separate evaluation export and its own audit.
+        return
+    inputs = purchase["worker_inputs"]
+    folder = scoped_path(inputs["snapshot"])
+    snapshot = {"path": str(folder / "snapshot.json"), "sha256": purchase["export_sha256"]["snapshot.json"]}
+    meta = read_json(verified_file(snapshot))
+    start, end = conversion_window(request["cutoff_utc"], purchase["evaluation_period_utc"])
+    complete = utc(meta["complete_before_utc"])
+    if complete >= end:
+        return
+
+    # Do not report a coverage failure for mismatched evidence. The common gate
+    # has already checked both manifest hashes, identities and nested path scope.
+    audit = purchase["quality_audit"]
+    validate_quality_audit(audit, request["run_id"], request["snapshot_id"])
+    if (meta.get("snapshot_id") != request["snapshot_id"]
+            or meta.get("replay_run_id", request["replay_run_id"]) != request["replay_run_id"]
+            or delta_versions(meta) != delta_versions(request) or delta_versions(audit) != delta_versions(request)
+            or utc(meta["observation_start_utc"]) >= complete):
+        raise ValueError("Invalid replay snapshot or audit for coverage check")
+    if {name: digest(folder / name) for name in SNAPSHOT_FILES} != purchase["export_sha256"]:
+        raise ValueError("Team export differs from pinned snapshot")
+    verified_file(inputs["team_labels"])
+    if "confirmations" in inputs:
+        verified_file(inputs["confirmations"])
+    sample = load_samples(verified_file(inputs["samples"]))[200]
+    rec = specs["rec_model"]
+    root = artifact_path(request["input_manifests"]["rec_model"]).parent
+
+    def checked_rec_file(ref):
+        return verified_file({**ref, "path": str(root / ref["path"])})
+
+    rec_sample = load_samples(checked_rec_file(rec["sample_manifest"]))[200]
+    if (sample.version != request["sample_version"] or sample != rec_sample
+            or meta.get("sample", sample.identity()) != sample.identity()):
+        raise ValueError("Different replay sample for coverage check")
+    checked_rec_file(rec["events"])
+    checked_rec_file(rec["requests"])
+    raise ValueError(f"Insufficient replay coverage: complete_before_utc={complete.isoformat()}, "
+                     f"purchase evaluation requires [{start.isoformat()}, {end.isoformat()}); "
+                     "no successful paired input check")
+
+
 def _identity(request, *, service_model=None):
     from ml.retraining.model_inputs import checked_manifest
     refs = request.get("input_manifests")
@@ -171,6 +224,8 @@ def _identity(request, *, service_model=None):
         if "performance_input" in original or "performance_input" in request:
             from ml.retraining.performance_start import verify_pinned_request
             verify_pinned_request(request, original, specs["rec_model"])
+        if "models" in request and "input_check" not in request:
+            _check_replay_coverage(request, specs)
     return {key: request[key] for key in (*IDENTITY, "audit_attempt", "input_manifests")}
 
 
