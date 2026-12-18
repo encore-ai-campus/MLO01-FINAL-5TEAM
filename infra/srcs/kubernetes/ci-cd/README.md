@@ -71,6 +71,13 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 하나의 이미지를 공유해도 `frontend`와 `cart-worker`는 따로 관리한다. `airflow`와 `airflow-worker-release`도 분리한다. 템플릿의 성공은 다음 작업에 사용할 이미지 검증을 의미한다. 설정만 배포한 경우 CD 커밋은 배포 설정의 리비전이고 digest는 실제 확인한 이미지 기준이다. CI는 게시 성공 시점에 기록하므로 이후 CD 호출이 실패해도 게시 이력은 유지한다. 기존 변경 감지 기준인 `GIT_PREVIOUS_SUCCESSFUL_COMMIT`은 그대로 사용한다.
 
+### 성공 버전 수동 선택
+
+두 작업 모두 `*/dev` 전체 이력을 체크아웃하고 [서비스 목록](dispatcher/services.yaml)의 배포 대상 하나를 입력한다. 예를 들어 장바구니는 `cart-worker`, 학습 파드는 `airflow-worker-release`를 쓴다. Jenkins의 `admin`이 직접 실행한다. 성공 기록이 없거나 해당 커밋이 현재 dev 이력에 없으면 중단한다.
+
+- **재빌드** — 별도 잡 `team5-rebuild`에 [재빌드 Jenkinsfile](dispatcher/rebuild/Jenkinsfile)을 지정하고 `SERVICE`를 입력한다. [읽기 전용 에이전트](dispatcher/rebuild/agent.yaml)가 CI 성공 커밋을 추출한다. 임시 Docker에서 해당 소스를 빌드하고 이미지 실행 검사를 수행한다. 원래 게시한 digest와 새 로컬 이미지 ID는 서로 다른 값이다. `rebuild.json`과 `local-image-id`만 보관하고 이미지는 파드 종료 시 사라진다. 전체 CI 재실행, 게시, 배포 및 성공 기록 갱신은 하지 않는다.
+- **재배포** — 기존 `team5-cd`에서 `CD_REDEPLOY_ENABLED=true`를 별도로 허용하고 `CANDIDATE_JSON`을 비운 채 `REDEPLOY_SERVICE`를 입력한다. `CD_APPLY_ENABLED`가 꺼져 있으면 계획만 만든다. [버전 선택기](dispatcher/recovery.py)가 마지막 CD 성공 기록의 SHA 태그와 digest를 재확인한다. 현재 dev 설정으로 해당 Application을 동기화하므로 공유 설정 변경도 반영될 수 있다. Git 전체를 이전 시점으로 되돌리거나 이미 같은 이미지의 파드를 강제로 재시작하지 않는다. 기존 스트리밍 보호와 재학습 검사를 유지한다. 성공 시 CD 커밋은 이번 설정 리비전으로 갱신한다.
+
 운영 준비 시 `k8s-02`에서 UID·GID 1000이 쓸 수 있도록 `/var/lib/team5-ci-success`와 `/var/lib/team5-cd-success`를 각각 준비한다. [전용 PV·PVC](dispatcher/success-volumes.yaml)를 별도로 등록하고 두 PVC가 Bound인지 확인한 후 통합 잡을 사용한다. 로컬 볼륨은 노드에 종속되며 Jenkins 홈과 분리된다. CI는 게시 결과 수집 파드에만 CI 볼륨을 연결한다. [CD 에이전트](dispatcher/cd-agent.yaml)는 계획 단계부터 CD 볼륨이 필요하다.
 
 기존 빌드를 소급해서 채우지 않는다. 첫 성공 전에는 해당 서비스 기록이 없다. 파일이 손상되거나 빌드 번호가 이전 기록보다 작거나 같으면 덮어쓰지 않는다. 잡 재생성 시 빌드 번호를 보존해야 한다. CD가 성공한 직후 저장에 실패하면 이전 기록과 실제 배포가 다를 수 있다. 이때 `deployment.jsonl`과 실제 이미지 digest를 대조하고 원인을 해결한 뒤 다시 검증한다.

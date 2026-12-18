@@ -4,6 +4,6 @@
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) |
 | 시그니처 | `pipeline` |
-| 파라미터 | CANDIDATE_JSON, CD_APPLY_ENABLED, BUILD_NUMBER |
-| 호출 | release.py, success.py preflight, rollout.py, success.py cd |
-| 기능 | 배포 전 기록 저장소를 확인하고 검증을 마친 후 서비스별 배포 성공 기록을 저장한다. |
+| 파라미터 | CANDIDATE_JSON, REDEPLOY_SERVICE, CD_REDEPLOY_ENABLED, CD_APPLY_ENABLED, BUILD_NUMBER |
+| 호출 | recovery.py redeploy, release.py, success.py preflight, rollout.py, success.py cd |
+| 기능 | CI 후보와 관리자의 수동 재배포를 구분하고 배포 검증 후 성공 이력을 저장한다. |

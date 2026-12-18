@@ -11,6 +11,10 @@
 | 서비스별 성공 이력 회귀 검사 | [test_success.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_success.py.md) |
 | Jenkins CD 영속 기록 에이전트 | [cd-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/cd-agent.yaml.md) |
 | CI·CD 성공 기록 전용 볼륨 | [success-volumes.yaml](../../srcs/kubernetes/ci-cd/dispatcher/success-volumes.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/success-volumes.yaml.md) |
+| 서비스별 복구 버전 선택 | [recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/recovery.py.md) |
+| 성공 버전 선택 회귀 검사 | [test_recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery.py.md) |
+| 수동 재빌드 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile.md) |
+| 재빌드 기록 조회 파드 | [agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/rebuild/agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/rebuild/agent.yaml.md) |
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
 | 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |

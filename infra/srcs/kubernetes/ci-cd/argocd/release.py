@@ -76,6 +76,13 @@ def load_rules():
 
 
 def build_plan(candidate, *, feedback, profile='spark', streams=False):
+    redeploy = None
+    target = os.environ.get('REDEPLOY_SERVICE')
+    if target or 'redeploy' in candidate:
+        sys.path.insert(0, str(HERE.parent / 'dispatcher'))
+        import recovery
+        redeploy = recovery.validate(candidate, target, os.environ.get('CD_REDEPLOY_ENABLED') == 'true',
+                                      recovery.success.ROOT, ROOT)
     sha = candidate['commit']
     if (type(candidate['schema']) is not int or candidate['schema'] != 1
             or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
@@ -83,6 +90,10 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
     rules = load_rules()
     roles = {v['image']: v for v in rules['pipelines'].values()}
     selected = {}
+    if redeploy:
+        if target == 'feedback-bronze-1216' and not feedback:
+            raise ValueError('missing feedback Deployment')
+        selected[APP.get(target, target)] = {target: redeploy['image']}
     for role, entry in candidate['images'].items():
         spec = roles[role]
         targets = list(spec['targets'])
@@ -129,6 +140,10 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
                       'path': PATHS.get(name, name),
                       'template_only': name in TEMPLATES}
     result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
+    if redeploy:
+        if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):
+            raise ValueError('Service disabled or inactive Spark profile')
+        result['redeploy'] = redeploy
     if profile == 'operator' and streams and 'spark-stream' in candidate['images']:
         import operator_cd
         result['suspended_operator'] = operator_cd.plan(candidate)

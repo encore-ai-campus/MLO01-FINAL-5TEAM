@@ -54,6 +54,12 @@ def deployed(candidate, plan, events):
     expected = published(candidate)
     selected = {app: item for app, item in plan['applications'].items()
                 if item['action'] in ('sync', 'guarded')}
+    if 'redeploy' in candidate:
+        record = candidate['redeploy']
+        expected = {record['target']: record}
+        require(plan.get('redeploy') == record and len(selected) == 1 and not candidate['images']
+                and next(iter(selected.values()))['images'] == {record['target']: record['image']},
+                'Redeployment plan mismatch')
     if not selected:
         return {}
     require(events and events[0]['event'] == 'candidate' and events[0]['revision'] == commit,
@@ -119,13 +125,17 @@ def update(root, phase, build, changes):
         return data
 
 
+def require_mount():
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=['ci', 'cd', 'preflight'])
     args = parser.parse_args()
     phase = args.phase if args.phase == 'ci' else 'cd'
-    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
-    require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')
+    require_mount()
     build = int(os.environ['BUILD_NUMBER'])
     if args.phase == 'preflight':
         update(ROOT, phase, build, {})
