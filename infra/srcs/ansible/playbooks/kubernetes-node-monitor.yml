@@ -87,7 +87,7 @@
   any_errors_fatal: true
   vars:
     controller_path: /etc/kubernetes/manifests/kube-controller-manager.yaml
-    monitor_flags: ['--node-monitor-grace-period=15s', '--node-monitor-period=2s']
+    monitor_flags: ['--node-monitor-grace-period=35s', '--node-monitor-period=2s']
     monitor_flag_pattern: '^--node-monitor-(grace-period|period)='
   tasks:
     - name: Read the controller manager static Pod manifest
