@@ -11,6 +11,26 @@ spec:
       labels:
         app: frontend
     spec:
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: frontend
+          matchLabelKeys:
+            - pod-template-hash
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
@@ -52,7 +72,7 @@ spec:
                 name: frontend-env
           env:
             - name: RECOMMENDATION_API_HOST
-              value: backend:80
+              value: 127.0.0.1:8081
             - name: DATA06_INTEREST_STORAGE_FORMAT
               value: compressed
           volumeMounts:
@@ -70,7 +90,39 @@ spec:
               httpHeaders:
                 - name: Host
                   value: localhost
+        - name: envoy
+          image: envoyproxy/envoy:v1.40.2@sha256:49d3e8b6246d1a804acffaebe42f2799edc77b77a37a97709ef742af90b6d223
+          args: ["-c", "/etc/team5/envoy.yaml", "--concurrency", "1"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 101
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  exec 3<>/dev/tcp/127.0.0.1/9901
+                  printf 'GET /ready HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3
+                  read -r protocol status rest <&3
+                  test "$status" = 200
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/team5
+              readOnly: true
       volumes:
+        - name: envoy-config
+          configMap:
+            name: frontend-envoy
         - name: recommendation-token
           secret:
             secretName: recommendation-token

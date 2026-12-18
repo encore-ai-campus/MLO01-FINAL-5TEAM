@@ -14,15 +14,46 @@ spec:
       labels:
         app: cloudflared
     spec:
-      enableServiceLinks: true
-      dnsPolicy: None
-      dnsConfig:
-        nameservers: ["1.1.1.1", "8.8.8.8"]
+      enableServiceLinks: false
+      dnsPolicy: ClusterFirst
       containers:
         - name: cloudflared
-          image: cloudflare/cloudflared:2026.11.2
+          image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
           args:
             - tunnel
             - --no-autoupdate
             - --url
-            - http://$(FRONTEND_SERVICE_HOST):$(FRONTEND_SERVICE_PORT)
+            - http://127.0.0.1:8080
+        - name: envoy
+          image: envoyproxy/envoy:v1.40.2@sha256:49d3e8b6246d1a804acffaebe42f2799edc77b77a37a97709ef742af90b6d223
+          args: ["-c", "/etc/team5/envoy.yaml", "--concurrency", "1"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 101
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  exec 3<>/dev/tcp/127.0.0.1/9901
+                  printf 'GET /ready HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3
+                  read -r protocol status rest <&3
+                  test "$status" = 200
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/team5
+              readOnly: true
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: cloudflared-envoy
