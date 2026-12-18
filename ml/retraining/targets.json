@@ -1,5 +1,6 @@
 {
   "source": "docs/WBS.xlsx · 목표·예산",
+  "T-DRIFT-01": {"baseline_ndcg": 0.342398, "drop_fraction": 0.1, "period_seconds": 259200, "minimum_requests": 500, "consecutive": 2},
   "T-RET-02": {"rec_purchase_requests": 100, "conversion_sessions_per_label": 100},
   "T-RET-03": {"maximum_drop": 0},
   "T-RET-04": {"min_ap_gain": 0.01, "max_brier_increase": 0},
