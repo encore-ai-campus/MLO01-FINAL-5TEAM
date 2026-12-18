@@ -49,6 +49,16 @@ def delta_versions(record, *, source="Training input"):
     return tables
 
 
+def validate_quality_audit(audit, run_id, snapshot_id):
+    if not isinstance(audit, dict) or audit.get("snapshot_id") != snapshot_id or audit.get("run_id") != run_id:
+        raise ValueError("Quality audit belongs to a different run or snapshot")
+    if (audit.get("status") != "pass" or audit.get("downstream_allowed") is not True
+            or type(audit.get("evaluated_checks")) is not int or audit["evaluated_checks"] < 1
+            or type(audit.get("passed_checks")) is not int or audit["passed_checks"] != audit["evaluated_checks"]
+            or type(audit.get("failed_checks")) is not int or audit["failed_checks"] != 0):
+        raise ValueError("Quality audit missing, failed or incomplete")
+
+
 def run_inputs(request, audit, targets):
     """Pin the replay cutoff and the evaluated Delta snapshot for all downstream tasks."""
     if not isinstance(request.get("run_id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]+", request["run_id"]):
@@ -58,13 +68,7 @@ def run_inputs(request, audit, targets):
         raise ValueError("Missing run, snapshot or model")
     cutoff = utc(request["cutoff_utc"])
     development_window(utc("2019-01-01T00:00:00Z"), cutoff)
-    if audit.get("snapshot_id") != request["snapshot_id"] or audit.get("run_id") != request["run_id"]:
-        raise ValueError("Quality audit belongs to a different run or snapshot")
-    if (audit.get("status") != "pass" or audit.get("downstream_allowed") is not True
-            or type(audit.get("evaluated_checks")) is not int or audit["evaluated_checks"] < 1
-            or type(audit.get("passed_checks")) is not int or audit["passed_checks"] != audit["evaluated_checks"]
-            or type(audit.get("failed_checks")) is not int or audit["failed_checks"] != 0):
-        raise ValueError("Quality audit missing, failed or incomplete")
+    validate_quality_audit(audit, request["run_id"], request["snapshot_id"])
     if request.get("input_format") is not None:
         from ml.retraining.parquet_quality import gate_audit
         checked = gate_audit(request)
