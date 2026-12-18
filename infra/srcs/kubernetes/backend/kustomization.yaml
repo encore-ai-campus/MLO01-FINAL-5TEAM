@@ -7,6 +7,7 @@ resources:
   - hpa.yaml
   - ranking-selection.yaml
   - pdb.yaml
+  - service-headless.yaml
 
 # Only the legacy model uses this selection. New bundles include their own file.
 configMapGenerator:

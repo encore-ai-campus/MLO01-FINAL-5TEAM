@@ -36,7 +36,7 @@ FastAPI는 `web/recommendation_api`에서 빌드한 API 이미지를 사용합�
 
 프론트와 같은 네임스페이스에 다음 입력을 준비합니다.
 
-- `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django의 연결 주소는 프론트 Kustomize 설정에서 `backend:80`으로 설정합니다.
+- `recommendation-token` Secret의 `recommendation_token` 키에 비어 있지 않은 ASCII 토큰을 저장합니다. Django와 FastAPI는 같은 파일을 읽습니다. Django의 연결 주소는 프론트 Kustomize 설정의 `frontend-runtime`에서 관리합니다. Envoy 구성은 `127.0.0.1:8081`을 사용합니다.
 - `backend-env` Secret에 실제 `REC_FEATURE_REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS`, `CONVERSION_DATABASE_DSN`을 설정합니다. 추천 모델 묶음을 사용할 때는 `REC_BUNDLE_BUCKET`, `REC_CURRENT_KEY`, `REC_RELATION_DSN`을 함께 설정하고 객체 저장소 접근 권한을 제공합니다.
 - 구매 전환 모델은 RustFS의 current.json을 통해 불러옵니다. [백엔드 Kustomize 설정](../../srcs/kubernetes/backend/kustomization.yaml)에서 버킷, 객체 키, 엔드포인트, 갱신 주기와 기존 추천 모델용 판정 정보를 관리합니다. 기존 conversion-models PVC의 유지 여부는 별도로 판단합니다.
 
@@ -62,13 +62,40 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/frontend/`로 적용합니다. [프론트 Kustomize 설정](../../srcs/kubernetes/frontend/kustomization.yaml)의 화면 행동 모드와 압축 형식은 생성된 ConfigMap을 통해 전달됩니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
 
-[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(파드당 300m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
+[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(Envoy 포함 파드당 400m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
 ## 장바구니 워커 배포
 
 [장바구니 워커](../../srcs/kubernetes/cart-worker/deployment.yaml)는 Django 이미지와 `frontend-env` Secret을 사용합니다. DB 마이그레이션을 마친 뒤 프론트와 같은 네임스페이스에서 `infra/` 기준으로 `kubectl -n "$NS" apply -f srcs/kubernetes/cart-worker/`를 실행합니다. 워커는 PostgreSQL에 커밋된 장바구니 행동을 Redis에 반영하며 프론트 복제 수와 독립적으로 실행됩니다.
 
+## 워커 장애 대응 배포 계획 (#345)
+
+[설계](../architecture/345-web-failover.md) 기준이며 배포와 [재시험](../verification/worker-failover.md)은 아직 남아 있습니다. 기존 frontend·backend ClusterIP를 유지합니다. Airflow와 예측 워커는 기존 backend를 사용합니다.
+
+1. 배포 전 세 구성의 기존 리비전과 복제본 수를 기록합니다. 프론트와 백엔드가 각각 서로 다른 워커에 있고 남은 워커에 대체 파드를 띄울 자원이 있는지 확인합니다.
+2. 두 Deployment에 `node.kubernetes.io/not-ready`와 `node.kubernetes.io/unreachable` 각각의 `NoExecute` toleration이 `tolerationSeconds: 30`으로 반영됐는지 확인합니다. 다른 파드의 퇴거 대기는 유지합니다.
+3. `infra/`에서 각 디렉터리를 `kubectl kustomize srcs/kubernetes/<디렉터리>`로 렌더링합니다. Envoy DNS 이름은 default 네임스페이스를 사용하므로 대상과 일치해야 합니다. 승인 후 backend → frontend → cloudflared 순으로 단계별 적용하고 Ready와 실제 추천 응답을 확인합니다. Envoy 설정을 포함하려면 각 디렉터리에 `apply -k`를 사용합니다.
+4. [터널 Envoy](../../srcs/kubernetes/cloudflared/config/envoy.yaml)는 로컬 8080에서 frontend-headless의 8080으로, [프론트 Envoy](../../srcs/kubernetes/frontend/config/envoy.yaml)는 로컬 8081에서 backend-headless의 8000으로 전달합니다. 두 구간 모두 1초 간격으로 검사하고 연속 실패 3회에 제외, 성공 2회에 복귀시킵니다.
+5. 아래 재시도 정책과 렌더링한 설정을 대조합니다. 재전송이 허용되는 상황과 금지되는 상황을 각각 시험합니다.
+6. 문제가 생기면 이전 리비전의 터널 → 프론트 → 백엔드 순으로 설정과 Deployment를 함께 복원합니다. 기존 Service로 연결되는지, 공개 주소와 추천 응답이 정상인지 확인합니다.
+
+### Envoy 구간별 재시도 정책
+
+두 구간의 연결 제한은 1초입니다. 각 경로에서 최초 시도 외에 다른 정상 파드로 최대 한 번만 재시도합니다.
+
+| 호출 경로 | 연결 수립 전 실패 | 연결 후 응답 시간 초과 | 경로 전체 제한 |
+| --- | --- | --- | --- |
+| 터널 → 프론트 `GET /api/recommendations/` | 재시도 | 시도당 3초 동안 응답이 시작되지 않으면 재시도 | 6.8초 |
+| 터널 → 프론트 주문·장바구니·로그인 POST | 재시도 | 재전송 금지 | 추천 GET 제한을 적용하지 않음 |
+| Django → FastAPI `POST /internal/recommendations`, `POST /internal/recommendations/detail` | 재시도 | 재전송 금지 | 5초 |
+
+**배포 전 확인 사항** — 추천 GET에만 `per_try_timeout: 3s`를 설정합니다. 터널의 POST 연결 실패 재시도는 `/store/login/`, `/api/cart/{add,update,remove,clear}/`, `/api/behavior/{cart,purchase}/`에 한정합니다. 내부 추천 POST 두 경로도 `connect-failure`만 허용합니다. 그 밖의 경로에는 일괄 재시도를 추가하지 않습니다. 기존 backend Service를 직접 호출하는 Airflow와 구매 전환 예측 워커는 이 정책을 거치지 않습니다.
+
+외부 6.8초에는 내부 호출 시간도 포함됩니다. HTTP 503 응답은 이 정책의 재시도 대상이 아닙니다. [설계 근거](../architecture/345-web-failover.md)와 [시험 절차](../verification/worker-failover.md)를 참고합니다.
+
 ## 쇼핑몰 시연용 Quick Tunnel
+
+아래 절차는 Envoy 도입 전 리비전에 해당합니다. Envoy 구성은 위 배포 계획을 따릅니다.
 
 [프론트 Service](../../srcs/kubernetes/frontend/service.yaml)를 먼저 만들고 같은 네임스페이스에 [Quick Tunnel Deployment](../../srcs/kubernetes/cloudflared/deployment.yaml)를 적용합니다. 터널 파드는 외부 DNS로 Cloudflare 주소를 조회하고, Kubernetes가 환경변수로 전달한 `frontend` Service의 IP와 포트로 쇼핑몰 요청을 보냅니다. Service는 요청을 프론트 파드의 Nginx 포트 `8080`으로 전달합니다. 터널은 복제본 1개의 독립 Deployment입니다. 프론트 HPA가 파드를 늘릴 때도 터널은 하나입니다.
 

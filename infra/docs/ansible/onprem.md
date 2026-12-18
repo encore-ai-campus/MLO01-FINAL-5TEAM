@@ -97,3 +97,18 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes.yml -K
 마지막 단계에서 Calico와 CoreDNS의 준비 상태, 인벤토리 노드 5대의 `Ready`·내부 IP·역할·containerd 사용 여부를 확인합니다. 워커마다 표시하는 `allocatable_cpu`와 `allocatable_memory`는 Kubernetes가 파드에 할당할 수 있는 총량입니다. 재실행할 때는 기존 클러스터의 이름·주소·버전·네트워크 대역을 확인한 뒤 이미 가입한 노드를 건너뜁니다. [플레이북](../../srcs/ansible/playbooks/kubernetes.yml)
 
 노드 5대가 Ready이면 [쇼핑몰 배포](../kubernetes/serving.md)로 이어갑니다.
+
+## 노드 장애 감지 설정 (#345)
+
+**적용 전 확인** — [플레이북](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml)은 [설계](../architecture/345-web-failover.md)에 따라 장애 판단을 15초에서 35초로 변경하고 확인 주기를 2초로 유지합니다. 배포 후 실제 플래그가 `--node-monitor-grace-period=35s`, `--node-monitor-period=2s`인지 확인합니다.
+
+kubelet은 `nodeLeaseDurationSeconds: 20`으로 Lease를 약 5초마다 갱신하며 `nodeStatusUpdateFrequency`는 5초입니다. 노드 5대의 Lease 갱신과 Ready 상태를 확인합니다. 프론트·백엔드의 30초 퇴거 대기는 [각 Deployment](../kubernetes/serving.md)에서 관리합니다.
+
+클러스터 구축 후 점검 시간에 전체 노드를 대상으로 실행합니다. 변경이 있는 kubelet을 한 대씩 재시작하고 실제 설정과 Ready 상태를 확인한 뒤, 컨트롤 플레인의 장애 판단 설정을 적용합니다. 기존 노드 가입과 데이터는 유지됩니다. 실행 전에 관리 WSL에서 다음 구문을 검사할 수 있습니다.
+
+```bash
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes-node-monitor.yml --syntax-check
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kubernetes-node-monitor.yml -K
+```
+
+컨트롤 플레인 매니페스트의 첫 번째 롤백 사본은 `/etc/kubernetes/kube-controller-manager.before-node-monitor.yaml`에 저장됩니다. 롤백 또는 kubeadm 업그레이드 뒤에는 컨트롤 플레인 플래그와 다섯 노드의 실제 kubelet 설정을 다시 확인합니다. [측정 결과](../verification/worker-failover.md)

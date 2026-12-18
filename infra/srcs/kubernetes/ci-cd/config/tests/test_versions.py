@@ -31,6 +31,20 @@ class ImageTests(unittest.TestCase):
             with self.subTest(image=image), self.assertRaises(ValueError):
                 versions.validate_images('backend', {'containers': [{'name': 'fastapi', 'image': image}]})
 
+    def test_envoy_requires_official_repository_and_digest(self):
+        for name in ('frontend', 'cloudflared'):
+            spec = check.read(versions.K8S / name / 'deployment.yaml')['spec']['template']['spec']
+            original = 'envoyproxy/envoy:v1.40.2@sha256:' + 'a' * 64
+            spec['containers'] = [c for c in spec['containers'] if c['name'] != 'envoy']
+            envoy = {'name': 'envoy', 'image': original}
+            spec['containers'].append(envoy)
+            with self.subTest(app=name):
+                versions.validate_images(name, spec)
+                for invalid in (original.split('@')[0], original.replace('envoyproxy/', 'other/')):
+                    envoy['image'] = invalid
+                    with self.assertRaisesRegex(ValueError, f'{name}/envoy'):
+                        versions.validate_images(name, spec)
+
     def test_static_follows_web(self):
         spec = pod('frontend')
         spec['initContainers'][0]['image'] = IMAGE.replace('api-', 'web-')
@@ -186,6 +200,14 @@ class RenderTests(unittest.TestCase):
                     'resources': ['app'], 'images': [{'name': versions.REGISTRY, 'newTag': new.split(':')[1]}]
                 }), encoding='utf8')
                 spec = self.render(path)[name]['spec']['template']['spec']
-                refs = [c['image'] for c in spec.get('initContainers', []) + spec['containers']
-                        if c['name'] != 'nginx']
-                self.assertEqual(refs, [new] * (2 if name == 'frontend' else 1))
+                original = self.render(path / 'app')[name]['spec']['template']['spec']
+                def images(pod_spec):
+                    return {c['name']: c['image']
+                            for c in pod_spec.get('initContainers', []) + pod_spec['containers']}
+
+                expected = images(original)
+                targets = ('copy-static', 'django') if name == 'frontend' else ('fastapi',)
+                for container in targets:
+                    self.assertIn(container, expected)
+                    expected[container] = new
+                self.assertEqual(images(spec), expected)
