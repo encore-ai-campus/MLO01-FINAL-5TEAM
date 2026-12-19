@@ -513,6 +513,7 @@ def create_app(lifespan=serving_lifespan):
                 state.fallback_refresh = FallbackRefresh(
                     state.fallback, getattr(state, 'read_fallback_object', None),
                     live_publisher=os.getenv('REC_FALLBACK_LIVE_RUN_ID'),
+                    day_close_store=getattr(state, 'online_stores', {}).get(0),
                 )
                 state.fallback_refresh.start()
                 try:
