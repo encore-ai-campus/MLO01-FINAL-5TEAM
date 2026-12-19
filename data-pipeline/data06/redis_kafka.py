@@ -16,8 +16,8 @@ from session_lifecycle import DEFAULT_SAFETY_TTL_SECONDS, applied_boundary, clea
 
 
 def group_id(args, recovery):
-    suffix = f"-{recovery['generation']}" if recovery else ''
-    return f'{args.run_id}-redis-group{suffix}'
+    from replay_policy import redis_group_id
+    return redis_group_id(args.run_id, recovery, os.getenv('DATA06_REDIS_GROUP_ID'))
 
 
 from time import perf_counter
