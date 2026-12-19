@@ -888,6 +888,119 @@ test("홈 추천은 상품 ID별 근거와 일치하는 ML 문구만 표시하�
   app.close();
 });
 
+test("홈에서 추첨한 10번째 카드의 첫 노출과 클릭만 같은 서명과 노출 ID로 재시도한다", async () => {
+  const feedback = [];
+  const impressionId = randomUUID();
+  const draw = { is_exploration: true, impression_id: impressionId, exploration_token: "signed-draw" };
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    product_id: String(1001 + i), personalization_sources: ["session_interest"], price: 10,
+    ...(i === 9 ? draw : {}),
+  }));
+  let fail = true;
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    if (url === "/api/recommendations/") return recommendationReply(isHomePopular(options) ? "popular" : "draw",
+      items, { recommendation_basis: "personalized", rec_model_version: "rec-1" });
+    const body = JSON.parse(options.body);
+    feedback.push(body);
+    if (fail && body.is_exploration) {
+      fail = false;
+      return { ok: false, status: 503, json: async () => ({}) };
+    }
+    return jsonReply({ log_id: body.log_id });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  assert.equal(feedback.length, 0);
+  assert.equal(app.shelfItems.children.length, 10);
+  assert.equal(app.localStorage.getItem("deskroom.recommendations.v3." + app.session).includes("signed-draw"), false);
+  for (const card of [...app.shelfItems.children.slice(0, 9), app.popularItems.children[9]]) app.expose(card);
+  await until(() => feedback.length === 10 && app.feedbackState().pending === 0);
+  assert.ok(feedback.every(body => !("is_exploration" in body) && !("exploration_token" in body)));
+  const last = app.shelfItems.children[9];
+  last.children[0].dispatchEvent("click");
+  app.expose(last);
+  app.expose(last);
+  await until(() => [...app.timers.values()].some(timer => timer.delay === 1000));
+  assert.equal(app.feedbackState().pending, 2);
+  app.runTimers(1000);
+  await until(() => feedback.length === 13 && app.feedbackState().pending === 0);
+  const [first, retry, click] = feedback.slice(10);
+  assert.deepEqual(retry, first);
+  assert.equal(first.log_id, impressionId);
+  assert.notEqual(click.log_id, impressionId);
+  for (const body of [first, click]) {
+    assert.equal(body.request_id, "draw");
+    assert.equal(body.product_id, "1010");
+    assert.equal(body.position, 10);
+    assert.equal(body.impression_id, impressionId);
+    assert.equal(body.is_exploration, true);
+    assert.equal(body.exploration_token, "signed-draw");
+  }
+  app.close();
+});
+
+test("추첨 카드의 노출이 거절되거나 만료된 뒤에는 뒤늦은 클릭을 보내지 않는다", async t => {
+  for (const outcome of ["ack", "rejected", "expired"]) await t.test(outcome, async () => {
+    const feedback = [];
+    const impressionId = randomUUID();
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      product_id: String(1001 + i), personalization_sources: ["session_interest"],
+      ...(i === 9 ? { is_exploration: true, impression_id: impressionId, exploration_token: "signed" } : {}),
+    }));
+    const app = setupRecentScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return recommendationReply("draw", items, { recommendation_basis: "personalized" });
+      const body = JSON.parse(options.body);
+      feedback.push(body);
+      if (body.log_id === impressionId && outcome !== "ack") {
+        return { ok: false, status: outcome === "expired" ? 503 : 422, json: async () => ({}) };
+      }
+      return jsonReply({ log_id: body.log_id });
+    });
+    await app.open(homeCheckpoint);
+    const card = app.shelfItems.children[9];
+    app.expose(card);
+    if (outcome === "expired") {
+      await until(() => [...app.timers.values()].some(timer => timer.delay === 1000));
+      app.advance(600000);
+      app.runTimers(1000);
+    }
+    await until(() => feedback.length === 1 && app.feedbackState().pending === 0);
+    assert.equal(feedback[0].log_id, impressionId);
+    card.children[0].dispatchEvent("click");
+    await setImmediate();
+    assert.equal(feedback.length, outcome === "ack" ? 2 : 1);
+    assert.equal(app.feedbackState().pending, 0);
+    app.close();
+  });
+});
+
+test("홈 10번째 미추첨과 앞선 카드가 제외돼 위치가 바뀐 추첨에는 탐색 표시를 보내지 않는다", async () => {
+  for (const shifted of [false, true]) {
+    const feedback = [];
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      product_id: String(1001 + i), personalization_sources: ["session_interest"],
+    }));
+    if (shifted) {
+      items[0].personalization_sources = [];
+      Object.assign(items[9], { is_exploration: true, impression_id: randomUUID(), exploration_token: "signed" });
+    }
+    const app = setupRecentScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return recommendationReply("home", items, { recommendation_basis: "personalized" });
+      const body = JSON.parse(options.body);
+      feedback.push(body);
+      return jsonReply({ log_id: body.log_id });
+    });
+    await app.open(homeCheckpoint);
+    app.shelfItems.children.at(-1).children[0].dispatchEvent("click");
+    await until(() => feedback.length === 2 && app.feedbackState().pending === 0);
+    assert.ok(feedback.every(body => body.position === (shifted ? 9 : 10) &&
+      !("is_exploration" in body) && !("exploration_token" in body)));
+    app.close();
+  }
+});
+
 test("이전 방문 관심만으로 나온 홈 추천도 방금 본 상품이라는 제목을 쓰지 않는다", async () => {
   const app = setupRecentScreen(async url => url === "/api/screen/reflection/"
     ? jsonReply({ status: "applied", session_scope: "home-scope" })

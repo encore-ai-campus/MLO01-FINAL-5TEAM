@@ -32,6 +32,7 @@
   let popularDisplay = null;
   let popularHistory = null;
   let opened = false;
+  let confirmedDrawImpression = null;
   let feedbackActive = true;
   let feedbackSending = false;
   let feedbackAgain = false;
@@ -125,6 +126,7 @@
     for (const item of cardObservers) item.disconnect();
     cardObservers.clear();
     renderedVersions.clear();
+    confirmedDrawImpression = null;
     afterCoupon.clear();
     hideCoupon();
     resetShelf(preservePopular);
@@ -380,6 +382,9 @@
     if (!url || !visit.current() || !sameFeedbackSession()) return false;
     const state = loadFeedback();
     expireFeedback(state);
+    // A late click can follow rejection or expiry of the original impression.
+    if (url === data.clickUrl && payload.is_exploration && confirmedDrawImpression !== payload.impression_id &&
+        !state.pending.some(item => item.kind === "impression" && item.body.log_id === payload.impression_id)) return false;
     if (state.pending.some(item => item.body.log_id === payload.log_id)) return true;
     if (state.pending.length >= maxFeedbackPending) {
       state.dropped_overflow += 1;
@@ -441,6 +446,9 @@
           feedbackRetryDelay = Math.min(feedbackRetryDelay * 2, 30000);
           return;
         }
+        if (!failure && head.kind === "impression" && head.body.is_exploration) {
+          confirmedDrawImpression = head.body.log_id;
+        }
         state = loadFeedback();
         const remaining = state.pending.filter(item => item.body.log_id !== head.body.log_id &&
           !(rejected && head.kind === "impression" && item.kind === "click" &&
@@ -481,6 +489,7 @@
       log_id: card.impressionId, impression_id: card.impressionId,
       request_id: meta.request_id, raw_session_id: data.session,
       prediction_id: visit.predictionId, product_id: card.productId, position: card.position,
+      ...card.exploration,
       rec_model_version: meta.rec_model_version, is_fallback: meta.is_fallback,
       feature_revision: meta.feature_revision, feature_as_of_at: meta.feature_as_of_at,
       feature_read_at: meta.feature_read_at, interest_day_revisions: meta.interest_day_revisions,
@@ -584,7 +593,7 @@
     updateRecentNavigation();
   }
 
-  function display(visit, cards, kind, requestId, meta = null, target = shelf, reasons = null) {
+  function display(visit, cards, kind, requestId, meta = null, target = shelf, reasons = null, draw = null) {
     if (target === popularTarget && kind === "popular") {
       if (!visit.restoredPopular) rememberPopular(cards, meta);
       // A refresh with unchanged cards must not create a second exposure for the same visit.
@@ -600,8 +609,11 @@
     const nodes = cards.map((row, index) => {
       const { id } = row;
       const position = index + 1;
-      const impressionId = meta && meta.request_id ? uuid() : null;
-      const card = { productId: id, position, impressionId, reported: false };
+      const selected = position === 10 && draw?.is_exploration === true &&
+        draw.impression_id && draw.exploration_token && String(draw.product_id ?? draw.item_id) === id;
+      const impressionId = meta?.request_id ? (selected ? draw.impression_id : uuid()) : null;
+      const exploration = selected ? { is_exploration: true, exploration_token: draw.exploration_token } : {};
+      const card = { productId: id, position, impressionId, exploration, reported: false };
       const { li, link } = cardElements(row, target);
       if (reasons?.has(id)) {
         const reason = document.createElement("span");
@@ -621,6 +633,7 @@
             raw_session_id: data.session,
             product_id: id,
             position,
+            ...exploration,
           }, visit, { keepalive: true });
         });
       }
@@ -697,7 +710,10 @@
       interest7d_as_of_at: result.interest7d_as_of_at ?? null,
     } : null;
     if (homePopular && meta) meta.is_fallback = true;
-    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target, reasons);
+    // 이전 목록을 다시 표시할 때는 새 추첨이 없으므로 서명을 보관하지 않는다.
+    const draw = homePage && relatedShelf && result.recommendation_basis === "personalized"
+      ? result.items?.[9] : null;
+    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target, reasons, draw);
     if (!homePopular) displayRecent(result.recent_viewed_products, !popular && !result.is_fallback);
     if (result.status === "unavailable") shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";
     if (!detailPage && !popular && result.is_fallback === false && cards.length && scope && scope === result.session_scope) {

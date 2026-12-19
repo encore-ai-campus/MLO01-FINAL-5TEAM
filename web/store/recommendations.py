@@ -20,6 +20,7 @@ from django.utils.crypto import salted_hmac
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
+from . import exploration
 from .accounts import realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .catalog_history import cards_for_product_ids, make_card
@@ -132,6 +133,8 @@ def internal_request(path, request_id, context, *, timeout):
         raise ValueError("The recommendation service token is empty")
     host = settings.RECOMMENDATION_API_HOST
     headers = {"Authorization": f"Bearer {token}", "X-Request-ID": request_id}
+    if path == "/internal/recommendations" and exploration.request_draw(context):
+        headers["X-Home-Exploration"] = "1"
     reusable = path in _KEEPALIVE_PATHS
     client = _take_idle(host) if reusable else None
     reused = client is not None
@@ -274,6 +277,7 @@ def recommendations(request):
         path = "/internal/recommendations/detail" if detail else "/internal/recommendations"
         payload = internal_request(path, request_id, context,
                                    timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
+        exploration.prepare_card(payload, context)
         sid, writer = payload.pop("screen_session_id", None), payload.pop("screen_writer_run_id", None)
         if "raw_session_id" in context and sid and writer:
             payload["session_scope"] = session_scope(context, writer, sid)
