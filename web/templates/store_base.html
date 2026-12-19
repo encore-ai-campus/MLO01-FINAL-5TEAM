@@ -13,7 +13,7 @@
   {% block structured_data %}{% endblock %}
   <link rel="stylesheet" href="{% static 'product-art.css' %}?v=loupang-1">
   <script src="{% static 'product-art.js' %}?v=loupang-1" defer></script>
-  <script src="{% static 'cart_common.js' %}?v=product-labels-20261214" defer></script>
+  <script src="{% static 'cart_common.js' %}?v=257-login-expiry-3" defer></script>
   <script src="{% static 'storefront.js' %}?v=store-search-20261214" defer></script>
   <script src="{% static 'screen_recommendations.js' %}?v=home-reasons-260" defer></script>
   <script src="{% static 'screen_flow.js' %}?v=257-login" defer></script>
@@ -26,6 +26,7 @@
       data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
       data-reflection-url="{% url 'screen-reflection' %}" data-coupon-url="{% url 'screen-coupon' %}"
       data-replay-status="{{ replay_status }}" data-replay-run-id="{{ replay_run_id|default:'' }}" {% if not login_unavailable %}data-auth-state="{{ auth_state }}"{% endif %}
+      {% if login_scope %}data-login-scope="{{ login_scope }}"{% endif %}
       data-scope-observed-at="{{ scope_observed_at|default:'' }}"
       data-purchase-timeout-ms="{{ purchase_timeout_ms }}"
       data-poll-interval-ms="{{ reflection_poll_interval_ms|default:'300' }}" data-poll-timeout-ms="{{ reflection_timeout_ms|default:'10000' }}">

@@ -7,9 +7,11 @@ from uuid import uuid4
 
 from django.contrib.auth import authenticate, get_user_model
 from django.db import DatabaseError, InterfaceError, transaction
+from django.http import JsonResponse
 from django.middleware.csrf import rotate_token
 from django.shortcuts import redirect, render
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 from django.utils.functional import SimpleLazyObject
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
@@ -30,6 +32,8 @@ class AccountState:
     is_analysis_allowed: bool = False
     is_unavailable: bool = False
     is_anonymous_session: bool = False
+    login_scope: str = ""
+    expired_cookie: str = ""
 
     @property
     def is_authenticated(self):
@@ -40,30 +44,70 @@ def token_hash(token):
     return sha256(token.encode()).hexdigest()
 
 
+def login_scope(token):
+    return salted_hmac("store.queue.login", token, algorithm="sha256").hexdigest()
+
+
+def login_cookies(request):
+    # Still accept the original fixed name. Never use an arbitrary cookie name
+    # for deletion, or let a copied token select a different login's scope.
+    for name, token in request.COOKIES.items():
+        if token and (name == LOGIN_COOKIE or (
+            name.startswith(LOGIN_COOKIE + "_") and name == f"{LOGIN_COOKIE}_{login_scope(token)}"
+        )):
+            yield name, token
+
+
 def active_accounts():
     return get_user_model().objects.filter(is_active=True, privacy__deletion_requested_at__isnull=True)
 
 
 def account_state(request):
-    token = request.COOKIES.get(LOGIN_COOKIE)
-    if not token:
+    cookies = list(login_cookies(request))
+    if not cookies:
         return AccountState(is_anonymous_session=True)
+    if len(cookies) != 1:
+        # Simultaneous logins must not choose an account by cookie order.
+        return AccountState()
+    name, token = cookies[0]
     try:
-        row = active_accounts().filter(
-            login_session__token_hash=token_hash(token), login_session__expires_at__gt=timezone.now(),
-        ).values("pk", "privacy__is_analytics_consented", "privacy__is_test_account").first()
+        row = active_accounts().filter(login_session__token_hash=token_hash(token)).values(
+            "pk", "login_session__expires_at", "privacy__is_analytics_consented", "privacy__is_test_account",
+        ).first()
     except (DatabaseError, InterfaceError):
         return AccountState(is_unavailable=True)
     if not row:
         return AccountState()
+    if row["login_session__expires_at"] <= timezone.now():
+        # Only a confirmed expiry can resume this visit without an account.
+        return AccountState(is_anonymous_session=True, expired_cookie=name)
     consent = row["privacy__is_analytics_consented"] is True and not row["privacy__is_test_account"]
-    return AccountState(row["pk"], consent)
+    return AccountState(row["pk"], consent, login_scope=login_scope(token))
 
 
 def account_middleware(get_response):
     def middleware(request):
-        request.user = SimpleLazyObject(lambda: account_state(request))
-        return get_response(request)
+        state = None
+
+        def load_account():
+            nonlocal state
+            state = account_state(request)
+            return state
+
+        request.user = SimpleLazyObject(load_account)
+        # Browser cookies (including CSRF) can already belong to another login
+        # before that tab has initialized its queues. Older pages lack a scope.
+        if request.method == "POST" and request.path_info.startswith(("/api/behavior/", "/api/feedback/")):
+            scope = request.headers.get("X-Login-Scope")
+            if scope is not None or "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+                user = request.user
+                if user.is_authenticated and scope != user.login_scope:
+                    return JsonResponse({"code": "login_scope_mismatch", "error": "화면을 새로고침해 주세요."}, status=403)
+        response = get_response(request)
+        # A delayed response may arrive after the browser has signed in again.
+        if state is not None and state.expired_cookie:
+            response.delete_cookie(state.expired_cookie, samesite="Lax")
+        return response
     return middleware
 
 
@@ -77,10 +121,10 @@ def analysis_allowed(request):
 
 
 def realtime_allowed(request):
-    # 동의는 메시지의 사용자 ID에만 적용한다. 만료·삭제 요청·DB 실패는 별도로 처리한다.
+    # 동의는 메시지의 사용자 ID에만 적용한다. 로그인 세션이 만료되면 비로그인으로 이어 간다.
     user = getattr(request, "user", None)
     if user is None:
-        return not request.COOKIES.get(LOGIN_COOKIE)
+        return not any(login_cookies(request))
     return getattr(user, "is_anonymous_session", False) or user.is_authenticated
 
 
@@ -127,7 +171,10 @@ def login(request):
 
     rotate_token(request)
     response = redirect("store-home")
-    response.set_cookie(LOGIN_COOKIE, token, httponly=True, secure=request.is_secure(), samesite="Lax")
+    for name, _ in login_cookies(request):
+        response.delete_cookie(name, samesite="Lax")
+    response.set_cookie(f"{LOGIN_COOKIE}_{login_scope(token)}", token,
+                        httponly=True, secure=request.is_secure(), samesite="Lax")
     return response
 
 
@@ -136,10 +183,10 @@ def login(request):
 def logout(request):
     from .screen_events import SESSION_COOKIE
 
-    token = request.COOKIES.get(LOGIN_COOKIE)
-    if token:
+    cookies = list(login_cookies(request))
+    if cookies:
         try:
-            LoginSession.objects.filter(token_hash=token_hash(token)).delete()
+            LoginSession.objects.filter(token_hash__in=[token_hash(token) for _, token in cookies]).delete()
         except (DatabaseError, InterfaceError):
             return render(request, "store_login.html", {
                 "retry_logout": True, "error": "로그아웃을 완료하지 못했습니다. 다시 시도해 주세요.",
@@ -147,7 +194,8 @@ def logout(request):
     request.session.flush()
     rotate_token(request)
     response = redirect("store-home")
-    response.delete_cookie(LOGIN_COOKIE, samesite="Lax")
+    for name, _ in cookies:
+        response.delete_cookie(name, samesite="Lax")
     response.delete_cookie(GUEST_COOKIE, samesite="Lax")
     response.set_cookie(SESSION_COOKIE, str(uuid4()), max_age=30 * 24 * 60 * 60,
                         secure=request.is_secure(), samesite="Lax")
