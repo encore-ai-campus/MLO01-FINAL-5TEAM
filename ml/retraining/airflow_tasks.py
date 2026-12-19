@@ -5,6 +5,7 @@ import os
 from hashlib import sha256
 
 from ml.retraining.resource_usage import record_stage
+from ml.retraining.feature_trial import isolated_run
 
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
@@ -128,6 +129,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
     def path():
         @task
         def gate(spec, quality, policy):
+            isolated_run(spec.get("run_id"))
             if spec["model"] != model:
                 raise ValueError("Request belongs to a different model")
             if get_current_context()["dag"].max_active_runs != 1:
@@ -140,6 +142,9 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('prepare')
         def prepare(context):
+            if isolated_run(context.get("run_id")):
+                from ml.retraining.feature_trial import check_baseline
+                check_baseline(context)
             selected = validate_training_input(context, worker.training_input(context))
             # The isolated scheduler fixture supplies a no-I/O claim; the shared
             # team DAG uses the immutable S3 evidence writer by default.
@@ -149,12 +154,14 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('relations')
         def relations(context, selected):
+            isolated_run(context.get("run_id"))
             from ml.retraining.retry_policy import run_relation_task
             return run_relation_task(worker, context, selected)
 
         @task
         @record_stage('train')
         def train(context, selected, retriever):
+            isolated_run(context.get("run_id"))
             candidate = worker.train(context, selected, retriever)
             if not isinstance(candidate, str) or not candidate or candidate == context["current_version"]:
                 raise ValueError("Expected a distinct candidate version")
@@ -163,6 +170,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('compare')
         def compare(context, candidate):
+            isolated_run(context.get("run_id"))
             report = worker.compare(context, candidate)
             if (report.get("current_version"), report.get("candidate_version"), report.get("run_id")) != (
                     context["current_version"], candidate, context["run_id"]):
@@ -181,6 +189,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('register')
         def register(context, result):
+            isolated_run(context.get("run_id"))
             if result["decision"] == "candidate":
                 from ml.retraining.retry_policy import MissingRecommendationProbe, run_registration_task
                 try:
@@ -199,6 +208,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task(retries=2, retry_delay=10)
         @record_stage('apply')
         def apply(context, result):
+            isolated = isolated_run(context.get("run_id"))
             if result["decision"] != "candidate":
                 if release_candidate:
                     release_candidate(context, result["candidate"])
@@ -221,7 +231,14 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
                     "stage": "worker_service_validation", "reason": type(error).__name__,
                 }, sort_keys=True))
                 passed = False
-            if not passed:
+            # A recovered publication intent can bypass the worker preflight. Neither
+            # model of the isolated run may ever call switch, even in that case.
+            if isolated and passed:
+                print("ML_SERVICE_CHECK " + json.dumps({
+                    "run_id": context["run_id"], "model": model, "candidate_version": candidate,
+                    "status": "defer", "stage": "apply", "reason": "trial_switch_blocked",
+                }, sort_keys=True))
+            if not passed or isolated:
                 if release_candidate:
                     release_candidate(context, candidate)
                 return "defer"
