@@ -42,6 +42,29 @@ class RecommendationProxyTests(SimpleTestCase):
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual(client.close.call_count, 2)
 
+    def test_only_enabled_home_requests_opt_in_to_internal_draw(self):
+        from . import recommendations as proxy
+
+        path = "/internal/recommendations"
+        home = dict(page="home", raw_session_id="web-demo", replay_status="replaying", replay_run_id="demo")
+        for flag, route, changes, expected in (
+            ("0", path, {}, None), ("1", path, {}, "1"),
+            ("1", path, {"replay_status": "operator_paused"}, "1"),
+            ("1", path, {"replay_status": "no_replay"}, None),
+            ("1", path, {"popular_only": True}, None),
+            ("1", path, {"page": "list"}, None),
+            ("1", "/internal/screen/reflection", {}, None),
+        ):
+            with self.subTest(flag=flag, route=route, changes=changes), patch.dict(
+                os.environ, REC_HOME_EXPLORATION_ENABLED=flag
+            ):
+                self.reply(200, {"request_id": "a"})
+                context = {**home, **changes}
+                proxy.internal_request(route, "a", context, timeout=1)
+                sent = self.client_socket.request.call_args.kwargs
+                self.assertEqual(sent["headers"].get("X-Home-Exploration"), expected)
+                self.assertEqual(json.loads(sent["body"]), context)
+
     def test_stale_socket_is_discarded_and_post_is_not_replayed(self):
         from . import recommendations as proxy
 
