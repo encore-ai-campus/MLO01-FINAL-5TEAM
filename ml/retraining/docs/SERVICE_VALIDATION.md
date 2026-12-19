@@ -8,7 +8,8 @@
 
 - 인프라는 공용 재학습 흐름의 시험 작업에만 별도 프로세스와 전용 권한을 연결한다. 두 모델 모두 시험용 관계표 DB와 저장 경로를 사용하고 운영 모델·마감 기록·별칭 및 서비스 포인터에 대한 쓰기를 차단한다. 실제 API에서는 버전과 해시를 읽기만 한다. 권한 격리를 확인하기 전에는 실행하지 않는다.
 - 새 실행 ID는 `ml279-trial-` 뒤에 영문 또는 숫자로 시작하는 영문·숫자·밑줄·붙임표 조합을 쓴다. 워커 시작 전 `ML_FEATURE_TRIAL_RUN_ID`를 같은 값으로 지정한다. 공통 요청만으로 시험 모드를 켤 수 없다. 일반 실행에서는 이 환경 변수를 설정하지 않는다. 기존 평가·등록 재개 설정과 함께 사용하지 않는다.
-- 시험용 `MODEL_BUCKET`에서 `MODEL_PREFIX`의 마지막 경로는 실행 ID다. 기준 포인터 `<접두사>/<모델>/current.json`과 후보 포인터 `trials/<실행 ID>/<모델>/current.json`은 분리한다. 두 모델의 기준 포인터는 기존 운영본과 바이트가 일치하는 읽기 전용 사본으로 준비한다. 시험용 등록명 `rec_recommendation_test_279`, `rec_conversion_test_279`가 미리 존재해야 한다. 준비 단계에서 기준 버전, 기존 게시 이력의 실행 ID, 등록 대상과 별칭 소유권을 확인한다. 다른 실행의 후보나 운영 별칭이 있으면 중단한다.
+- 시험용 `MODEL_BUCKET`에서 `MODEL_PREFIX`의 첫 경로 요소로 `trials`를 사용할 수 없다. 마지막 요소는 실행 ID다. 두 모델의 기준 포인터 `<접두사>/<모델>/current.json`은 운영본과 바이트가 일치하는 읽기 전용 사본으로 준비한다. 후보 포인터는 `trials/<실행 ID>/<모델>/current.json`에 저장한다.
+- 시험용 등록명 `rec_recommendation_test_279`, `rec_conversion_test_279`를 미리 준비한다. 준비 단계에서 기준 버전, 기존 게시 이력의 실행 ID, 등록 대상과 별칭 소유권을 확인한다. 등록명에 `isolated_trial` 소유 태그, `production` 별칭 또는 다른 실행의 후보가 있으면 중단한다.
 - ML은 시험 ID에 대응하는 공식 입력·품질 근거와 현재 버전을 대조한다. 새 추천 명세의 `publication.feature_version`에는 [시험 정의](../feature_trial.py)의 `definition()["version"]`을 사용한다. 명세와 입력 검사 해시를 다시 계산한다. 실제 온라인 증빙과 서비스 검사 요청은 기존 서비스의 피처 버전을 유지한다. 기존 감사 기록의 ID를 바꿔 쓰지 않는다.
 
 ### 판정과 증빙
@@ -46,20 +47,22 @@
 1. 공통 Airflow가 기존 ML 워커의 `live_feature_version`과 `serving_validation_passed`를 호출한다.
 2. 구매 워커는 `ml.retraining.service_validation:create_conversion_validation`을 기존 `ML_CONVERSION_VALIDATION_FACTORY`로 사용한다. 구매 실행 명세의 SHA-256을 다시 확인하고 `service_validation` 설정을 읽는다.
 3. 추천 워커는 `ml.retraining.service_validation:create_recommendation_inputs`를 기존 `ML_RECOMMENDATION_INPUT_FACTORY`로 사용한다. 기존 `FrozenRecommendationInputs`를 그대로 호출하고 서비스 검수만 연결한다.
-4. 두 경로 모두 기존 `ModelPublisher.verified_candidate`, `check_bundle`, `read_trial`을 사용한다. 추천 관계표의 `ready`·버전·체크섬 검사는 기존 `relation_ready`가 수행한다.
+4. 두 모델 모두 `ModelPublisher.verified_candidate`로 등록 후보를 확인하고 피처 정의를 대조한다. 정의가 다르면 후보 묶음을 불러오기 전에 보류한다. 정의가 일치하면 `check_bundle`과 `read_trial`로 묶음을 검증하고 검수 입력으로 예측한다. 추천 관계표의 `ready`·버전·체크섬 검사는 `relation_ready`가 수행한다.
 5. 교체 전 후보 검수가 실패를 반환하면 Airflow의 적용 단계에서 보류하고 기존 소유자 검사와 공유 잠금으로 해당 실행의 후보만 해제한다. 서비스 어댑터 진입 전의 증빙 파일 누락·해시 불일치·다른 실행·필수 필드 오류도 여기에 해당한다. 증빙의 해시가 일치해도 같은 바이트를 UTF-8 JSON으로 읽지 못하면 교체 전에 보류한다. 후보 해제에 실패하면 적용 작업을 실패시켜 재시도한다.
 6. 구매·추천 게시기에서 현재 버전을 조회할 때 연결 실패·시간 초과·JSON 해석 오류로 교체 여부를 알 수 없으면 후보를 보존하고 적용 작업을 실패시킨다. 이미 교체됐을 수 있으므로 보류 처리하거나 후보를 해제하지 않는다. 기존 재시도 정책에 따라 다시 실행할 때 같은 실행의 게시 기록을 먼저 확인한다. 현재 버전 게시·공유 잠금·별칭 동기화·교체 후 API 상태 확인·복구는 기존 인프라 구현을 사용한다.
 
-ML 수정은 `ml/retraining/` 안이다. 인프라 278번에서 위 팩토리 경로와 검수 파일을 실제 작업 환경에 연결한다. 이 문서의 코드 검수 완료는 해당 환경 연결 완료가 아니다.
+ML은 `ml/retraining/`에서 작업 실행과 서비스 검수를 연결하고 [등록 모듈](../../trial_registry.py)에서 시험용 등록명을 분리한다. Airflow 제어 이미지는 DAG를 읽을 때 [작업 정의](../airflow_tasks.py)만으로 그래프를 구성할 수 있어야 한다. 시험 보호 모듈은 작업을 실행할 때 불러오며, 작업 이미지에 해당 모듈이 없으면 실행을 중단한다. 인프라 278번에서 팩토리 경로와 검수 파일을 실제 작업 환경에 연결한다.
 
 ## 실행 명세의 service_validation 항목
 
 | 필드 | 내용 |
 |---|---|
 | `model_info_url` | 기존 내부 모델 정보 API의 해당 모델 조회 주소. HTTP GET만 사용한다 |
-| `token_env` 또는 `token_file` | 기존 인증 설정의 환경변수 이름 또는 마운트 파일 경로. 둘 중 하나만 지정한다 |
+| `token_file` 또는 `token_env` | 일반 검수 함수는 인증 파일 경로와 환경 변수 이름 중 하나를 받는다. 공용 마감별 명세에는 `token_file`만 지정한다 |
 | `online_evidence` | 실제 서비스 입력 정의를 조회한 JSON의 `path`·`sha256` |
 | `probe_inputs` | 후보 재로딩 예측에 사용할 검수 JSON의 `path`·`sha256` |
+
+공용 환경에서 `ML_REQUIRE_CUTOFF_MANIFESTS=1`이면 구매·추천 명세와 `input_check`가 모두 필요하다. [마감별 입력 검사](../cutoff_inputs.py)는 `model_info_url`을 `MODEL_VERSION_API`의 해당 모델 조회 주소와, `token_file`을 배포된 `MODEL_VERSION_TOKEN_FILE` 경로(미설정 시 기본 마운트 경로)와 대조한다. `token_env`를 지정하면 거절한다.
 
 비밀값·내부 주소를 문서에 고정하지 않는다. 검수 파일 경로는 실행 프로세스에서 읽을 수 있어야 한다. 새 라이브러리는 추가하지 않는다.
 

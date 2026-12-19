@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -26,6 +28,32 @@ from ml.retraining.tests.test_steps import request
 
 RUN = "ml279-trial-fixture"
 REGISTRIES = {"rec_model": "rec_recommendation_test_279", "conversion_model": "rec_conversion_test_279"}
+
+
+class ControlImportTests(unittest.TestCase):
+    def test_control_import_without_training_modules(self):
+        # The DAG processor ships only the graph and its lightweight dependencies.
+        # A fresh interpreter keeps the worker imports above out of the module cache.
+        with TemporaryDirectory() as directory:
+            package = Path(directory) / "ml" / "retraining"
+            package.mkdir(parents=True)
+            for module in ("airflow_tasks", "resource_usage", "steps"):
+                shutil.copyfile(Path(__file__).resolve().parents[1] / f"{module}.py", package / f"{module}.py")
+            probe = """
+import sys
+sys.path.insert(0, ".")
+from ml.retraining.airflow_tasks import add_model_tasks, isolated_run
+try:
+    isolated_run("ml279-trial-fixture")
+except ModuleNotFoundError as exc:
+    if exc.name != "ml.retraining.feature_trial":
+        raise
+else:
+    raise AssertionError("Missing trial guard must stop worker execution")
+"""
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe],
+                                    cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class FeatureTrialTests(unittest.TestCase):

@@ -5,12 +5,16 @@ import os
 from hashlib import sha256
 
 from ml.retraining.resource_usage import record_stage
-from ml.retraining.feature_trial import isolated_run
-
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
     replay_identity, utc, validate_training_input,
 )
+
+
+def isolated_run(run_id):
+    """Load the mandatory trial guard in the task worker, outside DAG parsing."""
+    from ml.retraining.feature_trial import isolated_run as check_run
+    return check_run(run_id)
 
 
 def legacy_replay_approval(key, raw, frozen, selected, replay):
