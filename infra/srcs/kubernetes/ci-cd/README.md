@@ -251,6 +251,28 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
   매번 성공 기록으로 판단한다. 정상적인 후보 전달에는 CI_PUBLISH_ENABLED와 CD_TRIGGER_ENABLED도 필요하다.
   두 플래그가 꺼져 있으면 재검사 요청이 반복될 수 있다. 수집 자체는 배포 성공 기록이나 승인을 만들지 않는다.
 
+## Airflow 실행별 설정 사전 검사 (11-16-7)
+
+Jenkins CD의 rollout.py와 설정 배포의 config_release.py는 공통 policy_checks.enforce를 사용한다.
+airflow(본체, 학습 이미지, 일반 DAG 포함) 또는 airflow-task-release가 대상일 때 잠금 전과
+변경 반영 직전에 검사한다. 다른 앱은 Airflow 잠금을 공유해도 이 환경변수 검사를 추가하지 않는다.
+
+| 판정 항목 | 조건 |
+| --- | --- |
+| runtime_ok | airflow-training의 재생 ID, UTC 첫 마감과 주기가 ReplaySchedule 기준에 맞고 마감 명세 필수 값이 1이며 MLflow 실험 ID가 있다. 고정 입력이 있으면 경로와 소문자 SHA-256 쌍이 필요하다. airflow-config와 외부 설정의 관리 항목이 겹치지 않는다. |
+| output_ok | airflow-config의 ML_RETRAINING_OUTPUT_ROOT가 /opt/airflow/shared/retraining과 일치한다. 이전 리허설 경로는 별도 전환이 필요하다. |
+| env_current | 스케줄러와 DAG 처리기 각각의 선택된 실행별 환경변수 및 출력 루트가 ConfigMap과 일치한다. |
+
+GitOps migration/airflow-ml/check_runtime.py와 같은 기준을 엔코아의 신뢰된 체크아웃에서 검사한다.
+CD 자격 증명으로 외부 저장소의 코드를 실행하지 않는다. 두 검사 기준이 바뀌면 합성 입력으로 다시 대조한다.
+ConfigMap 조회는 허용된 키만 요청하고 컨테이너는 지정한 값의 요약 해시만 반환한다.
+배포 기록에는 값과 해시를 남기지 않는다. Airflow 네임스페이스의 ConfigMap 읽기 및 기존 파드 검사 권한이 필요하다.
+
+환경 설정이 다르거나 확인할 수 없으면 BLOCK이다. 나머지 검사에 문제가 없고 실행·대기 중인
+재학습, DAG, 태스크 또는 재생이 있으면 WAIT이다. 최신 설정과 유휴 상태를 다시 확인하기 전에는
+배포하지 않는다. 기존 리허설 작업 확인, 경로 전환, 파드 환경 갱신은 자동으로 수행하지 않는다.
+명세 파일 내용, PVC 데이터, 실제 모델 동작은 이 사전 검사 범위에 포함되지 않는다.
+
 ## 11-13 GitOps 설정 검토
 
 GitOps main에서 config-review 브랜치를 분기하고 기존 설정만 수정한다. 관리자가 엔코아 dev의

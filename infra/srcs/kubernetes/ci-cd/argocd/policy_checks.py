@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 
 import yaml
 
@@ -260,6 +261,71 @@ def check_lock_activity(cd, scopes):
         raise Deferred('protected activity after lock acquisition')
 
 
+# Only these non-secret fields may cross the runtime probe boundary.
+OUTPUT = 'ML_RETRAINING_OUTPUT_ROOT'
+COMMIT = 'ML_TRAINING_GIT_COMMIT'
+INPUTS = (('ML_RECOMMENDATION_INPUT_MANIFEST', 'ML_RECOMMENDATION_INPUT_SHA256'),
+          ('ML_CONVERSION_RUN_SPEC', 'ML_CONVERSION_SPEC_SHA256'))
+RUNTIME = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS',
+           'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
+           *(field for pair in INPUTS for field in pair))
+
+
+def runtime_valid(data):
+    """Match GitOps migration/airflow-ml/check_runtime.py without executing deployment-repo code."""
+    if str(release.ROOT) not in sys.path:
+        sys.path.insert(0, str(release.ROOT))
+    from mlops.replay_clock import ReplaySchedule
+
+    if (not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values())
+            or {OUTPUT, COMMIT}.intersection(data)
+            or data.get('ML_REQUIRE_CUTOFF_MANIFESTS') != '1'
+            or not data.get('MLFLOW_EXPERIMENT_ID', '').strip()):
+        return False
+    for path, digest in INPUTS:
+        if path in data or digest in data:
+            if not data.get(path, '').strip() or not re.fullmatch('[0-9a-f]{64}', data.get(digest, '')):
+                return False
+    try:
+        ReplaySchedule.from_env(data)
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def runtime_fields(cd, name, keys):
+    # Go template preserves the distinction between an absent key and an empty value.
+    condition = ' '.join('(eq $k "' + key + '")' for key in keys)
+    template = ('go-template={{range $k,$v := .data}}{{if or ' + condition
+                + '}}{{printf "%q:%q," $k $v}}{{end}}{{end}}')
+    fields = cd.kube('get', 'configmap', name, '-o', template)
+    data = json.loads('{' + fields.removesuffix(',') + '}', object_pairs_hook=release.unique)
+    if not data.keys() <= set(keys):
+        raise ValueError('Unexpected runtime fields')
+    return data
+
+
+def airflow_runtime(cd):
+    config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME))
+    data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT))
+    facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME).intersection(config),
+                 output_ok=config.get(OUTPUT) == '/opt/airflow/shared/retraining',
+                 env_current=False)
+    if not facts['runtime_ok'] or not facts['output_ok']:
+        return facts
+    # envFrom is resolved at pod creation. Compare only the approved keys, never dump the environment.
+    keys = (*RUNTIME, OUTPUT)
+    expected = {**data, OUTPUT: config[OUTPUT]}
+    digest = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+    script = ("import hashlib,json,os,sys\n"
+              "values = {k: os.environ[k] for k in sys.argv[1:] if k in os.environ}\n"
+              "print(hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest())\n")
+    facts['env_current'] = all(
+        cd.kube('exec', '-i', 'deployment/airflow', '-c', container, '--', 'python', '-B', '-',
+                *keys, body=script).strip() == digest for container in ('scheduler', 'dag-processor'))
+    return facts
+
+
 def observe(cd, plan, selected):
     # Only collect checks needed for this phase. Exceptions leave the required evidence missing.
     def read(name, fn, *args):
@@ -279,8 +345,12 @@ def observe(cd, plan, selected):
         common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))
     if any('dags_idle' in rule.wait_for for rule in selected.values()):
         common.update(read('airflow', probe, cd, 'airflow', 'airflow', 'scheduler'))
+    airflow_apps = {'airflow', 'airflow-task-release'} & selected.keys()
+    runtime = read('airflow', airflow_runtime, cd) if airflow_apps else {}
     for name, rule in selected.items():
         facts = results[name] = common.copy()
+        if name in airflow_apps:
+            facts.update(runtime)
         if rule is policy.WEB:
             facts.update(read(name, web, cd, name, revision))
         elif rule is policy.STREAM:

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -135,6 +136,83 @@ class Decisions(unittest.TestCase):
         facts = clear(batch)
         for name in ('replay', 'day-close', 'airflow-task-release', 'airflow-worker-release'):
             self.assertEqual(policy.evaluate(batch, facts)['services'][name]['mode'], 'next-run')
+
+
+class AirflowRuntime(unittest.TestCase):
+    def setUp(self):
+        self.data = dict(REPLAY_RUN_ID='fixture-1', REPLAY_FIRST_CUTOFF_UTC='2019-10-01T00:00:00Z',
+                         REPLAY_INTERVAL_HOURS='6', ML_REQUIRE_CUTOFF_MANIFESTS='1',
+                         MLFLOW_EXPERIMENT_ID='fixture-private')
+        self.config = {checks.OUTPUT: '/opt/airflow/shared/retraining', checks.COMMIT: SHA}
+        self.environ = {key: {**self.config, **self.data} for key in ('scheduler', 'dag-processor')}
+        self.api = Mock()
+        self.api.kube.side_effect = self.kube
+        self.active = False
+        self.enterContext(patch.object(checks, 'lock_activity', side_effect=self.activity))
+        self.enterContext(patch.object(checks, 'probe', side_effect=self.probe))
+
+    def activity(self, api, scope):
+        return dict.fromkeys(release_lock.activity_fields((scope,)), True)
+
+    def probe(self, api, name, *args):
+        return dict(dags_idle=not self.active) if name == 'airflow' else dict(replay_idle=True, quality_ok=True)
+
+    def kube(self, *args, **kwargs):
+        if args[0] == 'get':
+            self.assertEqual(args[1], 'configmap')
+            self.assertIn(args[2], ('airflow-config', 'airflow-training'))
+            data = self.config if args[2] == 'airflow-config' else self.data
+            for key in (*checks.RUNTIME, checks.OUTPUT, checks.COMMIT):
+                self.assertIn('"' + key + '"', args[-1])
+            return ''.join(json.dumps(k) + ':' + json.dumps(v) + ',' for k, v in data.items())
+        self.assertEqual(args[:4], ('exec', '-i', 'deployment/airflow', '-c'))
+        # Run the probe only in a local interpreter with synthetic values.
+        env = {k: os.environ[k] for k in ('SYSTEMROOT', 'SystemRoot') if k in os.environ}
+        return subprocess.check_output([sys.executable, '-I', '-B', '-', *args[9:]],
+                                       input=kwargs['body'], env={**env, **self.environ[args[4]]}, text=True)
+
+    def test_scope_and_recheck(self):
+        batch = plan('airflow', 'airflow-task', 'ml')
+        self.assertEqual(checks.enforce(self.api, batch), 'ALLOW')
+        self.assertEqual(self.api.kube.call_count, 4)
+        self.active = True
+        with self.assertRaises(checks.Deferred):
+            checks.enforce(self.api, batch)
+        self.active = False
+        self.environ['dag-processor']['REPLAY_RUN_ID'] = 'changed'
+        with self.assertRaisesRegex(RuntimeError, 'blocked'):
+            checks.enforce(self.api, batch, app='airflow')
+        self.assertIn('unsafe:env_current', str(self.api.audit.call_args_list))
+        self.assertNotIn('fixture-private', str(self.api.audit.call_args_list))
+
+    def test_runtime_invalid(self):
+        for name, value in (('REPLAY_RUN_ID', 'BAD'), ('REPLAY_FIRST_CUTOFF_UTC', '2019-10-01'),
+                            ('REPLAY_INTERVAL_HOURS', '5'), ('ML_REQUIRE_CUTOFF_MANIFESTS', '0'),
+                            ('MLFLOW_EXPERIMENT_ID', '  '), (checks.OUTPUT, 'override'), (checks.COMMIT, SHA)):
+            self.assertFalse(checks.runtime_valid({**self.data, name: value}))
+        for path, digest in checks.INPUTS:
+            for invalid in ({path: 'file'}, {digest: 'a'*64}, {path: '', digest: ''}, {path: 'file', digest: 'x'}):
+                self.assertFalse(checks.runtime_valid({**self.data, **invalid}))
+            self.assertTrue(checks.runtime_valid({**self.data, path: 'file', digest: 'a'*64}))
+
+    def test_missing_or_stale(self):
+        for batch in (plan('ml'), plan('airflow-task'), dict(commit=SHA, applications={
+                'airflow': dict(action='sync', images={}, dags={'fixture': 'a'*64})})):
+            with patch.dict(self.config, {checks.OUTPUT: '/opt/airflow/shared/retraining/retries/old'}), \
+                    self.assertRaisesRegex(RuntimeError, 'blocked'):
+                checks.enforce(self.api, batch)
+            with patch.dict(self.data, REPLAY_RUN_ID=''), self.assertRaisesRegex(RuntimeError, 'blocked'):
+                checks.enforce(self.api, batch)
+        self.api.kube.side_effect = RuntimeError('fixture-private')
+        with self.assertRaisesRegex(RuntimeError, 'blocked'):
+            checks.enforce(self.api, plan('ml'))
+        self.assertIn('unknown:runtime_ok', str(self.api.audit.call_args_list))
+        self.assertNotIn('fixture-private', str(self.api.audit.call_args_list))
+
+    def test_unrelated(self):
+        with patch.object(checks, 'airflow_runtime') as read:
+            checks.observe(self.api, plan('day-close'), {'day-close': policy.RULES['day-close']})
+            read.assert_not_called()
 
 
 class Observations(unittest.TestCase):
