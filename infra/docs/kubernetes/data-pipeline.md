@@ -6,6 +6,28 @@ Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, De
 
 기본 Spark·Delta·Redis 컨슈머·재생기는 [pipeline-config](../../srcs/kubernetes/onprem/pipeline-config.yaml)의 브로커 설정을 사용합니다. 새로 설치할 때에는 이 ConfigMap을 먼저 대상 네임스페이스에 준비합니다. `redis-consumer-run`은 새 샘플용이며 기존 실행에는 실행별 ConfigMap을 사용합니다. [실행별 검사 및 패치 생성](../../srcs/kubernetes/ci-cd/config/README.md)에서 토픽·배속·보존 시간·오프셋을 대조합니다. 아래 기본 설치 예시는 새 실행을 기준으로 합니다.
 
+새 재생을 준비할 때 [추천 API의 실행별 대체 인기 목록 읽기 권한](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)을 승인된 실행 ID와 UTC 시작일·종료일로 일괄 생성합니다. 기간 안의 기본 판본은 매일 권한을 바꿀 필요가 없습니다. 기간 연장이나 수정 판본은 해당 날짜만 추가 검토합니다.
+
+## 실시간 웹 행동 판정
+
+[Plane #216](https://explore-york-mask-involve.trycloudflare.com/team3/projects/81e08c8d-b01a-47e4-a7ab-8d97691bfccd/issues/4e5d131a-d881-4fd9-ad21-ddf02694dec3)의 `W4-216-infra-review-1219.zip`을 기준으로 [실시간 전용 원본](../../srcs/kubernetes/live-spark-decision/decision.yaml)을 관리합니다. 기존 `default/live-spark-decision` 한 개를 교체하는 구성입니다. 재생용 `spark-decision`, nov-full 오버레이, SparkApplication과 배포 경로가 다릅니다. CI는 이 경로를 검사만 하며 자동 배포하지 않습니다.
+
+| 항목 | 실시간 판정 설정 |
+|---|---|
+| 입력 | `--live-action-clock`, 트리거 100ms, 최대 1,000건, 상태 파티션 2개 |
+| CPU 요청 | 드라이버 1코어, 실행기 1개에 2코어 |
+| Spark | wholeStage 비활성화, factoryMode `NO_CODEGEN`, locality.wait 0s |
+| RustFS | S3A keepalive 활성화, 연결 시작 제한 2s, idle 180s, TTL 900s |
+| 이미지 | 드라이버와 실행기 모두 `spark-stream-sha-94cecde`의 동일한 다이제스트 사용. Kafka fetch 대기 50ms는 [#360](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/360)의 코드에 포함 |
+
+**검증 범위** 12월 19일의 Kafka→Redis p95 2.369초는 데이터팀이 기존 이미지와 `live-decision-fetch50-1219` 코드 마운트로 측정한 값입니다. 새 원본은 Python 덮어쓰기를 제거했습니다. 이전 이미지만 복원하면 50ms 설정이 사라집니다.
+
+저장소 루트에서 `kubectl kustomize infra/srcs/kubernetes/live-spark-decision`과 `python -B -m unittest infra.test.live_decision_test`로 로컬 검증합니다. 운영 전환에는 별도 승인이 필요합니다.
+
+1. 기존 Service `live-decision-driver`, 계정 `decision-driver`, 노드 `k8s-02`, `team5-dockerhub`, `delta-storage`, `delta-rustfs-credentials`, PVC `delta-state`를 대조합니다. `live-web-20261214-run`의 토픽·오프셋·배속과 `nov-full-20261212-run`의 보존 시간을 확인합니다. 판단 ID, `live-inline-v2` 체크포인트, PVC 하위 경로가 다르면 중단합니다.
+2. 기존 정의와 코드 마운트를 보관하고 중단 시간을 조율합니다. 승인 후 동일 이름의 Deployment만 Recreate로 교체합니다. 같은 토픽에 두 번째 판정기를 띄우지 않습니다. 전용 ConfigMap은 불변이므로 수정 시 새 이름과 참조를 함께 반영합니다.
+3. 새 드라이버와 실행기의 이미지·CPU·JAR 마운트, 드라이버 인수와 체크포인트 재개, 정제 토픽 진행을 확인합니다. `live-cp-81e6d0ad1c`의 `manager.jar` SHA-256은 `81e6d0ad1ced17cee55729fcbe19cb57aac2d5e4f6b086c338f35640189b2ed2`입니다. 이미지 안의 `/opt/data06/{refined,replay_policy,redis_kafka}.py` 해시를 ZIP의 `vm-evidence.json` 중 `dev_files_sha256`과 대조합니다. 실패하면 이전 이미지·코드 마운트·자원 설정을 함께 복구하고 체크포인트는 보존합니다.
+
 ## Spark 행동 판정
 
 > 2026-12-16 공용 `spark-decision`은 `nov-full-20261212-run`을 사용한다. 이 실행에는 아래 기본 설치 명령을 적용하지 않는다. [판정 이미지 전환 절차](../../srcs/kubernetes/overlays/spark-nov-full/README.md)에서 실행별 설정과 기존 코드 마운트 제거 방법을 확인한다.
