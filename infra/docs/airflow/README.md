@@ -1,6 +1,6 @@
 # Airflow 재학습 DAG
 
-Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` 커밋 `0331c7317a2eeb65b13cafcff90fe4b991eaf3aa`의 공통 팩토리로 등록합니다. 추천과 구매 전환 모델이 같은 스냅샷·품질 감사·재생 마감 시각을 사용합니다. DAG 실행은 한 번에 1개, 전체 17개 태스크 중 실행 가능한 태스크도 한 번에 1개입니다. 두 모델 사이의 고정 선후 순서는 지정하지 않습니다. [DAG 원본](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/mlops/retraining_dag.py) · [모델 태스크](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c7317a2eeb65b13cafcff90fe4b991eaf3aa/ml/retraining/airflow_tasks.py)
+Airflow 3.4.0에서 공통 학습 DAG를 구성한다. 추천과 구매 전환 모델은 동일한 스냅샷·품질 감사·재생 학습 마감을 사용한다. 공통 학습 DAG는 한 번에 실행 하나와 태스크 하나를 허용한다.
 
 | 위치 | 실행 내용 | CPU / 메모리 요청 |
 |---|---|---|
@@ -15,15 +15,20 @@ Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` �
 
 ## 이미지와 저장소 준비
 
-현재 인프라 브랜치의 `infra/`에서 실행합니다. `DEV_ROOT`는 위 커밋을 체크아웃한 팀 저장소의 절대 경로입니다. 서버와 태스크 파드가 함께 사용하는 `seonghyeonjo2/final-project:airflow-v1`에는 공통 DAG 코드, 추천 워커, Kubernetes 공급자 10.25.0이 들어갑니다.
+공용 서버(API·스케줄러·DAG 프로세서)는 `airflow-control` 이미지를 사용한다. 공통 학습 작업은 `worker-release.yaml`에서 주입하는 `ml-train` 이미지를 사용한다. 날짜 경계 작업은 별도 `airflow-task` 템플릿에서 실행된다. [Kustomize 설정](../../srcs/kubernetes/airflow/kustomization.yaml) · [학습 워커 리비전](../../srcs/kubernetes/airflow/worker-release.yaml)
+
+Airflow 서버 이미지 준비는 저장소 루트에서 다음 명령으로 시작한다. 빌드하는 커밋에 PR #354가 포함되어야 하며 서버 이미지에 들어간 `targets.json`을 #358 워커 소스의 같은 파일과 대조한다.
 
 ```sh
-docker build --target airflow -t final-project/airflow:3.4.0-ubuntu24.04 srcs/support/compatibility
-docker build -t team5/airflow-dev:0331c73 -f "$DEV_ROOT/mlops/deploy/airflow/Dockerfile" "$DEV_ROOT"
-docker build -t seonghyeonjo2/final-project:airflow-v1 srcs/kubernetes/airflow
+REV=$(git rev-parse HEAD)
+sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$REV" airflow
+TAG=team5-ci-local:airflow-control-sha-$(printf %.7s "$REV")
+sh infra/srcs/kubernetes/ci-cd/dispatcher/smoke.sh airflow "$TAG" "$REV"
+docker run --rm --network none --entrypoint python3 "$TAG" -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/opt/mlo/ml/retraining/targets.json").read_text().encode()).hexdigest())'
+git show 058ed6fb2b11f3194eab878c088db807b635df12:ml/retraining/targets.json | sha256sum
 ```
 
-직접 빌드한 경우 해당 이미지 태그를 팀 Docker Hub에 게시합니다. 서버와 태스크 파드는 모두 배포 네임스페이스의 [이미지 다운로드 Secret](../kubernetes/serving.md#비공개-docker-hub-이미지-인증)을 참조합니다. 같은 네임스페이스에 다음 항목을 준비합니다. Airflow 전용 PostgreSQL DB와 계정은 사전에 만들고, 그 계정에 **해당 DB의 Airflow 테이블을 생성·변경할 권한**을 부여합니다. 서버 파드의 `migrate` 초기화 컨테이너가 `airflow db migrate`를 실행합니다.
+검증한 서버 이미지의 소스 커밋과 레지스트리 digest를 배포 승인 때 기록한다. 공용 Argo CD에 기존 이미지 오버라이드가 있으면 렌더링 결과의 API·스케줄러·DAG 프로세서·초기화 컨테이너를 모두 대조한다. 이 갱신에서 #358 학습 이미지 핀은 유지한다. [성능 하락 요청·마감 감사·279번 시험 절차](../../../mlops/deploy/airflow/README.md#252번-성능-하락-요청과-282번-입력-확인)
 
 | 항목 | 내용 |
 |---|---|
@@ -51,7 +56,7 @@ kubectl -n "$NS" port-forward service/airflow 8080:8080
 ## 학습 실행
 
 1. 같은 네임스페이스의 MLflow Service 주소 `http://mlflow:5000`이 학습 워커의 기본 `MLFLOW_TRACKING_URI`입니다. `airflow-training` ConfigMap에 MLflow에서 확인한 `MLFLOW_EXPERIMENT_ID`, 서빙과 일치하는 `MODEL_PREFIX`, 추천 입력 명세 경로 `ML_RECOMMENDATION_INPUT_MANIFEST`와 `ML_RECOMMENDATION_INPUT_SHA256`을 지정합니다. 한 DAG 실행이 끝날 때까지 워커의 설정과 입력 파일을 유지합니다. [학습 설정](../../srcs/kubernetes/airflow/components.yaml) · [MLflow 준비와 연결 확인](../mlflow/README.md)
-2. **구매 전환 워커 경로는 미정입니다.** 구현과 의존성이 포함된 이미지를 준비한 뒤 `ML_CONVERSION_WORKER_FACTORY`에 실제 `모듈:함수`를 지정합니다. 현재 빈 설정에서도 DAG가 등록되며, 두 모델의 학습을 모두 완료하려면 이 설정이 필요합니다. [dev 워커 연결 계약](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/ml/retraining/README.md)
+2. 구매 워커는 `ml.retraining.conversion_worker:create_worker`를 사용한다. 정기·성능 하락 자동 요청의 두 모델 입력은 마감별 명세로 고정한다.
 3. 일 마감 Job은 PVC에 검사별 Delta 감사와 `verification.json`을 남깁니다. 공통 DAG의 `quality`는 RustFS의 `quality/<run_id>/<snapshot_id>/<audit_attempt>.json`을 읽습니다. 실행 전에 데이터 생산자가 같은 스냅샷의 **실제 검사 결과**를 dev의 `publish_audit`로 게시해야 합니다. 승인된 요청의 `delta_versions`가 그 감사의 전체 버전 맵과 일치해야 합니다. [품질 감사 게시·조회 코드](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/0331c73/mlops/quality_publication.py)
 4. 두 모델의 현재 버전·추천 코드 커밋·구매 평가 구간과 공통 `run_id`, `snapshot_id`, `audit_attempt`, `sample_version`, `delta_versions`, `mode`, `cutoff_utc`가 들어 있는 승인된 요청 JSON을 사용합니다. 재생 시각 기준 운영 168시간·시연 6시간의 기동 신호는 호출 측에서 보냅니다. DAG는 `schedule=None`입니다.
 

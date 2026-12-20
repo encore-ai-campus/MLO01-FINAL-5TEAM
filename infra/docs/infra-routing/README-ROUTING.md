@@ -70,6 +70,9 @@
 | Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
 | Airflow DAG 등록 | [kustomization.yaml](../../srcs/kubernetes/airflow/kustomization.yaml) | [DAG와 학습 워커 버전](kubernetes/airflow/kustomization.yaml.md) |
 | Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
+| Airflow 공통 학습·성능 하락 진입 | [common_model_retraining.py](../../srcs/kubernetes/airflow/dags/common_model_retraining.py) | [공통 감사와 트리거](kubernetes/airflow/dags/common_model_retraining.py.md) |
+| Airflow 서버 이미지 빌드 | [Dockerfile.control](../../srcs/kubernetes/airflow/Dockerfile.control) | [정책 포함 및 빌드 검사](kubernetes/airflow/Dockerfile.control.md) |
+| Airflow 이미지 DAG 검사 | [check_dags.py](../../srcs/kubernetes/ci-cd/dispatcher/check_dags.py) | [네트워크 없는 이미지 검사](kubernetes/ci-cd/dispatcher/check_dags.py.md) |
 | Airflow 학습 이미지 릴리스 | [worker-release.yaml](../../srcs/kubernetes/airflow/worker-release.yaml) | [이미지 digest와 소스 커밋](kubernetes/airflow/worker-release.yaml.md) |
 | Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
 | MLflow 추적 서버 | [components.yaml](../../srcs/kubernetes/mlflow/components.yaml) | [내부 Service·PostgreSQL·RustFS 연결](kubernetes/mlflow/components.yaml.md) |
