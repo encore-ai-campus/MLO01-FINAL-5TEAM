@@ -279,6 +279,20 @@ def begin(root, out, now, plan):
     atomic_write(root / PENDING, record)
 
 
+def recovered(root, out, now):
+    record = active(root, out, now, current=False)
+    rows = audit_rows(out)
+    while rows and rows[-1]['event'] == 'drain-released':
+        rows.pop()
+    if (record.get('state') != 'applying' or not rows
+            or rows[0]['event'] != 'candidate' or rows[0]['revision'] != record['candidate']['commit']
+            or rows[-1]['event'] != 'gitops-restored'):
+        raise ValueError('No verified GitOps recovery')
+    record.update(state='review', restored_revision=rows[-1]['gitops'])
+    record.pop('approval', None)
+    atomic_write(root / PENDING, record)
+
+
 def finish(root, out, now):
     record = active(root, out, now, current=False)
     events = audit_rows(out)

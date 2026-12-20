@@ -365,6 +365,9 @@ def apply(candidate, folder, revision, plan, *, gitops=None):
             operator_cd.deploy(cd, folder, revision, {app: record})
     except BaseException as failure:
         if (folder/'gitops-attempt').exists():
+            from gitops_main import Recovered
+            if isinstance(failure, Recovered):
+                raise
             retained.update(scopes)
             unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
             audit('batch', 'manual-recovery', reason='verify GitOps main and Argo CD before unlocking')

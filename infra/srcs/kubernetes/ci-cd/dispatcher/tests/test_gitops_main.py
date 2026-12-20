@@ -82,11 +82,18 @@ class GitOpsMain(unittest.TestCase):
         fake = Mock()
         app = next(d for d in yaml.safe_load_all((cd.HERE/'gitops-main.yaml').read_bytes())
                    if d['metadata']['name'] == 'mlflow')
+        app['metadata']['uid'] = 'fixture'
         app['status'] = {'health': {'status': 'Healthy'}, 'sync': {'status': 'Synced', 'revision': SHA}}
         fake.remote.return_value = json.dumps(app)
         main.check_app(fake, 'mlflow', SHA)
         with self.assertRaises(main.policy_checks.Deferred):
             main.check_app(fake, 'mlflow', '0'*40)
+        main.check_app(fake, 'mlflow', '0'*40, recovering_from=SHA)
+        with self.assertRaisesRegex(RuntimeError, 'unexpected Argo revision'):
+            main.check_app(fake, 'mlflow', '0'*40, recovering_from='f'*40)
+        fake.remote.return_value = json.dumps(dict(app, operation={'sync': {}}))
+        with self.assertRaisesRegex(RuntimeError, 'operation still running'):
+            main.check_app(fake, 'mlflow', SHA, recovering_from='0'*40)
         app['spec']['source']['kustomize'] = {'images': ['old']}
         fake.remote.return_value = json.dumps(app)
         with self.assertRaises(RuntimeError):
@@ -97,7 +104,7 @@ class GitOpsMain(unittest.TestCase):
         def fake_git(repo, *args, **kwargs):
             self.calls.append(args[0])
             if args[0] == 'ls-remote':
-                return ('f'*40 if moved else 'a'*40) + ' refs/heads/main'
+                return ('f'*40 if moved else ('b' if 'push' in self.calls else 'a')*40) + ' refs/heads/main'
             self.assertEqual(args, ('push', 'origin', 'HEAD:refs/heads/main'))
 
         def check(client, name, rev, wait=False):
@@ -146,7 +153,164 @@ class GitOpsMain(unittest.TestCase):
 
     def test_confirmed(self):
         self.attempt()
-        self.assertEqual(self.calls, ['ls-remote', 'push'])
+        self.assertEqual(self.calls, ['ls-remote', 'push', 'ls-remote'])
         self.assertEqual(self.swap.call_count, 2)
         events = [c.args[1] for c in self.audit.call_args_list]
         self.assertLess(events.index('gitops-published'), events.index('verified'))
+
+
+class GitOpsRecovery(unittest.TestCase):
+    """Use real local Git ancestry and trees, replacing every network boundary."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.repo = self.folder / 'repo'
+        self.repo.mkdir()
+        git = main.git
+        git(self.repo, 'init', '-b', 'main')
+        commits = []
+        for version in ('old', 'new'):
+            (self.repo/'manifest').write_text(version, encoding='ascii')
+            git(self.repo, 'add', 'manifest')
+            git(self.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-m', version)
+            commits.append(git(self.repo, 'rev-parse', 'HEAD'))
+        self.base, self.target = commits
+        self.head = self.base
+        self.pushes = []
+        self.mode = ''
+        self.plan = release.preview(release.build_plan(receipt('frontend', 'backend'), feedback=False))
+        self.apps = self.plan['applications']
+        self.apps['backend'] = self.apps.pop('backend')
+
+        def transport(repo, *args, **kwargs):
+            if args[0] == 'ls-remote':
+                return self.head + ' refs/heads/main'
+            if args[0] == 'push':
+                self.assertEqual(args[1], 'origin')
+                ref, branch = args[2].split(':')
+                self.assertEqual(branch, 'refs/heads/main')
+                self.assertEqual(git(repo, 'rev-parse', ref + '^'), self.head)
+                self.head = git(repo, 'rev-parse', ref)
+                self.pushes.append(self.head)
+                if self.mode == 'ambiguous':
+                    raise TimeoutError()
+                return ''
+            return git(repo, *args, **kwargs)
+
+        def verify(app, refs, prior=None, **kw):
+            if prior is not None:
+                return {} if self.mode == 'mismatch' else prior
+            if not refs and self.mode == 'baseline':
+                raise RuntimeError('unhealthy baseline')
+            if refs and app == 'backend':
+                if self.mode == 'concurrent':
+                    self.head = 'd'*40
+                raise RuntimeError('bad response')
+            return {'image': 'new' if refs else 'old'}
+
+        def check(client, app, revision, **kw):
+            if self.mode == 'changed' and kw.get('recovering_from'):
+                return 'replacement'
+            return app
+
+        def mock(obj, method, **kw):
+            return self.enterContext(patch.object(obj, method, **kw))
+        mock(main, 'git', side_effect=transport)
+        mock(main, 'authorize')
+        mock(main, 'check_app', side_effect=check)
+        mock(main.policy_checks, 'enforce', return_value='ALLOW')
+        mock(cd, 'remote', side_effect=AssertionError('offline only'))
+        mock(main.policy_checks, 'rendered', return_value={'template': {'spec': {'terminationGracePeriodSeconds': 90}}})
+        mock(main.worker_drain, 'check_spec')
+        self.drain = mock(main.worker_drain, 'wait')
+        mock(main.worker_drain, 'verify')
+        mock(cd, 'admission')
+        mock(cd, 'rendered_images')
+        mock(cd, 'verify', side_effect=verify)
+        self.audit = mock(cd, 'audit')
+        self.swap = mock(cd, 'swap')
+
+    def attempt(self):
+        def locked():
+            main.publish(cd, self.folder, self.repo, 'fake', self.apps, self.plan,
+                         dict(self.plan, commit=self.base), self.target)
+        cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
+
+    def test_partial_release_restores_exact_tree_then_unlocks(self):
+        with self.assertRaises(main.Recovered):
+            self.attempt()
+        self.assertEqual(self.drain.call_count, 4)
+        self.assertEqual(self.pushes, [self.target, self.head])
+        self.assertEqual(main.git(self.repo, 'rev-parse', self.head + '^'), self.target)
+        self.assertEqual(main.git(self.repo, 'rev-parse', self.head + '^{tree}'),
+                         main.git(self.repo, 'rev-parse', self.base + '^{tree}'))
+        self.assertEqual(self.swap.call_count, 2)
+        events = [c.args for c in self.audit.call_args_list]
+        self.assertIn(('frontend', 'verified'), events)
+        self.assertEqual({app for app, event in events if event == 'restored'}, set(self.apps))
+        self.assertNotIn(('batch', 'release-complete'), events)
+
+    def test_failed_baseline_no_write(self):
+        self.mode = 'baseline'
+        with self.assertRaisesRegex(RuntimeError, 'unhealthy baseline'):
+            self.attempt()
+        self.assertFalse(self.pushes)
+        self.assertEqual(self.swap.call_count, 2)
+
+    def manual(self, mode, pushes=1):
+        self.mode = mode
+        with self.assertRaisesRegex(RuntimeError, 'requires review'):
+            self.attempt()
+        self.assertEqual(len(self.pushes), pushes)
+        self.assertEqual(self.swap.call_count, 1)
+        self.assertNotIn('gitops-restored', [c.args[1] for c in self.audit.call_args_list])
+
+    def test_main_advanced_after_release(self):
+        self.manual('concurrent')
+
+    def test_argo_replaced(self):
+        self.manual('changed')
+
+    def test_uncertain_write(self):
+        self.manual('ambiguous')
+
+    def test_recovery_state_differs(self):
+        self.manual('mismatch', 2)
+
+    def test_recovered_ticket_requires_review(self):
+        pending = main.pending_cd
+        ticket = dict(state='applying', candidate=dict(commit=SHA), approval='old')
+        rows = [dict(event='candidate', revision=SHA), dict(event='gitops-restored', gitops=self.head),
+                dict(event='drain-released')]
+        (self.folder/'deployment.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        with patch.object(pending, 'active', return_value=ticket):
+            pending.recovered(self.folder, self.folder, 1)
+        result = pending.read(self.folder/pending.PENDING)
+        self.assertEqual(result['state'], 'review')
+        self.assertNotIn('approval', result)
+        self.assertEqual(result['restored_revision'], self.head)
+
+    def test_recovery_gate_checks_owner_and_previous_template(self):
+        import retraining_guard as guard
+        marker, template = self.folder/'gate', self.folder/'template'
+        marker.write_text('target')
+        image = 'ml-train-sha-' + SHA + '@sha256:' + 'a'*64
+        template.write_text(json.dumps(dict(spec=dict(containers=[dict(
+            name='base', image=image, env=[dict(name='ML_TRAINING_GIT_COMMIT', value=SHA)])]))))
+        with patch.object(guard, 'GATE', marker), patch.object(guard, 'TEMPLATE', template):
+            with self.assertRaises(ValueError):
+                guard.finish(image, 'different')
+            self.assertTrue(marker.exists())
+            self.assertEqual(guard.finish(image, 'target'), 'READY')
+            self.assertFalse(marker.exists())
+
+    def test_changed_checkpoint_blocks_compatible_rollback(self):
+        apps = {'delta': {}}
+        pair = json.dumps({'delta': [SHA, self.base]})
+        with patch.object(os, 'environ', dict(os.environ, CD_RECOVERY_PAIRS=pair)), patch.object(
+                main.operator_cd, 'legacy_guard'), patch.object(
+                cd, 'stream_proof', side_effect=RuntimeError('checkpoint advanced')):
+            with self.assertRaisesRegex(RuntimeError, 'checkpoint advanced'):
+                main.restore(cd, self.folder, self.repo, 'fake', apps, self.plan, self.base,
+                             self.target, {}, {'delta': 'delta'}, None)
+        self.assertFalse(self.pushes)

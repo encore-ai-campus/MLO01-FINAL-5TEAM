@@ -125,7 +125,7 @@ def authorize(plan):
         raise
 
 
-def check_app(cd, app, revision, wait=False):
+def check_app(cd, app, revision, wait=False, *, recovering_from=None):
     deadline = time.monotonic() + (300 if wait else 0)
     while True:
         obj = json.loads(cd.remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
@@ -141,10 +141,18 @@ def check_app(cd, app, revision, wait=False):
                 and not auto.get('prune') and not auto.get('selfHeal')
                 and 'FailOnSharedResource=true' in policy.get('syncOptions', []),
                 'GitOps Application not ready for cutover: ' + app)
-        if (status['sync']['revision'] == revision and status['sync']['status'] == 'Synced'
+        identity = obj['metadata']['uid']
+        if recovering_from is not None:
+            require(status["sync"]["revision"] in (revision, recovering_from), "unexpected Argo revision")
+            require(not obj.get('operation') and
+                    status.get('operationState', {}).get('phase') not in ('Running', 'Terminating'),
+                    'Argo CD operation still running')
+            return identity
+        if (status.get('operationState', {}).get('phase') not in ('Running', 'Terminating')
+                and status['sync']['revision'] == revision and status['sync']['status'] == 'Synced'
                 and status['health']['status'] == 'Healthy' and not obj.get('operation')
                 and not any(c['type'].endswith('Error') for c in status.get('conditions', []))):
-            return
+            return identity
         if time.monotonic() >= deadline:
             if not wait:
                 raise policy_checks.Deferred('GitOps base not synchronized: ' + app)
@@ -165,9 +173,9 @@ def stream(cd, app, revision, image, before=None):
     return probe
 
 
-def gate(cd, action, image):
+def gate(cd, action, image, *owner):
     status = cd.kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B',
-                     '-', action, image, body=(cd.HERE / 'retraining_guard.py').read_text(encoding='utf8')).strip()
+                     '-', action, image, *owner, body=(cd.HERE / 'retraining_guard.py').read_text(encoding='utf8')).strip()
     if action == 'begin' and status == 'BUSY':
         raise policy_checks.Deferred('training active')
     require(status == ('IDLE' if action == 'begin' else 'READY'), 'ML gate not confirmed')
@@ -201,15 +209,82 @@ def prepare(cd, folder, plan, token):
     def locked():
         publish(cd, folder, repo, token, apps, plan, checks, revision)
 
-    cd.apply(None, folder, plan['commit'], plan, gitops=locked)
+    try:
+        cd.apply(None, folder, plan['commit'], plan, gitops=locked)
+    except Recovered:
+        # Only after worker cleanup and lock release. Preserve the failed request for review.
+        pending_cd.recovered(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
+        raise
     cd.audit('batch', 'release-complete', gitops=revision)
+
+
+class Recovered(RuntimeError):
+    """The attempted release failed; the previous Git tree and runtime were verified."""
+
+
+def revert_commit(repo, base, failed):
+    """Append a child of the failed commit, without resetting any branch or forcing a push."""
+    require(git(repo, 'rev-parse', 'HEAD') == failed
+            and git(repo, 'rev-list', '--parents', '-n', '1', failed) == f'{failed} {base}',
+            'unexpected GitOps ancestry')
+    tree = git(repo, 'rev-parse', base + '^{tree}')
+    return git(repo, '-c', 'user.name=team5-ci', '-c', 'user.email=team5-ci@users.noreply.github.com',
+               'commit-tree', tree, '-p', failed, '-m', f'[Rollback] Restore {base} after {failed}')
+
+
+def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml):
+    """Restore a single promotion as one unit, or keep every lock for inspection."""
+    scopes = cd.release_lock.scopes_for(apps)
+    cd.admission(folder.name, scopes)
+    allowed = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
+    for app in apps:
+        if app not in cd.SAFE:
+            require(allowed.get(app) == [plan['commit'], base], 'missing recovery compatibility: ' + app)
+        if app in worker_drain.WORKERS:
+            worker_drain.wait(cd, folder, app)
+    rollback = revert_commit(repo, base, revision)
+    cd.admission(folder.name, scopes)
+    for app in apps:
+        identity = check_app(cd, app, revision, recovering_from=base)
+        require(identities[app] == identity, 'application replaced during release')
+        if app in worker_drain.WORKERS:
+            worker_drain.verify(cd, folder, app)
+        if app in release.PENDING:
+            operator_cd.legacy_guard(cd, app)
+            cd.stream_proof(app, folder)
+        if app == 'airflow':
+            marker = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--', 'cat',
+                             '/opt/airflow/shared/.ml-image-release')
+            require(marker == ml, 'training gate changed')
+        if app in ('airflow', 'mlflow', 'replay', 'day-close'):
+            policy_checks.enforce(cd, plan, app=app)
+    head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
+    require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed after deployment')
+    git(repo, 'push', 'origin', rollback + ':refs/heads/main', token=token)
+    cd.audit('batch', 'gitops-revert', previous=base, failed=revision, gitops=rollback)
+    for app in apps:
+        require(check_app(cd, app, rollback, wait=True) == identities[app], 'restored application changed')
+        desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY else None
+        state = cd.verify(app, {}, prior[app], desired=desired)
+        require(state == prior[app], 'recovery differs from original')
+        if app in release.PENDING:
+            operator_cd.legacy_guard(cd, app)
+            cd.stream_proof(app, folder)
+    head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
+    require(head.split() == [rollback, 'refs/heads/main'], 'concurrent change during rollback')
+    if ml:
+        gate(cd, 'finish', prior['airflow']['training'], ml)
+    for app in apps:
+        cd.audit(app, 'restored', revision=rollback, previous=base, state=prior[app])
+    cd.audit('batch', 'gitops-restored', gitops=rollback)
 
 
 def publish(cd, folder, repo, token, apps, plan, checks, revision):
     base = checks['commit']
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baselines = {}
-    models = None
+    prior, identities = {}, {}
+    ml = None
     for app in apps:
         operator_cd.legacy_guard(cd, app)
         if app in workers:
@@ -217,15 +292,18 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
             worker_drain.check_spec(spec)
             require(spec['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 90,
                     'unsafe worker grace period')
-        if app == 'backend':
-            models = cd.verify(app, {})['models']
+        identities[app] = check_app(cd, app, base)
+        desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY else None
+        prior[app] = cd.verify(app, {}, desired=desired)
+        cd.audit(app, 'baseline', revision=base, state=prior[app])
     if revision != base:
         for app in sorted(workers):
             worker_drain.wait(cd, folder, app)
         for app, item in apps.items():
-            check_app(cd, app, base)
+            require(check_app(cd, app, base) == identities[app], 'application changed before release')
             if app in release.PENDING:
                 baselines[app] = stream(cd, app, base, item['images'][app])
+                (folder / (app + '.baseline')).write_text(json.dumps(baselines[app]), encoding='utf8')
                 if app != 'feedback-bronze-1216':
                     for other, previous in baselines.items():
                         if other not in (app, 'feedback-bronze-1216'):
@@ -244,18 +322,34 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
             gate(cd, 'begin', ml)
         # From this point even a transport failure may mean main advanced.
         (folder/'gitops-attempt').touch()
-        cd.audit('batch', 'started', gitops=revision)
+        for app in apps:
+            cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])
         git(repo, 'push', 'origin', 'HEAD:refs/heads/main', token=token)
         cd.audit('batch', 'gitops-published', gitops=revision)
-    for app, item in apps.items():
-        check_app(cd, app, revision, wait=True)
-        if app == 'airflow' and revision != base:
+    try:
+        for app, item in apps.items():
+            require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
+            desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
+            state = cd.verify(app, item['images'], desired=desired)
+            if app == 'backend':
+                require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
+                        'unplanned backend model change')
+            if app in release.PENDING:
+                stream(cd, app, revision, item['images'][app], baselines.get(app))
+            cd.audit(app, 'verified', state=state, gitops=revision)
+        if revision != base:
+            head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
+            require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed before confirmation')
+        if ml:
             gate(cd, 'finish', ml)
-        desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
-        state = cd.verify(app, item['images'], desired=desired)
-        if app == 'backend':
-            require(all(state['models'][k] == models[k] for k in ('rec_model', 'conversion_model')),
-                    'unplanned backend model change')
-        if app in release.PENDING:
-            stream(cd, app, revision, item['images'][app], baselines.get(app))
-        cd.audit(app, 'verified', state=state, gitops=revision)
+    except Exception as failure:
+        if revision == base:
+            raise
+        cd.audit('batch', 'failed', reason=type(failure).__name__, gitops=revision)
+        try:
+            restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml)
+        except Exception as recovery:
+            for app in apps:
+                cd.audit(app, 'manual-recovery', reason=type(recovery).__name__)
+            raise
+        raise Recovered('GitOps release failed; previous version verified') from failure

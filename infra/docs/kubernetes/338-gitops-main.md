@@ -7,6 +7,14 @@
 - Jenkins에 GitOps 저장소 하나의 Contents 쓰기 권한만 있는 Secret text를 team5-gitops-main-write로 등록한다. 보호 규칙에서 승인된 자동화 계정만 main에 쓰도록 한다. 자격 증명을 파일이나 URL에 넣지 않는다.
 - CD_GITOPS_ENABLED, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_DISCORD_APPROVAL_ENABLED가 모두 true이고 CD_SPARK_PROFILE은 spark-nov-full이어야 한다. CI의 게시 및 CD 호출 설정은 별개다. 스트리밍은 기존 CD_STREAM_ENABLED와 실행 ID 검사를 유지한다.
 - GitOps 모드에서는 dev와 승인 후보·계획을 재확인한다. 승인 후 검증용 복사본에서 변경을 준비하고 서비스 잠금 안에서 정책과 main을 다시 확인한다. 일반 fast-forward 쓰기 한 번으로 대상 이미지들을 반영한다. GitOps 모드로 바꾸면 기존 대기 정책 지문이 달라져 재확인 대상이 된다.
-- 앱이 Synced / Healthy이고 정확한 GitOps SHA가 관측된 뒤 기존 서비스 검증과 성공 PVC 기록을 진행한다. GitOps SHA는 deployment.jsonl에서 추적한다. 쓰기 전 WAIT는 기존 예약 검사로 넘기고 쓰기 시도 후 결과가 불확실하면 잠금과 기록을 유지한다. 이 경우 main, 해당 앱, 워커 drain과 ML 게이트를 확인하기 전 재시도하지 않는다. 자동 Git revert는 포함하지 않는다.
+- 앱이 Synced / Healthy이고 정확한 GitOps SHA가 관측된 뒤 기존 서비스 검증과 성공 PVC 기록을 진행한다. GitOps SHA는 deployment.jsonl에서 추적한다. 쓰기 전 WAIT는 기존 예약 검사로 넘기고 쓰기 시도 후 결과가 불확실하면 잠금과 기록을 유지한다. 이 경우 main, 해당 앱, 워커 drain과 ML 게이트를 확인하기 전 재시도하지 않는다.
+
+## 이미지 배포 실패 시 복구
+
+- 잠금 안에서 현재 main의 Synced / Healthy, Application UID, 실행 이미지 digest와 서비스 응답을 기록한다. 사전 검증 실패 시 쓰지 않는다.
+- 배포 커밋 게시가 확인된 뒤 동기화 또는 서비스 검증이 실패하면 같은 배포의 전체 변경을 한 번에 되돌린다. 실패한 커밋의 유일한 부모가 기록한 기준 커밋이어야 한다. 부모의 Git 트리를 사용해 실패 커밋 바로 뒤에 복구 커밋을 추가한다. 강제 푸시는 사용하지 않는다.
+- 프론트·백엔드, 장바구니·구매 전환 워커, Job 템플릿 외에는 CD_RECOVERY_PAIRS에 앱별 [후보 dev SHA, 이전 GitOps main SHA]가 명시돼야 한다. 워커는 다시 처리를 비우고, 스트림은 처리 위치가 그대로인지 확인한다. Airflow는 작업 유휴 상태와 게이트 소유권을 확인하고 이전 학습 템플릿이 반영된 뒤 게이트를 해제한다.
+- main 선행 변경, 앱 교체, 진행 중인 동기화, 게시 결과 불명 또는 보호 조건 미충족 시 자동 복구를 중단한다. 잠금과 감사 기록을 유지하고 수동 점검한다. 데이터와 체크포인트는 되돌리지 않는다.
+- 복구 커밋의 동기화와 전체 서비스 상태가 이전 기록과 같으면 gitops-restored를 남긴다. 워커 정리와 잠금 해제 후 후보를 review로 보존하고 승인을 지운다. 배포 자체는 실패로 종료하며 마지막 성공 기록을 갱신하지 않는다.
 
 이미지 전용 후보만 지원한다. 일반 설정 변경이 섞인 후보, GitOps 앱이 없는 airflow-task-release, 별도 Operator 배포와 관리자 재배포는 거절한다. Cloudflare 이미지는 현행 CI의 빌드 대상이 아니다. Redis 3개 복제본은 기존 단일 writer 정책을 통과하지 못한다. 학습 DAG에 기존 게이트 검사가 없으면 ML 교체도 차단된다. 재생기·일 배치는 템플릿만 갱신한다.

@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [gitops_main.py](../../../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) |
-| 시그니처 | `def require(ok, message)` · `def edit(path, service, target, operations, image)` · `def update(root, apps)` · `def git(repo, *args, token=None)` · `def commit(repo, apps, revision)` · `def authorize(plan)` · `def check_app(cd, app, revision, wait=False)` · `def stream(cd, app, revision, image, before=None)` · `def gate(cd, action, image)` · `def prepare(cd, folder, plan, token)` · `def publish(cd, folder, repo, token, apps, plan, checks, revision)` · `def locked()` |
-| 파라미터 | action, app, apps, before, cd, checks, folder, image, message, ok, operations, path, plan, repo, revision, root, service, target, token, wait |
-| 호출 | pending_cd.verify · discord_approval.verify · policy_checks.enforce · rollout.apply · worker_drain.wait · stream_guard.check · git |
-| 기능 | 승인된 후보의 이미지 버전을 GitOps main에 일괄 기록하고 Argo CD 동기화 및 서비스 상태를 확인한다. |
+| 시그니처 | `def require(ok, message)` · `def edit(path, service, target, operations, image)` · `def update(root, apps)` · `def git(repo, *args, token=None)` · `def commit(repo, apps, revision)` · `def authorize(plan)` · `def check_app(cd, app, revision, wait=False, *, recovering_from=None)` · `def stream(cd, app, revision, image, before=None)` · `def gate(cd, action, image, *owner)` · `def prepare(cd, folder, plan, token)` · `def revert_commit(repo, base, failed)` · `def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml)` · `def publish(cd, folder, repo, token, apps, plan, checks, revision)` · `def locked()` |
+| 파라미터 | action, app, apps, args, base, before, cd, checks, failed, folder, identities, image, message, ml, ok, operations, owner, path, plan, prior, recovering_from, repo, revision, root, service, target, token, wait |
+| 호출 | pending_cd.verify · discord_approval.verify · policy_checks.enforce · rollout.apply · worker_drain.wait · stream_guard.check · git · revert_commit · restore · pending_cd.recovered · rollout.verify |
+| 기능 | 승인된 후보의 이미지 버전을 GitOps main에 일괄 기록하고 Argo CD 동기화 및 서비스 상태를 확인한다. 배포 전 상태와 앱 UID를 확인하고 실패한 단일 이미지 커밋의 부모 트리를 새 커밋으로 복원한다. 모든 대상의 상태와 main을 재확인한다. |
