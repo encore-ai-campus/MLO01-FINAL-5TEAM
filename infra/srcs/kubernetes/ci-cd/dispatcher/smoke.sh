@@ -13,10 +13,11 @@ fi
 run_python() {
     docker run --rm --network none --entrypoint python3 "$id" -B "$@"
 }
-# Verify the exact files that the legacy stream ConfigMaps can shadow.
+# Verify the exact files that legacy streaming and day-close ConfigMaps can shadow.
 case "$target" in
-    redis-consumer) files=redis_kafka.py ;;
-    spark) files='refined.py delta_memory.py feature_history.py' ;;
+    redis-consumer) files=data06/redis_kafka.py ;;
+    spark) files='data06/refined.py data06/delta_memory.py data06/feature_history.py' ;;
+    day-close) files='data06/online_features/daily_interest.py data09/run.py data09/boundary_coverage.py data09/boundary_evidence.py data09/boundary_publish.py data09/online_commit.py' ;;
     *) files='' ;;
 esac
 for file in $files; do
@@ -24,10 +25,10 @@ for file in $files; do
     docker run --rm -i --network none --entrypoint python3 "$id" -B -c '
 import pathlib, sys
 source = sys.stdin.buffer.read().replace(b"\r\n", b"\n")
-image = pathlib.Path("/opt/data06", sys.argv[1]).read_bytes().replace(b"\r\n", b"\n")
+image = pathlib.Path("/opt", sys.argv[1]).read_bytes().replace(b"\r\n", b"\n")
 if not source or source != image:
-    sys.exit("Unexpected stream code: " + sys.argv[1])
-' "$file" < "data-pipeline/data06/$file"
+    sys.exit("Unexpected image code: " + sys.argv[1])
+' "$file" < "data-pipeline/$file"
 done
 case "$target" in
     frontend) run_python -c 'import django; import store' ;;
@@ -49,7 +50,8 @@ case "$target" in
             "$id" -B /opt/data06/verify_image_runtime.py --spark-delta
         ;;
     day-close)
-        run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard'
+        run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard, boundary_coverage, boundary_evidence, boundary_publish, online_commit, online_features.daily_interest'
+        docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/data09/day-close.sha256
         run_python /opt/data09/run.py --help
         ;;
     spark-decision)

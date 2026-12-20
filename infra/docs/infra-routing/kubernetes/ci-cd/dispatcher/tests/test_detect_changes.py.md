@@ -7,3 +7,5 @@
 | 파라미터 | `self` · `paths` · `args` · `name` |
 | 호출 | `Path` · `detector.load_rules` · `str` · `sys.path.insert` · `unittest.main` · `detector.plan` · `self.assertFalse` · `any` · `self.assertEqual` · `self.select` · `self.assertIn` · `self.subTest` · `set` · `list` · `self.assertTrue` · `self.addCleanup` · `self.commit` · `self.git` · `self.write` · `tempfile.TemporaryDirectory` · `subprocess.check_output` · `file.parent.mkdir` · `file.write_text` · `detector.detect` · `self.assertRaises` · `contextlib.redirect_stdout` · `detector.main` · `io.StringIO` · `json.loads` · `output.getvalue` · `patch.object` |
 | 기능 | 워커 전용 이미지 선택과 시험 전용 변경을 구분한다. Unit tests and real Git history tests. No Jenkins or cluster required. |
+
+data09 일 배치 실행 파일 5개가 각각 daily-batch 빌드를 선택하는지 검사한다.

@@ -165,7 +165,11 @@ class SelectionTests(unittest.TestCase):
 
     def test_service_specific_images(self):
         for path, image in [
-            (K8S + "day-close/run.py", "daily-batch"),
+            ("data-pipeline/data09/run.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_coverage.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_evidence.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_publish.py", "daily-batch"),
+            ("data-pipeline/data09/online_commit.py", "daily-batch"),
             (K8S + "airflow/Dockerfile.task", "airflow-task"),
             ("mlops/replay_daily.py", "airflow-task"),
             ("data-pipeline/data09/fallback_popularity.py", "daily-batch"),
