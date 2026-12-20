@@ -6,6 +6,7 @@
 |---|---|---|
 | [replay_automation](../../../infra/srcs/kubernetes/airflow/dags/replay_automation.py) | 최초 정지, 활성화 후 1분마다 확인 | 재생 데이터의 날짜 경계 일 배치와 학습 마감 판단 |
 | [common_model_retraining](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py) | 검사를 통과한 마감별 요청 또는 승인된 수동 요청 | 구매·추천 입력 대조, 학습, 평가, 등록, 교체와 복구 |
+| [performance_decline_retraining](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py) | 최초 정지, ML 제출 시 실행 | 성능 하락과 마감별 입력 검증 후 공통 DAG 호출 |
 | [rustfs_d_backup_daily](../../../infra/srcs/kubernetes/airflow/dags/rustfs_d_backup_daily.py) | 최초 정지, 활성화 후 한국 시각 자정 | RustFS 백업과 검증 |
 
 공용 스케줄러는 전체 태스크를 최대 2개까지 실행한다. 공통 학습 DAG는 실행 1개, 태스크 1개로 제한한다. 장시간 학습 중에도 재생을 확인할 자리가 생기지만 백업 등 다른 작업이 함께 실행되면 지연될 수 있다.
@@ -116,3 +117,17 @@ docker compose -f mlops/checks/version_stack.yaml exec -T airflow-check python -
 추천 워커는 관계표를 적재하고 LightGBM 학습·비교를 마쳤다. 구매 정답이 있는 평가 요청은 4건으로 최소 기준 100건에 미달해 게시를 보류했다. 이 실행에서 새로 등록된 추천 모델은 0개이며 배포용 `policy.json`도 생성되지 않았다.
 
 공통 DAG 전체 상태는 `failed`였다. 로컬 환경에 203번 구매 워커를 설정하지 않아 `conversion_model.prepare`가 실패했다. 팀 공식 모델의 게시와 쇼핑 API 로딩은 177번·202번 준비 후 검수할 항목이다.
+
+## 252번 성능 하락 요청과 282번 입력 확인
+
+정기 요청은 계속 `replay_automation`에 들어간다. 성능 하락 요청은 ML의 `prepare_decline_request`가 반환한 `request`가 있을 때만 인증된 Airflow 클라이언트로 `performance_decline_retraining`에 제출한다. 진입 DAG는 일정 없이 일시 정지 상태로 등록한다. 배포 승인 후에만 활성화한다. ML 제출기에서는 DAG 실행 ID를 요청의 `run_id`와 동일하게 지정하고, 반환된 요청 전체를 `conf`로 전달한다. 성능 판정 결과나 명세를 정기 요청으로 변환하지 않는다.
+
+진입 작업은 `T-DRIFT-01` 성능 판정과 공통 품질 검사를 다시 실행한다. 분포 변화만 있거나 한 구간만 하락하면 공통 DAG를 호출하지 않는다. 검증을 통과하면 같은 `run_id`로 `common_model_retraining`에 전달한다. 기존 실행을 초기화하지 않는다. ML 이미지 교체 중에는 전달 작업이 대기한다. Airflow 밖에서 성능 보고서를 생산하고 제출하는 작업은 ML이 담당한다.
+
+공통 품질 작업은 학습 실행 ID를 재생 ID와 구분하고 `quality/<run_id>/<snapshot_id>/<audit_attempt>.json`의 실제 감사 결과를 읽는다. 두 입력 명세의 SHA-256, 전체 `delta_versions`, 감사 시도, 두 검사 통과 기록, 감사 내용 및 현재 공용 정책의 해시를 대조한 뒤에만 모델 준비 단계로 넘어간다. 기존 감사와 이미 확보한 학습 마감 기록은 보존한다.
+
+검수 시 00시·06시 UTC의 실행 ID, 스냅샷, Delta 버전, 두 명세 SHA-256과 감사 시도를 남긴다. 추천만 틀린 경우와 구매만 틀린 경우에는 두 학습 작업이 시작되지 않았음을 확인한다. 1시간 자료는 별도 요청으로 기간 부족 또는 판정 건수 부족 사유를 확인한다.
+
+## 279번 독립 시험 준비
+
+[#366](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/366)이 병합되고 새 시험 이미지가 검증된 뒤 별도 작업 파드에서 진행한다. 실행 ID `ml279-trial-*`와 같은 값을 `ML_FEATURE_TRIAL_RUN_ID`에 지정한다. 별도 출력·마감 기록·관계표 DB, 읽기 전용 기준 포인터, 시험 전용 모델 등록명 `rec_recommendation_test_279`와 `rec_conversion_test_279`를 사용한다. 두 시험 등록명에 `production` 별칭을 두지 않는다. 시험 작업 파드의 등록·게시 단계에서도 운영 포인터·별칭·DB 쓰기를 차단한다. `feature_definition_mismatch` 보류와 교체 미호출을 실행 ID 및 API 전후 버전·해시와 함께 기록한다.

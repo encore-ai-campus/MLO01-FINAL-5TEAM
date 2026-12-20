@@ -15,3 +15,5 @@ COPY data-pipeline/data09/daily_quality_batch.py data-pipeline/data09/quality_ga
 COPY data-pipeline/data09/events_contract.yaml data-pipeline/data09/required_event_checks.txt data-pipeline/data09/local-limits.json data-pipeline/data09/
 USER ubuntu
 RUN python -B -c 'from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor; from ml.retraining.parquet_quality import checker_metadata, shared_checker_root; checker_metadata(shared_checker_root())'
+# The control plane also loads the shared policy while constructing the DAG.
+RUN python -B -c 'from ml.retraining.steps import load_targets; policy = load_targets()["T-DRIFT-01"]; assert set(policy) == {"baseline_ndcg", "drop_fraction", "period_seconds", "minimum_requests", "consecutive"}, "T-DRIFT-01 is incomplete"'
