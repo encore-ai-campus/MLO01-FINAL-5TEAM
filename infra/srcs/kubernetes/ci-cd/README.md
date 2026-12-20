@@ -186,3 +186,19 @@ GitOps 모드에서만 다음 기준을 사용한다. dev의 YAML 내용을 GitO
 plan.json의 gitops_validation_files는 검증만 수행한 경로를 앱별로 기록한다.
 gitops_manual_review는 별도 처리가 필요한 대상이다. 승인·잠금·대기 정책과
 GitOps 비활성 모드의 후보 생성 규칙은 유지한다.
+
+## 11-9 GitOps 기준 커밋 대조와 재검사
+
+CI는 GitOps 모드에서 호환성 검사에 사용한 main의 전체 SHA를 candidate.json의
+gitops_revision으로 전달한다. 이 필드는 후보 및 CD 계획 양쪽의 해시에 포함되며 Discord 승인 요청에도 표시된다.
+CI와 CD의 GitOps 모드가 다르면 배포 계획을 차단한다.
+
+1. CD가 승인된 후보를 읽고 복제한 main의 HEAD와 비교한다. 기준이 다르면 앱 변경 전에 보류한다.
+2. 변경을 게시하기 직전 또는 이미지가 이미 일치해 게시를 생략할 때도 원격 main을 재확인한다. 두 비교에서 불일치 시
+   gitops-baseline-changed 기록을 남긴다. 배포가 이미 시작됐다면 일반 대기로 처리하지 않는다.
+3. 변경 전 보류된 후보는 기존 CD 볼륨에 rebuild_only로 보존하고 이전 승인을 제거한다.
+   다음 예약 검사에서 기존 재검사 요청 경로로 CI에 넘긴다. 같은 dev 커밋의 게시 영수증은
+   재사용할 수 있지만 새 기준의 후보는 다시 승인해야 한다. 기존 요청 간격 제한은 유지한다.
+
+기존 GitOps 기준이 없는 후보는 GitOps 전환 후 새 CI 후보로 갱신해야 한다.
+이 절차는 GitOps 설정만 바뀌었을 때 새 배포를 시작하는 트리거는 제공하지 않는다.

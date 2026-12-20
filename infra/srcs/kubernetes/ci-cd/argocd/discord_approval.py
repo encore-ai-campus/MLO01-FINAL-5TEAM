@@ -21,6 +21,8 @@ def load_request(out):
     revision = plan["commit"]
     if not re.fullmatch("[0-9a-f]{40}", revision) or candidate["commit"] != revision:
         raise ValueError("Candidate and plan revision differ")
+    if candidate.get("gitops_revision") != plan.get("gitops_revision"):
+        raise ValueError("Candidate and plan GitOps baselines differ")
     return plan, {
         "commit": revision,
         "candidate_sha256": sha256(candidate_bytes).hexdigest(),
@@ -111,6 +113,8 @@ async def ask(discord, env, plan, binding):
                 raise ValueError("Unexpected Discord channel")
             embed = discord.Embed(title=f"배포 승인 요청 · #{env['BUILD_NUMBER']}", color=0xF0AB00)
             embed.add_field(name="dev 커밋", value=binding["commit"], inline=False)
+            if "gitops_revision" in plan:
+                embed.add_field(name="GitOps 기준 커밋", value=plan["gitops_revision"], inline=False)
             embed.add_field(name="배포 계획 SHA-256", value=binding["plan_sha256"], inline=False)
             for name, item in plan["applications"].items():
                 if item["action"] in ("sync", "guarded"):

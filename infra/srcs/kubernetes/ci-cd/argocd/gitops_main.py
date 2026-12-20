@@ -216,7 +216,12 @@ def prepare(cd, folder, plan, token):
     require(not plan.get('suspended_operator') and not plan.get('redeploy')
             and not plan.get('manual_manifests') and 'spark' not in apps
             and all(item['images'] for item in apps.values()), 'unsupported GitOps target or config-only release')
-    require(not pending_cd.read(discord_approval.OUT / 'candidate.json')['manifests'],
+    candidate = pending_cd.read(discord_approval.OUT / 'candidate.json')
+    expected = candidate.get('gitops_revision')
+    require(isinstance(expected, str) and re.fullmatch('[a-f0-9]{40}', expected)
+            and expected == plan.get('gitops_revision'),
+            'missing or invalid CI GitOps baseline')
+    require(not candidate['manifests'],
             'separate manifest changes before image promotion')
     if not apps:
         cd.audit('batch', 'nothing-to-deploy')
@@ -224,6 +229,9 @@ def prepare(cd, folder, plan, token):
     repo = folder/'repo'
     git(folder, 'clone', '--no-tags', '--single-branch', '--branch', 'main', URL, 'repo', token=token)
     base = git(repo, 'rev-parse', 'HEAD')
+    if expected != base:
+        cd.audit('batch', 'gitops-baseline-changed', expected=expected, actual=base)
+        raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
     # Web capacity checks must render GitOps main, never the dev source SHA.
@@ -342,10 +350,12 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
         require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
-        authorize(plan)
-        head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
-        if head.split() != [base, 'refs/heads/main']:
-            raise policy_checks.Deferred('GitOps main advanced; recheck required')
+    authorize(plan)
+    head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
+    if head.split() != [base, 'refs/heads/main']:
+        cd.audit('batch', 'gitops-baseline-changed', expected=base)
+        raise policy_checks.Deferred('GitOps main advanced; recheck required')
+    if revision != base:
         if 'airflow' in apps:
             ml = yaml.safe_load((repo/'apps/airflow/worker-release.yaml').read_bytes())['data']['image']
             release.images.image_commit('airflow', ml)

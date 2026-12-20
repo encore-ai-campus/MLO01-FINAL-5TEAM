@@ -97,6 +97,7 @@ class Plans(unittest.TestCase):
                     with patch.object(sys, 'argv', ['ci.py', 'collect', '--publish', '--head', head]):
                         ci.main()
                     result = json.loads((ci.OUT / 'candidate.json').read_bytes())
+                    self.assertEqual(result['gitops_revision'], head)
                     self.assertEqual(result['manifests'], [])
                     self.assertEqual(result['images'], {'web': dict(targets=['frontend', 'cart-worker'],
                                      image=plan['tags']['frontend'] + '@' + DIGEST)})

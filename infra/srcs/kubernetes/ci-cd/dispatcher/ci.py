@@ -154,8 +154,14 @@ def candidate(plan, receipts, publish):
             raise ValueError(f'Invalid digest for {job}')
         role = plan['ci']['builds'][job]
         images[role] = {'image': f'{tag}@{digest}', 'targets': plan['cd_candidates']['images'][role]}
-    return {'schema': 1, 'commit': plan['head'], 'base': plan['base'], 'images': images,
-            'manifests': plan['cd_candidates']['manifests'], 'checks': plan['ci']['checks']}
+    result = {'schema': 1, 'commit': plan['head'], 'base': plan['base'], 'images': images,
+              'manifests': plan['cd_candidates']['manifests'], 'checks': plan['ci']['checks']}
+    if 'gitops_revision' in plan:
+        revision = plan['gitops_revision']
+        if not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{40}', revision):
+            raise ValueError('Invalid GitOps baseline')
+        result['gitops_revision'] = revision
+    return result
 
 
 def task_release(result):

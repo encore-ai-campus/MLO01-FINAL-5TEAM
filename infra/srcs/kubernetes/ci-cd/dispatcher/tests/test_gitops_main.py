@@ -63,6 +63,41 @@ class GitOpsMain(unittest.TestCase):
                 main.prepare(cd, self.folder, self.plan, 'fake')
             git.assert_not_called()
 
+    def test_ci_baseline(self):
+        client = Mock()
+        candidate = receipt('mlflow')
+        with patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')):
+            with self.assertRaisesRegex(ValueError, 'modes differ'):
+                release.build_plan(candidate, feedback=False)
+            candidate['gitops_revision'] = 'bad'
+            with self.assertRaisesRegex(ValueError, 'baseline'):
+                release.build_plan(candidate, feedback=False)
+            candidate['gitops_revision'] = 'b' * 40
+            self.plan = release.preview(release.build_plan(candidate, feedback=False))
+            self.assertEqual(self.plan['gitops_revision'], candidate['gitops_revision'])
+        with patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='false')):
+            with self.assertRaisesRegex(ValueError, 'modes differ'):
+                release.build_plan(candidate, feedback=False)
+        with patch.object(main, 'authorize'), patch.object(main.pending_cd, 'read', return_value=candidate), \
+                patch.object(main, 'git', return_value='c'*40) as git, patch.object(main, 'commit') as commit, \
+                patch.object(main, 'check_app', side_effect=RuntimeError('app reached')) as check:
+            with self.assertRaises(main.policy_checks.Deferred):
+                main.prepare(client, self.folder, self.plan, 'fake')
+            client.audit.assert_called_once_with('batch', 'gitops-baseline-changed',
+                                                 expected='b'*40, actual='c'*40)
+            check.assert_not_called()
+            commit.assert_not_called()
+            client.apply.assert_not_called()
+            git.return_value = 'b'*40
+            with self.assertRaisesRegex(RuntimeError, 'app reached'):
+                main.prepare(client, self.folder, self.plan, 'fake')
+            check.assert_called_once_with(client, 'mlflow', 'b'*40)
+            git.reset_mock()
+            candidate['gitops_revision'] = 'short'
+            with self.assertRaisesRegex(RuntimeError, 'invalid CI'):
+                main.prepare(client, self.folder, self.plan, 'fake')
+            git.assert_not_called()
+
     def test_template_and_sidecars(self):
         plan = release.preview(release.build_plan(receipt('frontend', 'day-close'), feedback=False))
         for name in plan['applications']:
@@ -99,7 +134,7 @@ class GitOpsMain(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             main.check_app(fake, 'mlflow', SHA)
 
-    def attempt(self, *, moved=False, failed=False, busy=False, wait=False):
+    def attempt(self, *, moved=False, failed=False, busy=False, wait=False, noop=False):
         self.calls = []
         def fake_git(repo, *args, **kwargs):
             self.calls.append(args[0])
@@ -124,7 +159,7 @@ class GitOpsMain(unittest.TestCase):
                                        side_effect=main.policy_checks.Deferred('busy') if wait else None))
         def locked():
             main.publish(cd, self.folder, self.repo, 'fake', self.apps, self.plan,
-                         dict(self.plan, commit='a'*40), 'b'*40)
+                         dict(self.plan, commit='a'*40), ('a' if noop else 'b')*40)
 
         cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
 
@@ -143,6 +178,13 @@ class GitOpsMain(unittest.TestCase):
         with self.assertRaises(main.policy_checks.Deferred):
             self.attempt(moved=True)
         self.assertEqual(self.calls, ['ls-remote'])
+        self.assertEqual(self.swap.call_count, 2)
+
+    def test_noop_baseline_changed(self):
+        with self.assertRaises(main.policy_checks.Deferred):
+            self.attempt(moved=True, noop=True)
+        self.assertEqual(self.calls, ['ls-remote'])
+        self.audit.assert_any_call('batch', 'gitops-baseline-changed', expected='a'*40)
         self.assertEqual(self.swap.call_count, 2)
 
     def test_failed_sync_retains_lock(self):

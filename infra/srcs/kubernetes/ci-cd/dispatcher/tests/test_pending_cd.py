@@ -57,6 +57,47 @@ class PendingCD(unittest.TestCase):
         (out / 'plan.json').write_bytes((self.out / 'plan.json').read_bytes())
         return out
 
+    def test_gitops_revalidation(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        self.candidate['gitops_revision'] = 'bad'
+        self.write(self.out, self.candidate)
+        with self.assertRaises(ValueError):
+            pending.register(self.root, self.out, self.now, 19)
+        self.candidate['gitops_revision'] = 'b'*40
+        self.write(self.out, self.candidate)
+        with self.assertRaisesRegex(ValueError, 'baselines differ'):
+            pending.discord_approval.load_request(self.out)
+        self.plan = release.build_plan(self.candidate, feedback=False)
+        self.write(self.out, self.candidate)
+        pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'true'
+        self.register()
+        _, binding = pending.discord_approval.load_request(self.out)
+        approval = dict(**binding, decision='approve', build='8', user='1',
+                        time=datetime.fromtimestamp(self.now - 2, timezone.utc).isoformat())
+        pending.atomic_write(self.out / 'discord-approval.json', approval)
+        self.audit(self.out, 'gitops-baseline-changed', 'deferred')
+        pending.save(self.root, self.out, self.now)
+        out = self.workspace('scheduled')
+        self.assertEqual(pending.take(self.root, out, self.now + 30), 4)
+        payload = pending.read(out / pending.REBUILD)
+        self.assertEqual(payload['published']['web'], self.candidate['images']['web']['image'])
+        self.assertFalse((out / 'candidate.json').exists())
+        self.assertTrue(pending.read(self.root / pending.PENDING)['rebuild_only'])
+        self.assertNotIn('approval', pending.read(self.root / pending.PENDING))
+        self.candidate['gitops_revision'] = 'c'*40
+        self.plan = release.build_plan(self.candidate, feedback=False)
+        self.write(out, self.candidate)
+        self.assertEqual(pending.register(self.root, out, self.now + 60, 20), 0)
+        record = pending.read(self.root / pending.PENDING)
+        self.assertEqual(record['candidate']['gitops_revision'], 'c'*40)
+        self.assertNotIn('approval', record)
+        self.assertNotIn('rebuild_only', record)
+        pending.prepare(self.root, out, self.now + 60)
+        self.assertFalse(pending.restore_approval(out, self.now + 60))
+        pending.atomic_write(out / 'discord-approval.json', approval)
+        with self.assertRaises(ValueError):
+            pending.discord_approval.verify(out)
+
     def test_agent_loss_before_rollout_keeps_candidate_until_verified_success(self):
         path = self.waiting()
         out = self.load_new()

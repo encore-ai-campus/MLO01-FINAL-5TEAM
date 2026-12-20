@@ -74,7 +74,9 @@ def validate(record):
     if (record['schema'] != 1 or not success.COMMIT.fullmatch(candidate['commit'])
             or type(candidate['schema']) is not int or candidate['schema'] != 1
             or not {'schema', 'commit', 'images', 'manifests'} <= candidate.keys()
-            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks'}):
+            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks', 'gitops_revision'}
+            or ('gitops_revision' in candidate and (not isinstance(candidate['gitops_revision'], str)
+                or not success.COMMIT.fullmatch(candidate['gitops_revision'])))):
         raise ValueError('Invalid automatic CD candidate')
     if (type(record['source_build']) is not int or record['source_build'] <= 0
             or type(record['created']) is not int or type(record['attempts']) is not int or record['attempts'] < 0):
@@ -162,7 +164,8 @@ def take(root, out, now):
         print('Pending CD needs review before another attempt.')
         return 3
     head = dev()
-    if (candidate['commit'] != head or not covers(candidate, record)
+    if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
+            or candidate['commit'] != head or not covers(candidate, record)
             or record.get('rebuild_only') is True):
         return request_rebuild(path, out, record, head, now)
     if revision() != head:
@@ -410,6 +413,9 @@ def save(root, out, now):
     record['attempts'] += 1
     record['last_checked'] = now
     record['last_reason'] = rows[-1]['reason']
+    if any(row['event'] == 'gitops-baseline-changed' for row in rows):
+        record['rebuild_only'] = True
+        record.pop('approval', None)
     atomic_write(root / PENDING, record)
     print('Pending CD candidate saved for the next scheduled check.')
 
