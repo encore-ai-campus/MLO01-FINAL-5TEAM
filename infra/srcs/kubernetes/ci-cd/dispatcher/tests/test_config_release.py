@@ -36,6 +36,7 @@ class ConfigRelease(unittest.TestCase):
         self.save("config-review", 4)
         self.proposal = self.save("config-review", 5)
         for target, name, options in [
+            (main.external_refs, "guard", {}),
             (main, "git", dict(side_effect=self.transport)),
             (main.pending_cd, "dev", dict(return_value=self.dev)),
             (main.policy_checks, "enforce", dict(return_value="ALLOW")),
@@ -146,6 +147,16 @@ class ConfigRelease(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "candidate changed"):
             self.run_release()
         self.assertFalse(self.pushes)
+
+    def test_missing_reference_prevents_write(self):
+        self.approve()
+        main.external_refs.guard.side_effect = RuntimeError("missing reference")
+        with self.assertRaisesRegex(RuntimeError, "missing reference"):
+            self.run_release()
+        self.assertFalse(self.pushes)
+        main.external_refs.guard.assert_called_once()
+        self.assertEqual(main.external_refs.guard.call_args.args[-1], self.proposal)
+        self.assertEqual(cd.swap.call_count, 2)
 
     def test_policy_wait(self):
         self.approve()

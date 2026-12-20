@@ -24,6 +24,8 @@
 | GitOps 설정 검토 회귀 검사 | [test_config_review.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_review.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_review.py.md) |
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
+| 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| 외부 설정 참조 검사 | [external_refs.py](../../srcs/kubernetes/ci-cd/argocd/external_refs.py) | [입력과 동작](kubernetes/ci-cd/argocd/external_refs.py.md) |
 | 설정 배포 및 복구 검사 | [test_config_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_release.py.md) |
 | 승인된 GitOps 설정 반영 | [config_release.py](../../srcs/kubernetes/ci-cd/argocd/config_release.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_release.py.md) |
 | 배포 승인 회귀 검사 | [test_discord_approval.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py.md) |

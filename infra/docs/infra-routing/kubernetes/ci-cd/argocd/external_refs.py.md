@@ -1,0 +1,9 @@
+# 외부 설정 참조 검사
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [external_refs.py](../../../../../srcs/kubernetes/ci-cd/argocd/external_refs.py) |
+| 시그니처 | `def require(ok, reason)` · `def pods(doc)` · `def references(pod)` · `def requirements(rendered, rules)` · `def verify(needed, lookup)` · `def guard(cd, repo, apps, base, revision)` · `def guard.lookup(kind, name)` · `def inventory(root)` |
+| 파라미터 | `ok` · `reason` · `doc` · `pod` · `rendered` · `rules` · `needed` · `lookup` · `cd` · `repo` · `apps` · `base` · `revision` · `root` |
+| 호출 | `' '.join` · `(HERE / 'gitops-main.yaml').read_bytes` · `(HERE.parent / 'config/contracts.yaml').read_bytes` · `(root / 'migration/ownership/sources.yaml').read_bytes` · `(root / directory / 'kustomization.yaml').is_file` · `Path` · `Path(__file__).resolve` · `RuntimeError` · `ValueError` · `all` · `any` · `apps.items` · `c.get` · `cd.audit` · `cd.kube` · `cd.remote` · `container.get` · `doc.get` · `doc.get('data', {}).items` · `doc['metadata'].get` · `env.get` · `env.get('valueFrom', {}).get` · `field.lower` · `inventory` · `len` · `list` · `lookup` · `m.get` · `map` · `mount['mountPath'].rstrip` · `needed.items` · `needed.setdefault` · `needed.setdefault((kind, name, optional), set()).update` · `owners.get` · `pod.get` · `pods` · `print` · `raw.splitlines` · `re.escape` · `re.findall` · `re.fullmatch` · `re.sub` · `ref.get` · `references` · `refs.items` · `rendered.items` · `rendered.values` · `require` · `requirements` · `rules['configMaps'].items` · `rules['configMaps'].values` · `rules['externalConfigMaps'].values` · `set` · `set(external).intersection` · `sorted` · `str` · `subprocess.check_output` · `sum` · `sys.exit` · `type` · `verify` · `volume.get` · `volume.get('projected', {}).get` · `warnings.append` · `yaml.safe_load` · `yaml.safe_load_all` |
+| 기능 | 배포 및 복구 직전 Argo 렌더링과 객체 키 목록을 대조한다. 로컬 inventory는 참조만 수집한다. |

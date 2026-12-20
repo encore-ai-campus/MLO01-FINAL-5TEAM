@@ -10,6 +10,7 @@ import yaml
 
 import deployment_policy
 import discord_approval
+import external_refs
 import operator_cd
 import pending_cd
 import policy_checks
@@ -279,6 +280,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             require(allowed.get(app) == [source, base], 'missing recovery compatibility: ' + app)
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
+    external_refs.guard(cd, repo, apps, base, base)
     rollback = revert_commit(repo, base, revision)
     cd.admission(folder.name, scopes)
     for app in apps:
@@ -351,6 +353,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
         require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
+    external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base)
     if config_guard:
         config_guard()
     else:

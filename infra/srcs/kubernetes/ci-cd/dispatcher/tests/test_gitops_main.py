@@ -152,6 +152,7 @@ class GitOpsMain(unittest.TestCase):
         self.audit = self.enterContext(patch.object(cd, 'audit'))
         self.enterContext(patch.object(cd, 'admission'))
         self.enterContext(patch.object(cd, 'verify', return_value={'mlflow': self.apps['mlflow']['images']}))
+        self.enterContext(patch.object(main.external_refs, 'guard'))
         self.enterContext(patch.object(main, 'git', side_effect=fake_git))
         self.enterContext(patch.object(main, 'authorize'))
         self.enterContext(patch.object(main, 'check_app', side_effect=check))
@@ -257,6 +258,7 @@ class GitOpsRecovery(unittest.TestCase):
 
         def mock(obj, method, **kw):
             return self.enterContext(patch.object(obj, method, **kw))
+        mock(main.external_refs, 'guard')
         mock(main, 'git', side_effect=transport)
         mock(main, 'authorize')
         mock(main, 'check_app', side_effect=check)

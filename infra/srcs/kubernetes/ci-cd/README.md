@@ -277,3 +277,20 @@ Argo CD 동기화와 서비스 검사 실패 시 해당 커밋이 여전히 main
 복원 커밋을 추가한 뒤 재검증한다. 동시 변경, 전송 결과 불명, 복구 실패 시 잠금을 유지한다.
 deployment.jsonl의 gitops-restored, manual-recovery, lock-retained와 Git·Argo 상태를 대조한다.
 복구 성공도 원래 배포는 실패로 기록한다. 이미지 배포 성공 PVC는 갱신하지 않는다.
+
+## 11-14 외부 ConfigMap 및 Secret 검사
+
+엔코아 루트에서 python -B infra/srcs/kubernetes/ci-cd/argocd/external_refs.py <GitOps 로컬 경로>로
+전체 앱을 렌더링한다. PyYAML과 kubectl kustomize가 필요하다. 최초 airflow-task-release 생성 전에는
+전체 검사가 실패한다. 로컬 검사는 참조와 키 요구사항만 확인한다. 운영 리소스의 존재나 값은 판정하지 않는다.
+
+설정 배포는 제안 SHA, 이미지 전용 배포와 복구는 기존 main SHA의 Argo 매니페스트를 확인한다.
+서비스 잠금 안에서 GitOps migration/ownership/sources.yaml의 ConfigMap 소유 범위와 엔코아
+config/contracts.yaml의 Secret 키 계약을 사용한다. 변경 앱 밖의 ConfigMap 의존성도 조회한다.
+Pod, initContainer, envFrom, 환경변수, 볼륨, projected, subPath, 이미지 인증과 내장 Job·Pod를 검사한다.
+스크립트에서 동적으로 만드는 경로와 비밀값 자체의 유효성은 확인하지 않는다.
+
+원격 kubectl은 default에서 참조된 객체별 get을 실행하고 이름 목록만 SSH로 반환한다.
+Kubernetes에서 Secret get 권한은 값에도 접근할 수 있으므로 권한을 자동 추가하지 않는다.
+필수 객체나 키 누락, 권한 오류, 미등록 참조는 쓰기를 차단한다. 선택 참조 누락은 경고로 남긴다.
+복구 검사 실패 시 잠금은 유지되며 deployment.jsonl의 reference-blocked와 manual-recovery를 확인한다.
