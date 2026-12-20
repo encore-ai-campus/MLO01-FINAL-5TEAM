@@ -132,6 +132,50 @@ class Success(unittest.TestCase):
             ledger.update(self.ci, 'ci', 5, rows)
         self.assertEqual(path.read_text(), '{')
 
+    def test_compare_ledgers(self):
+        from test_release import ci
+        import detect_changes
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set())['images'])
+        old = ledger.published(receipt('frontend', sha='c'*40))
+        ledger.update(self.ci, 'ci', 1, old)
+        api = ledger.published(receipt('backend'))
+        ledger.update(self.ci, 'ci', 2, api)
+        ledger.update(self.cd, 'cd', 1, api)
+        # A was published while CD was off. B was deployed. Only A needs current dev validation.
+        carry = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(carry['images'], {'web': ['cart-worker', 'frontend']})
+        self.assertEqual(carry['published'], {})
+        rules = detect_changes.load_rules()
+        for changed in ([], ['web/recommendation_api/main.py'], ['infra/srcs/kubernetes/backend/deployment.yaml']):
+            plan = detect_changes.plan(changed, rules, carry=carry)
+            self.assertIn('frontend', plan['ci']['checks'])
+            self.assertIn('web', plan['cd_candidates']['images'])
+            if changed and changed[0].startswith('web/'):
+                self.assertIn('api', plan['cd_candidates']['images'])
+        # A later CD restoration takes priority, even for a different digest.
+        restored = dict(old['frontend'], digest='sha256:'+'f'*64,
+                        image=old['frontend']['image'].split('@')[0]+'@sha256:'+'f'*64)
+        ledger.update(self.cd, 'cd', 2, {'frontend': restored})
+        self.assertEqual(ledger.undeployed(self.ci, self.cd, SHA, set())['images'], {'web': ['cart-worker']})
+        ledger.update(self.ci, 'ci', 3, ledger.published(receipt('frontend')))
+        carry = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(set(carry['published']), {'web'})
+        self.assertEqual(ci.reuse_receipts(dict(head=SHA, tags={'frontend': carry['published']['web'].split('@')[0]},
+                                                ci={'builds': {'frontend': 'web'}}), carry),
+                         {'frontend': carry['published']['web']})
+
+    def test_compare_held_and_invalid_records(self):
+        rows = ledger.published(receipt('spark', feedback=True))
+        ledger.update(self.ci, 'ci', 1, rows)
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set(rows))['images'])
+        self.assertEqual(ledger.undeployed(self.ci, self.cd, SHA, {'spark'})['images'],
+                         {'spark-stream': ['delta', 'feedback-bronze-1216']})
+        with self.assertRaises(ValueError):
+            ledger.undeployed(self.cd, self.ci, SHA, set())
+        (self.ci / 'success.json').write_text('{', encoding='ascii')
+        with self.assertRaises(ValueError):
+            ledger.undeployed(self.ci, self.cd, SHA, set())
+
     def test_agent_and_job_boundaries(self):
         volumes = list(yaml.safe_load_all((DISPATCH / 'success-volumes.yaml').read_bytes()))
         claims = {v['metadata']['name'] for v in volumes if v['kind'] == 'PersistentVolumeClaim'}
@@ -139,6 +183,10 @@ class Success(unittest.TestCase):
         self.assertEqual(len({v['spec']['local']['path'] for v in volumes if v['kind'] == 'PersistentVolume'}), 2)
         pod = yaml.safe_load((DISPATCH / 'cd-agent.yaml').read_bytes())['spec']
         self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual(pod['volumes'][1]['persistentVolumeClaim'],
+                         {'claimName': 'team5-ci-success', 'readOnly': True})
+        self.assertIn(dict(name='published', mountPath='/var/lib/team5-published', readOnly=True),
+                      next(c for c in pod['containers'] if c['name'] == 'python')['volumeMounts'])
         self.assertEqual(pod['volumes'][0]['persistentVolumeClaim']['claimName'], 'team5-cd-success')
         ci = (DISPATCH / 'Jenkinsfile').read_text(encoding='utf8')
         cd = (DISPATCH.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')

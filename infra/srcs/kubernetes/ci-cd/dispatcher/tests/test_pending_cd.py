@@ -322,6 +322,49 @@ class PendingCD(unittest.TestCase):
         self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
         self.assertEqual(pending.take(self.root, self.workspace('rejected'), self.now + 300), 3)
 
+    def test_ledger_catchup(self):
+        from test_release import ci
+        ci_root = self.path / 'ci'
+        ci_root.mkdir()
+        self.enterContext(patch.object(pending, 'CI_ROOT', ci_root))
+        self.enterContext(patch.object(Path, 'read_text', return_value=f'1 0 0:1 / {ci_root} ro,relatime'))
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_DISCORD_APPROVAL_ENABLED='true',
+                                  CD_SPARK_PROFILE='spark-nov-full')
+        rows = pending.success.published(self.candidate)
+        pending.success.update(ci_root, 'ci', 10, rows)
+        pending.success.update(self.root, 'cd', 11, {'frontend': rows['frontend']})
+        before = (ci_root / 'success.json').read_bytes()
+        deployed = (self.root / 'success.json').read_bytes()
+        first = self.workspace('timer')
+        self.assertEqual(pending.take(self.root, first, self.now), 4)
+        carry = ci.read_carry(first / pending.REBUILD)
+        self.assertEqual(carry['images'], {'web': ['cart-worker']})
+        self.assertEqual(carry['published'], {'web': rows['cart-worker']['image']})
+        self.assertFalse((first / 'candidate.json').exists())
+        self.assertFalse((self.root / pending.PENDING).exists())
+        self.assertEqual(before, (ci_root / 'success.json').read_bytes())
+        self.assertEqual(deployed, (self.root / 'success.json').read_bytes())
+        self.assertEqual(pending.take(self.root, self.workspace('repeat'), self.now + 300), 3)
+        self.assertEqual(pending.take(self.root, self.workspace('retry'), self.now + 901), 4)
+        self.local.return_value = self.remote.return_value = 'f'*40
+        other = self.workspace('new')
+        self.assertEqual(pending.take(self.root, other, self.now + 902), 4)
+        newer = ci.read_carry(other / pending.REBUILD)
+        self.assertFalse(newer['published'])
+        with patch.object(Path, 'read_text', return_value=f'1 0 0:1 / {ci_root} rw'):
+            with self.assertRaisesRegex(ValueError, 'read-only'):
+                pending.take(self.root, other, self.now + 903)
+        pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'false'
+        self.assertEqual(pending.take(self.root, other, self.now + 904), 3)
+
+    def test_ledger_preserves_manual_review(self):
+        self.register()
+        path = self.root / pending.PENDING
+        pending.atomic_write(path, dict(pending.read(path), state='review'))
+        with patch.object(pending, 'collect_missing', side_effect=AssertionError('must not scan')):
+            self.assertEqual(pending.take(self.root, self.out, self.now), 3)
+        self.assertEqual(pending.read(path)['state'], 'review')
+
     def test_jenkins_only_rechecks_persisted_candidates_with_timer(self):
         script = (ARGO / 'Jenkinsfile').read_text(encoding='utf8')
         self.assertIn("&& env.CD_RECHECK_ENABLED == 'true' ? 'H/5 * * * *' : ''", script)

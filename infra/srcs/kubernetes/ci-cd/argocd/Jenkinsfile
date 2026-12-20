@@ -69,6 +69,10 @@ pipeline {
                                 container('python') {
                                     available = sh(returnStatus: true,
                                         script: 'test -f /var/lib/team5-success/pending-cd.json') == 0
+                                    if (!available && env.CD_GITOPS_ENABLED == 'true') {
+                                        available = sh(returnStatus: true,
+                                            script: 'test -f /var/lib/team5-published/success.json') == 0
+                                    }
                                 }
                                 if (!available) {
                                     currentBuild.description = '재검사 대상 없음'

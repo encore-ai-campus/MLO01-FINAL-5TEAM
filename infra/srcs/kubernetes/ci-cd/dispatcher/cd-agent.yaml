@@ -16,6 +16,10 @@ spec:
     - name: success
       persistentVolumeClaim:
         claimName: team5-cd-success
+    - name: published
+      persistentVolumeClaim:
+        claimName: team5-ci-success
+        readOnly: true
   containers:
     - name: jnlp
       image: jenkins/inbound-agent:jdk21
@@ -27,6 +31,9 @@ spec:
       volumeMounts:
         - name: success
           mountPath: /var/lib/team5-success
+        - name: published
+          mountPath: /var/lib/team5-published
+          readOnly: true
       image: python:3.12-bookworm
       command: ["cat"]
       tty: true

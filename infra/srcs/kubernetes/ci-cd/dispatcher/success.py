@@ -137,6 +137,33 @@ def update(root, phase, build, changes):
         return data
 
 
+def undeployed(ci_root, cd_root, head, excluded):
+    # Build numbers belong to separate jobs. Compare content first, then UTC receipt times.
+    built = read(ci_root / 'success.json', 'ci')['services']
+    deployed = read(cd_root / 'success.json', 'cd')['services']
+    images, published_refs = {}, {}
+    for name, entry in sorted(built.items()):
+        require(re.fullmatch('[a-z0-9-]+', name), 'Invalid service')
+        role = IMAGE.fullmatch(entry['image'])[1].rsplit('-sha-', 1)[0]
+        receipt(entry['commit'], entry['image'], role)
+        if name in excluded:
+            continue
+        previous = deployed.get(name)
+        if previous:
+            if previous['digest'] == entry['digest']:
+                continue
+            times = [datetime.fromisoformat(row['time']) for row in (entry, previous)]
+            require(all(value.utcoffset() is not None for value in times), 'Expected timezone-aware receipts')
+            # A more recent restoration or configuration sync must not be undone.
+            if times[0] <= times[1]:
+                continue
+        images.setdefault(role, []).append(name)
+        if entry['commit'] == head:
+            require(published_refs.setdefault(role, entry['image']) == entry['image'],
+                    'Conflicting CI receipts for the same image')
+    return dict(commit=head, images=images, manifests=[], published=published_refs)
+
+
 def require_mount():
     mounts = Path('/proc/self/mountinfo').read_text().splitlines()
     require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')

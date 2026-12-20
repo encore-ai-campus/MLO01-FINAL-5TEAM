@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE.parent / 'dispatcher'))
 import success
 import discord_approval
 
+CI_ROOT = Path('/var/lib/team5-published')
 PENDING = 'pending-cd.json'
 TICKET = 'pending-ticket.json'
 REBUILD = 'pending-rebuild.json'
@@ -152,10 +153,39 @@ def request_rebuild(path, out, record, head, now):
     return 4
 
 
+def collect_missing(root, out, now):
+    if not all(os.getenv(flag) == 'true' for flag in ('CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED',
+               'CD_RECHECK_ENABLED', 'CD_DISCORD_APPROVAL_ENABLED')):
+        return 3
+    if (root / PENDING).exists() or os.getenv('CD_SPARK_PROFILE') != 'spark-nov-full':
+        return 3
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    if not any(line.split()[4] == str(CI_ROOT) and 'ro' in line.split()[5].split(',') for line in mounts):
+        raise ValueError('Missing read-only CI success volume')
+    excluded = {'spark'}
+    if os.getenv('CD_STREAM_ENABLED') != 'true':
+        excluded.update({'spark-nov-full', 'delta', 'redis-consumer', 'feedback-bronze-1216'})
+    payload = success.undeployed(CI_ROOT, root, revision(), excluded)
+    if not payload['images']:
+        return 3
+    if dev() != payload['commit']:
+        raise ValueError('Wait for the current dev checkout before collecting images')
+    # This marker only rate-limits requests. The two success volumes remain authoritative.
+    marker = root / 'catchup-request.json'
+    last = read(marker) if marker.exists() else {}
+    key = digest(payload)
+    if last.get('key') == key and now - last['time'] < REBUILD_INTERVAL:
+        return 3
+    atomic_write(out / REBUILD, payload)
+    atomic_write(marker, dict(key=key, time=now))
+    print('Requesting CI revalidation for missing deployments:', payload['images'])
+    return 4
+
+
 def take(root, out, now):
     path = root / PENDING
     if not path.exists():
-        return 3
+        return collect_missing(root, out, now)
     record = read(path)
     candidate = validate(record)
     if record.get('state', 'waiting') != 'waiting':
