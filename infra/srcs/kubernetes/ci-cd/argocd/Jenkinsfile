@@ -55,6 +55,11 @@ pipeline {
                             def causes = currentBuild.getBuildCauses()
                             timerRun = causes.size() == 1 && causes[0]._class == 'hudson.triggers.TimerTrigger$TimerTriggerCause'
                             def applying = env.CD_APPLY_ENABLED == 'true'
+                            if (env.CD_GITOPS_ENABLED == 'true' && applying &&
+                                (env.CD_DISCORD_APPROVAL_ENABLED != 'true' || env.CD_RECHECK_ENABLED != 'true' ||
+                                 env.CD_SPARK_PROFILE != 'spark-nov-full' || params.REDEPLOY_SERVICE)) {
+                                error('GitOps requires approval, rechecks, spark-nov-full and a regular candidate.')
+                            }
                             autoRecheck = applying && env.CD_RECHECK_ENABLED == 'true' && !params.REDEPLOY_SERVICE
                             if (timerRun) {
                                 if (!autoRecheck || params.REDEPLOY_SERVICE || params.CANDIDATE_JSON) {
@@ -209,11 +214,18 @@ pipeline {
                             script {
                                 noticeStep = 'rollout'
                                 int status
-                                withCredentials([
+                                def bindings = [
                                     sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
                                                       keyFileVariable: 'ARGO_SSH_KEY'),
                                     file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
-                                ]) {
+                                ]
+                                if (env.CD_GITOPS_ENABLED == 'true') {
+                                    if (!autoRecheck || env.CD_DISCORD_APPROVAL_ENABLED != 'true') {
+                                        error('GitOps requires Discord approval and pending rechecks.')
+                                    }
+                                    bindings.add(string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'))
+                                }
+                                withCredentials(bindings) {
                                     withEnv(["CD_MANAGE_PENDING=${autoRecheck}"]) {
                                         status = sh(returnStatus: true, script: '''
                                             set -eu

@@ -35,7 +35,10 @@ def digest(value):
 
 
 def settings():
-    return digest({name: os.getenv(name) for name in SETTINGS})
+    values = {name: os.getenv(name) for name in SETTINGS}
+    if os.getenv('CD_GITOPS_ENABLED') == 'true':
+        values['CD_GITOPS_ENABLED'] = 'true'
+    return digest(values)
 
 
 def revision():

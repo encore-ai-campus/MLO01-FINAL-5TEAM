@@ -339,7 +339,7 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision, plan):
+def apply(candidate, folder, revision, plan, *, gitops=None):
     owner = folder.name
     selected, _ = deployment_policy.targets(plan)
     scopes = release_lock.scopes_for(selected)
@@ -354,6 +354,8 @@ def apply(candidate, folder, revision, plan):
         audit('batch', 'locked', owner=owner, scopes=scopes)
         admission(owner, scopes)
         cd = sys.modules[__name__]
+        if gitops is not None:
+            return gitops()
         operator = plan.get('suspended_operator', {})
         records = {app: operator_cd.baseline(cd, app, item) for app, item in operator.items()}
         subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
@@ -362,6 +364,11 @@ def apply(candidate, folder, revision, plan):
             policy_checks.enforce(cd, plan, app=app)
             operator_cd.deploy(cd, folder, revision, {app: record})
     except BaseException as failure:
+        if (folder/'gitops-attempt').exists():
+            retained.update(scopes)
+            unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
+            audit('batch', 'manual-recovery', reason='verify GitOps main and Argo CD before unlocking')
+            raise RuntimeError('GitOps outcome requires review') from failure
         journal = folder / 'journal'
         deferred = isinstance(failure, policy_checks.Deferred) or (
             isinstance(failure, subprocess.CalledProcessError) and failure.returncode == 75)
@@ -401,11 +408,16 @@ def apply(candidate, folder, revision, plan):
 
 def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
+    token = os.environ.pop('GITOPS_TOKEN', None)
     plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
     with tempfile.TemporaryDirectory() as path:
         folder = Path(path) / uuid.uuid4().hex
         folder.mkdir()
         audit('batch', 'candidate', revision=plan['commit'], owner=folder.name)
+        if os.getenv('CD_GITOPS_ENABLED') == 'true':
+            import gitops_main
+            need(token and os.getenv('CD_SPARK_PROFILE') == 'spark-nov-full', 'invalid GitOps settings')
+            return gitops_main.prepare(sys.modules[__name__], folder, plan, token)
         decision = policy_checks.enforce(sys.modules[__name__], plan)
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')
