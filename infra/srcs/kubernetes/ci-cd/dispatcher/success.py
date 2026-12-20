@@ -141,15 +141,16 @@ def require_mount():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('phase', choices=['ci', 'cd', 'preflight'])
+    parser.add_argument('phase', choices=['ci', 'cd', 'ci-preflight', 'preflight'])
     args = parser.parse_args()
-    phase = args.phase if args.phase == 'ci' else 'cd'
+    phase = 'ci' if args.phase in ('ci', 'ci-preflight') else 'cd'
     require_mount()
     build = int(os.environ['BUILD_NUMBER'])
-    if args.phase == 'preflight':
+    if args.phase in ('ci-preflight', 'preflight'):
         update(ROOT, phase, build, {})
-        with (OUT / 'deployment.jsonl').open('x', encoding='utf8'):
-            pass
+        if phase == 'cd':
+            with (OUT / 'deployment.jsonl').open('x', encoding='utf8'):
+                pass
         return
     candidate = json.loads((OUT / 'candidate.json').read_bytes())
     if phase == 'ci':
