@@ -2,6 +2,8 @@
 
 기존 CD 잡의 선택 기능이다. 기본값은 기존 배포 경로다. GitOps main 전환 전에는 활성화하지 않는다.
 
+전환 대상 13개는 [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml)에 정의한다. Jenkins는 [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py)로 전용 저장소의 main을 갱신한다. [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py)는 기존 deploy 브랜치의 이미지 변경안을 비교하는 로컬 미리보기 도구다. Jenkins 배포 단계에서는 호출하지 않는다.
+
 - GitOps 저장소의 main에 검증된 apps·migration 구성을 먼저 병합하고 Argo CD에 읽기 권한을 등록한다.
 - 기존 직접 배포와 이미지 재정의를 중지하고 gitops-main.yaml의 Application 소스, 대상, 자동 동기화 정책과 실제 상태를 대조한다. 전환 자체로 동기화가 일어날 수 있다.
 - Jenkins에 GitOps 저장소 하나의 Contents 쓰기 권한만 있는 Secret text를 team5-gitops-main-write로 등록한다. 보호 규칙에서 승인된 자동화 계정만 main에 쓰도록 한다. 자격 증명을 파일이나 URL에 넣지 않는다.

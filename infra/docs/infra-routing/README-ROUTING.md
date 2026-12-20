@@ -6,6 +6,9 @@
 |---|---|---|
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
+| GitOps main 전환 | [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/gitops-main.yaml.md) |
+| GitOps 배포 변경안 | [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops.py.md) |
+| GitOps 변경안 회귀 검사 | [test_gitops.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops.py.md) |
 | 중지된 SparkApplication 이미지 준비 | [operator_cd.py](../../srcs/kubernetes/ci-cd/argocd/operator_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/operator_cd.py.md) |
 | SparkApplication 배포 회귀 검사 | [test_operator_cd.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_cd.py.md) |
 | SparkApplication 공통 리소스 | [Kustomization](../../srcs/kubernetes/spark-operator/streaming/Kustomization) | [입력과 동작](kubernetes/spark-operator/streaming/Kustomization.md) |

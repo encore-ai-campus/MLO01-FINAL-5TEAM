@@ -1,0 +1,274 @@
+# Cutover only. Retire Jenkins direct sync and remove old source overrides first.
+# All apps auto-sync. Check workload safety before writing to GitOps main.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: frontend
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/frontend
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: backend
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/backend
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: replay
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/replay
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: day-close
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/day-close
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cloudflared
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/cloudflared
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cart-worker
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/cart-worker
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: conversion-request-worker
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/conversion-request-worker
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mlflow
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/mlflow
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: airflow
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/airflow
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: redis-consumer
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/redis-consumer
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: spark-nov-full
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/spark
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: delta
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/delta
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: feedback-bronze-1216
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/feedback
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
