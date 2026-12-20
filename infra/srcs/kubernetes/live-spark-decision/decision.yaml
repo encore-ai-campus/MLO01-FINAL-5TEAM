@@ -1,0 +1,268 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: live-decision-resources-216-v1
+  namespace: default
+immutable: true
+data:
+  decision-executor.yaml: |
+    apiVersion: v1
+    kind: Pod
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-02
+      containers:
+        - name: spark-kubernetes-executor
+          volumeMounts:
+            - name: live-manager
+              mountPath: /opt/spark/jars/team5-manager.jar
+              subPath: manager.jar
+              readOnly: true
+      volumes:
+        - name: live-manager
+          configMap:
+            name: live-cp-81e6d0ad1c
+  spark-resources.conf: |
+    spark.kubernetes.driver.request.cores 1
+    spark.driver.memory 1g
+    spark.driver.memoryOverhead 1g
+    spark.dynamicAllocation.enabled false
+    spark.executor.instances 1
+    spark.executor.cores 2
+    spark.kubernetes.executor.request.cores 2
+    spark.executor.memory 2g
+    spark.executor.memoryOverhead 1g
+    spark.sql.session.timeZone UTC
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-spark-decision
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: live-spark-decision
+  template:
+    metadata:
+      labels:
+        app: live-spark-decision
+        owner: data-pipeline
+        scope: live
+    spec:
+      containers:
+      - name: driver
+        image: &sparkImage seonghyeonjo2/final-project:spark-stream-sha-94cecde@sha256:dc548ceba586bd6d44ae3b1d9be0575af362322368a3958e06f169af5373f19d
+        imagePullPolicy: IfNotPresent
+        args:
+        - /opt/spark/bin/spark-submit
+        - --master
+        - k8s://https://kubernetes.default.svc:443
+        - --deploy-mode
+        - client
+        - --properties-file
+        - /etc/decision-spark/spark-resources.conf
+        - --conf
+        - spark.kubernetes.executor.request.cores=2
+        - --conf
+        - spark.hadoop.fs.s3a.connection.establish.timeout=2s
+        - --conf
+        - spark.hadoop.fs.s3a.connection.idle.time=180s
+        - --conf
+        - spark.hadoop.fs.s3a.connection.ttl=900s
+        - --conf
+        - spark.kubernetes.namespace=$(POD_NAMESPACE)
+        - --conf
+        - spark.kubernetes.driver.pod.name=$(POD_NAME)
+        - --conf
+        - spark.kubernetes.container.image=$(SPARK_IMAGE)
+        - --conf
+        - spark.kubernetes.container.image.pullSecrets=team5-dockerhub
+        - --conf
+        - spark.kubernetes.executor.label.app=live-spark-decision-executor
+        - --conf
+        - spark.driver.host=live-decision-driver
+        - --conf
+        - spark.driver.bindAddress=0.0.0.0
+        - --conf
+        - spark.driver.port=7078
+        - --conf
+        - spark.driver.blockManager.port=7079
+        - --conf
+        - spark.kubernetes.driver.service.deleteOnTermination=false
+        - --conf
+        - spark.kubernetes.driver.ownPersistentVolumeClaim=false
+        - --conf
+        - spark.kubernetes.executor.disableConfigMap=true
+        - --conf
+        - spark.kubernetes.executor.hadoopConfigMapName=delta-storage
+        - --conf
+        - spark.kubernetes.executor.secrets.delta-rustfs-credentials=/etc/delta-credentials
+        - --conf
+        - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.options.claimName=delta-state
+        - --conf
+        - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.mount.path=/state
+        - --conf
+        - spark.sql.streaming.checkpointFileManagerClass=team5.live.DirectCheckpoint
+        - --conf
+        - spark.hadoop.spark.sql.streaming.checkpointFileManagerClass=team5.live.DirectCheckpoint
+        - --conf
+        - spark.kubernetes.executor.podTemplateFile=/etc/decision-spark/decision-executor.yaml
+        - --conf
+        - spark.executor.memoryOverhead=1g
+        - --conf
+        - spark.sql.codegen.wholeStage=false
+        - --conf
+        - spark.sql.codegen.factoryMode=NO_CODEGEN
+        - --conf
+        - spark.locality.wait=0s
+        - --conf
+        - spark.hadoop.fs.s3a.connection.keepalive=true
+        - /opt/data06/stream.py
+        - --stage
+        - decision
+        - --continuous
+        - --run-id
+        - $(RUN_ID)
+        - --kafka
+        - $(KAFKA_BOOTSTRAP_SERVERS)
+        - --topic
+        - $(ACTION_TOPIC)
+        - --refined-topic
+        - $(REFINED_TOPIC)
+        - --batch-size
+        - '1000'
+        - --profile-decision-state
+        - --benchmark-progress
+        - --live-action-clock
+        - --decision-state-partitions
+        - '2'
+        - --decision-changelog
+        - --trigger
+        - 100 milliseconds
+        - --decision-inline-metadata
+        - --judge-run-id
+        - live-web-20261214-judge-inline-v2
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.name
+        - name: SPARK_IMAGE
+          value: *sparkImage
+        - name: KAFKA_BOOTSTRAP_SERVERS
+          value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: DATA06_CHECKPOINT_ROOT
+          value: s3a://team5-shop-test/checkpoints/data08-crossvm/live-inline-v2
+        - name: HADOOP_CONF_DIR
+          value: /opt/hadoop/conf
+        - name: RUN_ID
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_ID
+              name: live-web-20261214-run
+        - name: ACTION_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: ACTION_TOPIC
+              name: live-web-20261214-run
+        - name: REFINED_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: REFINED_TOPIC
+              name: live-web-20261214-run
+        - name: DATA06_REPLAY_SPEED
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_REPLAY_SPEED
+              name: live-web-20261214-run
+        - name: DATA06_DECISION_ID_RETENTION_SECONDS
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_DECISION_ID_RETENTION_SECONDS
+              name: nov-full-20261212-run
+        - name: DATA06_STARTING_OFFSETS_JSON
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_STARTING_OFFSETS_JSON
+              name: live-web-20261214-run
+        ports:
+        - containerPort: 7078
+          name: driver-rpc
+          protocol: TCP
+        - containerPort: 7079
+          name: block-manager
+          protocol: TCP
+        resources:
+          limits:
+            cpu: '2'
+            memory: 2Gi
+          requests:
+            cpu: '1'
+            memory: 1536Mi
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/decision-spark
+          name: resources
+          readOnly: true
+        - mountPath: /opt/hadoop/conf
+          name: hadoop-conf
+          readOnly: true
+        - mountPath: /etc/delta-credentials
+          name: rustfs-credentials
+          readOnly: true
+        - mountPath: /state
+          name: state
+          subPath: live-inline-v2-20261214
+        - mountPath: /opt/spark/jars/team5-manager.jar
+          name: live-manager
+          readOnly: true
+          subPath: manager.jar
+      dnsPolicy: ClusterFirst
+      imagePullSecrets:
+      - name: team5-dockerhub
+      nodeSelector:
+        kubernetes.io/hostname: k8s-02
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      serviceAccountName: decision-driver
+      terminationGracePeriodSeconds: 60
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: live-decision-resources-216-v1
+        name: resources
+      - configMap:
+          defaultMode: 420
+          items:
+          - key: core-site.xml
+            path: core-site.xml
+          name: delta-storage
+        name: hadoop-conf
+      - name: rustfs-credentials
+        secret:
+          defaultMode: 420
+          items:
+          - key: rustfs-spark.jceks
+            path: rustfs-spark.jceks
+          secretName: delta-rustfs-credentials
+      - name: state
+        persistentVolumeClaim:
+          claimName: delta-state
+      - configMap:
+          defaultMode: 420
+          name: live-cp-81e6d0ad1c
+        name: live-manager
+  revisionHistoryLimit: 10
+  progressDeadlineSeconds: 600

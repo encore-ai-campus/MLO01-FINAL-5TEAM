@@ -97,6 +97,29 @@ curl -i http://localhost:9000/health/ready
 
 ## 서비스별 저장소 권한
 
+- 추천 API의 [서빙 정책](../../../srcs/support/rustfs/rec-model-serving-policy.json)은 모델과 기본 목록, 기존 리허설 접근을 유지합니다. 새 실행은 아래 절차로 승인된 객체만 추가합니다.
 - Spark의 Delta 적재에서는 기존 Silver·체크포인트 권한과 Bronze·Gold 추가 권한을 함께 씁니다. [Delta 추가 정책](../../../srcs/support/rustfs/delta-layer-access.json) · [적재 절차](../../kubernetes/data-pipeline.md)
 - MLflow는 추적 메타데이터를 PostgreSQL에 기록하고 모델 파일은 RustFS 버킷에 저장합니다. [MLflow 배포](../../mlflow/README.md)
 - PostgreSQL의 선택형 pgBackRest 백업은 별도 버킷과 HTTPS 엔드포인트를 사용합니다. 기본 Compose에 백업용 설정을 함께 적용하면 Nginx가 9443에서 TLS를 종료하고 RustFS에 전달합니다. `BACKUP_TLS_CERT`와 `BACKUP_TLS_KEY`에는 인증서 체인과 개인키의 서버 로컬 경로를 지정합니다. 사설 CA를 쓰면 DB VM에도 해당 CA가 필요합니다. [Compose 추가 설정](../../../srcs/support/rustfs/compose.backup-tls.yaml) · [프록시 설정](../../../srcs/support/rustfs/backup-s3.conf) · [DB 백업 변수 예시](../../../srcs/ansible/inventories/onprem/backup-vars.example.yml)
+
+## 추천 API의 실행별 대체 인기 목록
+
+Plane #216의 `integration/verified1211b.json`에서 확인한 `rehearsal-20261211b`의 판본은 `pop-20191102T000000Z-r1`입니다. `ReadApprovedRunPopularity`는 버킷 `team5-shop-test`에서 아래 세 키에만 `s3:GetObject`를 추가합니다.
+
+- `fallback/<RUN_ID>/manifest.json`
+- `fallback/<RUN_ID>/<LIST_VERSION>/popular.json`
+- `fallback/<RUN_ID>/<LIST_VERSION>/popular.json.sha256`
+
+기존 `base/*`와 `rehearsal-20261210/*` 등 다른 정책문은 그대로 유지합니다. 새 권한에 목록 조회, 쓰기, 삭제, 와일드카드는 없습니다. 일 마감 게시 계정과 Spark의 JCEKS 권한은 별도로 관리합니다.
+
+1. 새 실행 준비 시 재생 ID와 [게시 규약](../../../../data-pipeline/data09/FALLBACK_POPULARITY.md)에 따른 UTC 자정 판본을 확인합니다. 현재 서빙 정책과 저장소 정책을 대조하고 운영에만 있는 권한을 보존한 검토본을 저장소 밖에 준비합니다. 다른 연결 정책에서 넓은 허용이나 명시적 거부가 있는지도 확인합니다.
+2. 저장소 루트에서 [생성기](../../../srcs/support/rustfs/fallback_read_policy.py)에 검토본과 승인된 실행·판본을 전달합니다. 아래 명령은 파일만 만듭니다.
+
+   ```sh
+   python3 infra/srcs/support/rustfs/fallback_read_policy.py \
+     --policy "$REVIEWED_POLICY" --run "$RUN_ID" --version "$LIST_VERSION" > "$CANDIDATE"
+   diff -u "$REVIEWED_POLICY" "$CANDIDATE"
+   ```
+
+3. 입력과 출력 경로는 분리합니다. 같은 실행의 다음 일 마감이나 재게시 때마다 새 판본을 추가합니다. 한 번에 여러 판본을 검토할 때는 `--version`을 반복합니다. 같은 판본을 다시 넣어도 중복되지 않습니다. 자동으로 미래 판본을 허용하지 않습니다.
+4. 별도 승인 후 적용할 때에는 변경분만 반영합니다. 서빙 계정의 세 객체 GET, 체크섬 일치, 기존 허용 범위 밖의 다른 실행·판본 접근 거부를 확인합니다. API가 적용 시각 이후 선택한 실행 ID와 버전을 기록합니다. 실패 시 이번에 추가한 키만 회수합니다. 로컬 회귀 검사는 실제 RustFS 계정의 유효 권한을 확인하지 않습니다.

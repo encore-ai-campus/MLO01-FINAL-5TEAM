@@ -38,6 +38,8 @@ def main():
     python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
+    if 'live-spark-decision' in checks:
+        python('-m', 'unittest', 'infra.test.live_decision_test')
     if checks & {'spark', 'spark-decision', 'redis-consumer', 'day-close', 'data-pipeline'}:
         for test in ('checkpoint_paths', 'delta_paths', 'spark_memory', 'quality_summary'):
             python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
