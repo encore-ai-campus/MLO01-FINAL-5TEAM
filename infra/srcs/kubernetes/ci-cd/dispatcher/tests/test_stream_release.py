@@ -44,6 +44,32 @@ def context(app):
 
 
 class Guard(unittest.TestCase):
+    def test_mounted_delta_code_and_runtime_options(self):
+        files = ('refined.py', 'delta_memory.py', 'feature_history.py')
+        mounts = [dict(mountPath='/opt/data06/' + f, readOnly=True) for f in files]
+        driver = dict(volumeMounts=mounts)
+        client = Mock()
+        client.get.return_value = {'spec': {'template': {'spec': {'containers': [driver]}}}}
+        values = {'RUN_ID': 'local', 'DATA06_CHECKPOINT_ROOT': 's3a://fixture',
+                  'DATA06_DELTA_HISTORY_MAX_ROWS': '64000', 'UNRELATED': 'omit'}
+        with patch.object(probe, 'os', Mock(environ=values)), patch.object(
+                probe, 'checkpoint', return_value={}), patch.object(
+                probe, 'Path', return_value=release.ROOT/'data-pipeline/data06'), patch('builtins.print') as output:
+            probe.main('delta', 'mounted')
+        result = json.loads(output.call_args.args[0])
+        self.assertNotIn('UNRELATED', result['env'])
+        self.assertEqual(result['env']['DATA06_DELTA_HISTORY_MAX_ROWS'], probe.fingerprint('64000'))
+        with patch.object(os, 'environ', {'CD_GITOPS_ENABLED': 'true'}), patch.object(
+                policy_checks, 'probe', side_effect=lambda *a, **kw: deepcopy(result)):
+            args = (client, 'delta', 'delta-loader', 'driver')
+            self.assertNotIn('code', policy_checks.stream_state(*args))
+            for f in files:
+                with patch.dict(result['code'], {f: 'wrong'}), self.assertRaisesRegex(ValueError, 'runtime code'):
+                    policy_checks.stream_state(*args)
+            mounts.pop()
+            with self.assertRaisesRegex(ValueError, 'runtime mounts'):
+                policy_checks.stream_state(*args)
+
     def test_only_images_with_explicit_opt_in(self):
         result = receipt('spark', 'spark-decision', 'redis-consumer', feedback=True)
         apps = release.build_plan(result, streams=True, feedback=True, profile='spark-nov-full')['applications']

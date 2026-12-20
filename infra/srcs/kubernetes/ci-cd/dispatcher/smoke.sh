@@ -13,6 +13,22 @@ fi
 run_python() {
     docker run --rm --network none --entrypoint python3 "$id" -B "$@"
 }
+# Verify the exact files that the legacy stream ConfigMaps can shadow.
+case "$target" in
+    redis-consumer) files=redis_kafka.py ;;
+    spark) files='refined.py delta_memory.py feature_history.py' ;;
+    *) files='' ;;
+esac
+for file in $files; do
+    # Compare LF-normalized bytes using the same interpreter as the candidate.
+    docker run --rm -i --network none --entrypoint python3 "$id" -B -c '
+import pathlib, sys
+source = sys.stdin.buffer.read().replace(b"\r\n", b"\n")
+image = pathlib.Path("/opt/data06", sys.argv[1]).read_bytes().replace(b"\r\n", b"\n")
+if not source or source != image:
+    sys.exit("Unexpected stream code: " + sys.argv[1])
+' "$file" < "data-pipeline/data06/$file"
+done
 case "$target" in
     frontend) run_python -c 'import django; import store' ;;
     backend) run_python -c 'import fastapi, uvicorn' ;;

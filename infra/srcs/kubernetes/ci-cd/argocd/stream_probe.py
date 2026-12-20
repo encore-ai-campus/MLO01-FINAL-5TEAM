@@ -103,6 +103,10 @@ def main(app, mode=None):
             result['code'] = hashlib.sha256(Path('/opt/data06/redis_kafka.py').read_bytes().replace(b'\r\n', b'\n')).hexdigest()
     else:
         result = checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
+    if app == 'delta' and mode == 'mounted':
+        result['code'] = {name: hashlib.sha256((Path('/opt/data06') / name).read_bytes()
+                          .replace(b'\r\n', b'\n')).hexdigest()
+                          for name in ('refined.py', 'delta_memory.py', 'feature_history.py')}
     result['run'] = run
     result['env'] = {key: fingerprint(value) for key, value in os.environ.items()
                      if key in ('HADOOP_CONF_DIR', 'KAFKA_BOOTSTRAP_SERVERS', 'RUN_ID', 'ACTION_TOPIC',
@@ -110,7 +114,11 @@ def main(app, mode=None):
                                 'DATA06_GOLD_DELTA_URI', 'DATA06_CHECKPOINT_ROOT', 'DATA06_REPLAY_SPEED',
                                 'DATA06_DECISION_ID_RETENTION_SECONDS', 'DATA06_STARTING_OFFSETS_JSON',
                                 'DATA06_FEEDBACK_DELTA_URI', 'DATA06_FEEDBACK_TABLE_NAME', 'PYSPARK_SUBMIT_ARGS',
-                                'DATA06_INTEREST_STORAGE_FORMAT', 'DATA06_USER_STATE_STORAGE_FORMAT')}
+                                'DATA06_INTEREST_STORAGE_FORMAT', 'DATA06_USER_STATE_STORAGE_FORMAT',
+                                'DATA06_DELTA_BOUNDED_HISTORY_COLLECT', 'DATA06_DELTA_BROADCAST_SESSION_KEYS',
+                                'DATA06_DELTA_CACHE_RELEASE_BATCHES', 'DATA06_DELTA_EVENT_ID_PRUNING',
+                                'DATA06_DELTA_HISTORY_MAX_ROWS', 'DATA06_DELTA_RECENT_HISTORY_FILTER',
+                                'DATA06_DELTA_SCHEDULER_METRICS', 'DATA06_DELTA_STATIC_HISTORY_FILTER')}
     print(json.dumps(result))
 
 

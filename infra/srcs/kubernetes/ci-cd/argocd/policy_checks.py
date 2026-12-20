@@ -152,6 +152,23 @@ def worker(cd, name):
 
 
 def stream_state(cd, name, deployment, container):
+    if name == 'delta' and os.getenv('CD_GITOPS_ENABLED') == 'true':
+        pod = cd.get('deployment', deployment)['spec']['template']['spec']
+        driver, = pod['containers']
+        mounts = [m for m in driver.get('volumeMounts', [])
+                  if m['mountPath'].rstrip('/') == '/opt/data06' or m['mountPath'].startswith('/opt/data06/')]
+        if mounts:
+            files = ('refined.py', 'delta_memory.py', 'feature_history.py')
+            if (len(mounts) != len(files) or
+                    {m['mountPath'] for m in mounts} != {'/opt/data06/' + f for f in files}
+                    or not all(m.get('readOnly') is True for m in mounts)):
+                raise ValueError('unexpected Delta runtime mounts')
+            state = probe(cd, name, deployment, container, 'mounted', script='stream_probe.py')
+            expected = {f: hashlib.sha256((release.ROOT/'data-pipeline/data06'/f).read_bytes()
+                        .replace(b'\r\n', b'\n')).hexdigest() for f in files}
+            if state.pop('code', None) != expected:
+                raise ValueError('Delta runtime code differs from CI checkout')
+            return state
     if stream_guard.writers(name) == 1:
         return probe(cd, name, deployment, container, script='stream_probe.py')
     pods = cd.get('pods', '-l', 'app=redis-consumer')['items']

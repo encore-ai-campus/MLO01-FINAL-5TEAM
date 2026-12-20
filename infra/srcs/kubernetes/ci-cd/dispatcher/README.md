@@ -166,3 +166,9 @@ sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci
 - 비공개 베이스 이미지의 읽기 권한은 팀 저장소의 `origin/dev` 잡에만 연결한다. 다른 브랜치에서 `spark-decision` 빌드 또는 API·ML 비교용 비공개 이미지 조회가 필요하면 자격 증명을 요청하기 전에 중단한다. 같은 `origin/dev` 잡에서 `CI_PUBLISH_ENABLED=true`를 설정해야 게시한다. 게시를 끈 동안의 성공 기록도 다음 비교 기준이 된다. 처음 게시할 때와 검사 전용 기간 이후에는 `FULL_REBUILD`를 선택해 전체 버전을 확인할 수 있다. 미분류 변경 차단은 계속 적용된다.
 - 같은 태그에 다른 이미지 ID가 있거나 인증과 조회에 실패하면 덮어쓰지 않고 중단한다. 태그 경쟁을 방지하려면 동일한 저장소에 쓰는 잡을 하나만 둔다. 전체 검사 실패 시에는 아무 이미지도 게시하지 않는다. 게시 단계에서 뒤쪽 이미지 전송이나 조회가 실패하면 앞서 게시한 이미지는 남지만 묶음 배포 후보는 생성되지 않는다. 재빌드 결과가 다르면 충돌 원인을 확인하고 새 커밋으로 게시한다.
 - `CD_TRIGGER_ENABLED=true`일 때 후보를 보관한 뒤 [별도 CD 잡](../README.md#서비스별-cd)에 전달한다. CD는 체크아웃과 후보의 커밋을 대조한다. 후보 파일만으로 승인 여부나 실제 배포 완료를 판단하지 않는다.
+
+## Redis와 Delta 실행 코드 대조
+
+redis-consumer와 spark 빌드에서는 네트워크를 차단한 이미지의 /opt/data06 파일을 체크아웃과 비교한다. redis_kafka.py, refined.py, delta_memory.py, feature_history.py의 CRLF만 LF로 정규화한다. 누락·빈 파일·내용 차이가 있으면 게시를 중단한다.
+
+GitOps에서는 기존 Redis 3개 멤버의 코드 검사와 함께 Delta 드라이버의 마운트 파일 3개를 CI 소스 SHA-256과 대조한다. Delta 처리 옵션 8개도 실행 환경과 비교한다. 불일치 시 기존 마운트를 제거하거나 체크포인트를 다시 만들지 않는다. 운영 조회 없이 두 저장소를 연결해 시험할 때는 GitOps의 migration/streams/test_streams.py를 사용한다.
