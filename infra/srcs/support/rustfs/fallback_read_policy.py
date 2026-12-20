@@ -1,7 +1,7 @@
 """Render a reviewed serving policy with exact fallback object keys, offline."""
 import argparse
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -10,6 +10,7 @@ import re
 ROOT = "arn:aws:s3:::team5-shop-test/fallback/"
 SID = "ReadApprovedRunPopularity"
 READ = {"Sid": SID, "Effect": "Allow", "Action": ["s3:GetObject"]}
+DEFAULT_POLICY = Path(__file__).with_name("rec-model-serving-policy.json")
 
 
 def run_prefix(run):
@@ -25,10 +26,27 @@ def object_keys(run, version):
     datetime.strptime(match[1], "%Y%m%d")
     prefix = run_prefix(run)
     popular = prefix + version + "/popular.json"
-    return {prefix + "manifest.json", popular, popular + ".sha256"}
+    return {popular, popular + ".sha256"}
 
 
-def extend_policy(current, run, versions):
+def extend_daily_policy(current, run, start_date, end_date, revision=1):
+    """Grant the two RustFS objects per UTC day. The online manifest is in Redis."""
+    start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
+    if start.isoformat() != start_date or end.isoformat() != end_date:
+        raise ValueError("Use UTC replay days in YYYY-MM-DD format")
+    if not date(2019, 11, 1) <= start <= end < date.max:
+        raise ValueError("Expected ordered replay days from 2019-11-01 with a next-day cutoff")
+    if type(revision) is not int or revision < 1:
+        raise ValueError("Revision must be a positive integer")
+    # Match day-close/run.py: the list for D is stamped at midnight on D + 1.
+    versions = (
+        f"pop-{start + timedelta(days=offset):%Y%m%d}T000000Z-r{revision}"
+        for offset in range(1, (end - start).days + 2)
+    )
+    return extend_policy(current, run, versions, include_manifest=False)
+
+
+def extend_policy(current, run, versions, *, include_manifest=True):
     if not versions:
         raise ValueError("At least one approved list version is required")
     if not isinstance(current, dict) or not isinstance(current.get("Statement"), list):
@@ -58,20 +76,40 @@ def extend_policy(current, run, versions):
         statement = {**READ, "Resource": []}
         statements.append(statement)
     keys = set(statement["Resource"])
+    if include_manifest:
+        keys.add(run_prefix(run) + "manifest.json")
     for version in versions:
         keys.update(object_keys(run, version))
     statement["Resource"] = sorted(keys)
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy", type=Path, required=True)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY,
+                        help="Reviewed policy JSON (default: repository serving policy)")
     parser.add_argument("--run", required=True)
-    parser.add_argument("--version", action="append", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--version", action="append", help="Standalone publication with RustFS manifest")
+    mode.add_argument("--start-date", help="First UTC replay day, inclusive (YYYY-MM-DD)")
+    parser.add_argument("--end-date", help="Last UTC replay day, inclusive (YYYY-MM-DD)")
+    parser.add_argument("--revision", type=int, help="Day-close revision for this range (default: 1)")
     args = parser.parse_args()
+    if args.version and (args.end_date is not None or args.revision is not None):
+        parser.error("--end-date and --revision require --start-date")
+    if args.start_date is not None and args.end_date is None:
+        parser.error("--start-date requires --end-date")
     try:
         base = json.loads(args.policy.read_text(encoding="utf-8-sig"))
-        print(json.dumps(extend_policy(base, args.run, args.version), indent=2))
+        if args.version:
+            result = extend_policy(base, args.run, args.version)
+        else:
+            result = extend_daily_policy(base, args.run, args.start_date, args.end_date,
+                                         1 if args.revision is None else args.revision)
+        print(json.dumps(result, indent=2))
     except (ValueError, KeyError, OSError) as exc:
         parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

@@ -104,22 +104,41 @@ curl -i http://localhost:9000/health/ready
 
 ## 추천 API의 실행별 대체 인기 목록
 
-Plane #216의 `integration/verified1211b.json`에서 확인한 `rehearsal-20261211b`의 판본은 `pop-20191102T000000Z-r1`입니다. `ReadApprovedRunPopularity`는 버킷 `team5-shop-test`에서 아래 세 키에만 `s3:GetObject`를 추가합니다.
+### 자동 일 마감의 날짜 범위
 
-- `fallback/<RUN_ID>/manifest.json`
+[일 마감 작업](../../../srcs/kubernetes/day-close/run.py)은 UTC 대상일의 **다음 날 00시**를 목록의 기준 시각으로 사용합니다. [온라인 게시 코드](../../../../data-pipeline/data09/online_commit.py)는 Redis DB0의 `rec:day-close:<RUN_ID>:manifest`를 갱신합니다. [추천 API](../../../../web/recommendation_api/serving_tasks.py)는 이 manifest에서 적용 가능한 판본을 찾아 RustFS에서 목록과 체크섬을 읽습니다.
+
+저장소 루트에서 [생성기](../../../srcs/support/rustfs/fallback_read_policy.py)에 승인된 실행 ID와 UTC 대상일을 전달합니다. 양 끝 날짜를 모두 포함하며 최초 대상일은 2019-11-01입니다. 아래 명령은 저장소의 서빙 정책을 기준으로 후보 JSON을 표준 출력에 표시합니다. RustFS에 연결하거나 정책을 적용하지 않습니다.
+
+```sh
+python3 infra/srcs/support/rustfs/fallback_read_policy.py \
+  --run replay-nov --start-date 2019-11-01 --end-date 2019-11-30
+```
+
+11월 1일 마감의 `pop-20191102T000000Z-r1`부터 11월 30일 마감의 `pop-20191201T000000Z-r1`까지 총 30개 판본입니다. `ReadApprovedRunPopularity`는 `team5-shop-test` 버킷의 아래 두 키에만 판본별 `s3:GetObject`를 추가합니다. 예시의 새 실행에는 60개 키가 추가됩니다.
+
 - `fallback/<RUN_ID>/<LIST_VERSION>/popular.json`
 - `fallback/<RUN_ID>/<LIST_VERSION>/popular.json.sha256`
 
 기존 `base/*`와 `rehearsal-20261210/*` 등 다른 정책문은 그대로 유지합니다. 새 권한에 목록 조회, 쓰기, 삭제, 와일드카드는 없습니다. 일 마감 게시 계정과 Spark의 JCEKS 권한은 별도로 관리합니다.
 
-1. 새 실행 준비 시 재생 ID와 [게시 규약](../../../../data-pipeline/data09/FALLBACK_POPULARITY.md)에 따른 UTC 자정 판본을 확인합니다. 현재 서빙 정책과 저장소 정책을 대조하고 운영에만 있는 권한을 보존한 검토본을 저장소 밖에 준비합니다. 다른 연결 정책에서 넓은 허용이나 명시적 거부가 있는지도 확인합니다.
-2. 저장소 루트에서 [생성기](../../../srcs/support/rustfs/fallback_read_policy.py)에 검토본과 승인된 실행·판본을 전달합니다. 아래 명령은 파일만 만듭니다.
+### 기간 연장과 재처리
+
+- 같은 날짜와 판본의 재시도는 기존 권한을 재사용합니다. 기간이 겹쳐도 키가 중복되지 않습니다. 기간을 줄여 다시 생성해도 이미 허용한 키는 회수되지 않습니다.
+- 자동 일 마감은 기본 `r1`이며 시도 번호와 판본 번호는 별개입니다. 승인된 수정 판본이 필요한 경우 해당 날짜만 지정합니다. 예를 들어 `--start-date 2019-11-02 --end-date 2019-11-02 --revision 2`는 11월 3일 자정의 `r2` 두 키만 추가합니다. `--revision`은 지정 범위 전체에 적용됩니다. 권한 추가 자체가 Redis의 기존 일 마감 결과를 교체하지는 않습니다.
+- 독립 게시에서는 [게시 규약](../../../../data-pipeline/data09/FALLBACK_POPULARITY.md)에 따라 날짜 옵션 대신 `--version "$LIST_VERSION"`을 사용합니다. 이 모드는 실행별 `manifest.json`도 RustFS에서 읽으므로 추가 허용합니다. 여러 판본은 `--version`을 반복합니다. Plane #216에서 확인한 `rehearsal-20261211b`의 `pop-20191102T000000Z-r1`과 manifest 권한은 유지합니다.
+
+### 운영 검토 절차
+
+1. 현재 서빙 정책과 저장소 정책을 대조하고 운영에만 있는 권한을 보존한 검토본을 저장소 밖에 준비합니다. 다른 연결 정책에서 넓은 허용이나 명시적 거부가 있는지도 확인합니다.
+2. `--policy`로 검토본을 지정합니다. 입력과 출력은 서로 다른 경로를 사용합니다.
 
    ```sh
    python3 infra/srcs/support/rustfs/fallback_read_policy.py \
-     --policy "$REVIEWED_POLICY" --run "$RUN_ID" --version "$LIST_VERSION" > "$CANDIDATE"
+     --policy "$REVIEWED_POLICY" --run "$RUN_ID" \
+     --start-date "$START_DATE" --end-date "$END_DATE" > "$CANDIDATE"
    diff -u "$REVIEWED_POLICY" "$CANDIDATE"
    ```
 
-3. 입력과 출력 경로는 분리합니다. 같은 실행의 다음 일 마감이나 재게시 때마다 새 판본을 추가합니다. 한 번에 여러 판본을 검토할 때는 `--version`을 반복합니다. 같은 판본을 다시 넣어도 중복되지 않습니다. 자동으로 미래 판본을 허용하지 않습니다.
-4. 별도 승인 후 적용할 때에는 변경분만 반영합니다. 서빙 계정의 세 객체 GET, 체크섬 일치, 기존 허용 범위 밖의 다른 실행·판본 접근 거부를 확인합니다. API가 적용 시각 이후 선택한 실행 ID와 버전을 기록합니다. 실패 시 이번에 추가한 키만 회수합니다. 로컬 회귀 검사는 실제 RustFS 계정의 유효 권한을 확인하지 않습니다.
+3. 변경분의 실행 ID, 첫날·마지막 날의 기준 시각, 판본, 키 개수와 정책 크기를 확인합니다. 승인 범위를 벗어난 키가 추가되면 중단합니다. 배치와 추천 API에 정책 관리 권한을 주지 않습니다.
+4. 별도 승인 후 적용 시 서빙 계정의 목록·체크섬 GET, 해시 일치, 기존 허용 범위 밖의 다른 실행·날짜·판본 접근 거부를 확인합니다. 날짜 경계 전후에 API가 선택한 실행 ID와 판본을 기록합니다. 실패 시 이번에 추가한 키만 회수합니다. 로컬 회귀 검사는 실제 RustFS 계정의 유효 권한을 확인하지 않습니다.

@@ -1,11 +1,13 @@
 """Offline contracts for the live writer and the recommendation API reader."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 import yaml
 
-from infra.srcs.support.rustfs.fallback_read_policy import SID, extend_policy
+from infra.srcs.support.rustfs.fallback_read_policy import SID, extend_daily_policy, extend_policy
 
 
 SRC = Path(__file__).resolve().parents[1] / "srcs"
@@ -108,6 +110,66 @@ class FallbackPolicyTest(unittest.TestCase):
         result = extend_policy(base, "new-run", versions)
         self.assertEqual(len(result["Statement"][-1]["Resource"]), 5)
         self.assertEqual(result["Statement"][:-1], base["Statement"])
+
+    def test_daily_range_matches_only_next_midnight_pairs(self):
+        for start, end, cutoffs in (
+            ("2019-11-01", "2019-11-01", ["20191102"]),
+            ("2019-11-29", "2019-11-30", ["20191130", "20191201"]),
+            ("2019-12-31", "2020-01-01", ["20200101", "20200102"]),
+            ("2020-02-28", "2020-03-01", ["20200229", "20200301", "20200302"]),
+        ):
+            with self.subTest(start=start, end=end):
+                expected = {
+                    f"arn:aws:s3:::team5-shop-test/fallback/daily-01/pop-{day}T000000Z-r1/{name}"
+                    for day in cutoffs for name in ("popular.json", "popular.json.sha256")
+                }
+                result = extend_daily_policy({"Statement": []}, "daily-01", start, end)
+                self.assertEqual(result["Statement"], [{
+                    "Sid": SID, "Effect": "Allow", "Action": ["s3:GetObject"],
+                    "Resource": sorted(expected),
+                }])
+
+    def test_retries_overlap_and_one_day_revision(self):
+        base = json.loads(POLICY.read_bytes())
+        base["Statement"].append({"Sid": "Keep", "Effect": "Deny", "Action": "s3:DeleteObject",
+                                  "Resource": "*"})
+        first = extend_daily_policy(base, "daily-01", "2019-11-01", "2019-11-03")
+        self.assertEqual(extend_daily_policy(first, "daily-01", "2019-11-02", "2019-11-03"), first)
+        revised = extend_daily_policy(first, "daily-01", "2019-11-02", "2019-11-02", revision=12)
+        self.assertEqual(extend_daily_policy(revised, "daily-01", "2019-11-02", "2019-11-02", 12), revised)
+        self.assertEqual(base["Statement"][:-1], self.base["Statement"])
+        self.assertEqual(revised["Statement"][:-2], base["Statement"][:-2])
+        self.assertEqual(revised["Statement"][-1], base["Statement"][-1])
+        original = set(base["Statement"][-2]["Resource"])
+        initial = set(first["Statement"][-2]["Resource"])
+        self.assertTrue(original <= initial)
+        self.assertEqual(len(initial - original), 6)
+        key = "arn:aws:s3:::team5-shop-test/fallback/daily-01/pop-20191103T000000Z-r12/popular.json"
+        self.assertEqual(revised["Statement"][-2]["Resource"], sorted(initial | {key, key + ".sha256"}))
+
+    def test_reject_invalid_range_or_revision(self):
+        for start, end in (("2019-10-31", "2019-11-01"), ("2019-11-02", "2019-11-01"),
+                           ("2019-11-01", "2019-11-31"), ("2021-02-29", "2021-03-01"),
+                           ("20191101", "2019-11-02"), ("2019-11-01", "9999-12-31")):
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                extend_daily_policy(self.base, "daily-01", start, end)
+        for revision in (0, -1, True, "1*", 1.5):
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                extend_daily_policy(self.base, "daily-01", "2019-11-01", "2019-11-01", revision)
+
+    def test_daily_cli(self):
+        command = [sys.executable, "-B", str(POLICY.with_name("fallback_read_policy.py")), "--run", "daily-01"]
+        dates = ["--start-date", "2019-11-01", "--end-date", "2019-11-30"]
+        result = json.loads(subprocess.check_output(command + dates))
+        self.assertEqual(result, extend_daily_policy(self.base, "daily-01", "2019-11-01", "2019-11-30"))
+        self.assertEqual(len(result["Statement"][-1]["Resource"]) -
+                         len(self.base["Statement"][-1]["Resource"]), 60)
+        for args in (dates[:2], dates[2:], dates + ["--version", self.version],
+                     dates + ["--revision", "0"], ["--version", self.version, "--revision", "2"]):
+            with self.subTest(args=args):
+                failed = subprocess.run(command + args, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(failed.stdout, b"")
 
     def test_reject_unsafe_input(self):
         for policy in ({}, {"Statement": {}}, {"Statement": ["invalid"]}):

@@ -6,7 +6,7 @@ Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, De
 
 기본 Spark·Delta·Redis 컨슈머·재생기는 [pipeline-config](../../srcs/kubernetes/onprem/pipeline-config.yaml)의 브로커 설정을 사용합니다. 새로 설치할 때에는 이 ConfigMap을 먼저 대상 네임스페이스에 준비합니다. `redis-consumer-run`은 새 샘플용이며 기존 실행에는 실행별 ConfigMap을 사용합니다. [실행별 검사 및 패치 생성](../../srcs/kubernetes/ci-cd/config/README.md)에서 토픽·배속·보존 시간·오프셋을 대조합니다. 아래 기본 설치 예시는 새 실행을 기준으로 합니다.
 
-새 재생 실행을 준비할 때 추천 API의 [실행별 대체 인기 목록 읽기 권한](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)을 확인합니다. 일 마감에서 새 판본을 게시할 때도 확인이 필요합니다.
+새 재생을 준비할 때 [추천 API의 실행별 대체 인기 목록 읽기 권한](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)을 승인된 실행 ID와 UTC 시작일·종료일로 일괄 생성합니다. 기간 안의 기본 판본은 매일 권한을 바꿀 필요가 없습니다. 기간 연장이나 수정 판본은 해당 날짜만 추가 검토합니다.
 
 ## 실시간 웹 행동 판정
 
