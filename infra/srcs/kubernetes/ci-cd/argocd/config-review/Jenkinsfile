@@ -1,5 +1,5 @@
 // Trusted dev only. A dedicated ephemeral agent has git, kubectl and Python 3.12
-// with dispatcher/requirements.txt and requirements-discord.txt. No cluster credentials.
+// with SSH and dispatcher/requirements.txt and requirements-discord.txt. Bind deploy keys after approval.
 def fetchReviewRefs() {
     withCredentials([gitUsernamePassword(credentialsId: 'team5-gitops-main-read', gitToolName: 'Default')]) {
         sh '''
@@ -16,7 +16,7 @@ pipeline {
     options {
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 150, unit: 'MINUTES')
     }
     stages {
         stage('GitOps 설정 검사') {
@@ -47,6 +47,44 @@ pipeline {
             post {
                 always {
                     archiveArtifacts artifacts: '.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+        stage('승인 설정 GitOps 반영') {
+            when {
+                expression {
+                    env.CD_CONFIG_APPLY_ENABLED == 'true' && env.CD_APPLY_ENABLED == 'true' &&
+                    env.CD_GITOPS_ENABLED == 'true' && env.CD_DISCORD_APPROVAL_ENABLED == 'true'
+                }
+            }
+            steps {
+                script {
+                    def causes = currentBuild.getBuildCauses()
+                    if (causes.size() != 1 || !(causes[0]._class in [
+                        'hudson.model.Cause$UserIdCause', 'hudson.triggers.SCMTrigger$SCMTriggerCause'])) {
+                        error('Only manual or SCM config jobs may publish.')
+                    }
+                    int status
+                    withCredentials([
+                        string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'),
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                          keyFileVariable: 'ARGO_SSH_KEY'),
+                        file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                    ]) {
+                        status = sh(returnStatus: true, script:
+                            'python3 -B infra/srcs/kubernetes/ci-cd/argocd/config_release.py')
+                    }
+                    if (status == 75) {
+                        currentBuild.result = 'ABORTED'
+                        currentBuild.description = '설정 반영 대기 · 새 검토 실행 필요'
+                    } else if (status != 0) {
+                        error('설정 반영 실패 · deployment.jsonl에서 복구 결과 확인')
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: '.ci-results/deployment.jsonl', allowEmptyArchive: true, fingerprint: true
                 }
             }
         }

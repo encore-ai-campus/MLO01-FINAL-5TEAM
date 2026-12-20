@@ -256,6 +256,7 @@ def observe(cd, plan, selected):
     for scope in release_lock.scopes_for(selected):
         name = 'lock/' + scope
         results[name] = read(name, lock_activity, cd, scope)
+    revision = plan['proposal'] if plan.get('kind') == 'config-release' else plan.get('commit')
     common = {}
     if any('replay_idle' in rule.wait_for for rule in selected.values()):
         common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))
@@ -264,7 +265,7 @@ def observe(cd, plan, selected):
     for name, rule in selected.items():
         facts = results[name] = common.copy()
         if rule is policy.WEB:
-            facts.update(read(name, web, cd, name, plan['commit']))
+            facts.update(read(name, web, cd, name, revision))
         elif rule is policy.STREAM:
             facts.update(read(name, streaming, cd, name))
         elif name in ('cart-worker', 'conversion-request-worker'):
@@ -273,7 +274,7 @@ def observe(cd, plan, selected):
             facts.update(read(name, probe, cd, name, name, cd.CHECK[name]))
         elif name == 'cloudflared':
             facts['approved'] = read(name, approved, plan)
-            facts['tunnel_safe'] = read(name, tunnel_safe, cd, plan['commit'])
+            facts['tunnel_safe'] = read(name, tunnel_safe, cd, revision)
         elif rule is policy.OPERATOR:
             facts['approved'] = read(name, approved, plan)
             facts['suspended'] = bool(read(name, operator_cd.idle, cd, name))

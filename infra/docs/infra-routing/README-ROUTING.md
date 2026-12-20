@@ -24,6 +24,8 @@
 | GitOps 설정 검토 회귀 검사 | [test_config_review.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_review.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_review.py.md) |
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
+| 설정 배포 및 복구 검사 | [test_config_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_release.py.md) |
+| 승인된 GitOps 설정 반영 | [config_release.py](../../srcs/kubernetes/ci-cd/argocd/config_release.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_release.py.md) |
 | 배포 승인 회귀 검사 | [test_discord_approval.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_discord_approval.py.md) |
 | Discord 승인 의존성 | [requirements-discord.txt](../../srcs/kubernetes/ci-cd/argocd/requirements-discord.txt) | [입력과 동작](kubernetes/ci-cd/argocd/requirements-discord.txt.md) |
 | Discord 배포 결과 알림 | [notify_cd.py](../../srcs/kubernetes/ci-cd/argocd/notify_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/notify_cd.py.md) |

@@ -275,7 +275,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     allowed = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
     for app in apps:
         if app not in cd.SAFE:
-            require(allowed.get(app) == [plan['commit'], base], 'missing recovery compatibility: ' + app)
+            source = plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
+            require(allowed.get(app) == [source, base], 'missing recovery compatibility: ' + app)
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
     rollback = revert_commit(repo, base, revision)
@@ -316,8 +317,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-restored', gitops=rollback)
 
 
-def publish(cd, folder, repo, token, apps, plan, checks, revision):
-    base = checks['commit']
+def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_guard=None):
+    base = plan['gitops_revision'] if config_guard else checks['commit']
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baselines = {}
     prior, identities = {}, {}
@@ -350,7 +351,10 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
         require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
-    authorize(plan)
+    if config_guard:
+        config_guard()
+    else:
+        authorize(plan)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     if head.split() != [base, 'refs/heads/main']:
         cd.audit('batch', 'gitops-baseline-changed', expected=base)

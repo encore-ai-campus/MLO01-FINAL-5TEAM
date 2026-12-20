@@ -111,8 +111,10 @@ async def ask(discord, env, plan, binding):
             channel = await client.fetch_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
                 raise ValueError("Unexpected Discord channel")
-            config = plan.get("kind") == "config-review"
+            config = plan.get("kind") in ("config-review", "config-release")
             purpose = "설정 검토 승인 (배포 없음)" if config else "배포 승인 요청"
+            if plan.get("kind") == "config-release":
+                purpose = "설정 배포 승인 요청 (승인 시 GitOps main 반영)"
             embed = discord.Embed(title=f"{purpose} · #{env['BUILD_NUMBER']}", color=0xF0AB00)
             embed.add_field(name="dev 커밋", value=binding["commit"], inline=False)
             if "gitops_revision" in plan:
@@ -130,7 +132,7 @@ async def ask(discord, env, plan, binding):
             if plan.get("suspended_operator"):
                 embed.add_field(name="Spark Operator", value="중지 상태에서 변경을 준비합니다. 이미지 정보는 Jenkins 계획 파일을 확인하세요.", inline=False)
             view = make_view(discord, guild_id, channel_id, approvers)
-            if config:
+            if plan.get("kind") == "config-review":
                 for button in view.children:
                     button.label = button.label.replace("배포", "설정")
             allowed = discord.AllowedMentions(
@@ -147,7 +149,7 @@ async def ask(discord, env, plan, binding):
         view.stop()
         decision, user, interaction_id = result
         label = {"approve": "배포 승인", "reject": "배포 거절", "expired": "승인 요청 만료"}[decision]
-        if config:
+        if plan.get("kind") == "config-review":
             label = label.replace("배포", "설정 검토")
         try:
             async with asyncio.timeout(8):

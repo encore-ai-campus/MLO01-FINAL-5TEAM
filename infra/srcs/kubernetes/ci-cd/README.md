@@ -252,5 +252,28 @@ Git 도구 Default와 team5-gitops-main-read 읽기 자격 증명을 사용한�
 
 CD_DISCORD_APPROVAL_ENABLED가 true일 때만 기존 봇과 승인자 설정을 사용한다. 꺼져 있으면 검사만 완료한다.
 승인 뒤 두 브랜치를 다시 읽어 동일한 SHA와 계획인지 확인한다. 거절·만료·변경 시 새 검토가 필요하다.
-승인 증빙은 config-approved.json이다. 검토 잡에는 쓰기 권한이 없으며 승인만으로 main 병합이나 배포가 진행되지 않는다.
+승인 증빙은 config-approved.json이다. 기본 검토 모드는 main을 변경하지 않는다.
 기존 이미지 CD 후보와 혼용하지 않는다. main 직접 변경은 이 검사로 막을 수 없다.
+
+## 11-13-1 설정 배포 및 복구
+
+관리자가 신뢰하는 dev 전용 검토 잡에만 쓰기 단계를 허용한다. 검토 잡 시작은 별도이며 설정 브랜치의
+새 커밋이 자동으로 잡을 시작하지 않는다. CD_CONFIG_APPLY_ENABLED(기본 꺼짐), CD_GITOPS_ENABLED,
+CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Discord에 설정 배포 승인을 요청한다.
+검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
+team5-gitops-main-write, argocd-deploy, argocd-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
+
+frontend, backend, cart-worker, conversion-request-worker, cloudflared만 지원한다. 고정 이름 ConfigMap 내용 변경은
+재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.
+Cloudflare는 CD_RECOVERY_PAIRS의 cloudflared에 [제안 SHA, 기존 main SHA]가 있어야 하고
+이중화 조건 미충족 시 제안 SHA 기준 CD_TUNNEL_WINDOW도 필요하다. 상태 저장 서비스는 자동 반영하지 않는다.
+
+승인 후 다시 렌더링하고 dev, main, config-review SHA와 승인자·채널·빌드·6시간 유효 기간을 검사한다.
+기존 서비스 잠금과 워커 처리 완료 정책을 적용하고 반영 직전 승인과 원격 SHA를 다시 확인한다.
+대기 시 쓰기 전에 중단하며 새 검토 실행이 필요하다. 승인된 트리를 main 직계 자식으로 반영한다.
+이후 config-review 작업은 최신 main을 병합한 상태에서 시작한다. 검토 브랜치는 자동 수정하지 않는다.
+
+Argo CD 동기화와 서비스 검사 실패 시 해당 커밋이 여전히 main이고 복구 조건이 맞으면 기존 트리로
+복원 커밋을 추가한 뒤 재검증한다. 동시 변경, 전송 결과 불명, 복구 실패 시 잠금을 유지한다.
+deployment.jsonl의 gitops-restored, manual-recovery, lock-retained와 Git·Argo 상태를 대조한다.
+복구 성공도 원래 배포는 실패로 기록한다. 이미지 배포 성공 PVC는 갱신하지 않는다.
