@@ -132,6 +132,41 @@ class Success(unittest.TestCase):
             ledger.update(self.ci, 'ci', 5, rows)
         self.assertEqual(path.read_text(), '{')
 
+    def test_dag_survives_image_only_build(self):
+        hashes = {name: 'a'*64 for name in ledger.dag_bundle.NAMES}
+        record = dict(commit=SHA, hashes=hashes)
+        ledger.update(self.ci, 'ci', 4, {}, record)
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            ledger.update(self.ci, 'ci', 4, ledger.published(self.candidate))
+        ledger.update(self.ci, 'ci', 5, ledger.published(self.candidate))
+        result = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(result['manifests'], ['airflow'])
+        self.assertIn('web', result['images'])
+        self.assertEqual(ledger.read(self.ci/'success.json', 'ci')['dags']['build'], 4)
+        other = dict(record, hashes={name: 'c'*64 for name in hashes})
+        ledger.update(self.cd, 'cd', 1, {}, other)
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set())['manifests'])
+        with self.assertRaisesRegex(ValueError, 'Invalid Airflow'):
+            ledger.update(self.ci, 'ci', 6, {}, dict(record, hashes={'unknown.py': '0'*64}))
+
+    def test_dag_release_evidence(self):
+        hashes = ledger.dag_bundle.hashes(release.K8S / 'airflow/dags')
+        candidate = dict(commit=SHA, gitops_revision='a'*40, dags=hashes,
+                         checks=['airflow'], manifests=['airflow'])
+        item = dict(action='sync', dags=hashes)
+        plan = dict(commit=SHA, gitops_revision='a'*40, applications={'airflow': item})
+        projection = dict(event='dag-projection', app='airflow', hashes=hashes)
+        verified = dict(event='verified', app='airflow')
+        done = dict(event='release-complete')
+        for events in ([verified, done], [verified, projection, done], [projection, verified],
+                       [dict(projection, hashes={}), verified, done]):
+            with self.assertRaisesRegex(ValueError, 'projection'):
+                ledger.dag_receipt(candidate, plan, events)
+        item['action'] = 'hold'
+        self.assertIsNone(ledger.dag_receipt(candidate, plan, []))
+        with self.assertRaisesRegex(ValueError, 'Unverified'):
+            ledger.dag_receipt(dict(candidate, checks=[]))
+
     def test_compare_ledgers(self):
         from test_release import ci
         import detect_changes

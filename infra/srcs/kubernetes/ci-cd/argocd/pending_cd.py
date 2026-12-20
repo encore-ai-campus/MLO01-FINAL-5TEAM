@@ -168,7 +168,7 @@ def collect_missing(root, out, now):
     if os.getenv('CD_STREAM_ENABLED') != 'true':
         excluded.update({'spark-nov-full', 'delta', 'redis-consumer', 'feedback-bronze-1216'})
     payload = success.undeployed(CI_ROOT, root, revision(), excluded)
-    if not payload['images']:
+    if not payload['images'] and not payload['manifests']:
         return 3
     if dev() != payload['commit']:
         raise ValueError('Wait for the current dev checkout before collecting images')
@@ -180,7 +180,7 @@ def collect_missing(root, out, now):
         return 3
     atomic_write(out / REBUILD, payload)
     atomic_write(marker, dict(key=key, time=now))
-    print('Requesting CI revalidation for missing deployments:', payload['images'])
+    print('Requesting CI revalidation for missing deployments:', payload['images'], payload['manifests'])
     return 4
 
 
@@ -343,9 +343,11 @@ def finish(root, out, now):
     events = audit_rows(out)
     plan = read(out / 'plan.json')
     changes = success.deployed(record['candidate'], plan, events)
+    dags = success.dag_receipt(record['candidate'], plan, events)
     ledger = read(out / 'cd-success.json')
     build = int(os.environ['BUILD_NUMBER'])
     if (ledger != success.read(root / 'success.json', 'cd')
+            or (dags and any(ledger.get('dags', {}).get(k) != v for k, v in dict(dags, build=build).items()))
             or any(any(ledger['services'][name].get(key) != value
                        for key, value in dict(receipt, build=build).items())
                    for name, receipt in changes.items())):

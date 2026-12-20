@@ -449,6 +449,51 @@ class PendingCD(unittest.TestCase):
         self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
         self.assertEqual(pending.take(self.root, self.workspace('rejected'), self.now + 300), 3)
 
+    def test_dag_ledger_catchup(self):
+        from test_release import ci
+        ledger = pending.success
+        ci_root = self.workspace('ci')
+        self.enterContext(patch.object(pending, 'CI_ROOT', ci_root))
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_DISCORD_APPROVAL_ENABLED='true',
+                                  CD_SPARK_PROFILE='spark-nov-full')
+        hashes = ledger.dag_bundle.hashes(release.K8S / 'airflow/dags')
+        candidate = dict(self.candidate, images={}, dags=hashes, checks=['airflow'],
+                         manifests=['airflow'], gitops_revision='b'*40)
+        self.plan = release.build_plan(candidate, feedback=False)
+        self.write(self.out, candidate)
+        events = [dict(event='candidate', revision=SHA),
+                  dict(app='airflow', event='dag-projection', hashes=hashes),
+                  dict(app='airflow', event='verified', state={}), dict(event='release-complete')]
+        (self.out/'deployment.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding='utf8')
+        with patch.object(ledger, 'OUT', self.out), patch.object(ledger, 'require_mount'):
+            with patch.object(ledger, 'ROOT', ci_root), patch('sys.argv', ['success.py', 'ci']):
+                ledger.main()
+            self.assertEqual(pending.read(self.out/'ci-success.json')['dags']['hashes'], hashes)
+            self.local.return_value = self.remote.return_value = 'f'*40
+            with patch.object(Path, 'read_text', return_value=f'1 0 0:1 / {ci_root} ro'):
+                self.assertEqual(pending.take(self.root, self.out, self.now), 4)
+                self.assertEqual(pending.take(self.root, self.workspace('later'), self.now + 1), 3)
+            self.assertEqual(ci.read_carry(self.out/pending.REBUILD),
+                             dict(commit='f'*40, images={}, manifests=['airflow'], published={}))
+            self.local.return_value = self.remote.return_value = SHA
+            with patch.object(ledger, 'ROOT', self.root), patch('sys.argv', ['success.py', 'cd']):
+                ledger.main()
+            saved = pending.read(self.out/'cd-success.json')
+            self.assertEqual(saved['services'], {})
+            self.assertEqual(saved['dags']['hashes'], hashes)
+            self.assertEqual(ledger.undeployed(ci_root, self.root, SHA, set())['manifests'], [])
+            path = self.root/pending.PENDING
+            record = dict(candidate=candidate, state='applying')
+            pending.atomic_write(path, record)
+            with patch.object(pending, 'active', return_value=record):
+                pending.os.environ['BUILD_NUMBER'] = '9'
+                with self.assertRaisesRegex(ValueError, 'persisted'):
+                    pending.finish(self.root, self.out, self.now)
+                self.assertTrue(path.exists())
+                pending.os.environ['BUILD_NUMBER'] = '8'
+                pending.finish(self.root, self.out, self.now)
+                self.assertFalse(path.exists())
+
     def test_ledger_catchup(self):
         from test_release import ci
         ci_root = self.path / 'ci'

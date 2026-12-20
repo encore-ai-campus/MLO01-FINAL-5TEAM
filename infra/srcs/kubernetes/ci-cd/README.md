@@ -62,7 +62,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 ### 서비스별 마지막 성공 버전
 
-[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각만 남긴다.
+[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 이미지 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각만 남긴다.
 
 | 구분 | 갱신 조건 | 유지 조건 |
 |---|---|---|
@@ -250,6 +250,21 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - CD 볼륨의 catchup-request.json은 동일 요청의 15분 재시도 제한에만 사용한다. 실제 반영 여부는
   매번 성공 기록으로 판단한다. 정상적인 후보 전달에는 CI_PUBLISH_ENABLED와 CD_TRIGGER_ENABLED도 필요하다.
   두 플래그가 꺼져 있으면 재검사 요청이 반복될 수 있다. 수집 자체는 배포 성공 기록이나 승인을 만들지 않는다.
+
+## CD 중단 중 누락된 Airflow DAG 수집 (11-20)
+
+기존 두 PVC의 success.json에서 최상위 dags는 관리 DAG 세 파일의 SHA-256, dev 커밋,
+해당 잡의 빌드 번호와 UTC 시각을 기록한다. 이미지 services와 한 번에 저장하며,
+이미지만 갱신해도 기존 DAG 기록은 유지한다. #283 전용 DAG와 외부 ConfigMap은 제외한다.
+
+- CI는 GitOps 후보의 Airflow 검사와 체크아웃 해시를 확인하고 CD 전달 전에 기록한다.
+  CD는 승인된 계획과 일치하는 dag-projection, verified, release-complete 증거가 필요하다.
+  대기 또는 실패한 배포는 DAG 성공 기록을 갱신하지 않는다.
+- 11-11과 동일한 조건에서 CI에만 기록이 있거나, 두 해시 묶음이 다르고 CI가 더 최신이면
+  이미지가 없어도 manifests에 airflow를 넣는다. 이전 파일을 복사하지 않고 최신 dev에서
+  다시 검사한 뒤 새 승인을 받는다. 기존 대기·거절 기록 및 15분 재요청 제한은 유지한다.
+- 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
+  자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
 ## Airflow 실행별 설정 사전 검사 (11-16-7)
 
