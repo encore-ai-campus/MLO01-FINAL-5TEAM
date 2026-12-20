@@ -1,0 +1,25 @@
+# ci-cd/config/contracts.yaml
+
+<!-- routing-signature: secrets/team5-dockerhub -->
+<!-- routing-signature: secrets/frontend-env -->
+<!-- routing-signature: secrets/backend-env -->
+<!-- routing-signature: secrets/recommendation-token -->
+<!-- routing-signature: secrets/delta-rustfs-credentials -->
+<!-- routing-signature: secrets/airflow-metadata -->
+<!-- routing-signature: secrets/airflow-login -->
+<!-- routing-signature: secrets/airflow-backup-discord -->
+<!-- routing-signature: secrets/airflow-model-access -->
+<!-- routing-signature: secrets/mlflow-env -->
+<!-- routing-signature: secrets/fallback-publisher -->
+<!-- routing-signature: groups/frontend -->
+<!-- routing-signature: groups/backend -->
+<!-- routing-signature: groups/pipeline -->
+<!-- routing-signature: groups/airflow -->
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [contracts.yaml](../../../../../srcs/kubernetes/ci-cd/config/contracts.yaml) |
+| 시그니처 | `secrets/team5-dockerhub` |
+| 파라미터 | 서비스별 ConfigMap 키, Secret 키 이름과 마운트 |
+| 호출 | CI 설정 검사기 check.py |
+| 기능 | 프론트·백엔드 탐색 플래그와 백엔드 게시 실행 선택을 검사 대상에 포함한다. |

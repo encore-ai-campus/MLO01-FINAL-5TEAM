@@ -202,3 +202,10 @@
 | [ansible/roles/kubernetes/templates/calico-installation.yml.j2](../../srcs/ansible/roles/kubernetes/templates/calico-installation.yml.j2) | [Calico 네트워크 설정](ansible/roles/kubernetes/templates/calico-installation.yml.j2.md) |
 | [ansible/roles/kubernetes/tasks/workers.yml](../../srcs/ansible/roles/kubernetes/tasks/workers.yml) | [워커 가입](ansible/roles/kubernetes/tasks/workers.yml.md) |
 | [ansible/roles/kubernetes/tasks/verify.yml](../../srcs/ansible/roles/kubernetes/tasks/verify.yml) | [노드 Ready와 워커 할당량 확인](ansible/roles/kubernetes/tasks/verify.yml.md) |
+
+### 홈 추천 탐색 배포 설정
+
+- [frontend/kustomization.yaml](kubernetes/frontend/kustomization.yaml.md)
+- [backend/kustomization.yaml](kubernetes/backend/kustomization.yaml.md)
+- [ci-cd/config/contracts.yaml](kubernetes/ci-cd/config/contracts.yaml.md)
+- [ci-cd/config/check.py](kubernetes/ci-cd/config/check.py.md)

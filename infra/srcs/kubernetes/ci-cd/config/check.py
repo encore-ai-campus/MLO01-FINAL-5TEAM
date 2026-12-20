@@ -131,7 +131,8 @@ def check_pod(name, rule, pod, maps, secrets):
     for cm, keys in rule.get('config', {}).items():
         for key in keys:
             ref = env.get(key, {}).get('valueFrom', {}).get('configMapKeyRef', {})
-            optional = cm == RUN_MAP and key in (OFFSET, RETENTION)
+            optional = ((cm == RUN_MAP and key in (OFFSET, RETENTION))
+                        or (cm == 'backend-runtime' and key == 'REC_FALLBACK_LIVE_RUN_ID'))
             require(ref.get('name') == cm and ref.get('key') == key and 'value' not in env[key]
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
             if not optional or key in maps[cm]:
@@ -172,8 +173,11 @@ def check_pod(name, rule, pod, maps, secrets):
 
 
 def check_app(name, values, pod):
+    require(values['REC_HOME_EXPLORATION_ENABLED'] in ('0', '1'), f'{name}: bad exploration flag')
     if name == 'frontend':
         require(values['SCREEN_BEHAVIOR_SCOPE'] in ('auto', 'live'), 'bad SCREEN_BEHAVIOR_SCOPE')
+        require(values['REC_HOME_EXPLORATION_ENABLED'] == '0'
+                or values['SCREEN_BEHAVIOR_SCOPE'] == 'auto', 'frontend exploration requires replay scope auto')
         require(values['DATA06_INTEREST_STORAGE_FORMAT'] == 'compressed', 'frontend storage format')
         return
     require(values['CONVERSION_BUNDLE_REFRESH_SECONDS'].isdecimal()
