@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 
 OUT = Path(".ci-results")
-WAIT_SECONDS = 600
+WAIT_SECONDS = 60 * 60
 
 
 def load_request(out, *, display=False):
@@ -147,7 +147,7 @@ async def ask(discord, env, plan, binding):
     approvers = approver_ids(env)
     ordered = sorted(approvers)
     mentions = " ".join(f"<@{user_id}>" for user_id in ordered)
-    content = f"{mentions}\n10분 안에 응답해 주세요."
+    content = f"{mentions}\n1시간 안에 응답해 주세요."
     if len(ordered) > 100 or len(content) > 2000:
         raise ValueError("Too many Discord approvers for one request")
     client = discord.Client(intents=discord.Intents.none(), allowed_mentions=discord.AllowedMentions.none())

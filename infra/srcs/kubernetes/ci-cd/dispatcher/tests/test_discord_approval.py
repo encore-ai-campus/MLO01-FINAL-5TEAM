@@ -109,6 +109,22 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.decision.result(), ("reject", 40, 50))
         self.assertNotEqual(approve.custom_id, self.setup_view().children[0].custom_id)
 
+    async def test_one_hour_boundary(self):
+        loop = asyncio.get_running_loop()
+        for elapsed, accepted in ((3599, True), (3600, False)):
+            with patch.object(loop, "time", return_value=100.0) as clock:
+                view = self.setup_view()
+                self.assertEqual(view.timeout, 3600)
+                clock.return_value += elapsed
+                click = self.interaction()
+                await view.children[0].callback(click)
+                self.assertEqual(view.decision.done(), accepted)
+                if not accepted:
+                    click.response.defer.assert_not_awaited()
+                    await view.on_timeout()
+                    self.assertEqual(view.decision.result(), ("expired", None, None))
+                view.stop()
+
     async def test_expired_and_failed_acknowledgement(self):
         view = self.setup_view()
         click = self.interaction()
@@ -138,6 +154,7 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         click_tasks = []
 
         async def send(content, *, embed, view, allowed_mentions):
+            self.assertEqual(content.splitlines()[1], "1시간 안에 응답해 주세요.")
             self.assertEqual(content.splitlines()[0], f"<@{user}> <@{other}>")
             self.assertEqual(allowed_mentions.to_dict(), {"users": [user, other], "parse": []})
             self.assertEqual([field.name for field in embed.fields], ["배포 대상", "통과한 검사"])
