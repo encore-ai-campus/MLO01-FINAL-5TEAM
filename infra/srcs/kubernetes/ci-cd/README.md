@@ -280,7 +280,7 @@ airflow(본체, 학습 이미지, 일반 DAG 포함) 또는 airflow-task-release
 | output_ok | airflow-config의 ML_RETRAINING_OUTPUT_ROOT가 /opt/airflow/shared/retraining과 일치한다. 이전 리허설 경로는 별도 전환이 필요하다. |
 | env_current | 스케줄러와 DAG 처리기 각각의 선택된 실행별 환경변수 및 출력 루트가 ConfigMap과 일치한다. |
 
-GitOps migration/airflow-ml/check_runtime.py와 같은 기준을 엔코아의 신뢰된 체크아웃에서 검사한다.
+GitOps validation/airflow-ml/check_runtime.py와 같은 기준을 엔코아의 신뢰된 체크아웃에서 검사한다.
 CD 자격 증명으로 외부 저장소의 코드를 실행하지 않는다. 두 검사 기준이 바뀌면 합성 입력으로 다시 대조한다.
 ConfigMap 조회는 허용된 키만 요청하고 컨테이너는 지정한 값의 요약 해시만 반환한다.
 배포 기록에는 값과 해시를 남기지 않는다. Airflow 네임스페이스의 ConfigMap 읽기 및 기존 파드 검사 권한이 필요하다.

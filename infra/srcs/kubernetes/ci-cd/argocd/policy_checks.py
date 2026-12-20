@@ -272,7 +272,7 @@ RUNTIME = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS',
 
 
 def runtime_valid(data):
-    """Match GitOps migration/airflow-ml/check_runtime.py without executing deployment-repo code."""
+    """Match GitOps validation/airflow-ml/check_runtime.py without executing deployment-repo code."""
     if str(release.ROOT) not in sys.path:
         sys.path.insert(0, str(release.ROOT))
     from mlops.replay_clock import ReplaySchedule

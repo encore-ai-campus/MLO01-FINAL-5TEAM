@@ -171,4 +171,4 @@ sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci
 
 redis-consumer와 spark 빌드에서는 네트워크를 차단한 이미지의 /opt/data06 파일을 체크아웃과 비교한다. redis_kafka.py, refined.py, delta_memory.py, feature_history.py의 CRLF만 LF로 정규화한다. 누락·빈 파일·내용 차이가 있으면 게시를 중단한다.
 
-GitOps에서는 기존 Redis 3개 멤버의 코드 검사와 함께 Delta 드라이버의 마운트 파일 3개를 CI 소스 SHA-256과 대조한다. Delta 처리 옵션 8개도 실행 환경과 비교한다. 불일치 시 기존 마운트를 제거하거나 체크포인트를 다시 만들지 않는다. 운영 조회 없이 두 저장소를 연결해 시험할 때는 GitOps의 migration/streams/test_streams.py를 사용한다.
+GitOps에서는 기존 Redis 3개 멤버의 코드 검사와 함께 Delta 드라이버의 마운트 파일 3개를 CI 소스 SHA-256과 대조한다. Delta 처리 옵션 8개도 실행 환경과 비교한다. 불일치 시 기존 마운트를 제거하거나 체크포인트를 다시 만들지 않는다. 운영 조회 없이 두 저장소를 연결해 시험할 때는 GitOps의 validation/streams/test_streams.py를 사용한다.

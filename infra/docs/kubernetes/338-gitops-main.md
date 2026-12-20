@@ -13,7 +13,7 @@
 
 ## Airflow 일 배치 제어 태스크
 
-- 전용 앱 airflow-task-release는 GitOps main의 apps/airflow-task-release에서 ConfigMap 하나만 읽는다. 최초 전환 전 GitOps 저장소의 migration/airflow-task/seed.py에 승인된 CI 후보와 커밋을 입력해 실제 digest가 포함된 kustomization.yaml을 준비한다. 초기 파일 없이 전체 Application을 적용하지 않는다.
+- 전용 앱 airflow-task-release는 GitOps main의 apps/airflow-task-release에서 ConfigMap 하나만 읽는다. 최초 전환 전 GitOps 저장소의 scripts/airflow-task/seed.py에 승인된 CI 후보와 커밋을 입력해 실제 digest가 포함된 kustomization.yaml을 준비한다. 초기 파일 없이 전체 Application을 적용하지 않는다.
 - 기존 airflow-executor와 별도로 스케줄러에서 /opt/airflow/executor/daily-task.yaml을 읽을 수 있어야 한다. 외부 airflow-dag의 close_day도 해당 경로를 사용해야 한다. 이전 대조본 c000d9e는 이 경로를 사용하지 않는다.
 - 이미지 변경은 기존 승인과 재생·DAG 유휴 정책을 따른다. Jenkins는 엔코아 태스크 정의와 GitOps 템플릿의 일치를 확인하고, 교체 전후 및 복구 시 스케줄러에 투영된 파일을 확인한다. 학습 이미지와 day-close Job은 별도 대상이다.
 
