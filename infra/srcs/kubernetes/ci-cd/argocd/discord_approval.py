@@ -128,6 +128,9 @@ async def ask(discord, env, plan, binding):
             for name, item in plan["applications"].items():
                 if item["action"] in ("sync", "guarded"):
                     versions = "\n".join(f"{target}  {ref}" for target, ref in item["images"].items())
+                    if item.get("dags"):
+                        versions = "\n".join(filter(None, [versions] + [
+                            f"{file}  {sha[:12]}" for file, sha in sorted(item["dags"].items())]))
                     embed.add_field(name=name, value=versions or "Git 설정 동기화", inline=False)
             if plan.get("suspended_operator"):
                 embed.add_field(name="Spark Operator", value="중지 상태에서 변경을 준비합니다. 이미지 정보는 Jenkins 계획 파일을 확인하세요.", inline=False)

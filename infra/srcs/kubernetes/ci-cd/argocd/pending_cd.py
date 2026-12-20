@@ -75,7 +75,7 @@ def validate(record):
     if (record['schema'] != 1 or not success.COMMIT.fullmatch(candidate['commit'])
             or type(candidate['schema']) is not int or candidate['schema'] != 1
             or not {'schema', 'commit', 'images', 'manifests'} <= candidate.keys()
-            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks', 'gitops_revision'}
+            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks', 'gitops_revision', 'dags'}
             or ('gitops_revision' in candidate and (not isinstance(candidate['gitops_revision'], str)
                 or not success.COMMIT.fullmatch(candidate['gitops_revision'])))):
         raise ValueError('Invalid automatic CD candidate')

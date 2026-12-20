@@ -13,6 +13,7 @@ import discord_approval
 import external_refs
 import operator_cd
 import pending_cd
+import dag_bundle
 import policy_checks
 import release
 import stream_guard
@@ -29,6 +30,11 @@ IMAGE = re.compile(re.escape(release.images.REPO) + r':[a-z0-9.-]+@sha256:[a-f0-
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def daily_template():
+    source = (release.K8S/'airflow/task/pod-template.yaml').read_text(encoding='utf8')
+    return dag_bundle.daily_template(source)
 
 
 def edit(path, service, target, operations, image):
@@ -53,7 +59,7 @@ def edit(path, service, target, operations, image):
                 '=pod-template.yaml', '=pod-template.yaml.txt').replace('__TASK_IMAGE__', literal[6:])
             pod = path.with_name('pod-template.yaml.txt')
             require(doc == yaml.safe_load(expected) and pod.resolve() == pod and
-                    yaml.safe_load(pod.read_bytes()) == yaml.safe_load((source/'pod-template.yaml').read_bytes()),
+                    yaml.safe_load(pod.read_bytes()) == yaml.safe_load(daily_template()),
                     'daily task template changed')
         changes[literal[6:]] = image
         gen['literals'] = ['image=' + image]
@@ -89,6 +95,10 @@ def update(root, apps):
         directory = root / 'apps' / PATHS.get(app, app)
         require(directory.resolve() == directory and (directory/'kustomization.yaml').is_file(),
                 'missing or redirected app')
+        if item.get('dags'):
+            require(app == 'airflow', 'unexpected DAG application')
+            dag_bundle.promote(release.K8S/'airflow/dags', directory/'dags', item['dags'])
+            files.update('apps/airflow/dags/' + n for n in dag_bundle.NAMES)
         for service, image in item['images'].items():
             for target, ops in release.updates(service, image):
                 filename = ('kustomization.yaml' if service in release.TEMPLATES
@@ -198,7 +208,7 @@ def check_projection(cd, app, state):
     """ConfigMap sync may precede the scheduler volume update."""
     if app != 'airflow-task-release':
         return
-    source = (release.K8S/'airflow/task/pod-template.yaml').read_text(encoding='utf8')
+    source = daily_template()
     expected = yaml.safe_load(source.replace('__TASK_IMAGE__', state['template']))
     for attempt in range(37):
         raw = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--',
@@ -210,19 +220,35 @@ def check_projection(cd, app, state):
     raise RuntimeError('daily task template not projected')
 
 
+def check_dags(cd, expected):
+    """Wait for the actual mounted files, including when only a ConfigMap changed."""
+    script = ("import hashlib,json,pathlib,sys; print(json.dumps({n:hashlib.sha256("
+              "(pathlib.Path('/opt/team-dags')/n).read_bytes()).hexdigest() for n in sys.argv[1:]}))")
+    for attempt in range(37):
+        if all(json.loads(cd.kube('exec', 'deployment/airflow', '-c', container, '--',
+                                  'python', '-c', script, *dag_bundle.NAMES)) == expected
+               for container in ('dag-processor', 'scheduler')):
+            cd.audit('airflow', 'dag-projection', hashes=expected)
+            return
+        if attempt < 36:
+            time.sleep(5)
+    raise RuntimeError('Airflow DAG projection mismatch')
+
+
 def prepare(cd, folder, plan, token):
     authorize(plan)
     selected, _ = deployment_policy.targets(plan)
     apps = {a: item for a, item in plan['applications'].items() if a in selected}
     require(not plan.get('suspended_operator') and not plan.get('redeploy')
             and not plan.get('manual_manifests') and 'spark' not in apps
-            and all(item['images'] for item in apps.values()), 'unsupported GitOps target or config-only release')
+            and all(item['images'] or (app == 'airflow' and item.get('dags')) for app, item in apps.items()), 'unsupported GitOps target or config-only release')
     candidate = pending_cd.read(discord_approval.OUT / 'candidate.json')
     expected = candidate.get('gitops_revision')
     require(isinstance(expected, str) and re.fullmatch('[a-f0-9]{40}', expected)
             and expected == plan.get('gitops_revision'),
             'missing or invalid CI GitOps baseline')
-    require(not candidate['manifests'],
+    dags = plan['applications'].get('airflow', {}).get('dags')
+    require(candidate.get('dags') == dags and candidate['manifests'] == (['airflow'] if dags else []),
             'separate manifest changes before image promotion')
     if not apps:
         cd.audit('batch', 'nothing-to-deploy')
@@ -306,6 +332,11 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
         desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY else None
         state = cd.verify(app, {}, prior[app], desired=desired)
         check_projection(cd, app, state)
+        if apps[app].get('dags'):
+            import hashlib
+            check_dags(cd, {n: hashlib.sha256(subprocess.check_output(
+                ['git', 'show', base + ':apps/airflow/dags/' + n], cwd=repo).replace(b'\r\n', b'\n')).hexdigest()
+                            for n in dag_bundle.NAMES})
         require(state == prior[app], 'recovery differs from original')
         if app in release.PENDING:
             operator_cd.legacy_guard(cd, app)
@@ -379,6 +410,8 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
             desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
             state = cd.verify(app, item['images'], desired=desired)
             check_projection(cd, app, state)
+            if item.get('dags'):
+                check_dags(cd, item['dags'])
             if app == 'backend':
                 require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
                         'unplanned backend model change')

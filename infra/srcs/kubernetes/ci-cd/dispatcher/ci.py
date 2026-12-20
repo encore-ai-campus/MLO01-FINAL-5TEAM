@@ -86,7 +86,9 @@ def gitops_plan(plan, checkout, carry=None):
         raise ValueError('GitOps source mapping differs from Argo CD')
     targets = plan['cd_candidates']
     from detect_changes import K8S, load_rules, matches
-    if carry and carry['manifests']:
+    import dag_bundle
+    pending = set(carry['manifests']) if carry else set()
+    if pending - {'airflow'}:
         raise ValueError('Review pending manifest targets before GitOps release')
     rules = load_rules()['manifests']
     changed = set(plan['files']) - set(plan['ignored'])
@@ -94,19 +96,33 @@ def gitops_plan(plan, checkout, carry=None):
     manual = []
     for name in plan['ci']['validate_manifests']:
         files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+        if name == 'airflow':
+            prefix = K8S + 'airflow/dags/'
+            dag_files = [f for f in files if f.startswith(prefix)]
+            if dag_files or name in pending:
+                if set(dag_files) - {prefix + n for n in dag_bundle.NAMES}:
+                    if name in pending:
+                        raise ValueError('Review pending Airflow DAG changes')
+                    manual.append(name)
+                    continue
+                dag_bundle.bundle(checkout / 'apps/airflow/dags')
+                plan['dags'] = dag_bundle.hashes(ROOT / prefix)
+                plan['ci']['checks'] = sorted(set(plan['ci']['checks']) | {'airflow'})
+                files = sorted(set(files) - set(dag_files))
+                if not files:
+                    continue
         # Directory rules also match executable inputs (DAGs, launchers, etc.).
         if name in apps and files and all(Path(f).suffix.lower() in ('.yaml', '.yml') for f in files):
             validation[name] = files
         else:
             manual.append(name)
-    if manual and plan['tags'] and not plan['review_required']:
+    if manual and (plan['tags'] or plan.get('dags')) and not plan['review_required']:
         raise ValueError('Separate unmanaged or executable manifest changes: ' + ', '.join(manual))
     plan['gitops_revision'] = revision
     plan['gitops_validation_only'] = sorted(validation)
     plan['gitops_validation_files'] = validation
     plan['gitops_manual_review'] = manual
-    # Keep all CI checks. The separate GitOps CD job accepts image receipts only.
-    targets['manifests'] = []
+    targets['manifests'] = ['airflow'] if plan.get('dags') and not plan['review_required'] else []
     if validation:
         print('Validation only. Change deployment settings in GitOps main:', sorted(validation))
     if manual:
@@ -158,7 +174,7 @@ def candidate(plan, receipts, publish):
     """Only a fully checked, published set can be consumed by a separate CD job."""
     if not publish or plan['review_required']:
         raise ValueError('An unpublished or review-only plan has no release')
-    if 'gitops_revision' in plan and (plan['cd_candidates']['manifests']
+    if 'gitops_revision' in plan and (plan['cd_candidates']['manifests'] != (['airflow'] if plan.get('dags') else [])
                                       or (plan['tags'] and plan['gitops_manual_review'])):
         raise ValueError('Unexpected GitOps manifest candidate')
     if set(receipts) != set(plan['tags']):
@@ -177,6 +193,8 @@ def candidate(plan, receipts, publish):
         if not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{40}', revision):
             raise ValueError('Invalid GitOps baseline')
         result['gitops_revision'] = revision
+        if plan.get('dags'):
+            result['dags'] = plan['dags']
     return result
 
 
@@ -190,6 +208,9 @@ def task_release(result):
         raise ValueError('Invalid daily task image or target')
     template = ROOT / 'infra/srcs/kubernetes/airflow/task/pod-template.yaml'
     pod = template.read_text(encoding='utf8')
+    if 'gitops_revision' in result:
+        import dag_bundle
+        pod = dag_bundle.daily_template(pod)
     if pod.count('__TASK_IMAGE__') != 1:
         raise ValueError('Expected one daily worker image')
     return {'apiVersion': 'v1', 'kind': 'ConfigMap',

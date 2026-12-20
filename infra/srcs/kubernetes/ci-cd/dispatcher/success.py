@@ -81,6 +81,8 @@ def deployed(candidate, plan, events):
         app, state = row['app'], row['state']
         require(app in selected, 'Unexpected verification')
         item = selected.pop(app)
+        if app == 'airflow' and item.get('dags') and not item['images']:
+            continue  # DAG approval and hashes are audited separately from image receipts.
         if app == 'cloudflared':
             # Public images belong to the manifests and rollout audit, not the CI image ledger.
             require(not item['images'], 'Unexpected tunnel release image')

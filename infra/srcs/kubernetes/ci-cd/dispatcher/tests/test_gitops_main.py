@@ -26,6 +26,76 @@ class GitOpsMain(unittest.TestCase):
         for name in ('components.yaml', 'kustomization.yaml'):
             (self.path/name).write_bytes((release.K8S/'mlflow'/name).read_bytes())
 
+    def test_dag_only(self):
+        from test_release import ci
+        import dag_bundle
+        dest = self.repo/'apps/airflow/dags'
+        dest.mkdir(parents=True)
+        (dest.parent/'kustomization.yaml').write_bytes(b'resources: []')
+        for name in dag_bundle.NAMES:
+            (dest/name).write_bytes(b'# old')
+        extra = dest/'common_model_retraining_283_1218.py'
+        extra.write_bytes(b'# retained')
+        mapping = self.repo/'migration/ownership/sources.yaml'
+        mapping.parent.mkdir(parents=True)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((release.HERE/'gitops-main.yaml').read_bytes())}
+        mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
+        git = lambda *args: main.git(self.repo, *args)
+        git('init', '-b', 'main')
+        git('add', '.')
+        git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
+        base = git('rev-parse', 'HEAD')
+        git('remote', 'add', 'origin', main.URL)
+        git('update-ref', 'refs/remotes/origin/main', base)
+        for name in dag_bundle.NAMES:
+            from test_release import detect_changes
+            plan = detect_changes.plan(['infra/srcs/kubernetes/airflow/dags/' + name], detect_changes.load_rules())
+            self.assertEqual(plan['ci']['builds'], {})
+            plan.update(head=SHA, base='b'*40, tags={})
+            ci.gitops_plan(plan, self.repo)
+            self.assertEqual(plan['ci']['checks'], ['airflow'])
+            candidate = ci.candidate(plan, {}, True)
+            self.assertEqual(candidate['manifests'], ['airflow'])
+            self.assertEqual(candidate['images'], {})
+        carry = dict(images={}, manifests=['airflow'])
+        retry = detect_changes.plan([], detect_changes.load_rules(), carry=carry)
+        retry.update(head=SHA, base='c'*40, tags={})
+        ci.gitops_plan(retry, self.repo, carry)
+        self.assertEqual(ci.candidate(retry, {}, True)['dags'], candidate['dags'])
+        with patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')):
+            apps = release.preview(release.build_plan(candidate, feedback=False))['applications']
+            with self.assertRaises(ValueError):
+                release.build_plan(dict(candidate, dags={extra.name: '0'*64}), feedback=False)
+        plan = dict(applications=apps, commit=SHA, gitops_revision=base)
+        events = [dict(event='candidate', revision=SHA), dict(event='verified', app='airflow', state={})]
+        self.assertEqual(main.pending_cd.success.deployed(candidate, plan, events), {})
+        with patch.object(main, 'authorize'), patch.object(main.pending_cd, 'read', return_value=candidate), \
+                patch.object(main, 'git', side_effect=RuntimeError('clone reached')):
+            with self.assertRaisesRegex(RuntimeError, 'clone reached'):
+                main.prepare(Mock(), self.folder, plan, 'fake')
+        revision = main.commit(self.repo, apps, SHA)
+        self.assertEqual(set(git('diff', '--name-only', base, revision).splitlines()),
+                         {'apps/airflow/dags/' + n for n in dag_bundle.NAMES})
+        self.assertEqual(extra.read_bytes(), b'# retained')
+        self.assertEqual(dag_bundle.hashes(dest), candidate['dags'])
+        restored = main.revert_commit(self.repo, base, revision)
+        self.assertEqual(git('diff', '--name-only', base, restored), '')
+        with self.assertRaises(ValueError):
+            dag_bundle.promote(release.K8S/'airflow/dags', dest, {extra.name: '0'*64})
+
+    def test_dag_projection(self):
+        fake = Mock()
+        expected = {'test': 'a'*64}
+        fake.kube.side_effect = ['{}', json.dumps(expected), json.dumps(expected)]
+        with patch.object(main.time, 'sleep'):
+            main.check_dags(fake, expected)
+        self.assertEqual(fake.kube.call_count, 3)
+        fake.kube.side_effect = None
+        fake.kube.return_value = '{}'
+        with patch.object(main.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'projection'):
+            main.check_dags(fake, expected)
+
     def test_git_commit_is_idempotent(self):
         main.git(self.repo, 'init', '-b', 'main')
         main.git(self.repo, 'add', '.')

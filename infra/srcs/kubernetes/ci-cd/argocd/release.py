@@ -143,6 +143,14 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         apps[name] = {'action': action, 'images': selected[name],
                       'path': PATHS.get(name, name),
                       'template_only': name in TEMPLATES}
+    if 'dags' in candidate:
+        sys.path.insert(0, str(HERE.parent / 'dispatcher'))
+        import dag_bundle
+        if ('gitops_revision' not in candidate or manifests != ['airflow']
+                or 'airflow' not in candidate.get('checks', [])
+                or candidate['dags'] != dag_bundle.hashes(K8S / 'airflow/dags')):
+            raise ValueError('Unverified Airflow DAG candidate')
+        apps['airflow']['dags'] = candidate['dags']
     result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
     if 'gitops_revision' in candidate:
         baseline = candidate['gitops_revision']
