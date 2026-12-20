@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from secrets import token_urlsafe
 from time import monotonic
 from types import SimpleNamespace
@@ -44,16 +45,19 @@ class AccountTests(TestCase):
         return self.client.post(url, data or {}, HTTP_X_CSRFTOKEN=self.client.cookies[settings.CSRF_COOKIE_NAME].value,
                                 **kwargs)
 
-    def sign_in(self):
-        self.assertRedirects(self.post(self.login, self.credentials), self.home, fetch_redirect_response=False)
-        return self.client.cookies[LOGIN_COOKIE].value
+    def sign_in(self, credentials=None):
+        response = self.post(self.login, credentials or self.credentials)
+        self.assertRedirects(response, self.home, fetch_redirect_response=False)
+        self.cookie_name, = [name for name, cookie in response.cookies.items()
+                             if name.startswith(LOGIN_COOKIE + "_") and cookie.value]
+        return self.client.cookies[self.cookie_name].value
 
     def test_login_logout_preserves_then_rotates_visit_and_cart(self):
         self.assertContains(self.client.get(self.home), 'data-auth-state="anon"')
         cart = self.client.session["guest_id"]
         csrf = self.client.cookies[settings.CSRF_COOKIE_NAME].value
         token = self.sign_in()
-        self.assertTrue(self.client.cookies[LOGIN_COOKIE]["httponly"])
+        self.assertTrue(self.client.cookies[self.cookie_name]["httponly"])
         self.assertNotEqual(csrf, self.client.cookies[settings.CSRF_COOKIE_NAME].value)
         self.account.refresh_from_db()
         self.assertEqual(self.account.login_session.token_hash, token_hash(token))
@@ -67,6 +71,7 @@ class AccountTests(TestCase):
         self.assertEqual(self.client.get(self.logout).status_code, 405)
         self.assertEqual(self.client.post(self.logout).status_code, 403)
         self.assertRedirects(self.post(self.logout), self.home)
+        self.assertFalse(self.client.cookies[self.cookie_name].value)
         self.assertNotEqual(self.client.cookies[SESSION_COOKIE].value, self.browser)
         self.assertNotEqual(self.client.session["guest_id"], cart)
         self.client.cookies[LOGIN_COOKIE] = token
@@ -85,13 +90,185 @@ class AccountTests(TestCase):
         self.assertTrue(realtime_allowed(request))
         self.assertTrue(analysis_allowed(request))
 
+    def test_expired_login_reload_keeps_personalized_home_and_anonymous_click(self):
+        self.sign_in()
+        self.assertContains(self.client.get(self.home), 'data-auth-state="auth"')
+        cart = self.client.session["guest_id"]
+        LoginSession.objects.filter(user=self.account).update(expires_at=timezone.now())
+
+        page = self.client.get(self.home)
+        self.assertContains(page, 'data-auth-state="anon"')
+        self.assertContains(page, 'data-analysis-disabled="false"')
+        self.assertNotContains(page, "data-login-scope=")
+        self.assertEqual(page.cookies[self.cookie_name]["max-age"], 0)
+        self.assertEqual(self.client.cookies[SESSION_COOKIE].value, self.browser)
+        self.assertEqual(self.client.session["guest_id"], cart)
+        self.assertFalse(analysis_allowed(page.wsgi_request))
+
+        # The Django test client keeps empty cookies. Apply the deletion like a browser.
+        del self.client.cookies[self.cookie_name]
+        raw = f"web-{self.browser}"
+        position = {"run_id": None, "partition": 0, "offset": 3}
+
+        def recommend(path, request_id, context, **kwargs):
+            self.assertEqual(context["raw_session_id"], raw)
+            self.assertEqual(context["last_action_position"], position)
+            self.assertNotIn("user_id", context)
+            self.assertFalse(context.get("popular_only"))
+            return {"request_id": request_id, "is_fallback": False, "recommendation_basis": "personalized",
+                    "recommendations": ["1005115"]}
+
+        with patch("store.recommendations.internal_request", side_effect=recommend), \
+                patch("store.recommendations.cards_for_product_ids", return_value={}):
+            response = self.client.get(
+                reverse("recommendations"), HTTP_X_RECOMMENDATION_CONTEXT=page.context["recommendation_context"],
+                HTTP_X_ACTION_CHECKPOINT=json.dumps({"pending": False, "last_action_position": position}),
+            )
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertFalse(result["is_fallback"])
+        self.assertEqual(result["recommendation_basis"], "personalized")
+        self.assert_anonymous_click(result["request_id"], result["recommendations"][0])
+
+    def assert_anonymous_click(self, request_id, product_id):
+        raw = f"web-{self.browser}"
+        click = {"raw_session_id": raw, "product_id": product_id, "log_id": str(uuid4()),
+                 "request_id": request_id, "impression_id": str(uuid4()), "position": 1}
+        with patch("store.screen_feedback.redis_client") as redis, \
+                patch("store.screen_feedback.behavior_producer") as producer:
+            redis.return_value.hmget.return_value = (None, None)
+            redis.return_value.eval.side_effect = lambda script, count, key, wire, arg: (
+                (wire, None) if script == PIN_MESSAGE else arg
+            )
+            producer.return_value.send.return_value.get.return_value = SimpleNamespace(
+                topic="rec_feedback", partition=0, offset=1)
+            result = self.post(reverse("screen-click"), click, content_type="application/json")
+            self.assertEqual(result.status_code, 200)
+            message = json.loads(producer.return_value.send.call_args.kwargs["value"])
+        self.assertEqual(message["raw_session_id"], raw)
+        self.assertEqual(message["request_id"], request_id)
+        self.assertEqual(message["product_id"], product_id)
+        self.assertIsNone(message["user_id"])
+        return result
+
+    def test_click_can_be_the_first_request_after_expiry(self):
+        self.sign_in()
+        LoginSession.objects.filter(user=self.account).update(expires_at=timezone.now())
+        result = self.assert_anonymous_click(str(uuid4()), "1005115")
+        self.assertEqual(result.cookies[self.cookie_name]["max-age"], 0)
+
+    def test_old_view_and_delayed_expiry_after_second_login_before_home(self):
+        credentials = {"login_id": token_urlsafe(12), "password": token_urlsafe()}
+        second = get_user_model().objects.create_user(username=credentials["login_id"], password=credentials["password"])
+        UserPrivacy.objects.create(user=second, is_analytics_consented=True, consented_at=timezone.now())
+        self.sign_in()
+        old_name = self.cookie_name
+        old_scope = self.client.get(self.home).context["login_scope"]
+        old_csrf = self.client.cookies[settings.CSRF_COOKIE_NAME].value
+        event = {"raw_session_id": f"web-{self.browser}", "event_id": f"web:{uuid4()}",
+                 "sequence": 1, "product_id": "1004856"}
+        url = reverse("screen-view")
+
+        def view(**headers):
+            return self.post(url, event, content_type="application/json", HTTP_ORIGIN="http://testserver", **headers)
+
+        producer = self.enterContext(patch("store.screen_events.behavior_producer"))
+        with patch("store.screen_events._slots.acquire", return_value=False):
+            self.assertEqual(view(HTTP_X_LOGIN_SCOPE=old_scope).status_code, 503)
+        LoginSession.objects.filter(user=self.account).update(expires_at=timezone.now())
+        peer = Client(enforce_csrf_checks=True)
+        peer.cookies = deepcopy(self.client.cookies)
+        delayed = peer.get(self.login)
+        self.assertEqual(delayed.cookies[old_name]["max-age"], 0)
+        self.client.get(self.login)
+        del self.client.cookies[old_name]
+        new_token = self.sign_in(credentials)
+        self.assertNotEqual(self.client.cookies[settings.CSRF_COOKIE_NAME].value, old_csrf)
+        for headers in ({"HTTP_X_LOGIN_SCOPE": old_scope}, {}):
+            retry = view(**headers)
+            self.assertEqual(retry.status_code, 403)
+            self.assertEqual(retry.json()["code"], "login_scope_mismatch")
+        producer.assert_not_called()
+
+        self.assertNotIn(self.cookie_name, delayed.cookies)
+        self.client.cookies.update(delayed.cookies)
+        self.assertEqual(self.client.cookies[self.cookie_name].value, new_token)
+        page = self.client.get(self.home)
+        self.assertEqual(page.wsgi_request.user.pk, second.pk)
+        self.assertEqual(self.client.cookies[SESSION_COOKIE].value, self.browser)
+        event.update(event_id=f"web:{uuid4()}", sequence=2)
+        store = Mock()
+        store.hmget.return_value = (None, None)
+        store.eval.side_effect = lambda script, count, key, wire, arg: (wire, None) if script == PIN_MESSAGE else arg
+        producer.return_value.send.return_value.get.return_value = SimpleNamespace(topic="rec_behavior_live", partition=0, offset=1)
+        card = {"id": "1004856", "category_id": "1", "source_price": 10, "category_code": "", "brand": ""}
+        with patch("store.screen_events.redis_client", return_value=store), \
+                patch("store.screen_events.cards_for_product_ids", return_value={"1004856": card}):
+            self.assertEqual(view(HTTP_X_LOGIN_SCOPE=page.context["login_scope"]).status_code, 200)
+        producer.return_value.send.assert_called_once()
+        message = json.loads(producer.return_value.send.call_args.kwargs["value"])
+        self.assertEqual(message["event_id"], event["event_id"])
+        self.assertEqual(message["user_id"], f"web-{second.pk}")
+
+    def test_legacy_cookie_is_recognized_and_only_its_name_expires(self):
+        self.client.cookies[LOGIN_COOKIE] = self.sign_in()
+        del self.client.cookies[self.cookie_name]
+        self.assertEqual(self.client.get(self.home).wsgi_request.user.pk, self.account.pk)
+        LoginSession.objects.update(expires_at=timezone.now())
+        self.assertEqual(self.client.get(self.home).cookies[LOGIN_COOKIE]["max-age"], 0)
+
+    def test_ambiguous_login_does_not_choose_an_account_or_revoke_a_forged_name(self):
+        token = self.sign_in()
+        first_name = self.cookie_name
+        forged = LOGIN_COOKIE + "_" + "0" * 64
+        self.client.cookies[forged] = token
+        self.assertEqual(self.client.get(self.home).wsgi_request.user.pk, self.account.pk)
+        self.client.cookies[LOGIN_COOKIE] = token_urlsafe()
+        self.assertFalse(realtime_allowed(self.client.get(self.home).wsgi_request))
+        self.sign_in()
+        self.assertNotEqual(self.cookie_name, first_name)
+        self.assertFalse(self.client.cookies[first_name].value)
+        self.assertFalse(self.client.cookies[LOGIN_COOKIE].value)
+        self.assertEqual(self.client.cookies[forged].value, token)
+        self.assertEqual(self.client.get(self.home).wsgi_request.user.pk, self.account.pk)
+
+    def test_login_with_expired_cookie_preserves_new_login(self):
+        original = self.sign_in()
+        page = self.client.get(self.home)
+        scope = page.context["login_scope"]
+        self.assertTrue(scope)
+        self.assertContains(page, f'data-login-scope="{scope}"')
+        self.assertNotContains(page, original)
+        self.assertEqual(self.client.get(self.home).context["login_scope"], scope)
+        LoginSession.objects.filter(user=self.account).update(expires_at=timezone.now())
+        fresh = self.sign_in()
+        self.assertTrue(fresh and fresh != original)
+        page = self.client.get(self.home)
+        self.assertContains(page, 'data-auth-state="auth"')
+        self.assertTrue(page.context["login_scope"])
+        self.assertNotEqual(page.context["login_scope"], scope)
+        self.assertEqual(self.client.cookies[SESSION_COOKIE].value, self.browser)
+
+    def test_expiry_does_not_override_deletion_or_inactive_account(self):
+        self.sign_in()
+        LoginSession.objects.filter(user=self.account).update(expires_at=timezone.now())
+        get_user_model().objects.filter(pk=self.account.pk).update(is_active=False)
+        page = self.client.get(self.home)
+        self.assertNotIn(self.cookie_name, page.cookies)
+        self.assertFalse(realtime_allowed(page.wsgi_request))
+        get_user_model().objects.filter(pk=self.account.pk).update(is_active=True)
+        UserPrivacy.objects.filter(user=self.account).update(deletion_requested_at=timezone.now())
+        page = self.client.get(self.home)
+        self.assertNotIn(self.cookie_name, page.cookies)
+        self.assertFalse(realtime_allowed(page.wsgi_request))
+
     def test_failed_login_and_csrf(self):
         self.assertEqual(self.client.post(self.login, self.credentials).status_code, 403)
         for change in ({"password": "incorrect"}, {"login_id": "missing"}, {"password": ""},
                        {"login_id": "x" * 81}, {"password": "x" * 257}):
             result = self.post(self.login, {**self.credentials, **change})
             self.assertContains(result, LOGIN_ERROR, status_code=400)
-            self.assertNotIn(LOGIN_COOKIE, result.cookies)
+            self.assertFalse(any(key.startswith(LOGIN_COOKIE) for key in result.cookies))
         self.sign_in()
 
     def test_account_database_failure_and_recovery(self):
@@ -115,7 +292,7 @@ class AccountTests(TestCase):
         with patch("store.accounts.LoginSession.objects.filter", side_effect=OperationalError()):
             result = self.post(self.logout)
         self.assertContains(result, "로그아웃 다시 시도", status_code=503)
-        self.assertEqual(self.client.cookies[LOGIN_COOKIE].value, original)
+        self.assertEqual(self.client.cookies[self.cookie_name].value, original)
         self.assertRedirects(self.post(self.logout), self.home)
         self.account.refresh_from_db()
         self.assertFalse(LoginSession.objects.filter(user=self.account).exists())
@@ -203,7 +380,8 @@ class AccountTests(TestCase):
                      "request_id": str(uuid4()), "impression_id": str(uuid4()), "position": 1}
             impression = {**click, "log_id": click["impression_id"], "is_fallback": False}
             for name, payload in (("screen-view", event), ("screen-impression", impression), ("screen-click", click)):
-                result = self.post(reverse(name), payload, content_type="application/json")
+                result = self.post(reverse(name), payload, content_type="application/json",
+                                   HTTP_ORIGIN="http://testserver", HTTP_X_LOGIN_SCOPE=page.context["login_scope"])
                 self.assertEqual(result.status_code, 200)
                 outgoing = producer.send.call_args.kwargs
                 self.assertEqual(outgoing["key"], raw.encode())
@@ -211,7 +389,7 @@ class AccountTests(TestCase):
         self.account.refresh_from_db()
         transmitted = str(store.mock_calls) + str(producer.mock_calls)
         for value in [*self.credentials.values(), self.account.password, self.account.email, self.account.login_session.token_hash,
-                      self.client.cookies[LOGIN_COOKIE].value]:
+                      self.client.cookies[self.cookie_name].value]:
             self.assertNotIn(value, transmitted)
 
     def test_nonconsenting_view_keeps_personalized_home_and_anonymous_checkpoint(self):

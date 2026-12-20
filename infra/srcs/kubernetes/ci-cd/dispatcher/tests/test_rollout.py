@@ -229,9 +229,13 @@ class Release(unittest.TestCase):
             pod = spec['template']['spec']
             self.assertGreaterEqual(spec['minReadySeconds'], 10)
             self.assertGreaterEqual(pod['terminationGracePeriodSeconds'], 60)
-            for c in pod['containers']:
-                self.assertIn('readinessProbe', c)
-                self.assertIn('preStop', c['lifecycle'])
+            containers = {container['name']: container for container in pod['containers']}
+            for name, container in containers.items():
+                self.assertIn('readinessProbe', container, f'{app}/{name}')
+            drain_targets = ('nginx', 'django') if app == 'frontend' else ('fastapi',)
+            for name in drain_targets:
+                self.assertIn(name, containers, app)
+                self.assertIn('preStop', containers[name].get('lifecycle', {}), f'{app}/{name}')
         cm, *objects = yaml.safe_load_all((CI / 'argocd/release-lock.yaml').read_bytes())
         self.assertEqual(cm['data'], dict.fromkeys(release_lock.SLOTS, '') | {'owner': release_lock.SCHEMA})
         self.assertEqual(len(objects), 6)

@@ -80,6 +80,7 @@
 | Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
 | Airflow DAG 등록 | [kustomization.yaml](../../srcs/kubernetes/airflow/kustomization.yaml) | [DAG와 학습 워커 버전](kubernetes/airflow/kustomization.yaml.md) |
 | Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
+| Airflow 학습 이미지 릴리스 | [worker-release.yaml](../../srcs/kubernetes/airflow/worker-release.yaml) | [이미지 digest와 소스 커밋](kubernetes/airflow/worker-release.yaml.md) |
 | Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
 | MLflow 추적 서버 | [components.yaml](../../srcs/kubernetes/mlflow/components.yaml) | [내부 Service·PostgreSQL·RustFS 연결](kubernetes/mlflow/components.yaml.md) |
 | Delta 테이블 분류 | [table-paths.patch](../../srcs/kubernetes/delta/table-paths.patch) | [테이블별 저장 위치 선택](kubernetes/delta/table-paths.patch.md) |
@@ -200,6 +201,7 @@
 | 소스 | 문서 |
 |---|---|
 | [ansible/playbooks/kubernetes.yml](../../srcs/ansible/playbooks/kubernetes.yml) | [Kubernetes 클러스터 배포](ansible/playbooks/kubernetes.yml.md) |
+| [ansible/playbooks/kubernetes-node-monitor.yml](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml) | [Kubernetes 노드 장애 감지](ansible/playbooks/kubernetes-node-monitor.yml.md) |
 | [ansible/roles/kubernetes/defaults/main.yml](../../srcs/ansible/roles/kubernetes/defaults/main.yml) | [Kubernetes 기본 버전과 네트워크 대역](ansible/roles/kubernetes/defaults/main.yml.md) |
 | [ansible/roles/kubernetes/tasks/validate.yml](../../srcs/ansible/roles/kubernetes/tasks/validate.yml) | [대상 노드와 네트워크 대역 검사](ansible/roles/kubernetes/tasks/validate.yml.md) |
 | [ansible/roles/kubernetes/tasks/inspect.yml](../../srcs/ansible/roles/kubernetes/tasks/inspect.yml) | [기존 클러스터 식별](ansible/roles/kubernetes/tasks/inspect.yml.md) |

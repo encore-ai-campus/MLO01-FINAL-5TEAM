@@ -41,7 +41,9 @@ def validate_images(name, pod):
             prefix = re.escape(REGISTRY + ':' + role) + r'-sha-[0-9a-f]{7}'
         elif (name, container) == ('frontend', 'nginx'):
             prefix = r'nginx:stable-alpine'
-        elif name == 'cloudflared':
+        elif container == 'envoy' and name in ('frontend', 'cloudflared'):
+            prefix = r'envoyproxy/envoy:v[0-9]+\.[0-9]+\.[0-9]+'
+        elif (name, container) == ('cloudflared', 'cloudflared'):
             prefix = r'cloudflare/cloudflared:[0-9]+\.[0-9]+\.[0-9]+'
         if not re.fullmatch(prefix + '@sha256:[0-9a-f]{64}', image):
             raise ValueError(f'{name}/{container}: unexpected repository, tag or missing digest')

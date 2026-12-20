@@ -42,6 +42,8 @@ async def empty_lifespan(app):
 async def serve(app):
     """Run the actual FastAPI routes on a private ephemeral port."""
     with socket.socket() as sock:
+        # The pre-bound socket can otherwise delay small response bodies on keep-alive.
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.bind(('127.0.0.1', 0))
         errors = []
 
@@ -69,16 +71,20 @@ async def serve(app):
             raise errors[0]
 
 
+def post_json(conn, endpoint, body):
+    conn.request('POST', '/internal/' + endpoint, encoded(body), {
+        'Authorization': 'Bearer ' + api.internal_token.decode(),
+        'Content-Type': 'application/json', 'X-Request-ID': str(uuid4()),
+    })
+    response = conn.getresponse()
+    return response.status, json.loads(response.read())
+
+
 async def post(port, endpoint, body):
     def send():
         conn = HTTPConnection('127.0.0.1', port, timeout=10)
         try:
-            conn.request('POST', '/internal/' + endpoint, encoded(body), {
-                'Authorization': 'Bearer ' + api.internal_token.decode(),
-                'Content-Type': 'application/json', 'X-Request-ID': str(uuid4()),
-            })
-            response = conn.getresponse()
-            return response.status, json.loads(response.read())
+            return post_json(conn, endpoint, body)
         finally:
             conn.close()
     return await asyncio.to_thread(send)

@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timezone
 from threading import Event
 from time import monotonic
@@ -14,6 +15,7 @@ from kafka.errors import KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from . import screen_feedback
+from .recommendations import recommendation_screen_token
 from .replay_clock import CURRENT_CLOCK_KEY, READ_CLOCK, ReplayClock
 from .screen_events import PIN_MESSAGE, SAVE_ACK, SESSION_COOKIE
 
@@ -90,6 +92,135 @@ class ScreenFeedbackTests(SimpleTestCase):
             content_type="application/json",
             HTTP_X_CSRFTOKEN=self.token,
         )
+
+    def home_result(self, *, marker=True, slot=10, fallback=False, popular=False, screen="home"):
+        guest = uuid4()
+        browser = self.raw_session_id[4:]
+        token = recommendation_screen_token(SimpleNamespace(web_session_id=browser, GET={}), guest, screen)
+        headers = {"HTTP_X_RECOMMENDATION_CONTEXT": token,
+                   "HTTP_X_ACTION_CHECKPOINT": json.dumps({"pending": False, "last_action_position": None})}
+        if popular:
+            headers.update(HTTP_X_RECOMMENDATION_MODE="popular", HTTP_X_RECOMMENDATION_PURPOSE="home_popular")
+        ids = [str(1005150 + n) for n in range(1, 11)]
+        items = [{"item_id": pid, "price": 2, "personalization_sources": ["session_interest"]} for pid in ids]
+        if marker is not None:
+            items[slot - 1]["is_exploration"] = marker
+        result = {"request_id": self.impression_payload["request_id"], "recommendations": ids, "items": items,
+                  "is_fallback": fallback, "recommendation_basis": "personalized",
+                  "rec_model_version": self.impression_payload["rec_model_version"]}
+        clock = ReplayClock(self.clock["status"], self.clock["replay_run_id"],
+                            datetime.fromisoformat(self.clock["replay_time_utc"]))
+        with patch.dict(os.environ, REDIS_URL="redis://fixture"), \
+                patch("store.recommendations.read_clock", return_value=clock), \
+                patch("store.recommendations.guest_id", return_value=guest), \
+                patch("store.recommendations.cards_for_product_ids", return_value={}), \
+                patch("store.recommendations.apply_display_names"), \
+                patch("store.recommendations.internal_request", return_value=result):
+            response = self.client.get(reverse("recommendations"), **headers)
+        self.assertEqual(response.status_code, 200)
+        return response.json()["items"]
+
+    def draw_payloads(self):
+        cards = self.home_result()
+        self.assertTrue(all("is_exploration" not in card and "exploration_token" not in card for card in cards[:9]))
+        drawn = cards[9]
+        self.assertIs(drawn["is_exploration"], True)
+        self.assertEqual(drawn["item_id"], self.impression_payload["product_id"])
+        fields = {key: drawn[key] for key in ("is_exploration", "impression_id", "exploration_token")}
+        return ({**self.impression_payload, **fields, "position": 10, "log_id": drawn["impression_id"]},
+                {**self.click_payload, **fields, "position": 10})
+
+    def test_skipped_non_home_and_fallback_never_mark_cards(self):
+        with patch.dict(os.environ):
+            os.environ.pop("REC_HOME_EXPLORATION_ENABLED", None)
+            self.assertNotIn("is_exploration", self.home_result(marker=None)[9])
+        with patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="1"):
+            for case in ({"fallback": True}, {"marker": None}, {"marker": False}, {"marker": 1},
+                         {"slot": 9}, {"popular": True}, {"screen": "catalog"}):
+                with self.subTest(**case):
+                    for card in self.home_result(**case):
+                        self.assertTrue(card.keys().isdisjoint({"impression_id", "is_exploration", "exploration_token"}))
+            for url, body in ((self.impression_url, self.impression_payload), (self.click_url, self.click_payload)):
+                self.assertEqual(self.post_json(url, {**body, "position": 10}).status_code, 200)
+                event = json.loads(self.producer.send.call_args.kwargs["value"])
+                self.assertEqual(event["schema_version"], "2")
+                self.assertEqual(event["impression_id"], body["impression_id"])
+                self.assertNotIn("is_exploration", event)
+
+    @patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="1")
+    def test_draw_requires_active_or_paused_replay(self):
+        for status, run in (("no_replay", None), ("waiting_daily_batch", "run-nov")):
+            with self.subTest(status=status), patch.dict(self.clock, status=status, replay_run_id=run):
+                self.assertNotIn("exploration_token", self.home_result()[9].keys())
+        with patch.dict(self.clock, status="operator_paused"):
+            self.assertIn("exploration_token", self.home_result()[9])
+
+    @patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="1")
+    def test_draw_is_signed_and_published_as_v3_for_both_logs_including_retry(self):
+        impression, click = self.draw_payloads()
+        for kind, url, body in (("impression", self.impression_url, impression), ("click", self.click_url, click)):
+            with self.subTest(kind=kind):
+                self.redis.eval.reset_mock()
+                self.redis.hmget.return_value = (None, None)
+                response = self.post_json(url, body)
+                self.assertEqual(response.status_code, 200)
+                event = json.loads(self.producer.send.call_args.kwargs["value"])
+                self.assertEqual(event["schema_version"], "3")
+                self.assertEqual(event["rec_model_version"], impression["rec_model_version"])
+                self.assertIs(event["is_exploration"], True)
+                self.assertEqual(event["log_type"], kind)
+                self.assertEqual(event["log_id"], body["log_id"])
+                self.assertIsNone(event["user_id"])
+                self.assertIs(event["is_fallback"], False if kind == "impression" else None)
+                self.assertEqual(event["impression_id"], None if kind == "impression" else impression["log_id"])
+                for key in ("raw_session_id", "request_id", "position", "product_id"):
+                    self.assertEqual(event[key], impression[key])
+                wire = self.pinned_envelope()
+                self.assertNotIn("exploration_token", wire)
+                self.redis.hmget.return_value = (wire, json.dumps(response.json()))
+                self.assertEqual(self.post_json(url, body).json(), response.json())
+        self.assertEqual(self.producer.send.call_count, 2)
+
+    @patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="0")
+    def test_disabled_web_keeps_old_api_draw_and_previously_signed_feedback(self):
+        # An older API can still return a draw without the opt-in header.
+        self.assertIn("exploration_token", self.home_result()[9])
+        with patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="1"):
+            impression, click = self.draw_payloads()
+        for url, body in ((self.impression_url, impression), (self.click_url, click)):
+            self.assertEqual(self.post_json(url, body).status_code, 200)
+            message = json.loads(self.producer.send.call_args.kwargs["value"])
+            self.assertEqual(message["schema_version"], "3")
+            self.assertIs(message["is_exploration"], True)
+            self.assertEqual(message["rec_model_version"], impression["rec_model_version"])
+            self.assertEqual(message["impression_id"], None if body is impression else impression["log_id"])
+        self.assertEqual(self.producer.send.call_count, 2)
+
+    @patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="1")
+    def test_forged_or_stale_draw_never_reaches_kafka(self):
+        impression, click = self.draw_payloads()
+        for url, body in ((self.impression_url, impression), (self.click_url, click)):
+            self.assertEqual(self.post_json(url, {**body, "rec_model_version": "another-model"}).status_code, 400)
+        for url, body in ((self.impression_url, impression), (self.click_url, click)):
+            for change in ({"is_exploration": False}, {"is_exploration": 1}, {"is_exploration": None},
+                           {"exploration_token": "invalid"}, {"position": 9}, {"product_id": "42"},
+                           {"request_id": "other"}, {"schema_version": "3"}):
+                with self.subTest(url=url, change=change):
+                    self.assertEqual(self.post_json(url, {**body, **change}).status_code, 400)
+            for key in ("is_exploration", "exploration_token"):
+                self.assertEqual(self.post_json(url, {k: v for k, v in body.items() if k != key}).status_code, 400)
+            with patch.dict(os.environ, REC_HOME_EXPLORATION_ENABLED="0"):
+                self.assertEqual(self.post_json(url, {**body, "exploration_token": "invalid"}).status_code, 400)
+        for change in ({"rec_model_version": "other"}, {"is_fallback": True}):
+            self.assertEqual(self.post_json(self.impression_url, {**impression, **change}).status_code, 400)
+        self.assertEqual(self.post_json(self.click_url, {**click, "impression_id": str(uuid4())}).status_code, 400)
+        self.clock_read.return_value = {**self.clock, "replay_run_id": "other"}
+        self.assertEqual(self.post_json(self.click_url, click).status_code, 400)
+        self.clock_read.return_value = self.clock
+        browser = str(uuid4())
+        self.client.cookies[SESSION_COOKIE] = browser
+        self.assertEqual(self.post_json(self.click_url, {**click, "raw_session_id": f"web-{browser}"}).status_code, 400)
+        self.producer.send.assert_not_called()
 
     def test_impression_publishes_v2_record_under_replaying_and_paused_clocks(self):
         for status in ("replaying", "operator_paused"):

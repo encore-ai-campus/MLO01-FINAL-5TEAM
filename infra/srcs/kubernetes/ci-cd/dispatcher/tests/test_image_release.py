@@ -381,10 +381,7 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 src = HERE.parents[1] / name
-                for file in src.glob('*.yaml'):
-                    shutil.copyfile(file, root / file.name)
-                if name == 'airflow':
-                    shutil.copytree(src / 'dags', root / 'dags')
+                shutil.copytree(src, root, dirs_exist_ok=True)
                 expected = render(root)
                 image = candidate['images'][role]['image']
                 ops = cd.application_patch(application(name), name, image)

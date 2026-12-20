@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
 from psycopg_pool import PoolTimeout
@@ -18,6 +19,7 @@ from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
 from detail_recommendations import recommend_detail
+from home_exploration import read_exploration_counts
 from serving_metrics import measure_stage
 from conversion_model import conversion_resources
 from conversion_predictions import router as conversion_router
@@ -259,6 +261,14 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     if enrich is not None:
         with measure_stage(request, 'candidate_inputs'):
             await enrich(request, bundle, snapshot, rows)
+    snapshot.pop('exploration_counts', None)
+    if (os.getenv('REC_HOME_EXPLORATION_ENABLED') == '1' and snapshot['screen_related_only']
+            and request.headers.get('X-Home-Exploration') == '1'
+            and payload.get('page') == 'home' and payload.get('limit', 10) == 10
+            and not payload.get('excluded_ids')):
+        snapshot['exploration_counts'] = await read_exploration_counts(
+            state, bundle, snapshot, deadline,
+        )
     with measure_stage(request, 'ranking'):
         ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
     if isinstance(snapshot, dict) and snapshot.get('redis_run_id'):
@@ -336,6 +346,16 @@ async def admit_recommendation(request: Request, _auth: Annotated[None, Depends(
 
 
 async def recommend(request: Request, _slot: Annotated[None, Depends(admit_recommendation, scope='request')]):
+    result = await _recommend(request)
+    if isinstance(result, Response) or request.state.payload.get('page') != 'home':
+        return result
+    # The recommendation is already a JSON-compatible tree apart from typed
+    # values such as datetimes. Encode only those leaves with FastAPI.
+    body = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'), default=jsonable_encoder)
+    return Response(content=body, media_type='application/json')
+
+
+async def _recommend(request):
     state = request.app.state
     request.state.payload = {}
     request.state.request_purpose = None
@@ -493,6 +513,7 @@ def create_app(lifespan=serving_lifespan):
                 state.fallback_refresh = FallbackRefresh(
                     state.fallback, getattr(state, 'read_fallback_object', None),
                     live_publisher=os.getenv('REC_FALLBACK_LIVE_RUN_ID'),
+                    day_close_store=getattr(state, 'online_stores', {}).get(0),
                 )
                 state.fallback_refresh.start()
                 try:
