@@ -1,4 +1,6 @@
-"""ML side of a performance-triggered common request. Does not submit a DAG."""
+"""Prepare a paired request and submit it only through the explicit decline entry point."""
+
+import json
 
 from ml.retraining.cutoff_inputs import artifact_path, prepare_cutoff_request
 from ml.retraining.performance_decline import review_performance
@@ -7,6 +9,7 @@ from ml.rec_model.serving_selection import MODES
 
 
 TRIGGER = "performance_decline"
+DECLINE_DAG = "performance_decline_retraining"
 
 
 def performance_gate(request, targets):
@@ -69,3 +72,31 @@ def prepare_decline_request(request, sources, s3, bucket, *, targets=None):
         return {"decision": decision, "request": None}
     common = prepare_cutoff_request(request, sources, s3, bucket, targets=targets)
     return {"decision": decision, "request": common}
+
+
+def submit_decline_request(request, sources, s3, bucket, *, client):
+    """Use the authenticated Airflow client only after both input checks pass."""
+    if request.get("run_id") == request.get("replay_run_id"):
+        raise ValueError("Training and replay run IDs must differ")
+    prepared = prepare_decline_request(request, sources, s3, bucket)
+    conf = prepared["request"]
+    if conf is None:
+        return {**prepared, "delivery": None}
+
+    run_id = conf["run_id"]
+    path = f"/api/v2/dags/{DECLINE_DAG}/dagRuns"
+    response = client.post(path, json={"dag_run_id": run_id, "logical_date": None, "conf": conf})
+    existing = response.status_code == 409
+    if existing:
+        # A previous submission may have succeeded even if its response was lost.
+        response = client.get(f"{path}/{run_id}")
+    if response.status_code not in (200, 201):
+        raise RuntimeError(f"Airflow decline request {run_id} returned HTTP {response.status_code}")
+    run = response.json()
+    if (not isinstance(run, dict) or run.get("dag_id") != DECLINE_DAG or run.get("dag_run_id") != run_id
+            or run.get("state") not in ("queued", "running", "success")
+            or json.dumps(run.get("conf"), sort_keys=True, allow_nan=False)
+            != json.dumps(conf, sort_keys=True, allow_nan=False)):
+        raise ValueError(f"Cannot confirm matching Airflow decline run {run_id}")
+    delivery = {"dag_id": DECLINE_DAG, "dag_run_id": run_id, "state": run["state"], "existing": existing}
+    return {**prepared, "delivery": delivery}
