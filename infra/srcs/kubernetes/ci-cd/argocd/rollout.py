@@ -121,7 +121,8 @@ def inspect_deploy(name, app, expected, *, desired=None):
          'rollout not ready')
     images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
-    policy = CONTAINER_POLICY.get(app)
+    # The companion recovery watcher has its own container and image contract.
+    policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
     if policy:
         policy_images(app, images, expected, desired)
     elif expected:
@@ -229,8 +230,7 @@ def snapshot(app, current, ops):
 def stream_proof(app, folder):
     name, names = release.WORKLOADS[app][0]
     old = json.loads((folder / (app + '.baseline')).read_bytes())
-    current = json.loads(kube('exec', '-i', 'deployment/'+name, '-c', names[0], '--', 'python3', '-B', '-', app,
-                              body=(HERE / 'stream_probe.py').read_text(encoding='utf8')))
+    current = policy_checks.stream_state(sys.modules[__name__], app, name, names[0])
     need(current == old, 'stream progressed or changed; manual compatibility review required')
 
 

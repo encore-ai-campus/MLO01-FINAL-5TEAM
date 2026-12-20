@@ -13,7 +13,7 @@ class Rule:
 
 
 WEB = Rule('rolling', ('rolling_safe', 'two_ready'), ('surge_capacity',))
-STREAM = Rule('conditional', ('single_writer', 'matching_run', 'checkpoint_valid', 'quality_ok'),
+STREAM = Rule('conditional', ('writer_topology_ok', 'matching_run', 'checkpoint_valid', 'quality_ok'),
               ('replay_idle', 'batches_committed', 'caught_up'))
 OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('replay_idle',))
 RULES = {

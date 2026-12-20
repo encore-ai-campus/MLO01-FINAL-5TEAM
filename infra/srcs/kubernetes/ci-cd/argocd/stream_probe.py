@@ -68,11 +68,41 @@ def kafka(run):
         client.close()
 
 
-def main(app):
+def assignments(group, topic):
+    """Read the broker's actual assignments without joining the consumer group."""
+    from confluent_kafka.admin import AdminClient
+
+    admin = AdminClient({'bootstrap.servers': os.environ['KAFKA_BOOTSTRAP_SERVERS']})
+    future = admin.describe_consumer_groups([group], request_timeout=8)[group]
+    info = future.result(timeout=10)
+    if info.group_id != group or info.state.name != 'STABLE':
+        raise ValueError('Redis consumer group not stable')
+    owners = {}
+    for member in info.members:
+        host = member.host.lstrip('/')
+        if not host or host in owners:
+            raise ValueError('duplicate group host')
+        parts = member.assignment.topic_partitions
+        if not parts or any(p.topic != topic for p in parts):
+            raise ValueError('wrong or empty subscription')
+        owners[host] = [str(p.partition) for p in parts]
+    return owners
+
+
+def main(app, mode=None):
     run = app if app == 'feedback-bronze-1216' else os.environ['RUN_ID']
     if not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', run):
         raise ValueError('invalid run')
-    result = kafka(run) if app == 'redis-consumer' else checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
+    if app == 'redis-consumer':
+        if 'DATA06_REDIS_GROUP_ID' in os.environ:
+            raise ValueError('unexpected group override')
+        result = {} if mode == 'member' else kafka(run)
+        if mode == 'group':
+            result['owners'] = assignments(*result['identity'])
+        if mode:
+            result['code'] = hashlib.sha256(Path('/opt/data06/redis_kafka.py').read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+    else:
+        result = checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
     result['run'] = run
     result['env'] = {key: fingerprint(value) for key, value in os.environ.items()
                      if key in ('HADOOP_CONF_DIR', 'KAFKA_BOOTSTRAP_SERVERS', 'RUN_ID', 'ACTION_TOPIC',
@@ -86,6 +116,6 @@ def main(app):
 
 if __name__ == '__main__':
     try:
-        main(sys.argv[1])
+        main(*sys.argv[1:])
     except Exception as exc:
         sys.exit('Stream checkpoint unavailable: ' + type(exc).__name__)

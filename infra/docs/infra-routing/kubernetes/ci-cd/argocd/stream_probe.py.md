@@ -1,0 +1,9 @@
+# kubernetes/ci-cd/argocd/stream_probe.py
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [stream_probe.py](../../../../../srcs/kubernetes/ci-cd/argocd/stream_probe.py) |
+| 시그니처 | `def fingerprint(value)` · `def hadoop(*args)` · `def checkpoint(app, run, root)` · `def kafka(run)` · `def assignments(group, topic)` · `def main(app, mode=...)` |
+| 파라미터 | `value` · `args` · `app` · `run` · `root` · group · topic · mode |
+| 호출 | `main` · `sys.exit` · `type` · `hashlib.sha256` · `value.encode` · `subprocess.run` · `Path` · `ValueError` · `hadoop` · `int` · `json.loads` · `max` · `pin.read_bytes` · `re.findall` · `re.fullmatch` · `root.rstrip` · `root.split` · `Consumer` · `TopicPartition` · `client.close` · `client.committed` · `client.get_watermark_offsets` · `client.list_topics` · `map` · `set` · `str` · `checkpoint` · `fingerprint` · `json.dumps` · `kafka` · `os.environ.items` · `print` · AdminClient.describe_consumer_groups · assignments |
+| 기능 | Read-only probe executed in an existing stream container. Never create a checkpoint. Redis 그룹의 파티션 할당과 멤버별 코드 해시를 읽는다. |

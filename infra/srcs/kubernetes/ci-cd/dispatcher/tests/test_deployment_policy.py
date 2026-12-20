@@ -423,7 +423,9 @@ class ReleaseGate(unittest.TestCase):
         api = Mock()
         doc = {'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
                         'template': {'spec': {'containers': [{'command': ['--kafka', 'fixture']}]}}},
-               'status': {'replicas': 1}}
+               'metadata': {'generation': 2},
+               'status': dict(replicas=1, updatedReplicas=1, readyReplicas=1,
+                              availableReplicas=1, observedGeneration=2)}
         api.get.return_value = doc
         app = 'feedback-bronze-1216'
         for run in (app, 'wrong'):

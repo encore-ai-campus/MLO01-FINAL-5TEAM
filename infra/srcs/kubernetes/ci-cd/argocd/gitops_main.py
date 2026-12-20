@@ -178,7 +178,7 @@ def stream(cd, app, revision, image, before=None):
     desired, = [d for d in docs if d and d['kind'] == 'Deployment' and d['metadata']['name'] == name]
     maps = cd.get('configmap', 'pipeline-config', 'redis-consumer-run', 'nov-full-20261212-run',
                   'delta-storage', '--ignore-not-found')['items']
-    probe = policy_checks.probe(cd, app, name, containers[0], script='stream_probe.py')
+    probe = policy_checks.stream_state(cd, app, name, containers[0])
     run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
     stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
                        cd.get('jobs')['items'], probe, run, image, 'before' if before is None else 'after', before)

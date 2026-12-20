@@ -44,7 +44,10 @@ def observed(app, state):
         return state['template']
     name = {'spark': 'spark-decision', 'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}.get(app, app)
     containers = state[name]
-    if app == 'frontend':
+    if app == 'redis-consumer':
+        require(state['redis-recovery-watcher'] == {'watcher': containers['redis-consumer']},
+                'Redis watcher and consumer differ')
+    if app in ('frontend', 'redis-consumer'):
         policy_path = Path(__file__).resolve().parents[1] / 'argocd/container-policy.json'
         policy = json.loads(policy_path.read_bytes())[app]
         containers = {key: containers[key] for key, rule in policy.items() if rule['image'] == 'release'}

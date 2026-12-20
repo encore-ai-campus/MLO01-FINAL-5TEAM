@@ -1,6 +1,7 @@
 """Collect CD policy observations using the existing read-only rollout clients."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import hashlib
 import json
 import os
 import re
@@ -122,8 +123,9 @@ def tunnel_safe(cd, revision):
             datetime.fromisoformat(window['start']) <= now < datetime.fromisoformat(window['end']))
 
 
-def probe(cd, name, deployment, container, *args, script='activity_probe.py'):
-    raw = cd.kube('exec', '-i', 'deployment/' + deployment, '-c', container,
+def probe(cd, name, deployment, container, *args, script='activity_probe.py', pod=None):
+    target = 'pod/' + pod if pod else 'deployment/' + deployment
+    raw = cd.kube('exec', '-i', target, '-c', container,
                   '--', 'python3', '-B', '-', name, *args, body=(cd.HERE / script).read_text(encoding='utf8'))
     facts = json.loads(raw.strip().splitlines()[-1], object_pairs_hook=release.unique)
     if not isinstance(facts, dict):
@@ -149,20 +151,60 @@ def worker(cd, name):
     return dict(single_worker=only_one, **probe(cd, name, name, cd.CHECK[name]))
 
 
+def stream_state(cd, name, deployment, container):
+    if stream_guard.writers(name) == 1:
+        return probe(cd, name, deployment, container, script='stream_probe.py')
+    pods = cd.get('pods', '-l', 'app=redis-consumer')['items']
+    if len(pods) != 3:
+        raise ValueError('unexpected Redis pod count')
+    hosts = set()
+    source = (release.ROOT/'data-pipeline/data06/redis_kafka.py').read_bytes()
+    code = hashlib.sha256(source.replace(b'\r\n', b'\n')).hexdigest()
+    digests = set()
+    for index, pod in enumerate(pods):
+        meta, status = pod['metadata'], pod['status']
+        if (meta.get('deletionTimestamp') or status['phase'] != 'Running'
+                or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in status['conditions'])):
+            raise ValueError('Redis pod not ready')
+        hosts.add(status['podIP'])
+        current = probe(cd, name, deployment, container, 'member' if index else 'group',
+                        script='stream_probe.py', pod=meta['name'])
+        digest = current.pop('code')
+        digests.add(digest)
+        consumer, = pod['spec']['containers']
+        if any(m['mountPath'] == '/opt/data06/redis_kafka.py'
+               for m in consumer.get('volumeMounts', [])) and digest != code:
+            raise ValueError('Redis runtime code differs from CI checkout')
+        if not index:
+            state = current
+        elif (state['run'], state['env']) != (current['run'], current['env']):
+            raise ValueError('Redis member configuration drift')
+    expected = [state['run'] + '-redis-group', state['identity'][1]]
+    if (len(digests) != 1 or state['identity'] != expected
+            or state['env']['REFINED_TOPIC'] != stream_guard.fingerprint(expected[1])):
+        raise ValueError('Redis runtime or group identity mismatch')
+    owners = state.pop('owners')
+    assigned = [part for parts in owners.values() for part in parts]
+    if (len(hosts) != 3 or set(owners) != hosts or not all(owners.values())
+            or sorted(assigned) != sorted(state['positions'])):
+        raise ValueError('Redis partition ownership incomplete or duplicated')
+    # Assignment may move to new pods. Compare group identity and offsets across releases.
+    state['group_verified'] = True
+    return state
+
+
 def streaming(cd, name):
     deployment, containers = release.WORKLOADS[name][0]
     live = cd.get('deployment', deployment)
-    spec = live['spec']
-    state = probe(cd, name, deployment, containers[0], script='stream_probe.py')
+    state = stream_state(cd, name, deployment, containers[0])
     expected = name if name == 'feedback-bronze-1216' else os.getenv('CD_STREAM_RUN_ID')
     if state['run'] != expected or not expected:
         return dict(matching_run=False)
     if name == 'feedback-bronze-1216':
-        pod = spec['template']['spec']['containers'][0]
+        pod = live['spec']['template']['spec']['containers'][0]
         args = pod.get('command', []) + pod.get('args', [])
         state['brokers'] = args[args.index('--kafka') + 1]
-    return dict(single_writer=spec['replicas'] == 1 and spec['strategy']['type'] == 'Recreate'
-                and live['status']['replicas'] == 1 and not live['status'].get('terminatingReplicas'),
+    return dict(writer_topology_ok=stream_guard.stable(name, live),
                 matching_run=True,
                 checkpoint_valid=bool(state['identity'] and state['positions']),
                 **probe(cd, name, deployment, containers[0], json.dumps(state)))

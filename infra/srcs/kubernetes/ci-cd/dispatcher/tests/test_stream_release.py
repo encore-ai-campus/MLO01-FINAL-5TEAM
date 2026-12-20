@@ -14,6 +14,8 @@ import yaml
 from test_release import ARGO, application, receipt, release, existing
 import stream_guard as guard
 import stream_probe as probe
+import policy_checks
+import rollout
 
 
 def deployment(name):
@@ -127,6 +129,147 @@ class Guard(unittest.TestCase):
         client.subscribe.assert_not_called()
         client.commit.assert_not_called()
         self.assertFalse(library.Consumer.call_args.args[0]['enable.auto.commit'])
+
+class RedisFleet(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true',
+                                                         CD_STREAM_RUN_ID='RUN_ID')))
+        self.args = context('redis-consumer')
+        for doc in (self.args['desired'], self.args['live']):
+            doc['spec']['replicas'] = 3
+            for key in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'):
+                doc['status'][key] = 3
+        self.pods = [dict(metadata={'name': f'rc-{i}'}, spec={'containers': [{}]},
+                          status=dict(phase='Running', podIP=f'10.1.0.{i}',
+                                      conditions=[dict(type='Ready', status='True')])) for i in range(1, 4)]
+        self.state = self.args['probe']
+        self.state.update(positions={'0': 7, '1': 12, '2': 3, '3': 9}, code='same')
+        self.state['owners'] = {'10.1.0.1': ['0', '3'], '10.1.0.2': ['1'], '10.1.0.3': ['2']}
+
+    def read(self, drift=False):
+        client = Mock(HERE=ARGO)
+        client.get.return_value = {'items': self.pods}
+        member = {k: self.state[k] for k in ('env', 'run', 'code')}
+        client.kube.side_effect = [json.dumps(self.state), json.dumps(member),
+                                   json.dumps(dict(member, run='wrong') if drift else member)]
+        result = policy_checks.stream_state(client, 'redis-consumer', 'redis-consumer', 'redis-consumer')
+        self.assertEqual([c.args[2] for c in client.kube.call_args_list], ['pod/rc-1', 'pod/rc-2', 'pod/rc-3'])
+        return result
+
+    def test_redis_only_three_ready_writers(self):
+        self.args['probe'] = self.read()
+        guard.check(**self.args)
+        for n in (1, 2, 4):
+            test = deepcopy(self.args)
+            test['desired']['spec']['replicas'] = n
+            with self.assertRaises(ValueError):
+                guard.check(**test)
+        for field in ('readyReplicas', 'updatedReplicas', 'availableReplicas', 'replicas'):
+            test = deepcopy(self.args)
+            test['live']['status'][field] = 2
+            with self.assertRaises(ValueError):
+                guard.check(**test)
+        for name in ('spark', 'delta', 'spark-nov-full', 'feedback-bronze-1216'):
+            self.assertEqual(guard.writers(name), 1)
+        self.assertFalse(guard.stable('delta', self.args['live']))
+
+    def test_admission_and_recovery_preserve_offsets(self):
+        app = 'redis-consumer'
+        state = self.read()
+        client = Mock()
+        client.get.return_value = self.args['live']
+        with patch.object(policy_checks, 'stream_state', return_value=state), patch.object(
+                policy_checks, 'probe', return_value=dict(batches_committed=True, caught_up=True)):
+            facts = policy_checks.streaming(client, app)
+            facts.update(quality_ok=True, replay_idle=True)
+            rule = policy_checks.policy.STREAM
+            self.assertEqual(policy_checks.policy.decide(rule, facts)['decision'], 'ALLOW')
+            facts['caught_up'] = False
+            self.assertEqual(policy_checks.policy.decide(rule, facts)['decision'], 'WAIT')
+            client.get.return_value['status']['readyReplicas'] = 2
+            facts.update(policy_checks.streaming(client, app))
+            self.assertEqual(policy_checks.policy.decide(rule, facts)['decision'], 'BLOCK')
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / (app + '.baseline')).write_text(json.dumps(state))
+                rollout.stream_proof(app, folder)
+                state['positions']['1'] += 1
+                with self.assertRaisesRegex(RuntimeError, 'progressed'):
+                    rollout.stream_proof(app, folder)
+
+    def test_reassignment_preserves_group_offsets(self):
+        before = self.read()
+        owners = self.state['owners']
+        owners['10.1.0.1'], owners['10.1.0.2'] = owners['10.1.0.2'], owners['10.1.0.1']
+        self.args.update(phase='after', before=before, probe=self.read())
+        guard.check(**self.args)
+        self.args['probe']['positions']['3'] -= 1
+        with self.assertRaisesRegex(ValueError, 'regressed'):
+            guard.check(**self.args)
+
+    def test_missing_duplicate_or_foreign_assignment(self):
+        for bad in ([], ['1'], ['0'], ['3', '0', '4']):
+            with patch.dict(self.state['owners'], {'10.1.0.1': bad}), self.assertRaises(ValueError):
+                self.read()
+        self.pods[0]['status']['podIP'] = '10.1.1.1'
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_unsafe_members(self):
+        with self.assertRaisesRegex(ValueError, 'drift'):
+            self.read(drift=True)
+        with patch.dict(self.pods[0]['metadata'], deletionTimestamp='now'), self.assertRaises(ValueError):
+            self.read()
+        with patch.dict(self.pods[0]['status'], phase='Pending'), self.assertRaises(ValueError):
+            self.read()
+        self.pods[1]['spec']['containers'][0]['volumeMounts'] = [{'mountPath': '/opt/data06/redis_kafka.py'}]
+        with self.assertRaisesRegex(ValueError, 'runtime code'):
+            self.read()
+
+    def test_broker_state_and_subscription(self):
+        admin = Mock()
+        info = {'g': Mock()}
+        admin.AdminClient.return_value.describe_consumer_groups.return_value = info
+        group = info['g'].result.return_value
+        group.group_id = 'g'
+        group.state.name = 'STABLE'
+        member = Mock(host='/10.1.0.1')
+        member.assignment.topic_partitions = [Mock(topic='events', partition=0)]
+        group.members = [member]
+        with patch.dict(sys.modules, {'confluent_kafka.admin': admin}), patch.object(
+                probe, 'os', Mock(environ={'KAFKA_BOOTSTRAP_SERVERS': 'offline.invalid'})):
+            self.assertEqual(probe.assignments('g', 'events'), {'10.1.0.1': ['0']})
+            with self.assertRaises(ValueError):
+                probe.assignments('g', 'other')
+            group.state.name = 'PREPARING_REBALANCING'
+            with self.assertRaises(ValueError):
+                probe.assignments('g', 'events')
+
+    def test_helper_and_env_source_are_scoped(self):
+        self.args['probe'] = self.read()
+        for doc in (self.args['desired'], self.args['live']):
+            pod = doc['spec']['template']['spec']
+            pod['containers'][0]['envFrom'] = [{'configMapRef': {'name': 'redis-consumer-run'}}]
+            pod['initContainers'] = [dict(name='provide-prometheus-client', image='helper',
+                                          volumeMounts=[dict(name='metrics-library', mountPath='/shared')])]
+        guard.check(**self.args)
+        with patch.dict(self.args['maps']['redis-consumer-run']['data'], DATA06_REDIS_GROUP_ID='other'):
+            with self.assertRaises(ValueError):
+                guard.check(**self.args)
+        pod['initContainers'][0]['image'] = 'replacement'
+        with self.assertRaises(ValueError):
+            guard.check(**self.args)
+        images = {'redis-consumer': 'new', 'provide-prometheus-client': 'helper'}
+        rollout.policy_images('redis-consumer', images, 'new', images)
+        import success
+        state = {'redis-consumer': images, 'redis-recovery-watcher': {'watcher': 'new'}}
+        self.assertEqual(success.observed('redis-consumer', state), 'new')
+        state['redis-recovery-watcher']['watcher'] = 'stale'
+        with self.assertRaises(ValueError):
+            success.observed('redis-consumer', state)
+        with self.assertRaises(RuntimeError):
+            rollout.policy_images('redis-consumer', images, 'new', dict(images, **{'provide-prometheus-client': 'other'}))
+
 
 # In the simulated SSH session even PATH is empty. All inputs are local fixtures.
 REMOTE = r"""
