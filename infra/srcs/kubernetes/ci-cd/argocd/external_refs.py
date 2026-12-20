@@ -1,4 +1,7 @@
 """Check GitOps pod references without copying Secret values to the agent."""
+import json
+import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -119,7 +122,88 @@ def verify(needed, lookup):
     return warnings
 
 
-def guard(cd, repo, apps, base, revision):
+def job_inputs(cd, rendered, needed, day_image):
+    """Validate next-run resources without executing anything from the GitOps checkout."""
+    jobs = rendered.keys() & {"replay", "day-close"}
+    if not jobs:
+        return
+    from policy_checks import runtime_fields
+    from release import unique
+
+    run_id = os.environ.get("CD_STREAM_RUN_ID", "")
+    evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
+    require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", run_id)
+            and evidence.get("replay_run_id") == run_id, "missing or stale Job evidence")
+    keys = ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED")
+    run = runtime_fields(cd, "redis-consumer-run", keys)
+    require(run == runtime_fields(cd, "nov-full-20261212-run", keys)
+            and run.get("RUN_ID") == run_id
+            and runtime_fields(cd, "airflow-training", ("REPLAY_RUN_ID",)).get("REPLAY_RUN_ID") == run_id,
+            "replay settings differ")
+    topics = {run.get(k, "") for k in ("ACTION_TOPIC", "REFINED_TOPIC")}
+    require(len(topics) == 2 and all(t not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]{1,249}", t)
+                                     for t in topics), "invalid replay topics")
+    try:
+        speed = float(run["DATA06_REPLAY_SPEED"])
+    except (TypeError, ValueError):
+        raise ValueError("invalid replay speed") from None
+    require(math.isfinite(speed) and 0 < speed < 18, "unsafe replay speed")
+    require(cd.kube("get", "pvc", "delta-state", "-o", "jsonpath={.status.phase}").strip() == "Bound",
+            "delta-state not bound")
+    for app in jobs:
+        doc, = rendered[app]
+        require(doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == app + "-template",
+                "unexpected Job template")
+        job = yaml.safe_load(doc["data"]["job.yaml"])
+        pod, = pods(doc)
+        init, final = ([], "producer") if app == "replay" else (["quality", "rank"], "publish")
+        require(job["apiVersion"] == "batch/v1" and job["spec"]["backoffLimit"] == 0
+                and pod["restartPolicy"] == "Never"
+                and [c["name"] for c in pod.get("initContainers", [])] == init
+                and [c["name"] for c in pod["containers"]] == [final], "unexpected Job stages")
+        volumes = {v["name"]: v for v in pod["volumes"]}
+        name = "source" if app == "replay" else "state"
+        claim = volumes[name]["persistentVolumeClaim"]
+        require(claim["claimName"] == "delta-state", "wrong Job claim")
+        stages = pod.get("initContainers", []) + pod["containers"]
+        require(all(c["image"] == doc["data"]["image"] for c in stages), "inconsistent Job images")
+        needed["secret", "team5-dockerhub", False] = {".dockerconfigjson"}
+        if app == "replay":
+            producer, = stages
+            for key in ("RUN_ID", "ACTION_TOPIC", "DATA06_REPLAY_SPEED", "KAFKA_BOOTSTRAP_SERVERS"):
+                source = "pipeline-config" if key == "KAFKA_BOOTSTRAP_SERVERS" else "redis-consumer-run"
+                field, = [v for v in producer["env"] if v["name"] == key]
+                ref = field["valueFrom"]["configMapKeyRef"]
+                require(ref["name"] == source and ref["key"] == key and not ref.get("optional"),
+                        "unexpected replay input source")
+            mount, = [m for m in producer["volumeMounts"] if m["name"] == name]
+            require(mount["mountPath"] == "/input/events.parquet" and claim.get("readOnly") is True and mount.get("readOnly") is True
+                    and mount.get("subPathExpr") == "releases/$(RUN_ID)/workload.parquet"
+                    and evidence.get("workload_path") == f"releases/{run_id}/workload.parquet",
+                    "unconfirmed replay input")
+            require(runtime_fields(cd, "pipeline-config", ("KAFKA_BOOTSTRAP_SERVERS",))
+                    .get("KAFKA_BOOTSTRAP_SERVERS", "").strip(), "missing replay brokers")
+            continue
+
+        require(evidence.get("release_template") is True, "unconfirmed day-close launcher")
+        redis = evidence.get("online_redis_secret", "")
+        require(re.fullmatch("[a-z0-9][a-z0-9.-]*", redis), "invalid online Redis reference")
+        needed.setdefault(("secret", redis, False), set()).add("REDIS_URL")
+        needed.setdefault(("configmap", "delta-storage", False), set()).update(
+            {"DATA06_SILVER_DELTA_URI", "core-site.xml"})
+        needed["secret", "delta-rustfs-credentials", False] = {"rustfs-spark.jceks"}
+        needed["secret", "fallback-publisher", False] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+        # Promotion renders the previous main. Recovery renders the actual restoration target.
+        image = doc["data"]["image"] if day_image is None else day_image
+        require(re.fullmatch(r"seonghyeonjo2/final-project:daily-batch-(sha-[0-9a-f]{7}|v[0-9]+)@sha256:[0-9a-f]{64}",
+                             image), "invalid day-close image")
+        if ":daily-batch-v" in image:
+            needed["configmap", "day-batch-redis-14e677942425", False] = {
+                "run.py", "boundary_coverage.py", "boundary_evidence.py",
+                "boundary_publish.py", "online_commit.py", "daily_interest.py"}
+
+
+def guard(cd, repo, apps, base, revision, *, day_image=None):
     if not apps:
         return
     try:
@@ -131,6 +215,7 @@ def guard(cd, repo, apps, base, revision):
         require(all(any(True for doc in docs for _ in pods(doc)) for docs in rendered.values()),
                 "no workload template found")
         needed = requirements(rendered, rules)
+        job_inputs(cd, rendered, needed, day_image)
 
         def lookup(kind, name):
             template = KEYS + (BINARY if kind == "configmap" else "")

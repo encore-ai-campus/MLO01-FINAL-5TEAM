@@ -329,3 +329,24 @@ Pod, initContainer, envFrom, 환경변수, 볼륨, projected, subPath, 이미지
 Kubernetes에서 Secret get 권한은 값에도 접근할 수 있으므로 권한을 자동 추가하지 않는다.
 필수 객체나 키 누락, 권한 오류, 미등록 참조는 쓰기를 차단한다. 선택 참조 누락은 경고로 남긴다.
 복구 검사 실패 시 잠금은 유지되며 deployment.jsonl의 reference-blocked와 manual-recovery를 확인한다.
+
+### 재생기와 일 배치의 GitOps 사전 검사
+
+Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Job 템플릿을 검사한다.
+이 검사는 Job을 시작하지 않는다. 실행 중인 작업에 대한 기존 잠금·대기 조건은 그대로 적용한다.
+
+- CD_STREAM_RUN_ID에 승인한 재생 ID를 지정한다. redis-consumer-run과 nov-full-20261212-run의
+  실행 ID·행동 토픽·정제 토픽·속도가 일치해야 한다. 두 토픽은 서로 달라야 하며 기본 보존 시간
+  10,800초에서 재생 속도는 0 초과 18 미만이다. airflow-training의 REPLAY_RUN_ID와
+  delta-state PVC의 Bound 상태도 확인한다.
+- CD_JOB_EVIDENCE는 CD 관리자가 확인한 공개 항목만 담은 JSON 객체다. 공통 replay_run_id에
+  승인한 ID를 넣는다. 재생기는 실제로 확인한 workload_path가 releases/<실행 ID>/workload.parquet와
+  같아야 한다. pipeline-config의 Kafka 주소와 읽기 전용 마운트, 실행 환경변수 참조를 검사한다.
+- 일 배치는 실제 제어 서버의 최종 명령에 --release-template이 한 번 있는 경우에만
+  release_template을 JSON 불리언 true로 기록한다. online_redis_secret에는 해당 실행 계획의
+  Redis Secret 이름만 넣는다. CD는 REDIS_URL 등 필요한 키 이름만 확인한다. 기존 v 태그로
+  복구하면 day-batch-redis-14e677942425의 실행 코드 6개도 필요하다. 새 SHA 이미지는
+  실행기의 SHA-256 검사와 함께 사용한다.
+- 증빙에 비밀값을 넣지 않는다. 도구는 PVC 내부 파일과 제어 서버 명령을 직접 읽지 않는다.
+  실행 계획이나 입력이 바뀌면 증빙을 갱신한다. 증빙 변경은 GitOps 대기 후보 설정 해시에
+  반영되어 재승인을 요구한다. 누락·불일치·조회 실패 시 쓰기 전에 차단한다.

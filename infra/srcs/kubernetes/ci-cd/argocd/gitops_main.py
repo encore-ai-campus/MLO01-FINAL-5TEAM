@@ -384,7 +384,8 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
         require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
-    external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base)
+    external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
+                        day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
     if config_guard:
         config_guard()
     else:
