@@ -154,3 +154,18 @@ kubectl -n default get configmap airflow-worker-release -o yaml
 ```
 
 `Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 digest 포함 이미지 주소를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.
+
+## 11-7 배포 설정 원본
+
+GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration/ownership/sources.yaml이 함께 지정한다.
+배포 YAML과 관리 ConfigMap은 전용 저장소 main의 apps 아래에서 수정한다. 엔코아에는 Jenkins, Application 등록,
+빌드·시험 입력과 전환 이전 실행기 호환용 파일을 유지한다. 외부 ConfigMap의 내용과 Secret은 복제하지 않는다.
+
+- CI와 CD 잡에 CD_GITOPS_ENABLED=true를 함께 설정할 때만 사용한다. 기존 설정은 자동으로 바뀌지 않는다.
+- 신뢰한 dev CI는 읽기 전용 HTTPS 자격 team5-gitops-main-read로 main을 별도 체크아웃한다.
+  GitOps는 폴링과 소스 아카이브에서 제외한다. CD 쓰기 자격을 CI에 주지 않는다.
+- 계획의 gitops_revision은 호환성 시험에 사용한 커밋이다. API 또는 ML 단독 변경은 이 커밋의 상대 이미지로 검사한다.
+- 관리 대상의 기존 dev 설정 변경은 검사만 하고 gitops_validation_only에 기록한다.
+  이미지와 혼합되거나 대기 중인 기존 설정을 포함하면 중단한다. 변경을 분리하고 원본을 확인한 후 다시 계획한다.
+- 등록 전 전용 저장소의 verify.py를 기본 모드로 실행한다. 최초 airflow-task 이미지가 필요하다.
+  전용 저장소 설정 단독 변경은 별도 검토·동기화가 필요하며 이 CI가 자동 배포하지 않는다.

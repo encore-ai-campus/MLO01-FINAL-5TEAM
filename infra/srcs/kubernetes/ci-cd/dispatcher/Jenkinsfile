@@ -56,6 +56,19 @@ pipeline {
                     // Stash only tracked content once. A later merge cannot change a running build.
                     sh 'git archive --format=tar --output=.ci-source.tar HEAD'
                     stash name: 'source', includes: '.ci-source.tar'
+                    if (env.CD_GITOPS_ENABLED == 'true') {
+                        if (!trusted) {
+                            error('GitOps planning requires trusted dev.')
+                        }
+                        // Keep the private checkout out of the source archive and Poll SCM.
+                        dir('.ci-gitops') {
+                            checkout(changelog: false, poll: false, scm: [
+                                $class: 'GitSCM', branches: [[name: '*/main']],
+                                userRemoteConfigs: [[credentialsId: 'team5-gitops-main-read',
+                                    url: 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git',
+                                    refspec: '+refs/heads/main:refs/remotes/origin/main']]])
+                        }
+                    }
                     for (kind in ['frontend/web-agent', 'backend/api-agent', 'ml/ml-build-agent',
                                   'frontend/web-browser-agent', 'backend/api-build-agent', 'dispatcher/plan-agent']) {
                         pods[kind] = readFile("${ci}/${kind}.yaml")
@@ -70,6 +83,7 @@ pipeline {
                             set -- --head "$CI_REVISION" --base "${CI_BASE:-}"
                             if [ "${FULL_REBUILD:-false}" = true ]; then set -- "$@" --full; fi
                             if [ -n "${CD_CARRY_JSON:-}" ]; then set -- "$@" --carry .cd-carry.json; fi
+                            if [ "${CD_GITOPS_ENABLED:-false}" = true ]; then set -- "$@" --gitops-root .ci-gitops; fi
                             "$py" -B "$dispatch/ci.py" plan "$@"
                             "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
                         '''

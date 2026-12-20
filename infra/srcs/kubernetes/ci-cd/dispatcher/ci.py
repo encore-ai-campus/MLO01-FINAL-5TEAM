@@ -63,12 +63,45 @@ def prepare(repo, base, head, full=False, carry=None):
     return plan
 
 
-def model_pair(tags, root=ROOT):
+def gitops_plan(plan, checkout, carry=None):
+    import yaml
+    origin = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+    git = ['git', '-C', str(checkout)]
+    revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    if (not (checkout / '.git').is_dir() or checkout.is_symlink()
+            or subprocess.check_output(git + ['remote', 'get-url', 'origin'], text=True).strip() != origin
+            or subprocess.check_output(git + ['rev-parse', 'refs/remotes/origin/main'], text=True).strip() != revision
+            or subprocess.check_output(git + ['status', '--porcelain'])):
+        raise ValueError('Expected a clean GitOps main checkout')
+    apps = yaml.safe_load((checkout / 'migration/ownership/sources.yaml').read_bytes())['applications']
+    registration = Path(__file__).resolve().parents[1] / 'argocd/gitops-main.yaml'
+    expected = {}
+    for app in yaml.safe_load_all(registration.read_bytes()):
+        name = app['metadata']['name']
+        if name in expected:
+            raise ValueError('Duplicate GitOps application')
+        expected[name] = app['spec']['source']
+    if (apps.get('backend') != 'apps/backend' or apps.get('airflow') != 'apps/airflow'
+            or expected != {k: dict(repoURL=origin, targetRevision='main', path=v) for k, v in apps.items()}):
+        raise ValueError('GitOps source mapping differs from Argo CD')
+    targets = plan['cd_candidates']
+    legacy = sorted(set(targets['manifests']).intersection(apps))
+    if legacy and (plan['tags'] or (carry and carry['manifests'])):
+        raise ValueError('Review mixed or pending legacy manifests before GitOps release')
+    plan['gitops_revision'] = revision
+    plan['gitops_validation_only'] = legacy
+    targets['manifests'] = sorted(set(targets['manifests']) - set(legacy))
+    if legacy:
+        print('Validation only. Change deployment settings in GitOps main:', legacy)
+    return checkout / 'apps'
+
+
+def model_pair(tags, root=ROOT, *, apps=None):
     """Pair changed images with one another, or use the unchanged Git release."""
     if not {'backend', 'ml'}.intersection(tags):
         return {}
     import yaml
-    k8s = root / 'infra/srcs/kubernetes'
+    k8s = apps if apps is not None else root / 'infra/srcs/kubernetes'
     pair = {job: tags[job] for job in ('backend', 'ml') if job in tags}
     if 'backend' not in pair:
         deployment = yaml.safe_load((k8s / 'backend/deployment.yaml').read_bytes())
@@ -128,13 +161,15 @@ def main():
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--carry', type=Path)
+    parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     if args.action == 'plan':
         carry = read_carry(args.carry) if args.carry is not None else None
         plan = prepare(ROOT, args.base, args.head, args.full, carry)
         reused = plan.get('reused', {})
-        plan['model_pair'] = model_pair(plan['tags'])
+        apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
+        plan['model_pair'] = model_pair(plan['tags'], apps=apps)
         plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
         OUT.mkdir(exist_ok=False)
         for job, ref in plan['model_pair'].items():

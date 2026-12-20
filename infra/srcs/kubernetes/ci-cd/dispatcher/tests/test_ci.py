@@ -40,6 +40,51 @@ class Plans(unittest.TestCase):
         self.git('commit', '-qm', 'fixture')
         return self.git('rev-parse', 'HEAD')
 
+    def test_gitops_sources(self):
+        head = self.commit('infra/srcs/kubernetes/frontend/deployment.yaml')
+        plan = ci.prepare(self.repo, self.base, head)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((HERE.parent / 'argocd/gitops-main.yaml').read_bytes())}
+        mapping = self.repo / 'migration/ownership/sources.yaml'
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
+        self.git('add', 'migration')
+        self.git('commit', '-qm', 'sources')
+        self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'pending'):
+            ci.gitops_plan(plan, self.repo, {'manifests': ['frontend']})
+        with self.assertRaisesRegex(ValueError, 'mixed'):
+            ci.gitops_plan(dict(plan, tags={'backend': 'test'}), self.repo)
+        self.assertEqual(ci.gitops_plan(plan, self.repo), self.repo / 'apps')
+        self.assertEqual(plan['gitops_revision'], self.git('rev-parse', 'HEAD'))
+        self.assertEqual(plan['gitops_validation_only'], ['frontend'])
+        self.assertEqual(plan['ci']['validate_manifests'], ['frontend'])
+        self.assertEqual(ci.candidate(plan, {}, True)['manifests'], [])
+        mapping.write_text('applications: {}', encoding='utf8')
+        with self.assertRaisesRegex(ValueError, 'clean'):
+            ci.gitops_plan(plan, self.repo)
+        self.git('commit', '-qam', 'wrong paths')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'mapping'):
+            ci.gitops_plan(plan, self.repo)
+
+    def test_gitops_pair(self):
+        apps = self.repo / 'apps'
+        with self.assertRaises(FileNotFoundError):
+            ci.model_pair({'ml': 'new'}, apps=apps)
+        for folder in ('airflow', 'backend'):
+            (apps / folder).mkdir(parents=True)
+        api = f'{ci.REPO}:api-sha-1111111@{DIGEST}'
+        ml = f'{ci.REPO}:ml-train-sha-{SHA}@{DIGEST}'
+        (apps / 'airflow/worker-release.yaml').write_text(
+            yaml.safe_dump(dict(data=dict(gitCommit=SHA, image=ml))), encoding='utf8')
+        spec = dict(containers=[dict(name='fastapi', image=api)])
+        (apps / 'backend/deployment.yaml').write_text(
+            yaml.safe_dump(dict(spec=dict(template=dict(spec=spec)))), encoding='utf8')
+        self.assertEqual(ci.model_pair({'backend': 'new'}, apps=apps)['ml'], ml)
+        self.assertEqual(ci.model_pair({'ml': 'new'}, apps=apps)['backend'], api)
+
     def test_multiple_merges_use_previous_success_and_keep_exact_targets(self):
         self.commit('web/store/views.py')
         head = self.commit('web/recommendation_api/main.py')
