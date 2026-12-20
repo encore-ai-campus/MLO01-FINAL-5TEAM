@@ -1,0 +1,54 @@
+// Trusted dev only. A dedicated ephemeral agent has git, kubectl and Python 3.12
+// with dispatcher/requirements.txt and requirements-discord.txt. No cluster credentials.
+def fetchReviewRefs() {
+    withCredentials([gitUsernamePassword(credentialsId: 'team5-gitops-main-read', gitToolName: 'Default')]) {
+        sh '''
+            set -eu
+            git -C .review.git fetch --no-tags https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git \
+                +refs/heads/main:refs/remotes/origin/main \
+                +refs/heads/config-review:refs/remotes/origin/config-review
+        '''
+    }
+}
+
+pipeline {
+    agent { label 'gitops-review' }
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+    stages {
+        stage('GitOps 설정 검사') {
+            steps {
+                script {
+                    def source = checkout scm
+                    if (source.GIT_BRANCH != 'origin/dev' ||
+                        source.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                        error('Only trusted dev may review config.')
+                    }
+                    sh 'mkdir .ci-results && mkdir .review.git && git init --bare .review.git'
+                    fetchReviewRefs()
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/config_review.py prepare'
+                    archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+                }
+            }
+        }
+        stage('설정 승인 및 재검증') {
+            when { expression { env.CD_DISCORD_APPROVAL_ENABLED == 'true' } }
+            steps {
+                withCredentials([string(credentialsId: 'team5-cd-discord-bot', variable: 'CD_DISCORD_BOT_TOKEN')]) {
+                    sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/discord_approval.py request'
+                }
+                script { fetchReviewRefs() }
+                sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/config_review.py verify'
+                archiveArtifacts artifacts: '.ci-results/config-approved.json', fingerprint: true
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: '.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+    }
+}

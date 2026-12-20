@@ -237,3 +237,20 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - CD 볼륨의 catchup-request.json은 동일 요청의 15분 재시도 제한에만 사용한다. 실제 반영 여부는
   매번 성공 기록으로 판단한다. 정상적인 후보 전달에는 CI_PUBLISH_ENABLED와 CD_TRIGGER_ENABLED도 필요하다.
   두 플래그가 꺼져 있으면 재검사 요청이 반복될 수 있다. 수집 자체는 배포 성공 기록이나 승인을 만들지 않는다.
+
+## 11-13 GitOps 설정 검토
+
+GitOps main에서 config-review 브랜치를 분기하고 기존 설정만 수정한다. 관리자가 엔코아 dev의
+argocd/config-review/Jenkinsfile을 별도 검토 잡에 등록한다. 깨끗한 일회용 gitops-review 에이전트에
+Git, kubectl, Python 3.12, dispatcher/requirements.txt, argocd/requirements-discord.txt 의존성이 필요하다.
+Git 도구 Default와 team5-gitops-main-read 읽기 자격 증명을 사용한다. 제안 브랜치 코드는 실행하지 않는다.
+
+기존 ConfigMap 데이터·생성기 값, Envoy YAML 구조, HPA 복제 범위, Deployment 리소스·프로브 시간만
+제한적으로 검토한다. 새 파일, 삭제, 이미지·릴리스 설정·Secret·리소스 식별자 변경 및 원격 참조 추가는 차단한다.
+두 버전을 kubectl kustomize로 렌더링하며 서버 스키마, Envoy 동작, 값 내부의 모든 민감정보는 판별하지 못한다.
+비밀값은 저장소에 넣지 않는다. 후보와 계획에는 경로와 해시만 남기고 설정값을 싣지 않는다.
+
+CD_DISCORD_APPROVAL_ENABLED가 true일 때만 기존 봇과 승인자 설정을 사용한다. 꺼져 있으면 검사만 완료한다.
+승인 뒤 두 브랜치를 다시 읽어 동일한 SHA와 계획인지 확인한다. 거절·만료·변경 시 새 검토가 필요하다.
+승인 증빙은 config-approved.json이다. 검토 잡에는 쓰기 권한이 없으며 승인만으로 main 병합이나 배포가 진행되지 않는다.
+기존 이미지 CD 후보와 혼용하지 않는다. main 직접 변경은 이 검사로 막을 수 없다.

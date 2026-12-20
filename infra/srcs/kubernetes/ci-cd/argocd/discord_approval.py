@@ -111,11 +111,18 @@ async def ask(discord, env, plan, binding):
             channel = await client.fetch_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
                 raise ValueError("Unexpected Discord channel")
-            embed = discord.Embed(title=f"배포 승인 요청 · #{env['BUILD_NUMBER']}", color=0xF0AB00)
+            config = plan.get("kind") == "config-review"
+            purpose = "설정 검토 승인 (배포 없음)" if config else "배포 승인 요청"
+            embed = discord.Embed(title=f"{purpose} · #{env['BUILD_NUMBER']}", color=0xF0AB00)
             embed.add_field(name="dev 커밋", value=binding["commit"], inline=False)
             if "gitops_revision" in plan:
                 embed.add_field(name="GitOps 기준 커밋", value=plan["gitops_revision"], inline=False)
             embed.add_field(name="배포 계획 SHA-256", value=binding["plan_sha256"], inline=False)
+            if config:
+                url = "https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps/compare/"
+                embed.add_field(name="검토 대상", value=", ".join(sorted(plan["applications"])), inline=False)
+                embed.add_field(name="설정 변경 " + str(len(plan["paths"])) + "개",
+                                value=url + plan["gitops_revision"] + "..." + plan["proposal"], inline=False)
             for name, item in plan["applications"].items():
                 if item["action"] in ("sync", "guarded"):
                     versions = "\n".join(f"{target}  {ref}" for target, ref in item["images"].items())
@@ -123,6 +130,9 @@ async def ask(discord, env, plan, binding):
             if plan.get("suspended_operator"):
                 embed.add_field(name="Spark Operator", value="중지 상태에서 변경을 준비합니다. 이미지 정보는 Jenkins 계획 파일을 확인하세요.", inline=False)
             view = make_view(discord, guild_id, channel_id, approvers)
+            if config:
+                for button in view.children:
+                    button.label = button.label.replace("배포", "설정")
             allowed = discord.AllowedMentions(
                 everyone=False, roles=False, users=[discord.Object(id=user_id) for user_id in ordered],
                 replied_user=False,
@@ -137,6 +147,8 @@ async def ask(discord, env, plan, binding):
         view.stop()
         decision, user, interaction_id = result
         label = {"approve": "배포 승인", "reject": "배포 거절", "expired": "승인 요청 만료"}[decision]
+        if config:
+            label = label.replace("배포", "설정 검토")
         try:
             async with asyncio.timeout(8):
                 await view.message.edit(content=label, view=None)
