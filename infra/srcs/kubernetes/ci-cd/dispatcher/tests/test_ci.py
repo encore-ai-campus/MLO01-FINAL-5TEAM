@@ -54,8 +54,6 @@ class Plans(unittest.TestCase):
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         with self.assertRaisesRegex(ValueError, 'pending'):
             ci.gitops_plan(plan, self.repo, {'manifests': ['frontend']})
-        with self.assertRaisesRegex(ValueError, 'mixed'):
-            ci.gitops_plan(dict(plan, tags={'backend': 'test'}), self.repo)
         self.assertEqual(ci.gitops_plan(plan, self.repo), self.repo / 'apps')
         self.assertEqual(plan['gitops_revision'], self.git('rev-parse', 'HEAD'))
         self.assertEqual(plan['gitops_validation_only'], ['frontend'])
@@ -68,6 +66,53 @@ class Plans(unittest.TestCase):
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         with self.assertRaisesRegex(ValueError, 'mapping'):
             ci.gitops_plan(plan, self.repo)
+
+    def test_gitops_mixed(self):
+        import json
+        from detect_changes import load_rules, plan as detect_plan
+        rules = load_rules()
+        directory = self.repo / 'migration/ownership'
+        directory.mkdir(parents=True)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((HERE.parent / 'argocd/gitops-main.yaml').read_bytes())}
+        (directory / 'sources.yaml').write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
+        self.git('add', 'migration')
+        self.git('commit', '-qm', 'fixture')
+        self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        head = self.git('rev-parse', 'HEAD')
+        prefix = 'infra/srcs/kubernetes/'
+        for path in ('frontend/deployment.yaml', 'backend/configmap.yaml', 'cloudflared/kustomization.yaml',
+                     'airflow/components.yaml', 'redis-consumer/deployment.yaml'):
+            with self.subTest(path=path):
+                plan = detect_plan(['web/store/cart.py', prefix + path], rules)
+                plan.update(head=head, base=self.base, tags={'frontend': f'{ci.REPO}:web-sha-{head[:7]}'})
+                before = json.dumps(plan['ci'])
+                ci.gitops_plan(plan, self.repo)
+                self.assertEqual(json.dumps(plan['ci']), before)
+                self.assertEqual(plan['gitops_validation_files'], {path.split('/')[0]: [prefix + path]})
+                with tempfile.TemporaryDirectory() as tmp, patch.object(ci, 'OUT', Path(tmp)):
+                    (ci.OUT / 'plan.json').write_text(json.dumps(plan), encoding='utf8')
+                    (ci.OUT / 'frontend.digest').write_text(DIGEST, encoding='ascii')
+                    with patch.object(sys, 'argv', ['ci.py', 'collect', '--publish', '--head', head]):
+                        ci.main()
+                    result = json.loads((ci.OUT / 'candidate.json').read_bytes())
+                    self.assertEqual(result['manifests'], [])
+                    self.assertEqual(result['images'], {'web': dict(targets=['frontend', 'cart-worker'],
+                                     image=plan['tags']['frontend'] + '@' + DIGEST)})
+                plan['cd_candidates']['manifests'] = ['frontend']
+                with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                    ci.candidate(plan, {'frontend': DIGEST}, True)
+        for path in ('airflow/dags/example.py', 'ci-cd/jenkins.yaml'):
+            plan = detect_plan(['web/store/cart.py', prefix + path], rules)
+            plan['tags'] = {'frontend': 'web'}
+            with self.assertRaisesRegex(ValueError, 'Separate'):
+                ci.gitops_plan(plan, self.repo)
+            plan = detect_plan([prefix + path], rules)
+            plan['tags'] = {}
+            ci.gitops_plan(plan, self.repo)
+            self.assertTrue(plan['gitops_manual_review'])
+            self.assertEqual(plan['cd_candidates']['manifests'], [])
 
     def test_gitops_pair(self):
         apps = self.repo / 'apps'

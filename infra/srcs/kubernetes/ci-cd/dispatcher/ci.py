@@ -85,14 +85,32 @@ def gitops_plan(plan, checkout, carry=None):
             or expected != {k: dict(repoURL=origin, targetRevision='main', path=v) for k, v in apps.items()}):
         raise ValueError('GitOps source mapping differs from Argo CD')
     targets = plan['cd_candidates']
-    legacy = sorted(set(targets['manifests']).intersection(apps))
-    if legacy and (plan['tags'] or (carry and carry['manifests'])):
-        raise ValueError('Review mixed or pending legacy manifests before GitOps release')
+    from detect_changes import K8S, load_rules, matches
+    if carry and carry['manifests']:
+        raise ValueError('Review pending manifest targets before GitOps release')
+    rules = load_rules()['manifests']
+    changed = set(plan['files']) - set(plan['ignored'])
+    validation = {}
+    manual = []
+    for name in plan['ci']['validate_manifests']:
+        files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+        # Directory rules also match executable inputs (DAGs, launchers, etc.).
+        if name in apps and files and all(Path(f).suffix.lower() in ('.yaml', '.yml') for f in files):
+            validation[name] = files
+        else:
+            manual.append(name)
+    if manual and plan['tags'] and not plan['review_required']:
+        raise ValueError('Separate unmanaged or executable manifest changes: ' + ', '.join(manual))
     plan['gitops_revision'] = revision
-    plan['gitops_validation_only'] = legacy
-    targets['manifests'] = sorted(set(targets['manifests']) - set(legacy))
-    if legacy:
-        print('Validation only. Change deployment settings in GitOps main:', legacy)
+    plan['gitops_validation_only'] = sorted(validation)
+    plan['gitops_validation_files'] = validation
+    plan['gitops_manual_review'] = manual
+    # Keep all CI checks. The separate GitOps CD job accepts image receipts only.
+    targets['manifests'] = []
+    if validation:
+        print('Validation only. Change deployment settings in GitOps main:', sorted(validation))
+    if manual:
+        print('Manual review required. No GitOps deployment:', manual)
     return checkout / 'apps'
 
 
@@ -124,6 +142,9 @@ def candidate(plan, receipts, publish):
     """Only a fully checked, published set can be consumed by a separate CD job."""
     if not publish or plan['review_required']:
         raise ValueError('An unpublished or review-only plan has no release')
+    if 'gitops_revision' in plan and (plan['cd_candidates']['manifests']
+                                      or (plan['tags'] and plan['gitops_manual_review'])):
+        raise ValueError('Unexpected GitOps manifest candidate')
     if set(receipts) != set(plan['tags']):
         raise ValueError('Missing or unexpected publication receipt')
     images = {}
