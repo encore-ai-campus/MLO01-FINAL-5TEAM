@@ -138,7 +138,7 @@ class Plans(unittest.TestCase):
         self.assertEqual(set(plan['tags']), {'frontend', 'backend'})
         release = ci.candidate(plan, dict.fromkeys(plan['tags'], DIGEST), True)
         self.assertEqual(release['commit'], head)
-        self.assertEqual(release['images']['api']['targets'], ['backend', 'conversion-request-worker'])
+        self.assertEqual(release['images']['api']['targets'], ['backend'])
         self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
 
 
@@ -146,7 +146,7 @@ class Plans(unittest.TestCase):
         first = self.commit('web/recommendation_api/main.py',
                             'infra/srcs/kubernetes/frontend/deployment.yaml')
         head = self.commit('docs/next.md')
-        carry = dict(commit=first, images={'api': ['backend', 'conversion-request-worker']},
+        carry = dict(commit=first, images={'api': ['backend']},
                      manifests=['frontend'], published={'api': f'{ci.REPO}:api-sha-{first[:7]}@{DIGEST}'})
         plan = ci.prepare(self.repo, first, head, carry=carry)
         self.assertEqual(plan['reused'], {})
@@ -264,7 +264,7 @@ class Plans(unittest.TestCase):
 
     def test_full_build_and_shared_ml_tag(self):
         plan = ci.prepare(self.repo, self.base, self.base, full=True)
-        self.assertEqual(len(plan['tags']), 10)
+        self.assertEqual(len(plan['tags']), 11)
         self.assertEqual(plan['tags']['ml'], f'{ci.REPO}:ml-train-sha-{self.base}')
         self.assertEqual(plan['cd_candidates']['images']['data06'], ['redis-consumer', 'replay'])
 
@@ -393,6 +393,12 @@ class PublishTests(unittest.TestCase):
         self.assertIn('emptyDir', pod['volumes'][0])
         self.assertIn("pods[kind]", job)
         self.assertEqual(job.count("'dispatcher/batch-agent'"), 2)
+
+    def test_dedicated_worker_tag(self):
+        result, commands = self.attempt('missing', f'{ci.REPO}:conversion-worker-sha-{SHA[:7]}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), DIGEST)
+        self.assertEqual(commands.count('push'), 1)
 
     def test_first_publish_and_read_back(self):
         result, commands = self.attempt('missing')

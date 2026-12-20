@@ -20,6 +20,13 @@ target "frontend" {
   tags = [image("web")]
 }
 
+target "conversion-worker" {
+  inherits = ["_common"]
+  context = "web/recommendation_api"
+  dockerfile = "Dockerfile.worker"
+  tags = [image("conversion-worker")]
+}
+
 target "backend" {
   inherits = ["_common"]
   context = "web/recommendation_api"

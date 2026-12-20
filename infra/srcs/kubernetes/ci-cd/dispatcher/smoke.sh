@@ -16,6 +16,10 @@ run_python() {
 case "$target" in
     frontend) run_python -c 'import django; import store' ;;
     backend) run_python -c 'import fastapi, uvicorn' ;;
+    conversion-worker)
+        run_python -c 'import conversion_request_worker as w; assert w.DRAIN_DIR and callable(w.ConversionRequestWorker.control_fetch)'
+        run_python /app/conversion_request_worker.py --help >/dev/null
+        ;;
     redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
     spark)
         # Inspect the feedback CLI without opening Kafka, storage or a streaming query.

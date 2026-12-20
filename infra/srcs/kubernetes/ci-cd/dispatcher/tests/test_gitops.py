@@ -14,10 +14,10 @@ class GitOpsTest(unittest.TestCase):
         self.head = gitops.git('rev-parse', 'HEAD').strip()
 
     def test_candidate_to_patch(self):
-        candidate = receipt('frontend', 'backend', 'ml', sha=self.head)
+        candidate = receipt('frontend', 'backend', 'conversion-worker', 'ml', sha=self.head)
         diff = gitops.preview(candidate, self.head)
         self.assertEqual(diff.count('--- a/'), 5)
-        for role, count in [('web', 3), ('api', 2), ('ml-train', 1)]:
+        for role, count in [('web', 3), ('api', 1), ('conversion-worker', 1), ('ml-train', 1)]:
             self.assertEqual(diff.count(candidate['images'][role]['image']), count)
         self.assertIn('gitCommit: "' + self.head + '"', diff)
         self.assertNotIn('image: nginx:', diff)

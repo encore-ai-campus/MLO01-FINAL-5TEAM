@@ -34,7 +34,8 @@ sh infra/srcs/kubernetes/ci-cd/build/build.sh build "$(git rev-parse HEAD)" fron
 | 빌드 대상 | 역할 | 빌드 입력 및 사용처 |
 |---|---|---|
 | `frontend` | `web` | Django, 정적 파일, 장바구니 워커 |
-| `backend` | `api` | 추천 API, 구매 전환 워커. 현재 피처와 추천 모듈을 별도 컨텍스트로 전달 |
+| `backend` | `api` | 추천 API. 현재 피처와 추천 모듈을 별도 컨텍스트로 전달 |
+| conversion-worker | conversion-worker | 구매 전환 요청 소비 전용. Dockerfile.worker에 고정한 Kafka 클라이언트와 단일 실행 파일을 사용 |
 | `redis-consumer` | `data06` | 공통 데이터 처리 코드, 재생기, 탐색 집계기, Redis 소비 지연 수집기 |
 | `spark` | `spark-stream` | data06 공통 단계와 같은 커넥터를 쓰는 행동 판정, Delta 적재 |
 | `day-close` | `daily-batch` | 같은 소스에서 만든 Spark 이미지와 일 배치 코드 |

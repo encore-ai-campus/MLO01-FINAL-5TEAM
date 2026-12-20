@@ -26,6 +26,19 @@ def pod(name):
 
 
 class ImageTests(unittest.TestCase):
+    def test_conversion_worker_seed_and_ci_role(self):
+        name = 'conversion-request-worker'
+        spec = pod(name)
+        versions.validate_images(name, spec)
+        seed = spec['containers'][0]['image']
+        ref = IMAGE.replace('api-sha-', 'conversion-worker-sha-')
+        spec['containers'][0]['image'] = ref
+        versions.validate_images(name, spec)
+        for wrong in (IMAGE, seed[:-1] + '0', ref.split('@')[0]):
+            with self.assertRaises(ValueError):
+                spec['containers'][0]['image'] = wrong
+                versions.validate_images(name, spec)
+
     def test_unpinned_or_wrong_role_or_registry(self):
         for image in (IMAGE.split('@')[0], IMAGE.replace('api-', 'web-'), 'other/' + IMAGE):
             with self.subTest(image=image), self.assertRaises(ValueError):

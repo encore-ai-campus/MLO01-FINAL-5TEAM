@@ -120,8 +120,8 @@ pipeline {
         stage('서비스별 소스 테스트') {
             steps {
                 script {
-                    def suites = [frontend: 'frontend/web-agent', backend: 'backend/api-agent', ml: 'dispatcher/plan-agent']
-                    for (target in ['frontend', 'backend', 'ml']) {
+                    def suites = [frontend: 'frontend/web-agent', backend: 'backend/api-agent', 'conversion-worker': 'backend/api-agent', ml: 'dispatcher/plan-agent']
+                    for (target in ['frontend', 'backend', 'conversion-worker', 'ml']) {
                         if (checks.contains(target)) {
                             lastStep = "소스 테스트 ${target}"
                             stage("Test ${target}") {
@@ -130,7 +130,11 @@ pipeline {
                                         unstash 'source'
                                         sh 'tar -xf .ci-source.tar'
                                         container('python') {
-                                            sh "sh ${ci}/${target}/run-tests.sh"
+                                            if (target == 'conversion-worker') {
+                                                sh "sh ${ci}/backend/run-api-tests.sh test_conversion_request_worker"
+                                            } else {
+                                                sh "sh ${ci}/${target}/run-tests.sh"
+                                            }
                                             passed.add(lastStep)
                                         }
                                     }

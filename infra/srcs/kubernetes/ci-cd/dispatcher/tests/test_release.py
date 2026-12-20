@@ -47,12 +47,12 @@ class ReleasePlan(unittest.TestCase):
         result = receipt()
         plan = release.preview(release.build_plan(result, feedback=False))
         apps = plan['applications']
-        self.assertEqual(len(result['images']), 10)
+        self.assertEqual(len(result['images']), 11)
         self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING - {'cloudflared'})
         self.assertNotIn('feedback-bronze-1216', apps)
         self.assertEqual(apps['spark']['action'], 'hold-stream')
         self.assertEqual(apps['spark-nov-full']['action'], 'inactive-profile')
-        for role, pair in [('api', ('backend', 'conversion-request-worker')), ('web', ('frontend', 'cart-worker'))]:
+        for role, pair in [('api', ('backend',)), ('conversion-worker', ('conversion-request-worker',)), ('web', ('frontend', 'cart-worker'))]:
             self.assertEqual({apps[name]['images'][name] for name in pair}, {result['images'][role]['image']})
         self.assertEqual(set(apps['airflow']['images']), {'airflow-worker-release', 'airflow'})
         self.assertEqual(len(apps['airflow']['patches']), 2)
@@ -90,7 +90,7 @@ class ReleasePlan(unittest.TestCase):
 
     def test_invalid_digest_target_commit_or_repository(self):
         base = receipt('backend')
-        for key, value in [('commit', 'f' * 40), ('schema', True), ('targets', ['backend']),
+        for key, value in [('commit', 'f' * 40), ('schema', True), ('targets', ['backend', 'conversion-request-worker']),
                            ('targets', ['frontend', 'conversion-request-worker']),
                            ('image', 'other/repo:api-sha-a1b2c3d@sha256:' + 'a' * 64),
                            ('image', base['images']['api']['image'][:-1])]:
@@ -264,7 +264,7 @@ class BatchSync(unittest.TestCase):
                           for verb in ['patch', 'sync', 'wait', 'get']])
 
     def test_stale_second_target_and_failed_patch(self):
-        result, calls = self.run_batch('backend', stale='conversion-request-worker')
+        result, calls = self.run_batch('backend', 'conversion-worker', stale='conversion-request-worker')
         self.assertIn('unexpected dev revision', result.stderr)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, ['app get backend', 'app get conversion-request-worker'])

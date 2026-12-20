@@ -152,6 +152,18 @@ class BakeTests(unittest.TestCase):
         for task in targets.values():
             self.assertTrue((builder.ROOT / task["context"] / task.get("dockerfile", "Dockerfile")).is_file())
 
+    def test_dedicated_conversion_worker(self):
+        target = self.bake("conversion-worker")["conversion-worker"]
+        self.assertEqual(target["context"], "web/recommendation_api")
+        self.assertEqual(target["dockerfile"], "Dockerfile.worker")
+        self.assertFalse(target.get("contexts"))
+        root = builder.ROOT / target["context"]
+        self.assertNotIn("conversion_request_worker.py", (root / "Dockerfile").read_text(encoding="utf8"))
+        worker = (root / target["dockerfile"]).read_text(encoding="utf8")
+        self.assertIn("COPY conversion_request_worker.py ./", worker)
+        self.assertIn(next(x for x in (root / "requirements.txt").read_text().splitlines()
+                           if x.startswith("confluent-kafka==")), worker)
+
     def test_dependencies_and_named_build_contexts(self):
         targets = self.bake("backend", "day-close", "airflow", "ml")
         self.assertNotIn("frontend", targets)

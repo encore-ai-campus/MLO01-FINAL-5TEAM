@@ -11,7 +11,6 @@ RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirem
 COPY main.py serving_metrics.py bundle_storage.py request_bundle.py relation_lookup.py postgres_relations.py serving_runtime.py serving_tasks.py ./
 COPY conversion_model.py conversion_predictions.py screen_state.py pg_retry.py ./
 COPY detail_recommendations.py home_exploration.py ./
-COPY conversion_request_worker.py ./
 COPY --from=team_model /ml/conversion_model/models/logistic/model.py /ml/conversion_model/models/logistic/features.py /opt/team/ml/conversion_model/models/logistic/
 COPY --from=team_model /ml/conversion_model/models/logistic/bundle_registry.py /ml/conversion_model/models/logistic/calibration.py /opt/team/ml/conversion_model/models/logistic/
 COPY --from=team_model /ml/conversion_model/storage.py /opt/team/ml/conversion_model/

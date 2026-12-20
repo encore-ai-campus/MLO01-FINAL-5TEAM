@@ -254,7 +254,7 @@ class Partition:
     number: int
     committed: int
     pending: OrderedDict = field(default_factory=OrderedDict)
-    paused: bool = False
+    paused: bool | None = None
     high: int = 0
     lag_available: int = 0
     watermark_at: float = field(default_factory=monotonic)
@@ -360,7 +360,7 @@ class ConversionRequestWorker:
                            if watermark_consumer is not None else None)
 
     def assigned(self, consumer, partitions):
-        previous = consumer.committed(partitions, timeout=5)
+        previous = consumer.committed(partitions, timeout=5) if partitions else ()
         offsets = {part.partition: part for part in previous}
         self.partitions.clear()
         self.order.clear()
@@ -379,6 +379,8 @@ class ConversionRequestWorker:
             self.partitions[part.partition] = Partition(part.partition, start, high=high, lag_available=1)
             self.order.append(part.partition)
         consumer.assign(partitions)
+        # Reconcile retained client pauses on every assignment, including drain.
+        self.control_fetch(self.stop.is_set() or self.drain_token() is not None)
         if self.watermarks is not None:
             self.watermarks.set_partitions(self.partitions.values())
         self.metrics.increment('rebalances_total')

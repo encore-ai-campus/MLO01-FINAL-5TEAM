@@ -41,7 +41,7 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 3. `onprem` 클라우드에서 파드를 순차 실행한다. 11월 재현용 베이스 이미지와 [API·ML 비교용 이미지](dispatcher/README.md#api와-학습-모델-호환성)를 받는 `dockerhub-pull`은 읽기 전용 계정과 토큰으로 등록한다. 게시할 때만 별도 `dockerhub-push`가 필요하다. 두 자격 증명 모두 Jenkins의 Username with password 형식을 사용한다.
 4. 첫 수동 실행으로 기준점을 만든 후 2분마다 변경을 확인한다. 게시 기본값은 꺼짐이다. 게시를 허용한 환경에서만 `CI_PUBLISH_ENABLED=true`를 설정하고 첫 전체 게시에는 `FULL_REBUILD`를 사용한다. 소스 브랜치에 이 파일들이 병합되어 있어야 한다.
 
-[검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 10종](build/README.md)
+[검사 범위와 실패 처리](dispatcher/README.md) · [빌드 대상 11종](build/README.md)
 
 ## 서비스별 CD
 
@@ -93,7 +93,8 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 | 이미지 역할 | Application | 적용 범위 |
 | --- | --- | --- |
 | `web` | frontend, cart-worker | 정적 파일 복사, Django와 장바구니 워커에 같은 digest 사용 |
-| `api` | backend, conversion-request-worker | FastAPI와 구매 전환 워커에 같은 digest 사용 |
+| `api` | backend | FastAPI 전용 |
+| conversion-worker | conversion-request-worker | Dockerfile.worker 전용 이미지. 파티션 재할당·drain 시험과 격리된 이미지 import 검사를 통과한 뒤 게시 |
 | `mlflow` | mlflow | MLflow 서버 |
 | `airflow-control`, `ml-train` | airflow | 본체 또는 학습 파드 설정을 선택해 한 번에 동기화 |
 | `airflow-task` | airflow-task-release | 다음 일 배치 제어 파드의 템플릿. 이미지 없는 설정 변경은 보류 |

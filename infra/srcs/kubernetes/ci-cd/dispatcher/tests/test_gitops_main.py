@@ -221,7 +221,7 @@ class GitOpsRecovery(unittest.TestCase):
         self.head = self.base
         self.pushes = []
         self.mode = ''
-        self.plan = release.preview(release.build_plan(receipt('frontend', 'backend'), feedback=False))
+        self.plan = release.preview(release.build_plan(receipt('frontend', 'backend', 'conversion-worker'), feedback=False))
         self.apps = self.plan['applications']
         self.apps['backend'] = self.apps.pop('backend')
 

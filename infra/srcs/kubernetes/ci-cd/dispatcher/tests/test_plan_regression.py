@@ -18,7 +18,8 @@ REGISTRY = 'seonghyeonjo2/final-project'
 # Independent expectations: never derive these from services.yaml or release.ORDER.
 IMAGES = {
     'frontend': ('web', ['frontend', 'cart-worker']),
-    'backend': ('api', ['backend', 'conversion-request-worker']),
+    'backend': ('api', ['backend']),
+    'conversion-worker': ('conversion-worker', ['conversion-request-worker']),
     'ml': ('ml-train', ['airflow-worker-release']),
     'redis-consumer': ('data06', ['redis-consumer', 'replay']),
     'spark': ('spark-stream', ['spark', 'delta']),
@@ -112,6 +113,7 @@ class PlanRegression(unittest.TestCase):
         cases = [
             ('web/store/views.py', ['frontend']),
             ('web/recommendation_api/main.py', ['backend']),
+            ('web/recommendation_api/conversion_request_worker.py', ['conversion-worker']),
             ('ml/rec_model/ranking_training.py', ['ml']),
             ('ml/rec_model/inference.py', ['backend', 'ml']),
             ('ml/retraining/steps.py', ['airflow', 'airflow-task', 'ml']),

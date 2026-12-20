@@ -29,7 +29,7 @@ def load_rules(path=CONFIG):
             raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
 
     images = set()
-    fields = {"image", "targets", "sources", "shared", "checks", "optional_targets"}
+    fields = {"image", "targets", "sources", "shared", "checks", "exclude", "optional_targets"}
     for name, pipeline in rules["pipelines"].items():
         if not isinstance(pipeline, dict) or set(pipeline) - fields:
             raise ValueError(f"Unknown rule in {name}")
@@ -39,7 +39,7 @@ def load_rules(path=CONFIG):
         images.add(image)
         for key in ("targets", "sources"):
             validate_list(pipeline[key])
-        for key in ("shared", "checks"):
+        for key in ("shared", "checks", "exclude"):
             if key in pipeline:
                 validate_list(pipeline[key])
         optional = pipeline.get("optional_targets", {})
@@ -96,6 +96,8 @@ def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None)
         matched = False
         test_file = p.suffix == ".py" and ("tests" in p.parts or p.name.startswith("test_"))
         for job, spec in pipelines.items():
+            if matches(path, spec.get("exclude", [])):
+                continue
             source = matches(path, spec["sources"]) or matches(path, spec.get("shared", []))
             if source or matches(path, spec.get("checks", [])):
                 checks.add(job)

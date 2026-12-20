@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[5]
 OUT = Path('.ci-results')
 REPO = 'seonghyeonjo2/final-project'
-PIPELINES = {'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
+PIPELINES = {'conversion-worker', 'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
 
 

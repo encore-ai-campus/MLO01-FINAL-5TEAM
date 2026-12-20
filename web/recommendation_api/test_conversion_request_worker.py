@@ -1,7 +1,7 @@
 """Verify conversion request worker lag calculation, prefix commit, failed delivery, and alert rules."""
 
 import argparse
-from concurrent.futures import wait
+from concurrent.futures import Future, wait
 from pathlib import Path
 import re
 import signal
@@ -184,6 +184,214 @@ def _parse_alert_rules(path):
     if in_expr_block and current is not None:
         current['expr'] = ' '.join(expr_lines)
     return {'groups': [{'name': 'rec_conversion_request', 'rules': rules}]}
+
+
+class StickyPauseConsumer(FakeConsumer):
+    """Application pause survives assign(), even after a temporary loss of ownership."""
+
+    def __init__(self, sizes):
+        super().__init__({i: 2 for i in range(len(sizes))},
+                         {i: (0, 2 + n) for i, n in enumerate(sizes)})
+        self.paused = set()
+        self.positions = {}
+        self.transitions = []
+
+    def committed(self, partitions, timeout=5):
+        if not partitions:
+            raise AssertionError('empty assignment must not query offsets')
+        return super().committed(partitions, timeout)
+
+    def assign(self, partitions):
+        super().assign(partitions)
+        self.positions = {p.partition: p.offset for p in partitions}
+
+    def change(self, operation, partitions):
+        numbers = {p.partition for p in partitions}
+        if not numbers or not numbers <= self.positions.keys():
+            raise AssertionError('fetch transition outside assignment')
+        self.transitions.append((operation, numbers))
+        if operation == 'pause':
+            self.paused.update(numbers)
+        else:
+            self.paused.difference_update(numbers)
+
+    def pause(self, partitions):
+        self.change('pause', partitions)
+
+    def resume(self, partitions):
+        self.change('resume', partitions)
+
+    def poll(self, timeout):
+        for p in self.assigned_partitions:
+            n = p.partition
+            offset = self.positions[n]
+            if n not in self.paused and offset < self.watermarks[n][1]:
+                self.positions[n] += 1
+                return FakeMessage(p.topic, n, offset)
+        return None
+
+
+class AssignmentTests(unittest.TestCase):
+    def worker(self, sizes):
+        args = _make_args()
+        args.max_buffered, args.max_partition_buffered = 256, 64
+        consumer = StickyPauseConsumer(sizes)
+        worker = ConversionRequestWorker(consumer, FakeProducer(), ScriptedApi({}), args)
+        self.addCleanup(worker.executor.shutdown, wait=True)
+        parts = [TopicPartition(args.topic, i) for i in range(len(sizes))]
+        worker.assigned(consumer, parts)
+        return worker, consumer, parts
+
+    def read(self, worker, complete=False):
+        seen = []
+        worker.control_fetch(False)
+        while (message := worker.consumer.poll(0)) is not None:
+            worker.receive(message)
+            n, offset = message.partition(), message.offset()
+            seen.append((n, offset))
+            if complete:
+                worker.partitions[n].pending[offset].complete = True
+                worker.commit()
+            worker.control_fetch(False)
+        return seen
+
+    def cycle(self, sizes, callback):
+        worker, consumer, parts = self.worker(sizes)
+        self.assertEqual(len(self.read(worker)), sum(sizes))
+        self.assertEqual(consumer.paused, {i for i, n in enumerate(sizes)
+                                           if n == 64 or sum(sizes) == 256})
+        getattr(worker, callback)(consumer, parts)
+        consumer.assign([])
+        self.assertFalse(consumer.commit_calls)
+        for i, n in enumerate(sizes):
+            consumer.watermarks[i] = (0, 2 + n + 2)
+        worker.assigned(consumer, parts)
+        seen = self.read(worker, complete=True)
+        expected = [(i, offset) for i, n in enumerate(sizes) for offset in range(2, 4 + n)]
+        self.assertEqual(len(seen), len(expected))
+        self.assertCountEqual(seen, expected)
+        self.assertEqual(consumer.committed_offsets, {i: 4 + n for i, n in enumerate(sizes)})
+
+    def test_reassignment_during_drain_stays_paused(self):
+        worker, consumer, parts = self.worker([3])
+        with patch.object(worker, 'drain_token', return_value='pending'):
+            worker.assigned(consumer, parts)
+            self.assertEqual(consumer.paused, {0})
+            self.assertIsNone(consumer.poll(0))
+        worker.control_fetch(False)
+        self.assertEqual(consumer.paused, set())
+
+    def test_normal_reassignment(self):
+        self.cycle([2] * 4, 'lost')
+
+    def test_full_queue_after_loss_or_revoke(self):
+        for callback in ('lost', 'revoked'):
+            with self.subTest(callback=callback):
+                self.cycle([64] * 4, callback)
+
+    def test_global_pause_across_six_partitions(self):
+        self.cycle([43, 43, 43, 43, 42, 42], 'lost')
+
+    def test_single_hot_partition(self):
+        self.cycle([64, 2, 2, 2], 'lost')
+
+    def test_normal_backpressure_only_changes_on_transitions(self):
+        worker, consumer, _ = self.worker([65])
+        self.assertEqual(len(self.read(worker)), 64)
+        worker.control_fetch(False)
+        self.assertIsNone(consumer.poll(0))
+        worker.partitions[0].pending[2].complete = True
+        worker.commit()
+        self.assertEqual(self.read(worker, complete=True), [(0, 66)])
+        self.assertEqual([op for op, _ in consumer.transitions], ['resume', 'pause', 'resume', 'pause'])
+        self.assertEqual(consumer.committed_offsets[0], 3)
+
+    def test_empty_then_changed_ownership_and_shutdown(self):
+        worker, consumer, parts = self.worker([64, 64, 2])
+        self.read(worker)
+        worker.lost(consumer, parts)
+        consumer.transitions.clear()
+        worker.assigned(consumer, [])
+        self.assertFalse(worker.partitions or worker.order or consumer.positions or consumer.transitions)
+        worker.assigned(consumer, parts[1:])
+        self.assertEqual(consumer.paused, {0})
+        self.assertEqual(len(self.read(worker, complete=True)), 66)
+        self.assertEqual(consumer.committed_offsets[0], 2)
+        worker.revoked(consumer, parts[1:])
+        worker.stop.set()
+        consumer.transitions.clear()
+        worker.assigned(consumer, parts)
+        self.assertEqual(consumer.paused, {0, 1, 2})
+        self.assertTrue(all(op == 'pause' for op, _ in consumer.transitions))
+
+    def test_lost_completion_cannot_commit_new_owner_or_skip_unfinished_prefix(self):
+        worker, consumer, parts = self.worker([3])
+        self.read(worker)
+        old = worker.partitions[0]
+        late = Future()
+        worker.futures[late] = old, old.pending[2]
+        old.pending[3].complete = True
+        worker.lost(consumer, parts)
+        worker.assigned(consumer, parts)
+        self.read(worker)
+        new = worker.partitions[0]
+        self.assertIsNot(old, new)
+        self.assertEqual([p.request_id for p in old.pending.values()],
+                         [p.request_id for p in new.pending.values()])
+        late.set_result(ApiResult('stored'))
+        worker.collect()
+        worker.commit()
+        self.assertFalse(new.pending[2].complete or consumer.commit_calls)
+        new.pending[2].complete = new.pending[4].complete = True
+        worker.revoked(consumer, parts)
+        self.assertEqual(consumer.commit_calls, [[(0, 3)]])
+        worker.assigned(consumer, parts)
+        self.assertEqual(self.read(worker, complete=True), [(0, 3), (0, 4)])
+        self.assertEqual(consumer.committed_offsets[0], 5)
+
+    def test_failed_topic_callback_from_lost_assignment_cannot_ack_replay(self):
+        worker, consumer, parts = self.worker([1])
+        self.read(worker)
+        old = worker.partitions[0]
+        old.pending[2].failure = ApiResult('failed', 'invalid', 400)
+        worker.send_failed(old, old.pending[2])
+        worker.lost(consumer, parts)
+        worker.assigned(consumer, parts)
+        self.read(worker)
+        worker.producer.produced[0]['on_delivery'](None, None)
+        worker.commit()
+        self.assertFalse(worker.partitions[0].pending[2].complete)
+        self.assertFalse(consumer.commit_calls)
+
+    def test_commit_failure_replays_same_id_then_advances_once(self):
+        worker, consumer, parts = self.worker([1])
+        worker.api.outcomes['{}'] = ApiResult('stored')
+        with patch.object(worker.api, 'predict', wraps=worker.api.predict) as predict:
+            for attempt in range(2):
+                self.assertEqual(self.read(worker), [(0, 2)])
+                worker.dispatch()
+                self.assertFalse(wait(list(worker.futures), timeout=2).not_done)
+                worker.collect()
+                if attempt == 0:
+                    with patch.object(consumer, 'commit', side_effect=KafkaException('timeout')):
+                        worker.revoked(consumer, parts)
+                    self.assertEqual(consumer.committed_offsets[0], 2)
+                    worker.assigned(consumer, parts)
+                else:
+                    worker.commit()
+            self.assertEqual(predict.call_count, 2)
+            self.assertEqual(predict.call_args_list[0], predict.call_args_list[1])
+        self.assertEqual(consumer.commit_calls, [[(0, 3)]])
+
+    def test_out_of_retention_does_not_resume_or_skip(self):
+        worker, consumer, parts = self.worker([1])
+        worker.lost(consumer, parts)
+        consumer.transitions.clear()
+        consumer.watermarks[0] = (3, 4)
+        with self.assertRaisesRegex(RuntimeError, 'outside retention'):
+            worker.assigned(consumer, parts)
+        worker.commit()
+        self.assertFalse(consumer.transitions or consumer.commit_calls)
 
 
 class ConversionRequestWorkerTests(unittest.TestCase):

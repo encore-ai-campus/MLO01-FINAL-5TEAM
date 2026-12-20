@@ -286,7 +286,7 @@ class ReleaseGate(unittest.TestCase):
         self.assertNotIn('confidential-value', cd.REPORT.read_text())
 
     def test_activity_after_admission_prevents_journal_write(self):
-        batch = plan('backend')
+        batch = plan('conversion-worker')
         worker = 'conversion-request-worker'
         (self.root / 'stream-plan').write_text(json.dumps(batch))
         (self.root / (worker + '.json')).write_text('{}')
@@ -298,7 +298,7 @@ class ReleaseGate(unittest.TestCase):
         self.assertFalse((self.root / 'journal').exists())
 
     def test_linked_backend_waits_for_conversion_worker_gate(self):
-        batch = plan('backend')
+        batch = plan('backend', 'conversion-worker')
         (self.root / 'stream-plan').write_text(json.dumps(batch), encoding='utf8')
         (self.root / 'backend.json').write_text('{}', encoding='utf8')
         with patch.object(cd, 'admission'), patch.object(checks, 'enforce'), \

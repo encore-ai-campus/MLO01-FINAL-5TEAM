@@ -1,0 +1,9 @@
+# kubernetes/ci-cd/README.md
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [README.md](../../../../srcs/kubernetes/ci-cd/README.md) |
+| 시그니처 | `On-Premises CI/CD` · `배포 설정 검사` · `Jenkins 준비` · `Jenkins 잡과 이미지` · `서비스별 CD` |
+| 파라미터 | 선언된 입력 없음 |
+| 호출 | `dispatcher/Jenkinsfile` · `config/README.md` · `config/versions.md` · `jenkins.yaml` · `frontend/Jenkinsfile` · `backend/Jenkinsfile` · `ml/Jenkinsfile` · `dispatcher/README.md#api와-학습-모델-호환성` |
+| 기능 | 구매 전환 전용 이미지와 API 배포 대상을 구분한다. On-Premises CI/CD · 배포 설정 검사의 절차와 설정을 설명하는 원문이다. |

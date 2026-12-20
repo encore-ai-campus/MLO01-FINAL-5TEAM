@@ -73,8 +73,8 @@ def preview(candidate, base):
     if candidate['commit'] != git('rev-parse', 'HEAD').strip():
         raise ValueError('candidate and CI checkout differ')
     if (not candidate['images'] or candidate['manifests'] or 'redeploy' in candidate
-            or set(candidate['images']) - {'web', 'api', 'ml-train'}):
-        raise ValueError('only web, api and ml-train image-only candidates are supported')
+            or set(candidate['images']) - {'web', 'api', 'conversion-worker', 'ml-train'}):
+        raise ValueError('only web, api, conversion-worker and ml-train image-only candidates are supported')
     plan = release.build_plan(candidate, feedback=False)
     changes = []
     for name, app in plan['applications'].items():
