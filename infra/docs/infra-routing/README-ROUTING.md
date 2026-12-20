@@ -223,4 +223,5 @@
 | [kubernetes/ci-cd/argocd/stream_probe.py](../../srcs/kubernetes/ci-cd/argocd/stream_probe.py) | [입력과 참조](kubernetes/ci-cd/argocd/stream_probe.py.md) |
 | [kubernetes/ci-cd/dispatcher/ci.py](../../srcs/kubernetes/ci-cd/dispatcher/ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/ci.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_stream_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_stream_release.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_stream_release.py.md) |

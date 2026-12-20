@@ -138,6 +138,22 @@ def model_pair(tags, root=ROOT, *, apps=None):
     return pair
 
 
+def image_leaders(builds, pair):
+    """Schedule one shared API/ML check even when neither image needs a build."""
+    leaders = list(builds)
+    models = {'backend', 'ml'}
+    if pair and (set(pair) != models or not all(pair.values())):
+        raise ValueError('Incomplete model compatibility pair')
+    if models.intersection(builds) and not pair:
+        raise ValueError('Missing model compatibility pair')
+    if pair:
+        if not models.intersection(builds):
+            leaders.insert(0, 'backend')
+        elif models.issubset(builds):
+            leaders.remove('ml')
+    return leaders
+
+
 def candidate(plan, receipts, publish):
     """Only a fully checked, published set can be consumed by a separate CD job."""
     if not publish or plan['review_required']:
@@ -204,7 +220,9 @@ def main():
         (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
         # Only validated service names and tags cross into the Jenkins pipeline.
         (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')
-        (OUT / 'builds').write_text(' '.join(sorted(plan['tags'].keys() - reused.keys())), encoding='ascii')
+        builds = sorted(plan['tags'].keys() - reused.keys())
+        (OUT / 'builds').write_text(' '.join(builds), encoding='ascii')
+        (OUT / 'leaders').write_text(' '.join(image_leaders(builds, plan['model_pair'])), encoding='ascii')
         (OUT / 'reused').write_text(' '.join(reused), encoding='ascii')
         (OUT / 'mode').write_text('unmapped' if plan['unmapped'] else
                                   'bootstrap' if plan['review_required'] else 'normal', encoding='ascii')

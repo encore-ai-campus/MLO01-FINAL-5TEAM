@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -37,6 +38,46 @@ class ComparisonPlan(unittest.TestCase):
 
     def ml(self, ref):
         self.write('airflow/worker-release.yaml', {'data': {'gitCommit': COMMIT, 'image': ref}})
+
+    def test_reuse_matrix(self):
+        self.api(API.replace(SUFFIX, '@sha256:' + 'd'*64))
+        self.ml(ML.replace(SUFFIX, '@sha256:' + 'e'*64))
+        refs = {'backend': API, 'ml': ML, 'frontend': 'web' + SUFFIX}
+        # Exercise the actual files Jenkins reads. Each side is unchanged, reused or new.
+        for api in ('unchanged', 'reused', 'new'):
+            for ml in ('unchanged', 'reused', 'new'):
+                for web in ('unchanged', 'new'):
+                    states = dict(backend=api, ml=ml, frontend=web)
+                    with self.subTest(**states), tempfile.TemporaryDirectory() as tmp:
+                        out = Path(tmp) / 'results'
+                        builds = sorted(k for k, v in states.items() if v == 'new')
+                        tags = {k: refs[k].split('@')[0] for k, v in states.items() if v != 'unchanged'}
+                        reused = {k: refs[k] for k, v in states.items() if v == 'reused'}
+                        plan = dict(tags=tags, reused=reused, ci=dict(checks=[]), base=None,
+                                    head=COMMIT, review_required=False, unmapped=[])
+                        with patch.object(ci, 'OUT', out), patch.object(ci, 'prepare', return_value=plan), \
+                                patch.object(ci, 'gitops_plan', return_value=self.root / 'infra/srcs/kubernetes'), \
+                                patch.object(sys, 'argv', ['ci.py', 'plan', '--head', COMMIT, '--gitops-root', tmp]):
+                            ci.main()
+                        self.assertEqual((out / 'builds').read_text().split(), builds)
+                        leaders = (out / 'leaders').read_text().split()
+                        self.assertEqual(leaders.count('frontend'), int(web == 'new'))
+                        models = [job for job in leaders if job in ('backend', 'ml')]
+                        if api == ml == 'unchanged':
+                            self.assertEqual(models, [])
+                            self.assertEqual(plan['model_pair'], {})
+                            continue
+                        self.assertEqual(models, ['ml' if ml == 'new' and api != 'new' else 'backend'])
+                        for job, pin in [('backend', 'd'), ('ml', 'e')]:
+                            expected = refs[job].replace(SUFFIX, '@sha256:' + pin*64)
+                            if states[job] != 'unchanged':
+                                expected = reused.get(job, tags[job])
+                            self.assertEqual((out / ('compat-' + job)).read_text(), expected)
+
+    def test_incomplete_pair_cannot_run(self):
+        for builds, pair in [(['backend'], {}), ([], {'ml': ML}), ([], {'backend': API, 'ml': ''})]:
+            with self.assertRaises(ValueError):
+                ci.image_leaders(builds, pair)
 
     def test_only_training_changes_do_not_rebuild_the_api(self):
         builds = detector.plan(['ml/rec_model/ranking_training.py'], detector.load_rules())['ci']['builds']
@@ -135,3 +176,7 @@ class IsolatedCommands(unittest.TestCase):
         self.assertLess(text.index('build-image.sh'), text.index('check-model-compatibility.sh'))
         self.assertLess(text.index('check-model-compatibility.sh'), text.index('dockerhub-push'))
         self.assertLess(text.index('Private baseline'), text.index('pull-model-base.sh'))
+        self.assertIn("leaders = readFile('.ci-results/leaders').tokenize()", text)
+        self.assertIn("for (other in ['backend', 'ml'] - group)", text)
+        self.assertLess(text.index('check-model-compatibility.sh'), text.index('modelPairChecked = true'))
+        self.assertLess(text.index('if (modelImages && !modelPairChecked)'), text.index('ci.py collect'))

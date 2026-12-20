@@ -5,6 +5,8 @@ def builds = []
 def reused = []
 def tags = [:]
 def modelImages = [:]
+def leaders = []
+def modelPairChecked = false
 def mode = ''
 def trusted = false
 def publish = false
@@ -93,6 +95,7 @@ pipeline {
                     hasPlan = true
                     checks = readFile('.ci-results/checks').tokenize()
                     builds = readFile('.ci-results/builds').tokenize()
+                    leaders = readFile('.ci-results/leaders').tokenize()
                     reused = readFile('.ci-results/reused').tokenize()
                     mode = readFile('.ci-results/mode').trim()
                     for (target in builds) {
@@ -144,11 +147,7 @@ pipeline {
                 script {
                     // Keep the two models and their reader on one disposable Docker daemon.
                     // No publication credentials are bound until both have passed.
-                    def leaders = reused.containsAll(['backend', 'ml']) ? builds + ['backend'] : builds
                     for (leader in leaders) {
-                        if (leader == 'ml' && builds.contains('backend')) {
-                            continue
-                        }
                         def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] :
                             builds.contains(leader) ? [leader] : []
                         def label = group ? group.join(' + ') : 'backend + ml (pinned)'
@@ -195,6 +194,7 @@ pipeline {
                                             }
                                         }
                                         if (leader == 'backend' || leader == 'ml') {
+                                            lastStep = 'API·ML 이미지 호환성 및 HTTP 검사'
                                             for (other in ['backend', 'ml'] - group) {
                                                 if (!trusted) {
                                                     error('Private baseline requires trusted dev. Run the pair check locally with two image IDs.')
@@ -209,6 +209,7 @@ pipeline {
                                             withEnv(["API_IMAGE=${modelImages.backend}", "ML_IMAGE=${modelImages.ml}"]) {
                                                 sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE" --http'
                                             }
+                                            modelPairChecked = true
                                         }
                                         passed.add(lastStep)
                                         if (publish) {
@@ -238,6 +239,9 @@ pipeline {
             steps {
                 script {
                     lastStep = '배포 후보 확인'
+                    if (modelImages && !modelPairChecked) {
+                        error('Missing API/ML compatibility check. No deployment candidate.')
+                    }
                     if (mode == 'unmapped') {
                         error('Unclassified paths. Check plan.json and update services.yaml before publishing.')
                     }
