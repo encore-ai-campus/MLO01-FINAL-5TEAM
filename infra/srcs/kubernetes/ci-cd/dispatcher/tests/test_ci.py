@@ -333,7 +333,7 @@ esac
 
 
 class PublishTests(unittest.TestCase):
-    def attempt(self, mode, tag=None):
+    def attempt(self, mode, tag=None, *, tested="tested", check=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             fake = root / 'docker'
@@ -343,8 +343,8 @@ class PublishTests(unittest.TestCase):
             shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
             result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
                                       'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
-                                      'sh publish.sh "$TAG" "$SHA"'], cwd=root,
-                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=DIGEST,
+                                      'sh publish.sh "$TAG" "$SHA" "$TESTED" ' + ('--check-only' if check else '')], cwd=root,
+                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=DIGEST, TESTED=tested,
                                              DOCKERHUB_USERNAME='fixture', DOCKERHUB_TOKEN='dummy',
                                              TAG=tag or f'{ci.REPO}:web-sha-{SHA[:7]}'),
                                     capture_output=True, text=True)
@@ -352,6 +352,47 @@ class PublishTests(unittest.TestCase):
             self.assertNotIn('dummy', result.stdout + result.stderr)
             trace = root / 'trace'
             return result, trace.read_text().splitlines() if trace.exists() else []
+
+    def test_batch_preflight_blocks_every_push_on_last_mismatch(self):
+        commands = []
+        for role, tested in [('web', 'tested'), ('api', 'tested'), ('data06', 'changed')]:
+            result, calls = self.attempt('missing', f'{ci.REPO}:{role}-sha-{SHA[:7]}',
+                                         tested=tested, check=True)
+            commands.extend(calls)
+            self.assertEqual(result.returncode == 0, tested == 'tested')
+            self.assertFalse(result.stdout)
+        self.assertEqual(commands, ['image'] * 5)
+
+    def test_changed_tag_after_preflight_cannot_publish(self):
+        for tested in ('', 'changed'):
+            result, commands = self.attempt('missing', tested=tested)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(commands, ['image'])
+
+    def test_batch_gate_precedes_credentials(self):
+        job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
+        checks = job.index('for (leader in leaders)')
+        gate = job.index('if (verified.size()')
+        preflight = job.index('--check-only')
+        login = job.index('dockerhub-push')
+        self.assertLess(checks, job.index('verified[target] = sh'))
+        self.assertLess(job.index('modelPairChecked = true'), gate)
+        self.assertLess(gate, job.index('if (publish && builds)'))
+        self.assertLess(gate, preflight)
+        self.assertLess(preflight, login)
+        self.assertEqual(job[gate:login].count('for (target in builds)'), 2)
+        self.assertEqual(job.count('dockerhub-push'), 1)
+        self.assertLess(login, job.index('ci.py collect'))
+        self.assertIn('!verified.keySet().containsAll(builds)', job)
+        self.assertIn("dir(\"check-", job)
+        self.assertNotIn('podTemplate(', job[checks:login])
+        self.assertNotIn('node(POD_LABEL)', job[checks:login])
+        pod = yaml.safe_load((HERE / 'batch-agent.yaml').read_bytes())['spec']
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual([v['name'] for v in pod['volumes']], ['docker-data'])
+        self.assertIn('emptyDir', pod['volumes'][0])
+        self.assertIn("pods[kind]", job)
+        self.assertEqual(job.count("'dispatcher/batch-agent'"), 2)
 
     def test_first_publish_and_read_back(self):
         result, commands = self.attempt('missing')
