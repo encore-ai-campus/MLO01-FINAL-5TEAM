@@ -50,6 +50,26 @@ class ApprovalReceipt(unittest.TestCase):
         self.assertEqual(approval.ids("112345678901234567, 212345678901234567"),
                          {112345678901234567, 212345678901234567})
 
+    def test_approval_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            candidate = dict(commit="a"*40, checks=["backend", "airflow"])
+            (folder/"candidate.json").write_text(json.dumps(candidate))
+            apps = {"airflow": dict(action="sync", images={}, dags={"file": "d"*64}),
+                    "backend": dict(action="sync", images={"backend": "api-sha-0000000"})}
+            (folder/"plan.json").write_text(json.dumps(dict(commit=candidate["commit"], applications=apps)))
+            original, binding = approval.load_request(folder)
+            plan, displayed = approval.load_request(folder, display=True)
+            self.assertEqual(original, json.loads((folder/"plan.json").read_bytes()))
+            self.assertEqual(binding, displayed)
+            _, targets, passed = approval.approval_fields(plan)
+            self.assertEqual(targets, "Airflow DAG, backend")
+            self.assertIn("쿠폰", passed)
+            self.assertIn("재생·재학습", passed)
+            self.assertEqual(approval.approval_fields(dict(plan, ci_checks=[]))[2], "CI 검사 기록 없음")
+            config = dict(plan, kind="config-release", gitops_revision="b"*40, proposal="c"*40, paths=["x"])
+            self.assertIn("[설정 변경 1개 보기](", approval.approval_fields(config)[2])
+
     def test_primary_approver_required_and_deduplicated(self):
         primary = "112345678901234567"
         other = "212345678901234567"
@@ -120,7 +140,13 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         async def send(content, *, embed, view, allowed_mentions):
             self.assertEqual(content.splitlines()[0], f"<@{user}> <@{other}>")
             self.assertEqual(allowed_mentions.to_dict(), {"users": [user, other], "parse": []})
-            self.assertEqual(embed.fields[0].value, "a" * 40)
+            self.assertEqual([field.name for field in embed.fields], ["배포 대상", "통과한 검사"])
+            self.assertEqual(embed.fields[0].value, "frontend")
+            self.assertIn("상품 조회", embed.fields[1].value)
+            self.assertNotIn("쿠폰", embed.fields[1].value)
+            for hidden in (*binding.values(), plan["gitops_revision"], "dev", "web-sha"):
+                self.assertNotIn(hidden, str(embed.to_dict()))
+            self.assertEqual([button.label for button in view.children], ["배포 승인", "배포 거절"])
             click = self.interaction(guild=guild, channel=channel_id, user=user)
             click_tasks.append(asyncio.create_task(view.children[0].callback(click)))
             return message
@@ -137,7 +163,9 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         env = dict(CD_DISCORD_CHANNEL_ID=str(channel_id), CD_DISCORD_GUILD_ID=str(guild),
                    CD_DISCORD_PRIMARY_APPROVER_ID=str(user), CD_DISCORD_APPROVER_IDS=str(other),
                    CD_DISCORD_BOT_TOKEN="test-token", BUILD_NUMBER="24")
-        plan = {"applications": {"frontend": {"action": "sync", "images": {}}}}
+        plan = {"ci_checks": ["frontend"], "gitops_revision": "d"*40, "applications": {
+            "frontend": {"action": "sync", "images": {"frontend": "web-sha-1234567"}},
+            "spark": {"action": "hold-stream", "images": {}}}}
         binding = {"commit": "a" * 40, "plan_sha256": "b" * 64, "candidate_sha256": "c" * 64}
         with patch.object(discord, "Client", return_value=client), patch.object(discord, "TextChannel", SimpleNamespace):
             record = await asyncio.wait_for(approval.ask(discord, env, plan, binding), timeout=2)
