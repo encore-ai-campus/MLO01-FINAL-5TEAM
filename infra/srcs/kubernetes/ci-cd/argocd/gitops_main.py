@@ -272,8 +272,12 @@ def prepare(cd, folder, plan, token):
     def locked():
         publish(cd, folder, repo, token, apps, plan, checks, revision)
 
+    def review(reason):
+        pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
+        cd.audit('batch', 'preflight-failed', reason=reason, state='review')
+
     try:
-        cd.apply(None, folder, plan['commit'], plan, gitops=locked)
+        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=review)
     except Recovered:
         # Only after worker cleanup and lock release. Preserve the failed request for review.
         pending_cd.recovered(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
@@ -398,9 +402,16 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
         if 'airflow' in apps:
             ml = yaml.safe_load((repo/'apps/airflow/worker-release.yaml').read_bytes())['data']['image']
             release.images.image_commit('airflow', ml)
-            gate(cd, 'begin', ml)
-        # From this point even a transport failure may mean main advanced.
-        (folder/'gitops-attempt').touch()
+        # A lost gate response can mean the scheduler is already locked.
+        attempt = folder/'gitops-attempt'
+        attempt.touch(exist_ok=False)
+        if ml:
+            try:
+                gate(cd, 'begin', ml)
+            except policy_checks.Deferred:
+                # BUSY confirms that the scheduler removed its gate.
+                attempt.unlink()
+                raise
         for app in apps:
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])
         git(repo, 'push', 'origin', 'HEAD:refs/heads/main', token=token)

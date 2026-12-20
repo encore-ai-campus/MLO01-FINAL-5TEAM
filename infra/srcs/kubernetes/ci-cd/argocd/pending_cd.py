@@ -314,6 +314,16 @@ def begin(root, out, now, plan):
     atomic_write(root / PENDING, record)
 
 
+def preflight_failed(root, out, now):
+    # Only called by the lock owner after cleanup, never by a later timer.
+    record = active(root, out, now, current=False)
+    if record.get('state') != 'applying':
+        raise ValueError('Pending attempt is no longer applying')
+    record.update(state='review', last_reason='preflight-failed')
+    record.pop('approval', None)
+    atomic_write(root / PENDING, record)
+
+
 def recovered(root, out, now):
     record = active(root, out, now, current=False)
     rows = audit_rows(out)

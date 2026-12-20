@@ -10,6 +10,8 @@ from unittest.mock import patch
 from test_release import ARGO, SHA, receipt, release
 from test_success import evidence
 import pending_cd as pending
+import gitops_main as main
+import rollout as cd
 
 
 class PendingCD(unittest.TestCase):
@@ -123,6 +125,131 @@ class PendingCD(unittest.TestCase):
         pending.atomic_write(final / 'cd-success.json', summary)
         pending.finish(self.root, final, self.now + 900)
         self.assertFalse(path.exists())
+
+    def staging(self, job='frontend'):
+        base = 'b' * 40
+        self.candidate = dict(receipt(job), gitops_revision=base)
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        self.plan = release.build_plan(self.candidate, feedback=False)
+        self.write(self.out, self.candidate)
+        self.register()
+        self.path_record = self.root / pending.PENDING
+        pending.atomic_write(self.path_record, dict(pending.read(self.path_record), approval={'old': True}))
+        self.folder = self.path / 'work'
+        self.folder.mkdir()
+        if job == 'ml':
+            directory = self.folder / 'repo/apps/airflow'
+            directory.mkdir(parents=True)
+            (directory/'worker-release.yaml').write_bytes((release.K8S/'airflow/worker-release.yaml').read_bytes())
+
+        def mock(obj, name, **kwargs):
+            return self.enterContext(patch.object(obj, name, **kwargs))
+
+        self.enterContext(patch.object(pending.success, 'ROOT', self.root))
+        self.enterContext(patch.object(pending.success, 'OUT', self.out))
+        self.enterContext(patch.object(main.discord_approval, 'OUT', self.out))
+        self.enterContext(patch.object(cd, 'REPORT', self.out / 'deployment.jsonl'))
+        mock(pending.success, 'require_mount')
+        mock(main, 'authorize')
+        mock(main, 'commit', return_value='c'*40)
+        self.git = mock(main, 'git', side_effect=['', base, base + ' refs/heads/main', TimeoutError()])
+        mock(main, 'check_app', return_value='uid')
+        mock(main.policy_checks, 'enforce', return_value='ALLOW')
+        mock(main.operator_cd, 'legacy_guard')
+        mock(main.policy_checks, 'rendered', return_value={'template': {'spec': {'terminationGracePeriodSeconds': 90}}})
+        mock(main.worker_drain, 'check_spec')
+        mock(main.worker_drain, 'wait')
+        mock(main.worker_drain, 'verify')
+        mock(cd, 'remote', side_effect=AssertionError('offline only'))
+        mock(cd, 'verify', return_value={})
+        mock(cd, 'rendered_images')
+        mock(cd, 'admission')
+        self.swap = mock(cd, 'swap')
+        self.cleanup = mock(main.worker_drain, 'cleanup', return_value=set())
+        self.guard = mock(main.external_refs, 'guard')
+        self.gate = mock(main, 'gate')
+        cd.audit('batch', 'candidate', revision=SHA, owner=self.folder.name)
+
+    def test_preflight_failure_releases_ticket_for_next_build(self):
+        self.staging()
+        self.guard.side_effect = RuntimeError('missing reference')
+        with self.assertRaisesRegex(RuntimeError, 'missing reference'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(self.git.call_count, 2)
+        self.assertEqual(self.swap.call_count, 2)
+        self.cleanup.assert_called_once()
+        record = pending.read(self.path_record)
+        self.assertEqual(record['state'], 'review')
+        self.assertNotIn('approval', record)
+        self.assertEqual(record['candidate'], self.candidate)
+        self.assertEqual(pending.audit_rows(self.out)[-1]['event'], 'preflight-failed')
+        self.assertEqual(pending.take(self.root, self.workspace('timer'), self.now+300), 3)
+        new = self.workspace('new')
+        self.write(new, self.candidate)
+        self.assertEqual(pending.register(self.root, new, self.now+310, 20), 0)
+        self.assertEqual(pending.prepare(self.root, new, self.now+310), 0)
+        self.assertFalse(pending.restore_approval(new, self.now+310))
+
+    def test_preflight_preserves_uncovered_targets(self):
+        self.staging()
+        self.guard.side_effect = RuntimeError('missing reference')
+        with self.assertRaises(RuntimeError):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        new = self.workspace('other')
+        self.write(new, dict(receipt('backend'), gitops_revision='b'*40))
+        self.assertEqual(pending.register(self.root, new, self.now+1, 20), 4)
+        self.assertEqual(set(pending.read(new/pending.REBUILD)['images']), {'web', 'api'})
+
+    def test_preflight_drain_cleanup_failed(self):
+        self.staging()
+        self.guard.side_effect = RuntimeError('missing reference')
+        self.cleanup.return_value = {'cart-worker'}
+        with self.assertRaisesRegex(RuntimeError, 'worker drain cleanup'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(pending.read(self.path_record)['state'], 'applying')
+
+    def test_preflight_unlock_failed(self):
+        self.staging()
+        self.guard.side_effect = RuntimeError('missing reference')
+        self.swap.side_effect = [None, RuntimeError('unlock uncertain')]
+        with self.assertRaisesRegex(RuntimeError, 'unlock uncertain'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(pending.read(self.path_record)['state'], 'applying')
+
+    def test_preflight_uncertain_push(self):
+        self.staging()
+        with self.assertRaisesRegex(RuntimeError, 'requires review'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(self.git.call_args.args[1], 'push')
+        self.assertEqual(pending.read(self.path_record)['state'], 'applying')
+        self.swap.assert_called_once()
+
+    def test_preflight_uncertain_gate(self):
+        self.staging('ml')
+        self.gate.side_effect = TimeoutError()
+        with self.assertRaisesRegex(RuntimeError, 'requires review'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(pending.read(self.path_record)['state'], 'applying')
+        self.swap.assert_called_once()
+
+    def test_preflight_busy_gate_is_still_deferred(self):
+        self.staging('ml')
+        self.gate.side_effect = main.policy_checks.Deferred('training active')
+        with self.assertRaises(main.policy_checks.Deferred):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        cd.audit('batch', 'deferred', reason='training active')
+        pending.save(self.root, self.out, self.now)
+        self.assertEqual(pending.read(self.path_record)['state'], 'waiting')
+        self.assertEqual(self.swap.call_count, 2)
+
+    def test_preflight_replaced_ticket(self):
+        self.staging()
+        pending.begin(self.root, self.out, self.now, self.plan)
+        changed = dict(pending.read(self.path_record), source_build=30)
+        pending.atomic_write(self.path_record, changed)
+        with self.assertRaisesRegex(ValueError, 'replaced'):
+            pending.preflight_failed(self.root, self.out, self.now)
+        self.assertEqual(pending.read(self.path_record), changed)
 
     def test_interrupted_apply_does_not_automatically_replay(self):
         path = self.waiting()

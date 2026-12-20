@@ -339,7 +339,7 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision, plan, *, gitops=None):
+def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failure=None):
     owner = folder.name
     selected, _ = deployment_policy.targets(plan)
     scopes = release_lock.scopes_for(selected)
@@ -350,6 +350,7 @@ def apply(candidate, folder, revision, plan, *, gitops=None):
         raise policy_checks.Deferred('another deployment owns a required scope') from exc
     retained = set()
     unsafe_workers = set()
+    preflight_failure = None
     try:
         audit('batch', 'locked', owner=owner, scopes=scopes)
         admission(owner, scopes)
@@ -378,6 +379,8 @@ def apply(candidate, folder, revision, plan, *, gitops=None):
         if deferred and not journal.exists():
             raise policy_checks.Deferred('activity detected before first change') from failure
         audit('batch', 'failed', reason=type(failure).__name__)
+        if gitops is not None and isinstance(failure, Exception) and not journal.exists():
+            preflight_failure = type(failure).__name__
         if journal.exists():
             retained.update(scopes)
             unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
@@ -407,6 +410,10 @@ def apply(candidate, folder, revision, plan, *, gitops=None):
             swap(clear, owner, '')
         if left_drained:
             raise RuntimeError('worker drain cleanup requires manual recovery')
+        # Only a confirmed, clean failure may release the pending ticket.
+        # Any exception during drain cleanup or unlock skips this transition.
+        if preflight_failure and not retained and on_preflight_failure is not None:
+            on_preflight_failure(preflight_failure)
 
 
 def main(candidate):
