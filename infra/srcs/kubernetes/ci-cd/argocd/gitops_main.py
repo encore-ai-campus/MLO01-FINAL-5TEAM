@@ -38,10 +38,22 @@ def edit(path, service, target, operations, image):
     if service in release.TEMPLATES:
         doc, = docs
         gen, = doc['configMapGenerator']
-        require(gen['name'] == target['name'] and gen['files'] == ['job.yaml=job.yaml.txt']
+        daily = service == 'airflow-task-release'
+        file = 'daily-task.yaml=pod-template.yaml.txt' if daily else 'job.yaml=job.yaml.txt'
+        require(gen['name'] == target['name'] and gen['files'] == [file]
                 and gen['options']['disableNameSuffixHash'] is True, 'unexpected job template')
         literal, = gen['literals']
         require(literal.startswith('image='), 'missing release image')
+        if daily:
+            pattern = re.escape(release.images.REPO) + r':airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}'
+            require(all(re.fullmatch(pattern, ref) for ref in (literal[6:], image)), 'invalid task image')
+            source = release.K8S / 'airflow/task'
+            expected = (source/'kustomization.yaml').read_text(encoding='utf8').replace(
+                '=pod-template.yaml', '=pod-template.yaml.txt').replace('__TASK_IMAGE__', literal[6:])
+            pod = path.with_name('pod-template.yaml.txt')
+            require(doc == yaml.safe_load(expected) and pod.resolve() == pod and
+                    yaml.safe_load(pod.read_bytes()) == yaml.safe_load((source/'pod-template.yaml').read_bytes()),
+                    'daily task template changed')
         changes[literal[6:]] = image
         gen['literals'] = ['image=' + image]
     else:
@@ -181,12 +193,28 @@ def gate(cd, action, image, *owner):
     require(status == ('IDLE' if action == 'begin' else 'READY'), 'ML gate not confirmed')
 
 
+def check_projection(cd, app, state):
+    """ConfigMap sync may precede the scheduler volume update."""
+    if app != 'airflow-task-release':
+        return
+    source = (release.K8S/'airflow/task/pod-template.yaml').read_text(encoding='utf8')
+    expected = yaml.safe_load(source.replace('__TASK_IMAGE__', state['template']))
+    for attempt in range(37):
+        raw = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--',
+                      'cat', '/opt/airflow/executor/daily-task.yaml')
+        if yaml.safe_load(raw) == expected:
+            return
+        if attempt < 36:
+            time.sleep(5)
+    raise RuntimeError('daily task template not projected')
+
+
 def prepare(cd, folder, plan, token):
     authorize(plan)
     selected, _ = deployment_policy.targets(plan)
     apps = {a: item for a, item in plan['applications'].items() if a in selected}
     require(not plan.get('suspended_operator') and not plan.get('redeploy')
-            and not plan.get('manual_manifests') and not (apps.keys() & {'spark', 'airflow-task-release'})
+            and not plan.get('manual_manifests') and 'spark' not in apps
             and all(item['images'] for item in apps.values()), 'unsupported GitOps target or config-only release')
     require(not pending_cd.read(discord_approval.OUT / 'candidate.json')['manifests'],
             'separate manifest changes before image promotion')
@@ -256,7 +284,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             marker = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--', 'cat',
                              '/opt/airflow/shared/.ml-image-release')
             require(marker == ml, 'training gate changed')
-        if app in ('airflow', 'mlflow', 'replay', 'day-close'):
+        if app in ('airflow', 'mlflow', 'replay', 'day-close', 'airflow-task-release'):
             policy_checks.enforce(cd, plan, app=app)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed after deployment')
@@ -266,6 +294,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
         require(check_app(cd, app, rollback, wait=True) == identities[app], 'restored application changed')
         desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY else None
         state = cd.verify(app, {}, prior[app], desired=desired)
+        check_projection(cd, app, state)
         require(state == prior[app], 'recovery differs from original')
         if app in release.PENDING:
             operator_cd.legacy_guard(cd, app)
@@ -295,6 +324,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
         identities[app] = check_app(cd, app, base)
         desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY else None
         prior[app] = cd.verify(app, {}, desired=desired)
+        check_projection(cd, app, prior[app])
         cd.audit(app, 'baseline', revision=base, state=prior[app])
     if revision != base:
         for app in sorted(workers):
@@ -331,6 +361,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision):
             require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
             desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
             state = cd.verify(app, item['images'], desired=desired)
+            check_projection(cd, app, state)
             if app == 'backend':
                 require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
                         'unplanned backend model change')

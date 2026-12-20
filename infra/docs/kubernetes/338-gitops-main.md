@@ -2,7 +2,7 @@
 
 기존 CD 잡의 선택 기능이다. 기본값은 기존 배포 경로다. GitOps main 전환 전에는 활성화하지 않는다.
 
-전환 대상 13개는 [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml)에 정의한다. Jenkins는 [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py)로 전용 저장소의 main을 갱신한다. [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py)는 기존 deploy 브랜치의 이미지 변경안을 비교하는 로컬 미리보기 도구다. Jenkins 배포 단계에서는 호출하지 않는다.
+전환 대상 14개는 [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml)에 정의한다. Jenkins는 [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py)로 전용 저장소의 main을 갱신한다. [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py)는 기존 deploy 브랜치의 이미지 변경안을 비교하는 로컬 미리보기 도구다. Jenkins 배포 단계에서는 호출하지 않는다.
 
 - GitOps 저장소의 main에 검증된 apps·migration 구성을 먼저 병합하고 Argo CD에 읽기 권한을 등록한다.
 - 기존 직접 배포와 이미지 재정의를 중지하고 gitops-main.yaml의 Application 소스, 대상, 자동 동기화 정책과 실제 상태를 대조한다. 전환 자체로 동기화가 일어날 수 있다.
@@ -10,6 +10,12 @@
 - CD_GITOPS_ENABLED, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_DISCORD_APPROVAL_ENABLED가 모두 true이고 CD_SPARK_PROFILE은 spark-nov-full이어야 한다. CI의 게시 및 CD 호출 설정은 별개다. 스트리밍은 기존 CD_STREAM_ENABLED와 실행 ID 검사를 유지한다.
 - GitOps 모드에서는 dev와 승인 후보·계획을 재확인한다. 승인 후 검증용 복사본에서 변경을 준비하고 서비스 잠금 안에서 정책과 main을 다시 확인한다. 일반 fast-forward 쓰기 한 번으로 대상 이미지들을 반영한다. GitOps 모드로 바꾸면 기존 대기 정책 지문이 달라져 재확인 대상이 된다.
 - 앱이 Synced / Healthy이고 정확한 GitOps SHA가 관측된 뒤 기존 서비스 검증과 성공 PVC 기록을 진행한다. GitOps SHA는 deployment.jsonl에서 추적한다. 쓰기 전 WAIT는 기존 예약 검사로 넘기고 쓰기 시도 후 결과가 불확실하면 잠금과 기록을 유지한다. 이 경우 main, 해당 앱, 워커 drain과 ML 게이트를 확인하기 전 재시도하지 않는다.
+
+## Airflow 일 배치 제어 태스크
+
+- 전용 앱 airflow-task-release는 GitOps main의 apps/airflow-task-release에서 ConfigMap 하나만 읽는다. 최초 전환 전 GitOps 저장소의 migration/airflow-task/seed.py에 승인된 CI 후보와 커밋을 입력해 실제 digest가 포함된 kustomization.yaml을 준비한다. 초기 파일 없이 전체 Application을 적용하지 않는다.
+- 기존 airflow-executor와 별도로 스케줄러에서 /opt/airflow/executor/daily-task.yaml을 읽을 수 있어야 한다. 외부 airflow-dag의 close_day도 해당 경로를 사용해야 한다. 이전 대조본 c000d9e는 이 경로를 사용하지 않는다.
+- 이미지 변경은 기존 승인과 재생·DAG 유휴 정책을 따른다. Jenkins는 엔코아 태스크 정의와 GitOps 템플릿의 일치를 확인하고, 교체 전후 및 복구 시 스케줄러에 투영된 파일을 확인한다. 학습 이미지와 day-close Job은 별도 대상이다.
 
 ## 이미지 배포 실패 시 복구
 
@@ -19,4 +25,4 @@
 - main 선행 변경, 앱 교체, 진행 중인 동기화, 게시 결과 불명 또는 보호 조건 미충족 시 자동 복구를 중단한다. 잠금과 감사 기록을 유지하고 수동 점검한다. 데이터와 체크포인트는 되돌리지 않는다.
 - 복구 커밋의 동기화와 전체 서비스 상태가 이전 기록과 같으면 gitops-restored를 남긴다. 워커 정리와 잠금 해제 후 후보를 review로 보존하고 승인을 지운다. 배포 자체는 실패로 종료하며 마지막 성공 기록을 갱신하지 않는다.
 
-이미지 전용 후보만 지원한다. 일반 설정 변경이 섞인 후보, GitOps 앱이 없는 airflow-task-release, 별도 Operator 배포와 관리자 재배포는 거절한다. Cloudflare 이미지는 현행 CI의 빌드 대상이 아니다. Redis 3개 복제본은 기존 단일 writer 정책을 통과하지 못한다. 학습 DAG에 기존 게이트 검사가 없으면 ML 교체도 차단된다. 재생기·일 배치는 템플릿만 갱신한다.
+이미지 전용 후보만 지원한다. 일반 설정 변경이 섞인 후보, 별도 Operator 배포와 관리자 재배포는 거절한다. Cloudflare 이미지는 현행 CI의 빌드 대상이 아니다. Redis 3개 복제본은 기존 단일 writer 정책을 통과하지 못한다. 학습 DAG에 기존 게이트 검사가 없으면 ML 교체도 차단된다. 재생기·일 배치는 템플릿만 갱신한다.
