@@ -120,14 +120,15 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
             await conn.execute(DDL)
 
-    async def application(self, dsn=None):
+    async def application(self, dsn=None, *, min_connections=1):
         app = FastAPI()
         app.include_router(predictions.router)
         app.include_router(screen_state.router)
         # Use the production lifespan's pool configuration, without a Kafka process.
         with patch.dict(os.environ, {"CONVERSION_DATABASE_DSN": dsn or self.dsn,
                                     "KAFKA_BOOTSTRAP_SERVERS": "", "CONVERSION_MODEL_DIR": "",
-                                    "CONVERSION_DB_POOL_MIN": "1", "CONVERSION_DB_POOL_MAX": "2"}):
+                                    "CONVERSION_DB_POOL_MIN": str(min_connections),
+                                    "CONVERSION_DB_POOL_MAX": str(max(2, min_connections))}):
             resources = conversion_resources(app)
             await resources.__aenter__()
         self.addAsyncCleanup(resources.__aexit__, None, None, None)
@@ -306,8 +307,8 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(stored), 1)
         self.assertIsNotNone(stored[0][2])
 
-    async def coupon(self):
-        app, body = await self.application(), event_body()
+    async def coupon(self, *, min_connections=1):
+        app, body = await self.application(min_connections=min_connections), event_body()
         result = await predictions.save(request(app), fields(body), body["inputs"])
         query = {"raw_session_id": body["raw_session_id"], "pending": False,
                  "last_action_position": {"run_id": None, "partition": 0, "offset": 1},
@@ -319,15 +320,16 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         return app, body, result, query, state
 
     async def test_coupon_read_only_retry_and_only_one_http_claim(self):
-        app, body, prediction, query, state = await self.coupon()
+        # Warm one session per attempt before starting the HTTP deadline. Two
+        # read-only sessions must be discarded even if pool refill is slow.
+        app, body, prediction, query, state = await self.coupon(min_connections=3)
         original = psycopg.AsyncConnection.execute
-        attempts = 0
+        sessions = []
 
         async def read_only(conn, sql, *args, **kwargs):
-            nonlocal attempts
             if "SET coupon_shown = TRUE" in sql:
-                attempts += 1
-                if attempts <= 2:
+                sessions.append(conn)
+                if len(sessions) <= 2:
                     await original(conn, "SET TRANSACTION READ ONLY")
             return await original(conn, sql, *args, **kwargs)
 
@@ -338,7 +340,9 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, repeated_status), (200, 200))
         self.assertEqual(result["prediction_id"], prediction["prediction_id"])
         self.assertIsNone(repeated["prediction_id"])
-        self.assertEqual(attempts, 3)
+        self.assertEqual(len(sessions), 3)
+        self.assertEqual(len({id(conn) for conn in sessions}), 3)
+        self.assertTrue(all(conn.closed for conn in sessions[:2]))
         # Every attempt rechecks after acquiring the DB; successful claims also recheck before commit.
         self.assertEqual(check_state.await_count, 10)
         stored = await self.rows(body)
