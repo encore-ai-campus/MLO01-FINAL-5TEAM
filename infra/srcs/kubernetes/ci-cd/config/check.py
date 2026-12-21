@@ -131,12 +131,15 @@ def check_pod(name, rule, pod, maps, secrets):
     for cm, keys in rule.get('config', {}).items():
         for key in keys:
             ref = env.get(key, {}).get('valueFrom', {}).get('configMapKeyRef', {})
-            optional = ((cm == RUN_MAP and key in (OFFSET, RETENTION))
-                        or (cm == 'backend-runtime' and key == 'REC_FALLBACK_LIVE_RUN_ID'))
+            optional = cm == RUN_MAP and key in (OFFSET, RETENTION)
             require(ref.get('name') == cm and ref.get('key') == key and 'value' not in env[key]
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
             if not optional or key in maps[cm]:
                 require(maps[cm].get(key, '').strip(), f'{name}: missing {cm}/{key}')
+    if name == 'backend':
+        key = 'REC_FALLBACK_LIVE_RUN_ID'
+        require(key not in env and maps['backend-runtime'].get(key, '').strip(),
+                f'{name}: {key} must come only from backend-runtime via envFrom')
     for key, (secret, field) in rule.get('secretKeys', {}).items():
         ref = env.get(key, {}).get('valueFrom', {}).get('secretKeyRef', {})
         require(ref.get('name') == secret and ref.get('key') == field and not ref.get('optional')

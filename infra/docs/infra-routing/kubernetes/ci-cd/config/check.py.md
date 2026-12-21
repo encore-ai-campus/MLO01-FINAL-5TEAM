@@ -23,4 +23,4 @@
 | 시그니처 | `def check_app(name, values, pod)` |
 | 파라미터 | 검사 그룹과 선택적 재생 설정, Secret 키 목록 |
 | 호출 | contracts.yaml과 Kubernetes 매니페스트 |
-| 기능 | Kubernetes 배포 입력과 탐색 플래그를 오프라인에서 검사한다. |
+| 기능 | Kubernetes 배포 입력과 탐색 플래그, 게시 실행 ID 누락과 직접 env 중복을 오프라인에서 검사한다. |

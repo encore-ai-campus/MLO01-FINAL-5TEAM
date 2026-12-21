@@ -22,4 +22,4 @@
 | 시그니처 | `secrets/team5-dockerhub` |
 | 파라미터 | 서비스별 ConfigMap 키, Secret 키 이름과 마운트 |
 | 호출 | CI 설정 검사기 check.py |
-| 기능 | 프론트·백엔드 탐색 플래그와 백엔드 게시 실행 선택을 검사 대상에 포함한다. |
+| 기능 | 프론트·백엔드 탐색 플래그와 백엔드의 backend-runtime envFrom 참조을 검사 대상에 포함한다. |
