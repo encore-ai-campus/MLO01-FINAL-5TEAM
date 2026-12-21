@@ -15,6 +15,7 @@ import uuid
 import yaml
 
 import configmap_guard
+import configmap_recovery
 import release
 import operator_cd
 import policy_checks
@@ -435,6 +436,7 @@ def main(candidate):
             import gitops_main
             need(token and os.getenv('CD_SPARK_PROFILE') == 'spark-nov-full', 'invalid GitOps settings')
             return gitops_main.prepare(sys.modules[__name__], folder, plan, token)
+        configmap_recovery.preflight(sys.modules[__name__], folder, plan)
         decision = policy_checks.enforce(sys.modules[__name__], plan)
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')

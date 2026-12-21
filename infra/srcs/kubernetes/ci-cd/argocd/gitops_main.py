@@ -9,6 +9,7 @@ import time
 import yaml
 
 import configmap_guard
+import configmap_recovery
 import deployment_policy
 import discord_approval
 import external_refs
@@ -260,6 +261,7 @@ def prepare(cd, folder, plan, token):
     if expected != base:
         cd.audit('batch', 'gitops-baseline-changed', expected=expected, actual=base)
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
+    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(plan))
     for app in apps:
         check_app(cd, app, base)
     # Web capacity checks must render GitOps main, never the dev source SHA.

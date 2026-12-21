@@ -26,6 +26,8 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| 배포 이력 기반 ConfigMap 자동 복구 | [configmap_recovery.py](../../srcs/kubernetes/ci-cd/argocd/configmap_recovery.py) | [입력과 동작](kubernetes/ci-cd/argocd/configmap_recovery.py.md) |
+| ConfigMap 자동 복구 회귀 검사 | [test_configmap_recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_configmap_recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_configmap_recovery.py.md) |
 | ConfigMap 보존 및 복구 검사 | [configmap_guard.py](../../srcs/kubernetes/ci-cd/argocd/configmap_guard.py) | [입력과 동작](kubernetes/ci-cd/argocd/configmap_guard.py.md) |
 | 외부 설정 참조 검사 | [external_refs.py](../../srcs/kubernetes/ci-cd/argocd/external_refs.py) | [입력과 동작](kubernetes/ci-cd/argocd/external_refs.py.md) |
 | 설정 배포 및 복구 검사 | [test_config_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_release.py.md) |

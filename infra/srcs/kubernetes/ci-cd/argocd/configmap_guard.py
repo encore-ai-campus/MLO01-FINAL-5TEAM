@@ -13,13 +13,22 @@ def collect(pod, required, optional):
             target.setdefault(name, set()).update(keys)
 
 
-def lookup(cd, names):
+def fingerprint(item):
+    data = [item.get('data', {}), item.get('binaryData', {})]
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    return set(data[0]) | set(data[1]), digest
+
+
+def lookup(cd, names, *, reject_deleting=False):
     """Read only named ConfigMaps. Never return the payload to the audit writer."""
     if not names:
         return {}
     if not all(re.fullmatch('[a-z0-9][a-z0-9.-]*', n) for n in names):
         raise ValueError('invalid ConfigMap name')
     raw = cd.kube('get', 'configmap', *sorted(names), '--ignore-not-found', '-o', 'json')
+    # kubectl --ignore-not-found can return no object for one absent name.
+    if not raw.strip() and len(names) == 1:
+        return {}
     obj = json.loads(raw)
     items = obj['items'] if obj['kind'] in ('List', 'ConfigMapList') else [obj]
     found = {}
@@ -29,10 +38,11 @@ def lookup(cd, names):
         if (item['kind'] != 'ConfigMap' or name not in names or name in found
                 or meta.get('namespace', 'default') != 'default'):
             raise ValueError('unexpected ConfigMap inventory')
-        if not meta.get('deletionTimestamp'):
-            data = [item.get('data', {}), item.get('binaryData', {})]
-            digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-            found[name] = (set(data[0]) | set(data[1]), digest)
+        if meta.get('deletionTimestamp'):
+            if reject_deleting:
+                raise RuntimeError('ConfigMap deletion in progress: ' + name)
+            continue
+        found[name] = fingerprint(item)
     return found
 
 
@@ -41,7 +51,7 @@ def unavailable(found, needed):
                   if name not in found or not set(keys) <= found[name][0])
 
 
-def check(cd, app, deployment, selector, pods, previous=None):
+def inventory(cd, deployment, selector, pods):
     meta = deployment['metadata']
     uid = meta['uid']
     active, history, optional = {}, {}, {}
@@ -62,6 +72,12 @@ def check(cd, app, deployment, selector, pods, previous=None):
     if not owned:
         raise RuntimeError('no owned ReplicaSet for ' + meta['name'])
 
+    return active, history, optional, template, owned
+
+
+def check(cd, app, deployment, selector, pods, previous=None):
+    meta = deployment['metadata']
+    active, history, optional, template, owned = inventory(cd, deployment, selector, pods)
     # Recheck even if a pod disappeared or revisionHistoryLimit evicted its ReplicaSet.
     retained = previous['protected'] if previous is not None else {}
     found = lookup(cd, active.keys() | history.keys() | optional.keys() | retained.keys())

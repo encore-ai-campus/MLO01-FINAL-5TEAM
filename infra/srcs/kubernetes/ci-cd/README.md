@@ -268,6 +268,30 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
+## 누락된 ConfigMap 자동 복구 (11-30)
+
+[복구 단계](argocd/configmap_recovery.py)는 Jenkins CD의 배포 전 검사에서만 실행한다.
+`CD_APPLY_ENABLED`와 `CD_DISCORD_APPROVAL_ENABLED`가 모두 `true`이고 해당 배포 계획에
+유효한 승인이 있어야 한다. 기존 CD와 GitOps 이미지·설정 배포에서 서비스 상태 검사 전에
+실행한다. 복구가 끝나도 기존 배포 정책과 11-29 검사를 모두 통과해야 배포를 계속할 수 있다.
+
+- `default`의 대상 Deployment, 아직 종료되지 않은 파드, 소유 ReplicaSet의 필수 참조만 확인한다.
+  frontend의 runtime·Envoy, backend의 runtime·추천 판정, cloudflared의 Envoy, 기존 CD의
+  redis-consumer 복구 스크립트처럼 버전이 이름에 포함된 항목만 복구한다. GitOps Redis의
+  외부 마운트, 고정 이름, 선택 참조와 Secret은 자동 생성하지 않는다.
+- 대상 Application의 저장소·경로·브랜치와 현재 리비전을 확인한다. 같은 원본의 Argo CD 배포
+  이력을 최신순으로 렌더링하고, 해당 Deployment가 같은 이름을 참조하고 필요한 키가 있는
+  ConfigMap만 사용한다. 추천 판정은 파일 해시 앞 12자리도 이름과 대조한다.
+  원본이 없는 필수 설정은 차단한다. 복제 수가 0인 이전 ReplicaSet만 참조하고 복구할 원본이
+  없으면 `configmap-no-source`에 경고를 남긴다. 현재 값을 과거 이름으로 복사하지 않는다.
+- 서비스 잠금 안에서 승인, 애플리케이션과 배포 대상, 참조를 다시 확인한다. 기존 객체를 수정하거나
+  삭제하지 않는다. 생성 전 다른 작업이 복구한 경우와 생성 직후에는 키 및 data·binaryData의
+  SHA-256을 대조한다. 삭제 중이거나 생성이 거절되거나 내용이 다르면 중단한다.
+  성공 기록 `configmap-restored`에는 이름, 원본 커밋과 내용 해시만 남기고 설정값은 기록하지 않는다.
+- CD 계정에는 지정된 앱의 배포 이력과 해당 리비전의 매니페스트 조회, 11-29의 읽기 권한,
+  `default`에서 대상 ConfigMap을 생성할 권한이 필요하다. 이 코드는 권한을 부여하지 않는다.
+  이력에서 찾을 수 없는 설정은 검증된 별도 원본으로 복구한 후 다시 검사한다.
+
 ## 배포 중 ConfigMap 보존과 복구 확인 (11-29)
 
 - 엔코아의 frontend, backend, cloudflared, redis-consumer는 Kustomize가 생성하는 해시 이름의
@@ -290,8 +314,8 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
   SHA-256을 배포 전과 대조한다. 검증에 실패하면 기존 수동 복구·잠금 유지 절차를 따른다.
   `.ci-results/deployment.jsonl`에서 `configmap-retention`, `configmap-changed`를 확인한다.
   원문 값과 Secret 내용은 기록하지 않는다.
-- 이 검사는 ConfigMap을 직접 생성하거나 삭제하지 않는다. 수동 삭제와 Jenkins를 우회한 작업을
-  차단하는 클러스터 정책은 별도다. 누락 시 기존 배포 리비전에서 원래 이름과 내용을 확인한 뒤
+- 11-29 보존 검사는 읽기 전용이다. 누락된 버전의 자동 복구는 11-30 절을 따른다. 수동 삭제와 Jenkins를 우회한 작업을
+  차단하는 클러스터 정책은 별도다. 자동 복구 범위 밖의 누락은 기존 배포 리비전에서 원래 이름과 내용을 확인한 뒤
   승인된 절차로 복원하고 다시 검사한다. 사용하지 않는 이전 설정의 정리도 별도 작업이다.
 
 ## 프론트·백엔드 환경변수 충돌 검사 (11-28)

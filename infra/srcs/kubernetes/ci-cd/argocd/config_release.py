@@ -6,6 +6,7 @@ import tempfile
 import uuid
 
 import config_review
+import configmap_recovery
 import discord_approval
 import gitops_main as main
 import policy_checks
@@ -43,6 +44,7 @@ def promote(repo, folder, out, token):
     if "cloudflared" in apps:
         main.require(json.loads(os.getenv("CD_RECOVERY_PAIRS", "{}")).get("cloudflared") == [proposal, base],
                      "missing tunnel rollback compatibility")
+    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(repo, plan, out, token))
     main.require(policy_checks.enforce(cd, plan) == "ALLOW", "configuration policy blocked")
     # Keep the approved tree, but only one parent for exact recovery, even after multiple edits.
     tree = main.git(repo, "rev-parse", proposal + "^{tree}")
