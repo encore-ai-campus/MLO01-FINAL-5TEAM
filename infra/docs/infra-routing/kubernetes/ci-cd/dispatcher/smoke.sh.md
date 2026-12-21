@@ -5,7 +5,7 @@
 | 경로 | [smoke.sh](../../../../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) |
 | 시그니처 | `run_python()` |
 | 파라미터 | `$1` · `$2` · `$3` · `$image` · `$id` · `$actual` · `$revision` · `$target` · `$feedback_help` · `$PWD` · `$dags` · `$@` |
-| 호출 | `mktemp` · `tar` · `trap` · `rm` · `python3 data_checks.py spark` · `set` · `docker` · `echo` · `exit` · `run_python` · `printf` |
-| 기능 | Spark 이미지에 검사 파일만 전달하고 내장 코드로 격리된 Spark·Delta 시험을 실행한다. Redis·Delta 실행 파일과 빌드 입력을 LF 기준으로 대조한다. 전용 이미지에서 워커 모듈과 명령줄 도움말을 확인한다. Always run the verified image ID, without access to external services. |
+| 호출 | `sh redis-tests.sh` · `dirname` · `mktemp` · `tar` · `trap` · `rm` · `python3 data_checks.py spark` · `set` · `docker` · `echo` · `exit` · `run_python` · `printf` |
+| 기능 | Redis 컨슈머 런타임 확인 후 같은 이미지 ID로 전용 Redis 검사를 호출한다. Spark 이미지에 검사 파일만 전달하고 내장 코드로 격리된 Spark·Delta 시험을 실행한다. Redis·Delta 실행 파일과 빌드 입력을 LF 기준으로 대조한다. 전용 이미지에서 워커 모듈과 명령줄 도움말을 확인한다. Always run the verified image ID, without access to external services. |
 
 일 배치 이미지의 실행 코드 6개를 소스와 대조하고 모듈 로딩과 SHA-256 목록을 검증한다.

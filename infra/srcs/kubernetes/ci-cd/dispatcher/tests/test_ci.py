@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 
@@ -46,11 +46,18 @@ class PlanTools(unittest.TestCase):
         self.assertNotIn('spark', plan['ci']['builds'])
         dedicated_redis = {'test_daily_interest_recovery', 'test_interest_publication',
                            'test_online_state_contract', 'test_redis_worker_recovery', 'test_storage_rollback'}
+        isolated = data_checks.REDIS + (data_checks.REDIS_WORKER,)
+        self.assertTrue(dedicated_redis <= set(isolated))
+        self.assertIn('test_session_safety_ttl.ActualSafetyTTLTests', isolated)
+        self.assertIn('test_session_lifecycle.SessionLifecycleTests', isolated)
+        self.assertIn('test_redis_recovery_ready.ActualRedisReadyTests', isolated)
         selected = data_checks.OFFLINE + data_checks.SPARK
         self.assertEqual(len(selected), len(set(selected)))
         modules = {name.partition('.')[0] for name in selected}
         self.assertFalse(modules & dedicated_redis)
-        self.assertEqual({p.stem for p in tests.glob('test_*.py')}, modules | dedicated_redis)
+        self.assertFalse(set(selected) & set(isolated))
+        modules.update(name.partition('.')[0] for name in isolated)
+        self.assertEqual({p.stem for p in tests.glob('test_*.py')}, modules)
         for path in tests.glob('test_*.py'):
             plan = detect_changes.plan(['data-pipeline/tests/' + path.name], rules)
             self.assertIn('spark', plan['ci']['checks'])
@@ -60,6 +67,43 @@ class PlanTools(unittest.TestCase):
         self.assertEqual(archive.split()[3:], ['data-pipeline/tests', 'infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py'])
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
+
+    def test_disposable_redis_identity_required_before_fixtures(self):
+        module = MagicMock()
+        client = module.Redis.return_value.__enter__.return_value
+        client.info.return_value = {'run_id': 'fresh'}
+        with patch.dict(sys.modules, redis=module), patch.dict(os.environ, clear=True):
+            with self.assertRaisesRegex(SystemExit, 'identity required'):
+                data_checks.prepare_redis()
+            module.Redis.assert_not_called()
+            os.environ['CI_DISPOSABLE_REDIS_ID'] = 'stale'
+            with self.assertRaisesRegex(SystemExit, 'Unexpected Redis'):
+                data_checks.prepare_redis()
+            self.assertNotIn('DATA09_TEST_REDIS_URL', os.environ)
+            self.assertNotIn('DATA01_TEST_SIX_MINUTES', os.environ)
+            os.environ.update(CI_DISPOSABLE_REDIS_ID='fresh', DATA01_TEST_OUTPUT='unused',
+                              DATA06_REDIS_SENTINELS='unused', DATA06_REDIS_SENTINEL_MASTER='unused',
+                              DATA04_TEST_REDIS_URL='redis://unused.invalid')
+            data_checks.prepare_redis()
+            module.Redis.assert_called_with(host='127.0.0.1', port=6379, socket_connect_timeout=3, socket_timeout=3)
+            self.assertFalse(set(os.environ) & {'DATA06_REDIS_SENTINELS', 'DATA06_REDIS_SENTINEL_MASTER',
+                                                'DATA01_TEST_OUTPUT'})
+            for group in ('DATA01', 'DATA04', 'DATA09'):
+                self.assertEqual(os.environ[group + '_TEST_REDIS_URL'], 'redis://127.0.0.1:6379')
+            self.assertEqual(os.environ['DATA01_TEST_SIX_MINUTES'], '1')
+
+    def test_redis_worker_failure_stops_remaining_checks(self):
+        cases = MagicMock()
+        cases.__iter__.return_value = [unittest.FunctionTestCase(lambda: None)] * 2
+        with patch.object(sys, 'argv', ['data_checks.py', 'redis']), patch.object(sys, 'path', sys.path.copy()), \
+                patch.object(data_checks, 'prepare_redis'), \
+                patch.object(unittest.defaultTestLoader, 'loadTestsFromName', return_value=cases), \
+                patch('data_checks.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'fixture')) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                data_checks.main()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-2], 'redis-worker')
+            self.assertTrue(run.call_args.kwargs['check'])
 
     def test_pipeline_offline_selection(self):
         for targets in ({'spark'}, {'spark-decision'}, {'live-spark-decision'}, {'data-pipeline'},
@@ -617,6 +661,54 @@ case "$1" in
   *) exit 2 ;;
 esac
 """
+
+
+class RedisImageTests(unittest.TestCase):
+    def test_redis_isolation_cleanup_and_exit_status(self):
+        smoke = (HERE / 'smoke.sh').read_text(encoding='utf8')
+        self.assertIn('sh "$(dirname "$0")/redis-tests.sh" "$id"', smoke)
+        shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
+        for stage, expected in [('success', 0), ('start', 7), ('identity', 1), ('suite', 8)]:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'data-pipeline/tests').mkdir(parents=True)
+                runner = root / 'infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py'
+                runner.parent.mkdir(parents=True)
+                runner.touch()
+                fake = root / 'docker'
+                fake.write_text("""#!/bin/sh
+echo "$@" >> trace
+case "$1" in
+    create) echo disposable ;;
+    start) if [ "$STAGE" = start ]; then exit 7; fi ;;
+    exec)
+        case "$*" in
+            *ping) echo PONG ;;
+            *info*) if [ "$STAGE" != identity ]; then echo "run_id:$SHA"; fi ;;
+        esac ;;
+    run) cat >/dev/null; if [ "$STAGE" = suite ]; then exit 8; fi ;;
+    rm) exit 0 ;;
+    *) exit 90 ;;
+esac
+""", encoding='utf8', newline='\n')
+                fake.chmod(0o700)
+                (root / 'redis-tests.sh').write_text((HERE / 'redis-tests.sh').read_text(encoding='utf8'),
+                                                     encoding='utf8', newline='\n')
+                result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
+                                         'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
+                                         'sh redis-tests.sh candidate-id'], cwd=root, timeout=45,
+                                        env=dict(os.environ, STAGE=stage, SHA=SHA), capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                trace = (root / 'trace').read_text()
+                self.assertIn('create --network none --tmpfs /data redis@sha256:', trace)
+                self.assertIn('--bind 127.0.0.1', trace)
+                self.assertTrue(trace.rstrip().endswith('rm -fv disposable'))
+                if stage in ('success', 'suite'):
+                    self.assertIn('--network container:disposable', trace)
+                    self.assertIn('CI_DISPOSABLE_REDIS_ID=' + SHA, trace)
+                    self.assertIn('--entrypoint sh candidate-id', trace)
+                else:
+                    self.assertNotIn('run --rm', trace)
 
 
 class PublishTests(unittest.TestCase):

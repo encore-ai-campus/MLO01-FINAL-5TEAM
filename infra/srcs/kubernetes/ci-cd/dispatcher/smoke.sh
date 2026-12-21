@@ -37,7 +37,10 @@ case "$target" in
         run_python -c 'import conversion_request_worker as w; assert w.DRAIN_DIR and callable(w.ConversionRequestWorker.control_fetch)'
         run_python /app/conversion_request_worker.py --help >/dev/null
         ;;
-    redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
+    redis-consumer)
+        run_python /opt/data06/verify_image_runtime.py
+        sh "$(dirname "$0")/redis-tests.sh" "$id"
+        ;;
     spark)
         # Inspect the feedback CLI without opening Kafka, storage or a streaming query.
         feedback_help=$(run_python /opt/data06/stream.py --feedback-stage ingest --help)

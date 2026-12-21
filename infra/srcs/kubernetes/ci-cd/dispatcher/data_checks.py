@@ -1,5 +1,7 @@
 """Explicit offline suites: never auto-discover tests that require a disposable server."""
+import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -62,15 +64,59 @@ SPARK = (
 )
 
 
+REDIS_WORKER = 'test_redis_worker_recovery'
+REDIS = (
+    'test_daily_interest_recovery',
+    'test_interest_publication',
+    'test_online_state_contract',
+    'test_redis_recovery_ready.ActualRedisReadyTests',
+    'test_session_lifecycle.SessionLifecycleTests',
+    'test_storage_rollback',
+    'test_session_safety_ttl.ActualSafetyTTLTests',
+)
+
+
+def prepare_redis():
+    # These suites delete keys. Match the fresh container before exposing any test URLs.
+    expected = os.environ.get('CI_DISPOSABLE_REDIS_ID')
+    if not expected:
+        raise SystemExit('Disposable Redis identity required')
+    from redis import Redis
+    with Redis(host='127.0.0.1', port=6379, socket_connect_timeout=3, socket_timeout=3) as client:
+        if client.info('server')['run_id'] != expected:
+            raise SystemExit('Unexpected Redis instance')
+    for key in ('DATA06_REDIS_SENTINELS', 'DATA06_REDIS_SENTINEL_MASTER', 'DATA01_TEST_OUTPUT'):
+        os.environ.pop(key, None)
+    for group in ('DATA01', 'DATA04', 'DATA09'):
+        # No DB suffix: the fixtures select DB 0, 1, 14 and 15 themselves.
+        os.environ[group + '_TEST_REDIS_URL'] = 'redis://127.0.0.1:6379'
+    os.environ['DATA01_TEST_SIX_MINUTES'] = '1'
+
+
 def main():
-    if sys.argv[1:] not in (['offline'], ['spark']):
-        raise SystemExit('Expected offline or spark')
-    spark = sys.argv[1] == 'spark'
-    # In the Spark container only the tests are copied, never the checkout's data06.
+    groups = {'offline': OFFLINE, 'spark': SPARK, 'redis': REDIS}
+    # Image checks copy only the tests, never the checkout's data06.
     root = Path('data-pipeline').resolve()
     sys.path[:0] = [str(root / 'tests'), str(root)]
+    if len(sys.argv) == 3 and sys.argv[1] == 'redis-worker':
+        prepare_redis()
+        if not sys.argv[2].startswith(REDIS_WORKER + '.'):
+            raise SystemExit('Expected a Redis worker case')
+        names = (sys.argv[2],)
+    elif len(sys.argv) == 2 and sys.argv[1] in groups:
+        names = groups[sys.argv[1]]
+        if sys.argv[1] == 'redis':
+            prepare_redis()
+            # Each worker registers a process-wide Prometheus histogram and binds port 9110.
+            workers = unittest.defaultTestLoader.loadTestsFromName(REDIS_WORKER + '.WorkerRecoveryTests')
+            if not workers.countTestCases():
+                raise SystemExit('Missing Redis worker tests')
+            for case in workers:
+                subprocess.run([sys.executable, '-B', __file__, 'redis-worker', case.id()], check=True)
+    else:
+        raise SystemExit('Expected offline, spark or redis')
     suite = unittest.TestSuite()
-    for name in SPARK if spark else OFFLINE:
+    for name in names:
         tests = unittest.defaultTestLoader.loadTestsFromName(name)
         if not tests.countTestCases():
             raise SystemExit(f'No tests in {name}')
