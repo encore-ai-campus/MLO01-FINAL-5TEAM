@@ -110,7 +110,7 @@ def policy_images(app, images, expected, desired):
             need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=None):
+def inspect_deploy(name, app, expected, *, desired=None, probe=True):
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -148,7 +148,7 @@ def inspect_deploy(name, app, expected, *, desired=None):
                     need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
                 else:
                     need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
-        if app in CHECK:
+        if probe and app in CHECK:
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
             facts.append(json.loads(raw.strip().splitlines()[-1]))

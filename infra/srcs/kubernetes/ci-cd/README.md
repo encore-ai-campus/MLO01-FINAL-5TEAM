@@ -62,7 +62,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 ### 서비스별 마지막 성공 버전
 
-[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 이미지 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각만 남긴다.
+[성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 이미지 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각을 남긴다.
 
 | 구분 | 갱신 조건 | 유지 조건 |
 |---|---|---|
@@ -70,6 +70,15 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 | CD | 전체 배포 명령이 성공하고 대상별 검증 로그의 이미지가 계획과 일치한 경우 | 승인 대기, 배포 생략, 보류, 부분 실패, 복구, 중지 상태의 Operator 이미지 준비 |
 
 하나의 이미지를 공유해도 `frontend`와 `cart-worker`는 따로 관리한다. `airflow`와 `airflow-worker-release`도 분리한다. 템플릿의 성공은 다음 작업에 사용할 이미지 검증을 의미한다. 설정만 배포한 경우 CD 커밋은 배포 설정의 리비전이고 digest는 실제 확인한 이미지 기준이다. CI는 게시 성공 시점에 기록하므로 이후 CD 호출이 실패해도 게시 이력은 유지한다. 기존 변경 감지 기준인 `GIT_PREVIOUS_SUCCESSFUL_COMMIT`은 그대로 사용한다.
+
+### 최초 CD 이미지 기준 등록
+
+기존 배포를 인수할 때만 [초기화 검사](argocd/baseline.py)를 쓴다. 최초 기록은 배포 당시의 승인, HTTP 응답, 데이터 처리 성공을 증명하지 않는다. 일반 배포에는 입력을 비워 둔다.
+
+1. GitOps main 전환 및 제어 파일 검토 후 CI와 설정 변경이 없는 시간에 진행한다. team5-cd에서 `CD_GITOPS_ENABLED=true`, `CD_TRIGGER_ENABLED=false`, `CD_APPLY_ENABLED=false`를 확인한다. CD PVC에 성공 또는 대기 파일이 있으면 중단한다. 기존 파일은 지우지 않는다.
+2. admin이 dev 기반 team5-cd를 다른 후보 입력 없이 `BASELINE_CD=preview`로 직접 실행한다. 제어 파일 검토값, 읽기 전용 CI PVC, GitOps 읽기 자격 및 기존 SSH 조회 권한이 필요하다. `cd-baseline.json`에서 dev, GitOps 커밋, 서비스별 이미지와 제외 대상을 확인한다. 0건이면 등록할 수 없다.
+3. CI 게시 이력, main 렌더링 결과 및 Synced / Healthy 앱의 Deployment와 파드 imageID가 일치해야 한다. 학습·Job 템플릿은 다음 실행용 ConfigMap 기준이다. 스트리밍, 미게시 변경, DAG, 불일치 및 조회 불가 대상은 기록하지 않는다. 누락된 이미지에는 기존 재검사 정책을 적용한다.
+4. 검토한 보고서의 `sha256` 값을 같은 파라미터로 직접 입력하면 다시 조회한다. 결과가 같을 때만 CD PVC에 최초 기록을 작성한다. 이후 일반 배포가 해당 서비스 기록을 갱신한다. `baseline`에는 GitOps 커밋, CI 빌드 번호와 앱 UID를 보존하며 최상위 서비스 빌드 번호는 CD 잡 기준이다. 초기화 경로는 동기화, 파드 내부 명령, Discord 발송, Git 쓰기를 하지 않는다.
 
 ### 성공 버전 수동 선택
 
