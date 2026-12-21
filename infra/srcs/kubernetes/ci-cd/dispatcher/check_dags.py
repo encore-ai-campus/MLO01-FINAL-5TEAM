@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def check_release_gate(training, trigger):
+def check_release_gate(training, trigger, intake):
     from airflow.sdk.exceptions import AirflowRescheduleException, AirflowSkipException
 
     stat = os.stat
@@ -29,6 +29,12 @@ def check_release_gate(training, trigger):
             pass
         else:
             raise ValueError("Replay attempted to reserve a new cutoff during image change")
+        try:
+            intake.execute({})
+        except AirflowRescheduleException:
+            pass
+        else:
+            raise ValueError("Performance request must wait during image change")
 
 
 def check_replay_routing(dag):
@@ -98,8 +104,12 @@ def load_dags():
     trigger = dags["replay_automation"].get_task("trigger_training")
     if trigger.trigger_dag_id != training.dag_id or "close_day" not in trigger.upstream_task_ids:
         raise ValueError("Replay must trigger the common training DAG after day close")
-    check_release_gate(training, trigger)
-    check_performance_intake(training, dags["performance_decline_retraining"])
+    expected = {"common_model_retraining", "performance_decline_retraining",
+                "replay_automation", "rustfs_d_backup_daily"}
+    if set(dags) != expected:
+        raise ValueError("Unexpected managed DAG set")
+    intake, _ = check_performance_intake(training, dags["performance_decline_retraining"])
+    check_release_gate(training, trigger, intake)
     dags["rustfs_d_backup_daily"].get_task("backup_and_verify")
     if "ml.retraining.recommendation_worker" in sys.modules:
         raise ValueError("Parsing DAGs must not import the training worker")
@@ -113,7 +123,8 @@ def check_performance_intake(training, intake):
     from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 
     task = intake.get_task("forward_validated_request")
-    if (not intake.is_paused_upon_creation or task.trigger_dag_id != training.dag_id
+    if (not intake.is_paused_upon_creation or intake.max_active_runs != 1
+            or task.trigger_dag_id != training.dag_id
             or not task.skip_when_already_exists or task.reset_dag_run or not task.fail_when_dag_is_paused
             or task.executor_config.get("pod_template_file")):
         raise ValueError("Performance intake must be paused and forward deduplicated runs through the ML worker")

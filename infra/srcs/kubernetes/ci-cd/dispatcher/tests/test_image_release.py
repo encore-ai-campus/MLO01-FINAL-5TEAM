@@ -158,8 +158,43 @@ class TrainingStatusTests(unittest.TestCase):
                 self.assertEqual(guard.status(self.db), 'BUSY')
                 self.db.rollback()
 
+    def test_performance_intake_blocks_release_until_handoff_finishes(self):
+        dag = 'performance_decline_retraining'
+        self.db.execute("INSERT INTO dag VALUES (?, 0, 0)", (dag,))
+        self.db.commit()
+        self.db.execute("INSERT INTO task_instance VALUES (?, 'forward_validated_request', NULL)", (dag,))
+        self.assertEqual(guard.status(self.db), 'BUSY')
+        self.db.rollback()
+        for state in ('queued', 'running', 'unknown', None):
+            with self.subTest(state=state):
+                self.db.execute('INSERT INTO dag_run VALUES (?, ?)', (dag, state))
+                self.assertEqual(guard.status(self.db), 'BUSY')
+                self.db.rollback()
+        self.db.execute("INSERT INTO dag_run VALUES (?, 'success')", (dag,))
+        self.db.execute("INSERT INTO task_instance VALUES (?, 'forward_validated_request', 'success')", (dag,))
+        self.assertEqual(guard.status(self.db), 'IDLE')
+        self.db.execute("INSERT INTO dag_run VALUES ('common_model_retraining', 'queued')")
+        self.assertEqual(guard.status(self.db), 'BUSY')
+        self.db.rollback()
+        self.db.execute("UPDATE dag SET has_import_errors=1 WHERE dag_id=?", (dag,))
+        with self.assertRaises(ValueError):
+            guard.status(self.db)
+
+    def test_performance_gate_releases_marker_on_busy_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            gate = Path(directory) / '.ml-image-release'
+            with patch.object(guard, 'GATE', gate), patch.object(guard, 'DAGS', HERE.parents[1] / 'airflow/dags'), \
+                    patch.object(guard, 'main', side_effect=lambda: guard.status(self.db)):
+                self.db.execute("INSERT INTO dag_run VALUES ('performance_decline_retraining', 'running')")
+                self.assertEqual(guard.begin('image'), 'BUSY')
+                self.assertFalse(gate.exists())
+                self.db.execute("UPDATE dag_run SET state='failed' WHERE dag_id='performance_decline_retraining'")
+                self.assertEqual(guard.begin('image'), 'IDLE')
+                self.assertEqual(gate.read_text(), 'image')
+
     def test_outstanding_work_or_pending_replay_trigger(self):
-        for dag, task in [('common_model_retraining', 'rec_model.apply'), ('replay_automation', 'trigger_training')]:
+        for dag, task in [('common_model_retraining', 'rec_model.apply'), ('replay_automation', 'trigger_training'),
+                          ('performance_decline_retraining', 'forward_validated_request')]:
             for state in ('scheduled', 'queued', 'running', 'up_for_retry', 'deferred', 'up_for_reschedule'):
                 with self.subTest(task=task, state=state):
                     self.db.execute('INSERT INTO task_instance VALUES (?, ?, ?)', (dag, task, state))
