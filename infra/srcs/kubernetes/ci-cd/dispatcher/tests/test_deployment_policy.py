@@ -307,15 +307,17 @@ class Observations(unittest.TestCase):
                                            dict(approved=False, tunnel_safe=True))['decision'], 'BLOCK')
 
     def test_approval_requires_matching_unexpired_plan(self):
-        with patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='true'), \
-                patch.object(checks.discord_approval, 'verify'), \
-                patch.object(checks.discord_approval, 'load_request', return_value=({'commit': SHA}, {})), \
+        with patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='true', BUILD_NUMBER='19',
+                        CD_DISCORD_PRIMARY_APPROVER_ID='12345678901234567', CD_DISCORD_APPROVER_IDS='',
+                        CD_DISCORD_GUILD_ID='42', CD_DISCORD_CHANNEL_ID='43'), \
+                patch.object(checks.discord_approval, 'load_request', return_value=({'commit': SHA}, {'commit': SHA})), \
                 patch.object(Path, 'read_bytes') as read:
-            for hours, expected in ((-1, False), (1, True), (7, False)):
-                read.return_value = json.dumps({'time': (datetime.now(timezone.utc) -
-                                                         timedelta(hours=hours)).isoformat()}).encode()
+            for hours, expected in ((-1, False), (1, True), (6, False), (7, False)):
+                read.return_value = json.dumps(dict(commit=SHA, build='19', decision='approve',
+                    user_id=12345678901234567, guild_id=42, channel_id=43,
+                    time=(datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat())).encode()
                 self.assertEqual(checks.approved({'commit': SHA}), expected)
-            self.assertFalse(checks.approved({'commit': 'c'*40}))
+                self.assertFalse(checks.approved({'commit': 'c'*40}))
 
 
 class ReleaseGate(unittest.TestCase):

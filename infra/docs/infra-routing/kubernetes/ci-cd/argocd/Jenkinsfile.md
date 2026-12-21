@@ -4,6 +4,6 @@
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) |
 | 시그니처 | `pipeline` · `stage/Argo CD 서비스 동기화` |
-| 파라미터 | CD_ARGOCD_REVIEWED_SHA256 · CD_GITOPS_ENABLED, CD_SPARK_PROFILE, GITOPS_TOKEN, CANDIDATE_JSON, REDEPLOY_SERVICE, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_PENDING_SOURCE_BUILD, CD_MANAGE_PENDING, CD_DISCORD_APPROVAL_ENABLED, CD_CARRY_JSON, CD_DISCORD_ENABLED, BUILD_NUMBER |
+| 파라미터 | argocd-deploy-ssh · argocd-deploy-known-hosts · CD_ARGOCD_REVIEWED_SHA256 · CD_GITOPS_ENABLED, CD_SPARK_PROFILE, GITOPS_TOKEN, CANDIDATE_JSON, REDEPLOY_SERVICE, CD_APPLY_ENABLED, CD_RECHECK_ENABLED, CD_PENDING_SOURCE_BUILD, CD_MANAGE_PENDING, CD_DISCORD_APPROVAL_ENABLED, CD_CARRY_JSON, CD_DISCORD_ENABLED, BUILD_NUMBER |
 | 호출 | ci.py check-controls · pending_cd.py register·take·prepare·approval·rejected·verify·save·finish, release.py, discord_approval.py, success.py preflight·cd, rollout.py, notify_cd.py, team5-ci |
-| 기능 | GitOps 후보의 Argo CD 설정 검토값이 다르면 승인 요청 전에 대기하고 쓰기 자격 연결 전 다시 확인한다. 예약 검사에서 대기 기록이 없으면 GitOps 모드에서 CI 성공 기록의 존재를 확인한다. 신뢰된 CI 후보를 CD 볼륨에 먼저 등록한다. 예약 실행은 후보를 보존하며 읽고 최신 dev CI가 필요하면 team5-ci를 비동기로 호출한다. 실제 적용과 CD 성공 기록이 모두 끝난 후 완료 처리한다. |
+| 기능 | 실제 반영은 Discord 승인이 켜져 있어야 한다. 거절·만료 시 쓰기 자격 증명에 접근하기 전에 중단한다. 기존 SSH 배포 키와 검증된 호스트 키 파일을 배포 단계에 연결한다. GitOps 후보의 Argo CD 설정 검토값이 다르면 승인 요청 전에 대기하고 쓰기 자격 연결 전 다시 확인한다. 예약 검사에서 대기 기록이 없으면 GitOps 모드에서 CI 성공 기록의 존재를 확인한다. 신뢰된 CI 후보를 CD 볼륨에 먼저 등록한다. 예약 실행은 후보를 보존하며 읽고 최신 dev CI가 필요하면 team5-ci를 비동기로 호출한다. 실제 적용과 CD 성공 기록이 모두 끝난 후 완료 처리한다. |

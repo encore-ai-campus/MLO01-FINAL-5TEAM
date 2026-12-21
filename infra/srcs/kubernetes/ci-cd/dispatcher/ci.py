@@ -103,9 +103,34 @@ def prepare(repo, base, head, full=False, carry=None, unpublished=None):
     return plan
 
 
+GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+
+
+def fetch_gitops(action):
+    """Read only the expected refs. Keep the token out of URLs, arguments and logs."""
+    token = os.environ.pop('GITOPS_READ_TOKEN', '')
+    if not token or any(c.isspace() for c in token):
+        raise ValueError('Invalid GitOps read credential')
+    commands = {
+        'read-main': ['clone', '--no-tags', '--single-branch', '--branch', 'main', GITOPS_URL, '.ci-gitops'],
+        'read-review': ['-C', '.review.git', 'fetch', '--no-tags', GITOPS_URL,
+                        '+refs/heads/main:refs/remotes/origin/main',
+                        '+refs/heads/config-review:refs/remotes/origin/config-review'],
+    }
+    helper = ('!f() { if [ "$1" = get ]; then '
+              'printf "username=x-access-token\\npassword=%s\\n" "$GITOPS_READ_TOKEN"; fi; }; f')
+    env = dict(PATH=os.environ['PATH'], GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_TERMINAL_PROMPT='0', GITOPS_READ_TOKEN=token)
+    result = subprocess.run(['git', '-c', 'credential.helper=', '-c', 'credential.helper=' + helper,
+                             '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=' + os.devnull,
+                             *commands[action]], env=env, capture_output=True, timeout=180)
+    if result.returncode:
+        raise ValueError('GitOps read failed; check repository access and branch names')
+
+
 def gitops_plan(plan, checkout, carry=None):
     import yaml
-    origin = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+    origin = GITOPS_URL
     git = ['git', '-C', str(checkout)]
     revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
     if (not (checkout / '.git').is_dir() or checkout.is_symlink()
@@ -269,7 +294,7 @@ def task_release(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'collect', 'check-controls'])
+    parser.add_argument('action', choices=['plan', 'collect', 'check-controls', 'read-main', 'read-review'])
     parser.add_argument('--head')
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
@@ -278,6 +303,8 @@ def main():
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
+    if args.action in ('read-main', 'read-review'):
+        return fetch_gitops(args.action)
     if args.action == 'check-controls':
         check_control_review()
         return

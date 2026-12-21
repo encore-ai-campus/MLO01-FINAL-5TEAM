@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from test_release import ARGO
 import discord_approval as approval
+import gitops_main
 
 try:
     import discord
@@ -18,7 +20,9 @@ except ImportError:
 
 class ApprovalReceipt(unittest.TestCase):
     def test_only_matching_approved_plan_and_build(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BUILD_NUMBER="24"):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BUILD_NUMBER="24",
+                CD_DISCORD_PRIMARY_APPROVER_ID="312345678901234567", CD_DISCORD_APPROVER_IDS="",
+                CD_DISCORD_GUILD_ID="42", CD_DISCORD_CHANNEL_ID="43"):
             folder = Path(tmp)
             sha = "a" * 40
             (folder / "candidate.json").write_text(json.dumps({"commit": sha}))
@@ -30,7 +34,17 @@ class ApprovalReceipt(unittest.TestCase):
                 receipt.write_text(json.dumps(dict(binding, decision=decision, build=build)))
                 with self.assertRaises(ValueError):
                     approval.verify(folder)
-            receipt.write_text(json.dumps(dict(binding, decision="approve", build="24")))
+            now = datetime.now(timezone.utc)
+            approved = dict(binding, decision="approve", build="24", user_id=312345678901234567,
+                            guild_id=42, channel_id=43, time=now.isoformat())
+            for change in (dict(user_id=412345678901234567), dict(channel_id=44), dict(guild_id=45),
+                           dict(time=(now - timedelta(hours=6)).isoformat()),
+                           dict(time=(now + timedelta(minutes=1)).isoformat()),
+                           dict(time=now.replace(tzinfo=None).isoformat())):
+                receipt.write_text(json.dumps(approved | change))
+                with self.assertRaises(ValueError):
+                    approval.verify(folder)
+            receipt.write_text(json.dumps(approved))
             approval.verify(folder)
             plan.write_text(json.dumps({"commit": sha, "applications": {"frontend": {}}}))
             with self.assertRaises(ValueError):
@@ -38,6 +52,8 @@ class ApprovalReceipt(unittest.TestCase):
 
     def test_jenkins_gate_before_deployment_credentials(self):
         script = (ARGO / "Jenkinsfile").read_text(encoding="utf8")
+        self.assertLess(script.index("if (applying && env.CD_DISCORD_APPROVAL_ENABLED != 'true')"),
+                        script.index("candidateReady = true"))
         self.assertLess(script.index("UpstreamCause"), script.index("discord_approval.py request"))
         self.assertLess(script.index("discord_approval.py request"), script.index("discord_approval.py\" verify"))
         self.assertLess(script.index("discord_approval.py\" verify"), script.index("argocd-deploy"))
@@ -164,8 +180,9 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
             for hidden in (*binding.values(), plan["gitops_revision"], "dev", "web-sha"):
                 self.assertNotIn(hidden, str(embed.to_dict()))
             self.assertEqual([button.label for button in view.children], ["배포 승인", "배포 거절"])
-            click = self.interaction(guild=guild, channel=channel_id, user=user)
-            click_tasks.append(asyncio.create_task(view.children[0].callback(click)))
+            click = self.interaction(guild=guild, channel=channel_id, user=actor)
+            callback = view.on_timeout() if button is None else view.children[button].callback(click)
+            click_tasks.append(asyncio.create_task(callback))
             return message
 
         channel.send = AsyncMock(side_effect=send)
@@ -180,14 +197,41 @@ class ApprovalButtons(unittest.IsolatedAsyncioTestCase):
         env = dict(CD_DISCORD_CHANNEL_ID=str(channel_id), CD_DISCORD_GUILD_ID=str(guild),
                    CD_DISCORD_PRIMARY_APPROVER_ID=str(user), CD_DISCORD_APPROVER_IDS=str(other),
                    CD_DISCORD_BOT_TOKEN="test-token", BUILD_NUMBER="24")
-        plan = {"ci_checks": ["frontend"], "gitops_revision": "d"*40, "applications": {
+        env.update(CD_DISCORD_APPROVAL_ENABLED="true", CD_GITOPS_ENABLED="true",
+                   CD_APPLY_ENABLED="true", CD_RECHECK_ENABLED="true", CD_MANAGE_PENDING="true")
+        original = {"commit": "a"*40, "gitops_revision": "d"*40, "applications": {
             "frontend": {"action": "sync", "images": {"frontend": "web-sha-1234567"}},
             "spark": {"action": "hold-stream", "images": {}}}}
-        binding = {"commit": "a" * 40, "plan_sha256": "b" * 64, "candidate_sha256": "c" * 64}
-        with patch.object(discord, "Client", return_value=client), patch.object(discord, "TextChannel", SimpleNamespace):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "candidate.json").write_text(json.dumps(dict(commit=original["commit"],
+            gitops_revision=original["gitops_revision"], checks=["frontend"])))
+        (folder / "plan.json").write_text(json.dumps(original))
+        plan, binding = approval.load_request(folder, display=True)
+        self.enterContext(patch.object(discord, "Client", return_value=client))
+        self.enterContext(patch.object(discord, "TextChannel", SimpleNamespace))
+        self.enterContext(patch.object(approval, "OUT", folder))
+        self.enterContext(patch.dict(os.environ, env))
+        pending = self.enterContext(patch.object(gitops_main.pending_cd, "verify"))
+        for actor, button, decision, label in ((user, 0, "approve", "배포 승인"), (other, 0, "approve", "배포 승인"),
+                                               (other, 1, "reject", "배포 거절"), (user, None, "expired", "승인 요청 만료")):
+            pending.reset_mock()
+            message.edit.reset_mock()
             record = await asyncio.wait_for(approval.ask(discord, env, plan, binding), timeout=2)
-        await asyncio.gather(*click_tasks)
-        self.assertEqual(record["decision"], "approve")
-        self.assertEqual(record["message_id"], message.id)
-        self.assertEqual(record["plan_sha256"], binding["plan_sha256"])
-        message.edit.assert_awaited_once_with(content="배포 승인", view=None)
+            await asyncio.gather(*click_tasks)
+            self.assertEqual(record["decision"], decision)
+            self.assertEqual(record["message_id"], message.id)
+            self.assertEqual(record["plan_sha256"], binding["plan_sha256"])
+            message.edit.assert_awaited_once_with(content=label, view=None)
+            (folder / "discord-approval.json").write_text(json.dumps(record))
+            if decision == "approve":
+                gitops_main.authorize(original)
+                pending.assert_called_once()
+                self.assertTrue(gitops_main.policy_checks.approved(original))
+                with patch.dict(os.environ, CD_DISCORD_PRIMARY_APPROVER_ID="512345678901234567",
+                                CD_DISCORD_APPROVER_IDS=""):
+                    with self.assertRaises(ValueError):
+                        gitops_main.authorize(original)
+            else:
+                with self.assertRaises(ValueError):
+                    gitops_main.authorize(original)
+                pending.assert_not_called()

@@ -55,7 +55,7 @@ def promote(repo, folder, out, token):
     cd.audit("batch", "config-plan", base=base, proposal=proposal, gitops=revision, source=dev)
 
     def locked():
-        main.publish(cd, folder, repo, token, apps, plan, plan, revision,
+        main.publish(cd, folder, repo, token, apps, plan, revision,
                      config_guard=lambda: authorize(repo, plan, out, token))
 
     cd.apply(None, folder, dev, plan, gitops=locked)

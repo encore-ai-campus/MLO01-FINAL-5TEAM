@@ -138,8 +138,7 @@ def authorize(plan):
                 'CD_DISCORD_APPROVAL_ENABLED', 'CD_MANAGE_PENDING', 'CD_RECHECK_ENABLED')),
             'GitOps requires approval and pending checks')
     out = discord_approval.OUT
-    discord_approval.verify(out)
-    require(discord_approval.load_request(out)[0] == plan, 'approval plan changed')
+    require(discord_approval.verify(out) == plan, 'approval plan changed')
     try:
         pending_cd.verify(out, int(time.time()))
     except ValueError:
@@ -256,16 +255,14 @@ def prepare(cd, folder, plan, token):
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
-    # Web capacity checks must render GitOps main, never the dev source SHA.
-    checks = dict(plan, commit=base)
-    require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy did not allow promotion')
+    require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
     revision = commit(repo, apps, plan['commit'])
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
     pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
 
     def locked():
-        publish(cd, folder, repo, token, apps, plan, checks, revision)
+        publish(cd, folder, repo, token, apps, plan, revision)
 
     def review(reason):
         pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
@@ -349,8 +346,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-restored', gitops=rollback)
 
 
-def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_guard=None):
-    base = plan['gitops_revision'] if config_guard else checks['commit']
+def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
+    base = plan['gitops_revision']
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baselines = {}
     prior, identities = {}, {}
@@ -380,7 +377,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
                         if other not in (app, 'feedback-bronze-1216'):
                             stream_guard.same_input(previous, baselines[app])
         cd.admission(folder.name, cd.release_lock.scopes_for(apps))
-        require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
+        require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
     external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,

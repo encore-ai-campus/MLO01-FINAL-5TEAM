@@ -1,5 +1,5 @@
 """Collect CD policy observations using the existing read-only rollout clients."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
@@ -103,12 +103,10 @@ def web(cd, app, revision):
 def approved(plan):
     if os.getenv('CD_DISCORD_APPROVAL_ENABLED') != 'true':
         return False
-    out = discord_approval.OUT
-    discord_approval.verify(out)
-    saved, _ = discord_approval.load_request(out)
-    record = json.loads((out / 'discord-approval.json').read_bytes())
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(record['time'])
-    return saved == plan and timedelta() <= age <= timedelta(hours=6)
+    try:
+        return discord_approval.verify(discord_approval.OUT) == plan
+    except ValueError:
+        return False
 
 
 def tunnel_safe(cd, revision):
@@ -339,7 +337,9 @@ def observe(cd, plan, selected):
     for scope in release_lock.scopes_for(selected):
         name = 'lock/' + scope
         results[name] = read(name, lock_activity, cd, scope)
-    revision = plan['proposal'] if plan.get('kind') == 'config-release' else plan.get('commit')
+    # Render the GitOps tree without replacing the approved dev commit in the plan.
+    revision = (plan['proposal'] if plan.get('kind') == 'config-release'
+                else plan.get('gitops_revision', plan.get('commit')))
     common = {}
     if any('replay_idle' in rule.wait_for for rule in selected.values()):
         common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))

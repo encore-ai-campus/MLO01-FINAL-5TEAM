@@ -55,8 +55,11 @@ pipeline {
                             def causes = currentBuild.getBuildCauses()
                             timerRun = causes.size() == 1 && causes[0]._class == 'hudson.triggers.TimerTrigger$TimerTriggerCause'
                             def applying = env.CD_APPLY_ENABLED == 'true'
+                            if (applying && env.CD_DISCORD_APPROVAL_ENABLED != 'true') {
+                                error('Discord approval must be enabled before deploying.')
+                            }
                             if (env.CD_GITOPS_ENABLED == 'true' && applying &&
-                                (env.CD_DISCORD_APPROVAL_ENABLED != 'true' || env.CD_RECHECK_ENABLED != 'true' ||
+                                (env.CD_RECHECK_ENABLED != 'true' ||
                                  env.CD_SPARK_PROFILE != 'spark-nov-full' || params.REDEPLOY_SERVICE)) {
                                 error('GitOps requires approval, rechecks, spark-nov-full and a regular candidate.')
                             }
@@ -221,6 +224,8 @@ pipeline {
                                         cmp .ci-results/plan.json .ci-results/plan.rechecked.json
                                         python3 -I -B "$dir/discord_approval.py" verify
                                     '''
+                                } else {
+                                    error('Deployment requires Discord approval.')
                                 }
                             }
                             script {
@@ -234,9 +239,9 @@ pipeline {
                                 noticeStep = 'rollout'
                                 int status
                                 def bindings = [
-                                    sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                    sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
                                                       keyFileVariable: 'ARGO_SSH_KEY'),
-                                    file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                                    file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
                                 ]
                                 if (env.CD_GITOPS_ENABLED == 'true') {
                                     if (!autoRecheck || env.CD_DISCORD_APPROVAL_ENABLED != 'true') {
