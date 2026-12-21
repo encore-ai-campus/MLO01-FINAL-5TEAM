@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -132,17 +133,38 @@ class Success(unittest.TestCase):
             ledger.update(self.ci, 'ci', 5, rows)
         self.assertEqual(path.read_text(), '{')
 
+    def test_ci_preflight_uses_mounted_ci_ledger_without_writing_success(self):
+        with patch.object(sys, 'argv', ['success.py', 'ci-preflight']), \
+                patch.dict(ledger.os.environ, {'BUILD_NUMBER': '8'}), \
+                patch.object(ledger, 'require_mount') as mount, \
+                patch.object(ledger, 'ROOT', self.ci), patch.object(ledger, 'OUT', self.ci), \
+                patch.object(ledger, 'update', wraps=ledger.update) as update:
+            ledger.main()
+        mount.assert_called_once_with()
+        update.assert_called_once_with(self.ci, 'ci', 8, {})
+        self.assertFalse((self.ci / 'success.json').exists())
+        self.assertFalse((self.ci / 'deployment.jsonl').exists())
+
     def test_agent_and_job_boundaries(self):
         volumes = list(yaml.safe_load_all((DISPATCH / 'success-volumes.yaml').read_bytes()))
         claims = {v['metadata']['name'] for v in volumes if v['kind'] == 'PersistentVolumeClaim'}
         self.assertEqual(claims, {'team5-ci-success', 'team5-cd-success'})
         self.assertEqual(len({v['spec']['local']['path'] for v in volumes if v['kind'] == 'PersistentVolume'}), 2)
-        pod = yaml.safe_load((DISPATCH / 'cd-agent.yaml').read_bytes())['spec']
-        self.assertFalse(pod['automountServiceAccountToken'])
-        self.assertEqual(pod['volumes'][0]['persistentVolumeClaim']['claimName'], 'team5-cd-success')
+        for template, claim in [('ci-success-agent.yaml', 'team5-ci-success'),
+                                ('cd-agent.yaml', 'team5-cd-success')]:
+            pod = yaml.safe_load((DISPATCH / template).read_bytes())['spec']
+            self.assertFalse(pod['automountServiceAccountToken'])
+            volumes = {v['name']: v['persistentVolumeClaim']['claimName'] for v in pod['volumes']}
+            python, = [c for c in pod['containers'] if c['name'] == 'python']
+            mount, = [m for m in python['volumeMounts'] if m['mountPath'] == str(ledger.ROOT.as_posix())]
+            self.assertEqual(volumes[mount['name']], claim)
+            jnlp, = [c for c in pod['containers'] if c['name'] == 'jnlp']
+            self.assertNotIn('volumeMounts', jnlp)
         ci = (DISPATCH / 'Jenkinsfile').read_text(encoding='utf8')
         cd = (DISPATCH.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
-        self.assertLess(ci.index('operator_ci.py collect'), ci.index('success.py ci'))
-        self.assertLess(ci.index('success.py ci'), ci.index("build job: 'team5-cd'"))
+        self.assertEqual(ci.count("yaml: pods['dispatcher/ci-success-agent']"), 2)
+        self.assertLess(ci.index('success.py ci-preflight'), ci.index('publish.sh'))
+        self.assertLess(ci.index('operator_ci.py collect'), ci.index("success.py ci'"))
+        self.assertLess(ci.index("success.py ci'"), ci.index("build job: 'team5-cd'"))
         self.assertLess(cd.index('success.py preflight'), cd.index('rollout.py'))
         self.assertLess(cd.index('rollout.py'), cd.index('success.py cd'))
