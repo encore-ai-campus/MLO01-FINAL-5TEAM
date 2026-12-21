@@ -224,6 +224,47 @@ class Success(unittest.TestCase):
         self.assertFalse((self.ci / 'success.json').exists())
         self.assertFalse((self.ci / 'deployment.jsonl').exists())
 
+    def test_deferred_work_never_advances_success_or_clears_other_targets(self):
+        old = ledger.update(self.ci, 'ci', 1, ledger.published(self.candidate))
+        path = self.ci / 'success.json'
+        deferred = {'frontend': dict(role='web', commit='f'*40), 'backend': dict(role='api', commit='f'*40)}
+        queued = ledger.update(self.ci, 'ci', 2, {}, deferred=deferred)
+        self.assertEqual(old['services'], queued['services'])
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            ledger.update(self.ci, 'ci', 2, {})
+        with self.assertRaisesRegex(ValueError, 'CI publication queue'):
+            ledger.update(self.cd, 'cd', 1, {}, deferred=deferred)
+        with self.assertRaisesRegex(ValueError, 'Invalid unpublished'):
+            ledger.update(self.ci, 'ci', 3, {}, deferred={'frontend': dict(role='web', commit='short')})
+        api = ledger.published(receipt('backend', sha='e'*40))
+        with self.assertRaisesRegex(ValueError, 'Wrong image role'):
+            ledger.update(self.ci, 'ci', 3, {'frontend': api['backend']})
+        with patch.object(ledger.os, 'replace', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            ledger.update(self.ci, 'ci', 3, api)
+        self.assertEqual(ledger.read(path, 'ci'), queued)
+        self.assertEqual(ledger.update(self.ci, 'ci', 3, {}), queued)
+        updated = ledger.update(self.ci, 'ci', 3, api)
+        self.assertEqual(set(updated['unpublished']), {'frontend'})
+        self.assertEqual(updated['services']['frontend'], old['services']['frontend'])
+        self.assertFalse((self.cd / 'success.json').exists())
+
+    def test_publication_ledger_is_read_only_during_planning(self):
+        pod = yaml.safe_load((DISPATCH / 'plan-ledger-agent.yaml').read_bytes())['spec']
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual(pod['volumes'], [dict(name='success', persistentVolumeClaim=dict(
+            claimName='team5-ci-success', readOnly=True))])
+        mounts = {c['name']: c.get('volumeMounts', []) for c in pod['containers']}
+        self.assertEqual(mounts, dict(jnlp=[], python=[dict(name='success', mountPath=ledger.ROOT.as_posix(),
+                                                            readOnly=True)]))
+        self.assertNotIn('volumes', yaml.safe_load((DISPATCH / 'plan-agent.yaml').read_bytes())['spec'])
+        job = (DISPATCH / 'Jenkinsfile').read_text(encoding='utf8')
+        self.assertIn("CI_RESUME_PUBLICATION = trusted && env.CI_PUBLISH_ENABLED == 'true'", job)
+        self.assertIn('if [ "$CI_RESUME_PUBLICATION" = true ]; then set -- "$@" --resume-unpublished', job)
+        self.assertIn("if (publish || (trusted && mode == 'normal' && builds))", job)
+        self.assertLess(job.index('if (verified.size()'), job.index('success.py ci-defer'))
+        self.assertLess(job.index('if (!publish)'), job.index('success.py ci-defer'))
+        self.assertLess(job.index('return', job.index('success.py ci-defer')), job.index('ci.py collect'))
+
     def test_agent_and_job_boundaries(self):
         volumes = list(yaml.safe_load_all((DISPATCH / 'success-volumes.yaml').read_bytes()))
         claims = {v['metadata']['name'] for v in volumes if v['kind'] == 'PersistentVolumeClaim'}

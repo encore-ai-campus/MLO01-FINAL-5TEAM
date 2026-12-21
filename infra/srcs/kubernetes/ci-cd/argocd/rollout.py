@@ -235,6 +235,7 @@ def stream_proof(app, folder):
 
 
 def restore(app, record, owner, folder, revision):
+    need(os.getenv('CD_GITOPS_ENABLED') != 'true', 'direct restore disabled for GitOps')
     admission(owner, release_lock.scopes_for((app,)))
     if app not in SAFE:
         # Explicit, per-application compatibility decision for this exact revision pair.
@@ -279,7 +280,9 @@ def restore(app, record, owner, folder, revision):
     remote(*args, 'wait', app, '--operation', '--health', '--timeout', '300')
     final = json.loads(remote(*args, 'get', app, '--refresh', '-o', 'json'))
     status = final['status']
-    need(final['spec']['source'] == record['source'] and status['health']['status'] == 'Healthy'
+    need(final['spec']['source'] == record['source'] and not final['spec'].get('sources')
+         and final['spec'].get('syncPolicy', {}).get('automated') is None
+         and status['health']['status'] == 'Healthy'
          and status['operationState']['phase'] == 'Succeeded'
          and status['operationState']['syncResult']['revision'] == record['revision'], 'restore revision')
     operator_cd.legacy_guard(sys.modules[__name__], app)
@@ -416,6 +419,21 @@ def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failur
             on_preflight_failure(preflight_failure)
 
 
+def check_direct_apps(plan):
+    """Check all eligible dev apps before entering applying state or acquiring locks."""
+    need('gitops_revision' not in plan, 'direct sync disabled for GitOps candidates')
+    for name, item in plan['applications'].items():
+        if item['action'] not in ('sync', 'guarded'):
+            continue
+        try:
+            app = json.loads(remote('argocd', 'app', 'get', name, '-o', 'json'))
+            release.validate_live(plan, name, app)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            # Do not log SSH output, source overrides or arbitrary cluster data.
+            audit(name, 'direct-preflight-blocked', reason=type(exc).__name__)
+            raise RuntimeError('Check dev source, manual sync and revision for ' + name) from exc
+
+
 def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
     token = os.environ.pop('GITOPS_TOKEN', None)
@@ -432,6 +450,7 @@ def main(candidate):
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')
             return
+        check_direct_apps(plan)
         if os.getenv('CD_MANAGE_PENDING') == 'true':
             import pending_cd
             pending_cd.success.require_mount()

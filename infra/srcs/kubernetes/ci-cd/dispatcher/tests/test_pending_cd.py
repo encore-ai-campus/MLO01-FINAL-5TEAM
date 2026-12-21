@@ -24,7 +24,9 @@ class PendingCD(unittest.TestCase):
         self.plan = release.build_plan(self.candidate, feedback=False)
         self.write(self.out, self.candidate)
         self.now = int(time.time())
-        self.env = {'BUILD_NUMBER': '8', 'CD_RECHECK_ENABLED': 'true', 'CD_APPLY_ENABLED': 'true'}
+        self.env = {'BUILD_NUMBER': '8', 'CD_RECHECK_ENABLED': 'true', 'CD_APPLY_ENABLED': 'true',
+                    'CD_DISCORD_PRIMARY_APPROVER_ID': '12345678901234567',
+                    'CD_DISCORD_GUILD_ID': '42', 'CD_DISCORD_CHANNEL_ID': '43'}
         self.enterContext(patch.dict(pending.os.environ, self.env, clear=True))
         self.local = self.enterContext(patch.object(pending, 'revision', return_value=SHA))
         self.remote = self.enterContext(patch.object(pending, 'dev', return_value=SHA))
@@ -74,7 +76,7 @@ class PendingCD(unittest.TestCase):
         pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'true'
         self.register()
         _, binding = pending.discord_approval.load_request(self.out)
-        approval = dict(**binding, decision='approve', build='8', user='1',
+        approval = dict(**binding, decision='approve', build='8', user_id=12345678901234567, guild_id=42, channel_id=43,
                         time=datetime.fromtimestamp(self.now - 2, timezone.utc).isoformat())
         pending.atomic_write(self.out / 'discord-approval.json', approval)
         self.audit(self.out, 'gitops-baseline-changed', 'deferred')
@@ -417,7 +419,8 @@ class PendingCD(unittest.TestCase):
         folder = self.out
         _, binding = pending.discord_approval.load_request(folder)
         timestamp = datetime.fromtimestamp(self.now - 2, timezone.utc).isoformat()
-        original = dict(**binding, decision='approve', build='8', time=timestamp, user='1')
+        original = dict(**binding, decision='approve', build='8', time=timestamp,
+                        user_id=12345678901234567, guild_id=42, channel_id=43)
         pending.atomic_write(folder / 'discord-approval.json', original)
         pending.save(self.root, folder, self.now)
         out = self.load_new()
@@ -445,7 +448,10 @@ class PendingCD(unittest.TestCase):
         pending.atomic_write(self.out / 'discord-approval.json', dict(**binding, decision='reject', build='8'))
         with self.assertRaisesRegex(ValueError, 'approval'):
             pending.save(self.root, self.out, self.now)
+        stored = self.root / pending.PENDING
+        pending.atomic_write(stored, dict(pending.read(stored), approval={'old': True}))
         pending.rejected(self.root, self.out, self.now)
+        self.assertNotIn('approval', pending.read(stored))
         self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
         self.assertEqual(pending.take(self.root, self.workspace('rejected'), self.now + 300), 3)
 

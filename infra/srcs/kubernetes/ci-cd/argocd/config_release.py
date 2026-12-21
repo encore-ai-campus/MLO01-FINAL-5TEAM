@@ -43,6 +43,8 @@ def promote(repo, folder, out, token):
     if "cloudflared" in apps:
         main.require(json.loads(os.getenv("CD_RECOVERY_PAIRS", "{}")).get("cloudflared") == [proposal, base],
                      "missing tunnel rollback compatibility")
+    for app in apps:
+        main.check_app(cd, app, base)
     main.require(policy_checks.enforce(cd, plan) == "ALLOW", "configuration policy blocked")
     # Keep the approved tree, but only one parent for exact recovery, even after multiple edits.
     tree = main.git(repo, "rev-parse", proposal + "^{tree}")
@@ -53,7 +55,7 @@ def promote(repo, folder, out, token):
     cd.audit("batch", "config-plan", base=base, proposal=proposal, gitops=revision, source=dev)
 
     def locked():
-        main.publish(cd, folder, repo, token, apps, plan, plan, revision,
+        main.publish(cd, folder, repo, token, apps, plan, revision,
                      config_guard=lambda: authorize(repo, plan, out, token))
 
     cd.apply(None, folder, dev, plan, gitops=locked)

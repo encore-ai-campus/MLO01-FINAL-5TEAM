@@ -158,6 +158,15 @@ class ConfigRelease(unittest.TestCase):
         self.assertEqual(main.external_refs.guard.call_args.args[-1], self.proposal)
         self.assertEqual(cd.swap.call_count, 2)
 
+    def test_wrong_argo_source_blocks_config_before_lock(self):
+        self.approve()
+        main.check_app.side_effect = RuntimeError("unexpected source")
+        with self.assertRaisesRegex(RuntimeError, "unexpected source"):
+            self.run_release()
+        main.check_app.assert_called_once_with(cd, "frontend", self.base)
+        cd.swap.assert_not_called()
+        self.assertFalse(self.pushes)
+
     def test_policy_wait(self):
         self.approve()
         main.policy_checks.enforce.side_effect = main.policy_checks.Deferred("busy")

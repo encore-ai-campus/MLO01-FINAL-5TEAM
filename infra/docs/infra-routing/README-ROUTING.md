@@ -7,6 +7,8 @@
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
 | GitOps main 전환 | [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/gitops-main.yaml.md) |
+| GitOps 저장소 연결과 앱별 전환 | [gitops_cutover.py](../../srcs/kubernetes/ci-cd/argocd/gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_cutover.py.md) |
+| GitOps 전환 검사 | [test_gitops_cutover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py.md) |
 | GitOps 배포 변경안 | [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops.py.md) |
 | GitOps 변경안 회귀 검사 | [test_gitops.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops.py.md) |
 | 중지된 SparkApplication 이미지 준비 | [operator_cd.py](../../srcs/kubernetes/ci-cd/argocd/operator_cd.py) | [입력과 동작](kubernetes/ci-cd/argocd/operator_cd.py.md) |
@@ -330,6 +332,7 @@
 | [kubernetes/ci-cd/dispatcher/detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/detect_changes.py.md) |
 | [kubernetes/ci-cd/dispatcher/batch-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/batch-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/batch-agent.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/plan-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/plan-agent.yaml.md) |
+| [kubernetes/ci-cd/dispatcher/plan-ledger-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/plan-ledger-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/plan-ledger-agent.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/publish.sh](../../srcs/kubernetes/ci-cd/dispatcher/publish.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/publish.sh.md) |
 | [kubernetes/ci-cd/dispatcher/pull-model-base.sh](../../srcs/kubernetes/ci-cd/dispatcher/pull-model-base.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/pull-model-base.sh.md) |
 | [kubernetes/ci-cd/dispatcher/README.md](../../srcs/kubernetes/ci-cd/dispatcher/README.md) | [입력과 참조](kubernetes/ci-cd/dispatcher/README.md.md) |

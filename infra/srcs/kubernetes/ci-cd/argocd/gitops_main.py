@@ -19,8 +19,8 @@ import release
 import stream_guard
 import worker_drain
 
-URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
-PATHS = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
+URL = release.GITOPS_URL
+PATHS = release.GITOPS_PATHS
 FILES = {'airflow': 'components.yaml', 'mlflow': 'components.yaml',
          'airflow-worker-release': 'worker-release.yaml', 'spark-nov-full': 'decision.yaml',
          'redis-recovery-watcher': 'recovery-watcher.yaml'}
@@ -138,8 +138,7 @@ def authorize(plan):
                 'CD_DISCORD_APPROVAL_ENABLED', 'CD_MANAGE_PENDING', 'CD_RECHECK_ENABLED')),
             'GitOps requires approval and pending checks')
     out = discord_approval.OUT
-    discord_approval.verify(out)
-    require(discord_approval.load_request(out)[0] == plan, 'approval plan changed')
+    require(discord_approval.verify(out) == plan, 'approval plan changed')
     try:
         pending_cd.verify(out, int(time.time()))
     except ValueError:
@@ -150,20 +149,15 @@ def authorize(plan):
 
 def check_app(cd, app, revision, wait=False, *, recovering_from=None):
     deadline = time.monotonic() + (300 if wait else 0)
+    refresh = ('--refresh',) if wait or recovering_from is not None else ()
     while True:
-        obj = json.loads(cd.remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
-        spec, status = obj['spec'], obj['status']
-        policy = spec.get('syncPolicy', {})
-        auto = policy.get('automated')
-        require(obj['metadata']['name'] == app and not obj['metadata'].get('deletionTimestamp')
-                and spec['project'] == 'default' and not spec.get('sources')
-                and spec['source'] == dict(repoURL=URL, targetRevision='main',
-                                           path='apps/' + PATHS.get(app, app))
-                and spec['destination'] == dict(server='https://kubernetes.default.svc', namespace='default')
-                and isinstance(auto, dict) and auto.get('enabled') is not False
-                and not auto.get('prune') and not auto.get('selfHeal')
-                and 'FailOnSharedResource=true' in policy.get('syncOptions', []),
-                'GitOps Application not ready for cutover: ' + app)
+        # An initial check can encounter an app still following dev with automatic pruning.
+        obj = json.loads(cd.remote('argocd', 'app', 'get', app, *refresh, '-o', 'json'))
+        status = obj['status']
+        try:
+            release.gitops_source(obj, app)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         identity = obj['metadata']['uid']
         if recovering_from is not None:
             require(status["sync"]["revision"] in (revision, recovering_from), "unexpected Argo revision")
@@ -261,16 +255,14 @@ def prepare(cd, folder, plan, token):
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
-    # Web capacity checks must render GitOps main, never the dev source SHA.
-    checks = dict(plan, commit=base)
-    require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy did not allow promotion')
+    require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
     revision = commit(repo, apps, plan['commit'])
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
     pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
 
     def locked():
-        publish(cd, folder, repo, token, apps, plan, checks, revision)
+        publish(cd, folder, repo, token, apps, plan, revision)
 
     def review(reason):
         pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
@@ -354,8 +346,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-restored', gitops=rollback)
 
 
-def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_guard=None):
-    base = plan['gitops_revision'] if config_guard else checks['commit']
+def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
+    base = plan['gitops_revision']
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baselines = {}
     prior, identities = {}, {}
@@ -385,7 +377,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
                         if other not in (app, 'feedback-bronze-1216'):
                             stream_guard.same_input(previous, baselines[app])
         cd.admission(folder.name, cd.release_lock.scopes_for(apps))
-        require(policy_checks.enforce(cd, checks) == 'ALLOW', 'policy changed')
+        require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy changed')
         for app in sorted(workers):
             worker_drain.verify(cd, folder, app)
     external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,

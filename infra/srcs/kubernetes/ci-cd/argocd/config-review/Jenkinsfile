@@ -1,13 +1,8 @@
 // Trusted dev only. A dedicated ephemeral agent has git, kubectl and Python 3.12
 // with SSH and dispatcher/requirements.txt and requirements-discord.txt. Bind deploy keys after approval.
 def fetchReviewRefs() {
-    withCredentials([gitUsernamePassword(credentialsId: 'team5-gitops-main-read', gitToolName: 'Default')]) {
-        sh '''
-            set -eu
-            git -C .review.git fetch --no-tags https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git \
-                +refs/heads/main:refs/remotes/origin/main \
-                +refs/heads/config-review:refs/remotes/origin/config-review
-        '''
+    withCredentials([string(credentialsId: 'team5-gitops-main-read-https', variable: 'GITOPS_READ_TOKEN')]) {
+        sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py read-review'
     }
 }
 
@@ -65,11 +60,12 @@ pipeline {
                         error('Only manual or SCM config jobs may publish.')
                     }
                     int status
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls'
                     withCredentials([
                         string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'),
-                        sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
                                           keyFileVariable: 'ARGO_SSH_KEY'),
-                        file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                        file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
                     ]) {
                         status = sh(returnStatus: true, script:
                             'python3 -B infra/srcs/kubernetes/ci-cd/argocd/config_release.py')

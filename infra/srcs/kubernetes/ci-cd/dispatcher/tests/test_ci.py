@@ -1,4 +1,6 @@
 """Exercise the dispatcher offline, including a stand-in for the Docker CLI."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,11 +14,156 @@ import yaml
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import checks
 import ci
+import detect_changes
+import success
 from checks import validate_files
 
 SHA = '1234567890' * 4
 DIGEST = 'sha256:' + 'b' * 64
+
+
+class PlanTools(unittest.TestCase):
+    def test_live_cd_settings_do_not_select_offline_test_mode(self):
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true', CD_APPLY_ENABLED='true',
+                        REDEPLOY_SERVICE='frontend', PYTHONPATH='fixture'), \
+                patch('checks.subprocess.run') as run:
+            checks.python('-m', 'unittest', 'discover')
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['PYTHONPATH'], 'fixture')
+            self.assertFalse(set(env) & {'CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED', 'REDEPLOY_SERVICE'})
+            self.assertEqual(os.environ['CD_GITOPS_ENABLED'], 'true')
+            checks.python('verify.py')
+            self.assertIsNone(run.call_args.kwargs['env'])
+
+    def test_both_control_files_are_bound_to_the_trusted_job_review(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)), \
+                patch.dict(os.environ, CD_ARGOCD_REVIEWED_SHA256=''), \
+                patch.object(sys, 'argv', ['ci.py', 'check-controls']):
+            files = [ci.ROOT / name for name in ci.CONTROL_FILES]
+            files[0].parent.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'Missing'):
+                ci.main()
+            for file in files:
+                file.write_bytes(b'kind: fixture\n')
+            with self.assertRaises(SystemExit) as held:
+                ci.main()
+            self.assertEqual(held.exception.code, 3)
+            os.environ['CD_ARGOCD_REVIEWED_SHA256'] = ci.control_review(ci.ROOT)['sha256']
+            for file in files:
+                file.write_bytes(b'kind: fixture\r\n')
+                ci.main()
+                file.write_bytes(b'kind: changed\n')
+                with self.assertRaises(SystemExit) as held:
+                    ci.main()
+                self.assertEqual(held.exception.code, 3)
+                file.write_bytes(b'kind: fixture\n')
+
+    def test_control_review_precedes_approval_and_gitops_write(self):
+        cd = (HERE.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(cd.index("pending + ' prepare'"), cd.index('ci.py check-controls'))
+        self.assertLess(cd.index('ci.py check-controls'), cd.index('candidateReady = true'))
+        self.assertLess(cd.index('candidateReady = true'), cd.index('discord_approval.py request'))
+        self.assertLess(cd.index('discord_approval.py" verify'), cd.rindex('ci.py check-controls'))
+        self.assertLess(cd.rindex('ci.py check-controls'), cd.index('withCredentials(bindings)'))
+        config = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(config.index('ci.py check-controls'), config.index('team5-gitops-main-write'))
+
+    def test_gitops_and_deploy_credential_bindings(self):
+        ci_job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
+        deploy = (HERE.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
+        review = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        for job, action in ((ci_job, 'read-main'), (review, 'read-review')):
+            self.assertIn("string(credentialsId: 'team5-gitops-main-read-https', variable: 'GITOPS_READ_TOKEN')", job)
+            self.assertIn(f"dispatcher/ci.py {action}'", job)
+            self.assertNotIn('$GITOPS_READ_TOKEN', job)
+        self.assertLess(ci_job.index("if (!trusted)"), ci_job.index("ci.py read-main"))
+        for binding in ("sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh'",
+                        "file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS'",
+                        "string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'"):
+            self.assertNotIn(binding.split("'")[1], ci_job)
+            for job in (deploy, review):
+                self.assertEqual(job.count(binding), 1)
+                self.assertLess(job.index('ci.py check-controls'), job.index(binding))
+
+    def test_private_gitops_reads_are_scoped_and_redacted(self):
+        token = 'offline-fixture-only'
+        with patch.dict(os.environ, GIT_TRACE='1', GITOPS_TOKEN='unrelated'), patch('ci.subprocess.run') as run:
+            os.environ.pop('GITOPS_READ_TOKEN', None)
+            with self.assertRaisesRegex(ValueError, 'credential'):
+                ci.fetch_gitops('read-main')
+            run.assert_not_called()
+            for action in ('read-main', 'read-review'):
+                os.environ['GITOPS_READ_TOKEN'] = token
+                run.return_value.returncode = 0
+                with patch.object(sys, 'argv', ['ci.py', action]):
+                    ci.main()
+                cmd, args = run.call_args.args[0], run.call_args.kwargs
+                self.assertNotIn(token, str(cmd))
+                self.assertNotIn('GITOPS_READ_TOKEN', os.environ)
+                self.assertEqual(args['env']['GITOPS_READ_TOKEN'], token)
+                self.assertFalse(set(args['env']) & {'GIT_TRACE', 'GITOPS_TOKEN'})
+                self.assertTrue(args['capture_output'])
+                self.assertIn('http.followRedirects=false', cmd)
+                self.assertIn(ci.GITOPS_URL, cmd)
+                if action == 'read-main':
+                    self.assertEqual(cmd[-3:], ['main', ci.GITOPS_URL, '.ci-gitops'])
+                else:
+                    self.assertEqual(cmd[-2:], ['+refs/heads/main:refs/remotes/origin/main',
+                                                '+refs/heads/config-review:refs/remotes/origin/config-review'])
+            run.return_value.returncode = 128
+            run.return_value.stderr = token.encode()
+            os.environ['GITOPS_READ_TOKEN'] = token
+            with self.assertRaisesRegex(ValueError, 'GitOps read failed') as error:
+                ci.fetch_gitops('read-main')
+            self.assertNotIn(token, str(error.exception))
+
+    def test_client_checksum_before_execution(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'platform', 'linux'), \
+                patch('checks.platform.machine', return_value='x86_64'), \
+                patch('checks.subprocess.run') as download:
+            binary = Path(folder) / 'kubectl'
+            binary.write_bytes(b'corrupt')
+            with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+                checks.install_kubectl(folder)
+            download.assert_called_once()
+            command = download.call_args.args[0]
+            self.assertEqual(command[-1], f'https://dl.k8s.io/release/{checks.KUBECTL_VERSION}/bin/linux/amd64/kubectl')
+            self.assertEqual(command[command.index('--output') + 1], binary)
+            binary.write_bytes(b'fixture')
+            with patch.dict(checks.KUBECTL_SHA256, amd64=hashlib.sha256(b'fixture').hexdigest()):
+                checks.install_kubectl(folder)
+            if os.name == 'posix':
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
+
+    def test_manifest_only_prepares_client_but_empty_plan_does_not(self):
+        plan = {'ci': {'checks': [], 'validate_manifests': []}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py', '--install-kubectl']), patch.dict(os.environ), \
+                patch.object(Path, 'read_text', side_effect=lambda **kw: json.dumps(plan)), \
+                patch('checks.install_kubectl') as install, patch('checks.shutil.which') as which, \
+                patch('checks.subprocess.run') as execute, patch('checks.run_suites') as suites:
+            checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
+            plan['ci']['validate_manifests'] = ['frontend']
+            which.return_value = '/tools/kubectl'
+            checks.main()
+            install.assert_called_once()
+            which.assert_called_once_with('kubectl', path=install.call_args.args[0])
+            self.assertEqual(os.environ['PATH'].split(os.pathsep)[0], install.call_args.args[0])
+            execute.assert_called_once_with(['/tools/kubectl', 'version', '--client'], check=True)
+            suites.assert_called_once_with(set())
+
+    def test_missing_local_client_fails_before_suites_without_download(self):
+        plan = {'ci': {'checks': ['frontend']}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py']), patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value=None), patch('checks.install_kubectl') as install, \
+                patch('checks.run_suites') as suites:
+            with self.assertRaisesRegex(SystemExit, 'kubectl not found'):
+                checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
 
 
 class Plans(unittest.TestCase):
@@ -104,8 +251,20 @@ class Plans(unittest.TestCase):
                 plan['cd_candidates']['manifests'] = ['frontend']
                 with self.assertRaisesRegex(ValueError, 'Unexpected'):
                     ci.candidate(plan, {'frontend': DIGEST}, True)
-        for path in ('airflow/dags/example.py', 'ci-cd/jenkins.yaml'):
-            plan = detect_plan(['web/store/cart.py', prefix + path], rules)
+        for changes in ([], ['web/store/cart.py']):
+            plan = detect_plan([*ci.CONTROL_FILES, *changes], rules)
+            tags = {'frontend': f'{ci.REPO}:web-sha-{head[:7]}'} if changes else {}
+            plan.update(head=head, base=self.base, tags=tags)
+            ci.gitops_plan(plan, self.repo)
+            self.assertEqual(plan['gitops_control_review']['changed'], sorted(ci.CONTROL_FILES))
+            self.assertEqual(plan['ci']['validate_manifests'], ['argocd'])
+            self.assertEqual(plan['gitops_manual_review'], [])
+            result = ci.candidate(plan, dict.fromkeys(tags, DIGEST), True)
+            self.assertEqual(result['manifests'], [])
+            self.assertEqual(set(result['images']), {'web'} if changes else set())
+            self.assertNotIn('gitops_control_review', result)
+        for path in ('airflow/dags/example.py', 'ci-cd/jenkins.yaml', 'ci-cd/argocd/apps/backend.yaml'):
+            plan = detect_plan(['web/store/cart.py', prefix + path, *ci.CONTROL_FILES], rules)
             plan['tags'] = {'frontend': 'web'}
             with self.assertRaisesRegex(ValueError, 'Separate'):
                 ci.gitops_plan(plan, self.repo)
@@ -140,6 +299,70 @@ class Plans(unittest.TestCase):
         self.assertEqual(release['commit'], head)
         self.assertEqual(release['images']['api']['targets'], ['backend'])
         self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
+
+    def test_two_check_only_builds_resume_at_latest_head_then_clear_after_publication(self):
+        ledger = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(ledger)
+        first = self.commit('web/store/cart.py')
+        second = self.commit('web/recommendation_api/main.py')
+        head = self.commit('mlops/replay_training.py')
+        for number, before, rev in [(1, self.base, first), (2, first, second)]:
+            self.git('checkout', '--detach', rev)
+            plan = ci.prepare(self.repo, before, rev)
+            self.assertEqual(len(plan['tags']), 1)
+            (root / 'plan.json').write_text(json.dumps(plan), encoding='utf8')
+            with patch.object(success, 'ROOT', root), patch.object(success, 'OUT', root), \
+                    patch.object(success, 'require_mount'), patch.object(sys, 'argv', ['success.py', 'ci-defer']), \
+                    patch.dict(os.environ, CI_REVISION=rev, BUILD_NUMBER=str(number)):
+                success.main()
+            self.assertFalse((root / 'candidate.json').exists())
+            self.assertFalse((root / 'ci-success.json').exists())
+        pending = json.loads((root / 'ci-unpublished.json').read_bytes())
+        self.assertEqual(set(pending), {'frontend', 'cart-worker', 'backend'})
+        self.assertEqual(success.read(root / 'success.json', 'ci')['services'], {})
+        self.assertFalse(success.undeployed(root, root / 'cd', head, set())['images'])
+        self.git('checkout', '--detach', head)
+        out = root / 'new'
+        with patch.object(ci, 'ROOT', self.repo), patch.object(ci, 'OUT', out), \
+                patch.object(success, 'ROOT', root), patch.object(success, 'require_mount') as mount, \
+                patch.object(sys, 'argv', ['ci.py', 'plan', '--base', second, '--head', head, '--resume-unpublished']):
+            ci.main()
+            mount.assert_called_once_with()
+        resumed = json.loads((out / 'plan.json').read_bytes())
+        self.assertEqual(resumed['resumed_publications'], pending)
+        self.assertEqual(set(resumed['tags']), {'frontend', 'backend', 'ml'})
+        self.assertEqual(set(resumed['ci']['checks']), {'frontend', 'backend', 'ml'})
+        self.assertEqual(set(resumed['model_pair']), {'backend', 'ml'})
+        self.assertEqual(resumed['tags']['frontend'], f'{ci.REPO}:web-sha-{head[:7]}')
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            ci.candidate(resumed, {'frontend': DIGEST}, True)
+        self.assertEqual(success.read(root / 'success.json', 'ci')['unpublished'], pending)
+        candidate = ci.candidate(resumed, dict.fromkeys(resumed['tags'], DIGEST), True)
+        data = success.update(root, 'ci', 3, success.published(candidate))
+        self.assertEqual(data['unpublished'], {})
+        self.assertTrue(all(item['commit'] == head for item in data['services'].values()))
+        self.assertEqual(ci.prepare(self.repo, head, head, unpublished=data['unpublished'])['tags'], {})
+
+    def test_publication_backlog_on_unchanged_source_preserves_carry_and_review(self):
+        pending = {'frontend': dict(role='web', commit=self.base, build=1)}
+        head = self.commit('docs/next.md')
+        carry = dict(commit=head, images={'api': ['backend'], 'web': ['frontend']}, manifests=[],
+                     published={role: f'{ci.REPO}:{role}-sha-{head[:7]}@{DIGEST}' for role in ('api', 'web')})
+        for base in (self.base, head):
+            result = ci.prepare(self.repo, base, head, carry=carry, unpublished=pending)
+            self.assertEqual(result['ci']['builds'], {'backend': 'api', 'frontend': 'web'})
+            self.assertEqual(result['reused'], {'backend': carry['published']['api']})
+        invalid = {'feedback-bronze-1216': dict(role='spark-stream', commit=self.base, build=1)}
+        with self.assertRaisesRegex(ValueError, 'Pending image targets'):
+            ci.prepare(self.repo, self.base, head, unpublished=invalid)
+        unknown = self.commit('unexpected.file')
+        for base in (head, None):
+            result = ci.prepare(self.repo, base, unknown, unpublished=pending)
+            self.assertTrue(result['review_required'])
+            with self.assertRaisesRegex(ValueError, 'review-only'):
+                ci.candidate(result, {}, True)
+            with self.assertRaisesRegex(ValueError, 'normal plan'):
+                success.deferred_images(result, unknown)
 
 
     def test_carried_roles_are_built_again_on_a_new_commit_and_same_commit_receipts_are_reused(self):
@@ -300,6 +523,7 @@ class Plans(unittest.TestCase):
             self.assertNotIn('argocd-deploy', text)
             self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
         self.assertEqual(text.count('checkout scm'), 1)
+        self.assertEqual(text.count('checks.py --install-kubectl'), 1)
         self.assertIn('GIT_PREVIOUS_SUCCESSFUL_COMMIT', text)
         self.assertIn("mode == 'normal'", text)
         self.assertIn("revision.GIT_BRANCH == 'origin/dev'", text)
@@ -333,7 +557,7 @@ esac
 
 
 class PublishTests(unittest.TestCase):
-    def attempt(self, mode, tag=None, *, tested="tested", check=False):
+    def attempt(self, mode, tag=None, *, tested="tested", check=False, digest=DIGEST):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             fake = root / 'docker'
@@ -344,7 +568,7 @@ class PublishTests(unittest.TestCase):
             result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
                                       'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
                                       'sh publish.sh "$TAG" "$SHA" "$TESTED" ' + ('--check-only' if check else '')], cwd=root,
-                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=DIGEST, TESTED=tested,
+                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=digest, TESTED=tested,
                                              DOCKERHUB_USERNAME='fixture', DOCKERHUB_TOKEN='dummy',
                                              TAG=tag or f'{ci.REPO}:web-sha-{SHA[:7]}'),
                                     capture_output=True, text=True)
@@ -393,6 +617,41 @@ class PublishTests(unittest.TestCase):
         self.assertIn('emptyDir', pod['volumes'][0])
         self.assertIn("pods[kind]", job)
         self.assertEqual(job.count("'dispatcher/batch-agent'"), 2)
+
+    def test_full_batch_receipts_and_success_ledger(self):
+        paths = {'infra/srcs/kubernetes/feedback/deployment.yaml'}
+        plan = detect_changes.plan([], detect_changes.load_rules(), full=True, present=paths)
+        plan.update(head=SHA, base='b' * 40)
+        with patch.object(subprocess, 'check_output', return_value=SHA), \
+                patch.object(detect_changes, 'detect', return_value=plan):
+            plan = ci.prepare(ci.ROOT, plan['base'], SHA, full=True)
+        self.assertEqual(set(plan['tags']), ci.PIPELINES)
+        for tag in plan['tags'].values():
+            result, commands = self.attempt('missing', tag, check=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(commands, ['image', 'image'])
+        receipts = {}
+        for job, tag in plan['tags'].items():
+            digest = 'sha256:' + hashlib.sha256(tag.encode()).hexdigest()
+            result, commands = self.attempt('missing', tag, digest=digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(commands.count('push'), 1)
+            self.assertEqual(result.stdout.strip(), digest)
+            receipts[job] = result.stdout.strip()
+        with self.assertRaises(ValueError):
+            ci.candidate(plan, receipts, False)
+        with self.assertRaises(ValueError):
+            ci.candidate(plan, dict(list(receipts.items())[:-1]), True)
+        candidate = ci.candidate(plan, receipts, True)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            success.update(root, 'ci', 1, success.published(candidate))
+            records = success.read(root / 'success.json', 'ci')['services']
+            self.assertIn('feedback-bronze-1216', records)
+            for job, role in plan['ci']['builds'].items():
+                for target in plan['cd_candidates']['images'][role]:
+                    self.assertEqual(records[target]['digest'], receipts[job])
+                    self.assertEqual(records[target]['commit'], SHA)
 
     def test_dedicated_worker_tag(self):
         result, commands = self.attempt('missing', f'{ci.REPO}:conversion-worker-sha-{SHA[:7]}')

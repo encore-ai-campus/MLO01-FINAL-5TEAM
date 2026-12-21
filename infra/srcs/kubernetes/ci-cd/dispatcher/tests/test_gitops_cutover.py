@@ -1,0 +1,182 @@
+"""Exercise the manual GitOps handover with synthetic snapshots only."""
+import base64
+from copy import deepcopy
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+from test_release import release
+import gitops_cutover as cutover
+
+
+class Cutover(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.targets = cutover.registrations()
+        cls.repo = dict(repo=release.GITOPS_URL, project='default', type='git',
+                        connectionState={'status': 'Successful'})
+        cls.rev = 'b' * 40
+
+    def snapshot(self, manifest):
+        app = deepcopy(manifest)
+        app['metadata'].update(uid='fixture', resourceVersion='82')
+        app['status'] = dict(health={'status': 'Healthy'}, sync=dict(
+            status='Synced', revision=self.rev, comparedTo={'source': deepcopy(app['spec']['source'])}))
+        return app
+
+    def test_repository_generator(self):
+        spec = cutover.repository()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'kustomization.yaml').write_text(yaml.safe_dump(spec))
+            cmd = ['kubectl', 'kustomize', str(root)]
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+            (root / 'read-token').write_bytes(b'offline-test')
+            secret = yaml.safe_load(subprocess.check_output(cmd))
+        self.assertEqual(secret['kind'], 'Secret')
+        self.assertEqual(secret['metadata']['name'], 'team5-gitops-read')
+        self.assertEqual(secret['metadata']['namespace'], 'argocd')
+        self.assertEqual(secret['metadata']['labels']['argocd.argoproj.io/secret-type'], 'repository')
+        data = {k: base64.b64decode(v).decode() for k, v in secret['data'].items()}
+        self.assertEqual(data, dict(password='offline-test', type='git', username='x-access-token',
+                                    url=release.GITOPS_URL, project='default'))
+
+    def test_staged_then_enabled_one_application_at_a_time(self):
+        self.assertEqual(len(self.targets), 14)
+        for name, target in self.targets.items():
+            with self.subTest(name=name):
+                manual = cutover.operation('stage', target, {}, self.repo)
+                self.assertNotIn('automated', manual['spec']['syncPolicy'])
+                self.assertEqual(manual['spec']['source'], target['spec']['source'])
+                with self.assertRaises(ValueError):
+                    cutover.operation('enable', target, {}, self.repo, self.rev)
+                app = self.snapshot(manual)
+                patch = cutover.operation('enable', target, {name: app}, self.repo, self.rev)
+                self.assertEqual([p['op'] for p in patch], ['test', 'test', 'add'])
+                self.assertEqual([p['value'] for p in patch[:2]], ['fixture', '82'])
+                self.assertEqual(patch[-1]['path'], '/spec/syncPolicy/automated')
+                app['spec']['syncPolicy']['automated'] = patch[-1]['value']
+                self.assertEqual(app['spec'], target['spec'])
+                release.gitops_source(app, name)
+
+    def test_source_transition_never_includes_sync(self):
+        name = 'cloudflared'
+        live = self.snapshot(yaml.safe_load(release.application_file(name).read_bytes()))
+        patch = cutover.operation('stage', self.targets[name], {name: live}, self.repo)
+        self.assertEqual([p['path'] for p in patch], ['/metadata/uid', '/metadata/resourceVersion',
+                                                     '/spec/source', '/spec/syncPolicy'])
+        self.assertEqual(patch[2]['value'], self.targets[name]['spec']['source'])
+        self.assertEqual(patch[3]['value'], {'syncOptions': ['FailOnSharedResource=true']})
+        for policy in ({'automated': {}}, {'automated': {'prune': True}},
+                       {'syncOptions': ['RespectIgnoreDifferences=true']}):
+            live['spec']['syncPolicy'] = policy
+            with self.assertRaises(ValueError):
+                cutover.operation('stage', self.targets[name], {name: live}, self.repo)
+        live['spec'].pop('syncPolicy')
+        for key in ('images', 'patches'):
+            live['spec']['source']['kustomize'] = {key: ['private-override']}
+            with self.assertRaisesRegex(ValueError, 'overrides') as err:
+                cutover.operation('stage', self.targets[name], {name: live}, self.repo)
+            self.assertNotIn('private-override', str(err.exception))
+
+    def test_block_unverified_connection_or_status(self):
+        target = self.targets['frontend']
+        for change in [dict(repo='other'), dict(project='other'), dict(insecure=True),
+                       dict(connectionState={'status': 'Failed'}), dict(type='helm')]:
+            with self.assertRaises(ValueError):
+                cutover.operation('stage', target, {}, self.repo | change)
+        manual = cutover.operation('stage', target, {}, self.repo)
+        for key, value in [('operation', {'sync': {}}), ('metadata.ownerReferences', [{}]),
+                           ('metadata.deletionTimestamp', 'now'), ('status.sync.status', 'OutOfSync'),
+                           ('status.health.status', 'Progressing'), ('status.conditions', [{'type': 'ComparisonError'}]),
+                           ('status.sync.revision', 'a'*40), ('status.sync.comparedTo.source', {}),
+                           ('status.operationState', {'phase': 'Running'}), ('spec.ignoreDifferences', [{}]),
+                           ('spec.sources', [{}]), ('spec.destination.namespace', 'other')]:
+            app = self.snapshot(manual)
+            node = app
+            for part in key.split('.')[:-1]:
+                node = node[part]
+            node[key.split('.')[-1]] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                cutover.operation('enable', target, {'frontend': app}, self.repo, self.rev)
+
+    def test_reviewed_legacy_apps_only_transition_to_manual_comparison(self):
+        for name in ('backend', 'frontend', 'feedback-bronze-1216', 'airflow'):
+            target = self.targets[name]
+            live = self.snapshot(yaml.safe_load(release.application_file(name).read_bytes()))
+            spec = live['spec']
+            overrides = spec['source']['kustomize'] = {}
+            if name in ('frontend', 'backend'):
+                overrides['images'] = ['old-image']
+            if name != 'frontend':
+                overrides['patches'] = [{'patch': 'sensitive-fixture'}]
+            if name in ('airflow', 'frontend'):
+                live['status']['sync']['status'] = 'OutOfSync'
+
+            def plan(action, digest=None, revision=self.rev):
+                return cutover.operation(action, target, {name: live}, self.repo, revision, digest)
+
+            if name == 'backend':
+                spec['syncPolicy'] = {'automated': {'enabled': True, 'prune': True}}
+                with self.assertRaises(ValueError):
+                    plan('review')
+                self.assertEqual(plan('pause')[2:], [{'op': 'remove', 'path': '/spec/syncPolicy/automated'}])
+                del spec['syncPolicy']['automated']
+            with self.assertRaises(ValueError):
+                plan('stage')
+            review = plan('review')
+            self.assertNotIn('sensitive-fixture', str(review))
+            digest = review['review_sha256']
+            for token, revision in [(None, self.rev), (digest, 'c'*40)]:
+                with self.assertRaises(ValueError):
+                    plan('reconcile', token, revision)
+            live['status']['resources'] = [{'status': 'OutOfSync'}]
+            with self.assertRaises(ValueError):
+                plan('reconcile', digest)
+            del live['status']['resources']
+            patch = plan('reconcile', digest)
+            self.assertEqual(len(patch), 3)
+            self.assertEqual(patch[2]['path'], '/spec')
+            live['spec'] = manual = patch[2]['value']
+            self.assertNotIn('automated', manual['syncPolicy'])
+            self.assertNotIn('kustomize', manual['source'])
+            self.assertNotIn('ignoreDifferences', manual)
+            self.assertEqual(manual['source']['targetRevision'], self.rev)
+            with self.assertRaises(ValueError):
+                plan('stage')
+            live['status']['sync'].update(status='Synced', comparedTo={'source': deepcopy(manual['source'])})
+            with self.assertRaises(ValueError):
+                plan('enable')
+            self.assertEqual(plan('stage')[2:], [{'op': 'replace', 'path': '/spec/source/targetRevision',
+                                                 'value': 'main'}])
+            manual['source']['targetRevision'] = 'main'
+            with self.assertRaises(ValueError):
+                plan('enable')
+            live['status']['sync']['comparedTo']['source'] = deepcopy(manual['source'])
+            self.assertEqual(plan('enable')[2]['value'], {'prune': False, 'selfHeal': False})
+
+    def test_unknown_or_active_application_cannot_be_reconciled(self):
+        target = self.targets['frontend']
+        for field, value in [('operation', {'sync': {}}), ('spec.project', 'other'),
+                             ('spec.source.targetRevision', 'feature'), ('spec.source.kustomize', {'other': []}),
+                             ('spec.ignoreDifferences', [{}]), ('metadata.ownerReferences', [{}]),
+                             ('status.health', {'status': 'Degraded'})]:
+            app = self.snapshot(yaml.safe_load(release.application_file('frontend').read_bytes()))
+            app['spec']['source']['kustomize'] = {'images': ['old']}
+            node = app
+            for key in field.split('.')[:-1]:
+                node = node[key]
+            node[field.split('.')[-1]] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                cutover.operation('review', target, {'frontend': app}, self.repo, self.rev)
+
+    def test_duplicate_incomplete_or_conflicting_ownership(self):
+        app = self.targets['frontend']
+        for rows, meta in [([app, app], {}), ([], {'continue': 'next'})]:
+            with self.assertRaises(ValueError):
+                cutover.inventory(dict(kind='List', metadata=meta, items=rows))
+        with self.assertRaisesRegex(ValueError, 'spark-ownership'):
+            cutover.operation('stage', self.targets['spark-nov-full'], {'spark-decision': {}}, self.repo)

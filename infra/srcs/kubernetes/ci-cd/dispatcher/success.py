@@ -132,11 +132,43 @@ def dag_receipt(candidate, plan=None, events=None):
     return record
 
 
+def deferred_images(plan, head):
+    """Record verified work only. No tag or digest is a publication receipt here."""
+    require(head == plan['head'] and not plan['review_required'] and not plan['unmapped'],
+            'Expected a normal plan for the current checkout')
+    jobs = plan['ci']['builds']
+    targets = plan['cd_candidates']['images']
+    require(set(jobs) == set(plan['tags']) and set(jobs.values()) == set(targets),
+            'Incomplete image plan')
+    entries = {}
+    for job, role in jobs.items():
+        if job in plan.get('reused', {}):
+            continue
+        require(targets[role], 'Missing service')
+        for name in targets[role]:
+            require(name not in entries, 'Duplicate service')
+            entries[name] = dict(role=role, commit=head)
+    require(entries, 'No unpublished images')
+    return entries
+
+
+def validate_unpublished(entries, phase):
+    require(phase == 'ci' and isinstance(entries, dict), 'Expected a CI publication queue')
+    for name, item in entries.items():
+        require(re.fullmatch('[a-z0-9-]+', name) and isinstance(item, dict)
+                and set(item) == {'role', 'commit', 'build'}
+                and isinstance(item['role'], str) and re.fullmatch('[a-z0-9-]+', item['role'])
+                and isinstance(item['commit'], str) and COMMIT.fullmatch(item['commit'])
+                and type(item['build']) is int and item['build'] > 0, 'Invalid unpublished image')
+
+
 def read(path, phase):
     if not path.exists():
         return {'schema': 1, 'phase': phase, 'services': {}}
     data = json.loads(path.read_bytes())
     require(data['schema'] == 1 and data['phase'] == phase, 'Wrong state volume')
+    if 'unpublished' in data:
+        validate_unpublished(data['unpublished'], phase)
     for entry in data['services'].values():
         require(receipt(entry['commit'], entry['image'])['digest'] == entry['digest']
                 and type(entry['build']) is int and entry['build'] > 0, 'Corrupt success record')
@@ -148,7 +180,7 @@ def read(path, phase):
     return data
 
 
-def update(root, phase, build, changes, dags=None):
+def update(root, phase, build, changes, dags=None, *, deferred=None):
     # Jenkins serializes each job. Lock the read/merge/replace as well on Linux agents.
     path = root / 'success.json'
     with (root / '.lock').open('a') as lock:
@@ -160,15 +192,26 @@ def update(root, phase, build, changes, dags=None):
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
         data = read(path, phase)
         services = data['services']
+        pending = data.get('unpublished', {})
         require(build > max((v['build'] for v in services.values()), default=0)
+                and build > max((v['build'] for v in pending.values()), default=0)
                 and build > data.get('dags', {}).get('build', 0), 'Stale build')
-        if not changes and dags is None:
+        if not changes and dags is None and not deferred:
             return data
+        if deferred:
+            require(not changes and dags is None, 'Cannot mix deferred work and success receipts')
+            pending.update({name: dict(item, build=build) for name, item in deferred.items()})
+            validate_unpublished(pending, phase)
+            data['unpublished'] = pending
         now = datetime.now(timezone.utc).isoformat()
         if dags is not None:
             validate_dags(dags)
             data['dags'] = dict(dags, build=build, time=now)
         for name, record in changes.items():
+            if name in pending:
+                verified = receipt(record['commit'], record['image'], pending[name]['role'])
+                require(verified['digest'] == record['digest'], 'Wrong publication digest')
+                del pending[name]
             services[name] = dict(record, build=build, time=now)
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
             try:
@@ -224,9 +267,9 @@ def require_mount():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('phase', choices=['ci', 'cd', 'ci-preflight', 'preflight'])
+    parser.add_argument('phase', choices=['ci', 'cd', 'ci-preflight', 'ci-defer', 'preflight'])
     args = parser.parse_args()
-    phase = 'ci' if args.phase in ('ci', 'ci-preflight') else 'cd'
+    phase = 'ci' if args.phase in ('ci', 'ci-preflight', 'ci-defer') else 'cd'
     require_mount()
     build = int(os.environ['BUILD_NUMBER'])
     if args.phase in ('ci-preflight', 'preflight'):
@@ -234,6 +277,13 @@ def main():
         if phase == 'cd':
             with (OUT / 'deployment.jsonl').open('x', encoding='utf8'):
                 pass
+        return
+    if args.phase == 'ci-defer':
+        plan = json.loads((OUT / 'plan.json').read_bytes())
+        deferred = deferred_images(plan, os.environ['CI_REVISION'])
+        data = update(ROOT, phase, build, {}, deferred=deferred)
+        (OUT / 'ci-unpublished.json').write_text(
+            json.dumps(data['unpublished'], indent=2, sort_keys=True), encoding='utf8')
         return
     candidate = json.loads((OUT / 'candidate.json').read_bytes())
     if phase == 'ci':

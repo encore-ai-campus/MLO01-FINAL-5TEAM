@@ -1,0 +1,9 @@
+# kubernetes/ci-cd/argocd/gitops_cutover.py
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [gitops_cutover.py](../../../../../srcs/kubernetes/ci-cd/argocd/gitops_cutover.py) |
+| 시그니처 | `def transition(action, current, target, patch, revision, reviewed)` · `<module>` · `def repository()` · `def registrations()` · `def inventory(snapshot)` · `def blockers(current, target)` · `def conflicts(name, apps, target)` · `def operation(action, target, apps, repo, revision=..., reviewed=...)` · `def main()` |
+| 파라미터 | pause, review, reconcile, --reviewed · `repository`, `audit`, `stage`, `enable`, `--app`, `--repo`, `--revision`, 표준 입력의 Application 목록 |
+| 호출 | `release.gitops_preview`, `release.gitops_source`, `release.application_file`, `gitops-main.yaml` |
+| 기능 | 백엔드 자동 동기화 중지안과 기존 네 앱의 검토 해시를 생성하고 검토한 고정 커밋의 수동 비교 후 main 전환을 분리한다. 비밀값이 없는 저장소 등록 구성과 앱별 수동 전환안을 출력한다. 연결 상태와 비교한 커밋, 동기화 및 상태를 검사해 활성화 패치를 만들며 서버에 적용하지 않는다. |

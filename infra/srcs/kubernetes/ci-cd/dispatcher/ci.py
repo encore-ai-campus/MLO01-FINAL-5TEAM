@@ -1,6 +1,8 @@
 """Prepare one pinned checkout and collect image receipts. No deployment access."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +13,29 @@ OUT = Path('.ci-results')
 REPO = 'seonghyeonjo2/final-project'
 PIPELINES = {'conversion-worker', 'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
+CONTROL_FILES = ('infra/srcs/kubernetes/ci-cd/argocd/gitops-main.yaml',
+                 'infra/srcs/kubernetes/ci-cd/argocd/release-lock.yaml')
+
+
+def control_review(root):
+    """Bind the separate infrastructure review to both exact files, including their names."""
+    hashes = {}
+    for name in CONTROL_FILES:
+        file = root / name
+        if file.is_symlink() or not file.is_file() or not file.stat().st_size:
+            raise ValueError('Missing or invalid control manifest: ' + name)
+        # Git stores LF. A Windows review must match a Linux Jenkins checkout.
+        hashes[name] = hashlib.sha256(file.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return dict(files=hashes, sha256=fingerprint)
+
+
+def check_control_review():
+    # The trusted CD job owns this value. Never accept it from an incoming CI candidate.
+    review = control_review(ROOT)
+    print('Argo CD control manifests SHA-256:', review['sha256'])
+    if os.environ.get('CD_ARGOCD_REVIEWED_SHA256') != review['sha256']:
+        raise SystemExit(3)
 
 
 def read_carry(path):
@@ -40,7 +65,7 @@ def reuse_receipts(plan, carry):
     return result
 
 
-def prepare(repo, base, head, full=False, carry=None):
+def prepare(repo, base, head, full=False, carry=None, unpublished=None):
     from detect_changes import detect, load_rules
     if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
         raise ValueError('Use the full checkout and previous successful commit IDs')
@@ -50,7 +75,17 @@ def prepare(repo, base, head, full=False, carry=None):
     rules = load_rules()
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
-    plan = detect(repo, base or None, head, rules, full=full, carry=carry)
+    # Combine targets, not receipts. The detector rechecks optional targets against HEAD.
+    requested = carry
+    if unpublished:
+        images = {role: set(names) for role, names in (carry or {}).get('images', {}).items()}
+        for target, item in unpublished.items():
+            images.setdefault(item['role'], set()).add(target)
+        requested = dict(images={role: sorted(names) for role, names in images.items()},
+                         manifests=(carry or {}).get('manifests', []))
+    plan = detect(repo, base or None, head, rules, full=full, carry=requested)
+    if unpublished:
+        plan['resumed_publications'] = unpublished
     plan['full'] = full
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):
@@ -60,12 +95,42 @@ def prepare(repo, base, head, full=False, carry=None):
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
     if carry is not None:
         plan['reused'] = reuse_receipts(plan, carry)
+        # A deferred role needs a fresh check and publication, even on a CD retry.
+        pending = {item['role'] for item in (unpublished or {}).values()}
+        for job, role in plan['ci']['builds'].items():
+            if role in pending:
+                plan['reused'].pop(job, None)
     return plan
+
+
+GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+
+
+def fetch_gitops(action):
+    """Read only the expected refs. Keep the token out of URLs, arguments and logs."""
+    token = os.environ.pop('GITOPS_READ_TOKEN', '')
+    if not token or any(c.isspace() for c in token):
+        raise ValueError('Invalid GitOps read credential')
+    commands = {
+        'read-main': ['clone', '--no-tags', '--single-branch', '--branch', 'main', GITOPS_URL, '.ci-gitops'],
+        'read-review': ['-C', '.review.git', 'fetch', '--no-tags', GITOPS_URL,
+                        '+refs/heads/main:refs/remotes/origin/main',
+                        '+refs/heads/config-review:refs/remotes/origin/config-review'],
+    }
+    helper = ('!f() { if [ "$1" = get ]; then '
+              'printf "username=x-access-token\\npassword=%s\\n" "$GITOPS_READ_TOKEN"; fi; }; f')
+    env = dict(PATH=os.environ['PATH'], GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_TERMINAL_PROMPT='0', GITOPS_READ_TOKEN=token)
+    result = subprocess.run(['git', '-c', 'credential.helper=', '-c', 'credential.helper=' + helper,
+                             '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=' + os.devnull,
+                             *commands[action]], env=env, capture_output=True, timeout=180)
+    if result.returncode:
+        raise ValueError('GitOps read failed; check repository access and branch names')
 
 
 def gitops_plan(plan, checkout, carry=None):
     import yaml
-    origin = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+    origin = GITOPS_URL
     git = ['git', '-C', str(checkout)]
     revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
     if (not (checkout / '.git').is_dir() or checkout.is_symlink()
@@ -92,10 +157,19 @@ def gitops_plan(plan, checkout, carry=None):
         raise ValueError('Review pending manifest targets before GitOps release')
     rules = load_rules()['manifests']
     changed = set(plan['files']) - set(plan['ignored'])
+    review = control_review(ROOT)
+    review['changed'] = sorted(changed.intersection(CONTROL_FILES))
+    plan['gitops_control_review'] = review
+    if review['changed']:
+        print('Separate Argo CD review:', review)
     validation = {}
     manual = []
     for name in plan['ci']['validate_manifests']:
         files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+        # Only the two reviewed infrastructure files are independent of service CI.
+        # A carried manifest or any other input must still pass the existing checks.
+        if name == 'argocd' and files and set(files) <= set(CONTROL_FILES):
+            continue
         if name == 'airflow':
             prefix = K8S + 'airflow/dags/'
             dag_files = [f for f in files if f.startswith(prefix)]
@@ -220,17 +294,30 @@ def task_release(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'collect'])
-    parser.add_argument('--head', required=True)
+    parser.add_argument('action', choices=['plan', 'collect', 'check-controls', 'read-main', 'read-review'])
+    parser.add_argument('--head')
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--carry', type=Path)
+    parser.add_argument('--resume-unpublished', action='store_true')
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
+    if args.action in ('read-main', 'read-review'):
+        return fetch_gitops(args.action)
+    if args.action == 'check-controls':
+        check_control_review()
+        return
+    if not args.head:
+        parser.error('--head is required for plan and collect')
     if args.action == 'plan':
         carry = read_carry(args.carry) if args.carry is not None else None
-        plan = prepare(ROOT, args.base, args.head, args.full, carry)
+        unpublished = {}
+        if args.resume_unpublished:
+            import success
+            success.require_mount()
+            unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
+        plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished)
         reused = plan.get('reused', {})
         apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
         plan['model_pair'] = model_pair(plan['tags'], apps=apps)
