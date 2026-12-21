@@ -1,0 +1,252 @@
+"""Persistent per-target receipts. CI and CD each own a separate local PVC."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+import dag_bundle
+
+OUT = Path('.ci-results')
+ROOT = Path('/var/lib/team5-success')
+COMMIT = re.compile('[0-9a-f]{40}')
+IMAGE = re.compile(r'seonghyeonjo2/final-project:([a-z0-9-]+)@(sha256:[0-9a-f]{64})')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def receipt(commit, image, role=None):
+    match = IMAGE.fullmatch(image)
+    require(COMMIT.fullmatch(commit) and match, 'Expected full commit and immutable image')
+    if role is not None:
+        tag = commit if role == 'ml-train' else commit[:7]
+        require(match[1] == f'{role}-sha-{tag}', 'Wrong image role or commit')
+    return dict(commit=commit, image=image, digest=match[2])
+
+
+def published(candidate):
+    entries = {}
+    require(candidate['schema'] == 1, 'Unknown candidate')
+    for role, item in candidate['images'].items():
+        record = receipt(candidate['commit'], item['image'], role)
+        require(item['targets'], 'Missing service')
+        for target in item['targets']:
+            require(re.fullmatch('[a-z0-9-]+', target) and target not in entries, 'Invalid service')
+            entries[target] = record
+    return entries
+
+
+def observed(app, state):
+    if 'template' in state:
+        return state['template']
+    name = {'spark': 'spark-decision', 'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}.get(app, app)
+    containers = state[name]
+    if app == 'redis-consumer':
+        require(state['redis-recovery-watcher'] == {'watcher': containers['redis-consumer']},
+                'Redis watcher and consumer differ')
+    if app in ('frontend', 'redis-consumer'):
+        policy_path = Path(__file__).resolve().parents[1] / 'argocd/container-policy.json'
+        policy = json.loads(policy_path.read_bytes())[app]
+        containers = {key: containers[key] for key, rule in policy.items() if rule['image'] == 'release'}
+    images = set(containers.values())
+    require(len(images) == 1, 'Mixed deployed images')
+    return images.pop()
+
+
+def deployed(candidate, plan, events):
+    commit = candidate['commit']
+    require(plan['commit'] == commit, 'Plan mismatch')
+    expected = published(candidate)
+    selected = {app: item for app, item in plan['applications'].items()
+                if item['action'] in ('sync', 'guarded')}
+    if 'redeploy' in candidate:
+        record = candidate['redeploy']
+        expected = {record['target']: record}
+        require(plan.get('redeploy') == record and len(selected) == 1 and not candidate['images']
+                and next(iter(selected.values()))['images'] == {record['target']: record['image']},
+                'Redeployment plan mismatch')
+    if not selected:
+        return {}
+    require(events and events[0]['event'] == 'candidate' and events[0]['revision'] == commit,
+            'Missing rollout start')
+    entries = {}
+    for row in events:
+        require(row['event'] not in ('failed', 'error', 'restored', 'manual-recovery', 'lock-retained'),
+                'Unsuccessful rollout')
+        if row['event'] != 'verified':
+            continue
+        app, state = row['app'], row['state']
+        require(app in selected, 'Unexpected verification')
+        item = selected.pop(app)
+        if app == 'airflow' and item.get('dags') and not item['images']:
+            continue  # DAG approval and hashes are audited separately from image receipts.
+        if app == 'cloudflared':
+            # Public images belong to the manifests and rollout audit, not the CI image ledger.
+            require(not item['images'], 'Unexpected tunnel release image')
+            continue
+        # The scheduler and the training template share one Argo Application.
+        for target, image in (item['images'] or {app: None}).items():
+            actual = state['training']['worker'] if target == 'airflow-worker-release' else observed(app, state)
+            if image is not None:
+                require(image == actual == expected[target]['image'], 'Unexpected deployed digest')
+            # For a configuration-only sync, commit identifies the manifest, not the image source.
+            entries[target] = receipt(commit, actual)
+    require(not selected, 'Incomplete verification')
+    return entries
+
+
+def validate_dags(record):
+    hashes = record['hashes']
+    require(COMMIT.fullmatch(record['commit']) and isinstance(hashes, dict)
+            and set(hashes) == set(dag_bundle.NAMES)
+            and all(isinstance(v, str) and re.fullmatch('[a-f0-9]{64}', v) for v in hashes.values()),
+            'Invalid Airflow DAG receipt')
+
+
+def dag_receipt(candidate, plan=None, events=None):
+    """Call after published/deployed. A held application has no CD receipt."""
+    if 'dags' not in candidate:
+        return None
+    record = dict(commit=candidate['commit'], hashes=candidate['dags'])
+    validate_dags(record)
+    require(COMMIT.fullmatch(candidate.get('gitops_revision', ''))
+            and candidate['manifests'] == ['airflow'] and 'airflow' in candidate['checks']
+            and record['hashes'] == dag_bundle.hashes(Path(__file__).resolve().parents[2] / 'airflow/dags'),
+            'Unverified Airflow DAG candidate')
+    if plan is None:
+        return record
+    item = plan['applications'].get('airflow', {})
+    if item.get('action') not in ('sync', 'guarded'):
+        return None
+    rows = [row for row in events if row.get('app') == 'airflow'
+            and row['event'] in ('dag-projection', 'verified')]
+    require(plan['commit'] == record['commit'] and plan.get('gitops_revision') == candidate['gitops_revision']
+            and item.get('dags') == record['hashes'] and events and events[-1]['event'] == 'release-complete'
+            and [row['event'] for row in rows] == ['dag-projection', 'verified']
+            and rows[0].get('hashes') == record['hashes'], 'Missing verified Airflow DAG projection')
+    return record
+
+
+def read(path, phase):
+    if not path.exists():
+        return {'schema': 1, 'phase': phase, 'services': {}}
+    data = json.loads(path.read_bytes())
+    require(data['schema'] == 1 and data['phase'] == phase, 'Wrong state volume')
+    for entry in data['services'].values():
+        require(receipt(entry['commit'], entry['image'])['digest'] == entry['digest']
+                and type(entry['build']) is int and entry['build'] > 0, 'Corrupt success record')
+    if 'dags' in data:
+        record = data['dags']
+        validate_dags(record)
+        require(type(record['build']) is int and record['build'] > 0
+                and datetime.fromisoformat(record['time']).utcoffset() is not None, 'Corrupt DAG receipt')
+    return data
+
+
+def update(root, phase, build, changes, dags=None):
+    # Jenkins serializes each job. Lock the read/merge/replace as well on Linux agents.
+    path = root / 'success.json'
+    with (root / '.lock').open('a') as lock:
+        if os.name == 'posix':
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        data = read(path, phase)
+        services = data['services']
+        require(build > max((v['build'] for v in services.values()), default=0)
+                and build > data.get('dags', {}).get('build', 0), 'Stale build')
+        if not changes and dags is None:
+            return data
+        now = datetime.now(timezone.utc).isoformat()
+        if dags is not None:
+            validate_dags(dags)
+            data['dags'] = dict(dags, build=build, time=now)
+        for name, record in changes.items():
+            services[name] = dict(record, build=build, time=now)
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+            try:
+                tmp.write(json.dumps(data, sort_keys=True, indent=2).encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        return data
+
+
+def undeployed(ci_root, cd_root, head, excluded):
+    # Build numbers belong to separate jobs. Compare content first, then UTC receipt times.
+    ci = read(ci_root / 'success.json', 'ci')
+    cd = read(cd_root / 'success.json', 'cd')
+    built, deployed = ci['services'], cd['services']
+    manifests = []
+    latest, last = ci.get('dags'), cd.get('dags')
+    if latest and 'airflow' not in excluded and (not last or (
+            latest['hashes'] != last['hashes']
+            and datetime.fromisoformat(latest['time']) > datetime.fromisoformat(last['time']))):
+        # Carry only the target. CI must hash the current dev checkout and obtain fresh approval.
+        manifests.append('airflow')
+    images, published_refs = {}, {}
+    for name, entry in sorted(built.items()):
+        require(re.fullmatch('[a-z0-9-]+', name), 'Invalid service')
+        role = IMAGE.fullmatch(entry['image'])[1].rsplit('-sha-', 1)[0]
+        receipt(entry['commit'], entry['image'], role)
+        if name in excluded:
+            continue
+        previous = deployed.get(name)
+        if previous:
+            if previous['digest'] == entry['digest']:
+                continue
+            times = [datetime.fromisoformat(row['time']) for row in (entry, previous)]
+            require(all(value.utcoffset() is not None for value in times), 'Expected timezone-aware receipts')
+            # A more recent restoration or configuration sync must not be undone.
+            if times[0] <= times[1]:
+                continue
+        images.setdefault(role, []).append(name)
+        if entry['commit'] == head:
+            require(published_refs.setdefault(role, entry['image']) == entry['image'],
+                    'Conflicting CI receipts for the same image')
+    return dict(commit=head, images=images, manifests=manifests, published=published_refs)
+
+
+def require_mount():
+    mounts = Path('/proc/self/mountinfo').read_text().splitlines()
+    require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('phase', choices=['ci', 'cd', 'ci-preflight', 'preflight'])
+    args = parser.parse_args()
+    phase = 'ci' if args.phase in ('ci', 'ci-preflight') else 'cd'
+    require_mount()
+    build = int(os.environ['BUILD_NUMBER'])
+    if args.phase in ('ci-preflight', 'preflight'):
+        update(ROOT, phase, build, {})
+        if phase == 'cd':
+            with (OUT / 'deployment.jsonl').open('x', encoding='utf8'):
+                pass
+        return
+    candidate = json.loads((OUT / 'candidate.json').read_bytes())
+    if phase == 'ci':
+        changes = published(candidate)
+        dags = dag_receipt(candidate)
+    else:
+        plan = json.loads((OUT / 'plan.json').read_bytes())
+        events = [json.loads(line) for line in (OUT / 'deployment.jsonl').read_bytes().splitlines()]
+        changes = deployed(candidate, plan, events)
+        dags = dag_receipt(candidate, plan, events)
+    data = update(ROOT, phase, build, changes, dags)
+    (OUT / (phase + '-success.json')).write_text(json.dumps(data, indent=2, sort_keys=True), encoding='utf8')
+
+
+if __name__ == '__main__':
+    main()

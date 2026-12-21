@@ -1,0 +1,86 @@
+#!/bin/bash
+# standby-slots-sync - keep synchronized_standby_slots on the Patroni PRIMARY equal to the physical slots of
+# the standbys that are streaming from it right now (design D12-2 step 2).
+#   * acts only when this node's Patroni says it is primary (GET /primary == 200), otherwise exits 0
+#   * standby disconnected -> removed; reconnected -> added (CDC waits while it catches up, by design)
+#   * no streaming standby -> empty list (Patroni quorum, strict=false, will not promote anyone then)
+#   * changes via ALTER SYSTEM + pg_reload_conf(); Patroni 4.1.5 neither sets nor overrides this GUC
+# On a standby it instead drops stale copies of our failover slots (see drop_stale).
+# --drain-logical: Patroni postgresql.before_stop hook (see drain_logical).
+# Same script on macOS (launchd, --every 2) and Linux (systemd timer or service); also usable as a Patroni
+# callback (extra arguments "action role scope" are ignored).
+# Connection comes from the environment only:
+#   PATRONI_REST_URL (default http://127.0.0.1:8008), libpq PGHOST PGPORT PGUSER PGPASSFILE/PGPASSWORD
+#   PGDATABASE (default postgres), PSQL (default: psql on PATH)
+#   STALE_SLOT_ALLOW: comma list of our CDC slot names, used by drop_stale and drain_logical
+#   (default below; empty = do nothing)
+set -uo pipefail
+REST="${PATRONI_REST_URL:-http://127.0.0.1:8008}"
+PSQL="${PSQL:-psql}"
+ALLOW="${STALE_SLOT_ALLOW-ads_outbox_slot,ads_e2e_slot,metaverse_outbox_slot}"
+case "$ALLOW" in *[!a-z0-9_,]*) echo "STALE_SLOT_ALLOW: only [a-z0-9_,] allowed" >&2; exit 2 ;; esac
+EVERY=''
+[ "${1:-}" = --every ] && EVERY="${2:-2}"
+
+q() { "$PSQL" -X -A -t -q -v ON_ERROR_STOP=1 -d "${PGDATABASE:-postgres}" -c "$1"; }
+log() { printf '%s standby-slots-sync[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${REST##*:}" "$*"; }
+
+# A logical slot created while this node was primary keeps synced=false after demotion. PostgreSQL's slotsync
+# worker then stops at the first such name ("same name slot ... already exists on the standby") and syncs
+# nothing, while the stale slot pins WAL here and, through hot_standby_feedback, catalog_xmin on the primary
+# (E-R1, 2026-11-04). Drop allow-listed logical slots with failover=t, synced=f, active=f, only in recovery;
+# slotsync recreates them from the current primary. A slot created on a standby cannot have failover=t, so
+# standby-local slots are never touched. Errors are silent (PG down while restarting would log every 2s);
+# a slot that stays synced=f is caught by monitoring instead.
+drop_stale() {
+  local out
+  [ -n "$ALLOW" ] || return 0
+  out="$(q "SELECT string_agg(slot_name, ',') FROM (
+              SELECT slot_name, pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots
+               WHERE pg_catalog.pg_is_in_recovery() AND slot_type = 'logical' AND failover AND NOT synced
+                 AND NOT active AND slot_name = ANY (string_to_array('$ALLOW', ','))) d" 2>/dev/null)" || return 0
+  [ -z "$out" ] || log "dropped stale slot(s) on standby: $out (logical, failover=t, synced=f, active=f)"
+}
+
+# Patroni runs postgresql.before_stop on EVERY stop (4.1.5 Postgresql._do_stop): graceful demote (switchover),
+# immediate demote, Patroni restart and shutdown, and on replicas reinit/rewind/slot copy. On a primary the
+# shutdown checkpoint waits until all logical walsenders have finished. An idle Debezium task notices the
+# shutdown only at its next heartbeat (10 s), and Patroni keeps /primary=200 until the shutdown is over, so
+# HAProxy kept sending writes to a stopping server for 9-13 s (E-R1, 2026-11-04). Terminate the walsenders of
+# allow-listed logical slots first; the consumers reconnect and resume from their own offsets. Only processes
+# that are walsenders (pg_stat_replication) of logical slots, only on a primary: physical walsenders must keep
+# running so the standbys receive the shutdown checkpoint. Bounded (2 s connect, 1 s statement) so it never
+# holds up an immediate stop; it always exits 0, so a failure only means the old behaviour.
+drain_logical() {
+  local out
+  [ -n "$ALLOW" ] || return 0
+  out="$(PGCONNECT_TIMEOUT=2 PGOPTIONS='-c statement_timeout=1000' q "SELECT string_agg(slot_name || '(pid ' || pid || ')', ',') FROM (
+              SELECT s.slot_name, r.pid, pg_catalog.pg_terminate_backend(r.pid)
+                FROM pg_catalog.pg_replication_slots s JOIN pg_catalog.pg_stat_replication r ON r.pid = s.active_pid
+               WHERE NOT pg_catalog.pg_is_in_recovery() AND s.slot_type = 'logical'
+                 AND s.slot_name = ANY (string_to_array('$ALLOW', ','))) d" 2>&1)" \
+    || { log "before_stop: not done (${out//$'\n'/ })"; return 0; }
+  [ -z "$out" ] || log "before_stop: terminated logical walsender(s) $out"
+}
+
+sync_once() {
+  local code want have
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$REST/primary" 2>/dev/null)"
+  [ "$code" = 200 ] || { drop_stale; return 0; }
+  # physical slots whose walsender is in state 'streaming' (catch-up/backup connections are not counted)
+  want="$(q "SELECT coalesce(string_agg(s.slot_name, ',' ORDER BY s.slot_name), '')
+               FROM pg_catalog.pg_replication_slots s
+               JOIN pg_catalog.pg_stat_replication r ON r.pid = s.active_pid
+              WHERE s.slot_type = 'physical' AND r.state = 'streaming'")" || { log "query failed"; return 1; }
+  have="$(q "SHOW synchronized_standby_slots")" || { log "SHOW failed"; return 1; }
+  [ "$want" = "$have" ] && return 0
+  # slot names are restricted by PostgreSQL to [a-z0-9_], so quoting is safe
+  q "ALTER SYSTEM SET synchronized_standby_slots = '$want'" && q "SELECT pg_catalog.pg_reload_conf()" >/dev/null \
+    && log "synchronized_standby_slots: '$have' -> '$want'"
+}
+
+[ "${1:-}" = --drain-logical ] && { drain_logical; exit 0; }
+if [ -z "$EVERY" ]; then sync_once; exit $?; fi
+case "$EVERY" in ''|*[!0-9.]*) echo "usage: standby-slots-sync [--every SECONDS]" >&2; exit 2 ;; esac
+log "started (every ${EVERY}s)"
+while :; do sync_once || true; sleep "$EVERY"; done

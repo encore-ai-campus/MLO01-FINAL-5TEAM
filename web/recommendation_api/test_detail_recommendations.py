@@ -107,6 +107,17 @@ class DetailRecommendationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.neighbors.await_args.args[2], [10])
         self.app.state.read_session_inputs.assert_not_awaited()
 
+    async def test_saturated_personalization_skips_detail_reads_and_preserves_exclusions(self):
+        executor = self.app.state.rank_executor
+        with patch.object(executor, 'max_personalized_inflight', 1), executor.admission():
+            result = await self.result()
+            self.assertEqual(result['fallback_reason'], 'overloaded')
+            self.assertEqual(result['status'], 'unavailable')
+            self.assertEqual(result['recommendations'], [])
+            self.neighbors.assert_not_awaited()
+            self.recovery.assert_not_awaited()
+        self.assertFalse((await self.result())['is_fallback'])
+
     async def test_other_anchor_changes_neighbors_without_changing_browser_context(self):
         self.neighbors.return_value = {12: [(16, .8)]}
         body = await self.result(current_product_id=12)
@@ -142,6 +153,33 @@ class DetailRecommendationTests(unittest.IsolatedAsyncioTestCase):
         body = await self.result()
         self.assertEqual(body['recommendations'], ['11'])
         self.assertFalse(body['is_fallback'])
+
+    async def test_price_filter_precedes_limit_and_preserves_neighbor_order(self):
+        products = [15, 12, 17, 11, 19, 18, 16, 14, 13, 21, 23, 22, 20]
+        self.neighbors.return_value = {10: [(pid, 1 / rank) for rank, pid in enumerate(products, 1)]}
+        self.catalog.return_value = {pid: catalog_card(pid) for pid in products}
+        self.catalog.return_value[10] = catalog_card(10, price=None)
+        self.catalog.return_value[15]['price'] = 0
+        self.catalog.return_value[17]['price'] = None
+        expected = ['12', '11', '19', '18', '16', '14', '13', '21', '23', '22']
+        for limit in (10, 2):
+            with self.subTest(limit=limit):
+                body = await self.result(limit=limit)
+                self.assertEqual(body['recommendations'], expected[:limit])
+                self.assertEqual([row['item_id'] for row in body['items']], expected[:limit])
+                self.assertEqual([row['rank'] for row in body['items']], list(range(1, limit + 1)))
+                self.assertFalse(body['is_fallback'])
+
+    async def test_no_priced_neighbors_returns_empty_without_popularity(self):
+        del self.catalog.return_value[13]['price']
+        for price in (0, None, -1, float('nan'), float('inf'), True, '20'):
+            with self.subTest(price=price):
+                self.catalog.return_value[11]['price'] = price
+                body = await self.result()
+                self.assertEqual(body['recommendations'], [])
+                self.assertEqual(body['items'], [])
+                self.assertFalse(body['is_fallback'])
+                self.assertEqual(body['status'], 'ok')
 
     async def test_only_empty_relation_list_can_use_popularity_with_exclusions(self):
         self.neighbors.return_value = {10: []}
@@ -358,7 +396,25 @@ class DetailDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body['status'], 'unavailable')
         self.assertEqual(body['recommendations'], [])
 
-    async def test_real_sql_nonfinite_prices_remain_valid_json_with_null_price(self):
+    async def test_real_sql_only_latest_price_at_replay_time_counts(self):
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany('INSERT INTO catalog.product_history VALUES (%s,%s,%s,%s,%s,%s,%s,%s)', [
+                (pid, 7, 'electronics.smartphone', 'fixture', price, at, self.run, sequence)
+                for sequence, (pid, price, at) in enumerate([
+                    (211003, 0, AT), (211005, 50, AT - timedelta(seconds=1)), (211005, None, AT)
+                ], 10)])
+        for seconds, expected, prices in (
+                (0, ['211002'], [20.0]),
+                (1, ['211003', '211002', '211004'], [999.0, 20.0, 40.0])):
+            with self.subTest(seconds=seconds):
+                payload = {**self.payload, 'replay_at': (AT + timedelta(seconds=seconds)).isoformat()}
+                status, _, body, _ = await request_detail(self.app, payload)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body['recommendations'], expected)
+                self.assertEqual([row['price'] for row in body['items']], prices)
+                self.assertFalse(body['is_fallback'])
+
+    async def test_real_sql_nonfinite_prices_are_excluded(self):
         for value in ('NaN', 'Infinity', '-Infinity'):
             with self.subTest(price=value):
                 async with self.pool.connection() as conn:
@@ -367,6 +423,6 @@ class DetailDatabaseTests(unittest.IsolatedAsyncioTestCase):
                         (value, self.run, AT))
                 status, _, body, _ = await request_detail(self.app, self.payload)
                 self.assertEqual(status, 200, body)
-                self.assertEqual(body['recommendations'], ['211003', '211002'])
-                self.assertIsNone(body['items'][0]['price'])
+                self.assertEqual(body['recommendations'], ['211002'])
+                self.assertEqual([row['price'] for row in body['items']], [20.0])
                 self.assertFalse(body['is_fallback'])

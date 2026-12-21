@@ -15,11 +15,12 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .catalog_history import cards_for_product_ids
 from .models import CartAction
 from .projection import redis_client
+from .accounts import account_unavailable, realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .views import api_error, cart_db_unavailable, guest_id
 
@@ -50,12 +51,16 @@ end
 local ack = redis.call('HGET', KEYS[1], 'ack')
 if ack or wire ~= ARGV[1] then return {wire, ack} end
 local expires = tonumber(redis.call('HGET', KEYS[1], 'lease_until') or '0')
-if expires > now then return {wire, 'busy'} end
+if expires > now then
+    if redis.call('HGET', KEYS[1], 'owner') == ARGV[2] then return {wire, false} end
+    return {wire, 'busy'}
+end
 redis.call('HSET', KEYS[1], 'owner', ARGV[2], 'lease_until', now + lease)
 if redis.call('PTTL', KEYS[1]) < lease then redis.call('PEXPIRE', KEYS[1], lease) end
 return {wire, false}
 """
 SAVE_ACK = REDIS_NOW_MS + """
+if redis.call('HGET', KEYS[1], 'ack') == ARGV[2] then return ARGV[2] end
 if redis.call('HGET', KEYS[1], 'owner') ~= ARGV[1] then return false end
 if tonumber(redis.call('HGET', KEYS[1], 'lease_until') or '0') <= now then return false end
 redis.call('HSET', KEYS[1], 'ack', ARGV[2])
@@ -157,6 +162,15 @@ def bounded_reads(deadline):
         yield
 
 
+def purchase_eval(store, script, args, deadline):
+    """Only retry an idempotent Redis transition, never the Kafka send itself."""
+    try:
+        return store.eval(script, *args)
+    except (RedisConnectionError, RedisTimeoutError):
+        remaining_seconds(deadline)
+        return store.eval(script, *args)
+
+
 def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
     # Keep the original namespace so a queued view and a new action cannot reuse an ID.
     key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
@@ -182,10 +196,15 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
             return api_error("다른 행동에 사용한 이벤트 ID입니다.", 409)
         if ack:
             return JsonResponse(json.loads(ack))
+        if message["user_id"] is not None and message["user_id"] != user_id:
+            return api_error("다른 로그인 세션에서 시작한 행동입니다.", 409)
         if clock.run_id != message["replay_run_id"]:
             return api_error("행동을 기록할 재생 실행이 변경되었습니다.", 409)
         remaining_seconds(deadline)
-        pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
+        if kind == "purchase":
+            pinned, result = purchase_eval(store, PIN_MESSAGE, (1, key, wire, owner), deadline)
+        else:
+            pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
         if result == "busy":
             raise ScreenUnavailable
         if pinned == wire and result is None:
@@ -201,7 +220,9 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
         "event_id": message["event_id"], "sequence": message["sequence"], "replay_run_id": clock.run_id,
         "topic": record.topic, "partition": record.partition, "offset": record.offset,
     }
-    acknowledged = store.eval(SAVE_ACK, 1, key, owner, json.dumps(receipt))
+    args = (1, key, owner, json.dumps(receipt))
+    acknowledged = (purchase_eval(store, SAVE_ACK, args, deadline) if kind == "purchase"
+                    else store.eval(SAVE_ACK, *args))
     if not acknowledged:
         raise ScreenUnavailable
     return JsonResponse(json.loads(acknowledged))
@@ -239,8 +260,9 @@ def admit_behavior(request, payload, kind, guest):
         store = redis_client()
         clock = read_clock(request, client=store)
         topic = clock.behavior_topic
-        user = getattr(request, "user", None)
-        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        if not realtime_allowed(request):
+            topic = None
+        user_id = analysis_user_id(request)
         remaining_seconds(deadline)
         job = _workers.submit(publish_in_worker, kind, payload, user_id, guest, clock, topic, store, deadline)
         # 응답이 끝나도 실제 작업이 끝날 때까지 자리를 점유한다. 대기 작업이 쌓이지 않는다.
@@ -282,6 +304,10 @@ def record_behavior(request, kind="view"):
     if kind != "view" and guest is None:
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
     try:
+        if account_unavailable(request):
+            raise ScreenUnavailable
+        if kind != "purchase" and not realtime_allowed(request):
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_behavior(request, payload, kind, guest)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError, InterfaceError) as error:
         if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):

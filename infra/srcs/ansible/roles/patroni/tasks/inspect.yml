@@ -1,0 +1,160 @@
+---
+# 기존 데이터는 일반 구축에서 삭제하거나 새 클러스터로 자동 편입하지 않는다.
+- name: 데이터와 관리 기록 확인
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ postgresql_data_dir }}"
+    - "{{ postgresql_data_dir }}/PG_VERSION"
+    - "{{ patroni_config_dir }}/cluster-manifest.json"
+    - "{{ patroni_config_dir }}/initialized.json"
+    - "{{ patroni_config_file }}"
+    - "{{ patroni_config_dir }}"
+    - "/etc/systemd/system/{{ patroni_service_name }}.service"
+  register: patroni_paths
+
+- name: 관리 기록과 설정의 파일 형식 확인
+  ansible.builtin.assert:
+    that: not item.stat.exists or (item.stat.isreg and not item.stat.islnk)
+  loop: "{{ patroni_paths.results[2:5] + patroni_paths.results[6:7] }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 경로 형식과 데이터 유실 여부 확인
+  ansible.builtin.assert:
+    that:
+      - not patroni_paths.results[0].stat.exists or (patroni_paths.results[0].stat.isdir and not patroni_paths.results[0].stat.islnk)
+      - not patroni_paths.results[1].stat.exists or (patroni_paths.results[1].stat.isreg and not patroni_paths.results[1].stat.islnk)
+      - not patroni_paths.results[3].stat.exists or patroni_paths.results[1].stat.exists
+      - not patroni_paths.results[1].stat.exists or (patroni_paths.results[2].stat.exists and patroni_paths.results[4].stat.exists)
+      - not patroni_paths.results[5].stat.exists or (patroni_paths.results[5].stat.isdir and not patroni_paths.results[5].stat.islnk)
+      - patroni_paths.results[2].stat.exists or not (patroni_paths.results[4].stat.exists or patroni_paths.results[6].stat.exists)
+    fail_msg: 기존 데이터·관리 기록을 확인해야 한다. 덤프·재구축·복원은 별도 절차이며 자동 삭제하지 않는다.
+
+- name: 데이터와 설정 상위 경로의 링크 확인
+  ansible.builtin.command:
+    argv: [realpath, --canonicalize-missing, "{{ item }}"]
+  loop: ["{{ postgresql_data_dir }}", "{{ patroni_config_dir }}"]
+  register: patroni_canonical_paths
+  changed_when: false
+
+- name: 정규 경로 대조
+  ansible.builtin.assert:
+    that: item.stdout == item.item
+    fail_msg: 데이터와 설정 경로는 상위 디렉터리에도 심볼릭 링크가 없는 정규 절대 경로여야 한다.
+  loop: "{{ patroni_canonical_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 기존 설정 디렉터리 내용 조회
+  ansible.builtin.find:
+    paths: "{{ patroni_config_dir }}"
+    hidden: true
+    recurse: false
+    file_type: any
+  register: patroni_config_contents
+  when: patroni_paths.results[5].stat.exists
+
+- name: 관리하지 않는 설정 디렉터리 거부
+  ansible.builtin.assert:
+    that:
+      - patroni_config_contents.skipped_paths | default({}) | length == 0
+      - patroni_paths.results[2].stat.exists or patroni_config_contents.matched | default(0) == 0
+    fail_msg: 관리 기록 없이 기존 설정이 있는 디렉터리는 사용하지 않는다.
+
+- name: 배포판 또는 별도 등록된 Patroni 서비스 조회
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=FragmentPath, --value, "{{ patroni_service_name }}.service"]
+  register: patroni_registered_unit
+  changed_when: false
+  failed_when: patroni_registered_unit.rc not in [0, 1, 4]
+
+- name: 관리 기록 없는 기존 Patroni 서비스 거부
+  ansible.builtin.assert:
+    that: patroni_paths.results[2].stat.exists or patroni_registered_unit.stdout | trim | length == 0
+    fail_msg: 기존 Patroni 서비스가 등록되어 있다. 일반 신규 구축으로 덮어쓰지 않는다.
+
+- name: 기존 데이터 디렉터리 내용 확인
+  ansible.builtin.find:
+    paths: "{{ postgresql_data_dir }}"
+    hidden: true
+    recurse: false
+    file_type: any
+  register: patroni_data_contents
+  when: patroni_paths.results[0].stat.exists
+
+- name: 초기화 도중 남은 불완전 데이터를 새 저장소로 취급하지 않기
+  ansible.builtin.assert:
+    that: patroni_data_contents.matched | default(0) == 0 or patroni_paths.results[1].stat.exists
+    fail_msg: 비어 있지 않은 데이터 경로에 PG_VERSION이 없다. 초기화 실패 기록을 점검해야 한다.
+
+- name: 기존 관리 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ patroni_config_dir }}/cluster-manifest.json"
+  register: patroni_previous_manifest
+  when: patroni_paths.results[2].stat.exists
+
+- name: 기존 PostgreSQL 데이터 버전 읽기
+  ansible.builtin.slurp:
+    src: "{{ postgresql_data_dir }}/PG_VERSION"
+  register: patroni_existing_pg_version
+  when: patroni_paths.results[1].stat.exists
+
+- name: 기존 데이터의 major 버전 대조
+  ansible.builtin.assert:
+    that: patroni_existing_pg_version.content | b64decode | trim == postgresql_version.split('.')[0]
+  when: patroni_paths.results[1].stat.exists
+
+- name: 기존 클러스터 식별 설정 보존
+  ansible.builtin.assert:
+    that: patroni_previous_manifest.content | b64decode | from_json == patroni_expected_manifest
+    fail_msg: 기존 클러스터의 이름·주소·포트·경로·버전 변경은 별도 이전 또는 유지보수 절차가 필요하다.
+  when: patroni_paths.results[2].stat.exists
+
+- name: 기존 인증 설정 읽기
+  ansible.builtin.slurp:
+    src: "{{ patroni_config_file }}"
+  register: patroni_previous_config
+  no_log: true
+  when: patroni_paths.results[1].stat.exists
+
+- name: 운영 DB 인증정보의 암묵적 변경 거부
+  ansible.builtin.assert:
+    that: (patroni_previous_config.content | b64decode | from_yaml).postgresql.authentication == patroni_configuration.postgresql.authentication
+    fail_msg: 운영 DB 계정·비밀번호 변경은 별도 회전 절차로 수행해야 한다.
+  no_log: true
+  when: patroni_paths.results[1].stat.exists
+
+- name: 이번 실행 전 상태 보존
+  ansible.builtin.set_fact:
+    patroni_had_manifest: "{{ patroni_paths.results[2].stat.exists }}"
+    patroni_had_database: "{{ patroni_paths.results[1].stat.exists }}"
+
+- name: 기존 PostgreSQL 제어 정보 읽기
+  ansible.builtin.command:
+    argv: ["{{ postgresql_bin_dir }}/pg_controldata", -D, "{{ postgresql_data_dir }}"]
+  environment:
+    LC_ALL: C
+  register: patroni_existing_control
+  changed_when: false
+  when: patroni_had_database
+
+- name: 기존 DB 시스템 식별자 추출
+  ansible.builtin.set_fact:
+    patroni_existing_system_id: "{{ (patroni_existing_control.stdout | regex_findall('Database system identifier:\\s+([0-9]+)') | first) if patroni_had_database else '' }}"
+
+- name: 기존 초기화 완료 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ patroni_config_dir }}/initialized.json"
+  register: patroni_previous_initialized
+  when: patroni_paths.results[3].stat.exists
+
+- name: 초기화 완료 기록과 현재 DB 대조
+  ansible.builtin.assert:
+    that:
+      - >-
+        (patroni_previous_initialized.content | b64decode | from_json) ==
+        {'schema': 1, 'system_id': patroni_existing_system_id, 'cluster': patroni_cluster_name, 'node': patroni_name, 'data_dir': postgresql_data_dir}
+    fail_msg: 기록된 DB와 다른 저장소다. 자동 교체 또는 초기화하지 않는다.
+  when: patroni_paths.results[3].stat.exists

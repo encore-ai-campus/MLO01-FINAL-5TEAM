@@ -1,0 +1,14 @@
+---
+# 전달 자료의 PostgreSQL 버전을 고정한다. 운영 중 버전 변경은 별도 업그레이드 절차다.
+postgresql_version: "18.6"
+postgresql_major_version: "18"
+postgresql_user: postgres
+postgresql_group: postgres
+postgresql_data_dir: "/var/lib/postgresql/{{ postgresql_major_version }}/patroni"
+postgresql_bin_dir: "/usr/lib/postgresql/{{ postgresql_major_version }}/bin"
+postgresql_config_dir: /etc/patroni
+postgresql_log_dir: /var/log/postgresql
+postgresql_pgdg_key_url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+postgresql_pgdg_key_path: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+postgresql_pgdg_key_fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+postgresql_pgdg_repo_url: https://apt.postgresql.org/pub/repos/apt

@@ -1,11 +1,55 @@
+import logging
 import uuid
 
+from django.conf import settings
 from django.contrib.postgres.functions import TransactionNow
-from django.db import models
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 
 CART_QUANTITY_LIMIT = 99
+
+
+class UserPrivacy(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE,
+                                related_name="privacy")
+    is_analytics_consented = models.BooleanField(default=False, db_default=False)
+    consented_at = models.DateTimeField(null=True)
+    is_test_account = models.BooleanField(default=False, db_default=False)
+    deletion_requested_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "user_privacy"
+
+
+class DeletedUser(models.Model):
+    account_id = models.IntegerField(primary_key=True)
+    deleted_at = models.DateTimeField(db_default=TransactionNow())
+
+    class Meta:
+        db_table = "deleted_user"
+
+
+@receiver(post_delete, sender=settings.AUTH_USER_MODEL)
+def log_account_deletion(sender, instance, using, **kwargs):
+    # The database records the ID before DELETE. Log only committed deletions.
+    account_id = instance.pk
+    transaction.on_commit(
+        lambda: logging.getLogger(__name__).info("account_deleted account_id=%s", account_id),
+        using=using,
+    )
+
+
+class LoginSession(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE,
+                                related_name="login_session")
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "login_session"
 
 
 class Product(models.Model):

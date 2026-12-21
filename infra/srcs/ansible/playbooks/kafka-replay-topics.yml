@@ -1,0 +1,105 @@
+---
+- name: Kafka 재생 시험 토픽 준비
+  hosts: kafka
+  gather_facts: false
+  vars_files:
+    - ../roles/kafka/defaults/main.yml
+  vars:
+    replay_run_manifest: "{{ playbook_dir }}/../../kubernetes/onprem/redis-consumer-run.yaml"
+    replay_run: "{{ (lookup('ansible.builtin.file', replay_run_manifest) | from_yaml).data }}"
+    replay_topics:
+      - "{{ replay_run.ACTION_TOPIC }}"
+      - "{{ replay_run.REFINED_TOPIC }}"
+    kafka_topic_cli:
+      - timeout
+      - 30s
+      - "{{ kafka_home }}/bin/kafka-topics.sh"
+      - --bootstrap-server
+      - "{{ ansible_host }}:9092"
+    kafka_topic_shape_pattern: 'PartitionCount:\s+3\b\s+ReplicationFactor:\s+3\b'
+    kafka_min_isr_pattern: '\bmin\.insync\.replicas=2\b'
+    kafka_timestamp_pattern: '\bmessage\.timestamp\.type=LogAppendTime\b'
+    kafka_full_isr_pattern: 'Partition:\s+\d+.*\bIsr:\s+\d+,\d+,\d+\b'
+  tasks:
+    - name: 브로커 한 대에서 두 재생 토픽 준비 및 검증
+      run_once: true
+      block:
+        - name: 재생 실행 ID와 전용 토픽 이름 확인
+          ansible.builtin.assert:
+            that:
+              - replay_run.RUN_ID is match('^[a-z0-9]+(-[a-z0-9]+)*$')
+              - replay_topics == [replay_run.RUN_ID ~ '-actions', replay_run.RUN_ID ~ '-refined']
+              - replay_topics | map('length') | max <= 249
+
+        - name: 기존 Kafka 토픽 조회
+          ansible.builtin.command:
+            argv: "{{ kafka_topic_cli + ['--list'] }}"
+          register: kafka_existing_topics
+          changed_when: false
+
+        - name: 빠진 원본 및 정제 토픽 생성
+          ansible.builtin.command:
+            argv: >-
+              {{ kafka_topic_cli + ['--create', '--if-not-exists', '--topic', item,
+              '--partitions', '3', '--replication-factor', '3',
+              '--config', 'min.insync.replicas=2',
+              '--config', 'message.timestamp.type=LogAppendTime'] }}
+          loop: "{{ replay_topics | difference(kafka_existing_topics.stdout_lines) | sort }}"
+          changed_when: true
+
+        - name: 파티션 수와 복제 계수 조회
+          ansible.builtin.command:
+            argv: "{{ kafka_topic_cli + ['--describe', '--topic', item] }}"
+          loop: "{{ replay_topics }}"
+          register: kafka_replay_descriptions
+          changed_when: false
+
+        - name: 두 토픽의 파티션과 복제 계수가 각각 3인지 확인
+          ansible.builtin.assert:
+            that: item.stdout is search(kafka_topic_shape_pattern)
+            fail_msg: "{{ item.item }}의 파티션 또는 복제 계수가 3이 아닙니다. 기존 토픽 배치를 확인하세요."
+          loop: "{{ kafka_replay_descriptions.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: 기존 토픽의 ISR 및 타임스탬프 설정 보정
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - 30s
+              - "{{ kafka_home }}/bin/kafka-configs.sh"
+              - --bootstrap-server
+              - "{{ ansible_host }}:9092"
+              - --entity-type
+              - topics
+              - --entity-name
+              - "{{ item.item }}"
+              - --alter
+              - --add-config
+              - min.insync.replicas=2,message.timestamp.type=LogAppendTime
+          loop: "{{ kafka_replay_descriptions.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: item.stdout is not search(kafka_min_isr_pattern) or item.stdout is not search(kafka_timestamp_pattern)
+          changed_when: true
+
+        - name: 실제 Kafka 토픽 설정과 파티션별 ISR 검증
+          ansible.builtin.command:
+            argv: "{{ kafka_topic_cli + ['--describe', '--topic', item] }}"
+          loop: "{{ replay_topics }}"
+          register: kafka_verified_topic
+          changed_when: false
+          retries: 10
+          delay: 2
+          until:
+            - kafka_verified_topic.stdout is search(kafka_topic_shape_pattern)
+            - kafka_verified_topic.stdout is search(kafka_min_isr_pattern)
+            - kafka_verified_topic.stdout is search(kafka_timestamp_pattern)
+            - (kafka_verified_topic.stdout_lines | select('search', kafka_full_isr_pattern) | list | length) == 3
+
+        - name: 검증 결과 출력
+          ansible.builtin.debug:
+            var: item.stdout_lines
+          loop: "{{ kafka_verified_topic.results }}"
+          loop_control:
+            label: "{{ item.item }}"

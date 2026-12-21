@@ -7,7 +7,7 @@ input evidence bookkeeping are shared across requests here.
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, fields, make_dataclass
+from dataclasses import asdict, dataclass, field, fields, make_dataclass
 from functools import lru_cache
 from hashlib import sha256
 from itertools import islice
@@ -89,6 +89,14 @@ class EventPrefix(Sequence):
         return self.history.rows[index]
 
 
+@dataclass(frozen=True, slots=True)
+class SeedInterestBatch:
+    """Bind the start of the replay to evidence without changing legacy batch digests."""
+    cutoff: int
+    available_at: int | float
+    seed_input: bool = field(default=True, init=False)
+
+
 class RequestReplay:
     def __init__(self, history, config):
         self.history, self.config = history, config
@@ -125,6 +133,12 @@ class RequestReplay:
             self.observed_events += 1
         self._position = prefix.count
         history = self.history.indexed_events(self.history.users[anchor.user], prefix.count)
+        # Daily snapshots read replay events only. Retain bootstrap purchases,
+        # catalog state and the entire current session even across the boundary.
+        interest_batches = tuple(interest_batches)
+        seed = next((b.cutoff for b in interest_batches if isinstance(b, SeedInterestBatch)), None)
+        if seed is not None and any(b.cutoff > seed and b.available_at < read_at for b in interest_batches):
+            history = (event for event in history if event.ts >= seed)
         prior = reconstruct_prior_interest(history, anchor, interest_batches=interest_batches,
                                            feature_read_at=feature_read_at)
         current = self.history.indexed_events(self.history.sessions[anchor.session], prefix.count)

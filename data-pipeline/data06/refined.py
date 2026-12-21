@@ -26,7 +26,7 @@ from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
 from user_state_storage import dump_user_state, load_user_state
 from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys, session_events, serving_requests
-from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
+from replay_policy import DEFAULT_RETENTION_SECONDS, kafka_read_options, validate_replay_speed
 from checkpoint_paths import selected_checkpoint
 
 
@@ -34,12 +34,33 @@ def now_ms():
     return int(time() * 1000)
 
 
-def kafka_stream(spark, args, topics, starting_offsets='earliest', *, max_offsets=None):
+def configured_start_offsets(topics, starting_offsets):
+    """Pin only a fresh source; an explicit recovery offset always takes priority."""
+    raw = os.getenv('DATA06_STARTING_OFFSETS_JSON')
+    if starting_offsets != 'earliest' or not raw:
+        return starting_offsets
+    mapping = json.loads(raw)
+    names = [name.strip() for name in topics.split(',') if name.strip()]
+    if not isinstance(mapping, dict) or not names:
+        raise ValueError('Pinned Kafka start offsets must be a topic map')
+    result = {}
+    for name in names:
+        offsets = mapping.get(name)
+        if not isinstance(offsets, dict) or not offsets or any(
+                not isinstance(partition, str) or not partition.isdecimal()
+                or type(offset) is not int or offset < 0
+                for partition, offset in offsets.items()):
+            raise ValueError('Missing or invalid pinned Kafka offsets for ' + name)
+        result[name] = offsets
+    return json.dumps(result, sort_keys=True)
+
+
+def kafka_stream(spark, args, topics, starting_offsets='earliest', *, max_offsets=None, live_decision=False):
     return (spark.readStream.format('kafka')
             .option('kafka.bootstrap.servers', args.kafka).option('subscribe', topics)
-            .option('startingOffsets', starting_offsets).option('maxOffsetsPerTrigger',
+            .option('startingOffsets', configured_start_offsets(topics, starting_offsets)).option('maxOffsetsPerTrigger',
                 args.batch_size if max_offsets is None else max_offsets)
-            .option('kafka.isolation.level', 'read_committed').load()
+            .options(**kafka_read_options(live_decision=live_decision)).load()
             .select('topic', 'partition', 'offset', F.unix_millis('timestamp').alias('broker_ms'),
                     F.col('key').cast('string').alias('key'), F.col('value').cast('string').alias('value')))
 
@@ -246,7 +267,7 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
 
 
 def decision_input(spark, args, include_web=False):
-    raw = kafka_stream(spark, args, args.topic)
+    raw = kafka_stream(spark, args, args.topic, live_decision=getattr(args, 'live_action_clock', False))
     return parsed_actions(raw, include_web=include_web)
 
 
@@ -342,6 +363,70 @@ def decision_producer(args):
     return None
 
 
+from datetime import datetime
+import json
+def replay_policy(spark, checkpoint, root, args):
+    from checkpoint_paths import checkpoint_child, checkpoint_names, checkpoint_text
+    if args.live_action_clock or args.run_id != 'nov-full-20261212':
+        return None
+    folder = root / 'key-order-v1'
+    folder.mkdir(exist_ok=True)
+    marker = folder / 'activation.json'
+    expected = {'topic': args.topic, 'checkpoint': str(checkpoint), 'run': args.run_id,
+                'policy': 'replay-key-order-v1'}
+    if not marker.exists():
+        # The old driver has exited (Recreate). Preserve the old rule for any
+        # already planned batch, including uncommitted publications.
+        loc = checkpoint_child(checkpoint, 'offsets')
+        last = max(int(n) for n in checkpoint_names(spark, loc) if n.isdecimal())
+        text = checkpoint_text(spark, checkpoint_child(loc, str(last)))
+        offsets = next(json.loads(x)[args.topic] for x in text.splitlines()[2:]
+                       if x and x != '-' and args.topic in json.loads(x))
+        tmp = marker.with_suffix('.new')
+        tmp.write_text(json.dumps(dict(expected, last_old=last, start=offsets), sort_keys=True))
+        tmp.replace(marker)
+    policy = json.loads(marker.read_text())
+    if (any(policy.get(k) != v for k, v in expected.items()) or
+            set(policy['start']) != set(map(str, range(6))) or
+            any(type(x) is not int or x < 0 for x in policy['start'].values())):
+        raise RuntimeError('Inconsistent replay policy marker')
+    print('REPLAY_KEY_ORDER ' + json.dumps(policy), flush=True)
+    return policy
+
+
+def cleanup_frontier(root, policy, batch_id, payloads, boundary, allowed_seconds):
+    if not policy or batch_id <= policy['last_old']:
+        return boundary
+    folder = root / 'key-order-v1'
+    ends = boundary['origin_end_offsets']
+    if set(ends) != set(policy['start']):
+        raise ValueError('Origin partition set changed')
+    prev = folder / f'{batch_id-1}.json'
+    front = json.loads(prev.read_text())['front'] if prev.exists() else {}
+    # Missing prior evidence can only delay cleanup, never advance it.
+    cutoff = min(front.values()) - allowed_seconds*1000 if set(front)==set(ends) else None
+    for row,event in payloads:
+        p = str(row.partition)
+        if not policy['start'][p] <= row.offset < ends[p]:
+            raise ValueError('Outside versioned partition bounds')
+        if row.status not in ('accepted','late'):
+            continue
+        stamp = int(datetime.fromisoformat(event['event_time'].replace('Z','+00:00')).timestamp()*1000)
+        front[p] = max(front.get(p,stamp),stamp)
+    receipt = {'front':front, 'cutoff':cutoff, 'ends':ends}
+    path = folder / f'{batch_id}.json'
+    if path.exists():
+        if json.loads(path.read_text()) != receipt:
+            raise RuntimeError('Non-deterministic cleanup frontier')
+    else:
+        tmp = path.with_suffix('.new')
+        tmp.write_text(json.dumps(receipt,sort_keys=True))
+        tmp.replace(path)
+    return None if cutoff is None else dict(boundary,cutoff_ms=cutoff)
+
+
+
+
 def spark_decision_worker(spark, args, root):
     from spark_decision import decisions
 
@@ -386,13 +471,14 @@ def spark_decision_worker(spark, args, root):
         spark.conf.set('spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled', 'true')
     # This query reads the watermark as a clock and does not register Spark timers.
     spark.conf.set('spark.sql.streaming.noDataMicroBatches.enabled', 'false')
+    policy = replay_policy(spark, checkpoint, root, args)
     classified = decisions(decision_input(spark, args, include_web=True), args.allowed_lateness_seconds * 1000, args.run_id,
                            getattr(args, 'live_action_clock', False),
                            seen_retention_ms=args.decision_id_retention_seconds * 1000,
                            owner_buckets=getattr(args, 'decision_owner_buckets', 1024),
                            inline_metadata=getattr(args, 'decision_inline_metadata', False),
                            trim_shuffle_payload=args.decision_trim_shuffle_payload,
-                           cache_last_order=args.decision_cache_last_order, initial_sessions=initial_sessions)
+                           cache_last_order=args.decision_cache_last_order, initial_sessions=initial_sessions, replay_after=policy['start'] if policy else None)
     producer = decision_producer(args)
 
     def process(batch, batch_id):
@@ -414,6 +500,7 @@ def spark_decision_worker(spark, args, root):
                     for row, event in payloads]
         from session_lifecycle import batch_boundary
         boundary = batch_boundary(spark, checkpoint, batch_id, args.topic, args.allowed_lateness_seconds)
+        boundary = cleanup_frontier(root, policy, batch_id, payloads, boundary, args.allowed_lateness_seconds)
         outgoing = [(key, json.dumps({**json.loads(value), 'session_cleanup_boundary': boundary}), partition, offset)
                     for key, value, partition, offset in outgoing]
         publish_started = now_ms()
@@ -595,8 +682,23 @@ if #KEYS > 1 then
     redis.call('DEL', KEYS[6])
     for _, item in ipairs(recent) do redis.call('RPUSH', KEYS[6], item) end
     if #recent > 0 then redis.call('PEXPIREAT', KEYS[6], expires) end
-    redis.call('DEL', KEYS[12])
-    for _, event in ipairs(cjson.decode(ARGV[21])) do redis.call('RPUSH', KEYS[12], event) end
+    local history = cjson.decode(ARGV[21])
+    local n = #history
+    local append_only = n > 1 and redis.call('LLEN', KEYS[12]) == n - 1
+    if append_only then
+        local prior = redis.call('LRANGE', KEYS[12], 0, -1)
+        for i = 1, n - 1 do
+            if prior[i] ~= history[i] then append_only = false; break end
+        end
+    end
+    if append_only then
+        redis.call('RPUSH', KEYS[12], history[n])
+    else
+        redis.call('DEL', KEYS[12])
+        for i = 1, n, 128 do
+            redis.call('RPUSH', KEYS[12], unpack(history, i, math.min(i + 127, n)))
+        end
+    end
     redis.call('PEXPIREAT', KEYS[12], expires)
     -- An older visit remains readable until the global late cutoff is safe.
     redis.call('HSET', KEYS[4], 'session_id', ARGV[13], 'processed_position', ARGV[9],
@@ -955,10 +1057,22 @@ def delta_merge(frame, path, keys):
     # revisit the entire accumulated table on every streaming trigger.
     offset_key = next((key for key in keys if key in
                        {'offset', 'origin_offset', 'behavior_offset'}), None)
+    event_id_pruning = (os.getenv('DATA06_DELTA_EVENT_ID_PRUNING', '0') == '1'
+                        and str(path).rstrip('/').rsplit('/', 1)[-1] == 'refined'
+                        and set(keys) == {'origin_partition', 'origin_offset'}
+                        and 'event_id' in frame.columns)
+    id_bounds = None
     if offset_key is not None:
-        minimum, maximum = frame.agg(F.min(offset_key), F.max(offset_key)).first()
+        aggregates = [F.min(offset_key), F.max(offset_key)]
+        if event_id_pruning:
+            aggregates.extend((F.min('event_id'), F.max('event_id'),
+                               F.count(F.lit(1)) - F.count('event_id')))
+        bounds = frame.agg(*aggregates).first()
+        minimum, maximum = bounds[0], bounds[1]
         if minimum is None:
             return
+        if event_id_pruning:
+            id_bounds = (bounds[2], bounds[3], bool(bounds[4]))
     elif frame.isEmpty():
         return
     table = f'delta.`{path}`'
@@ -968,10 +1082,27 @@ def delta_merge(frame, path, keys):
     condition = ' AND '.join(f't.{key} <=> s.{key}' for key in keys)
     if offset_key is not None:
         condition += f' AND t.{offset_key} BETWEEN {int(minimum)} AND {int(maximum)}'
+    if id_bounds is not None:
+        minimum_id, maximum_id, has_null = id_bounds
+        # A Kafka original position has an immutable payload, including event_id.
+        # event_id is inside the existing stats columns; origin_offset is not.
+        # UTF-8 hex literals avoid SQL injection/escaping for malformed IDs.
+        if minimum_id is None:
+            id_condition = 't.event_id IS NULL'
+        else:
+            def literal(value):
+                return "decode(unhex('" + value.encode('utf8').hex() + "'), 'UTF-8')"
+            id_condition = f't.event_id BETWEEN {literal(minimum_id)} AND {literal(maximum_id)}'
+            if has_null:
+                id_condition = '(t.event_id IS NULL OR ' + id_condition + ')'
+        condition += ' AND (' + id_condition + ')'
     started = now_ms()
-    frame.sparkSession.sql(
-        f'MERGE INTO {table} t USING incoming_refined s ON {condition} WHEN NOT MATCHED THEN INSERT *'
-    )
+    try:
+        frame.sparkSession.sql(
+            f'MERGE INTO {table} t USING incoming_refined s ON {condition} WHEN NOT MATCHED THEN INSERT *'
+        )
+    finally:
+        frame.sparkSession.catalog.dropTempView('incoming_refined')
     if isinstance(path, str):
         print('DATA06_S3_MERGE ' + json.dumps(
             {'path': path, 'started_ms': started, 'finished_ms': now_ms()}), flush=True)
@@ -992,10 +1123,17 @@ def write_action_contract(raw, clean_input, root, args):
                       version=args.feature_version, price_bands=args.feature_price_bands,
                       dwell_cap_ms=args.feature_dwell_cap_ms, exists=delta_exists, merge=delta_merge)
     finally:
-        clean.unpersist()
+        clean.unpersist(blocking=True)
 
 
 def delta_worker(spark, args, root):
+    from delta_memory import cleanup_interval, release_batch
+    interval = cleanup_interval()
+    live = getattr(args, 'live_action_clock', False)
+    cache_paths = [action_table(root, name) for name in (
+        'bronze_behavior_live' if live else 'bronze_behavior',
+        'silver_behavior_live' if live else 'silver_behavior',
+        GOLD_TABLE, 'raw', 'refined', 'rejected')]
     ensure_gold_ready(lambda name: delta_exists(spark, action_table(root, name)))
     config = [args.feature_version, args.feature_price_bands, args.feature_dwell_cap_ms]
     if args.live_action_clock:
@@ -1033,7 +1171,8 @@ def delta_worker(spark, args, root):
             if args.fail == 'delta-after-write' and not batch.isEmpty():
                 raise RuntimeError('INJECTED_DELTA_AFTER_WRITE')
         finally:
-            batch.unpersist()
+            batch.unpersist(blocking=True)
+            release_batch(spark, _batch_id, cache_paths, interval=interval)
 
     run_query(frame, selected_checkpoint(spark, root, 'delta-checkpoint'), process, args)
 

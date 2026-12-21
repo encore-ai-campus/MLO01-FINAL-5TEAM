@@ -3,36 +3,79 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff">
-  <title>{% block title %}{% endblock %} · 데스크룸</title>
-  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=pm211-home-shelves-20261209">
+  <title>{% block title %}{% endblock %} · LOUPANG</title>
+  <meta name="theme-color" content="#f5f5f6">
+  <meta property="og:site_name" content="LOUPANG">
+  <meta property="og:image" content="{% static 'logos/loupang-logo-original.png' %}">
+  <link rel="icon" type="image/png" href="{% static 'logos/loupang-symbol-light.png' %}">
+  <link rel="icon" media="(prefers-color-scheme: dark)" type="image/png" href="{% static 'logos/loupang-symbol-dark.png' %}">
+  <link rel="stylesheet" href="{% static 'storefront.css' %}?v=home-reasons-260">
   {% block structured_data %}{% endblock %}
-  <script src="{% static 'cart_common.js' %}?v=pm211-related-20261209" defer></script>
-  <script src="{% static 'storefront.js' %}?v=pm211-home-shelves-20261209" defer></script>
-  <script src="{% static 'screen_recommendations.js' %}?v=pm211-review-recent-title-20261209" defer></script>
-  <script src="{% static 'screen_flow.js' %}?v=pm211-checkpoint-receipt-20261209" defer></script>
+  <link rel="stylesheet" href="{% static 'product-art.css' %}?v=loupang-1">
+  <script src="{% static 'product-art.js' %}?v=loupang-1" defer></script>
+  <script src="{% static 'cart_common.js' %}?v=257-login-expiry-3" defer></script>
+  <script src="{% static 'storefront.js' %}?v=store-search-20261214" defer></script>
+  <script src="{% static 'screen_recommendations.js' %}?v=home-exploration-264" defer></script>
+  <script src="{% static 'screen_flow.js' %}?v=257-login" defer></script>
 </head>
-<body class="store-page" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
+<body class="store-page{% if screen == 'home' %} picks-home{% endif %}" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-default-category-icon="{{ default_category_icon }}"
       data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
-      data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"
+      {% if not analysis_disabled %}data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"{% endif %}
+      data-analysis-disabled="{{ analysis_disabled|yesno:'true,false' }}"
       data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"
       data-reflection-url="{% url 'screen-reflection' %}" data-coupon-url="{% url 'screen-coupon' %}"
-      data-replay-status="{{ replay_status }}" data-replay-run-id="{{ replay_run_id|default:'' }}" data-auth-state="{{ auth_state }}"
+      data-replay-status="{{ replay_status }}" data-replay-run-id="{{ replay_run_id|default:'' }}" {% if not login_unavailable %}data-auth-state="{{ auth_state }}"{% endif %}
+      {% if login_scope %}data-login-scope="{{ login_scope }}"{% endif %}
       data-scope-observed-at="{{ scope_observed_at|default:'' }}"
       data-purchase-timeout-ms="{{ purchase_timeout_ms }}"
       data-poll-interval-ms="{{ reflection_poll_interval_ms|default:'300' }}" data-poll-timeout-ms="{{ reflection_timeout_ms|default:'10000' }}">
   <header class="site-header">
+    <div class="home-shortcuts">
+      <nav class="store-shell" aria-label="쇼핑 홈">
+        {% if screen == 'home' %}
+        <a href="#recommendation-shelf">추천 상품</a>
+        <a href="#recent-shelf">최근 본 상품</a>
+        <a href="#popular-shelf">지금 인기 있는 상품</a>
+        {% else %}
+        <a href="{% url 'store-home' %}{{ time_query }}">쇼핑 홈</a>
+        {% endif %}
+        <a href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기</a>
+      </nav>
+    </div>
     <div class="store-shell header-inner">
-      <a class="wordmark" href="{% url 'store-home' %}{{ time_query }}" aria-label="데스크룸 홈">
-        <span class="brand-mark" aria-hidden="true"></span><span>데스크룸</span>
+      <a class="wordmark" href="{% url 'store-home' %}{{ time_query }}" aria-label="LOUPANG 홈">
+        <span class="brand-logo" aria-hidden="true"></span>
       </a>
+      {% if category_departments %}
+      <div class="home-finder">
+        <form class="home-search" role="search" method="get" action="{% url 'store-catalog' %}">
+          {% if catalog_at %}<input type="hidden" name="at" value="{{ catalog_at }}">{% endif %}
+          <input type="search" name="q" maxlength="100" aria-label="상품 검색" placeholder="상품명, 브랜드, 카테고리 검색" value="{{ search_query }}">
+          <button type="submit" aria-label="검색"></button>
+        </form>
+        <nav class="home-quick-links" aria-label="상품 카테고리">
+          {% for department in category_departments %}{% for child in department.children %}
+          {% if child.key == 'electronics.smartphone' or child.key == 'computers.notebook' or child.key == 'computers.peripherals.keyboard' or child.key == 'computers.peripherals.monitor' %}
+          <a href="{% url 'store-catalog' %}?category={{ child.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">{{ child.label }}</a>
+          {% endif %}
+          {% endfor %}{% endfor %}
+        </nav>
+      </div>
+      {% endif %}
       <nav class="store-nav" aria-label="상점 메뉴">
-        <a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>
+        {% if screen != 'home' %}<a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>{% endif %}
         <a href="{% url 'store-cart' %}{{ time_query }}" class="cart-shortcut">
           <span class="bag-icon" aria-hidden="true"></span><span>장바구니</span>
           <span id="store-nav-qty" class="nav-quantity">{{ cart_quantity|intcomma }}</span>
         </a>
+        {% if auth_state == 'auth' or login_unavailable %}
+        <form method="post" action="{% url 'store-logout' %}">
+          {% csrf_token %}<button class="account-link" type="submit">로그아웃</button>
+        </form>
+        {% else %}
+        <a class="account-link" href="{% url 'store-login' %}">로그인</a>
+        {% endif %}
       </nav>
     </div>
     {% if category_departments %}
@@ -46,22 +89,25 @@
           </div>
           <div class="category-menu-grid">
             {% for department in category_departments %}
-            <details class="category-menu-group"{% if active_department.key == department.key %} open{% endif %}>
+            <details class="category-menu-group" name="store-department"{% if active_department.key == department.key or not active_department and forloop.first %} open{% endif %}>
               <summary>{{ department.label }}</summary>
-              <a class="category-menu-all" href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }} 전체 보기</a>
-              {% if department.children %}
-              <ul>
-                {% for child in department.children %}
-                <li><a href="{% url 'store-catalog' %}?category={{ child.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if category == child.key %} aria-current="page"{% endif %}>{{ child.label }}</a></li>
-                {% endfor %}
-              </ul>
-              {% endif %}
+              <div class="category-menu-items">
+                <a class="category-menu-all" href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }} 전체 보기</a>
+                {% if department.children %}
+                <ul>
+                  {% for child in department.children %}
+                  <li><a href="{% url 'store-catalog' %}?category={{ child.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if category == child.key %} aria-current="page"{% endif %}>{{ child.label }}</a></li>
+                  {% endfor %}
+                </ul>
+                {% endif %}
+              </div>
             </details>
             {% endfor %}
           </div>
         </nav>
       </details>
       <nav class="store-nav category-nav" aria-label="상품 카테고리 바로가기">
+        {% if screen == 'home' %}<a href="{% url 'store-home' %}{{ time_query }}" aria-current="page">홈</a>{% endif %}
         {% for department in category_departments %}
         <a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"{% if active_department.key == department.key %} class="is-active"{% endif %}{% if selected_department == department.key and not category %} aria-current="page"{% endif %}>{{ department.label }}</a>
         {% endfor %}
@@ -69,12 +115,22 @@
     </div>
     {% endif %}
   </header>
+  {% block home_banner %}{% endblock %}
   <main class="store-shell store-main">
     {% if screen == 'home' or screen == 'catalog' or screen == 'cart' %}
-    <aside id="coupon-banner" class="coupon-banner" hidden aria-label="쿠폰 안내">
-      <span data-coupon-message></span><button type="button" data-dismiss-coupon aria-label="쿠폰 안내 닫기">닫기</button>
-    </aside>
+    <dialog id="coupon-banner" class="coupon-banner" hidden aria-label="쿠폰 안내" aria-describedby="coupon-message">
+      <div class="coupon-modal">
+        <div class="coupon-signature" aria-hidden="true"><span class="brand-logo" aria-hidden="true"></span></div>
+        <div class="coupon-ticket">
+          <span class="coupon-ticket-border" aria-hidden="true"></span>
+          <span class="coupon-emblem" aria-hidden="true"></span>
+          <span id="coupon-message" data-coupon-message></span>
+        </div>
+        <button type="button" data-dismiss-coupon aria-label="쿠폰 안내 닫기">닫기</button>
+      </div>
+    </dialog>
     {% endif %}
+    {% if login_unavailable %}<p class="store-error" role="status">로그인 상태를 확인할 수 없어 계정 정보 없이 표시합니다.</p>{% endif %}
     {% if unavailable_message %}<p class="store-error" role="status">{{ unavailable_message }}</p>
     {% elif cart_unavailable %}<p class="store-error" role="status">장바구니를 잠시 이용할 수 없습니다.</p>{% endif %}
     {% block content %}{% endblock %}

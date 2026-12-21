@@ -1,0 +1,19 @@
+[global]
+repo1-type=s3
+repo1-path=/postgresql
+repo1-s3-endpoint={{ backup_s3_endpoint | urlsplit('hostname') }}
+repo1-storage-port={{ backup_s3_endpoint | urlsplit('port') or 443 }}
+repo1-s3-uri-style=path
+repo1-s3-region={{ backup_s3_region | default('us-east-1') }}
+repo1-s3-bucket={{ backup_s3_bucket }}
+repo1-s3-key={{ backup_s3_access_key }}
+repo1-s3-key-secret={{ backup_s3_secret_key }}
+{% if backup_s3_ca_file is defined %}
+repo1-storage-ca-file={{ backup_s3_ca_file }}
+{% endif %}
+repo1-retention-full={{ backup_retention_full | default(2) }}
+
+[team5]
+pg1-path={{ postgresql_data_dir }}
+pg1-port={{ postgresql_port }}
+pg1-socket-path=/var/run/postgresql

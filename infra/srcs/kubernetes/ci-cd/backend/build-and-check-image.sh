@@ -40,12 +40,9 @@ for attempt in $(seq 1 45); do
 done
 
 cd "$repo_root"
-build_tag="team5-api-ci:$API_COMMIT-${artifact_dir##*-}"
-docker build --platform linux/amd64 \
-    --label "org.opencontainers.image.revision=$API_COMMIT" \
-    --build-context feature_reader=./data-pipeline/data06 \
-    --build-context recommendation_model=./ml/rec_model \
-    --tag "$build_tag" ./web/recommendation_api
+export CI_IMAGE_REPO="team5-api-ci-$(date +%s)-$$"
+sh "$ci_dir/../build/build.sh" build "$API_COMMIT" backend
+build_tag="$CI_IMAGE_REPO:api-sha-$(printf '%.7s' "$API_COMMIT")"
 image_id=$(docker image inspect --format '{{.Id}}' "$build_tag")
 
 container=$(docker run -d --network none \

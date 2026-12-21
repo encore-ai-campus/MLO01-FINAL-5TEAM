@@ -1,0 +1,55 @@
+# Filled from the CI receipt before it becomes airflow-task-release. Not a standalone workload.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: airflow-close-day
+  labels:
+    app: airflow-task
+    component: close-day
+spec:
+  restartPolicy: Never
+  imagePullSecrets:
+    - name: team5-dockerhub
+  automountServiceAccountToken: false
+  containers:
+    - name: base
+      image: "__TASK_IMAGE__"
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: AIRFLOW__CORE__LOAD_EXAMPLES
+          valueFrom: {configMapKeyRef: {name: airflow-config, key: AIRFLOW__CORE__LOAD_EXAMPLES}}
+        - name: AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX
+          valueFrom: {configMapKeyRef: {name: airflow-config, key: AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX}}
+        - name: AIRFLOW__CORE__DAGS_FOLDER
+          valueFrom: {configMapKeyRef: {name: airflow-config, key: AIRFLOW__CORE__DAGS_FOLDER}}
+        - name: AIRFLOW__CORE__EXECUTION_API_SERVER_URL
+          valueFrom: {configMapKeyRef: {name: airflow-config, key: AIRFLOW__CORE__EXECUTION_API_SERVER_URL}}
+        - name: AIRFLOW__LOGGING__BASE_LOG_FOLDER
+          valueFrom: {configMapKeyRef: {name: airflow-config, key: AIRFLOW__LOGGING__BASE_LOG_FOLDER}}
+        - name: REPLAY_RUN_ID
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: REPLAY_RUN_ID}}
+        - name: REPLAY_FIRST_CUTOFF_UTC
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: REPLAY_FIRST_CUTOFF_UTC}}
+        - name: REPLAY_INTERVAL_HOURS
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: REPLAY_INTERVAL_HOURS}}
+        - name: AWS_ENDPOINT_URL_S3
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: AWS_ENDPOINT_URL_S3}}
+        - name: AWS_DEFAULT_REGION
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: AWS_DEFAULT_REGION}}
+        - name: MODEL_BUCKET
+          valueFrom: {configMapKeyRef: {name: airflow-training, key: MODEL_BUCKET}}
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: airflow-model-access, key: AWS_ACCESS_KEY_ID}}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: airflow-model-access, key: AWS_SECRET_ACCESS_KEY}}
+      volumeMounts:
+        - {name: dags, mountPath: /opt/team-dags, readOnly: true}
+        - {name: shared, mountPath: /opt/airflow/shared}
+  volumes:
+    - name: dags
+      configMap:
+        name: airflow-dag
+        items:
+          - {key: replay_automation.py, path: replay_automation.py}
+    - name: shared
+      persistentVolumeClaim: {claimName: airflow-shared}

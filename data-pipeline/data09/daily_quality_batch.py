@@ -29,6 +29,29 @@ AUDIT_SCHEMA = (
 NULL_FIELDS = ('category_id', 'category_code', 'brand', 'price')
 
 
+def source_required_rows(data):
+    """Replay requires file/row/user; interactive actions require browser identity."""
+    replay = F.col('_action_source') == 'replay'
+    interactive = F.col('_action_source').isin('web', 'loadtest')
+    empty = lambda name: F.col(name).isNull() | (F.trim(F.col(name).cast('string')) == '')
+    conditions = {
+        'source_present': replay & empty('source'),
+        'event_seq_present': replay & (F.col('event_seq').isNull() | (F.col('event_seq') < 0)),
+        'user_id_present': replay & empty('user_id'),
+        'source_identity_contract': (
+            F.col('_action_source').isNull()
+            | ~F.col('_action_source').isin('replay', 'web', 'loadtest')
+            | (interactive & (empty('raw_session_id') | empty('event_id')))
+        ),
+    }
+    counts = data.agg(*[F.sum(F.when(c, 1).otherwise(0)).alias(n)
+                       for n,c in conditions.items()]).first().asDict()
+    return {name:check_row(name, {'failed_rows_count':value or 0},
+                          'replay file/row/user; web/loadtest raw_session_id and event_id; known source',
+                          'violation' if value else 'pass')
+            for name,value in counts.items()}
+
+
 def soda_rows(spark, data, contract):
     required = set((HERE / 'required_event_checks.txt').read_text().split())
     source = SparkDataFrameDataSource.from_existing_session(session=spark, name='local_spark')
@@ -64,6 +87,7 @@ def soda_rows(spark, data, contract):
             rows['soda_execution'] = check_row('soda_execution', {
                 'errors': result.get_errors_str(), 'unexpected_ids': sorted(set(counts) - required),
             }, 'no execution error or unexpected ID', 'execution_error')
+        rows.update(source_required_rows(data))
         return list(rows.values())
     except Exception as error:
         return [check_row('soda_execution', str(error), 'successful Soda scan', 'execution_error'),
@@ -160,6 +184,7 @@ def main():
     try:
         data = (spark.read.parquet(args.input) if args.delta_version is None else spark.read
                 .format('delta').option('versionAsOf', args.delta_version).load(args.input))
+        data = data.withColumn('_action_source', F.col('source') if 'source_file' in data.columns else F.lit('replay'))
         data = legacy_event_columns(data)
         data = data.where((F.col('event_time') >= F.lit(str(args.day)).cast('timestamp'))
                           & (F.col('event_time') < F.lit(str(args.day + timedelta(days=1))).cast('timestamp')))

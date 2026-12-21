@@ -3,11 +3,13 @@ kind: Deployment
 metadata:
   name: backend
 spec:
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
-      maxSurge: 100%
+      maxSurge: 1
   selector:
     matchLabels:
       app: backend
@@ -16,28 +18,71 @@ spec:
       labels:
         app: backend
     spec:
+      terminationGracePeriodSeconds: 60
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: backend
+          matchLabelKeys:
+            - pod-template-hash
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
       containers:
         - name: fastapi
-          image: seonghyeonjo2/final-project:api-sha-dae034e@sha256:b2dcf036e8c5218315bf094772fb3ee9917cc723893a8a82dfdfc52ddcbd8f11
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-c", "import time; time.sleep(15)"]
+          image: seonghyeonjo2/final-project:api-sha-94cecde@sha256:ca6dcc04e924040a141b40b8a110fd475024f1fbf5f081a4b44d725cac768f9b
           ports:
             - name: http
               containerPort: 8000
           envFrom:
             - secretRef:
                 name: backend-env
+            # The legacy Argo patch sets the same ID explicitly until cutover.
+            - configMapRef:
+                name: backend-runtime
           env:
-            - name: CONVERSION_MODEL_DIR
-              value: /models/conversion
-            # New bundles carry their own verified ranking selection.
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
+            - name: CONVERSION_BUNDLE_BUCKET
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
+            - name: CONVERSION_CURRENT_KEY
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_CURRENT_KEY}
+            - name: CONVERSION_S3_ENDPOINT_URL
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_S3_ENDPOINT_URL}
+            - name: CONVERSION_BUNDLE_REFRESH_SECONDS
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_REFRESH_SECONDS}
             - name: REC_LEGACY_SELECTION_MODEL_VERSION
-              value: rec-2026.12.03-1
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_LEGACY_SELECTION_MODEL_VERSION}
             - name: REC_RANKING_SELECTION_FILE
-              value: /etc/recommendation/selection/serving-selection.json
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_RANKING_SELECTION_FILE}
             - name: REC_RANKING_SELECTION_SHA256
-              value: 4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_RANKING_SELECTION_SHA256}
           resources:
             requests:
               cpu: 1400m
@@ -56,9 +101,6 @@ spec:
             - name: recommendation-token
               mountPath: /run/secrets
               readOnly: true
-            - name: conversion-models
-              mountPath: /models/conversion
-              readOnly: true
       volumes:
         - name: ranking-selection
           configMap:
@@ -69,7 +111,3 @@ spec:
             items:
               - key: recommendation_token
                 path: recommendation_token
-        - name: conversion-models
-          persistentVolumeClaim:
-            claimName: conversion-models
-            readOnly: true

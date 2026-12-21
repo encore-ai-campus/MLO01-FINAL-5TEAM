@@ -137,7 +137,7 @@ class ConversionBundleTests(unittest.TestCase):
         self.assertAlmostEqual(model.scorer.predict(self.inputs)['purchase_probability'], 0.5)
 
 
-class ConversionS3BundleTests(unittest.IsolatedAsyncioTestCase):
+class ConversionS3Fixture:
     def setUp(self):
         self.model_bytes = json.dumps({
             'version': 'sequence-logistic-v1', 'columns': list(COLUMNS),
@@ -217,6 +217,8 @@ class ConversionS3BundleTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         self.fail(f'Timed out waiting for conversion model version {expected_version}')
 
+
+class ConversionS3BundleTests(ConversionS3Fixture, unittest.IsolatedAsyncioTestCase):
     async def test_hot_reloads_when_s3_current_version_changes_without_local_dir(self):
         v1 = self.publish('conversion-2026.12.02-1', intercept_prob=0.2)[0]
         app = FastAPI()

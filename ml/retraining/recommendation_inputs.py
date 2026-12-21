@@ -7,6 +7,7 @@ Each request references its exact visible event prefix and provided purchase tru
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 from types import MappingProxyType
 
@@ -14,13 +15,50 @@ from ml.retraining.recommendation_stages import file_sha
 from ml.retraining.steps import utc, validate_training_input
 
 
-def instant(value):
+def _timestamp(value):
     if isinstance(value, datetime):
         value = value.isoformat()
-    seconds = utc(value).timestamp()
+    # fromisoformat silently truncates fractions longer than six digits.
+    if not isinstance(value, str) or re.search(r"[.,]\d{7}", value):
+        raise ValueError("Expected a UTC time with at most microsecond precision")
+    return utc(value).timestamp()
+
+
+def instant(value):
+    seconds = _timestamp(value)
     if not seconds.is_integer():
         raise ValueError("Recommendation Event requires integral UTC seconds; do not truncate timestamps")
     return int(seconds)
+
+
+def interest_batches(rows):
+    """Keep the seed boundary only when the export explicitly identifies it."""
+    from ml.rec_model.price_inputs.team_training import InterestBatch
+    from ml.retraining.request_replay import SeedInterestBatch
+
+    if not isinstance(rows, list):
+        raise ValueError("Expected a list of interest batches")
+    batches = []
+    cutoffs = set()
+    seed = None
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Expected an interest batch record")
+        cutoff = instant(row.get("cutoff_utc"))
+        published = _timestamp(row.get("available_at_utc"))
+        if cutoff in cutoffs or cutoff % 86400 or published < cutoff:
+            raise ValueError("Invalid or duplicate daily interest cutoff")
+        cutoffs.add(cutoff)
+        initial = row.get("seed_input", False)
+        if type(initial) is not bool or (initial and seed is not None):
+            raise ValueError("Expected at most one explicit interest seed")
+        if initial:
+            seed = cutoff
+        batch = SeedInterestBatch if initial else InterestBatch
+        batches.append(batch(cutoff, int(published) if published.is_integer() else published))
+    if seed is not None and seed != min(cutoffs):
+        raise ValueError("Initial interest must precede daily interest")
+    return batches
 
 
 def identifier(value, field):
@@ -151,7 +189,8 @@ class FrozenRecommendationInputs:
             raise ValueError("Shared sample version differs")
         return users
 
-    def _selected_input(self, context):
+    def _selected_input(self, context, rows=None):
+        from ml.retraining.cutoff_inputs import MODE
         from ml.retraining.recommendation_stages import sample_ids
         from ml.retraining.frozen_input import source_context, bind_selection
         self.bound(context)
@@ -161,16 +200,23 @@ class FrozenRecommendationInputs:
         selected = bind_selection(context, selected)
         validate_training_input(context, selected)
         sample_ids(self, context, selected["sample_user_list_sha256"])
+        if context.get("input_mode") == MODE:
+            if rows is None:
+                rows = self.requests()
+            selected["evaluation_counts"] = {"requests_with_truth": sum(
+                1 for row in rows if row["split"] == "evaluation" and row["eligible_purchase_ids"])}
         return selected
 
     def training_input(self, context):
         from reco.core import FEATURES
         from ml.rec_model.price_policy import PRICE_POLICY
+        from ml.retraining.cutoff_inputs import MODE
         from ml.retraining.recommendation_stages import checked_fit_timing, validate_training_time
         from ml.retraining.steps import development_window
-        selected = self._selected_input(context)
+        rows = self.requests()
+        selected = self._selected_input(context, rows)
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
-        training, validation, split = self.fit_queries(context, selected)
+        training, validation, split = self._fit_queries(context, rows, preflight=context.get("input_mode") == MODE)
         timing = checked_fit_timing(training, validation, instant(split), instant(context["cutoff_utc"]),
                                     FEATURES, PRICE_POLICY, set(self.sample_users(context)))
         validate_training_time(selected, timing)
@@ -238,7 +284,7 @@ class FrozenRecommendationInputs:
         known = self.spec["relations"].get(version)
         if known is not None:
             neighbors = self.read_json(known["neighbors"])
-            ready = instant(known["ready_at_utc"])
+            ready = instant(known.get("ready_at_utc"))
             boundary = instant(known["data_cutoff_utc"])
         else:
             root = self.output_root / context["run_id"] / "rec_model" / "relations"
@@ -266,7 +312,6 @@ class FrozenRecommendationInputs:
     def query(self, row, events, relation, context, *, replay=None):
         from reco.core import FEATURES
         from ml.rec_model.price_policy import PRICE_POLICY
-        from ml.rec_model.price_inputs.team_training import InterestBatch
         from ml.retraining.request_replay import EventHistory, RequestReplay
         history = events if isinstance(events, EventHistory) else EventHistory(events)
         count = row["visible_event_count"]
@@ -278,8 +323,7 @@ class FrozenRecommendationInputs:
         neighbors, ready = self.relation(relation, context)
         if ready >= clock:
             raise ValueError("Relation was not available before the request")
-        batches = [InterestBatch(instant(b["cutoff_utc"]), instant(b["available_at_utc"]))
-                   for b in self.spec["interest_batches"]]
+        batches = interest_batches(self.spec.get("interest_batches"))
         purchased = [identifier(p, "product_id") for p in row["browser_purchase_ids"]]
         replay = replay or RequestReplay(history, policy)
         prior, query = replay.prepare(prefix, row["event_id"], neighbors,
@@ -295,13 +339,76 @@ class FrozenRecommendationInputs:
                         "browser_purchases": purchased, "interest_batches": batches, "feature_read_at": clock})
         return query
 
-    def fit_queries(self, context, selected):
+    def _check_comparison(self, context, events, rows):
+        """Check the current side of a cutoff comparison before either worker starts."""
+        from math import isfinite
+        from reco.cf import training_bounds
+        from reco.core import FEATURES
+        from ml.rec_model.price_policy import PRICE_POLICY
+        from ml.retraining.recommendation_stages import checked_query, read_booster
         from ml.retraining.request_replay import RequestReplay
-        if selected != self._selected_input(context):
+        from ml.retraining.steps import recommendation_window
+
+        policy = self.spec["publication"]["policy"]
+        for key in ("cf_block_items", "cf_max_items", "cf_min_users", "neighbors_per_item"):
+            if type(policy.get(key)) is not int or policy[key] <= 0:
+                raise ValueError(f"{key} must be a positive integer")
+        weights = policy.get("cf_weights")
+        if (not isinstance(weights, list) or len(weights) != 3
+                or any(type(w) not in (int, float) or not isfinite(w) or w < 0 for w in weights)
+                or not any(weights)):
+            raise ValueError("Expected three nonnegative CF action weights with at least one positive weight")
+        training_bounds(instant(context["cutoff_utc"]), policy)
+
+        bundle = self.spec.get("current_bundle")
+        if (not isinstance(bundle, dict) or bundle.get("version") != context["current_version"]
+                or bundle.get("mode") not in ("rules", "hybrid")
+                or not isinstance(bundle.get("retriever_version"), str)
+                or not bundle["retriever_version"].strip()
+                or bundle["retriever_version"] not in self.spec["relations"]
+                or not bundle.get("ready_at_utc")
+                or (bundle["mode"] == "hybrid" and not isinstance(bundle.get("ranker"), dict))):
+            raise ValueError("Missing or inconsistent current recommendation bundle")
+        if bundle["mode"] == "hybrid" and not {"path", "sha256"} <= bundle["ranker"].keys():
+            raise ValueError("Missing current ranker reference")
+        current = self.current_bundle(context)
+        if current["mode"] == "hybrid":
+            read_booster(Path(current["ranker_path"]), current["ranker_sha256"], FEATURES)
+        version = current["retriever_version"]
+        self.relation(version, context)
+        start, end = (t.timestamp() for t in recommendation_window(context, self.evaluation_period(context)))
+        users = set(self.sample_users(context))
+        replay = RequestReplay(events, policy)
+        ready = None
+        for row in rows:
+            if row["split"] != "evaluation":
+                continue
+            if ready is None:
+                if not self.spec.get("candidate_relation_ready_at_utc"):
+                    raise ValueError("Missing candidate relation readiness")
+                ready = instant(self.spec["candidate_relation_ready_at_utc"])
+                if ready < instant(context["cutoff_utc"]):
+                    raise ValueError("Candidate relation availability precedes cutoff")
+            query = self.query(row, events, version, context, replay=replay)
+            checked_query(query, FEATURES, PRICE_POLICY, users)
+            if not start <= query["as_of"] <= query["truth_final_at"] < end:
+                raise ValueError("Evaluation request or truth outside frozen window")
+            if max(current["ready_at"], ready) >= query["as_of"]:
+                raise ValueError("Recommendation bundle or relation not ready before request")
+
+    def fit_queries(self, context, selected, *, preflight=False):
+        rows = self.requests()
+        if selected != self._selected_input(context, rows):
             raise ValueError("Selected training input changed")
+        return self._fit_queries(context, rows, preflight=preflight)
+
+    def _fit_queries(self, context, rows, *, preflight):
+        from ml.retraining.request_replay import RequestReplay
         events = self.history(context)
         partitions = {"training": [], "validation": []}
-        rows = [row for row in self.requests() if row["split"] in partitions]
+        if preflight:
+            self._check_comparison(context, events, rows)
+        rows = [row for row in rows if row["split"] in partitions]
         replay = RequestReplay(events, self.spec["publication"]["policy"])
         queries = self.ordered_queries(rows, events, context, replay)
         for row, query in zip(rows, queries):
@@ -387,6 +494,8 @@ class FrozenRecommendationInputs:
                 and evidence.get("checked_at_utc") is not None)
 
 
-def create_inputs():
+def create_inputs(*, manifest=None, output_root=None):
+    if manifest is not None:
+        return FrozenRecommendationInputs(manifest["path"], manifest["sha256"], output_root)
     return FrozenRecommendationInputs(os.environ["ML_RECOMMENDATION_INPUT_MANIFEST"],
         os.environ["ML_RECOMMENDATION_INPUT_SHA256"], os.environ["ML_RETRAINING_OUTPUT_ROOT"])

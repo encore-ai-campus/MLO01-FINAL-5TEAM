@@ -214,6 +214,127 @@ class PurchaseRetryRepairTests(TransactionTestCase):
         self.assertEqual([(str(event), pid, delta, target) for event, pid, delta, target in rows],
                          [(self.payload["items"][0]["event_id"][4:], 1004856, -2, 2)])
 
+    def test_transient_redis_failure_retries_writes_without_resending_kafka(self):
+        original = self.store.eval
+        scripts = (screen_events.PIN_MESSAGE, screen_events.SAVE_ACK, purchase.SAVE_ITEM_ACK,
+                   purchase.MARK_PURCHASE, purchase.FINISH)
+        writes = {}
+
+        def interrupt(script, *args):
+            if script in scripts:
+                writes[script] = writes.get(script, 0) + 1
+                if writes[script] == 1:
+                    original(script, *args)
+                    raise RedisConnectionError("reply lost")
+            return original(script, *args)
+        with patch.object(self.store, "eval", side_effect=interrupt):
+            self.assertEqual(self.publish().status_code, 200)
+        self.assertEqual(writes, {script: 2 for script in scripts})
+        self.assertEqual(self.publish().status_code, 200)
+        self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+
+    def test_transient_ack_store_interruption_before_write_recovers_locally(self):
+        original = self.store.eval
+        def interrupt(script, *args):
+            if script == screen_events.SAVE_ACK and not getattr(interrupt, "failed", False):
+                interrupt.failed = True
+                raise RedisConnectionError("before write")
+            return original(script, *args)
+        with patch.object(self.store, "eval", side_effect=interrupt):
+            self.assertEqual(self.publish().status_code, 200)
+        self.assertTrue(interrupt.failed)
+        self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+
+    def test_expired_cart_lease_reuses_original_checkout_wire_after_manual_retry(self):
+        with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(
+                send=lambda *a, **kw: SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("lost"))))):
+            self.assertEqual(self.publish().status_code, 503)
+        frozen = json.loads(self.store.hget(self.group, "bundle"))["items"][0]["wire"]
+        item = self.payload["items"][0]
+        key = f"web:view:{self.payload['raw_session_id']}:{item['event_id']}"
+        active = f"web:purchase:{{{self.guest}}}:active"
+        self.assertGreater(self.store.ttl(self.group), self.store.ttl(key) + 600)
+        self.assertLessEqual(self.store.ttl(active), screen_events.RETRY_SECONDS)
+        self.store.delete(active, key)
+        later = ReplayClock("replaying", self.clock.run_id, self.clock.at + timedelta(minutes=101))
+        with patch.object(purchase, "cards_for_product_ids", side_effect=AssertionError("refreeze")):
+            self.assertEqual(self.publish(clock=later).status_code, 200)
+        self.assertEqual(self.sent, [json.loads(frozen)])
+        self.assert_single_purchase()
+
+    def test_group_outlives_lock_without_conflicting_with_remaining_wire(self):
+        with patch.object(purchase, "apply_purchase", side_effect=InterfaceError("connection lost")):
+            self.assertEqual(self.publish().status_code, 503)
+        self.store.delete(f"web:purchase:{{{self.guest}}}:active")
+        newer = ReplayClock("replaying", self.clock.run_id, self.clock.at + timedelta(minutes=101))
+        self.assertEqual(self.publish(clock=newer).status_code, 200)
+        self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+
+    def test_lost_cart_lock_cannot_overwrite_intervening_edits(self):
+        with patch.object(purchase, "apply_purchase", side_effect=InterfaceError("connection lost")):
+            self.assertEqual(self.publish().status_code, 503)
+        self.store.delete(f"web:purchase:{{{self.guest}}}:active")
+        Cart.objects.filter(pk=self.guest).update(revision=2)
+        self.assertEqual(self.publish().status_code, 409)
+        self.assertFalse(CartAction.objects.filter(cart=self.cart, action_type="purchase").exists())
+
+    def test_busy_item_in_batch_does_not_partially_lock_other_items(self):
+        for i in range(1, purchase.BATCH_MIN_ITEMS):
+            pid = 1004856 + i
+            CartLine.objects.create(cart=self.cart, product_id=pid, quantity=1)
+            self.payload["items"].append({"event_id": "web:" + str(uuid4()), "product_id": str(pid),
+                                          "quantity": 1, "sequence": i + 1})
+        raw = self.payload["raw_session_id"]
+        keys = [f"web:view:{raw}:{item['event_id']}" for item in self.payload["items"]]
+        seconds, _ = self.store.time()
+        self.store.hset(keys[-1], mapping={"owner": "other", "lease_until": (seconds + 60) * 1000})
+        self.store.expire(keys[-1], 60)
+        self.assertEqual(self.publish().status_code, 503)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.store.exists(*keys[:-1]), 0)
+        self.assertEqual(self.store.hget(keys[-1], "owner"), "other")
+        self.assertFalse(CartAction.objects.filter(cart=self.cart, action_type="purchase").exists())
+        self.store.hset(keys[-1], "lease_until", "0")
+        self.assertEqual(self.publish().status_code, 200)
+        self.assertEqual(len(self.sent), purchase.BATCH_MIN_ITEMS)
+        self.assertEqual(CartAction.objects.filter(cart=self.cart, action_type="purchase").count(),
+                         purchase.BATCH_MIN_ITEMS)
+
+    def test_bulk_retry_preserves_order_and_contiguous_ack_prefix(self):
+        for i in range(1, 40):
+            pid = 1004856 + i
+            CartLine.objects.create(cart=self.cart, product_id=pid, quantity=1)
+            self.payload["items"].append({"event_id": "web:" + str(uuid4()), "product_id": str(pid),
+                                         "quantity": 1, "sequence": i + 1})
+        def delayed(topic, **kw):
+            future = self.send(topic, **kw)
+            if json.loads(kw["value"])["sequence"] == 4:
+                return SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("unknown ACK")))
+            return future
+        with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=delayed)):
+            first = self.publish()
+        self.assertEqual(first.status_code, 503)
+        self.assertEqual(json.loads(first.content)["acknowledged"], 3)
+        self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 40)
+        self.assertFalse(CartAction.objects.filter(cart=self.cart, action_type="purchase").exists())
+        for item in self.payload["items"][3:32]:
+            self.store.hset(f"web:view:{self.payload['raw_session_id']}:{item['event_id']}", "lease_until", "0")
+        response = self.publish()
+        self.assertEqual(response.status_code, 200)
+        receipts = json.loads(response.content)["receipts"]
+        self.assertEqual([r["sequence"] for r in receipts], list(range(1, 41)))
+        offsets = [r["offset"] for r in receipts]
+        self.assertEqual(offsets, sorted(set(offsets)))
+        self.assertEqual(CartAction.objects.filter(cart=self.cart, action_type="purchase").count(), 40)
+        self.assertEqual(self.sent[:3], [m for m in self.sent if m["sequence"] < 4])
+        self.assertEqual(self.sent[3:32], self.sent[32:61])
+        self.assertFalse(CartLine.objects.filter(cart=self.cart).exists())
+        self.assertEqual(self.publish().status_code, 200)
+        self.assertEqual(len(self.sent), 69)
+
     def test_redis_loss_after_cart_commit_confirms_without_receipt_or_republish(self):
         original = self.store.eval
         def fail(script, *args):

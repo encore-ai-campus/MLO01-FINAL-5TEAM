@@ -3,9 +3,21 @@ kind: Kustomization
 
 resources:
   - components.yaml
-  - dag.yaml
   - executor.yaml
   - worker-release.yaml
+
+configMapGenerator:
+  - name: airflow-dag
+    options:
+      disableNameSuffixHash: true
+    # Kubernetes exposes ..data and a timestamped directory for each projected version.
+    # Airflow follows symlinks, so scan only the public files in the volume.
+    literals:
+      - ".airflowignore=..*"
+    files:
+      - dags/common_model_retraining.py
+      - dags/replay_automation.py
+      - dags/rustfs_d_backup_daily.py
 
 replacements:
   - source:
@@ -23,6 +35,11 @@ replacements:
       name: airflow-worker-release
       fieldPath: data.gitCommit
     targets:
+      - select:
+          kind: ConfigMap
+          name: airflow-config
+        fieldPaths:
+          - data.ML_TRAINING_GIT_COMMIT
       - select:
           kind: ConfigMap
           name: airflow-executor

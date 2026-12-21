@@ -1,0 +1,121 @@
+---
+- name: Kafka 3대 인벤토리 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.architecture in ['x86_64', 'aarch64']
+      - groups.kafka | length == 3
+      - groups.kafka | difference(ansible_play_hosts_all) | length == 0
+      - groups.kafka | map('extract', hostvars, 'kafka_node_id') | map('int') | sort == [1, 2, 3]
+      - (kafka_node_id | string) in ['1', '2', '3']
+      - groups.kafka | map('extract', hostvars, 'ansible_host') | unique | length == 3
+      - kafka_cluster_id is defined and kafka_cluster_id is match('^[A-Za-z0-9_-]{22}$')
+      - groups.kafka | map('extract', hostvars, 'kafka_cluster_id') | unique | length == 1
+      - ansible_host != '0.0.0.0' and ansible_host is match('^[a-zA-Z0-9.-]+$')
+      - kafka_home | basename == 'kafka_2.13-4.4.0'
+    fail_msg: 동일한 Kafka 클러스터 ID와 고유한 노드 ID·사설 주소를 가진 Ubuntu 브로커 3대를 함께 지정하세요.
+
+- name: 기존 브로커 로그 디렉터리와 클러스터 식별자 사전 확인
+  ansible.builtin.script:
+    cmd: "format-storage.sh {{ kafka_data_dir | quote }} {{ kafka_cluster_id | quote }} {{ kafka_node_id }} {{ kafka_home | quote }} /etc/kafka/server.properties --check"
+    executable: /bin/bash
+  changed_when: false
+
+- name: Java와 설치 도구 준비
+  ansible.builtin.apt:
+    name: [openjdk-21-jre-headless, ca-certificates, tar, gzip, util-linux]
+    state: present
+    update_cache: true
+
+- name: Kafka 시스템 그룹 생성
+  ansible.builtin.group:
+    name: kafka
+    system: true
+
+- name: Kafka 서비스 계정 생성
+  ansible.builtin.user:
+    name: kafka
+    group: kafka
+    system: true
+    home: /var/lib/kafka
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: 서비스 설정과 로그 데이터 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: kafka
+    mode: '0750'
+  loop:
+    - {path: /etc/kafka, owner: root}
+    - {path: /var/lib/kafka, owner: kafka}
+    - {path: /var/log/kafka, owner: kafka}
+    - {path: "{{ kafka_data_dir }}", owner: kafka}
+
+- name: Apache Kafka 배포본 다운로드 및 SHA-512 검증
+  ansible.builtin.get_url:
+    url: "{{ kafka_archive_url }}"
+    dest: /var/cache/kafka_2.13-4.4.0.tgz
+    checksum: "sha512:{{ kafka_archive_sha512 }}"
+    mode: '0644'
+
+- name: 검증된 Kafka 아카이브 설치
+  ansible.builtin.unarchive:
+    src: /var/cache/kafka_2.13-4.4.0.tgz
+    dest: "{{ kafka_home | dirname }}"
+    remote_src: true
+    owner: root
+    group: root
+
+- name: 인벤토리로 KRaft 브로커 설정 생성
+  ansible.builtin.template:
+    src: server.properties.j2
+    dest: /etc/kafka/server.properties
+    owner: root
+    group: kafka
+    mode: '0640'
+
+- name: KRaft 저장소 초기화 도구 설치
+  ansible.builtin.copy:
+    src: format-storage.sh
+    dest: /etc/kafka/format-storage.sh
+    owner: root
+    group: kafka
+    mode: '0750'
+
+- name: KRaft 데이터 식별자 확인 및 빈 디렉터리 최초 포맷
+  ansible.builtin.command:
+    chdir: "{{ kafka_data_dir }}"
+    argv:
+      - runuser
+      - -u
+      - kafka
+      - --
+      - /etc/kafka/format-storage.sh
+      - "{{ kafka_data_dir }}"
+      - "{{ kafka_cluster_id }}"
+      - "{{ kafka_node_id | string }}"
+      - "{{ kafka_home }}"
+      - /etc/kafka/server.properties
+  environment:
+    JAVA_HOME: "/usr/lib/jvm/java-21-openjdk-{{ 'amd64' if ansible_facts.architecture == 'x86_64' else 'arm64' }}"
+    LOG_DIR: /var/log/kafka
+  register: kafka_storage
+  changed_when: "'KAFKA_STORAGE_FORMATTED' in kafka_storage.stdout_lines"
+
+- name: Kafka systemd 서비스 설치
+  ansible.builtin.template:
+    src: kafka.service.j2
+    dest: /etc/systemd/system/kafka.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Kafka 서비스 활성화 및 기동
+  ansible.builtin.systemd_service:
+    name: kafka
+    daemon_reload: true
+    enabled: true
+    state: started

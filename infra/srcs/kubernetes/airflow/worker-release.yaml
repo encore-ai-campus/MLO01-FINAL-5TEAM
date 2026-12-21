@@ -3,5 +3,5 @@ kind: ConfigMap
 metadata:
   name: airflow-worker-release
 data:
-  image: seonghyeonjo2/final-project:ml-train-sha-9ba91a0f71eb54ea837da93befebd2103bc5c2da@sha256:b5c301aa9973e1b281107b9d82168352df92cc30276a783dbca6414fa5e2bc3f
-  gitCommit: 9ba91a0f71eb54ea837da93befebd2103bc5c2da
+  image: seonghyeonjo2/final-project:ml-train-sha-058ed6fb2b11f3194eab878c088db807b635df12@sha256:6597e3c634f8399c4395703143aa245ba455d1b84afe9bd297526a0dde55c05f
+  gitCommit: 058ed6fb2b11f3194eab878c088db807b635df12

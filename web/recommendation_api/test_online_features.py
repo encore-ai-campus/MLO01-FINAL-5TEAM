@@ -375,6 +375,40 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap_anon["user_purchases"], [])
         self.assertEqual(snap_anon["excluded_ids"], [2002])
 
+    async def test_expired_login_uses_browser_actions_without_reopening_previous_user_history(self):
+        at = "2019-11-03T14:20:00Z"
+        sid = "web:s1"
+        browser = "web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47"
+        payload = {
+            "source": "web", "page": "home", "raw_session_id": browser, "pending": False,
+            "replay_status": "replaying", "replay_run_id": "run-1", "replay_at": at,
+            "last_action_position": {"run_id": "run-1", "partition": 0, "offset": 2},
+        }
+        store = MagicMock()
+        store.connection_pool.connection_kwargs = {"db": 0}
+        store.hgetall = AsyncMock(return_value={
+            "session_id": sid, "processed_position": "run-1:0:2", "last_accepted_at": at, "purchased": "0",
+        })
+        guard = _FakeAsyncPipeline([[sid, "run-1:0:2", at]])
+        event = {"event_id": sid, "session_id": sid, "event_type": "view", "product_id": "1001",
+                 "occurred_at": at, "user_id": "web-7"}
+        features = _FakeAsyncPipeline([
+            {"feature_revision": "run-1:0:2", "as_of": at, "available_at": at,
+             "features": json.dumps({"session_start_event_id": sid, "last_event_id": sid, "event_count": 1})},
+            ["1001"], [json.dumps(event)], {},
+        ])
+        store.pipeline.side_effect = [guard, features]
+        request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(
+            online_stores={0: store}, feature_definition_version="1",
+        )))
+        snapshot = await online_session.read_session_inputs(request, payload, None)
+        self.assertEqual(online_session.interest_item_ids(snapshot), [1001])
+        self.assertIsNone(snapshot["user_id"])
+        self.assertIsNone(snapshot["anchor_event"]["user_id"])
+        self.assertEqual(snapshot["prior_interest"], [])
+        self.assertEqual(snapshot["user_purchases"], [])
+        self.assertFalse(any("rec:feat:user:" in str(command) for command in features.commands))
+
     async def test_read_session_inputs_watch_conflict_skips_after_retry(self):
         request = SimpleNamespace(
             state=SimpleNamespace(),
@@ -535,11 +569,12 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(team_prior.as_of, int(lifted.timestamp()))
         self.assertIn(1001, team_prior.items)
 
-        # The adapter follows the last accepted action, even if the request login changed.
+        # An accepted browser action can predate login or belong to the expired login.
         raw_session_id = "web-3f2b8c1e-9a4d-4c7e-8b1f-2d6e5a9c0b47"
-        for anchor_user, session_id, anchor_at, expected_bought in (
-            (None, "sess-mid", "2019-11-05T12:00:00Z", []),
-            ("web-7", "sess-mid2", "2019-11-05T12:05:00Z", [777]),
+        for anchor_user, session_id, anchor_at, expected_user, expected_bought in (
+            (None, "sess-mid", "2019-11-05T12:00:00Z", None, []),
+            ("web-7", "sess-mid2", "2019-11-05T12:05:00Z", None, []),
+            ("web-99", "sess-mid3", "2019-11-05T12:07:00Z", "web-99", [999]),
         ):
             with self.subTest(anchor_user=anchor_user):
                 current = {
@@ -564,14 +599,17 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
                         [None] * 4, [None] * 4, None, {}, (None, None, None), (None, None, None),
                     ]
 
-                # Guard, requested web-99, then the accepted action's actual owner.
+                # Read the request account, then browser-only features if the owner changed.
                 guard = _FakeAsyncPipeline([[session_id, "run-1:0:1", anchor_at]])
                 common = [session_row, [], [json.dumps(event)], {}]
                 request_user = _FakeAsyncPipeline(common + user_values("999"))
-                actual_user = _FakeAsyncPipeline(common + (user_values("777") if anchor_user else []))
+                browser_only = _FakeAsyncPipeline(common)
                 store = MagicMock()
                 store.connection_pool.connection_kwargs = {"db": 0}
-                store.pipeline.side_effect = [guard, request_user, actual_user]
+                previous = _FakeAsyncPipeline([])
+                store.pipeline.side_effect = (
+                    [previous, request_user, guard, browser_only] if expected_user is None else [guard, request_user]
+                )
                 store.hgetall = AsyncMock(return_value={
                     **current, "processed_position": "run-1:0:1", "purchased": "0",
                 })
@@ -584,20 +622,33 @@ class OnlineSessionAndFeatureStoreTests(unittest.IsolatedAsyncioTestCase):
                     "raw_session_id": raw_session_id, "pending": False, "user_id": "web-99",
                     "last_action_position": {"run_id": "run-1", "partition": 0, "offset": 1},
                 }
-                snapshot = await online_session.read_session_inputs(request, payload, None)
-                self.assertEqual(snapshot["user_id"], anchor_user)
+                read_features = online_session.read_session_features
+
+                async def check_watch(client, sid, user, *args, **kwargs):
+                    if user:
+                        watched = previous.watched if expected_user is None else guard.watched
+                        for day in ("2019-11-04", "2019-11-05"):
+                            self.assertIn(f"rec:feat:user:{user}:interest_day:{day}", watched)
+                    return await read_features(client, sid, user, *args, **kwargs)
+
+                with patch.object(online_session, "read_session_features", check_watch):
+                    snapshot = await online_session.read_session_inputs(request, payload, None)
+                if expected_user is None:
+                    self.assertFalse(any("user:web-99:" in key for key in guard.watched))
+                self.assertEqual(snapshot["user_id"], expected_user)
+                self.assertEqual(snapshot["anchor_event"]["user_id"], expected_user)
+                self.assertEqual(online_session.interest_item_ids(snapshot), [1001])
                 self.assertEqual(snapshot["user_purchases"], expected_bought)
-                self.assertNotIn(999, snapshot["excluded_ids"])
+                self.assertEqual(snapshot["excluded_ids"], expected_bought)
                 self.assertEqual(snapshot["interest_products"], [])
                 self.assertEqual(snapshot["team_prior_interest"].items, {})
                 self.assertEqual(
                     snapshot["feature_read_at"], datetime.fromisoformat(anchor_at.replace("Z", "+00:00")),
                 )
                 self.assertIn(("hgetall", "rec:feat:user:web-99:purchased"), request_user.commands)
-                if anchor_user:
-                    self.assertIn(("hgetall", "rec:feat:user:web-7:purchased"), actual_user.commands)
-                else:
-                    self.assertFalse(any("rec:feat:user:" in str(command) for command in actual_user.commands))
+                self.assertEqual(bool(browser_only.commands), expected_user is None)
+                self.assertFalse(any("rec:feat:user:" in str(command) for command in browser_only.commands))
+                self.assertFalse(any("rec:feat:user:web-7:" in key for key in guard.watched))
 
     def test_common_interest_reader_uses_shared_libs_module(self):
         import libs.features.recommendation_interest as shared_interest

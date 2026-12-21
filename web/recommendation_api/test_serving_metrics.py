@@ -39,6 +39,24 @@ def _parse_metrics(body_text):
     return samples
 
 
+class StageMetricsTests(unittest.TestCase):
+    def test_interrupted_stages_are_timed_with_bounded_labels(self):
+        from serving_metrics import measure_stage, ServingMetrics
+
+        request = SimpleNamespace(state=SimpleNamespace())
+        with self.assertRaises(TimeoutError), measure_stage(request, "relations"):
+            raise TimeoutError()
+        state = vars(request.state)
+        state["stage_seconds"]["untrusted_id"] = 3
+        metrics = ServingMetrics()
+        key = ("rec_api_recommendation_stage_duration_seconds_count", frozenset({("stage", "relations")}))
+        before = _parse_metrics(metrics.render()[0].decode()).get(key, 0)
+        metrics.observe_request("/internal/recommendations", 503, 0.2, state)
+        data = metrics.render()[0].decode()
+        self.assertEqual(_parse_metrics(data)[key] - before, 1)
+        self.assertNotIn("untrusted_id", data)
+
+
 class ServingMetricsHttpTests(unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -260,11 +278,20 @@ class ServingMetricsHttpTests(unittest.TestCase):
                                        SimpleNamespace(pin=Mock(side_effect=error)), create=True)
                           if stage == "registry" else patch.object(self.api, "_observe_clock", side_effect=error))
                 metrics = self.app.state.serving_metrics
-                with target, patch.object(metrics, "observe_request", wraps=metrics.observe_request) as observe:
+                recorded = threading.Event()
+                original = metrics.observe_request
+
+                def record(*args):
+                    original(*args)
+                    recorded.set()
+
+                with target, patch.object(metrics, "observe_request", side_effect=record) as observe:
                     status, _, raw = self.request("POST", "/internal/recommendations",
                         body=json.dumps(self.home_popular_payload()).encode())
                     self.assertEqual(status, 200)
                     self.assertEqual(json.loads(raw)["fallback_reason"], reason)
+                    # HTTP bytes may arrive before the server's middleware finally runs.
+                    self.assertTrue(recorded.wait(2))
                     self.assertEqual(observe.call_args.args[3]["request_purpose"], "home_popular")
         after = self.scrape()
         self.assert_ratio_counters_unchanged(before, after)

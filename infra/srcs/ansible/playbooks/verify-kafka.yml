@@ -1,0 +1,10 @@
+---
+- name: Kafka 발행·소비 검증
+  hosts: kafka
+  gather_facts: false
+  tasks:
+    - name: 브로커 한 대에서 클러스터 통합 확인
+      ansible.builtin.import_role:
+        name: kafka
+        tasks_from: smoke
+      run_once: true

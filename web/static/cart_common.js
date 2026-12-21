@@ -40,10 +40,14 @@
         credentials: "same-origin",
         cache: "no-store",
         ...options,
+        // Keep the rendered login even when another tab has rotated the CSRF cookie.
+        headers: options.method === "POST" && data.loginScope
+          ? { ...options.headers, "X-Login-Scope": data.loginScope } : options.headers,
         signal: abort.signal,
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
+        if (response.status === 403 && body?.code === "login_scope_mismatch") invalidateQueues();
         const error = new Error(body && typeof body.error === "string" ? body.error : "요청을 처리할 수 없습니다.");
         error.status = response.status;
         error.fault = body?.fault;
@@ -185,7 +189,25 @@
     try { scopeStorage?.setItem(scopeKey, JSON.stringify(scope)); } catch { /* Memory guards still apply. */ }
   }
 
-  function removeQueues(area, sessions, keepSession, generation) {
+  function anonymousCheckpoint(saved, scope) {
+    const last = saved?.lastAck;
+    if (!last || last.replay_run_id !== scope.replay_run_id ||
+        !Number.isSafeInteger(last.sequence) || last.sequence < 1 ||
+        !Number.isSafeInteger(saved.sequence) || saved.sequence < last.sequence) return null;
+    // Retain only receipt fields. An older action may have a later Kafka offset.
+    const receipt = ({ sequence, topic, replay_run_id, partition, offset, event_id }) =>
+      ({ sequence, topic, replay_run_id, partition, offset, event_id });
+    const recent = Array.isArray(saved.recentAcks) ? saved.recentAcks : [];
+    return {
+      scope_generation: scope.generation, sequence: saved.sequence, pending: [],
+      discardedSequences: saved.sequence > last.sequence ? [saved.sequence] : [],
+      lastAck: receipt(last),
+      recentAcks: recent.filter(ack => ack?.topic === last.topic && ack.replay_run_id === last.replay_run_id &&
+        ack.partition === last.partition && ack.sequence < last.sequence && ack.offset > last.offset).map(receipt),
+    };
+  }
+
+  function removeQueues(area, sessions, keepSession, generation, resumeVisit = false) {
     try {
       const keys = new Set(sessions.filter(Boolean).flatMap(id => queuePrefixes.map(prefix => prefix + id)));
       if (sessions.some(Boolean)) keys.add(cartRequestsKey);
@@ -200,6 +222,13 @@
         let saved;
         try { saved = JSON.parse(area.getItem(key) ?? "null"); } catch { /* Malformed old values can be removed. */ }
         const otherSession = keepSession && key !== cartRequestsKey && !queuePrefixes.some(prefix => key === prefix + keepSession);
+        if (resumeVisit && key === "deskroom.views.v1." + keepSession && saved?.scope_generation === generation) {
+          const checkpoint = anonymousCheckpoint(saved, pageScope);
+          if (checkpoint) {
+            area.setItem(key, JSON.stringify(checkpoint));
+            continue;
+          }
+        }
         if (otherSession || !generation || !saved?.scope_generation || saved.scope_generation === generation) area.removeItem(key);
       }
     } catch { /* Restricted storage must not prevent navigation or logout. */ }
@@ -264,7 +293,12 @@
     const contextAuth = ["auth", "anon"].includes(context.authState) ? context.authState : null;
     const logout = previous?.auth_state === "auth" && contextAuth === "anon";
     const login = previous?.auth_state === "anon" && contextAuth === "auth";
-    const destructive = changedRun || logout;
+    const loginScope = contextAuth === "auth" ? context.loginScope || null :
+      contextAuth === "anon" ? null : previous?.login_scope ?? null;
+    // A login page can be the first page after expiry, skipping the anonymous storefront.
+    const relogin = previous?.auth_state === "auth" && contextAuth === "auth" &&
+      (previous.login_scope ?? null) !== loginScope;
+    const destructive = changedRun || logout || relogin;
     const observedAt = observationTime(context.scopeObservedAt);
     const previousAt = observationTime(previous?.scope_observed_at);
     const changedAt = observationTime(previous?.scope_changed_at);
@@ -282,13 +316,14 @@
         return { generation: previous.generation, observedAt: previous?.scope_observed_at };
       }
     }
-    const reset = changedRun || logout || changedSession;
+    const reset = destructive || changedSession;
     const scopeChanged = reset || login;
     const newerObservation = Boolean(observedAt && (!previousAt || observedAt > previousAt));
     scopeWasReset = Boolean(reset);
     pageScope = {
       session: data.session,
       auth_state: contextAuth ?? previous?.auth_state ?? null,
+      login_scope: loginScope,
       // clock_unavailable and missing attributes never turn a known run into no_replay.
       replay_status: knownReplay && (reset || newerObservation || !knownReplayStates.has(previous?.replay_status))
         ? context.replayStatus : previous?.replay_status ?? null,
@@ -299,8 +334,14 @@
       generation: reset ? randomId() : previous?.generation ?? randomId(),
     };
     writeScope(pageScope);
+    // Explicit logout rotates the browser cookie. Expiry leaves the same visit
+    // eligible for recommendations, but never carries account queues or cards.
+    const resumeVisit = (logout || relogin) && context.analysisDisabled === "false" && previous.session === data.session &&
+      knownReplay && knownReplayStates.has(previous.replay_status) &&
+      previous.replay_run_id === runId && Boolean(previous.generation);
     for (const area of areas()) {
-      removeQueues(area, reset ? [previous?.session, data.session] : [], data.session, reset ? previous?.generation : undefined);
+      removeQueues(area, reset ? [previous?.session, data.session] : [], data.session,
+        reset ? previous?.generation : undefined, resumeVisit);
     }
     return null;
   }
@@ -329,7 +370,7 @@
       const fresh = new DOMParser().parseFromString(await response.text(), "text/html").body.dataset;
       if (fresh.session !== data.session || fresh.replayStatus !== data.replayStatus ||
           fresh.replayRunId !== data.replayRunId || fresh.authState !== data.authState ||
-          !observationTime(fresh.scopeObservedAt)) throw new Error("The rendered page scope is stale");
+          fresh.loginScope !== data.loginScope || !observationTime(fresh.scopeObservedAt)) throw new Error("The rendered page scope is stale");
       await scopeLock(() => {
         const current = readScope();
         if (current?.generation !== confirmation.generation || current?.scope_observed_at !== confirmation.observedAt) {
@@ -350,7 +391,14 @@
     if (event.key === scopeKey || event.key === null) queueScopeCurrent();
   });
 
+  function productLabel(label, id) {
+    const text = typeof label === "string" ? label.trim() : "";
+    if (id && (text === String(id) || text === "상품 " + id || text === "상품 #" + id)) return "상품";
+    return text.replace(/(?:^|\s+)#\d{4,}$/, "") || "상품";
+  }
+
   window.Deskroom = {
+    productLabel,
     SYNC_KEY,
     uuidPattern,
     won,

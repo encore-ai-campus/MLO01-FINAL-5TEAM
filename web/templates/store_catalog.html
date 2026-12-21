@@ -1,5 +1,5 @@
 {% extends "store_base.html" %}
-{% block title %}{{ category_title|default:'전체 상품' }}{% endblock %}
+{% block title %}{% if search_query %}{{ search_query }} 검색 결과{% else %}{{ category_title|default:'전체 상품' }}{% endif %}{% endblock %}
 {% block structured_data %}{% if json_ld %}<script type="application/ld+json">{{ json_ld }}</script>{% endif %}{% endblock %}
 {% block content %}
 <section class="store-catalog" aria-labelledby="store-catalog-heading">

@@ -18,6 +18,67 @@ from .screen_events import SESSION_COOKIE
 
 @override_settings(RECOMMENDATION_API_HOST="recommendation-api:8000", REC_REQUEST_TIMEOUT_S=4.5)
 class RecommendationProxyTests(SimpleTestCase):
+    def test_keepalive_only_after_verified_success_and_never_for_coupon(self):
+        from . import recommendations as proxy
+
+        self.enterContext(patch.object(proxy, "_upstream", SimpleNamespace()))
+        self.enterContext(patch.object(proxy, "select", return_value=([], [], [])))
+        client = self.client_socket
+        def response(rid):
+            result = io.BytesIO(json.dumps({"request_id": rid}).encode())
+            result.status = 200
+            result.will_close = False
+            return result
+        client.getresponse.side_effect = [response("a"), response("b"), response("bad"), response("d")]
+        path = "/internal/recommendations"
+        proxy.internal_request(path, "a", {}, timeout=1)
+        proxy.internal_request(path, "b", {}, timeout=1)
+        self.assertEqual(self.connect.call_count, 1)
+        with self.assertRaises(ValueError):
+            proxy.internal_request(path, "c", {}, timeout=1)
+        self.assertIsNone(proxy._upstream.idle)
+        self.assertEqual(client.close.call_count, 1)
+        proxy.internal_request("/internal/screen/coupon", "d", {}, timeout=1)
+        self.assertEqual(self.connect.call_count, 2)
+        self.assertEqual(client.close.call_count, 2)
+
+    def test_only_enabled_home_requests_opt_in_to_internal_draw(self):
+        from . import recommendations as proxy
+
+        path = "/internal/recommendations"
+        home = dict(page="home", raw_session_id="web-demo", replay_status="replaying", replay_run_id="demo")
+        for flag, route, changes, expected in (
+            ("0", path, {}, None), ("1", path, {}, "1"),
+            ("1", path, {"replay_status": "operator_paused"}, "1"),
+            ("1", path, {"replay_status": "no_replay"}, None),
+            ("1", path, {"popular_only": True}, None),
+            ("1", path, {"page": "list"}, None),
+            ("1", "/internal/screen/reflection", {}, None),
+        ):
+            with self.subTest(flag=flag, route=route, changes=changes), patch.dict(
+                os.environ, REC_HOME_EXPLORATION_ENABLED=flag
+            ):
+                self.reply(200, {"request_id": "a"})
+                context = {**home, **changes}
+                proxy.internal_request(route, "a", context, timeout=1)
+                sent = self.client_socket.request.call_args.kwargs
+                self.assertEqual(sent["headers"].get("X-Home-Exploration"), expected)
+                self.assertEqual(json.loads(sent["body"]), context)
+
+    def test_stale_socket_is_discarded_and_post_is_not_replayed(self):
+        from . import recommendations as proxy
+
+        cached = Mock()
+        idle = (os.getpid(), "recommendation-api:8000", proxy.perf_counter(), cached)
+        self.enterContext(patch.object(proxy, "_upstream", SimpleNamespace(idle=idle)))
+        self.enterContext(patch.object(proxy, "select", return_value=([cached.sock], [], [])))
+        self.client_socket.request.side_effect = ConnectionResetError()
+        with self.assertRaises(ConnectionResetError):
+            proxy.internal_request("/internal/recommendations", "a", {}, timeout=1)
+        cached.close.assert_called_once()
+        self.client_socket.request.assert_called_once()
+        self.client_socket.close.assert_called_once()
+
     def setUp(self):
         no_clock = patch.dict(os.environ, {"REDIS_URL": ""})
         no_clock.start()
@@ -191,6 +252,40 @@ class HomePopularityProxyTests(SimpleTestCase):
         self.assertTrue(response.json()["is_fallback"])
         self.decorate.assert_called_once()
 
+    def test_catalog_popularity_uses_final_category_and_never_fills_with_unrelated_cards(self):
+        cards = [
+            ("1", "apparel.shoes", "101", 9),
+            ("2", "apparel.shoes.keds", "102", 12),
+            ("3", "electronics.smartphone", "103", 99),
+            ("4", "apparel.shoes", "101", 0),
+            ("5", None, "105", 13),
+            ("6", "apparel.costume", "106", 8),
+        ]
+        cases = [
+            ({"department": "apparel"}, ["1", "2", "6"]),
+            ({"category": "apparel.shoes"}, ["1"]),
+            ({"department": "apparel", "category": "apparel.shoes.keds"}, ["2"]),
+            ({"department": "other"}, ["5"]),
+            ({"category": "105"}, ["5"]),
+            ({"category": "furniture.kitchen.chair"}, []),
+        ]
+        for query, expected in cases:
+            with self.subTest(query=query):
+                self.upstream.return_value = {
+                    "recommendations": [pid for pid, *_ in cards],
+                    "items": [{"item_id": pid, "category_code": code, "category_id": cid, "price": price}
+                              for pid, code, cid, price in cards],
+                }
+                headers = self.headers("catalog", purpose=None, mode=None)
+                headers["HTTP_X_RECOMMENDATION_CONTEXT"] = recommendation_screen_token(
+                    SimpleNamespace(web_session_id=self.browser, GET=query), self.guest, "catalog",
+                )
+                result = self.client.get("/api/recommendations/", **headers)
+                self.assertEqual(result.status_code, 200)
+                self.assertTrue(self.upstream.call_args.args[2]["popular_only"])
+                self.assertEqual(result.json()["recommendations"], expected)
+                self.assertEqual([item["item_id"] for item in result.json()["items"]], expected)
+
     def test_normal_popular_does_not_gain_purpose_or_price_filter(self):
         self.upstream.return_value["items"][0]["price"] = 0
         response = self.client.get("/api/recommendations/", **self.headers(purpose=None))
@@ -257,6 +352,32 @@ class ReplayClockSnapshotTests(SimpleTestCase):
                 self.assertEqual(clock.observed_at, self.observed_at)
                 self.assertEqual(clock.scope_observed_at, "2026-12-07T09:00:00.123456Z")
                 store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_uses_redis_time_even_during_background_replay(self):
+        for status in ("replaying", "operator_paused", "waiting_daily_batch", "no_replay"):
+            with self.subTest(status=status):
+                store = Mock()
+                store.eval.return_value = [self.stamp, ["status", status, *self.fields[2:]]]
+                request = SimpleNamespace()
+                clock = read_clock(request, client=store)
+                self.assertEqual(clock, ReplayClock("no_replay", None, self.observed_at, self.observed_at))
+                self.assertEqual(clock.behavior_topic, "rec_behavior_live")
+                self.assertEqual(clock.feedback_topic, "rec_feedback")
+                self.assertIs(read_clock(request, client=store), clock)
+                store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_requires_a_valid_redis_observation(self):
+        store = Mock()
+        store.eval.side_effect = RedisTimeoutError()
+        with self.assertRaises(ReplayClockUnavailable) as error:
+            read_clock(SimpleNamespace(), client=store)
+        self.assertEqual(error.exception.failure_reason, "redis_timeout")
+        store.eval.side_effect = None
+        store.eval.return_value = [["0", "1000000"], self.fields]
+        with self.assertRaises(ReplayClockUnavailable):
+            read_clock(SimpleNamespace(), client=store)
 
     def test_malformed_snapshots_fail_closed_and_cache_the_failure(self):
         snapshots = (

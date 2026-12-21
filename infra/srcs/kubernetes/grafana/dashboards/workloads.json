@@ -1,0 +1,482 @@
+{
+  "uid": "team5-infra-workloads",
+  "title": "On-Premises · 앱 그룹과 파드",
+  "tags": [
+    "team5",
+    "on-premises"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Kubernetes · 파드 수",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "수집 데이터 없음",
+          "links": [
+            {
+              "title": "파드별 상세",
+              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (namespace, workload) (team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{namespace}} / {{workload}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Kubernetes · CPU 합계",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: 코어",
+          "noValue": "수집 데이터 없음",
+          "links": [
+            {
+              "title": "파드별 상세",
+              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, workload) (team5:pod_container_cpu:cores{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{namespace}} / {{workload}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "Kubernetes · 메모리 합계",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "수집 데이터 없음",
+          "links": [
+            {
+              "title": "파드별 상세",
+              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, workload) (team5:pod_container_memory:bytes{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{namespace}} / {{workload}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "그룹의 파드 목록과 단계",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "수집 데이터 없음",
+          "links": [
+            {
+              "title": "파드 선택",
+              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}&var-pod=${__field.labels.pod}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(kube_pod_status_phase{job=\"pod-metadata\"} == 1) * on (namespace, pod) group_left(workload) team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"}",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{namespace}} / {{pod}} · {{phase}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 4
+    },
+    {
+      "type": "timeseries",
+      "title": "파드별 CPU",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: 코어",
+          "noValue": "수집 데이터 없음"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, pod) (team5:pod_container_cpu:cores{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{namespace}} / {{pod}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "파드별 메모리",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "수집 데이터 없음"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, pod) (team5:pod_container_memory:bytes{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{namespace}} / {{pod}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "컨테이너별 CPU",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: 코어",
+          "noValue": "수집 데이터 없음"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, pod, container) (team5:pod_container_cpu:cores{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{namespace}} / {{pod}} / {{container}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "컨테이너별 메모리",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "수집 데이터 없음"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (namespace, pod, container) (team5:pod_container_memory:bytes{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{namespace}} / {{pod}} / {{container}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "id": 8
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "네임스페이스",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(team5:pod_workload:info, namespace)",
+        "definition": "label_values(team5:pod_workload:info, namespace)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "workload",
+        "label": "앱 라벨",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(team5:pod_workload:info{namespace=~\"${namespace:regex}\"}, workload)",
+        "definition": "label_values(team5:pod_workload:info{namespace=~\"${namespace:regex}\"}, workload)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "pod",
+        "label": "파드",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"}, pod)",
+        "definition": "label_values(team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"}, pod)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "On-Premises 그룹",
+      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
+      "type": "link"
+    }
+  ]
+}

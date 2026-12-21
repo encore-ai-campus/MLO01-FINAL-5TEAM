@@ -49,6 +49,16 @@ class OperatorTests(unittest.TestCase):
   self.command('pause');self.control.poll(self.clock)
   clock=ReplayClock(1572566400,10,now=lambda:self.now[0]);self.assertFalse(clock.paused)
   OperatorControl(self.client,self.run).poll(clock);self.assertTrue(clock.paused)
+ def test_status_restores_pause_before_first_publication(self):
+  from reco.replay_status import RedisReplayStatus
+  self.command('pause');self.control.poll(self.clock)
+  new_clock=ReplayClock(1572566400,10,now=lambda:self.now[0])
+  status=RedisReplayStatus(self.client,self.run,lambda:{'0':0},interval=60,no_day_pause=True,behavior_topic='test-actions',operator_control=True)
+  try:
+   status.start(new_clock)
+   self.assertTrue(new_clock.paused)
+   self.assertEqual(self.client.hget(status.key,'status'),'operator_paused')
+  finally:status.close()
  def test_resume_does_not_bypass_daily_boundary(self):
   self.clock.batch_wait=True;rid=self.command('resume');receipt=self.control.poll(self.clock)
   self.assertEqual(receipt['state'],'rejected');self.assertTrue(self.clock.batch_wait)

@@ -74,22 +74,40 @@ return 1
 """
 
 
+def _bounded_mget(redis, keys):
+    return [v for group in _chunks(keys, 48) for v in redis.mget(group)]
+
+
+def _chunks(values, size=500):
+    from itertools import islice
+    iterator = iter(values)
+    while True:
+        batch = list(islice(iterator, size))
+        if not batch:
+            return
+        yield batch
+
+
 def prune_generations(redis, definition_version, generations):
-    """Migrate legacy three-slot values, including users absent from today's rows."""
+    """Keep the same slots, with bounded read/write batches under the publisher lock."""
     version = str(definition_version)
     retained = set(g for g in generations if g)
-    for key in redis.scan_iter(match='rec:feat:user:*:interest7d', count=500):
-        versions = json.loads(redis.get(key) or '{}')
-        if version not in versions:
-            continue
-        slots = versions[version]
-        kept = {g: slots[g] for g in slots if g in retained}
-        if kept != slots:
-            versions[version] = kept
-            redis.set(key, json.dumps(versions, separators=(',', ':')), keepttl=True)
+    for keys in _chunks(redis.scan_iter(match='rec:feat:user:*:interest7d', count=128)):
+        values = _bounded_mget(redis, keys)
+        with redis.pipeline(transaction=False) as pipe:
+            for key, raw in zip(keys, values, strict=True):
+                versions = json.loads(raw or '{}')
+                if version not in versions:
+                    continue
+                slots = versions[version]
+                kept = {g: slots[g] for g in slots if g in retained}
+                if kept != slots:
+                    versions[version] = kept
+                    pipe.set(key, json.dumps(versions, separators=(',', ':')), keepttl=True)
+            pipe.execute()
 
 
-def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None):
+def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None, commit=None):
     """Normal daily/Airflow publication: verify current readiness before ANY write.
 
     Wait before consuming rows, which may be a one-pass Spark iterator. A Redis
@@ -98,7 +116,8 @@ def publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadat
     """
     run_after_redis_recovery(redis, lambda: None, replay_run_id=run_id)
     return _publish(redis, rows, cutoff=cutoff, definition_version=definition_version,
-                    run_id=run_id, recovery_metadata=recovery_metadata, selected_storage=selected_storage)
+                    run_id=run_id, recovery_metadata=recovery_metadata, selected_storage=selected_storage,
+                    commit=commit)
 
 
 def publish_for_recovery(redis, rows, *, cutoff, definition_version, run_id,
@@ -114,7 +133,8 @@ def publish_for_recovery(redis, rows, *, cutoff, definition_version, run_id,
                     run_id=run_id, recovery_metadata=recovery_metadata, selected_storage=selected_storage)
 
 
-def _publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None):
+def _publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metadata=None, selected_storage=None,
+             commit=None):
     selected_storage = storage_format(selected_storage)
     if cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0):
         raise ValueError('Interest cutoff must be a UTC day boundary')
@@ -127,7 +147,7 @@ def _publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metada
     if selected_storage == 'legacy':
         # Switching a writer alone cannot make existing compressed generations
         # readable to an older web deployment, including time-travel reads.
-        for user_key in redis.scan_iter(match='rec:feat:user:*:interest7d', count=500):
+        for user_key in redis.scan_iter(match='rec:feat:user:*:interest7d', count=128):
             slots = json.loads(redis.get(user_key) or '{}').get(str(definition_version), {})
             if any(not isinstance(items, list) for items in slots.values()):
                 raise ValueError('Convert existing interest slots to legacy before enabling the legacy writer')
@@ -144,34 +164,37 @@ def _publish(redis, rows, *, cutoff, definition_version, run_id, recovery_metada
         with redis.pipeline(transaction=True) as pipe:
             pipe.hset(staging, '_generation', new_generation).expire(staging, 3600).execute()
         with redis.pipeline(transaction=False) as pipe:
-            for index, row in enumerate(rows, 1):
-                items = []
-                for item in row.items:
-                    portions, total = {}, None
-                    for part in item.parts:
-                        at = part.last.at
-                        at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).isoformat(timespec='microseconds')
-                        contribution = {'views': part.views, 'carted': part.carts > 0,
-                                        'event_type': part.last.event_type, 'event_time_utc': at,
-                                        'order': [at, part.last.partition, str(part.last.offset)]}
-                        portions[part.owner] = contribution
-                        total = merge_interest(total, contribution)
-                    items.append({'product_id': str(item.product_id),
-                                  **{k: v for k, v in total.items() if k != 'order'}, 'portions': portions})
-                # The per-user key keeps the published slots readable while the next
-                # snapshot is staged. The shared pointer only advances after all writes.
-                user_key = f'rec:feat:user:{row.user_id}:interest7d'
-                versions = json.loads(redis.get(user_key) or '{}')
-                slots = versions.get(str(definition_version), {})
-                versions[str(definition_version)] = {stamp: slots[stamp] for stamp in (generation,)
-                                                     if stamp in slots}
-                versions[str(definition_version)][new_generation] = store_items(items, selected_storage)
-                pipe.set(user_key, json.dumps(versions, separators=(',', ':')), ex=8 * 86400)
-                if index % 1000 == 0:
-                    pipe.execute()
-            pipe.execute()
-        return bool(redis.eval(PUBLISH, 4, key, staging, f'rec:clock:{run_id}', key + ':previous', as_of,
-                               recovery_metadata['available_at'] if recovery_metadata else ''))
+            for batch in _chunks(rows):
+                user_keys = [f'rec:feat:user:{row.user_id}:interest7d' for row in batch]
+                previous_values = _bounded_mget(redis, user_keys)
+                for row, user_key, raw in zip(batch, user_keys, previous_values, strict=True):
+                    items = []
+                    for item in row.items:
+                        portions, total = {}, None
+                        for part in item.parts:
+                            at = part.last.at
+                            at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).isoformat(timespec='microseconds')
+                            contribution = {'views': part.views, 'carted': part.carts > 0,
+                                            'event_type': part.last.event_type, 'event_time_utc': at,
+                                            'order': [at, part.last.partition, str(part.last.offset)]}
+                            portions[part.owner] = contribution
+                            total = merge_interest(total, contribution)
+                        items.append({'product_id': str(item.product_id),
+                                      **{k: v for k, v in total.items() if k != 'order'}, 'portions': portions})
+                    # The per-user key keeps the published slots readable while the next
+                    # snapshot is staged. The shared pointer only advances after all writes.
+                    versions = json.loads(raw or '{}')
+                    slots = versions.get(str(definition_version), {})
+                    versions[str(definition_version)] = {stamp: slots[stamp] for stamp in ((generation, preceding) if commit else (generation,))
+                                                         if stamp in slots}
+                    versions[str(definition_version)][new_generation] = store_items(items, selected_storage)
+                    pipe.set(user_key, json.dumps(versions, separators=(',', ':')), ex=8 * 86400)
+                pipe.execute()
+        keys = (key, staging, f'rec:clock:{run_id}', key + ':previous')
+        available_at = recovery_metadata['available_at'] if recovery_metadata else ''
+        if commit is not None:
+            return bool(commit(redis, keys, as_of, available_at))
+        return bool(redis.eval(PUBLISH, 4, *keys, as_of, available_at))
     finally:
         redis.delete(staging)
 

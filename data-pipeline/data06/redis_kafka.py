@@ -16,14 +16,169 @@ from session_lifecycle import DEFAULT_SAFETY_TTL_SECONDS, applied_boundary, clea
 
 
 def group_id(args, recovery):
-    suffix = f"-{recovery['generation']}" if recovery else ''
-    return f'{args.run_id}-redis-group{suffix}'
+    from replay_policy import redis_group_id
+    return redis_group_id(args.run_id, recovery, os.getenv('DATA06_REDIS_GROUP_ID'))
+
+
+from time import perf_counter
+from collections import defaultdict
+
+class Reads:
+    def __init__(self, client, times):
+        self.client = client
+        self.connection_pool = client.connection_pool
+        self.cache = {}
+        self.times = times
+
+    def _read(self, name, *args):
+        token = (name, args)
+        if token in self.cache:
+            return self.cache.pop(token)
+        start = perf_counter()
+        value = getattr(self.client, name)(*args)
+        self.times['read'].append(perf_counter()-start)
+        return value
+
+    def get(self,*args): return self._read('get',*args)
+    def hget(self,*args): return self._read('hget',*args)
+    def lrange(self,*args): return self._read('lrange',*args)
+
+    def chunks(self, rows, run_id, enabled):
+        from refined import user_key, redis_message_key, session_keys
+        if not enabled:
+            yield rows
+            return
+        i = 0
+        while i < len(rows):
+            calls, users, sessions = [], set(), set()
+            first = i
+            while i < len(rows) and i-first < 16:
+                row = rows[i]
+                user = user_key(run_id, redis_message_key(row))
+                session, actions = session_keys(row.session_id)
+                if user in users or session in sessions:
+                    break
+                users.add(user)
+                sessions.add(session)
+                calls.extend([('get',(user,)),('hget',(session,'run_id')),('lrange',(actions,0,-1))])
+                i += 1
+            start = perf_counter()
+            with self.client.pipeline(transaction=False) as pipe:
+                for name,args in calls:
+                    getattr(pipe,name)(*args)
+                values = pipe.execute()
+            self.times['read'].append(perf_counter()-start)
+            self.cache = dict(zip(calls,values))
+            yield rows[first:i]
+            self.cache.clear()
+
+def timings(times):
+    import math
+    result = {}
+    for key,values in times.items():
+        xs = sorted(values)
+        result[key] = [len(xs),round(sum(xs)*1000,2),round(xs[math.ceil(.95*len(xs))-1]*1000,2)]
+    return result
+
+def apply_replay_groups(client, apply, run_id, events, emit, requests, prefetch=True, times=None):
+    # Independent users only. Never let the consumer commit before all writes finish.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+    from recent_actions import replay_sample
+    from refined import redis_message_key
+    def write(rows, notify):
+        return apply_redis_pipeline(client, apply, run_id, rows, notify, requests=requests)
+    if times is None:
+        times = defaultdict(list)
+    def measured(rows, notify, batch_writes):
+        lookup = Reads(client,times)
+        def save(**kw):
+            start = perf_counter()
+            result = apply(**kw)
+            times['write'].append(perf_counter()-start)
+            return result
+        def publish(*args):
+            start = perf_counter()
+            sent = requests.publish(*args)
+            if sent:
+                times['publish'].append(perf_counter()-start)
+            return sent
+        req = SimpleNamespace(ttl=requests.ttl, publish=publish)
+        a = b = 0
+        for chunk in lookup.chunks(rows,run_id,prefetch):
+            if not batch_writes or len(chunk) == 1:
+                x,y = apply_redis_pipeline(lookup,save,run_id,chunk,notify,requests=req)
+                a += x
+                b += y
+                continue
+            # Replay-only, distinct users. Prediction owners remain fully synchronous.
+            # Retain each Lua script's compare-and-set and count only real acknowledgements.
+            for pos in range(0, len(chunk), 8):
+                subset = chunk[pos:pos+8]
+                pending = []
+                def stage(event, read_at, computed_at, _):
+                    pending.append((event, read_at, computed_at))
+                with client.pipeline(transaction=False) as pipe:
+                    def enqueue(**kw):
+                        apply(client=pipe, **kw)
+                        return True  # staged only; no externally visible acknowledgement
+                    queued, ignored = apply_redis_pipeline(lookup,enqueue,run_id,subset,stage,requests=req)
+                    if queued != len(pending) or queued != len(pipe.command_stack):
+                        raise RuntimeError('Unexpected Redis pipeline length')
+                    start = perf_counter()
+                    results = pipe.execute()
+                    ack = now_ms()
+                    if queued:
+                        times['write_group'].append(perf_counter()-start)
+                if len(results) != len(pending) or any(r not in (0,1) for r in results):
+                    raise RuntimeError('Incomplete Redis response')
+                b += ignored
+                error = None
+                for result, item in zip(results, pending):
+                    if result:
+                        a += 1
+                        try:
+                            notify(*item, ack)
+                        except Exception as exc:
+                            error = exc
+                    else:
+                        b += 1
+                if error is not None:
+                    raise error
+        return a,b
+    if (run_id != 'nov-full-20261212' or len(events)<16 or not hasattr(requests,'permille')
+            or client.connection_pool.connection_kwargs.get('db', 0) not in (0,'0')
+            or any(getattr(e,'source',None) in ('web','loadtest') or not e.session_id
+                   or getattr(e,'user_id',None) is None for e in events)):
+        return write(events,emit)
+    owners, predict = {}, set()
+    for e in events:
+        key=redis_message_key(e)
+        if owners.setdefault(e.session_id,key)!=key:
+            return write(events,emit)
+        if replay_sample(e.session_id,requests.permille):
+            predict.add(key)
+    lanes=[[] for _ in range(5)]
+    assigned={}
+    for e in events:
+        key=redis_message_key(e)
+        index=0 if key in predict else assigned.setdefault(key,1+len(assigned)%4)
+        lanes[index].append(e)
+    lock=Lock()
+    def notify(*args):
+        with lock:
+            emit(*args)
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        results=[pool.submit(measured,rows,notify,i != 0 and prefetch) for i,rows in enumerate(lanes) if rows]
+        counts=[r.result() for r in results]
+    return sum(a for a,b in counts),sum(b for a,b in counts)
 
 
 def consume_group(args, recovery, config, client):
     group = group_id(args, recovery)
     settings = {
         'group.protocol': 'classic',
+        **({'partition.assignment.strategy':'roundrobin'} if args.run_id=='nov-full-20261212' else {}),
         'session.timeout.ms': args.redis_session_timeout_ms,
         'heartbeat.interval.ms': args.redis_heartbeat_interval_ms,
     }
@@ -173,11 +328,15 @@ def poll_records(args, recovery, source, client, commit, progress=None):
             applied_positions.append([event.origin_partition, event.origin_offset, event.origin_broker_ms, acked])
 
         applied_positions = []
+        times = defaultdict(list)
+        prefetch = True
+        t0 = perf_counter()
         def apply_pending():
-            return apply_redis_pipeline(client, apply, args.run_id, events, emit, requests=requests)
+            return apply_replay_groups(client, apply, args.run_id, events, emit, requests, prefetch, times)
 
         applied, skipped = run_after_redis_recovery(client, apply_pending,
             replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
+        t1 = perf_counter()
         if args.fail == 'redis-after-first' and applied:
             event = events[0]
             print('INJECTED_REDIS_AFTER_WRITE ' + json.dumps({
@@ -189,6 +348,7 @@ def poll_records(args, recovery, source, client, commit, progress=None):
             lambda: record_session_positions(client, args.run_id, session_rows,
                                              args.session_safety_ttl_seconds or DEFAULT_SAFETY_TTL_SECONDS),
             replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
+        t2 = perf_counter()
         def finish_lifecycle():
             retain_sessions(client, args.run_id, session_rows)
             applied_boundary(client, args.run_id, lifecycle_records)
@@ -198,7 +358,13 @@ def poll_records(args, recovery, source, client, commit, progress=None):
                 cleanup_sessions(client, args.run_id, json.loads(value))
         run_after_redis_recovery(client, finish_lifecycle,
             replay_run_id=None if getattr(args, 'live_action_clock', False) else args.run_id)
+        t3 = perf_counter()
         commit(positions)
+        t4 = perf_counter()
+        if args.benchmark_progress:
+            print('RC_COST ' + json.dumps(dict(at=now_ms(), batch=batch, grouped=prefetch,
+                  applied=applied, skipped=skipped, positions=positions, parts=timings(times),
+                  wall=[round(1000*(b-a),2) for a,b in ((t0,t1),(t1,t2),(t2,t3),(t3,t4))])), flush=True)
         progress.update(positions)
         committed = now_ms()
         if args.benchmark_progress:

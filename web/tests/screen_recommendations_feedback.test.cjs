@@ -389,7 +389,20 @@ test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 
   const feedbackObs = app.observers.at(-1);
   const card1 = app.shelfItems.children[0];
   const card2 = app.shelfItems.children[1];
-  // 2개 카드만 노출
+  await until(() => !app.banner.hidden);
+  app.expose(card1);
+  app.expose(card2);
+  feedbackObs.trigger([{ target: card2, isIntersecting: false }]);
+  card1.children[0].dispatchEvent("click");
+  await setImmediate();
+  assert.equal(impressions.length, 0);
+  assert.equal(clicks.length, 0);
+  assert.equal(app.measures.filter(m => m.name.endsWith("first_card_visible")).length, 0);
+  app.banner.querySelector("[data-dismiss-coupon]").dispatchEvent("click");
+  await until(() => impressions.length === 1);
+  assert.equal(impressions[0].product_id, "1001");
+  assert.equal(app.measures.filter(m => m.name.endsWith("first_card_visible")).length, 1);
+  // 닫은 뒤 같은 카드가 재노출돼도 두 상품만 기록한다.
   feedbackObs.trigger([{ target: card1, isIntersecting: true }, { target: card2, isIntersecting: true }]);
   // 스크롤 아웃 후 재노출돼도 중복 전송되지 않아야 한다
   feedbackObs.trigger([{ target: card2, isIntersecting: false }]);
@@ -517,7 +530,7 @@ test("반영 대기 시간 초과로 직전 개인화 목록을 표시하면 원
   assert.notEqual(click.body.log_id, impression.body.log_id);
 });
 
-test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가격을 분리하고 원본 가격 단위를 유지한다", async () => {
+test("추천 카드는 상품 번호를 숨기고 상세 링크·상품명·가격 단위를 유지한다", async () => {
   const app = setupScreen(async url => {
     if (url === "/api/screen/reflection/") {
       return { ok: true, async json() { return { status: "no_session" }; } };
@@ -533,9 +546,9 @@ test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가�
           recommendations: ["1001", "1002", "1003"],
           items: [
             { product_id: "1001", brand: "samsung", category_code: "electronics.smartphone",
-              label: "Samsung 슬림 스마트폰", category_display: "스마트폰", price: 199.5, price_unit: "" },
+              label: "Samsung 슬림 스마트폰 128GB #1001", category_display: "스마트폰", price: 199.5, price_unit: "" },
             { product_id: "1002", brand: "xiaomi", category_code: "electronics.audio.headphone",
-              label: "Xiaomi 무선 헤드폰", category_display: "헤드폰", price: 0, price_unit: "" },
+              label: "Xiaomi 무선 헤드폰 #12341002", category_display: "헤드폰", price: 0, price_unit: "" },
             { product_id: "1003", label: "샘플 이어폰", category_display: "이어폰", price: 1200, price_unit: "원" },
           ],
         };
@@ -551,11 +564,14 @@ test("추천 카드는 한국어 표시명·상품 카테고리·번호와 가�
   assert.equal(app.shelfItems.children.length, 3);
   const [first, second, third] = app.shelfItems.children;
   assert.match(first.children[0].textContent, /Samsung 슬림 스마트폰/);
-  assert.match(first.children[0].textContent, /상품 #1001/);
+  assert.match(first.children[0].textContent, /128GB/);
+  assert.doesNotMatch(first.children[0].textContent, /1001/);
+  assert.equal(first.children[0].href, "/store/products/1001/");
   assert.doesNotMatch(first.children[0].textContent, /electronics\.smartphone|199\.50/);
   assert.equal(first.children[1].textContent, "$199.50");
   assert.match(second.children[0].textContent, /Xiaomi 무선 헤드폰/);
-  assert.match(second.children[0].textContent, /상품 #1002/);
+  assert.doesNotMatch(second.children[0].textContent, /1002/);
+  assert.equal(second.children[0].href, "/store/products/1002/");
   assert.equal(second.children[1].textContent, "가격 정보 없음");
   assert.equal(third.children[1].textContent, "1,200원");
 });
@@ -725,7 +741,7 @@ const jsonReply = value => ({ ok: true, json: async () => value });
 const recommendationReply = (requestId, items, extra = {}) => jsonReply({
   request_id: requestId, is_fallback: false, session_scope: "home-scope",
   recommendation_basis: extra.is_fallback === true ? "popular" : "product_relations",
-  recommendations: items.map(item => item.product_id),
+  recommendations: items.map(item => item.item_id ?? item.product_id),
   items: items.map(item => ({ related_product_ids: ["9001"], ...item })), ...extra,
 });
 
@@ -839,6 +855,150 @@ test("홈은 여러 조회·장바구니·이전 관심 근거를 허용하고 �
   assert.equal(cache.meta.recommendation_basis, "personalized");
   assert.deepEqual(cache.cards.map(card => card.id), ["1002", "1003", "1004"]);
   app.close();
+});
+
+test("홈 추천은 상품 ID별 근거와 일치하는 ML 문구만 표시하고 이전 목록에는 저장하지 않는다", async () => {
+  const current = "이번 세션에서 관심을 보인 상품";
+  const prior = "이전 세션에서 관심을 보인 상품";
+  const related = "최근 관심 상품과 함께 관심받은 상품";
+  const items = [
+    { item_id: "1001", personalization_sources: ["cf", "prior_visit_interest", "session_interest"], reason: current },
+    { item_id: "1002", personalization_sources: ["cf", "prior_visit_interest"], reason: prior },
+    { item_id: "1003", personalization_sources: ["cf"], reason: related },
+    { item_id: "1004", personalization_sources: ["session_interest"], reason: prior },
+    { item_id: "1005", personalization_sources: ["session_interest"] },
+    { item_id: "1006", personalization_sources: ["cf"], reason: "<b>임의 문구</b>" },
+    { item_id: "1007", personalization_sources: ["cf"], reason: related, related_product_ids: [] },
+  ];
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    if (isHomePopular(options)) return recommendationReply("popular", [{ ...items[0], price: 100 }], { is_fallback: true });
+    return recommendationReply("reasons", items, {
+      recommendation_basis: "personalized", recommendations: ["1003", "1001", "1002", "1004", "1005", "1006", "1007"],
+      recent_viewed_products: [{ id: items[0].item_id }],
+    });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  const reasons = app.shelfItems.children.map(card => card.querySelector(".shelf-card-reason")?.textContent);
+  assert.deepEqual(reasons, [related, current, prior, undefined, undefined, undefined]);
+  assert.equal(app.popularItems.querySelector(".shelf-card-reason"), null);
+  assert.equal(app.recentItems.querySelector(".shelf-card-reason"), null);
+  const cached = app.localStorage.getItem("deskroom.recommendations.v3." + app.session);
+  assert.ok(cached && !cached.includes(current) && !cached.includes("related_product_ids"));
+  app.close();
+});
+
+test("홈에서 추첨한 10번째 카드의 첫 노출과 클릭만 같은 서명과 노출 ID로 재시도한다", async () => {
+  const feedback = [];
+  const impressionId = randomUUID();
+  const draw = { is_exploration: true, impression_id: impressionId, exploration_token: "signed-draw" };
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    product_id: String(1001 + i), personalization_sources: ["session_interest"], price: 10,
+    ...(i === 9 ? draw : {}),
+  }));
+  let fail = true;
+  const app = setupScreen(async (url, options) => {
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    if (url === "/api/recommendations/") return recommendationReply(isHomePopular(options) ? "popular" : "draw",
+      items, { recommendation_basis: "personalized", rec_model_version: "rec-1" });
+    const body = JSON.parse(options.body);
+    feedback.push(body);
+    if (fail && body.is_exploration) {
+      fail = false;
+      return { ok: false, status: 503, json: async () => ({}) };
+    }
+    return jsonReply({ log_id: body.log_id });
+  }, homeOptions);
+  await app.open(homeCheckpoint);
+  assert.equal(feedback.length, 0);
+  assert.equal(app.shelfItems.children.length, 10);
+  assert.equal(app.localStorage.getItem("deskroom.recommendations.v3." + app.session).includes("signed-draw"), false);
+  for (const card of [...app.shelfItems.children.slice(0, 9), app.popularItems.children[9]]) app.expose(card);
+  await until(() => feedback.length === 10 && app.feedbackState().pending === 0);
+  assert.ok(feedback.every(body => !("is_exploration" in body) && !("exploration_token" in body)));
+  const last = app.shelfItems.children[9];
+  last.children[0].dispatchEvent("click");
+  app.expose(last);
+  app.expose(last);
+  await until(() => [...app.timers.values()].some(timer => timer.delay === 1000));
+  assert.equal(app.feedbackState().pending, 2);
+  app.runTimers(1000);
+  await until(() => feedback.length === 13 && app.feedbackState().pending === 0);
+  const [first, retry, click] = feedback.slice(10);
+  assert.deepEqual(retry, first);
+  assert.equal(first.log_id, impressionId);
+  assert.notEqual(click.log_id, impressionId);
+  for (const body of [first, click]) {
+    assert.equal(body.request_id, "draw");
+    assert.equal(body.product_id, "1010");
+    assert.equal(body.position, 10);
+    assert.equal(body.impression_id, impressionId);
+    assert.equal(body.is_exploration, true);
+    assert.equal(body.exploration_token, "signed-draw");
+  }
+  app.close();
+});
+
+test("추첨 카드의 노출이 거절되거나 만료된 뒤에는 뒤늦은 클릭을 보내지 않는다", async t => {
+  for (const outcome of ["ack", "rejected", "expired"]) await t.test(outcome, async () => {
+    const feedback = [];
+    const impressionId = randomUUID();
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      product_id: String(1001 + i), personalization_sources: ["session_interest"],
+      ...(i === 9 ? { is_exploration: true, impression_id: impressionId, exploration_token: "signed" } : {}),
+    }));
+    const app = setupRecentScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return recommendationReply("draw", items, { recommendation_basis: "personalized" });
+      const body = JSON.parse(options.body);
+      feedback.push(body);
+      if (body.log_id === impressionId && outcome !== "ack") {
+        return { ok: false, status: outcome === "expired" ? 503 : 422, json: async () => ({}) };
+      }
+      return jsonReply({ log_id: body.log_id });
+    });
+    await app.open(homeCheckpoint);
+    const card = app.shelfItems.children[9];
+    app.expose(card);
+    if (outcome === "expired") {
+      await until(() => [...app.timers.values()].some(timer => timer.delay === 1000));
+      app.advance(600000);
+      app.runTimers(1000);
+    }
+    await until(() => feedback.length === 1 && app.feedbackState().pending === 0);
+    assert.equal(feedback[0].log_id, impressionId);
+    card.children[0].dispatchEvent("click");
+    await setImmediate();
+    assert.equal(feedback.length, outcome === "ack" ? 2 : 1);
+    assert.equal(app.feedbackState().pending, 0);
+    app.close();
+  });
+});
+
+test("홈 10번째 미추첨과 앞선 카드가 제외돼 위치가 바뀐 추첨에는 탐색 표시를 보내지 않는다", async () => {
+  for (const shifted of [false, true]) {
+    const feedback = [];
+    const items = Array.from({ length: 10 }, (_, i) => ({
+      product_id: String(1001 + i), personalization_sources: ["session_interest"],
+    }));
+    if (shifted) {
+      items[0].personalization_sources = [];
+      Object.assign(items[9], { is_exploration: true, impression_id: randomUUID(), exploration_token: "signed" });
+    }
+    const app = setupRecentScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return recommendationReply("home", items, { recommendation_basis: "personalized" });
+      const body = JSON.parse(options.body);
+      feedback.push(body);
+      return jsonReply({ log_id: body.log_id });
+    });
+    await app.open(homeCheckpoint);
+    app.shelfItems.children.at(-1).children[0].dispatchEvent("click");
+    await until(() => feedback.length === 2 && app.feedbackState().pending === 0);
+    assert.ok(feedback.every(body => body.position === (shifted ? 9 : 10) &&
+      !("is_exploration" in body) && !("exploration_token" in body)));
+    app.close();
+  }
 });
 
 test("이전 방문 관심만으로 나온 홈 추천도 방금 본 상품이라는 제목을 쓰지 않는다", async () => {
@@ -1121,6 +1281,9 @@ test("같은 상품의 인기·개인화 카드는 응답 순서와 관계없이
     const personal = app.shelfItems.children[0];
     app.expose(popular);
     app.expose(personal);
+    await setImmediate();
+    assert.equal(feedback.length, 0);
+    app.banner.querySelector("[data-dismiss-coupon]").dispatchEvent("click");
     await until(() => feedback.filter(item => item.url.endsWith("/impression/")).length === 2 && app.feedbackState().pending === 0);
     popular.children[0].dispatchEvent("click");
     personal.children[0].dispatchEvent("click");

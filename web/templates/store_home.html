@@ -1,8 +1,37 @@
 {% extends "store_base.html" %}
 {% block title %}홈{% endblock %}
+{% load static %}
+{% block home_banner %}
+<div class="home-hero">
+  <div class="store-shell home-hero-inner">
+    <div class="hero-categories">
+      {% for key, label in category_options %}
+      {% if key == 'electronics.audio.headphone' or key == 'computers.notebook' or key == 'electronics.smartphone' %}
+      <a class="hero-category" data-category="{{ key }}" href="{% url 'store-catalog' %}?category={{ key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">
+        {% if key == 'electronics.audio.headphone' %}<img class="category-icon" src="{% static 'category-icons/headphones.svg' %}" alt="">
+        {% elif key == 'computers.notebook' %}<img class="category-icon" src="{% static 'category-icons/device-laptop.svg' %}" alt="">
+        {% else %}<img class="category-icon" src="{% static 'category-icons/device-mobile.svg' %}" alt="">{% endif %}
+        <span>{{ label }}</span>
+      </a>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <div class="home-hero-copy">
+      <span class="hero-label">LOUPANG PICKS</span>
+      <p>오늘의 <em>추천 상품</em></p>
+      <span class="hero-tagline">둘러볼수록 취향에 가까워져요.</span>
+      <span class="pick-context" hidden></span>
+      <a class="hero-link" href="{% url 'store-catalog' %}{{ time_query }}">전체 상품 보기<span aria-hidden="true"></span></a>
+    </div>
+    {% include "_store_recommendation_shelf.html" %}
+  </div>
+</div>
+{% endblock %}
 {% block content %}
+<nav class="breadcrumb home-breadcrumb" aria-label="쇼핑 홈">
+  <a href="{% url 'store-home' %}{{ time_query }}">홈</a><span aria-hidden="true">›</span><span aria-current="page">쇼핑 홈</span>
+</nav>
 <h1 class="page-heading">쇼핑 홈</h1>
-{% include "_store_recommendation_shelf.html" %}
 <section id="recent-shelf" class="screen-shelf" aria-label="최근 본 상품" data-product-url="{% url 'store-product' 'RECOMMENDED_PRODUCT' %}{{ time_query }}" hidden>
   <div class="shelf-heading">
     <h2>최근 본 상품</h2>
@@ -26,4 +55,16 @@
   <p data-shelf-status class="shelf-status"></p>
   <ul id="popular-shelf-items" data-shelf-items class="shelf-grid" tabindex="0" aria-label="인기 상품 목록"></ul>
 </section>
+{% if category_departments %}
+<nav class="category-jump" aria-label="주요 카테고리 바로가기">
+  <h2>카테고리 둘러보기</h2>
+  <div class="jump-links">
+    {% for department in category_departments %}
+    {% if department.key == 'electronics' or department.key == 'computers' or department.key == 'appliances' or department.key == 'furniture' or department.key == 'accessories' or department.key == 'sport' %}
+    <a href="{% url 'store-catalog' %}?department={{ department.key|urlencode }}{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}"><img src="{% static department.icon|default:default_category_icon %}" alt="">{{ department.label }}</a>
+    {% endif %}
+    {% endfor %}
+  </div>
+</nav>
+{% endif %}
 {% endblock %}

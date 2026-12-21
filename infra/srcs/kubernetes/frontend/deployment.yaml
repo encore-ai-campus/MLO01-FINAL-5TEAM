@@ -3,6 +3,13 @@ kind: Deployment
 metadata:
   name: frontend
 spec:
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: frontend
@@ -11,19 +18,44 @@ spec:
       labels:
         app: frontend
     spec:
+      terminationGracePeriodSeconds: 60
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: frontend
+          matchLabelKeys:
+            - pod-template-hash
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-4e1e28e@sha256:21fabeec651452b5826efacec65202af320e19bd3194fd462bead712daf929f0
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
               mountPath: /shared-static
       containers:
         - name: nginx
-          image: nginx:stable-alpine
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10 && nginx -s quit"]
+          image: nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
           ports:
             - name: http
               containerPort: 8080
@@ -43,7 +75,11 @@ spec:
               mountPath: /srv/static
               readOnly: true
         - name: django
-          image: seonghyeonjo2/final-project:web-sha-4e1e28e@sha256:21fabeec651452b5826efacec65202af320e19bd3194fd462bead712daf929f0
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python", "-c", "import time; time.sleep(15)"]
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           ports:
             - name: gunicorn
               containerPort: 8000
@@ -52,9 +88,17 @@ spec:
                 name: frontend-env
           env:
             - name: RECOMMENDATION_API_HOST
-              value: backend:80
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: RECOMMENDATION_API_HOST}
             - name: DATA06_INTEREST_STORAGE_FORMAT
-              value: compressed
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: DATA06_INTEREST_STORAGE_FORMAT}
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
+            - name: SCREEN_BEHAVIOR_SCOPE
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: SCREEN_BEHAVIOR_SCOPE}
           volumeMounts:
             - name: recommendation-token
               mountPath: /run/secrets
@@ -70,7 +114,39 @@ spec:
               httpHeaders:
                 - name: Host
                   value: localhost
+        - name: envoy
+          image: envoyproxy/envoy:v1.40.2@sha256:49d3e8b6246d1a804acffaebe42f2799edc77b77a37a97709ef742af90b6d223
+          args: ["-c", "/etc/team5/envoy.yaml", "--concurrency", "1"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 101
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  exec 3<>/dev/tcp/127.0.0.1/9901
+                  printf 'GET /ready HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3
+                  read -r protocol status rest <&3
+                  test "$status" = 200
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/team5
+              readOnly: true
       volumes:
+        - name: envoy-config
+          configMap:
+            name: frontend-envoy
         - name: recommendation-token
           secret:
             secretName: recommendation-token

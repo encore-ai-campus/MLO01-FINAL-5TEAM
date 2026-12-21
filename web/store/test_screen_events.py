@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -116,6 +117,25 @@ class ScreenViewTests(SimpleTestCase):
         self.assertIsNone(message["replay_run_id"])
         self.assertLessEqual(before, datetime.fromisoformat(message["occurred_at"]))
         self.assertLessEqual(datetime.fromisoformat(message["occurred_at"]), datetime.now(timezone.utc))
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_routes_screen_views_independently_of_replay(self):
+        self.clock_read.return_value = {**self.clock, "status": "waiting_daily_batch"}
+        self.delivery.get.return_value = SimpleNamespace(topic="rec_behavior_live", partition=1, offset=0)
+        response = self.post_event()
+        self.assertEqual(response.status_code, 200)
+        self.catalog.assert_called_once_with(self.observed_at, ["1005160"])
+        self.assertEqual(self.producer.send.call_args.args, ("rec_behavior_live",))
+        message = json.loads(self.producer.send.call_args.kwargs["value"])
+        self.assertIsNone(message["replay_run_id"])
+        self.assertEqual(message["occurred_at"], "2026-12-07T09:00:00.123Z")
+        self.assertEqual(message["replay_clock_at"], message["occurred_at"])
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="invalid")
+    def test_invalid_scope_blocks_screen_views_before_publishing(self):
+        self.assertEqual(self.post_event().status_code, 503)
+        self.producer.send.assert_not_called()
+        self.catalog.assert_not_called()
 
     def test_clock_failure_malformed_values_and_daily_batch_do_not_publish(self):
         invalid = (

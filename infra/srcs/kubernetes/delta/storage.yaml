@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: delta-storage
+data:
+  DATA06_BRONZE_DELTA_URI: s3a://team5-shop-test/bronze/shop_events
+  DATA06_SILVER_DELTA_URI: s3a://team5-shop-test/silver/shop_events
+  DATA06_GOLD_DELTA_URI: s3a://team5-shop-test/gold/session_features
+  # Keep this writer's offsets separate from older runs that wrote their tables to NFS.
+  DATA06_CHECKPOINT_ROOT: s3a://team5-shop-test/checkpoints/data08-crossvm/layered-delta-v1
+  core-site.xml: |
+    <?xml version="1.0"?>
+    <configuration>
+      <property>
+        <name>fs.s3a.endpoint</name>
+        <value>http://192.168.0.83:9000</value>
+      </property>
+      <property>
+        <name>fs.s3a.endpoint.region</name>
+        <value>us-east-1</value>
+      </property>
+      <property>
+        <name>fs.s3a.path.style.access</name>
+        <value>true</value>
+      </property>
+      <property>
+        <name>fs.s3a.connection.ssl.enabled</name>
+        <value>false</value>
+      </property>
+      <property>
+        <name>hadoop.security.credential.provider.path</name>
+        <value>jceks://file/etc/delta-credentials/rustfs-spark.jceks</value>
+      </property>
+      <property>
+        <name>fs.s3a.aws.credentials.provider</name>
+        <value>org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider</value>
+      </property>
+    </configuration>

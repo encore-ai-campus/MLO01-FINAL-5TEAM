@@ -1,0 +1,54 @@
+---
+# 원격 접속 전에도 실행할 수 있도록 팩트·파일 조회를 포함하지 않는다.
+- name: etcd 전체 멤버 입력 확인
+  ansible.builtin.assert:
+    that:
+      - groups[etcd_inventory_group] | default([]) | length == 3
+      - groups[etcd_inventory_group] | difference(ansible_play_hosts_all) | length == 0
+      - etcd_cluster_token is string
+      - etcd_cluster_token is match('^[A-Za-z0-9_.-]+$')
+      - etcd_auth_mode == 'none'
+      - etcd_version == '3.7.3'
+      - etcd_download_checksum is match('^sha256:[a-f0-9]{64}$')
+    fail_msg: etcd는 명시한 토큰과 HTTP·인증 없음 방식으로 전체 3멤버를 구성한다. 부분 실행과 버전 이전은 지원하지 않는다.
+
+- name: etcd 노드별 주소와 경로 입력 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_user | default('') | length > 0
+      - ansible_user | default('') != 'CHANGE_ME'
+      - etcd_name is match('^[A-Za-z0-9_.-]+$')
+      - etcd_advertised_host is match('^[A-Za-z0-9_.-]+$')
+      - etcd_advertised_host not in ['0.0.0.0', 'localhost', '127.0.0.1', 'CHANGE_ME']
+      - not etcd_advertised_host.startswith('192.0.2.')
+      - etcd_bind_host is match('^[A-Za-z0-9_.-]+$')
+      - etcd_client_port | int != etcd_peer_port | int
+      - etcd_advertised_client_port | int != etcd_advertised_peer_port | int
+      - etcd_data_dir is match('^/[^\s]+$')
+      - not etcd_data_dir.startswith('/mnt/')
+      - etcd_data_dir not in ['/', '/var', '/var/lib', '/opt', '/etc', '/home']
+      - etcd_config_dir is match('^/[^\s]+$')
+      - etcd_install_dir is match('^/[^\s]+$')
+    fail_msg: Linux SSH 계정, 고유 멤버 이름, 광고 주소와 Linux 내부 데이터 경로를 지정해야 한다.
+
+- name: etcd 포트 범위 확인
+  ansible.builtin.assert:
+    that:
+      - item | string is match('^[0-9]+$')
+      - item | int >= 1
+      - item | int <= 65535
+  loop:
+    - "{{ etcd_client_port }}"
+    - "{{ etcd_peer_port }}"
+    - "{{ etcd_advertised_client_port }}"
+    - "{{ etcd_advertised_peer_port }}"
+
+- name: etcd 대기 시간 입력 확인
+  ansible.builtin.assert:
+    that:
+      - item | string is match('^[1-9][0-9]*$')
+  loop:
+    - "{{ etcd_start_timeout }}"
+    - "{{ etcd_cli_timeout }}"
+    - "{{ etcd_health_retries }}"
+    - "{{ etcd_health_delay }}"

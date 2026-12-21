@@ -6,3 +6,17 @@ resources:
   - service.yaml
   - hpa.yaml
   - nginx-config.yaml
+  - pdb.yaml
+  - service-headless.yaml
+
+# Use live Redis time for storefront traffic during background replay.
+configMapGenerator:
+  - name: frontend-runtime
+    literals:
+      - REC_HOME_EXPLORATION_ENABLED=0
+      - RECOMMENDATION_API_HOST=127.0.0.1:8081
+      - DATA06_INTEREST_STORAGE_FORMAT=compressed
+      - SCREEN_BEHAVIOR_SCOPE=live
+  - name: frontend-envoy
+    files:
+      - config/envoy.yaml

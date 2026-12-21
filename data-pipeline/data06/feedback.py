@@ -12,7 +12,7 @@ from delta_contract import FEEDBACK, feedback_rows
 from refined import delta_exists, delta_merge, kafka_stream, run_query
 from stream import spark_session
 from checkpoint_paths import selected_checkpoint
-from feedback_storage import feedback_table, pin_feedback_storage
+from feedback_storage import ensure_exploration_column, feedback_table, pin_feedback_storage, selected_table_name
 
 
 FIELDS = {
@@ -68,12 +68,24 @@ def validate(rows):
         raise ValueError('Invalid feedback record or Kafka key')
 
 
-def write_feedback(batch, path):
-    canonical = normalize_replay_run(feedback_rows(batch))
-    modern = canonical.where('schema_version IS NOT NULL')
-    valid = (F.col('schema_version').isin('1', '2') & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
+def validate_modern_feedback(modern):
+    # Only replay predictions can identify a visit without a browser session.
+    replay_visit = ((F.col('source') == 'replay') & (F.col('log_type') == 'prediction')
+                    & F.col('raw_session_id').isNull())
+    for field in ('replay_run_id', 'event_id', 'session_id'):
+        replay_visit = replay_visit & F.col(field).rlike(r'\S')
+    replay_visit = replay_visit & (F.trim('replay_run_id') != 'no_replay')
+    exploration = ((F.col('schema_version') == '3') & F.col('is_exploration').eqNullSafe(True)
+                   & (F.col('source') == 'web') & F.col('log_type').isin('impression', 'click')
+                   & F.col('position').between(1, 10) & F.col('product_id').rlike(r'\S')
+                   & F.col('request_id').rlike(r'\S') & F.col('rec_model_version').rlike(r'\S')
+                   & ~F.col('is_fallback').eqNullSafe(True)
+                   & F.when(F.col('log_type') == 'click', F.col('impression_id').rlike(r'\S'))
+                      .otherwise(F.col('impression_id').isNull() & F.col('is_fallback').eqNullSafe(False)))
+    valid = ((F.col('schema_version').isin('1', '2') | exploration) & F.col('log_id').isNotNull() & F.col('event_time_utc').isNotNull()
              & F.col('replay_time_utc').isNotNull()
-             & F.col('produced_at_utc').isNotNull() & F.col('raw_session_id').isNotNull()
+             & F.col('produced_at_utc').isNotNull()
+             & (F.col('raw_session_id').rlike(r'\S') | replay_visit)
              & F.col('log_type').isin('impression', 'click', 'prediction'))
     prediction = modern.where("log_type = 'prediction'")
     if prediction.where(~F.coalesce(
@@ -82,6 +94,38 @@ def write_feedback(batch, path):
         raise ValueError('Prediction feedback requires log_id=prediction_id and request_id=null')
     if modern.where(~F.coalesce(valid, F.lit(False))).take(1):
         raise ValueError('Invalid feedback record for the 9.6 table')
+
+
+def merge_feedback(rows, path, keys):
+    """Prune only by actual identity columns. Retries can have new Kafka offsets."""
+    from delta.tables import DeltaTable
+
+    # Materialize the deduplicated input once so the filter and MERGE agree.
+    cached = rows.persist()
+    try:
+        sample = cached.select(*keys).take(129)
+        if not sample:
+            return
+        if len(sample) > 128 or any(
+                value is None or len(value) > 256 for row in sample
+                for value in (row.log_id, row.replay_run_id or '')):
+            return delta_merge(cached, path, keys)
+        runs = {row.replay_run_id for row in sample}
+        run = F.col('t.replay_run_id')
+        scope = run.isNull() if None in runs else F.lit(False)
+        if runs - {None}:
+            scope = scope | run.isin(sorted(runs - {None}))
+        scope = scope & F.col('t.log_id').isin(sorted({row.log_id for row in sample}))
+        condition = scope & matching_fields('t', 's', keys)
+        (DeltaTable.forPath(rows.sparkSession, str(path)).alias('t')
+         .merge(cached.alias('s'), condition).whenNotMatchedInsertAll().execute())
+    finally:
+        cached.unpersist()
+
+
+def write_feedback(batch, path):
+    canonical = normalize_replay_run(feedback_rows(batch))
+    validate_modern_feedback(canonical.where('schema_version IS NOT NULL'))
     keys = ('replay_run_id', 'log_id')
     rank = Window.partitionBy(*keys).orderBy('feedback_partition', 'feedback_offset')
     rows = canonical.withColumn('_n', F.row_number().over(rank)).where('_n = 1').drop('_n')
@@ -90,22 +134,27 @@ def write_feedback(batch, path):
     if delta_exists(batch.sparkSession, path):
         existing = set(batch.sparkSession.read.format('delta').load(str(path)).columns)
         additions = [f'`{name}` {FEEDBACK[name]}' for name in (
-            'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at') if name not in existing]
+            'feature_read_at', 'interest_day_revisions', 'interest7d_as_of_at', 'is_exploration') if name not in existing]
         if additions:
-            batch.sparkSession.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({', '.join(additions)})")
+            quoted = str(path).replace('`', '``')
+            batch.sparkSession.sql(f"ALTER TABLE delta.`{quoted}` ADD COLUMNS ({', '.join(additions)})")
+        return merge_feedback(rows, path, keys)
     delta_merge(rows, path, keys)
 
 
 def ingest(spark, args, root):
     checkpoint = selected_checkpoint(spark, root, 'checkpoint', namespace='feedback')
     table = feedback_table(root, 'logs')
+    destination = feedback_table(root, selected_table_name())
+    if delta_exists(spark, destination):
+        ensure_exploration_column(spark, destination)
     source = kafka_stream(spark, args, args.topic)
 
     def process(batch, batch_id):
         rows = parse(batch.where(F.get_json_object('value', '$.schema_version').isNull())).persist()
         try:
             if rows.isEmpty():
-                write_feedback(batch, feedback_table(root, 'feedback_raw'))
+                write_feedback(batch, destination)
                 if args.fail_after_delta and not batch.isEmpty():
                     raise RuntimeError(FAIL_AFTER_DELTA)
                 return
@@ -128,7 +177,7 @@ def ingest(spark, args, root):
                 if matches.where(F.col('new.payload_hash') != F.col('old.stored_hash')).take(1):
                     raise ValueError('Conflicting payload for the same feedback log ID')
             delta_merge(canonical, table, key_fields)
-            write_feedback(batch, feedback_table(root, 'feedback_raw'))
+            write_feedback(batch, destination)
             if args.fail_after_delta:
                 raise RuntimeError(FAIL_AFTER_DELTA)
             print(f'FEEDBACK_COMMITTED batch={batch_id}', flush=True)
@@ -139,8 +188,8 @@ def ingest(spark, args, root):
 
 
 def inspect(spark, root):
-    if delta_exists(spark, feedback_table(root, 'feedback_raw')):
-        modern = spark.read.format('delta').load(str(feedback_table(root, 'feedback_raw'))).where('schema_version IS NOT NULL')
+    if delta_exists(spark, feedback_table(root, selected_table_name())):
+        modern = spark.read.format('delta').load(str(feedback_table(root, selected_table_name()))).where('schema_version IS NOT NULL')
         if not modern.isEmpty():
             for row in link_feedback(modern).select('replay_run_id', 'source', 'log_id',
                     'matched_impression', 'matched_prediction_id').toLocalIterator():

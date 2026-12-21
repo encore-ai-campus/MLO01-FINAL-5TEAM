@@ -29,11 +29,17 @@ class WireContractTests(unittest.TestCase):
                 connect_redis()
 
     def test_bootstrap_and_clock_use_shared_connection(self):
-        for path in ('data09/bootstrap_state.py', 'reco/replay_parquet.py',
+        for path in ('data09/bootstrap_state.py', 'reco/replay_parquet.py', 'reco/replay_redis.py',
                      'data06/dashboard.py', 'data06/verify.py'):
             tree = ast.parse((ROOT / path).read_text(encoding='utf-8'))
             calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-            self.assertIn('connect_redis', calls, path)
+            if path == 'reco/replay_parquet.py':
+                self.assertTrue(any(isinstance(n, ast.ImportFrom) and n.module == 'reco.replay_redis'
+                                    and any(a.name == 'clock_client' for a in n.names)
+                                    for n in ast.walk(tree)))
+                self.assertIn('clock_client', calls, path)
+            else:
+                self.assertIn('connect_redis', calls, path)
             self.assertFalse(any(name.endswith('Redis.from_url') for name in calls), path)
 
     @unittest.skipUnless(find_spec('botocore'), 'Run in the documented Spark/S3 verification environment')

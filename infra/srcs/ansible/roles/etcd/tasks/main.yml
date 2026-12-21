@@ -1,0 +1,15 @@
+---
+- name: etcd 입력 확인
+  ansible.builtin.import_tasks: validate.yml
+- name: etcd 환경과 연결 주소 준비
+  ansible.builtin.import_tasks: prepare.yml
+- name: etcd 기존 상태 확인
+  ansible.builtin.import_tasks: inspect.yml
+- name: etcd 바이너리 설치
+  ansible.builtin.import_tasks: install.yml
+- name: etcd 설정 생성
+  ansible.builtin.import_tasks: configure.yml
+- name: etcd 최초 기동 또는 기존 서비스 시작
+  ansible.builtin.import_tasks: start.yml
+- name: etcd 구성 완료 기록
+  ansible.builtin.import_tasks: record.yml

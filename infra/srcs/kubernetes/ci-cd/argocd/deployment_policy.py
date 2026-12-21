@@ -1,0 +1,101 @@
+"""Service-level admission decisions. No cluster access, waits or mutations here."""
+from dataclasses import dataclass
+
+import release_lock
+
+
+@dataclass(frozen=True)
+class Rule:
+    mode: str
+    # Safety invariants must be true. Only known, temporary conditions may wait.
+    required: tuple[str, ...] = ()
+    wait_for: tuple[str, ...] = ()
+
+
+WEB = Rule('rolling', ('rolling_safe', 'two_ready'), ('surge_capacity',))
+STREAM = Rule('conditional', ('writer_topology_ok', 'matching_run', 'checkpoint_valid', 'quality_ok'),
+              ('replay_idle', 'batches_committed', 'caught_up'))
+OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('replay_idle',))
+RULES = {
+    'frontend': WEB,
+    'backend': WEB,
+    'cloudflared': Rule('manual', ('approved', 'tunnel_safe')),
+    'cart-worker': Rule('drain', ('single_worker', 'redis_ok', 'drain_supported')),
+    'conversion-request-worker': Rule('drain', ('single_worker', 'metrics_valid', 'drain_supported')),
+    'redis-consumer': STREAM,
+    'spark': STREAM,
+    'spark-nov-full': STREAM,
+    'delta': STREAM,
+    'feedback-bronze-1216': STREAM,
+    'spark-decision': OPERATOR,
+    'spark-delta': OPERATOR,
+    'airflow': Rule('conditional', ('quality_ok', 'runtime_ok', 'output_ok', 'env_current'),
+                    ('dags_idle', 'replay_idle')),
+    'airflow-worker-release': Rule('next-run', (), ()),
+    'airflow-task-release': Rule('next-run', ('quality_ok', 'runtime_ok', 'output_ok', 'env_current'),
+                                 ('replay_idle', 'dags_idle')),
+    'replay': Rule('next-run', ('quality_ok',), ('replay_idle',)),
+    'day-close': Rule('next-run', ('quality_ok',), ('replay_idle', 'dags_idle')),
+    'mlflow': Rule('conditional', (), ('tracking_idle',)),
+}
+def lock_rule(scopes):
+    return Rule('scoped-lock', wait_for=release_lock.activity_fields(scopes))
+
+
+def decide(rule, facts):
+    """Only explicit booleans are evidence. Never turn an absent reading into idle."""
+    blocked, waiting = [], []
+    for key in rule.required + rule.wait_for:
+        value = facts.get(key)
+        if type(value) is not bool:
+            blocked.append('unknown:' + key)
+        elif not value:
+            if key in rule.required:
+                blocked.append('unsafe:' + key)
+            else:
+                waiting.append('pending:' + key)
+    return dict(mode=rule.mode, decision='BLOCK' if blocked else 'WAIT' if waiting else 'ALLOW',
+                reasons=blocked + waiting)
+
+
+def targets(plan):
+    """Derive scope from the validated CD plan, never from fields supplied by CI."""
+    selected, excluded = {}, {}
+    for app, item in plan['applications'].items():
+        action = item['action']
+        if action in ('inactive-profile', 'hold-stream', 'needs-task-image'):
+            excluded[app] = action
+            continue
+        if app not in RULES or RULES[app] is OPERATOR or app == 'airflow-worker-release':
+            raise ValueError('unexpected release target')
+        stream = RULES[app] is STREAM
+        if action != ('guarded' if stream else 'sync') or (stream and not item['images']):
+            raise ValueError('invalid release action')
+        selected[app] = RULES[app]
+        # Argo syncs the whole airflow Application, even for an ML-only patch.
+        if app == 'airflow' and 'airflow-worker-release' in item['images']:
+            selected['airflow-worker-release'] = RULES['airflow-worker-release']
+    for app in plan.get('suspended_operator', {}):
+        if RULES.get(app) is not OPERATOR:
+            raise ValueError('unknown suspended target')
+        selected[app] = OPERATOR
+    for app in plan.get('manual_manifests', []):
+        if app not in selected:
+            excluded[app] = 'manual-only'
+    return selected, excluded
+
+
+def evaluate(plan, observations):
+    selected, excluded = targets(plan)
+    services = {name: decide(rule, observations.get(name, {})) for name, rule in selected.items()}
+    # Excluded targets never join the sync queue, nor can they veto an independent release.
+    decisions = [item['decision'] for item in services.values()]
+    for scope in release_lock.scopes_for(selected):
+        name = 'lock/' + scope
+        lock = decide(lock_rule((scope,)), observations.get(name, {}))
+        services[name] = lock
+        decisions.append(lock['decision'])
+    for app, reason in excluded.items():
+        services[app] = dict(mode='excluded', decision='BLOCK', reasons=[reason])
+    result = 'BLOCK' if 'BLOCK' in decisions else 'WAIT' if 'WAIT' in decisions else 'ALLOW'
+    return dict(decision=result if selected else 'SKIP', services=services)

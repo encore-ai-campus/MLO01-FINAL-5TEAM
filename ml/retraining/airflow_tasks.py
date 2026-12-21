@@ -5,11 +5,16 @@ import os
 from hashlib import sha256
 
 from ml.retraining.resource_usage import record_stage
-
 from ml.retraining.steps import (
     conversion_run_decision, conversion_window, recommendation_decision, recommendation_window, run_inputs,
     replay_identity, utc, validate_training_input,
 )
+
+
+def isolated_run(run_id):
+    """Load the mandatory trial guard in the task worker, outside DAG parsing."""
+    from ml.retraining.feature_trial import isolated_run as check_run
+    return check_run(run_id)
 
 
 def legacy_replay_approval(key, raw, frozen, selected, replay):
@@ -102,6 +107,21 @@ def claim_training_cutoff(context, selected):
         raise ValueError("Legacy training claim changed; stop without overwriting records")
 
 
+def require_both_preparations(selected):
+    """Link only the two ML groups when they share an Airflow DAG.
+
+    A serial executor does not imply that a failed preparation blocks its
+    sibling. Install both cross-dependencies when the second group is built.
+    """
+    operator = getattr(selected, "operator", None)
+    if operator is None:
+        return  # Direct Python invocation without an Airflow graph.
+    tasks = operator.dag.task_dict
+    if {"conversion_model.prepare", "rec_model.prepare"} <= tasks.keys():
+        tasks["conversion_model.train"].set_upstream(tasks["rec_model.prepare"])
+        tasks["rec_model.relations"].set_upstream(tasks["conversion_model.prepare"])
+
+
 def add_model_tasks(model, request, audit, targets, worker, *, release_candidate=None, claim_cutoff=None):
     """Build one model path. request/audit can be upstream XComs. worker's methods run in the task worker."""
     from airflow.sdk import get_current_context, task, task_group
@@ -113,6 +133,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
     def path():
         @task
         def gate(spec, quality, policy):
+            isolated_run(spec.get("run_id"))
             if spec["model"] != model:
                 raise ValueError("Request belongs to a different model")
             if get_current_context()["dag"].max_active_runs != 1:
@@ -125,6 +146,9 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('prepare')
         def prepare(context):
+            if isolated_run(context.get("run_id")):
+                from ml.retraining.feature_trial import check_baseline
+                check_baseline(context)
             selected = validate_training_input(context, worker.training_input(context))
             # The isolated scheduler fixture supplies a no-I/O claim; the shared
             # team DAG uses the immutable S3 evidence writer by default.
@@ -134,12 +158,14 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('relations')
         def relations(context, selected):
+            isolated_run(context.get("run_id"))
             from ml.retraining.retry_policy import run_relation_task
             return run_relation_task(worker, context, selected)
 
         @task
         @record_stage('train')
         def train(context, selected, retriever):
+            isolated_run(context.get("run_id"))
             candidate = worker.train(context, selected, retriever)
             if not isinstance(candidate, str) or not candidate or candidate == context["current_version"]:
                 raise ValueError("Expected a distinct candidate version")
@@ -148,6 +174,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('compare')
         def compare(context, candidate):
+            isolated_run(context.get("run_id"))
             report = worker.compare(context, candidate)
             if (report.get("current_version"), report.get("candidate_version"), report.get("run_id")) != (
                     context["current_version"], candidate, context["run_id"]):
@@ -166,6 +193,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task
         @record_stage('register')
         def register(context, result):
+            isolated_run(context.get("run_id"))
             if result["decision"] == "candidate":
                 from ml.retraining.retry_policy import MissingRecommendationProbe, run_registration_task
                 try:
@@ -184,6 +212,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         @task(retries=2, retry_delay=10)
         @record_stage('apply')
         def apply(context, result):
+            isolated = isolated_run(context.get("run_id"))
             if result["decision"] != "candidate":
                 if release_candidate:
                     release_candidate(context, result["candidate"])
@@ -206,7 +235,14 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
                     "stage": "worker_service_validation", "reason": type(error).__name__,
                 }, sort_keys=True))
                 passed = False
-            if not passed:
+            # A recovered publication intent can bypass the worker preflight. Neither
+            # model of the isolated run may ever call switch, even in that case.
+            if isolated and passed:
+                print("ML_SERVICE_CHECK " + json.dumps({
+                    "run_id": context["run_id"], "model": model, "candidate_version": candidate,
+                    "status": "defer", "stage": "apply", "reason": "trial_switch_blocked",
+                }, sort_keys=True))
+            if not passed or isolated:
                 if release_candidate:
                     release_candidate(context, candidate)
                 return "defer"
@@ -232,6 +268,7 @@ def add_model_tasks(model, request, audit, targets, worker, *, release_candidate
         selected = prepare(frozen)
         table = relations(frozen, selected) if model == "rec_model" else None
         candidate = train(frozen, selected, table)
+        require_both_preparations(selected)
         return apply(frozen, register(frozen, compare(frozen, candidate)))
 
     return path()

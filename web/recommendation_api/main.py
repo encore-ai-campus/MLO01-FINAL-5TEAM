@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
 from psycopg_pool import PoolTimeout
@@ -18,6 +19,8 @@ from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
 from detail_recommendations import recommend_detail
+from home_exploration import read_exploration_counts
+from serving_metrics import measure_stage
 from conversion_model import conversion_resources
 from conversion_predictions import router as conversion_router
 from online_features import (
@@ -101,7 +104,18 @@ class RequestTiming:
                 headers = list(message.get('headers', ()))
                 headers.append((b'x-request-id', state['request_id'].encode('ascii')))
                 message = {**message, 'headers': headers}
-            await send(message)
+            deadline = state.get('recommendation_deadline')
+            if deadline is None:
+                return await send(message)
+            # A stalled client must not hold a permit indefinitely. An immediately
+            # writable deadline fallback can still be sent without suspending.
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await send(message)
+            except TimeoutError:
+                status = 504
+                state['result_reason'] = 'send_timeout'
+                raise
         try:
             await self.app(scope, receive, actual_send)
         finally:
@@ -232,7 +246,8 @@ def _fallback(request, reason):
 
 async def _personalized(request, bundle, payload, deadline, permit, *, read, interests, rank):
     state = request.app.state
-    snapshot = await read(request, payload, bundle)
+    with measure_stage(request, 'session'):
+        snapshot = await read(request, payload, bundle)
     snapshot['screen_related_only'] = bool(
         payload.get('source', 'web') == 'web' and payload.get('raw_session_id')
         and payload.get('page') in ('home', 'list')
@@ -240,11 +255,22 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     request.state.session_snapshot = snapshot
     _observe_clock(state, payload, snapshot)
     ids = interests(snapshot)
-    rows = await read_neighbors_async(state.relation_pool, bundle, ids, request.state.request_id)
+    with measure_stage(request, 'relations'):
+        rows = await read_neighbors_async(state.relation_pool, bundle, ids, request.state.request_id)
     enrich = getattr(state, 'read_candidate_inputs', None)
     if enrich is not None:
-        await enrich(request, bundle, snapshot, rows)
-    ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
+        with measure_stage(request, 'candidate_inputs'):
+            await enrich(request, bundle, snapshot, rows)
+    snapshot.pop('exploration_counts', None)
+    if (os.getenv('REC_HOME_EXPLORATION_ENABLED') == '1' and snapshot['screen_related_only']
+            and request.headers.get('X-Home-Exploration') == '1'
+            and payload.get('page') == 'home' and payload.get('limit', 10) == 10
+            and not payload.get('excluded_ids')):
+        snapshot['exploration_counts'] = await read_exploration_counts(
+            state, bundle, snapshot, deadline,
+        )
+    with measure_stage(request, 'ranking'):
+        ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
     if isinstance(snapshot, dict) and snapshot.get('redis_run_id'):
         # SQL and ranking may outlive a Redis restart. Revalidate before publishing personalization.
         run = snapshot['replay_run_id']
@@ -304,14 +330,41 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     return {**ranked, 'request_id': request.state.request_id, 'status': 'ok', 'is_fallback': False}
 
 
-async def recommend(request: Request, _auth: Annotated[None, Depends(authenticate)]):
+async def admit_recommendation(request: Request, _auth: Annotated[None, Depends(authenticate)]):
+    slots = request.app.state.recommendation_slots
+    # No suspension between checking and acquiring an available slot on this loop.
+    if slots.locked():
+        request.state.ranking_mode = 'rejected'
+        request.state.result_reason = 'overloaded'
+        raise HTTPException(503, 'Recommendation capacity exceeded', headers={'Retry-After': '1'})
+    async with slots:
+        request.state.recommendation_deadline = request.state.started_at + request.app.state.request_timeout
+        # Let a burst compete for admission before synchronous popularity replies
+        # can monopolize the loop. No backlog of tasks waiting for a free slot.
+        await asyncio.sleep(0)
+        yield
+
+
+async def recommend(request: Request, _slot: Annotated[None, Depends(admit_recommendation, scope='request')]):
+    result = await _recommend(request)
+    if isinstance(result, Response) or request.state.payload.get('page') != 'home':
+        return result
+    # The recommendation is already a JSON-compatible tree apart from typed
+    # values such as datetimes. Encode only those leaves with FastAPI.
+    body = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':'), default=jsonable_encoder)
+    return Response(content=body, media_type='application/json')
+
+
+async def _recommend(request):
     state = request.app.state
     request.state.payload = {}
     request.state.request_purpose = None
     request.state.detail_request = request.url.path == '/internal/recommendations/detail'
-    deadline = request.state.started_at + state.request_timeout
+    deadline = request.state.recommendation_deadline
     try:
         async with asyncio.timeout_at(deadline):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
             raw = await request.body()
             try:
                 payload = (
@@ -344,9 +397,10 @@ async def recommend(request: Request, _auth: Annotated[None, Depends(authenticat
                     raise HTTPException(422, 'Detail product context required')
                 if bundle is None:
                     return _fallback(request, FallbackReason.BUNDLE_UNAVAILABLE)
-                return await _while_connected(request, recommend_detail(
-                    request, bundle, payload,
-                ))
+                with state.rank_executor.admission():
+                    return await _while_connected(request, recommend_detail(
+                        request, bundle, payload,
+                    ))
             if payload.get('popular_only'):
                 return _fallback(request, FallbackReason.SCREEN_REQUESTED_POPULAR)
             if bundle is None:
@@ -429,6 +483,14 @@ def create_app(lifespan=serving_lifespan):
         if not math.isfinite(timeout) or timeout <= 0 or slots < 1:
             raise ValueError('Invalid recommendation deadline or ranking concurrency')
         state = app.state
+        workers = int(os.getenv('WEB_CONCURRENCY', '1'))
+        pod_limit = int(os.getenv('REC_MAX_RECOMMENDATIONS_PER_POD', '64'))
+        personalized = int(os.getenv('REC_MAX_PERSONALIZED_INFLIGHT', '5'))
+        # Uvicorn starts WEB_CONCURRENCY independent processes in the API container.
+        # Round down so their combined in-flight count never exceeds the pod budget.
+        if workers < 1 or pod_limit // workers <= max(0, personalized):
+            raise ValueError('REC_MAX_RECOMMENDATIONS_PER_POD must leave fallback capacity for each worker')
+        state.recommendation_slots = asyncio.BoundedSemaphore(pod_limit // workers)
         state.fallback = FallbackPopularity.from_image()
         state.request_timeout = timeout
         state.timeout_counts = dict.fromkeys(
@@ -444,13 +506,14 @@ def create_app(lifespan=serving_lifespan):
         state.rank_executor = RankExecutor(
             slots,
             min_rank_budget=float(os.getenv('REC_MIN_RANK_BUDGET_S', '0')),
-            max_personalized_inflight=int(os.getenv('REC_MAX_PERSONALIZED_INFLIGHT', '0')),
+            max_personalized_inflight=personalized,
         )
         try:
             async with conversion_resources(app), lifespan(app):
                 state.fallback_refresh = FallbackRefresh(
                     state.fallback, getattr(state, 'read_fallback_object', None),
                     live_publisher=os.getenv('REC_FALLBACK_LIVE_RUN_ID'),
+                    day_close_store=getattr(state, 'online_stores', {}).get(0),
                 )
                 state.fallback_refresh.start()
                 try:

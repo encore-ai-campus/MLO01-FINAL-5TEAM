@@ -1,0 +1,49 @@
+---
+- name: Wait for Calico networking and cluster DNS
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, -n, "{{ item.namespace }}", rollout, status, "{{ item.resource }}", --timeout=5m]
+  loop:
+    - {namespace: calico-system, resource: daemonset/calico-node}
+    - {namespace: kube-system, resource: deployment/coredns}
+  register: k8s_rollout
+  until: k8s_rollout.rc == 0
+  retries: 3
+  delay: 5
+  changed_when: false
+
+- name: Wait for the expected nodes to report Ready
+  vars:
+    node_names: "{{ (groups['controlplane'] + groups['workers']) | map('extract', hostvars, 'k8s_node_name') | list }}"
+  ansible.builtin.command:
+    argv: "{{ ['kubectl', '--kubeconfig=/etc/kubernetes/admin.conf', 'wait', '--for=condition=Ready', '--timeout=5m'] + node_names | map('regex_replace', '^', 'node/') | list }}"
+  changed_when: false
+
+- name: Read the registered nodes and their allocatable resources
+  ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o json
+  register: k8s_nodes
+  changed_when: false
+
+- name: Match node names, internal IPs, runtime and Kubernetes roles with the inventory
+  vars:
+    nodes: "{{ (k8s_nodes.stdout | from_json)['items'] }}"
+    node: "{{ nodes | selectattr('metadata.name', 'equalto', hostvars[item].k8s_node_name) | first }}"
+  ansible.builtin.assert:
+    that:
+      - nodes | length == groups['controlplane'] | length + groups['workers'] | length
+      - node.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | list == ['True']
+      - hostvars[item].ansible_host in (node.status.addresses | selectattr('type','equalto','InternalIP') | map(attribute='address') | list)
+      - node.status.nodeInfo.containerRuntimeVersion is match('^containerd://')
+      - "('node-role.kubernetes.io/control-plane' in node.metadata.labels) == (item in groups['controlplane'])"
+      - item not in groups['workers'] or not (node.spec.unschedulable | default(false))
+  loop: "{{ groups['controlplane'] + groups['workers'] }}"
+
+- name: Report CPU and memory allocatable to pods on each worker
+  vars:
+    nodes: "{{ (k8s_nodes.stdout | from_json)['items'] }}"
+    node: "{{ nodes | selectattr('metadata.name', 'equalto', hostvars[item].k8s_node_name) | first }}"
+  ansible.builtin.debug:
+    msg:
+      worker: "{{ node.metadata.name }}"
+      allocatable_cpu: "{{ node.status.allocatable.cpu }}"
+      allocatable_memory: "{{ node.status.allocatable.memory }}"
+  loop: "{{ groups['workers'] }}"

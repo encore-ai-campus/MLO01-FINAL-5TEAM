@@ -1,0 +1,52 @@
+---
+# 최초 기동보다 앞서 세 노드에 동일한 멤버 목록을 보존한다.
+- name: etcd 초기 구성 기록 보존
+  ansible.builtin.copy:
+    content: "{{ etcd_expected_manifest | to_nice_json }}\n"
+    dest: "{{ etcd_manifest_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: etcd 설정 변경 미리 확인
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  check_mode: true
+  diff: false
+  loop:
+    - {src: etcd.yml.j2, dest: "{{ etcd_config_dir }}/etcd.yml"}
+    - {src: etcd.service.j2, dest: "/etc/systemd/system/{{ etcd_service_name }}.service"}
+  register: etcd_configuration_preview
+
+- name: etcd 순차 재시작 필요 기록 보존
+  ansible.builtin.copy:
+    content: "etcd 설정 적용 대기\n"
+    dest: "{{ etcd_config_dir }}/restart-required"
+    owner: root
+    group: root
+    mode: '0600'
+  when: etcd_service_was_running and etcd_configuration_preview.changed
+
+- name: etcd 설정과 서비스 파일 생성
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {src: etcd.yml.j2, dest: "{{ etcd_config_dir }}/etcd.yml"}
+    - {src: etcd.service.j2, dest: "/etc/systemd/system/{{ etcd_service_name }}.service"}
+
+- name: 이전 etcd 재시작 대기 기록 확인
+  ansible.builtin.stat:
+    path: "{{ etcd_config_dir }}/restart-required"
+  register: etcd_pending_restart
+
+- name: etcd 순차 적용 여부 저장
+  ansible.builtin.set_fact:
+    etcd_restart_required: "{{ etcd_pending_restart.stat.exists }}"

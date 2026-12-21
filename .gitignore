@@ -1,3 +1,51 @@
+# Local worktrees and generated files (existing tracked evidence stays in Git)
+/.worktrees/
+/mlo/
+/outputs/
+/outbox/
+
+# Local credentials and connection notes
+*.pem
+*.key
+*.p12
+*.pfx
+.secrets/
+**/.docker/config.json
+/playdata-onprem-ssh.pub
+/테스트_VM_SSH_접속.md
+
+/infra/AGENTS.md
+
+/infra/srcs/support/nextcloud/.env
+/infra/srcs/support/nextcloud/secrets/
+
+# RustFS deployment credentials and local TLS material
+/infra/srcs/support/rustfs/.env*
+!/infra/srcs/support/rustfs/.env.example
+/infra/srcs/support/rustfs/secrets/
+/infra/srcs/support/rustfs/tls/
+/infra/srcs/support/rustfs/**/*.key
+/infra/srcs/support/rustfs/**/*.pem
+/infra/srcs/support/rustfs/**/*.p12
+/infra/srcs/support/rustfs/**/*.pfx
+
+# Local Ansible credentials and rendered pgBackRest configuration
+/infra/srcs/ansible/**/.secrets/
+/infra/srcs/ansible/**/.vault_pass*
+/infra/srcs/ansible/**/vault-password*
+/infra/srcs/ansible/**/team5.conf
+/infra/srcs/ansible/inventories/**/backup-vars.local.y*ml
+/infra/srcs/ansible/**/*.retry
+
+# Local deployment credentials
+.docker/config.json
+wsl-deploy-id_ed25519
+/infra/srcs/**/admin.conf
+/infra/srcs/kubernetes/.secrets/
+/infra/srcs/kubernetes/frontend/.env
+/infra/srcs/kubernetes/**/frontend-env.secret.yaml
+/infra/srcs/kubernetes/**/team5-dockerhub.yaml
+
 # 이 작업 트리에서 사용하는 에이전트 지침
 /AGENTS.md
 /docs/AGENTS.md
@@ -6,9 +54,8 @@
 *.env
 *.env.*
 !*.env.example
+!.env.example.md
 .aws/
-*.pem
-*.key
 *.jceks
 
 # Python 가상환경과 캐시
@@ -35,3 +82,46 @@ simple_auth_manager_passwords.json.generated
 *.pkl
 *.joblib
 registration-worker.zip
+
+# Local SSH, Kubernetes and package registry credentials
+.ssh/
+.kube/
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+id_ecdsa_sk
+id_ed25519_sk
+*.ppk
+*.jks
+kubeconfig
+kubeconfig.yaml
+kubeconfig.yml
+kubeconfig.json
+*.kubeconfig
+.netrc
+.npmrc
+.pypirc
+.pgpass
+credentials.json
+service-account*.json
+*service-account-key*.json
+secret.yaml
+secret.yml
+secrets.yaml
+secrets.yml
+*.secret.yaml
+*.secret.yml
+.vault_pass*
+vault-password*
+
+# Terraform working files, local variables, state and saved plans
+.terraform/
+*.tfvars
+*.tfvars.json
+!*.example.tfvars
+!*.example.tfvars.json
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan

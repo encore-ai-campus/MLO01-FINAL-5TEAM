@@ -1,0 +1,21 @@
+# Ansible PostgreSQL HAProxy 역할이 관리한다.
+[Unit]
+Description=PostgreSQL primary and replica HAProxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ haproxy_user }}
+Group={{ haproxy_group }}
+RuntimeDirectory={{ haproxy_service_name }}
+ExecStartPre={{ haproxy_binary }} -c -f {{ haproxy_config_file }}
+ExecStart={{ haproxy_binary }} -W -db -f {{ haproxy_config_file }} -p /run/{{ haproxy_service_name }}/haproxy.pid
+ExecReload={{ haproxy_binary }} -c -f {{ haproxy_config_file }}
+ExecReload=/bin/kill -USR2 $MAINPID
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

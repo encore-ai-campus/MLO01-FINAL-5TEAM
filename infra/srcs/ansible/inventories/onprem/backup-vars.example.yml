@@ -1,0 +1,11 @@
+---
+# Merge into the active inventory's group_vars/postgresql.yml (all three DB nodes).
+postgresql_backup_enabled: true
+# Use the RustFS S3 TLS endpoint. For a private CA, set backup_s3_ca_file
+# to the trusted CA PEM installed on each DB VM.
+backup_s3_endpoint: https://rustfs.example.internal:9443
+backup_s3_bucket: team5-postgres-backups
+backup_s3_region: us-east-1
+backup_retention_full: 2
+backup_s3_access_key: "{{ vault_backup_s3_access_key }}"
+backup_s3_secret_key: "{{ vault_backup_s3_secret_key }}"

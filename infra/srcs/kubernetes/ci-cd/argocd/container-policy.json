@@ -1,0 +1,49 @@
+{
+  "frontend": {
+    "copy-static": {
+      "image": "release",
+      "verify": "completed"
+    },
+    "django": {
+      "image": "release",
+      "verify": "ready"
+    },
+    "nginx": {
+      "image": "manifest",
+      "verify": "ready"
+    },
+    "envoy": {
+      "image": "manifest",
+      "verify": "ready",
+      "optional": true
+    }
+  },
+  "redis-consumer": {
+    "redis-consumer": {
+      "image": "release",
+      "verify": "ready"
+    },
+    "provide-prometheus-client": {
+      "image": "manifest",
+      "verify": "completed",
+      "optional": true
+    }
+  },
+  "backend": {
+    "fastapi": {
+      "image": "release",
+      "verify": "ready"
+    }
+  },
+  "cloudflared": {
+    "cloudflared": {
+      "image": "manifest",
+      "verify": "ready"
+    },
+    "envoy": {
+      "image": "manifest",
+      "verify": "ready",
+      "optional": true
+    }
+  }
+}

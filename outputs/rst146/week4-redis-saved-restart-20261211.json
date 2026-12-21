@@ -1,0 +1,19 @@
+{
+  "date_kst": "2026-12-11",
+  "run_id": "rehearsal-20261209",
+  "isolated_redis": {
+    "restart_to_both_ready_seconds": 1.677,
+    "automatic_both_db_confirmation": true,
+    "same_key_different_values_cross_db": true,
+    "missing_db1_key_blocked_both_markers": true,
+    "recovery_after_fixture_restored": true
+  },
+  "production": {
+    "automated_path": "revalidate an approved frozen boundary and retained Redis state",
+    "prepared_boundary_path": "/state/recovery/active/prepared-restart.json",
+    "prepared_boundary_approved": false,
+    "redis_restarted": false,
+    "personalized_api_recovery_verified": false,
+    "baseline_evidence": "week4-redis-watcher-restart-20261211.json"
+  }
+}

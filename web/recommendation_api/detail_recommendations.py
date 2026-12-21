@@ -1,13 +1,14 @@
 """Read the current product's relation neighbors without waiting for a session event."""
 
 import json
-from math import isfinite
 from datetime import timedelta
+from math import isfinite
 
 from online_candidates import CandidateInputs
 from online_features import check_redis_recovery_ready
 from online_session import _parse_position, _product_id, _store_clock, _utc
 from relation_lookup import read_neighbors_async
+from serving_metrics import measure_stage
 from serving_tasks import FallbackReason, PersonalizationSkipped
 
 
@@ -79,14 +80,18 @@ async def recommend_detail(request, bundle, payload):
     if store is None:
         raise PersonalizationSkipped(FallbackReason.FEATURE_STORE_UNAVAILABLE)
     identity = await check_redis_recovery_ready(store, replay_run_id=run)
-    excluded = await _purchases(store, payload, at)
+    with measure_stage(request, 'detail_purchases'):
+        excluded = await _purchases(store, payload, at)
     anchor = payload['current_product_id']
-    neighbors = (await read_neighbors_async(state.relation_pool, bundle, [anchor], request.state.request_id))[anchor]
-    catalog = await _catalog(request, {anchor, *(pid for pid, _ in neighbors)}, at)
+    with measure_stage(request, 'relations'):
+        neighbors = (await read_neighbors_async(state.relation_pool, bundle, [anchor], request.state.request_id))[anchor]
+    with measure_stage(request, 'detail_catalog'):
+        catalog = await _catalog(request, {anchor, *(pid for pid, _ in neighbors)}, at)
     if anchor not in catalog:
         raise PersonalizationSkipped(FallbackReason.ANCHOR_PRODUCT_UNAVAILABLE)
     # A purchase may finish while SQL runs. Re-read exclusions before publishing.
-    excluded.update(await _purchases(store, payload, at))
+    with measure_stage(request, 'detail_purchases'):
+        excluded.update(await _purchases(store, payload, at))
     if await check_redis_recovery_ready(store, replay_run_id=run) != identity:
         raise PersonalizationSkipped(FallbackReason.REDIS_NOT_READY)
     request.state.session_snapshot = {'excluded_ids': sorted(excluded)}
@@ -99,6 +104,10 @@ async def recommend_detail(request, bundle, payload):
             continue
         if not isfinite(similarity):
             raise ValueError('Invalid relation similarity')
+        # Check the latest observation before ranking. A missing price must not revive an older one.
+        price = catalog[pid].get('price')
+        if type(price) not in (int, float) or not isfinite(price) or price <= 0:
+            continue
         seen.add(pid)
         items.append({**catalog[pid], 'rank': len(items) + 1, 'score': float(similarity)})
         if len(items) >= payload.get('limit', 10):

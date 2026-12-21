@@ -1,0 +1,233 @@
+{
+  "issue": 211,
+  "run_id": "nov-sample-01",
+  "namespace": "default",
+  "verification_finished_at_utc": "2026-12-07T12:45:16Z",
+  "input_window_utc": {
+    "start_inclusive": "2019-11-01T00:00:00Z",
+    "end_exclusive": "2019-11-01T00:10:00Z"
+  },
+  "replay_job": {
+    "name": "event-replay",
+    "image": "seonghyeonjo2/final-project:spark-stream-v1",
+    "args": [
+      "/input/events.parquet",
+      "--kafka-bootstrap",
+      "$(KAFKA_BOOTSTRAP_SERVERS)",
+      "--kafka-topic",
+      "$(ACTION_TOPIC)",
+      "--kafka-user-key",
+      "--kafka-in-flight",
+      "256",
+      "--start",
+      "2019-11-01T00:00:00Z",
+      "--end",
+      "2019-11-01T00:10:00Z"
+    ],
+    "started_at_utc": "2026-12-07T01:52:47Z",
+    "completed_at_utc": "2026-12-07T01:53:42Z",
+    "condition": "Complete",
+    "succeeded": 1,
+    "log": [
+      {
+        "stage": "started",
+        "replay_time": "2019-11-01T00:00:54.000228+00:00",
+        "speed": 10,
+        "paused": false,
+        "stopped": false
+      },
+      {
+        "stage": "finished",
+        "emitted": 21,
+        "replay_time": "2019-11-01T00:09:25.100363+00:00",
+        "speed": 10,
+        "paused": false,
+        "stopped": false
+      },
+      {
+        "stage": "kafka_acknowledged",
+        "emitted": 21
+      }
+    ]
+  },
+  "shared_storage": {
+    "pv": "onprem-delta-state",
+    "pvc": "delta-state",
+    "phase": "Bound",
+    "capacity": "9Gi",
+    "access_modes": [
+      "ReadWriteMany"
+    ],
+    "mount_options": [
+      "nfsvers=4.1",
+      "hard"
+    ],
+    "reclaim_policy": "Retain",
+    "nfs_host": "k8s-01",
+    "nfs_server": "192.168.0.229",
+    "export": "/srv/nfs/delta-state",
+    "block_device": "/dev/sdb",
+    "block_device_bytes": 10737418240,
+    "filesystem": "ext4",
+    "input_path": "/state/releases/nov-sample-01/workload.parquet",
+    "input_bytes": 55048089,
+    "input_sha256": "3200bf782490678c2ced52e1ebd337a988e061eeeca8308f72424fb22bd80394"
+  },
+  "spark_access_check": {
+    "note": "실행 종료 후 조회한 파드 배치입니다. state_read_write는 /state/split/nov-sample-01에 대한 UID의 읽기·쓰기·탐색 권한이며 checkpoint_access는 해당 앱의 RustFS 체크포인트 metadata 파일을 조회한 결과입니다.",
+    "resources_config_map": "spark-streaming-resources",
+    "storage_config_map": "delta-storage",
+    "credential_secret": "delta-rustfs-credentials",
+    "credential_key": "rustfs-spark.jceks",
+    "pods": [
+      {
+        "stage": "decision",
+        "role": "driver",
+        "pod": "spark-decision-5ff4bdd449-c4br7",
+        "node": "k8s-03",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      },
+      {
+        "stage": "decision",
+        "role": "executor",
+        "pod": "data-06-decision-09316ea250244919-exec-1",
+        "node": "k8s-02",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      },
+      {
+        "stage": "decision",
+        "role": "executor",
+        "pod": "data-06-decision-09316ea250244919-exec-2",
+        "node": "k8s-03",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      },
+      {
+        "stage": "delta",
+        "role": "driver",
+        "pod": "delta-loader-6c95c75dd4-ddhvn",
+        "node": "k8s-02",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      },
+      {
+        "stage": "delta",
+        "role": "executor",
+        "pod": "data-06-delta-62cfc2a2502443d0-exec-1",
+        "node": "k8s-04",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      },
+      {
+        "stage": "delta",
+        "role": "executor",
+        "pod": "data-06-delta-62cfc2a2502443d0-exec-2",
+        "node": "k8s-01",
+        "ready": true,
+        "uid": 185,
+        "state_read_write": true,
+        "input_bytes": 55048089,
+        "checkpoint_access": true
+      }
+    ]
+  },
+  "kafka": {
+    "method": "read_committed, explicit partition assignment to the earliest available offset, no offset commit",
+    "topics": [
+      {
+        "name": "nov-sample-01-actions",
+        "partitions": 3,
+        "replication_factor": 3,
+        "records_by_partition": {
+          "0": 13,
+          "1": 8,
+          "2": 0
+        },
+        "records": 21
+      },
+      {
+        "name": "nov-sample-01-refined",
+        "partitions": 3,
+        "replication_factor": 3,
+        "records_by_partition": {
+          "0": 13,
+          "1": 8,
+          "2": 0
+        },
+        "records": 21
+      }
+    ],
+    "eof_partitions": 6,
+    "refined_run_id_matches": 21,
+    "refined_status": {
+      "accepted": 21
+    },
+    "unique_refined_origins": 21,
+    "duplicate_origins": 0,
+    "refined_origins_equal_raw_offsets": true
+  },
+  "delta": {
+    "method": "Apply Delta add/remove actions through the listed version. Sum numRecords of active files minus deletion-vector cardinalities.",
+    "tables": [
+      {
+        "layer": "bronze",
+        "uri": "s3a://team5-shop-test/bronze/shop_events/nov-sample-01/bronze_behavior",
+        "version": 3,
+        "commits": 4,
+        "first_commit_utc": "2026-12-07T01:53:07.771Z",
+        "last_commit_utc": "2026-12-07T01:54:03.883Z",
+        "active_files": 5,
+        "rows": 21
+      },
+      {
+        "layer": "silver",
+        "uri": "s3a://team5-shop-test/silver/shop_events/nov-sample-01/silver_behavior",
+        "version": 2,
+        "commits": 3,
+        "first_commit_utc": "2026-12-07T01:53:37.475Z",
+        "last_commit_utc": "2026-12-07T01:54:08.794Z",
+        "active_files": 4,
+        "rows": 21
+      },
+      {
+        "layer": "gold",
+        "uri": "s3a://team5-shop-test/gold/session_features/nov-sample-01/gold_session_feature",
+        "version": 2,
+        "commits": 3,
+        "first_commit_utc": "2026-12-07T01:53:44.806Z",
+        "last_commit_utc": "2026-12-07T01:54:13.410Z",
+        "active_files": 8,
+        "rows": 21
+      }
+    ]
+  },
+  "checkpoints": {
+    "method": "Hadoop FsShell -du -s, logical bytes",
+    "decision": {
+      "uri": "s3a://team5-shop-test/checkpoints/data08-crossvm/split/nov-sample-01/decision-spark-checkpoint",
+      "bytes": 224651
+    },
+    "delta": {
+      "uri": "s3a://team5-shop-test/checkpoints/data08-crossvm/layered-delta-v1/split/nov-sample-01/delta-checkpoint",
+      "bytes": 4678
+    },
+    "total_bytes": 229329
+  }
+}

@@ -13,7 +13,9 @@ from django.views.decorators.http import require_POST
 from kafka.errors import KafkaError
 from redis.exceptions import RedisError
 
+from . import exploration
 from .projection import redis_client
+from .accounts import account_unavailable, realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .screen_events import (
     DELIVERY_SECONDS,
@@ -47,6 +49,7 @@ _IMPRESSION_ALLOWED = _COMMON_REQUIRED | {
     "interest7d_as_of_at",
 }
 _CLICK_ALLOWED = _COMMON_REQUIRED | {"prediction_id"}
+_EXPLORATION_FIELDS = {"is_exploration", "exploration_token"}
 
 
 def _optional_text(value, max_len):
@@ -84,10 +87,21 @@ def _valid_product_id(value):
 
 
 def valid_feedback(payload, kind):
-    """Validate impression or click feedback payload against the v2 topic contract."""
+    """Validate the screen payload before verifying its optional signed card."""
     if not isinstance(payload, dict) or not _COMMON_REQUIRED.issubset(payload.keys()):
         return False
     allowed = _IMPRESSION_ALLOWED if kind == "impression" else _CLICK_ALLOWED
+    if _EXPLORATION_FIELDS.intersection(payload):
+        token = payload.get("exploration_token")
+        # Previously signed cards remain valid through a rollout or rollback.
+        # admit_feedback verifies the signature, replay and browser binding.
+        if (payload.get("is_exploration") is not True
+                or payload["position"] != exploration.POSITION
+                or not isinstance(token, str) or not 0 < len(token) <= 2048 or not token.isascii()
+                or (kind == "impression" and payload.get("is_fallback") is not False)
+                or (kind == "click" and payload["log_id"] == payload["impression_id"])):
+            return False
+        allowed = allowed | _EXPLORATION_FIELDS
     if not payload.keys() <= allowed:
         return False
     raw_session_id = payload["raw_session_id"]
@@ -120,10 +134,10 @@ def valid_feedback(payload, kind):
 
 
 def feedback_message(user_id, payload, clock, kind):
-    """Build a schema v2 impression or click event for rec_feedback."""
+    """Keep the v2 wire unchanged for all cards outside the home draw."""
     occurred_at = wire_time(clock.at)
     is_impression = kind == "impression"
-    return {
+    message = {
         "schema_version": "2",
         "log_id": payload["log_id"],
         "log_type": kind,
@@ -147,6 +161,12 @@ def feedback_message(user_id, payload, clock, kind):
         "interest_day_revisions": payload.get("interest_day_revisions") if is_impression else None,
         "interest7d_as_of_at": payload.get("interest7d_as_of_at") if is_impression else None,
     }
+    if payload.get("is_exploration") is True:
+        message.update(schema_version="3", is_exploration=True, rec_model_version=payload["rec_model_version"])
+        # In v3 only a click references a parent. The impression's own ID is log_id.
+        if is_impression:
+            message["impression_id"] = None
+    return message
 
 
 def _publish_in_worker(kind, payload, user_id, clock, topic, store, deadline):
@@ -213,9 +233,15 @@ def admit_feedback(request, payload, kind):
         deadline = monotonic() + RESPONSE_SECONDS
         store = redis_client()
         clock = read_clock(request, client=store)
+        if "exploration_token" in payload:
+            model = exploration.verified_model_version(payload, kind, clock.run_id)
+            if not model:
+                return api_error("탐색 상품과 노출 정보를 확인해 주세요.", 400)
+            payload = payload.copy()
+            del payload["exploration_token"]
+            payload["rec_model_version"] = model
         topic = clock.feedback_topic
-        user = getattr(request, "user", None)
-        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        user_id = analysis_user_id(request)
         remaining_seconds(deadline)
         job = _workers.submit(_publish_in_worker, kind, payload, user_id, clock, topic, store, deadline)
         job.add_done_callback(lambda _: _slots.release())
@@ -245,6 +271,10 @@ def record_feedback(request, kind="impression"):
         return JsonResponse({"error": "화면 세션을 확인해 주세요.",
                              "code": "session_mismatch", "log_id": payload["log_id"]}, status=403)
     try:
+        if account_unavailable(request):
+            raise ScreenUnavailable
+        if not realtime_allowed(request):
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_feedback(request, payload, kind)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError):
         response = api_error("피드백 전송을 확인하지 못했습니다. 같은 로그 ID로 다시 시도해 주세요.", 503)

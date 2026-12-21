@@ -6,3 +6,19 @@ resources:
   - service.yaml
   - hpa.yaml
   - ranking-selection.yaml
+  - pdb.yaml
+  - service-headless.yaml
+
+# Only the legacy model uses this selection. New bundles include their own file.
+configMapGenerator:
+  - name: backend-runtime
+    literals:
+      - REC_HOME_EXPLORATION_ENABLED=0
+      - REC_FALLBACK_LIVE_RUN_ID=nov-full-20261212
+      - CONVERSION_BUNDLE_BUCKET=team5-shop-test
+      - CONVERSION_CURRENT_KEY=models/retraining/conversion_model/current.json
+      - CONVERSION_S3_ENDPOINT_URL=http://192.168.0.83:9000
+      - CONVERSION_BUNDLE_REFRESH_SECONDS=5
+      - REC_LEGACY_SELECTION_MODEL_VERSION=rec-2026.12.03-1
+      - REC_RANKING_SELECTION_FILE=/etc/recommendation/selection/serving-selection.json
+      - REC_RANKING_SELECTION_SHA256=4afea8b648fa6f4ff7186ffdfab6a640021fd5af5149835e6a9e1b8b15020089

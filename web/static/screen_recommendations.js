@@ -9,7 +9,7 @@
   const homePage = data.screen === "home";
   const catalogPage = data.screen === "catalog";
 
-  const { getCsrfToken, newEvent, requestJson } = window.Deskroom;
+  const { getCsrfToken, newEvent, requestJson, productLabel } = window.Deskroom;
   const intervalMs = Number(data.pollIntervalMs) || 300;
   const timeoutMs = Number(data.pollTimeoutMs) || 10000;
   const feedbackRetryMs = 1000;
@@ -32,6 +32,7 @@
   let popularDisplay = null;
   let popularHistory = null;
   let opened = false;
+  let confirmedDrawImpression = null;
   let feedbackActive = true;
   let feedbackSending = false;
   let feedbackAgain = false;
@@ -70,10 +71,33 @@
     return update;
   }
 
+  // 모달이 열려도 IntersectionObserver의 교차 비율은 변하지 않는다.
+  const afterCoupon = new Set();
+  function canExpose(resume) {
+    if (document.visibilityState !== "visible") return false;
+    if (!banner || banner.hidden) return true;
+    if (resume) afterCoupon.add(resume);
+    return false;
+  }
+
+  function showCoupon() {
+    if (!banner) return;
+    banner.hidden = false;
+    if (!banner.open) banner.showModal?.();
+  }
+
   function hideCoupon() {
-    if (banner) banner.hidden = true;
+    if (!banner) return;
+    if (banner.open) banner.close();
+    banner.hidden = true;
+    for (const resume of afterCoupon) resume();
+    afterCoupon.clear();
   }
   banner?.querySelector("[data-dismiss-coupon]").addEventListener("click", hideCoupon);
+  banner?.addEventListener?.("cancel", event => {
+    event.preventDefault();
+    hideCoupon();
+  });
 
   function resetShelf(preservePopular = false) {
     const preserve = preservePopular && popularDisplay;
@@ -102,6 +126,8 @@
     for (const item of cardObservers) item.disconnect();
     cardObservers.clear();
     renderedVersions.clear();
+    confirmedDrawImpression = null;
+    afterCoupon.clear();
     hideCoupon();
     resetShelf(preservePopular);
   }
@@ -172,15 +198,24 @@
     return basis === "personalized" || basis === "product_relations";
   }
 
-  function hasPersonalizedEvidence(basis, item) {
+  function personalSource(basis, item) {
     const related = Array.isArray(item?.related_product_ids) &&
       item.related_product_ids.some(seed => productId.test(String(seed)));
     // Previously saved relation-only responses also carry genuine personal evidence.
-    if (basis === "product_relations") return related;
-    if (basis !== "personalized" || !Array.isArray(item?.personalization_sources)) return false;
-    return item.personalization_sources.some(source => source === "session_interest" ||
-      source === "prior_visit_interest" || (source === "cf" && related));
+    if (basis === "product_relations") return related ? "cf" : null;
+    if (basis !== "personalized" || !Array.isArray(item?.personalization_sources)) return null;
+    // Match the priority of ml.rec_model.inference.item_reason, independent of array order.
+    const sources = item.personalization_sources;
+    if (sources.includes("session_interest")) return "session_interest";
+    if (sources.includes("prior_visit_interest")) return "prior_visit_interest";
+    return related && sources.includes("cf") ? "cf" : null;
   }
+
+  const personalReasons = {
+    session_interest: "이번 세션에서 관심을 보인 상품",
+    prior_visit_interest: "이전 세션에서 관심을 보인 상품",
+    cf: "최근 관심 상품과 함께 관심받은 상품",
+  };
 
   // Only store display data. A browser cookie can span multiple judged sessions and replay runs.
   function previousList(scope, cards, meta) {
@@ -220,7 +255,7 @@
     let inView = false;
     let measured = false;
     function visible() {
-      if (measured || !visit.current() || document.visibilityState !== "visible" || !inView) return;
+      if (measured || !visit.current() || !inView || !canExpose(visible)) return;
       measured = true;
       elapsed("first_card_visible", visit, requestId);
       firstObserver.disconnect();
@@ -347,6 +382,9 @@
     if (!url || !visit.current() || !sameFeedbackSession()) return false;
     const state = loadFeedback();
     expireFeedback(state);
+    // A late click can follow rejection or expiry of the original impression.
+    if (url === data.clickUrl && payload.is_exploration && confirmedDrawImpression !== payload.impression_id &&
+        !state.pending.some(item => item.kind === "impression" && item.body.log_id === payload.impression_id)) return false;
     if (state.pending.some(item => item.body.log_id === payload.log_id)) return true;
     if (state.pending.length >= maxFeedbackPending) {
       state.dropped_overflow += 1;
@@ -408,6 +446,9 @@
           feedbackRetryDelay = Math.min(feedbackRetryDelay * 2, 30000);
           return;
         }
+        if (!failure && head.kind === "impression" && head.body.is_exploration) {
+          confirmedDrawImpression = head.body.log_id;
+        }
         state = loadFeedback();
         const remaining = state.pending.filter(item => item.body.log_id !== head.body.log_id &&
           !(rejected && head.kind === "impression" && item.kind === "click" &&
@@ -442,11 +483,13 @@
   }
 
   function recordImpression(visit, card, meta) {
+    if (!canExpose()) return false;
     if (card.reported) return true;
     card.reported = sendFeedback(data.impressionUrl, {
       log_id: card.impressionId, impression_id: card.impressionId,
       request_id: meta.request_id, raw_session_id: data.session,
       prediction_id: visit.predictionId, product_id: card.productId, position: card.position,
+      ...card.exploration,
       rec_model_version: meta.rec_model_version, is_fallback: meta.is_fallback,
       feature_revision: meta.feature_revision, feature_as_of_at: meta.feature_as_of_at,
       feature_read_at: meta.feature_read_at, interest_day_revisions: meta.interest_day_revisions,
@@ -463,7 +506,7 @@
     let feedbackObserver;
 
     function flushVisible() {
-      if (!visit.current() || document.visibilityState !== "visible") return;
+      if (!visit.current() || !canExpose(flushVisible)) return;
       for (const node of visibleNodes) {
         if (reported.has(node)) continue;
         reported.add(node);
@@ -498,6 +541,7 @@
     const { id, brand, category, price, label, price_unit: unit } = row;
     const link = document.createElement("a");
     link.className = "shelf-card-link";
+    if (link.dataset && brand && brand !== "unknown") link.dataset.brand = brand;
     link.href = target.dataset.productUrl.replace("RECOMMENDED_PRODUCT", id);
     const thumbnail = document.createElement("span");
     thumbnail.className = "category-thumbnail";
@@ -515,14 +559,11 @@
     }
     const name = document.createElement("strong");
     name.className = "shelf-card-name";
-    name.textContent = label || [brand, category].filter(Boolean).join(" · ") || "상품 #" + id;
+    name.textContent = productLabel(label || [brand, category].filter(Boolean).join(" · "), id);
     const categoryEl = document.createElement("span");
     categoryEl.className = "shelf-card-category";
     categoryEl.textContent = category || "기타";
-    const number = document.createElement("span");
-    number.className = "shelf-card-id";
-    number.textContent = "상품 #" + id;
-    link.append(thumbnail, name, categoryEl, number);
+    link.append(thumbnail, name, categoryEl);
     const priceEl = document.createElement("span");
     priceEl.className = "shelf-card-price";
     priceEl.textContent = formatPrice(price, unit);
@@ -537,7 +578,7 @@
     if (!productId.test(id)) return null;
     return { id, brand: typeof row.brand === "string" ? row.brand : "",
       category: typeof row.category_display === "string" ? row.category_display : "기타",
-      label: typeof row.label === "string" ? row.label : "상품 #" + id,
+      label: typeof row.label === "string" ? row.label : "",
       category_icon: row.category_icon,
       price: typeof row.price === "number" && Number.isFinite(row.price) ? row.price : null,
       price_unit: typeof row.price_unit === "string" ? row.price_unit : "" };
@@ -552,7 +593,7 @@
     updateRecentNavigation();
   }
 
-  function display(visit, cards, kind, requestId, meta = null, target = shelf) {
+  function display(visit, cards, kind, requestId, meta = null, target = shelf, reasons = null, draw = null) {
     if (target === popularTarget && kind === "popular") {
       if (!visit.restoredPopular) rememberPopular(cards, meta);
       // A refresh with unchanged cards must not create a second exposure for the same visit.
@@ -568,9 +609,18 @@
     const nodes = cards.map((row, index) => {
       const { id } = row;
       const position = index + 1;
-      const impressionId = meta && meta.request_id ? uuid() : null;
-      const card = { productId: id, position, impressionId, reported: false };
+      const selected = position === 10 && draw?.is_exploration === true &&
+        draw.impression_id && draw.exploration_token && String(draw.product_id ?? draw.item_id) === id;
+      const impressionId = meta?.request_id ? (selected ? draw.impression_id : uuid()) : null;
+      const exploration = selected ? { is_exploration: true, exploration_token: draw.exploration_token } : {};
+      const card = { productId: id, position, impressionId, exploration, reported: false };
       const { li, link } = cardElements(row, target);
+      if (reasons?.has(id)) {
+        const reason = document.createElement("span");
+        reason.className = "shelf-card-reason";
+        reason.textContent = reasons.get(id);
+        li.append(reason);
+      }
       if (impressionId && data.clickUrl) {
         link.addEventListener("click", () => {
           if (!visit.current()) return;
@@ -583,6 +633,7 @@
             raw_session_id: data.session,
             product_id: id,
             position,
+            ...exploration,
           }, visit, { keepalive: true });
         });
       }
@@ -625,10 +676,22 @@
     }
     const rows = new Map((result.items || []).map(item => [String(item.product_id ?? item.item_id), item]));
     const relatedShelf = !detailPage && !homePopular && !popular && result.is_fallback === false;
-    const cards = result.recommendations.map(String).filter(id => productId.test(id))
-      .filter(id => !relatedShelf || hasPersonalizedEvidence(result.recommendation_basis, rows.get(id)))
-      .map(id => displayCard({ ...rows.get(id), id })).filter(Boolean)
-      .filter(card => !homePopular || (Number.isFinite(card.price) && card.price > 0)).slice(0, 10);
+    // Keep explanations scoped to this response, out of saved lists and feedback.
+    const reasons = new Map();
+    const cards = [];
+    for (const id of result.recommendations.map(String)) {
+      if (!productId.test(id)) continue;
+      const item = rows.get(id);
+      if (relatedShelf) {
+        const source = personalSource(result.recommendation_basis, item);
+        if (!source) continue;
+        if (homePage && item.reason === personalReasons[source]) reasons.set(id, item.reason);
+      }
+      const card = displayCard({ ...item, id });
+      if (!card || (homePopular && !(card.price > 0))) continue;
+      cards.push(card);
+      if (cards.length === 10) break;
+    }
     if (relatedShelf && !cards.length) {
       display(visit, [], "updated", result.request_id, null, target);
       target.hidden = true;
@@ -647,7 +710,10 @@
       interest7d_as_of_at: result.interest7d_as_of_at ?? null,
     } : null;
     if (homePopular && meta) meta.is_fallback = true;
-    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target);
+    // 이전 목록을 다시 표시할 때는 새 추첨이 없으므로 서명을 보관하지 않는다.
+    const draw = homePage && relatedShelf && result.recommendation_basis === "personalized"
+      ? result.items?.[9] : null;
+    display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target, reasons, draw);
     if (!homePopular) displayRecent(result.recent_viewed_products, !popular && !result.is_fallback);
     if (result.status === "unavailable") shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";
     if (!detailPage && !popular && result.is_fallback === false && cards.length && scope && scope === result.session_scope) {
@@ -665,7 +731,7 @@
       if (visit.current() && result.prediction_id) {
         visit.predictionId = String(result.prediction_id);
         banner.querySelector("[data-coupon-message]").textContent = "사용 가능한 쿠폰이 있습니다.";
-        banner.hidden = false;
+        showCoupon();
       }
     } catch {
       // A missing prediction or failed lookup leaves the page usable without a coupon.

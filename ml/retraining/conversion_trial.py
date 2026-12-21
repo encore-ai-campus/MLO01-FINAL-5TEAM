@@ -22,11 +22,47 @@ from ml.conversion_model.models.logistic.model import MODEL_FORMAT, LogisticMode
 from ml.conversion_model.models.logistic.training.fit import fit_logistic
 from ml.conversion_model.storage import digest, read_json, rows_hash, staging_directory, write_json
 from ml.conversion_model.workflows.train_october import DEFAULT_CONFIG, SNAPSHOT_FILES, verify_scores
-from ml.retraining.steps import conversion_run_decision, delta_versions, development_window, load_targets, run_inputs, training_commit, utc, validate_training_input
+from ml.retraining.evaluation_provenance import object_sha
+from ml.retraining.steps import (
+    conversion_run_decision, delta_versions, development_window, load_targets, run_inputs, training_commit,
+    utc, validate_quality_audit, validate_training_input,
+)
 
 
 def snapshot_hashes(folder):
     return {name: digest(folder / name) for name in SNAPSHOT_FILES}
+
+
+def _comparison_inputs(fixed):
+    """Use the same saved service model, calibration and cart contract before fitting and at scoring."""
+    current = LogisticModel.load(Path(fixed["current"]["model"]))
+    if current.model_format != MODEL_FORMAT:
+        raise ValueError("Expected the six-input service model")
+    calibration = None
+    if "calibration" in fixed["current"]:
+        calibration = read_json(Path(fixed["current"]["calibration"]))
+        validate_calibration(calibration, current.artifact_sha256)
+    cart = read_json(Path(fixed["cart"]["rates"]))
+    rates = cart.get("cart_rates_without_with") if isinstance(cart, dict) else None
+    if (not isinstance(rates, list) or len(rates) != 2
+            or any(type(p) not in (float, int) or not 0 <= p <= 1 for p in rates)):
+        raise ValueError("Expected two cart probabilities without and with cart actions")
+    return current, calibration, rates
+
+
+def check_comparison_inputs(fixed, rows):
+    """Open the required comparison artifacts without fitting or predicting."""
+    from ml.conversion_model.models.lightgbm.preprocessor import transform
+    _comparison_inputs(fixed)
+    if rows:
+        tree = fixed["lightgbm"]
+        state = read_json(Path(tree["preprocessor"]))
+        model = load_booster(Path(tree["model"]))
+        if not isinstance(state, dict) or not {"version", "numeric_order", "category_order"} <= state.keys():
+            raise ValueError("Missing LightGBM input transformation")
+        if model.feature_name() != state["numeric_order"] + state["category_order"]:
+            raise ValueError("LightGBM and transformer feature orders differ")
+        transform(rows[0], state)
 
 
 def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visits_per_label=100, model_versions=None):
@@ -49,24 +85,19 @@ def compare(rows, source, fixed, candidate_path, window, policy, *, minimum_visi
         parsed[index]["sequence"] = position
 
     model_path = Path(fixed["current"]["model"])
-    current = LogisticModel.load(model_path)
-    if current.model_format != MODEL_FORMAT:
-        raise ValueError("Expected the six-input service model")
+    current, calibration, rates = _comparison_inputs(fixed)
     probabilities = {name: [] for name in ("current", "candidate", "lightgbm")}
     if rows:
         inputs = matrix(rows)
         probabilities["candidate"] = score_logistic(read_json(candidate_path), inputs).tolist()
         probabilities["current"] = score_logistic(read_json(model_path), inputs).tolist()
-        if "calibration" in fixed["current"]:
-            calibration = read_json(Path(fixed["current"]["calibration"]))
-            validate_calibration(calibration, current.artifact_sha256)
+        if calibration is not None:
             probabilities["current"] = apply_calibration(probabilities["current"], calibration)
         tree = fixed["lightgbm"]
         probabilities["lightgbm"] = predict_lightgbm(load_booster(Path(tree["model"])),
                                                       read_json(Path(tree["preprocessor"])), rows)
     by_id = {name: {r["prediction_id"]: p for r, p in zip(parsed, values, strict=True)}
              for name, values in probabilities.items()}
-    rates = read_json(Path(fixed["cart"]["rates"]))["cart_rates_without_with"]
     scores = evaluate(parsed, by_id, cart_rates_without_with=rates)
     counts = Counter(r["session_id"] for r in parsed)
     interval = paired_intervals(parsed, probabilities["candidate"], probabilities["current"],
@@ -99,6 +130,80 @@ class TrialInputs:
     evaluation: list
     evidence: dict
     counts: dict
+    evaluation_source: TeamSnapshot = None
+
+    @property
+    def comparison_source(self):
+        return self.evaluation_source if self.evaluation_source is not None else self.source
+
+
+def _import_checked(folder_hashes, source, labels, confirmations, replay, snapshot_id, basis):
+    with staging_directory(gettempdir()) as temporary:
+        receipt = import_truth(labels, replay, temporary / "truth.jsonl", confirmations,
+                               visits=source.visits, visit_close_basis=basis, expected_snapshot_id=snapshot_id)
+    if receipt["truth_sha256"] != folder_hashes["truth.jsonl"]:
+        raise ValueError("Team prediction labels differ from the frozen truth.jsonl")
+    return receipt
+
+
+def _evaluation_files(ref):
+    from ml.retraining.cutoff_inputs import scoped_path, verified_file
+    if (not isinstance(ref, dict) or set(ref) != {"snapshot", "snapshot_id", "export_sha256",
+                                                 "quality_audit", "team_labels", "confirmations"}
+            or not isinstance(ref["snapshot"], str)):
+        raise ValueError("Incomplete evaluation snapshot references")
+    folder = scoped_path(ref["snapshot"])
+    for name in SNAPSHOT_FILES:
+        scoped_path(folder / name)
+    if snapshot_hashes(folder) != ref["export_sha256"]:
+        raise ValueError("Evaluation export changed")
+    return folder, {k: verified_file(ref[k]) for k in ("quality_audit", "team_labels", "confirmations")}
+
+
+def _check_cutoff_source(source, cutoff, replay):
+    if source.complete_before != cutoff:
+        raise ValueError("Training snapshot must end at the exclusive cutoff")
+    for records, fields in (
+        (source.observations, ("event_time_utc",)),
+        (source.truth, ("confirmed_at_utc",)),
+        (source.visits, ("started_at_utc", "ended_at_utc", "first_purchase_at_utc",
+                         "confirmed_at_utc", "last_event_at_utc")),
+    ):
+        for row in records.values():
+            if row.get("source") != "replay" or row.get("replay_run_id") != replay:
+                raise ValueError("Unexpected replay in training snapshot")
+            if any(row.get(field) is not None and utc(row[field]) >= cutoff for field in fields):
+                raise ValueError("Training snapshot contains data at or after cutoff")
+    for row in source.observations.values():
+        if any(utc(action["event_time_utc"]) > utc(row["event_time_utc"]) for action in row["actions"]):
+            raise ValueError("Action after the prediction time")
+
+
+def _evaluation_source(ref, context, source, sample, start, end, basis):
+    folder, files = _evaluation_files(ref)
+    replay = context["replay_run_id"]
+    snapshot_id = ref["snapshot_id"]
+    meta = read_json(folder / "snapshot.json")
+    if (not isinstance(snapshot_id, str) or not snapshot_id.strip() or snapshot_id == context["snapshot_id"]
+            or meta.get("snapshot_id") != snapshot_id or meta.get("source") != "replay"
+            or meta.get("replay_run_id") != replay or meta.get("sample") != sample.identity()
+            or delta_versions(meta) != context["delta_versions"]):
+        raise ValueError("Evaluation snapshot identity differs from replay, sample or Delta versions")
+    audit = read_json(files["quality_audit"])
+    # The monthly audit belongs to the source replay, never to the scheduled training run.
+    validate_quality_audit(audit, replay, snapshot_id)
+    if delta_versions(audit) != context["delta_versions"]:
+        raise ValueError("Evaluation audit has different Delta versions")
+    evaluation = TeamSnapshot.load(folder)
+    if (evaluation.input_version != source.input_version or evaluation.label_version != source.label_version
+            or not evaluation.observation_start <= start < end <= evaluation.complete_before):
+        raise ValueError("Evaluation data version or time coverage differs")
+    receipt = _import_checked(ref["export_sha256"], evaluation, files["team_labels"],
+                              files["confirmations"], replay, snapshot_id, basis)
+    return evaluation, {"snapshot_id": snapshot_id, "export_sha256": dict(ref["export_sha256"]),
+                        "reference_sha256": object_sha(ref),
+                        "quality_audit_sha256": ref["quality_audit"]["sha256"],
+                        "prediction_truth_import": receipt, "period_utc": context["evaluation_period_utc"]}
 
 
 def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations=None, visit_close_basis='deadline'):
@@ -106,6 +211,12 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     context = run_inputs(spec["request"], spec["quality_audit"], targets)
     if context["model"] != "conversion_model":
         raise ValueError("Expected a conversion_model run")
+    separate = "evaluation_snapshot" in spec
+    if separate and ("frozen_input" in context or "ml_input_binding" in context
+                     or context.get("evaluation_mode", "replay") != "replay"
+                     or not context.get("replay_run_id") or team_labels is None or confirmations is None
+                     or "evaluation_period_utc" not in context):
+        raise ValueError("Separate evaluation requires replay labels and a pinned evaluation period")
     if "frozen_input" in context:
         from ml.retraining.frozen_input import (
             bind_selection, source_context, verify_current_training, verify_official_sample,
@@ -148,12 +259,8 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     if team_labels is not None:
         if not isinstance(replay_run, str) or not replay_run.strip():
             raise ValueError("Expected a nonempty replay_run_id for team labels")
-        with staging_directory(gettempdir()) as temporary:
-            truth_import = import_truth(team_labels, replay_run, temporary / "truth.jsonl", confirmations,
-                                        visits=snapshot_data.visits, visit_close_basis=visit_close_basis,
-                                        expected_snapshot_id=context["snapshot_id"])
-        if truth_import["truth_sha256"] != fingerprints["truth.jsonl"]:
-            raise ValueError("Team prediction labels differ from the frozen truth.jsonl")
+        truth_import = _import_checked(fingerprints, snapshot_data, team_labels, confirmations,
+                                      replay_run, context["snapshot_id"], visit_close_basis)
         scope = ("replay", replay_run)
     training = spec["training"]
     if training["training_bps"] != {"logistic": 200} or training["validation_bps"] != 200:
@@ -175,14 +282,25 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
         raise ValueError("Team export refers to a different snapshot or Delta version")
     if (snapshot_data.input_version != "sequence-input-v1" or snapshot_data.label_version != CURRENT_LABEL_VERSION
             or ("sample" in metadata and metadata["sample"] != sample.identity())
-            or eval_end > snapshot_data.complete_before):
+            or (not separate and eval_end > snapshot_data.complete_before)):
         raise ValueError("Wrong input or label version, sample, or incomplete evaluation")
+    if separate:
+        if (metadata.get("source") != "replay" or metadata.get("replay_run_id") != replay_run
+                or metadata.get("sample") != sample.identity()):
+            raise ValueError("Training snapshot requires the same replay and sample")
+        _check_cutoff_source(snapshot_data, utc(context["cutoff_utc"]), replay_run)
     rows, training_counts = snapshot_data.rows(sample, start, end, scope=scope)
     eligible = [row for row in rows if row["logistic_valid"]]
     validation, validation_counts = snapshot_data.rows(sample, valid_start, valid_end, scope=scope)
     validation = [row for row in validation if row["logistic_valid"]]
-    evaluated, evaluation_counts = snapshot_data.rows(sample, eval_start, eval_end, scope=scope)
+    evaluation_source = snapshot_data
+    if separate:
+        evaluation_source, evaluation_proof = _evaluation_source(
+            spec["evaluation_snapshot"], context, snapshot_data, sample, eval_start, eval_end, visit_close_basis)
+    evaluated, evaluation_counts = evaluation_source.rows(sample, eval_start, eval_end, scope=scope)
     evaluated = [row for row in evaluated if row["logistic_valid"] and row["lightgbm_valid"]]
+    if separate and any(row["event_id"] in snapshot_data.observations for row in evaluated):
+        raise ValueError("Evaluation prediction already present in the cutoff snapshot")
     if any({r["label"] for r in split} != {0, 1} for split in (eligible, validation)):
         raise ValueError("Both labels required for fitting and model selection")
     sessions = [{r["visit_id"] for r in split} for split in (eligible, validation, evaluated)]
@@ -197,6 +315,8 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     })
     if truth_import is not None:
         evidence["prediction_truth_import"] = truth_import
+    if separate:
+        evidence["evaluation_snapshot"] = evaluation_proof
     evidence["model_input_issues"] = {
         "training": training_counts["model_input_issues"],
         "validation": validation_counts["model_input_issues"],
@@ -206,6 +326,8 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
                            eligible, validation, evaluated, evidence,
                            {"training": training_counts["status_counts"], "validation": validation_counts["status_counts"],
                             "evaluation": evaluation_counts["status_counts"]})
+    if separate:
+        prepared.evaluation_source = evaluation_source
     verify_inputs(prepared)
     return prepared
 
@@ -218,6 +340,10 @@ def input_summary(prepared):
 
 
 def verify_inputs(prepared):
+    if prepared.evaluation_source is not None:
+        if object_sha(prepared.spec.get("evaluation_snapshot")) != prepared.evidence["evaluation_snapshot"]["reference_sha256"]:
+            raise ValueError("Evaluation reference changed during execution")
+        _evaluation_files(prepared.spec["evaluation_snapshot"])
     if "frozen_input" in prepared.context:
         from ml.retraining.frozen_input import verify_official_sample, verify_current_training
         current = verify_official_sample(prepared.context, prepared.samples)
@@ -290,7 +416,7 @@ def execute(spec, snapshot, samples, output, targets, *, team_labels=None, confi
         models = result / "candidate"
         path = models / "logistic.json"
         report = train_candidate(prepared, models)
-        compared = compare(prepared.evaluation, prepared.source, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"],
+        compared = compare(prepared.evaluation, prepared.comparison_source, fixed, path, spec["evaluation_period_utc"], targets["T-RET-04"],
                            minimum_visits_per_label=targets["T-RET-02"]["conversion_sessions_per_label"])
         (result / "evaluation").mkdir()
         write_json(result / "evaluation" / "report.json", compared)

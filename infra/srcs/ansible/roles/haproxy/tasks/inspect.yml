@@ -1,0 +1,50 @@
+---
+- name: HAProxy 대상 운영체제 확인
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '24.04'
+      - ansible_facts['architecture'] == 'x86_64'
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: 현재 HAProxy 역할은 Ubuntu 24.04 amd64와 systemd를 대상으로 한다.
+
+- name: HAProxy 관리 기록과 기존 설정 확인
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ haproxy_managed_record }}"
+    - "{{ haproxy_config_file }}"
+    - "/etc/systemd/system/{{ haproxy_service_name }}.service"
+  register: haproxy_existing_paths
+
+- name: 기존 파일을 임의로 채택하거나 심볼릭 링크를 덮어쓰지 않기
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg | default(false))
+      - not item.stat.exists or not (item.stat.islnk | default(false))
+      - haproxy_existing_paths.results[0].stat.exists or not item.stat.exists
+    fail_msg: 관리 기록 없는 기존 HAProxy 설정·서비스 또는 심볼릭 링크는 자동으로 덮어쓰지 않는다.
+  loop: "{{ haproxy_existing_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 기존 HAProxy 관리 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ haproxy_managed_record }}"
+  register: haproxy_existing_record
+  when: haproxy_existing_paths.results[0].stat.exists
+
+- name: 기존 HAProxy 관리 범위 대조
+  ansible.builtin.assert:
+    that:
+      - record.schema == 1
+      - record.owner == 'postgresql-haproxy-ansible'
+      - record.version == haproxy_version
+      - record.binary == haproxy_binary
+      - record.config_file == haproxy_config_file
+      - record.service == haproxy_service_name
+    fail_msg: 기존 HAProxy 설치 경로·서비스·버전 변경은 별도 이전 또는 업그레이드 절차가 필요하다.
+  vars:
+    record: "{{ haproxy_existing_record.content | b64decode | from_json }}"
+  when: haproxy_existing_paths.results[0].stat.exists

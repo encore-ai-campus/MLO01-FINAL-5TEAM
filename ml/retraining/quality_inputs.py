@@ -34,10 +34,18 @@ def load_quality_audit(s3, bucket, request):
     worker does not replace the DAG's existing quality callback or publish audit
     records. A failed official-file gate never falls back to another audit.
     """
+    from ml.retraining.cutoff_inputs import checked_pair, per_cutoff, verify_attempt
+    paired = per_cutoff(request)
+    if paired:
+        checked_pair(request)
     if request.get("input_format") is not None:
         from ml.retraining.parquet_quality import FORMAT, gate_audit
         checked = official_quality_request(request) if request["input_format"] == FORMAT else request
         return gate_audit(checked)
 
     from mlops.quality_publication import load_audit
-    return load_audit(s3, bucket, request)
+    audit = load_audit(s3, bucket, request)
+    if paired:
+        verify_attempt(request, audit)
+        checked_pair(request, audit=audit)
+    return audit

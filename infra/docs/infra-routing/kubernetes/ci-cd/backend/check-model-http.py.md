@@ -1,0 +1,9 @@
+# kubernetes/ci-cd/backend/check-model-http.py
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [check-model-http.py](../../../../../srcs/kubernetes/ci-cd/backend/check-model-http.py) |
+| 시그니처 | `def require(ok, detail)` · `def pointer(case, kind)` · `def mismatched_selection(objects)` · `class ObjectReader(BaseHTTPRequestHandler)` · `def ObjectReader.log_message(self, *args)` · `def ObjectReader.do_GET(self)` · `class Bucket(ThreadingHTTPServer)` · `def Bucket.__init__(self)` · `def Bucket.publish(self, rec, conversion)` · `def Bucket.wait_for_rejected_candidate(self)` · `def seed_session()` · `def request(path, payload=...)` · `def await_models(case)` · `def check_recommendations(case, expected_ids)` · `def check_predictions(case)` · `def main()` |
+| 파라미터 | `ok` · `detail` · `case` · `kind` · `objects` · `self` · `args` · `rec` · `conversion` · `path` · `payload` · `expected_ids` |
+| 호출 | `main` · `AssertionError` · `json.loads` · `json.dumps` · `objects.copy` · `sha256` · `len` · `self.end_headers` · `self.send_error` · `self.send_header` · `self.send_response` · `self.server.changed.notify_all` · `self.server.objects.get` · `self.wfile.write` · `str` · `Condition` · `super` · `Counter` · `v.encode` · `require` · `self.changed.wait_for` · `Redis` · `client.hset` · `client.info` · `client.rpush` · `HTTPConnection` · `Path` · `conn.close` · `conn.getresponse` · `conn.request` · `response.getheader` · `response.read` · `uuid4` · `pointer` · `request` · `time.monotonic` · `time.sleep` · `enumerate` · `print` · `conn.execute` · `math.isclose` · `psycopg.connect` · `zip` · `Bucket` · `Thread` · `await_models` · `bucket.publish` · `bucket.shutdown` · `bucket.wait_for_rejected_candidate` · `check_predictions` · `check_recommendations` · `json.load` · `mismatched_selection` · `seed_session` |
+| 기능 | Exercise one unmodified API worker against disposable loopback dependencies. |

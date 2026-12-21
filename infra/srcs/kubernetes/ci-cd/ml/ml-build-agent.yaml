@@ -4,7 +4,12 @@ metadata:
   labels:
     app.kubernetes.io/name: jenkins-ml-build-ci
 spec:
+  nodeSelector:
+    kubernetes.io/hostname: k8s-01
   restartPolicy: Never
+  # On-premises worker with headroom for Spark layers and Docker unpacking.
+  nodeSelector:
+    kubernetes.io/hostname: k8s-01
   serviceAccountName: jenkins-agent
   automountServiceAccountToken: false
   securityContext:
@@ -46,14 +51,14 @@ spec:
         requests:
           cpu: "1"
           memory: 1Gi
-          ephemeral-storage: 3Gi
+          ephemeral-storage: 10Gi
         limits:
           memory: 4Gi
-          ephemeral-storage: 10Gi
+          ephemeral-storage: 14Gi
       volumeMounts:
         - name: docker-data
           mountPath: /var/lib/docker
   volumes:
     - name: docker-data
       emptyDir:
-        sizeLimit: 8Gi
+        sizeLimit: 12Gi

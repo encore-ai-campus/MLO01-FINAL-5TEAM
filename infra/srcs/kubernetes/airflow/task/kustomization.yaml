@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Release metadata only. This directory must never create a Pod or start a Job.
+configMapGenerator:
+  - name: airflow-task-release
+    options:
+      disableNameSuffixHash: true
+    literals:
+      - image=__TASK_IMAGE__
+    files:
+      - daily-task.yaml=pod-template.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: airflow-task-release
+      fieldPath: data.image
+    targets:
+      - select:
+          kind: ConfigMap
+          name: airflow-task-release
+        fieldPaths:
+          - 'data.daily-task\.yaml.spec.containers.[name=base].image'
