@@ -302,8 +302,17 @@ class RenderTests(unittest.TestCase):
             pod = docs['Deployment/' + name]['spec']['template']['spec']
             app, = [c for c in pod['containers'] if c['name'] == container]
             env = {entry['name']: entry for entry in app['env']}
+            run_id = 'REC_FALLBACK_LIVE_RUN_ID'
+            if name == 'backend':
+                self.assertIn(run_id, config['data'])
+                self.assertNotIn(run_id, env)
+                self.assertIn({'configMapRef': {'name': config['metadata']['name']}}, app['envFrom'])
             for key in expected:
-                self.assertEqual(env[key]['valueFrom']['configMapKeyRef']['name'], config['metadata']['name'])
+                if name == 'backend' and key == run_id:
+                    continue
+                ref = env[key]['valueFrom']['configMapKeyRef']
+                self.assertEqual(ref['name'], config['metadata']['name'])
+                self.assertEqual(ref['key'], key)
 
     def test_nov_full_overlay_keeps_its_own_bindings(self):
         docs = self.render('overlays/spark-nov-full')
