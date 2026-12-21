@@ -25,6 +25,31 @@ DIGEST = 'sha256:' + 'b' * 64
 
 
 class PlanTools(unittest.TestCase):
+    def test_ml_and_airflow_test_sources_do_not_build(self):
+        rules = detect_changes.load_rules()
+        for path in ('ml/rec_model/evaluation/tests/test_example.py',
+                     'ml/retraining/tests/test_example.py', 'ml/conversion_model/tests/test_example.py',
+                     'mlops/checks/test_replay_automation.py', 'mlops/checks/test_replay_vm.py',
+                     'mlops/checks/test_replay_daily.py', 'mlops/test_model_version_auth.py'):
+            with self.subTest(path=path):
+                plan = detect_changes.plan([path], rules)
+                self.assertFalse(plan['review_required'])
+                self.assertFalse(plan['ci']['builds'])
+                self.assertTrue(set(plan['ci']['checks']) & {'ml', 'airflow', 'airflow-task'})
+
+    def test_airflow_offline_checks_once_before_builds(self):
+        for targets in ({'airflow'}, {'airflow-task'}, {'day-close'}, {'airflow', 'airflow-task'},
+                        {'ml'}, {'ml', 'airflow'}, {'frontend'}):
+            with self.subTest(targets=targets), patch('checks.python'), \
+                    patch('checks.subprocess.run') as run, patch.dict(os.environ, CD_APPLY_ENABLED='true'):
+                checks.run_suites(targets)
+                if 'ml' in targets or 'frontend' in targets:
+                    run.assert_not_called()
+                else:
+                    run.assert_called_once_with(['sh', checks.CI / 'ml/run-tests.sh', '--airflow-only'],
+                                                check=True, env=checks.test_environment())
+                    self.assertNotIn('CD_APPLY_ENABLED', run.call_args.kwargs['env'])
+
     def test_live_cd_settings_do_not_select_offline_test_mode(self):
         with patch.dict(os.environ, CD_GITOPS_ENABLED='true', CD_APPLY_ENABLED='true',
                         REDEPLOY_SERVICE='frontend', PYTHONPATH='fixture'), \

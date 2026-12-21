@@ -25,6 +25,17 @@
 
 여러 환경을 한 파일에서 다루면 필요한 클래스만 선택한다. 예를 들어 `test_load_probe_local.ProbeReportTests`는 측정 함수를 대체해 결과만 확인한다. `test_conversion_pg_failover`는 재시도 정책과 지정된 DB 시나리오만 실행하며, 전체 장애 전환 시험에는 PostgreSQL 두 대가 필요하다. 공용 서비스 주소를 시험용으로 지정하지 않는다.
 
+## ML 학습·재학습과 Airflow 소스 테스트
+
+[ML 검사 스크립트](ml/run-tests.sh)는 임시 가상환경에서 다음 그룹을 검사한다. 각 모듈과 그룹은 실행 건수가 0이거나 건너뛴 시험이 있으면 실패한다.
+
+| 변경 대상 | 실행 위치와 범위 |
+|---|---|
+| ML 또는 ML과 Airflow 동시 변경 | 서비스별 ML 단계에서 추천·평가·구매 전환·재학습의 각 `tests/test_*.py`와 아래 Airflow 그룹을 한 번씩 실행 |
+| ML 없이 Airflow 본체·태스크 또는 일 마감 변경 | 공통 검사에서 `sh infra/srcs/kubernetes/ci-cd/ml/run-tests.sh --airflow-only`로 재생·재학습 요청, 일 배치, 자동화, VM 제어, 모델 버전 인증을 검사 |
+
+`ml/rec_model/tests/test_postgres_relation_import.py`는 전용 DB를 생성·삭제하므로 별도 격리 PostgreSQL 통합 시험으로 분리한다. 일반 검사에는 `REC_POSTGRES_TEST_DSN`을 제공하지 않는다. Airflow 검사는 모의 의존성과 로컬 요청을 사용하며 실제 스케줄러에서 DAG를 실행하지 않는다.
+
 ## 배포 설정 검사
 
 체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.

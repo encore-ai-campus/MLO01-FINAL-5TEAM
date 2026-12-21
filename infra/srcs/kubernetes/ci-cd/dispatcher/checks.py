@@ -39,11 +39,15 @@ def install_kubectl(directory):
     binary.chmod(0o700)
 
 
+def test_environment():
+    return {k: v for k, v in os.environ.items() if not k.startswith('CD_') and k != 'REDEPLOY_SERVICE'}
+
+
 def python(*args):
     env = None
     if args[:2] == ('-m', 'unittest'):
         # Fixtures exercise both modes. A job's live CD settings must not select one for them.
-        env = {k: v for k, v in os.environ.items() if not k.startswith('CD_') and k != 'REDEPLOY_SERVICE'}
+        env = test_environment()
     subprocess.run([sys.executable, '-B', *args], check=True, env=env)
 
 
@@ -101,12 +105,10 @@ def run_suites(checks):
     if 'spark' in checks:
         for test in ('feedback_storage', 'bronze_feedback_storage'):
             python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
-    if checks & {'airflow', 'airflow-task', 'ml'}:
-        python('-m', 'unittest', 'mlops.checks.test_replay_training')
-    if 'airflow-task' in checks:
-        python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
-               'botocore==1.44.23', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9')
-        python('-m', 'unittest', 'mlops.checks.test_replay_daily')
+    # The ML service stage runs this same suite before image builds.
+    if 'ml' not in checks and checks & {'airflow', 'airflow-task', 'day-close'}:
+        subprocess.run(['sh', CI / 'ml/run-tests.sh', '--airflow-only'],
+                       check=True, env=test_environment())
     if checks & {'monitoring', 'redis-consumer'}:
         python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
                'confluent-kafka==2.16.1')
