@@ -19,7 +19,76 @@ SHA = '1234567890' * 4
 DIGEST = 'sha256:' + 'b' * 64
 
 
+class PlanTools(unittest.TestCase):
+    def test_all_control_files_are_bound_to_the_trusted_job_review(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)), \
+                patch.dict(os.environ, CD_ARGOCD_REVIEWED_SHA256=''), \
+                patch.object(sys, 'argv', ['ci.py', 'check-controls']):
+            files = [ci.ROOT / name for name in ci.CONTROL_FILES]
+            files[0].parent.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'Missing'):
+                ci.main()
+            for file in files:
+                file.write_bytes(b'kind: fixture\n')
+            with self.assertRaises(SystemExit) as held:
+                ci.main()
+            self.assertEqual(held.exception.code, 3)
+            os.environ['CD_ARGOCD_REVIEWED_SHA256'] = ci.control_review(ci.ROOT)['sha256']
+            for file in files:
+                file.write_bytes(b'kind: fixture\r\n')
+                ci.main()
+                file.write_bytes(b'kind: changed\n')
+                with self.assertRaises(SystemExit) as held:
+                    ci.main()
+                self.assertEqual(held.exception.code, 3)
+                file.write_bytes(b'kind: fixture\n')
+
+    def test_control_review_precedes_approval_and_gitops_write(self):
+        cd = (HERE.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(cd.index("pending + ' prepare'"), cd.index('ci.py check-controls'))
+        self.assertLess(cd.index('ci.py check-controls'), cd.index('candidateReady = true'))
+        self.assertLess(cd.index('candidateReady = true'), cd.index('discord_approval.py request'))
+        self.assertLess(cd.index('discord_approval.py" verify'), cd.rindex('ci.py check-controls'))
+        self.assertLess(cd.rindex('ci.py check-controls'), cd.index('withCredentials(bindings)'))
+        config = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(config.index('ci.py check-controls'), config.index('team5-gitops-main-write'))
+
+
+    def test_cutover_rejects_overrides_and_unsafe_policy(self):
+        original = (ci.ROOT / ci.CONTROL_FILES[0]).read_bytes()
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)):
+            entry = ci.ROOT / ci.CONTROL_FILES[0]
+            entry.parent.mkdir(parents=True)
+            entry.write_bytes(original)
+            docs = list(yaml.safe_load_all(original))
+            checkout = ci.ROOT / 'repo'
+            mapping = checkout / 'migration/ownership/sources.yaml'
+            mapping.parent.mkdir(parents=True)
+            sources = {doc['metadata']['name']: doc['spec']['source']['path'] for doc in docs}
+            mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
+            with self.assertRaisesRegex(ValueError, 'Kustomize'):
+                ci.validate_cutover(checkout)
+            for path in sources.values():
+                (checkout / path).mkdir(parents=True)
+                (checkout / path / 'kustomization.yaml').write_bytes(b'resources: []')
+            self.assertEqual(ci.validate_cutover(checkout), sources)
+            for before, after in [(b'targetRevision: main', b'targetRevision: dev'),
+                                  (b'prune: false', b'prune: true'),
+                                  (b'selfHeal: false', b'enabled: false'),
+                                  (b'path: apps/frontend', b'path: apps/frontend\n    kustomize: {}'),
+                                  (b'FailOnSharedResource=true', b'FailOnSharedResource=false')]:
+                entry.write_bytes(original.replace(before, after, 1))
+                with self.assertRaisesRegex(ValueError, 'Unsafe'):
+                    ci.validate_cutover(checkout)
+
+
 class Plans(unittest.TestCase):
+    def add_layout(self, sources):
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
+        self.git('add', 'apps', 'migration')
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -48,7 +117,7 @@ class Plans(unittest.TestCase):
         mapping = self.repo / 'migration/ownership/sources.yaml'
         mapping.parent.mkdir(parents=True)
         mapping.write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
-        self.git('add', 'migration')
+        self.add_layout(sources)
         self.git('commit', '-qm', 'sources')
         self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
@@ -76,7 +145,7 @@ class Plans(unittest.TestCase):
         sources = {doc['metadata']['name']: doc['spec']['source']['path']
                    for doc in yaml.safe_load_all((HERE.parent / 'argocd/gitops-main.yaml').read_bytes())}
         (directory / 'sources.yaml').write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
-        self.git('add', 'migration')
+        self.add_layout(sources)
         self.git('commit', '-qm', 'fixture')
         self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
@@ -104,8 +173,20 @@ class Plans(unittest.TestCase):
                 plan['cd_candidates']['manifests'] = ['frontend']
                 with self.assertRaisesRegex(ValueError, 'Unexpected'):
                     ci.candidate(plan, {'frontend': DIGEST}, True)
-        for path in ('airflow/dags/example.py', 'ci-cd/jenkins.yaml'):
-            plan = detect_plan(['web/store/cart.py', prefix + path], rules)
+        for changes in ([], ['web/store/cart.py']):
+            plan = detect_plan([*ci.CONTROL_FILES, *changes], rules)
+            tags = {'frontend': f'{ci.REPO}:web-sha-{head[:7]}'} if changes else {}
+            plan.update(head=head, base=self.base, tags=tags)
+            ci.gitops_plan(plan, self.repo)
+            self.assertEqual(plan['gitops_control_review']['changed'], sorted(ci.CONTROL_FILES))
+            self.assertEqual(plan['ci']['validate_manifests'], ['argocd'])
+            self.assertEqual(plan['gitops_manual_review'], [])
+            result = ci.candidate(plan, dict.fromkeys(tags, DIGEST), True)
+            self.assertEqual(result['manifests'], [])
+            self.assertEqual(set(result['images']), {'web'} if changes else set())
+            self.assertNotIn('gitops_control_review', result)
+        for path in ('airflow/dags/example.py', 'ci-cd/jenkins.yaml', 'ci-cd/argocd/apps/backend.yaml'):
+            plan = detect_plan(['web/store/cart.py', prefix + path, *ci.CONTROL_FILES], rules)
             plan['tags'] = {'frontend': 'web'}
             with self.assertRaisesRegex(ValueError, 'Separate'):
                 ci.gitops_plan(plan, self.repo)

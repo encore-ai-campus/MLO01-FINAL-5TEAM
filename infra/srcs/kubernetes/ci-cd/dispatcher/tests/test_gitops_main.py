@@ -40,6 +40,9 @@ class GitOpsMain(unittest.TestCase):
         mapping.parent.mkdir(parents=True)
         sources = {doc['metadata']['name']: doc['spec']['source']['path']
                    for doc in yaml.safe_load_all((release.HERE/'gitops-main.yaml').read_bytes())}
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True, exist_ok=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
         mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
         git = lambda *args: main.git(self.repo, *args)
         git('init', '-b', 'main')

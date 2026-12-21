@@ -1,6 +1,8 @@
 """Prepare one pinned checkout and collect image receipts. No deployment access."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +13,30 @@ OUT = Path('.ci-results')
 REPO = 'seonghyeonjo2/final-project'
 PIPELINES = {'conversion-worker', 'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
+CONTROL_FILES = ('infra/srcs/kubernetes/ci-cd/argocd/gitops-main.yaml',
+                 'infra/srcs/kubernetes/ci-cd/argocd/release-lock.yaml',
+                 'infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml')
+
+
+def control_review(root):
+    """Bind the separate infrastructure review to all exact files, including their names."""
+    hashes = {}
+    for name in CONTROL_FILES:
+        file = root / name
+        if file.is_symlink() or not file.is_file() or not file.stat().st_size:
+            raise ValueError('Missing or invalid control manifest: ' + name)
+        # Git stores LF. A Windows review must match a Linux Jenkins checkout.
+        hashes[name] = hashlib.sha256(file.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return dict(files=hashes, sha256=fingerprint)
+
+
+def check_control_review():
+    # The trusted CD job owns this value. Never accept it from an incoming CI candidate.
+    review = control_review(ROOT)
+    print('Argo CD control manifests SHA-256:', review['sha256'])
+    if os.environ.get('CD_ARGOCD_REVIEWED_SHA256') != review['sha256']:
+        raise SystemExit(3)
 
 
 def read_carry(path):
@@ -63,27 +89,55 @@ def prepare(repo, base, head, full=False, carry=None):
     return plan
 
 
-def gitops_plan(plan, checkout, carry=None):
+GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+APPLICATIONS = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'cloudflared',
+                'airflow', 'airflow-task-release', 'mlflow', 'redis-consumer', 'spark-nov-full',
+                'delta', 'feedback-bronze-1216', 'replay', 'day-close'}
+
+
+def validate_cutover(checkout):
     import yaml
-    origin = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+    mapping = checkout / 'migration/ownership/sources.yaml'
+    if not mapping.is_file() or mapping.resolve() != checkout.resolve() / 'migration/ownership/sources.yaml':
+        raise ValueError('Missing or redirected GitOps ownership mapping')
+    apps = yaml.safe_load(mapping.read_bytes())['applications']
+    paths = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
+    expected = {name: 'apps/' + paths.get(name, name) for name in APPLICATIONS}
+    if apps != expected:
+        raise ValueError('GitOps source mapping differs from Argo CD')
+    seen = set()
+    for app in yaml.safe_load_all((ROOT / CONTROL_FILES[0]).read_bytes()):
+        meta, spec = app['metadata'], app['spec']
+        name = meta['name']
+        policy = spec.get('syncPolicy', {})
+        auto = policy.get('automated')
+        if (name not in apps or name in seen or meta.get('namespace') != 'argocd'
+                or app.get('apiVersion') != 'argoproj.io/v1alpha1' or app.get('kind') != 'Application'
+                or spec.get('project') != 'default' or 'sources' in spec
+                or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=apps[name])
+                or spec.get('destination') != dict(server='https://kubernetes.default.svc', namespace='default')
+                or not isinstance(auto, dict) or auto.get('enabled', True) is not True
+                or auto.get('prune', False) is not False or auto.get('selfHeal', False) is not False
+                or policy.get('syncOptions') != ['FailOnSharedResource=true']):
+            raise ValueError('Unsafe or duplicate GitOps Application: ' + name)
+        file = checkout / apps[name] / 'kustomization.yaml'
+        if not file.is_file() or file.resolve() != checkout.resolve() / apps[name] / file.name:
+            raise ValueError('Missing or redirected Kustomize entry: ' + name)
+        seen.add(name)
+    if seen != APPLICATIONS:
+        raise ValueError('Incomplete GitOps applications')
+    return apps
+
+
+def gitops_plan(plan, checkout, carry=None):
     git = ['git', '-C', str(checkout)]
     revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
     if (not (checkout / '.git').is_dir() or checkout.is_symlink()
-            or subprocess.check_output(git + ['remote', 'get-url', 'origin'], text=True).strip() != origin
+            or subprocess.check_output(git + ['remote', 'get-url', 'origin'], text=True).strip() != GITOPS_URL
             or subprocess.check_output(git + ['rev-parse', 'refs/remotes/origin/main'], text=True).strip() != revision
             or subprocess.check_output(git + ['status', '--porcelain'])):
         raise ValueError('Expected a clean GitOps main checkout')
-    apps = yaml.safe_load((checkout / 'migration/ownership/sources.yaml').read_bytes())['applications']
-    registration = Path(__file__).resolve().parents[1] / 'argocd/gitops-main.yaml'
-    expected = {}
-    for app in yaml.safe_load_all(registration.read_bytes()):
-        name = app['metadata']['name']
-        if name in expected:
-            raise ValueError('Duplicate GitOps application')
-        expected[name] = app['spec']['source']
-    if (apps.get('backend') != 'apps/backend' or apps.get('airflow') != 'apps/airflow'
-            or expected != {k: dict(repoURL=origin, targetRevision='main', path=v) for k, v in apps.items()}):
-        raise ValueError('GitOps source mapping differs from Argo CD')
+    apps = validate_cutover(checkout)
     targets = plan['cd_candidates']
     from detect_changes import K8S, load_rules, matches
     import dag_bundle
@@ -92,10 +146,19 @@ def gitops_plan(plan, checkout, carry=None):
         raise ValueError('Review pending manifest targets before GitOps release')
     rules = load_rules()['manifests']
     changed = set(plan['files']) - set(plan['ignored'])
+    review = control_review(ROOT)
+    review['changed'] = sorted(changed.intersection(CONTROL_FILES))
+    plan['gitops_control_review'] = review
+    if review['changed']:
+        print('Separate Argo CD review:', review)
     validation = {}
     manual = []
     for name in plan['ci']['validate_manifests']:
         files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+        # Only the reviewed infrastructure files are independent of service CI.
+        # A carried manifest or any other input must still pass the existing checks.
+        if name == 'argocd' and files and set(files) <= set(CONTROL_FILES):
+            continue
         if name == 'airflow':
             prefix = K8S + 'airflow/dags/'
             dag_files = [f for f in files if f.startswith(prefix)]
@@ -220,14 +283,25 @@ def task_release(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'collect'])
-    parser.add_argument('--head', required=True)
+    parser.add_argument('action', choices=['plan', 'collect', 'check-controls', 'preflight'])
+    parser.add_argument('--head')
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--carry', type=Path)
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
+    if args.action == 'check-controls':
+        check_control_review()
+        return
+    if args.action == 'preflight':
+        if not args.gitops_root:
+            parser.error('--gitops-root is required for preflight')
+        apps = validate_cutover(args.gitops_root)
+        print('Offline GitOps layout verified:', len(apps), 'applications')
+        return
+    if not args.head:
+        parser.error('--head is required for plan and collect')
     if args.action == 'plan':
         carry = read_carry(args.carry) if args.carry is not None else None
         plan = prepare(ROOT, args.base, args.head, args.full, carry)

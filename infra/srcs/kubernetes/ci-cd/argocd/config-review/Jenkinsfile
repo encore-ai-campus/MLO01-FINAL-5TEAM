@@ -64,6 +64,7 @@ pipeline {
                         'hudson.model.Cause$UserIdCause', 'hudson.triggers.SCMTrigger$SCMTriggerCause'])) {
                         error('Only manual or SCM config jobs may publish.')
                     }
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls'
                     int status
                     withCredentials([
                         string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'),
