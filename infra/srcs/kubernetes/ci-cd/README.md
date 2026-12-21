@@ -203,8 +203,52 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
 - 계획의 gitops_revision은 호환성 시험에 사용한 커밋이다. API 또는 ML 단독 변경은 이 커밋의 상대 이미지로 검사한다.
 - 관리 대상의 기존 dev 설정 변경은 검사만 하고 gitops_validation_only에 기록한다.
   코드와 함께 들어온 경우의 판정 기준은 아래 11-8을 따른다.
-- 등록 전 전용 저장소의 verify.py를 기본 모드로 실행한다. 최초 airflow-task 이미지가 필요하다.
+- 등록 전 전용 저장소에서 `python -B validation/ownership/verify.py <엔코아_저장소_경로>`를 기본 모드로 실행한다. 최초 airflow-task 이미지가 필요하다.
   전용 저장소 설정 단독 변경은 별도 검토·동기화가 필요하며 이 CI가 자동 배포하지 않는다.
+
+### Argo CD 전용 저장소 연결과 앱별 전환 (#379-10)
+
+[전환 도구](argocd/gitops_cutover.py)는 로컬 입력만 읽는다. 출력은 검토용이며 클러스터에 적용되지 않는다.
+[최종 등록 파일](argocd/gitops-main.yaml)을 통째로 적용하면 앱 14개의 자동 동기화가 동시에 켜질 수 있다.
+전환 중에는 Jenkins 직접 배포·설정 반영과 GitOps main 변경을 중지한 상태에서 앱 하나씩 검토한다.
+실제 변경에는 운영 승인이 필요하다.
+
+1. **저장소 등록 준비**. Jenkins 토큰 등록과 Argo CD 저장소 연결은 별개다.
+   `python -B infra/srcs/kubernetes/ci-cd/argocd/gitops_cutover.py repository`는 토큰이 없는
+   Kustomization만 출력한다. 등록 시에는 두 저장소와 Jenkins 작업 공간 밖의 비공개 임시 디렉터리에
+   이 출력을 `kustomization.yaml`로 두고 GitOps 저장소 하나에 Contents 읽기 권한만 있는 토큰을
+   줄바꿈 없이 `read-token`으로 공급한다. 이 구성은 argocd 네임스페이스에 default 프로젝트 전용
+   `team5-gitops-read` Secret 하나를 만든다. 쓰기 토큰은 사용하지 않는다. 기존 URL 등록과 이름 충돌을
+   먼저 확인하고, 실제 등록은 승인 후에만 수행한다. 렌더링된 Secret은 로그나 파일, Git에 남기지 않는다.
+   [Argo CD 저장소 등록 형식](https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/)
+2. **비교 입력**. 저장소 연결 후 아래 예시처럼 새로 고침을 강제하지 않고 상태만 확인한다.
+   전체 앱 목록에는 재정의 값이 있을 수 있어 파이프로만 전달한다. 예시는 Bash와 jq 기준이다.
+
+   ```bash
+   tool=infra/srcs/kubernetes/ci-cd/argocd/gitops_cutover.py
+   url=https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+   repo_status() {
+     argocd repo get "$url" --project default -o json |
+       jq '{repo,type,project,insecure,connectionState:{status:.connectionState.status}}'
+   }
+   apps() { kubectl -n argocd get applications.argoproj.io -o json; }
+   apps | python -B "$tool" audit
+   apps | python -B "$tool" stage --app cloudflared --repo <(repo_status)
+   ```
+
+3. **수동 비교**. `stage`는 연결 상태가 Successful일 때만 자동 동기화를 끈 단일 앱 정의 또는
+   기존 앱의 UID·resourceVersion을 검사하는 JSON 패치를 출력한다. 신규 앱은 생성 전용으로 다룬다.
+   기존 자동 동기화·삭제, 이미지 재정의, 패치, 무시 규칙, 진행 중인 작업과 상태 불일치가 있으면
+   먼저 운영값을 GitOps에 보존하고 차이를 해결한다. 기존 Spark 소유권도 확인한다.
+   `missing`은 등록이 없다는 뜻이며 해당 워크로드가 없다는 뜻은 아니다.
+   실제 전환 전 이미지, ConfigMap, 실행 중인 배치·워크로드, 체크포인트와 변경 전 앱 복구 경로를 검토한다.
+   같은 digest라도 태그에 digest를 추가하면 Pod 템플릿이 바뀌어 재시작할 수 있다.
+4. **자동 동기화 검토**. 수동 비교 단계가 적용된 뒤 동일 GitOps main의 전체 SHA와 비교 원본,
+   Synced 및 Healthy를 확인한다. 차이가 있으면 자동으로 동기화하지 않고 별도 변경 절차를 따른다.
+   `apps | python -B "$tool" enable --app cloudflared --repo <(repo_status) --revision "$reviewed_sha"`는
+   해당 앱의 자동 동기화만 켜는 패치를 출력한다. 기존 UID와 resourceVersion이 바뀌면 다시 검토한다.
+   적용 직전에 main SHA와 활동 상태를 다시 확인한다. 이 도구는 main을 잠그거나 작업 안전 검사를 대신하지 않는다.
+   적용 후 해당 앱의 실제 상태와 서비스 응답을 확인한 뒤 다음 앱으로 넘어간다.
 
 ## 11-8 코드와 설정이 같은 dev 변경에 포함된 경우
 
