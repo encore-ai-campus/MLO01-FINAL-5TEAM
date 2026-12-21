@@ -75,7 +75,8 @@
 | Process Exporter | [components.yaml](../../srcs/kubernetes/process-exporter/components.yaml) | [워커별 프로세스 CPU·RSS](kubernetes/process-exporter/components.yaml.md) |
 | Grafana | [components.yaml](../../srcs/kubernetes/grafana/components.yaml) · [대시보드 JSON](../../srcs/kubernetes/grafana/dashboards/) | [데이터 소스와 대시보드 배포](kubernetes/grafana/components.yaml.md) |
 | Kubernetes 파드 라벨 | [kube-state-metrics.yaml](../../srcs/kubernetes/prometheus/kube-state-metrics.yaml) | [파드 지표와 메타데이터 연결](../kubernetes/monitoring.md#워커-파드-사용량-기록) |
-| 실시간 Spark 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
+| 실시간 웹 행동 판정 | [decision.yaml](../../srcs/kubernetes/live-spark-decision/decision.yaml) · [kustomization.yaml](../../srcs/kubernetes/live-spark-decision/kustomization.yaml) | [실시간 판정기와 전용 자원](kubernetes/live-spark-decision/decision.yaml.md) · [렌더링 범위](kubernetes/live-spark-decision/kustomization.yaml.md) |
+| 재생용 Spark 공통 자원 | [resources.yaml](../../srcs/kubernetes/spark/resources.yaml) | [드라이버·실행기 요청량](kubernetes/spark/resources.yaml.md) |
 | 수동 이벤트 재생 | [job.yaml](../../srcs/kubernetes/replay/job.yaml) | [Parquet 입력과 Kafka 원본 토픽 발행](kubernetes/replay/job.yaml.md) |
 | Spark 행동 판정 | [decision.yaml](../../srcs/kubernetes/spark/decision.yaml) | [원본 Kafka 토픽 판정과 정제 토픽 발행](kubernetes/spark/decision.yaml.md) |
 | Kafka → Redis 컨슈머 | [deployment.yaml](../../srcs/kubernetes/redis-consumer/deployment.yaml) | [재생 피처 반영과 오프셋](kubernetes/redis-consumer/deployment.yaml.md) |
@@ -92,11 +93,15 @@
 | Airflow 서버 | [components.yaml](../../srcs/kubernetes/airflow/components.yaml) | [서버·서비스와 외부 연결](kubernetes/airflow/components.yaml.md) |
 | Airflow DAG 등록 | [kustomization.yaml](../../srcs/kubernetes/airflow/kustomization.yaml) | [DAG와 학습 워커 버전](kubernetes/airflow/kustomization.yaml.md) |
 | Airflow 태스크 파드 | [executor.yaml](../../srcs/kubernetes/airflow/executor.yaml) | [스케줄러 권한과 워커 템플릿](kubernetes/airflow/executor.yaml.md) |
+| Airflow 공통 학습·성능 하락 진입 | [common_model_retraining.py](../../srcs/kubernetes/airflow/dags/common_model_retraining.py) | [공통 감사와 트리거](kubernetes/airflow/dags/common_model_retraining.py.md) |
+| Airflow 서버 이미지 빌드 | [Dockerfile.control](../../srcs/kubernetes/airflow/Dockerfile.control) | [정책 포함 및 빌드 검사](kubernetes/airflow/Dockerfile.control.md) |
+| Airflow 이미지 DAG 검사 | [check_dags.py](../../srcs/kubernetes/ci-cd/dispatcher/check_dags.py) | [네트워크 없는 이미지 검사](kubernetes/ci-cd/dispatcher/check_dags.py.md) |
 | Airflow 학습 이미지 릴리스 | [worker-release.yaml](../../srcs/kubernetes/airflow/worker-release.yaml) | [이미지 digest와 소스 커밋](kubernetes/airflow/worker-release.yaml.md) |
 | Airflow 이미지 | [Dockerfile](../../srcs/kubernetes/airflow/Dockerfile) | [KubernetesExecutor 공급자](kubernetes/airflow/Dockerfile.md) |
 | MLflow 추적 서버 | [components.yaml](../../srcs/kubernetes/mlflow/components.yaml) | [내부 Service·PostgreSQL·RustFS 연결](kubernetes/mlflow/components.yaml.md) |
 | Delta 테이블 분류 | [table-paths.patch](../../srcs/kubernetes/delta/table-paths.patch) | [테이블별 저장 위치 선택](kubernetes/delta/table-paths.patch.md) |
 | RustFS Delta 권한 | [delta-layer-access.json](../../srcs/support/rustfs/delta-layer-access.json) | [Bronze·Gold 접두 경로](support/rustfs/delta-layer-access.json.md) |
+| 추천 API 실행별 읽기 | [서빙 정책](../../srcs/support/rustfs/rec-model-serving-policy.json) · [생성기](../../srcs/support/rustfs/fallback_read_policy.py) | [실행·판본별 권한 검토](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록) |
 | 쇼핑몰 프론트 Deployment | [deployment.yaml](../../srcs/kubernetes/frontend/deployment.yaml) | [컨테이너와 준비 상태](kubernetes/frontend/deployment.yaml.md) |
 | 프론트 CPU 자동 확장 | [hpa.yaml](../../srcs/kubernetes/frontend/hpa.yaml) | [대상과 확장 범위](kubernetes/frontend/hpa.yaml.md) |
 | 프론트 Nginx 설정 | [nginx-config.yaml](../../srcs/kubernetes/frontend/nginx-config.yaml) | [정적 파일과 Django 경로](kubernetes/frontend/nginx-config.yaml.md) |

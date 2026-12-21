@@ -3,11 +3,12 @@
 import os
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ml.conversion_model.storage import read_json, write_json
 from ml.conversion_model.tests.test_october_training import fixture
 from ml.rec_model.serving_selection import RULES
+from ml.retraining import performance_start
 from ml.retraining.model_inputs import model_run_inputs
 from ml.retraining.performance_decline import review_performance
 from ml.retraining.performance_start import TRIGGER, performance_gate, prepare_decline_request
@@ -67,6 +68,95 @@ class PerformanceStartTests(TestCase):
             row.update(start_utc=f"2019-11-{day}T00:00:00Z", end_utc=end, available_at_utc=end,
                        valid_purchase_requests=count, normal_requests=count, ndcg_at_10=score)
         self.save()
+
+    def test_submission_skips_non_triggers_and_failed_input_checks(self):
+        client = Mock()
+        for first, second, count, reason in (
+            (.4, .4, 500, "within_range"),
+            (.4, .30, 500, "await_next_window"),
+            (.30, .30, 499, "insufficient_requests"),
+        ):
+            self.save_shared_windows(first, second, count)
+            result = self.submit(client)
+            self.assertEqual(result["decision"]["reason"], reason)
+            self.assertIsNone(result["delivery"])
+        self.save_shared_windows(.30, .30)
+        with self.assertRaisesRegex(ValueError, "below T-RET-02"):
+            self.submit(client)
+        self.path.write_bytes(self.path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.submit(client)
+        self.assertEqual(client.mock_calls, [])
+        self.case.train.assert_not_called()
+
+    def submit(self, client):
+        return performance_start.submit_decline_request(
+            self.request, self.sources, self.objects, "fixture", client=client
+        )
+
+    def test_submit_entire_pinned_pair_to_dedicated_dag(self):
+        client = Mock()
+        dag = "performance_decline_retraining"
+        path = f"/api/v2/dags/{dag}/dagRuns"
+        run_id = self.request["run_id"]
+        with patch.object(performance_start, "load_targets", return_value=self.targets):
+            client.post.side_effect = lambda url, json: Mock(
+                status_code=200, **{"json.return_value": dict(json, dag_id=dag, state="queued")})
+            result = self.submit(client)
+            saved = read_json(self.case.output / run_id / "inputs" / "request.json")
+            client.post.assert_called_once_with(path, json={
+                "dag_run_id": run_id, "logical_date": None, "conf": saved})
+            self.assertEqual(result["request"], saved)
+            self.assertFalse(result["delivery"]["existing"])
+            client.get.assert_not_called()
+            client.post.side_effect = None
+            client.post.return_value.status_code = 409
+            client.get.return_value.status_code = 200
+            client.get.return_value.json.return_value = dict(
+                dag_id=dag, dag_run_id=run_id, conf=saved, state="running")
+            retry = self.submit(client)
+            client.get.assert_called_once_with(f"{path}/{run_id}")
+            self.assertTrue(retry["delivery"]["existing"])
+            self.assertEqual(retry["request"], saved)
+        self.case.train.assert_not_called()
+
+    def test_same_training_and_replay_id_cannot_submit(self):
+        self.request["run_id"] = self.request["replay_run_id"]
+        client = Mock()
+        with self.assertRaisesRegex(ValueError, "replay"):
+            self.submit(client)
+        self.assertFalse(self.case.output.exists())
+        self.assertEqual(client.mock_calls, [])
+
+    def test_delivery_never_clears_or_replaces_a_conflicting_run(self):
+        client = Mock()
+        prepared = self.prepare()
+        conf = prepared["request"]
+        run = dict(dag_id="performance_decline_retraining", dag_run_id=conf["run_id"],
+                   state="queued", conf=conf)
+        with patch.object(performance_start, "prepare_decline_request", return_value=prepared):
+            client.post.return_value.status_code = 409
+            client.get.return_value.status_code = 200
+            for change in ({"dag_id": "common_model_retraining"}, {"dag_run_id": "other"},
+                           {"state": "failed"}, {"conf": {**conf, "mode": "other"}}, {"conf": None}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    client.get.return_value.json.return_value = {**run, **change}
+                    self.submit(client)
+            client.get.return_value.status_code = 404
+            with self.assertRaisesRegex(RuntimeError, "404"):
+                self.submit(client)
+            self.assertEqual({call[0] for call in client.method_calls}, {"get", "post"})
+            client.reset_mock()
+            for status in (403, 503):
+                client.post.return_value.status_code = status
+                with self.assertRaisesRegex(RuntimeError, str(status)):
+                    self.submit(client)
+            client.post.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.submit(client)
+            self.assertEqual(client.post.call_count, 3)
+            client.get.assert_not_called()
+        self.case.train.assert_not_called()
 
     def test_shared_policy_boundaries_and_training_minimum_are_independent(self):
         targets = load_targets()

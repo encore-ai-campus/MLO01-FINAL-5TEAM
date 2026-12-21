@@ -233,6 +233,11 @@ manifests:
 
 # 배포 코드가 아닌 검증 전용 경로
 checks:
+  live-spark-decision:
+    - infra/srcs/kubernetes/live-spark-decision/
+    - infra/srcs/support/rustfs/fallback_read_policy.py
+    - infra/srcs/support/rustfs/rec-model-serving-policy.json
+    - infra/test/live_decision_test.py
   argocd:
     - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
     - infra/srcs/kubernetes/ci-cd/argocd/pending/

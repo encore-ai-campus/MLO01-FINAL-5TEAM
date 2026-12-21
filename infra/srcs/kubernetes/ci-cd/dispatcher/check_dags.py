@@ -99,12 +99,70 @@ def load_dags():
     if trigger.trigger_dag_id != training.dag_id or "close_day" not in trigger.upstream_task_ids:
         raise ValueError("Replay must trigger the common training DAG after day close")
     check_release_gate(training, trigger)
+    check_performance_intake(training, dags["performance_decline_retraining"])
     dags["rustfs_d_backup_daily"].get_task("backup_and_verify")
     if "ml.retraining.recommendation_worker" in sys.modules:
         raise ValueError("Parsing DAGs must not import the training worker")
     for name, dag in sorted(dags.items()):
         print(name, len(dag.tasks), "tasks")
-    return training
+    return training, dags["performance_decline_retraining"]
+
+
+
+def check_performance_intake(training, intake):
+    from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+
+    task = intake.get_task("forward_validated_request")
+    if (not intake.is_paused_upon_creation or task.trigger_dag_id != training.dag_id
+            or not task.skip_when_already_exists or task.reset_dag_run or not task.fail_when_dag_is_paused
+            or task.executor_config.get("pod_template_file")):
+        raise ValueError("Performance intake must be paused and forward deduplicated runs through the ML worker")
+    return task, TriggerDagRunOperator
+
+
+def check_performance_worker(training, intake):
+    from types import SimpleNamespace
+    from airflow.sdk.exceptions import AirflowSkipException
+
+    task, operator = check_performance_intake(training, intake)
+    quality = training.get_task("quality").python_callable
+    spec = {"trigger": "performance_decline", "input_mode": "cutoff_manifests",
+            "run_id": "performance-smoke", "replay_run_id": "offline-replay", "snapshot_id": "snapshot",
+            "models": {"rec_model": {}, "conversion_model": {}}}
+    audit = {"run_id": spec["run_id"], "snapshot_id": spec["snapshot_id"], "status": "pass",
+             "downstream_allowed": True, "evaluated_checks": 1, "passed_checks": 1, "failed_checks": 0}
+    context = {"dag_run": SimpleNamespace(conf=spec, run_id=spec["run_id"])}
+    with patch.dict(os.environ, MODEL_BUCKET="offline"), patch("boto3.client"), \
+            patch("ml.retraining.quality_inputs.load_quality_audit", return_value=audit), \
+            patch("ml.retraining.cutoff_inputs.checked_pair") as pair:
+        quality(spec)
+        pair.assert_called_once()
+        if pair.call_args.kwargs["audit"] != audit or "T-DRIFT-01" not in pair.call_args.kwargs["targets"]:
+            raise ValueError("Common quality task did not verify the actual audit with the worker policy")
+    stat = os.stat
+
+    def no_release(path, *args, **kwargs):
+        if path == "/opt/airflow/shared/.ml-image-release":
+            raise FileNotFoundError(path)
+        return stat(path, *args, **kwargs)
+
+    with patch.object(os, "stat", side_effect=no_release), \
+            patch("ml.retraining.performance_start.performance_gate") as decision, \
+            patch.dict(quality.__globals__, checked_quality=lambda _: None), \
+            patch.object(operator, "execute", return_value="forwarded") as dispatch:
+        for reason in ("within_range", "await_next_window"):
+            decision.return_value = {"trigger": False, "reason": reason}
+            try:
+                task.execute(context)
+            except AirflowSkipException:
+                pass
+            else:
+                raise ValueError("A negative performance decision was accepted")
+        dispatch.assert_not_called()
+        decision.return_value = {"trigger": True}
+        if task.execute(context) != "forwarded" or task.trigger_run_id != spec["run_id"] or task.conf != spec:
+            raise ValueError("Validated performance request did not preserve the ML identity")
+        dispatch.assert_called_once()
 
 
 def check_worker(training):
@@ -138,7 +196,7 @@ def main(role):
     )
     if role == "airflow-task":
         return check_daily_worker()
-    training = load_dags()
+    training, intake = load_dags()
     if control:
         from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor
 
@@ -150,6 +208,7 @@ def main(role):
                     raise ValueError(f"Missing Kubernetes override for {model}.{stage}")
     else:
         check_worker(training)
+        check_performance_worker(training, intake)
 
 
 if __name__ == "__main__":
