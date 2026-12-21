@@ -112,6 +112,7 @@ def fetch_gitops(action):
     if not token or any(c.isspace() for c in token):
         raise ValueError('Invalid GitOps read credential')
     commands = {
+        'main-head': ['ls-remote', '--exit-code', GITOPS_URL, 'refs/heads/main'],
         'read-main': ['clone', '--no-tags', '--single-branch', '--branch', 'main', GITOPS_URL, '.ci-gitops'],
         'read-review': ['-C', '.review.git', 'fetch', '--no-tags', GITOPS_URL,
                         '+refs/heads/main:refs/remotes/origin/main',
@@ -126,6 +127,11 @@ def fetch_gitops(action):
                              *commands[action]], env=env, capture_output=True, timeout=180)
     if result.returncode:
         raise ValueError('GitOps read failed; check repository access and branch names')
+    if action == 'main-head':
+        sha, ref = result.stdout.decode('ascii').split()
+        if not re.fullmatch('[0-9a-f]{40}', sha) or ref != 'refs/heads/main':
+            raise ValueError('Unexpected GitOps main ref')
+        return sha
 
 
 def gitops_plan(plan, checkout, carry=None):

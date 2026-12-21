@@ -171,10 +171,122 @@ def operation(action, target, apps, repo, revision=None, reviewed=None):
                      'value': target['spec']['syncPolicy']['automated']}]
 
 
+LIVE_APPS = {'frontend': 'django', 'backend': 'fastapi', 'cloudflared': 'cloudflared',
+             'airflow': 'scheduler', 'feedback-bronze-1216': 'feedback'}
+
+
+def resources(docs):
+    index = {}
+    for doc in docs:
+        if not doc:
+            continue
+        kind = doc['kind']
+        if kind == 'Secret':
+            raise ValueError('Never supply Secrets')
+        if kind not in ('Deployment', 'ConfigMap'):
+            continue
+        meta = doc['metadata']
+        key = kind, meta['name']
+        if key in index or meta.get('namespace', 'default') != 'default':
+            raise ValueError('Duplicate or foreign resource')
+        index[key] = doc
+    return index
+
+
+def environment(container, maps):
+    """Compare declared inputs, including explicit overrides. Never read Secret contents."""
+    values, secrets, explicit = {}, [], set()
+    for src in container.get('envFrom', []):
+        if 'secretRef' in src:
+            secrets.append(src)
+        else:
+            data = maps[src['configMapRef']['name']]
+            values.update({src.get('prefix', '') + key: v for key, v in data.items()})
+    for entry in container.get('env', []):
+        key = entry['name']
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', key) or key in explicit:
+            raise ValueError('Invalid or duplicate environment key')
+        explicit.add(key)
+        ref = entry.get('valueFrom', {}).get('configMapKeyRef')
+        values[key] = maps[ref['name']][ref['key']] if ref else entry.get('value', entry.get('valueFrom'))
+    return values, secrets
+
+
+def compare(name, live, rendered):
+    """Report keys only. No writes, cluster calls or raw configuration in the output."""
+    if name not in LIVE_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
+        raise ValueError('Expected one complete live resource list')
+    before, after = resources(live['items']), resources(rendered)
+    maps = [{k: v.get('data', {}) for (kind, k), v in group.items() if kind == 'ConfigMap'}
+            for group in (before, after)]
+    current, desired = maps
+    if name == 'airflow':
+        for external in ('airflow-training', 'airflow-dag'):
+            if external in desired:
+                raise ValueError('External Airflow settings must remain unmanaged')
+            desired[external] = current[external]
+    old, new = [group['Deployment', name]['spec']['template']['spec'] for group in (before, after)]
+    issues = set()
+    claims = [{v['name']: v['persistentVolumeClaim'] for v in pod.get('volumes', [])
+               if 'persistentVolumeClaim' in v} for pod in (old, new)]
+    if claims[0] != claims[1]:
+        issues.add('persistent-volume')
+    for section in ('initContainers', 'containers'):
+        left, right = [{c['name']: c for c in pod.get(section, [])} for pod in (old, new)]
+        if len(left) != len(old.get(section, [])) or len(right) != len(new.get(section, [])):
+            raise ValueError('Duplicate container')
+        if left.keys() != right.keys() or (section == 'containers' and LIVE_APPS[name] not in right):
+            issues.add('container-set')
+        for key in left.keys() & right.keys():
+            a, b = left[key], right[key]
+            if a['image'] != b['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', b['image']):
+                issues.add(key + '.image')
+            x, secrets = environment(a, current)
+            y, expected = environment(b, desired)
+            if secrets != expected:
+                issues.add(key + '.secret-references')
+            for field in x.keys() | y.keys():
+                if field not in x or field not in y or x[field] != y[field]:
+                    issues.add(key + '.env.' + field)
+            if key == 'fastapi' and not y.get('REC_FALLBACK_LIVE_RUN_ID'):
+                issues.add('fastapi.fallback-run-id')
+            if key in ('django', 'fastapi') and y.get('REC_HOME_EXPLORATION_ENABLED') != '0':
+                issues.add(key + '.exploration-mode')
+            if key == 'django' and y.get('SCREEN_BEHAVIOR_SCOPE') != 'live':
+                issues.add('django.screen-mode')
+            if name == 'feedback-bronze-1216':
+                for field in ('command', 'args', 'volumeMounts'):
+                    if a.get(field) != b.get(field):
+                        issues.add(key + '.' + field)
+    if name == 'airflow':
+        for pod in (old, new):
+            sources = next((v.get('projected', {}).get('sources', []) for v in pod.get('volumes', [])
+                            if v['name'] == 'dags'), [])
+            if {s.get('configMap', {}).get('name') for s in sources} != {'airflow-dag', 'airflow-managed-dags'}:
+                issues.add('airflow.projection.dags' if pod is old else 'airflow.invalid-dag-target')
+        if desired['airflow-config']['ML_RETRAINING_OUTPUT_ROOT'] != '/opt/airflow/shared/retraining':
+            issues.add('airflow.output-root')
+        if (not desired['airflow-worker-release'].get('image') or not desired['airflow-worker-release'].get('gitCommit')
+                or current['airflow-worker-release'] != desired['airflow-worker-release']):
+            issues.add('airflow.worker-release')
+        for key in ('.airflowignore', 'training-worker-283.yaml',
+                    'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
+            if not current['airflow-dag'].get(key):
+                issues.add('airflow.missing.' + key)
+        for key in ('airflow-executor', 'airflow-managed-dags'):
+            if not desired[key]:
+                raise ValueError('Empty Airflow projection')
+            if current.get(key) != desired[key]:
+                issues.add('airflow.projection.' + key)
+    return sorted(issues)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
+    parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
+    parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
     parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
     parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')
@@ -183,6 +295,17 @@ def main():
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
     targets = registrations()
+    if args.action == 'compare' or (args.app in LIVE_APPS and args.action in ('reconcile', 'enable')):
+        if args.app not in LIVE_APPS or not args.live or not args.rendered:
+            parser.error('Supply --app, --live and --rendered for the cutover comparison')
+        issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
+        # Only the pinned manual comparison may precede the reviewed DAG volume migration.
+        blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
+        if blocked:
+            raise ValueError('Review runtime differences: ' + ', '.join(blocked))
+        if args.action == 'compare':
+            print(args.app, 'matched checked settings')
+            return
     apps = inventory(json.load(sys.stdin))
     if args.action == 'audit':
         for name, target in targets.items():
@@ -201,7 +324,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError, yaml.YAMLError):
+    except (OSError, KeyError, TypeError, IndexError, AttributeError, json.JSONDecodeError, yaml.YAMLError):
         sys.exit('Invalid cutover input')
     except ValueError as error:
         sys.exit(str(error))

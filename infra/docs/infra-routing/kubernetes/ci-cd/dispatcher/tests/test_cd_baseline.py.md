@@ -1,0 +1,9 @@
+# CD 최초 기록 보호 회귀 검사
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [test_cd_baseline.py](../../../../../../srcs/kubernetes/ci-cd/dispatcher/tests/test_cd_baseline.py) |
+| 시그니처 | `class BaselineTest(unittest.TestCase)` · `def BaselineTest.test_changed_plan_or_ci_or_main.changed()` · `def BaselineTest.setUp(self)` · `def BaselineTest.execute(self, mode=..., ref=...)` · `def BaselineTest.test_preview_record_and_recheck(self)` · `def BaselineTest.test_old_source_zero_and_pending(self)` · `def BaselineTest.test_changed_plan_or_ci_or_main(self)` · `def BaselineTest.test_streams_and_unpublished(self)` · `def BaselineTest.test_runtime_image_ids_without_exec(self)` · `def BaselineTest.test_template_and_training(self)` · `def BaselineTest.test_manual_only(self)` |
+| 파라미터 | self, mode, ref |
+| 호출 | b.initialize · b.verify · success.update · success.undeployed |
+| 기능 | 오프라인 임시 볼륨에서 불일치 제외, 빈 결과 차단, 경쟁 변경 및 재실행 보호를 확인한다. |

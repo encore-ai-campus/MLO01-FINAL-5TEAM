@@ -30,6 +30,7 @@ pipeline {
             numToKeepStr: env.CD_APPLY_ENABLED == 'true' && env.CD_RECHECK_ENABLED == 'true' ? '2400' : '30'))
     }
     parameters {
+        string(name: 'BASELINE_CD', defaultValue: '', description: 'Admin only. With CD off, preview or enter the reviewed baseline SHA-256.')
         string(name: 'REDEPLOY_SERVICE', defaultValue: '', description: 'Admin only. Restore one last verified image on current dev.')
         string(name: 'CANDIDATE_JSON', defaultValue: '', description: 'Exact candidate archived by team5-ci')
     }
@@ -88,6 +89,19 @@ pipeline {
                                 error('Only the team dev checkout may run CD.')
                             }
                             sh 'mkdir -p .ci-results'
+                            if (params.BASELINE_CD) {
+                                if (env.CD_APPLY_ENABLED != 'false' || env.CD_TRIGGER_ENABLED != 'false' ||
+                                    env.CD_GITOPS_ENABLED != 'true' || params.REDEPLOY_SERVICE || params.CANDIDATE_JSON ||
+                                    causes.size() != 1 || !causes[0]._class?.endsWith('UserIdCause') ||
+                                    causes[0].userId != 'admin' ||
+                                    !(params.BASELINE_CD == 'preview' || params.BASELINE_CD ==~ /[a-f0-9]{64}/)) {
+                                    error('Manual admin baseline only, with GitOps on and CD disabled.')
+                                }
+                                container('python') {
+                                    baselineCD()
+                                }
+                                return
+                            }
                             def sourceBuild = ''
                             if (params.REDEPLOY_SERVICE) {
                                 if (env.CD_REDEPLOY_ENABLED != 'true' || params.CANDIDATE_JSON ||
@@ -238,11 +252,7 @@ pipeline {
                             script {
                                 noticeStep = 'rollout'
                                 int status
-                                def bindings = [
-                                    sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
-                                                      keyFileVariable: 'ARGO_SSH_KEY'),
-                                    file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
-                                ]
+                                def bindings = releaseSSH()
                                 if (env.CD_GITOPS_ENABLED == 'true') {
                                     if (!autoRecheck || env.CD_DISCORD_APPROVAL_ENABLED != 'true') {
                                         error('GitOps requires Discord approval and pending rechecks.')
@@ -299,10 +309,7 @@ pipeline {
                                     container('python') {
                                         withEnv(["CD_NOTICE_RESULT=${result}", "CD_NOTICE_STEP=${noticeStep}",
                                                  "CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
-                                            withCredentials([string(credentialsId: 'team5-cd-discord-webhook',
-                                                                    variable: 'CD_DISCORD_WEBHOOK')]) {
-                                                sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
-                                            }
+                                            notifyCDResult()
                                         }
                                     }
                                 }
@@ -314,5 +321,35 @@ pipeline {
                 }
             }
         }
+    }
+}
+
+def releaseSSH() {
+    return [
+        sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
+                          keyFileVariable: 'ARGO_SSH_KEY'),
+        file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+    ]
+}
+
+def baselineCD() {
+    sh '''
+        set -eu
+        cd_dir=infra/srcs/kubernetes/ci-cd
+        python3 -B "$cd_dir/dispatcher/ci.py" check-controls
+        python3 -m venv /tmp/baseline-venv
+        /tmp/baseline-venv/bin/python -m pip install --disable-pip-version-check -q -r "$cd_dir/dispatcher/requirements.txt"
+    '''
+    def bindings = releaseSSH()
+    bindings.add(string(credentialsId: 'team5-gitops-main-read-https', variable: 'GITOPS_READ_TOKEN'))
+    withCredentials(bindings) {
+        sh '/tmp/baseline-venv/bin/python -B infra/srcs/kubernetes/ci-cd/argocd/baseline.py "$BASELINE_CD"'
+    }
+    archiveArtifacts artifacts: '.ci-results/cd-baseline.json', fingerprint: true
+}
+
+def notifyCDResult() {
+    withCredentials([string(credentialsId: 'team5-cd-discord-webhook', variable: 'CD_DISCORD_WEBHOOK')]) {
+        sh 'python3 -I -B infra/srcs/kubernetes/ci-cd/argocd/notify_cd.py'
     }
 }

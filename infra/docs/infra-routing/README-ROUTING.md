@@ -16,6 +16,7 @@
 | SparkApplication 공통 리소스 | [Kustomization](../../srcs/kubernetes/spark-operator/streaming/Kustomization) | [입력과 동작](kubernetes/spark-operator/streaming/Kustomization.md) |
 | 서비스별 성공 버전 저장 | [success.py](../../srcs/kubernetes/ci-cd/dispatcher/success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/success.py.md) |
 | 서비스별 성공 이력 회귀 검사 | [test_success.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_success.py.md) |
+| CD 최초 기록 보호 회귀 검사 | [test_cd_baseline.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_cd_baseline.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_cd_baseline.py.md) |
 | Jenkins CD 영속 기록 에이전트 | [cd-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/cd-agent.yaml.md) |
 | CI·CD 성공 기록 전용 볼륨 | [success-volumes.yaml](../../srcs/kubernetes/ci-cd/dispatcher/success-volumes.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/success-volumes.yaml.md) |
 | CI 성공 기록 에이전트 | [ci-success-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/ci-success-agent.yaml) | [CI 마운트](kubernetes/ci-cd/dispatcher/ci-success-agent.yaml.md) |
@@ -53,6 +54,7 @@
 | 스트리밍 교체 검증 환경 | [compose.yaml](../../srcs/support/stream-release/compose.yaml) | [입력과 동작](support/stream-release/compose.yaml.md) |
 | 교체 후 스트리밍 적재 검증 | [verify_resume.py](../../srcs/support/stream-release/verify_resume.py) | [입력과 동작](support/stream-release/verify_resume.py.md) |
 | 배포 검증과 복구 | [rollout.py](../../srcs/kubernetes/ci-cd/argocd/rollout.py) | [입력과 동작](kubernetes/ci-cd/argocd/rollout.py.md) |
+| CD 최초 이미지 기준 확인 | [baseline.py](../../srcs/kubernetes/ci-cd/argocd/baseline.py) | [입력과 동작](kubernetes/ci-cd/argocd/baseline.py.md) |
 | 파드 응답 검사 | [service_probe.py](../../srcs/kubernetes/ci-cd/argocd/service_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/service_probe.py.md) |
 | 재생 Job 생성 | [start.py](../../srcs/kubernetes/replay/start.py) | [입력과 동작](kubernetes/replay/start.py.md) |
 | 이미지 릴리스 회귀 검사 | [test_image_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_image_release.py.md) |
@@ -341,6 +343,7 @@
 | [kubernetes/ci-cd/dispatcher/smoke.sh](../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/smoke.sh.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_model_http.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_http.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_http.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_release.py.md) |
