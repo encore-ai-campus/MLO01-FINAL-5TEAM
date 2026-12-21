@@ -1,0 +1,58 @@
+# 역할 폴더 확인: PR이 작성자의 역할 폴더(harness/roles.json) 밖 파일을 바꿨는지 본다.
+# 팀 저장소 .github/workflows/harness-scope.yml로 복사해 쓴다.
+#
+# push 직전 검사의 사람 브랜치 판정과 같은 코드(하네스 저장소 harness/scope_check.py)를 PR 작성자 계정으로 한 번 더 돈다.
+#   허용: 역할 폴더, 공용 폴더(libs, scripts, verification), PR과 이어진 태스크의 '고칠 폴더' 칸
+#   태스크 번호: PR 브랜치 이름에서 먼저 찾고, 없으면 커밋 메시지와 PR 제목에서 찾는다
+#   Plane: 저장소 비밀값 PLANE_API_KEY와 저장소 변수(PLANE_BASE_URL, PLANE_WORKSPACE, PLANE_PROJECT_ID,
+#          PLANE_PROJECT_IDENTIFIER)가 있을 때만 읽는다. 없으면 역할 폴더와 공용 폴더만 허용하고 결과에 적는다.
+# 결과는 PR 검사 화면에 표시만 된다(병합을 막는 브랜치 규칙은 켜지 않는다).
+#
+# 안전 규칙: pull_request_target이라 저장소 기본 브랜치의 이 파일로 돈다. PR 코드는 받지도 실행하지도 않는다.
+# 받는 코드는 공개 하네스 저장소뿐이고, PR 쪽 값(제목, 브랜치 이름)은 환경 변수로만 넘긴다.
+
+name: 역할 폴더 확인
+
+on:
+  pull_request_target:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: harness-scope-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  scope:
+    name: 역할 폴더 확인
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 하네스 저장소 받기
+        uses: actions/checkout@v4
+        with:
+          repository: Ducks-Lee/team-harness
+          ref: main
+          path: team-harness
+          persist-credentials: false
+      - name: 역할 폴더 확인
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          PLANE_API_KEY: ${{ secrets.PLANE_API_KEY }}
+          PLANE_BASE_URL: ${{ vars.PLANE_BASE_URL }}
+          PLANE_WORKSPACE: ${{ vars.PLANE_WORKSPACE }}
+          PLANE_PROJECT_ID: ${{ vars.PLANE_PROJECT_ID }}
+          PLANE_PROJECT_IDENTIFIER: ${{ vars.PLANE_PROJECT_IDENTIFIER }}
+        run: python3 team-harness/harness/scope_check.py pr
