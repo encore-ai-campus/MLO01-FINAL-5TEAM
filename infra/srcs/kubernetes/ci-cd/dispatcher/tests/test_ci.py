@@ -292,12 +292,25 @@ class Plans(unittest.TestCase):
         with self.assertRaises(yaml.YAMLError):
             validate_files([str(bad)])
 
+    def test_cd_jobs_bind_registered_ssh_credentials(self):
+        bindings = (
+            "sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER', "
+            "keyFileVariable: 'ARGO_SSH_KEY')",
+            "file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')",
+        )
+        for job in ('argocd/Jenkinsfile', 'argocd/config-review/Jenkinsfile'):
+            with self.subTest(job=job):
+                script = ' '.join((HERE.parent / job).read_text(encoding='utf8').split())
+                self.assertEqual(script.count("credentialsId: 'argocd-"), len(bindings))
+                for binding in bindings:
+                    self.assertEqual(script.count(binding), 1)
+
     def test_single_poller_and_no_deployment_access(self):
         for job in ('frontend', 'backend', 'ml', 'dispatcher'):
             text = (HERE.parent / job / 'Jenkinsfile').read_text(encoding='utf8')
             self.assertEqual(text.count('pollSCM('), int(job == 'dispatcher'))
             self.assertNotIn('deploy-image.sh', text)
-            self.assertNotIn('argocd-deploy', text)
+            self.assertNotIn('argocd-', text)
             self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
         self.assertEqual(text.count('checkout scm'), 1)
         self.assertIn('GIT_PREVIOUS_SUCCESSFUL_COMMIT', text)

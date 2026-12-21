@@ -52,7 +52,16 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 1. 위의 통합 CI 잡 이름을 `team5-ci`로 지정한다. 별도 잡 `team5-cd`도 같은 저장소의 `*/dev`를 사용하고 Script Path를 `infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile`로 지정한다. CD 잡에는 Poll SCM을 설정하지 않는다.
 2. CI에서 `CI_PUBLISH_ENABLED=true`로 게시에 성공하고 `CD_TRIGGER_ENABLED=true`인 경우에만 보관한 `.ci-results/candidate.json`을 `CANDIDATE_JSON`으로 전달한다. CI는 CD 완료를 기다리지 않는다. Jenkins의 Pipeline Build Step 플러그인이 필요하다.
 3. CD는 체크아웃의 HEAD가 후보 커밋과 같을 때만 `.ci-results/plan.json`을 생성하고 보관한다. 기본값에서는 여기서 끝난다. `dev`가 앞서 갔다면 두 커밋을 섞지 말고 미배포분을 포함해 후보를 다시 만든다. 자동 전달을 끈 기간이나 CD 실패 후에는 CI 성공 기준이 앞서갈 수 있으므로 누락된 변경을 확인하고 필요하면 `FULL_REBUILD`를 사용한다.
-4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. `team5-ci`에서 직접 호출된 실행만 SSH 키 `argocd-deploy`와 호스트 키 파일 `argocd-known-hosts`를 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
+4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. 일반 배포와 GitOps 설정 배포는 같은 SSH 자격 증명을 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
+
+[일반 배포](argocd/Jenkinsfile)와 [GitOps 설정 배포](argocd/config-review/Jenkinsfile)의 배포 단계에서만 아래 자격 증명을 연결한다.
+
+| Jenkins 자격 증명 ID | 종류 | 배포 스크립트 입력 |
+|---|---|---|
+| `argocd-deploy-ssh` | SSH Username with private key | `ARGO_SSH_USER`, `ARGO_SSH_KEY` |
+| `argocd-deploy-known-hosts` | Secret file | `ARGO_SSH_HOST_KEYS` |
+
+CI와 재빌드 잡에는 두 자격 증명을 연결하지 않는다. SSH 계정의 명령 실행 범위와 Kubernetes 권한은 별도로 관리한다.
 
 세 스위치는 기본적으로 꺼져 있다. 아래 명령은 같은 커밋의 체크아웃과 [파이썬 의존성](dispatcher/requirements.txt)을 사용해 SSH 접속 없이 계획만 출력한다.
 
@@ -384,7 +393,7 @@ CD_DISCORD_APPROVAL_ENABLED가 true일 때만 기존 봇과 승인자 설정을 
 새 커밋이 자동으로 잡을 시작하지 않는다. CD_CONFIG_APPLY_ENABLED(기본 꺼짐), CD_GITOPS_ENABLED,
 CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Discord에 설정 배포 승인을 요청한다.
 검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
-team5-gitops-main-write, argocd-deploy, argocd-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
+`team5-gitops-main-write`, `argocd-deploy-ssh`, `argocd-deploy-known-hosts`가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
 
 frontend, backend, cart-worker, conversion-request-worker, cloudflared만 지원한다. 고정 이름 ConfigMap 내용 변경은
 재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.

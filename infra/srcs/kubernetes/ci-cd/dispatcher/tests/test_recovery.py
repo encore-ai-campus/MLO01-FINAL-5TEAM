@@ -113,5 +113,5 @@ class Recovery(unittest.TestCase):
         pod = yaml.safe_load((DISPATCH / 'rebuild/agent.yaml').read_bytes())['spec']
         self.assertTrue(pod['volumes'][0]['persistentVolumeClaim']['readOnly'])
         job = (DISPATCH / 'rebuild/Jenkinsfile').read_text(encoding='utf8')
-        for word in ['docker push', 'dockerhub-push', 'argocd-deploy', 'build job:', 'pollSCM']:
+        for word in ['docker push', 'dockerhub-push', 'argocd-', 'build job:', 'pollSCM']:
             self.assertNotIn(word, job)

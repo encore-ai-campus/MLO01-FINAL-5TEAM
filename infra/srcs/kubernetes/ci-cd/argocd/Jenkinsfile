@@ -219,9 +219,9 @@ pipeline {
                                 noticeStep = 'rollout'
                                 int status
                                 def bindings = [
-                                    sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                                    sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
                                                       keyFileVariable: 'ARGO_SSH_KEY'),
-                                    file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                                    file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
                                 ]
                                 if (env.CD_GITOPS_ENABLED == 'true') {
                                     if (!autoRecheck || env.CD_DISCORD_APPROVAL_ENABLED != 'true') {

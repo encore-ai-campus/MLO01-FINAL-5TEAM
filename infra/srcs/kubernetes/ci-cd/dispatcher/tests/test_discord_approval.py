@@ -40,7 +40,7 @@ class ApprovalReceipt(unittest.TestCase):
         script = (ARGO / "Jenkinsfile").read_text(encoding="utf8")
         self.assertLess(script.index("UpstreamCause"), script.index("discord_approval.py request"))
         self.assertLess(script.index("discord_approval.py request"), script.index("discord_approval.py\" verify"))
-        self.assertLess(script.index("discord_approval.py\" verify"), script.index("argocd-deploy"))
+        self.assertLess(script.index("discord_approval.py\" verify"), script.index("sshUserPrivateKey("))
         self.assertIn("cmp .ci-results/plan.json .ci-results/plan.rechecked.json", script)
 
     def test_id_config_rejects_empty_or_malformed(self):

@@ -545,6 +545,6 @@ class PendingCD(unittest.TestCase):
         self.assertIn("TimerTrigger$TimerTriggerCause", script)
         self.assertIn("if (!autoRecheck || params.REDEPLOY_SERVICE || params.CANDIDATE_JSON)", script)
         self.assertLess(script.index("pending + ' take'"), script.index("pending_cd.py approval"))
-        self.assertLess(script.index("pending_cd.py verify"), script.index("argocd-deploy"))
+        self.assertLess(script.index("pending_cd.py verify"), script.index("sshUserPrivateKey("))
         self.assertLess(script.index("status == 75"), script.index("pending_cd.py save"))
         self.assertLess(script.index("pending_cd.py save"), script.index("success.py cd"))

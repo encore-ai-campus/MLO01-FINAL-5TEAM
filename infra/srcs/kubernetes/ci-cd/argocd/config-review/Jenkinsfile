@@ -67,9 +67,9 @@ pipeline {
                     int status
                     withCredentials([
                         string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'),
-                        sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',
+                        sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER',
                                           keyFileVariable: 'ARGO_SSH_KEY'),
-                        file(credentialsId: 'argocd-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
+                        file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')
                     ]) {
                         status = sh(returnStatus: true, script:
                             'python3 -B infra/srcs/kubernetes/ci-cd/argocd/config_release.py')

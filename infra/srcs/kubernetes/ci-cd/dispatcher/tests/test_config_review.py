@@ -98,7 +98,7 @@ class ConfigReview(unittest.TestCase):
     def test_job_approval_before_write(self):
         job = (ARGO/"config-review/Jenkinsfile").read_text(encoding="utf8")
         self.assertIn("CD_CONFIG_APPLY_ENABLED", job)
-        for token in ("argocd-deploy", "main-write", "config_release.py"):
+        for token in ("sshUserPrivateKey(", "file(credentialsId:", "main-write", "config_release.py"):
             self.assertLess(job.index("config_review.py verify"), job.index(token))
         for token in ("git push", "kubectl apply", "rollout.py"):
             self.assertNotIn(token, job)

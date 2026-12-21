@@ -81,7 +81,7 @@ class CDNotice(unittest.TestCase):
 
     def test_main_and_jenkins_credential_boundaries(self):
         script = (ARGO / "Jenkinsfile").read_text(encoding="utf8")
-        self.assertLess(script.index("argocd-deploy"), script.index("team5-cd-discord-webhook"))
+        self.assertLess(script.index("sshUserPrivateKey("), script.index("team5-cd-discord-webhook"))
         self.assertIn("notifyRun && env.CD_DISCORD_ENABLED == 'true'", script)
         self.assertEqual(script.count("notify_cd.py"), 1)
         self.assertIn("기존 배포 결과를 유지", script)
