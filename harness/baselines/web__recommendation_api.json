@@ -32,7 +32,7 @@
   15
  ],
  "conversion_request_worker.py|C901|ConversionRequestWorker.run": [
-  15
+  19
  ],
  "conversion_request_worker.py|PLR0912|ConversionApiClient.predict": [
   14
@@ -44,13 +44,16 @@
   9
  ],
  "conversion_request_worker.py|PLR0912|ConversionRequestWorker.run": [
-  18
+  22
  ],
  "conversion_request_worker.py|PLR0913|ConversionRequestWorker.__init__": [
-  6
+  7
  ],
  "conversion_request_worker.py|PLR0915|ConversionRequestWorker.run": [
-  56
+  75
+ ],
+ "conversion_request_worker.py|PLR1702|ConversionRequestWorker.control_fetch": [
+  4
  ],
  "conversion_request_worker.py|PLR1702|ConversionRequestWorker.dispatch": [
   4
@@ -58,6 +61,8 @@
  "conversion_request_worker.py|PLR1702|ConversionRequestWorker.run": [
   6,
   6,
+  6,
+  4,
   4,
   4,
   4
@@ -71,43 +76,63 @@
  "detail_recommendations.py|PLR0912|_purchases": [
   12
  ],
+ "detail_recommendations.py|PLR0912|recommend_detail": [
+  9
+ ],
  "fallback_popularity.py|C901|FallbackPopularity.refresh": [
-  12
+  17
  ],
  "fallback_popularity.py|PLR0912|FallbackPopularity.recommend": [
   9
  ],
  "fallback_popularity.py|PLR0912|FallbackPopularity.refresh": [
-  11
+  16
  ],
  "fallback_popularity.py|PLR0913|FallbackPopularity.recommend": [
   7
  ],
+ "fallback_popularity.py|PLR1702|FallbackPopularity.refresh": [
+  4
+ ],
  "feature_store.py|PLR1702|feature_clients": [
   4
  ],
- "main.py|C901|_personalized": [
-  20
+ "home_exploration.py|C901|read_exploration_counts": [
+  17
  ],
- "main.py|C901|recommend": [
+ "home_exploration.py|PLR0912|read_exploration_counts": [
+  18
+ ],
+ "home_exploration.py|PLR1702|read_exploration_counts": [
+  4,
+  4
+ ],
+ "load_probe.py|PLR0912|classify": [
+  10
+ ],
+ "main.py|C901|_personalized": [
   21
  ],
- "main.py|PLR0912|_personalized": [
-  19
+ "main.py|C901|_recommend": [
+  22
  ],
- "main.py|PLR0912|recommend": [
+ "main.py|PLR0912|_personalized": [
   20
+ ],
+ "main.py|PLR0912|_recommend": [
+  21
  ],
  "main.py|PLR0913|_personalized": [
   8
  ],
  "main.py|PLR0915|_personalized": [
-  60
+  67
  ],
- "main.py|PLR0915|recommend": [
-  52
+ "main.py|PLR0915|_recommend": [
+  55
  ],
- "main.py|PLR1702|recommend": [
+ "main.py|PLR1702|_recommend": [
+  4,
   4,
   4,
   4
@@ -146,7 +171,7 @@
   9
  ],
  "online_session.py|PLR0913|_build_snapshot": [
-  7
+  8
  ],
  "online_session.py|PLR0913|_current_events": [
   6
@@ -155,6 +180,9 @@
   7
  ],
  "online_session.py|PLR1702|_current_events": [
+  4
+ ],
+ "online_session.py|PLR1702|_read_consistent": [
   4
  ],
  "online_session.py|PLR1702|read_session_inputs": [
@@ -230,6 +258,9 @@
  "screen_state.py|PLR0912|_read_state": [
   18
  ],
+ "serving_metrics.py|PLR0912|ServingMetrics.observe_request": [
+  9
+ ],
  "serving_runtime.py|C901|serving_lifespan": [
   11
  ],
@@ -250,6 +281,15 @@
  "test_common_online_features.py|PLR1702|CommonOnlineFeatureTests.test_missing_and_stale_recovery_markers_still_block_common_reads": [
   4
  ],
+ "test_compatibility.py|PLR0913|ObjectStore.put_object": [
+  6
+ ],
+ "test_compatibility.py|PLR1702|ConversionCompatibility.process": [
+  4
+ ],
+ "test_compatibility.py|PLR1702|serve": [
+  5
+ ],
  "test_conversion_bundle.py|PLR1702|ConversionS3BundleTests.test_keeps_previous_model_on_fetch_failure_hash_mismatch_or_bad_pointer": [
   4
  ],
@@ -265,6 +305,21 @@
  "test_conversion_request_worker.py|PLR0913|FakeMessage.__init__": [
   6
  ],
+ "test_conversion_request_worker.py|PLR0915|ConversionRequestWorkerTests.test_drain_waits_for_commit_and_rewinds_unaccepted_prefetch": [
+  73
+ ],
+ "test_conversion_request_worker.py|PLR1702|AssignmentTests.test_commit_failure_replays_same_id_then_advances_once": [
+  4
+ ],
+ "test_fallback_popularity.py|PLR1702|DayCloseTests.test_daemon_retries_after_redis_error_and_rejects_invalid_run_before_read": [
+  4
+ ],
+ "test_load_probe_local.py|C901|Local.measure": [
+  15
+ ],
+ "test_load_probe_local.py|PLR0915|Local.measure": [
+  71
+ ],
  "test_metrics_initialization.py|PLR1702|MetricsInitializationTests.test_exec_retains_lock_until_process_exit_and_preserves_live_metrics": [
   4
  ],
@@ -272,6 +327,9 @@
   4
  ],
  "test_metrics_initialization.py|PLR1702|MetricsInitializationTests.test_lowercase_environment_uses_the_same_directory_lease": [
+  4
+ ],
+ "test_online_features.py|PLR1702|OnlineSessionAndFeatureStoreTests.test_feature_read_at_lifts_and_mid_session_login_follows_anchor_user": [
   4
  ],
  "test_online_features.py|PLR1702|RedisRecoveryReadyContractTests.test_invalid_socket_budgets_fail_before_connecting": [
@@ -283,10 +341,21 @@
  "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_disconnect_during_redis_or_sql_returns_499_and_releases_admission": [
   4
  ],
+ "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_full_budget_released_on_cancellation_send_error_and_timeout": [
+  4,
+  4,
+  4
+ ],
+ "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_invalid_worker_or_pod_capacity_fails_at_startup": [
+  4
+ ],
  "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_min_rank_budget_at_25ms_and_26ms_invokes_model_once": [
   4
  ],
  "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_min_rank_budget_below_25ms_skips_model_and_records_no_rank_span": [
+  5
+ ],
+ "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_pod_budget_shared_by_routes_includes_response_send_and_recovers": [
   5
  ],
  "test_overload_protection.py|PLR1702|OverloadProtectionTests.test_pre_redis_fallback_applies_detail_exclusions_category_and_replay_clock": [
@@ -321,7 +390,7 @@
   6
  ],
  "test_screen_state.py|PLR0915|ScreenStateAndPredictionTests.test_conversion_save_reuses_duplicate_counts_conflict_and_keeps_row_on_coupon_constraint": [
-  61
+  62
  ],
  "test_serving_metrics.py|C901|_audit_fallback_reasons_in_source": [
   27
