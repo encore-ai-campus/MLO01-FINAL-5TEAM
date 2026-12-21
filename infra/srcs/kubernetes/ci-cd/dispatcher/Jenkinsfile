@@ -72,7 +72,8 @@ pipeline {
                         }
                     }
                     for (kind in ['frontend/web-agent', 'backend/api-agent', 'ml/ml-build-agent',
-                                  'frontend/web-browser-agent', 'backend/api-build-agent', 'dispatcher/batch-agent', 'dispatcher/plan-agent']) {
+                                  'frontend/web-browser-agent', 'backend/api-build-agent', 'dispatcher/batch-agent', 'dispatcher/plan-agent',
+                                  'dispatcher/ci-success-agent']) {
                         pods[kind] = readFile("${ci}/${kind}.yaml")
                     }
                     container('python') {
@@ -113,6 +114,24 @@ pipeline {
                         sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py'
                     }
                     passed.add('공통 검사')
+                }
+            }
+        }
+
+        stage('CI 성공 기록 볼륨 확인') {
+            when { expression { publish } }
+            steps {
+                script {
+                    lastStep = 'CI 성공 기록 볼륨 확인'
+                    podTemplate(cloud: 'onprem', yaml: pods['dispatcher/ci-success-agent']) {
+                        node(POD_LABEL) {
+                            unstash 'source'
+                            sh 'tar -xf .ci-source.tar'
+                            container('python') {
+                                sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py ci-preflight'
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -280,9 +299,7 @@ pipeline {
                         error('Unclassified paths. Check plan.json and update services.yaml before publishing.')
                     }
                     if (publish) {
-                        podTemplate(cloud: 'onprem', yaml: pods['dispatcher/plan-agent'],
-                            volumes: [persistentVolumeClaim(claimName: 'team5-ci-success',
-                                mountPath: '/var/lib/team5-success', readOnly: false)]) {
+                        podTemplate(cloud: 'onprem', yaml: pods['dispatcher/ci-success-agent']) {
                             node(POD_LABEL) {
                                 unstash 'source'
                                 sh 'tar -xf .ci-source.tar'

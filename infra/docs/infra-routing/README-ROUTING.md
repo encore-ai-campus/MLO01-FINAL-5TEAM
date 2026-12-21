@@ -16,6 +16,7 @@
 | 서비스별 성공 이력 회귀 검사 | [test_success.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_success.py.md) |
 | Jenkins CD 영속 기록 에이전트 | [cd-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/cd-agent.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/cd-agent.yaml.md) |
 | CI·CD 성공 기록 전용 볼륨 | [success-volumes.yaml](../../srcs/kubernetes/ci-cd/dispatcher/success-volumes.yaml) | [입력과 동작](kubernetes/ci-cd/dispatcher/success-volumes.yaml.md) |
+| CI 성공 기록 에이전트 | [ci-success-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/ci-success-agent.yaml) | [CI 마운트](kubernetes/ci-cd/dispatcher/ci-success-agent.yaml.md) |
 | 서비스별 복구 버전 선택 | [recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/recovery.py.md) |
 | 성공 버전 선택 회귀 검사 | [test_recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery.py.md) |
 | 수동 재빌드 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/dispatcher/rebuild/Jenkinsfile.md) |
