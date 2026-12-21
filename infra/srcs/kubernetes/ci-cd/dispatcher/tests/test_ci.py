@@ -24,6 +24,18 @@ DIGEST = 'sha256:' + 'b' * 64
 
 
 class PlanTools(unittest.TestCase):
+    def test_live_cd_settings_do_not_select_offline_test_mode(self):
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true', CD_APPLY_ENABLED='true',
+                        REDEPLOY_SERVICE='frontend', PYTHONPATH='fixture'), \
+                patch('checks.subprocess.run') as run:
+            checks.python('-m', 'unittest', 'discover')
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['PYTHONPATH'], 'fixture')
+            self.assertFalse(set(env) & {'CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED', 'REDEPLOY_SERVICE'})
+            self.assertEqual(os.environ['CD_GITOPS_ENABLED'], 'true')
+            checks.python('verify.py')
+            self.assertIsNone(run.call_args.kwargs['env'])
+
     def test_both_control_files_are_bound_to_the_trusted_job_review(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)), \
                 patch.dict(os.environ, CD_ARGOCD_REVIEWED_SHA256=''), \

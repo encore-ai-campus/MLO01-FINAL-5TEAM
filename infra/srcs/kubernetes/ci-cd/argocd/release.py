@@ -19,6 +19,8 @@ ROOT = K8S.parents[2]
 PENDING = {'redis-consumer', 'spark', 'spark-nov-full', 'delta', 'feedback-bronze-1216'}
 PATHS = {'spark-nov-full': 'overlays/spark-nov-full', 'feedback-bronze-1216': 'feedback',
          'airflow-task-release': 'airflow/task'}
+GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+GITOPS_PATHS = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
 TEMPLATES = {'airflow-task-release': 'airflow-task-release', 'replay': 'replay-template',
              'day-close': 'day-close-template'}
 # Target -> (Deployment, ordered container names). Init containers precede the main containers.
@@ -176,7 +178,46 @@ def application_file(name):
     return HERE / ('pending' if name in PENDING else 'apps') / (name + '.yaml')
 
 
+def gitops_source(app, name):
+    """Use the same ownership checks for the local registration, promotion and recovery."""
+    meta, spec = app['metadata'], app['spec']
+    path = 'apps/' + GITOPS_PATHS.get(name, name)
+    if (name not in ORDER or name == 'spark' or meta.get('name') != name
+            or meta.get('namespace') != 'argocd' or meta.get('deletionTimestamp')
+            or spec.get('project') != 'default' or spec.get('sources')
+            or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=path)
+            or spec.get('destination') != dict(server='https://kubernetes.default.svc', namespace='default')):
+        raise ValueError('GitOps requires the unmodified main source and expected destination: ' + name)
+    policy = spec.get('syncPolicy')
+    auto = policy.get('automated') if isinstance(policy, dict) else None
+    if (not isinstance(auto, dict) or auto.get('enabled', True) is not True
+            or any(auto.get(key, False) is not False for key in ('prune', 'selfHeal', 'allowEmpty'))
+            or policy.get('syncOptions') != ['FailOnSharedResource=true']
+            or spec.get('ignoreDifferences')):
+        raise ValueError('GitOps auto-sync policy differs from the reviewed registration: ' + name)
+    return path
+
+
+def gitops_preview(plan):
+    """GitOps writes Git files only. Do not plan direct Application patches for dev."""
+    paths = {}
+    for app in yaml.safe_load_all((HERE / 'gitops-main.yaml').read_bytes()):
+        name = app['metadata']['name']
+        if name in paths or app.get('kind') != 'Application' or app.get('apiVersion') != 'argoproj.io/v1alpha1':
+            raise ValueError('Invalid or duplicate GitOps Application')
+        paths[name] = gitops_source(app, name)
+    if set(paths) != set(ORDER) - {'spark'} or plan.get('suspended_operator') or plan.get('redeploy'):
+        raise ValueError('Incomplete GitOps registration or unsupported deployment mode')
+    for name, item in plan['applications'].items():
+        if item['action'] in ('sync', 'guarded') and name not in paths:
+            raise ValueError('No GitOps Application for selected target: ' + name)
+        item['path'] = paths.get(name)
+    return plan
+
+
 def preview(plan):
+    if 'gitops_revision' in plan:
+        return gitops_preview(plan)
     for name, item in plan['applications'].items():
         app = yaml.safe_load(application_file(name).read_bytes())
         app['metadata']['resourceVersion'] = '0'
@@ -217,14 +258,17 @@ def worker_to_guard(item, app, live):
 
 
 def validate_live(plan, name, app, *, finished=False):
+    if 'gitops_revision' in plan:
+        raise ValueError('GitOps candidates cannot use direct sync')
     item = plan['applications'][name]
     if item['action'] not in ('sync', 'guarded'):
         raise ValueError('not eligible for automatic sync')
     spec, status = app['spec'], app['status']
-    if (status['sync']['revision'] != plan['commit'] or spec.get('syncPolicy', {}).get('automated') is not None
+    if (status['sync']['revision'] != plan['commit']
             or status['sync']['status'] not in ('Synced', 'OutOfSync')
+            or status.get('operationState', {}).get('phase') in ('Running', 'Terminating')
             or any(c['type'].endswith('Error') for c in status.get('conditions', []))):
-        raise ValueError('unexpected dev revision, automation or comparison error')
+        raise ValueError('unexpected dev revision, active operation or comparison error')
     ops = patches(name, item, app)
     if finished:
         if status['sync']['status'] != 'Synced' or status['health']['status'] != 'Healthy':
@@ -262,6 +306,8 @@ def main():
         ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
     plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,
                               streams=os.environ.get('CD_STREAM_ENABLED') == 'true'))
+    if 'gitops_revision' in plan and args.action != 'plan':
+        raise ValueError('GitOps candidates cannot use direct sync')
     if args.action == 'plan':
         print(json.dumps(plan, indent=2))
     elif args.action == 'queue':

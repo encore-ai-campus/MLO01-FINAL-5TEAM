@@ -19,8 +19,8 @@ import release
 import stream_guard
 import worker_drain
 
-URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
-PATHS = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
+URL = release.GITOPS_URL
+PATHS = release.GITOPS_PATHS
 FILES = {'airflow': 'components.yaml', 'mlflow': 'components.yaml',
          'airflow-worker-release': 'worker-release.yaml', 'spark-nov-full': 'decision.yaml',
          'redis-recovery-watcher': 'recovery-watcher.yaml'}
@@ -150,20 +150,15 @@ def authorize(plan):
 
 def check_app(cd, app, revision, wait=False, *, recovering_from=None):
     deadline = time.monotonic() + (300 if wait else 0)
+    refresh = ('--refresh',) if wait or recovering_from is not None else ()
     while True:
-        obj = json.loads(cd.remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
-        spec, status = obj['spec'], obj['status']
-        policy = spec.get('syncPolicy', {})
-        auto = policy.get('automated')
-        require(obj['metadata']['name'] == app and not obj['metadata'].get('deletionTimestamp')
-                and spec['project'] == 'default' and not spec.get('sources')
-                and spec['source'] == dict(repoURL=URL, targetRevision='main',
-                                           path='apps/' + PATHS.get(app, app))
-                and spec['destination'] == dict(server='https://kubernetes.default.svc', namespace='default')
-                and isinstance(auto, dict) and auto.get('enabled') is not False
-                and not auto.get('prune') and not auto.get('selfHeal')
-                and 'FailOnSharedResource=true' in policy.get('syncOptions', []),
-                'GitOps Application not ready for cutover: ' + app)
+        # An initial check can encounter an app still following dev with automatic pruning.
+        obj = json.loads(cd.remote('argocd', 'app', 'get', app, *refresh, '-o', 'json'))
+        status = obj['status']
+        try:
+            release.gitops_source(obj, app)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
         identity = obj['metadata']['uid']
         if recovering_from is not None:
             require(status["sync"]["revision"] in (revision, recovering_from), "unexpected Argo revision")

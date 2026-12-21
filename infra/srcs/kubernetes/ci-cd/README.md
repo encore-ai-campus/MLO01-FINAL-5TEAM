@@ -103,7 +103,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 | `spark-stream` | spark, delta, feedback-bronze-1216 | 일반 판정과 Delta, #343 파일이 있을 때 피드백 적재 (보호 조건 적용) |
 | `spark-decision` | spark-nov-full | 11월 전체 재생용 판정 (보호 조건 적용) |
 
-- 신규 환경은 Argo CD와 CRD를 준비한 후 [일반 앱](argocd/apps/)을 검토해 등록한다. 기존 앱은 현재 이미지 패치를 보존한다. 자동 동기화는 켜지 않는다. 특히 `airflow-task-release`는 검증한 이미지로 패치하기 전에 자리표시자가 있는 템플릿을 동기화하지 않는다.
+- Jenkins 직접 동기화 환경은 Argo CD와 CRD를 준비한 후 [일반 앱](argocd/apps/)을 검토해 등록한다. 기존 앱은 현재 이미지 패치를 보존한다. 자동 동기화는 켜지 않는다. 특히 `airflow-task-release`는 검증한 이미지로 패치하기 전에 자리표시자가 있는 템플릿을 동기화하지 않는다.
 - [스트리밍 앱](argocd/pending/)은 일반 앱과 별도로 관리한다. 두 Spark 판정 앱은 같은 Deployment를 소유하므로 하나만 등록한다. #343의 배포 파일이 커밋에 포함된 경우에만 피드백 앱을 사용한다.
 - CD는 재생·일 배치 템플릿만 갱신한다. [실행기 연결과 복구 절차](../../../docs/kubernetes/release.md)를 확인한다. `manual_manifests`는 별도 검토한다.
 - Airflow 최초 전환은 [일 배치 제어 파드 준비 순서](dispatcher/README.md#일-배치-제어-이미지)를 따른다. [재학습 보호](config/README.md#재학습-중-ml-이미지-교체-보류)를 위해 두 DAG와 공유 볼륨을 먼저 준비한다. 재학습 중에는 대기하고, 본체만 바꿀 때 기존 학습 릴리스가 바뀔 수 있으면 중단한다.
@@ -122,7 +122,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 2. [검사기](argocd/stream_guard.py)는 실행 중인 재생·일 마감·Redis 복구 Job, 단일 작성자 상태, 사용 중인 명령·볼륨·환경 설정과 대상 명세를 확인한다. 일시정지됐어도 끝나지 않은 재생 Job이 있으면 보류한다. 여러 파드로 운영 중인 컨슈머도 자동으로 축소하지 않고 중단한다.
 3. Spark와 Delta는 `/state/split/<실행 ID>`, 피드백은 `/state/feedback/<실행 ID>`의 `*.location.json`을 확인한다. S3A 경로와 일치해야 하며 Java와 Hadoop FsShell로 읽은 쿼리 ID, 완료 배치와 대응하는 오프셋 로그가 필요하다. Redis 컨슈머는 `<실행 ID>-redis-group`의 모든 파티션에 Kafka 보존 범위 내 커밋이 있어야 한다. 구독·오프셋 초기화·커밋은 수행하지 않는다.
 4. 배포 전 전체 대상, 앱 패치 후 동기화 직전, 동기화 후에 검사한다. 쿼리 ID·파티션 구성·실행 설정이 바뀌거나 처리 위치가 후퇴하면 다음 단계로 진행하지 않는다. 동기화 범위는 대상 Deployment로 제한한다. Redis 컨슈머는 복구 감시기를 함께 교체하므로 해당 설정과 외부 마운트가 먼저 준비돼 있어야 한다.
-5. 자동 동기화를 끈다. 일괄 배포는 [잠금 정책](argocd/release-lock.yaml)을 먼저 검사한다. 잠금 대상 외의 실행기는 별도 조율이 필요하다.
+5. 직접 동기화 앱은 자동 동기화를 끈다. GitOps로 전환한 앱은 아래 배포 방식에 따른다. 일괄 배포는 [잠금 정책](argocd/release-lock.yaml)을 먼저 검사한다. 잠금 대상 외의 실행기는 별도 조율이 필요하다.
 
 ### 배포와 복구
 
@@ -157,6 +157,23 @@ kubectl -n default get configmap airflow-worker-release -o yaml
 `Healthy`여도 `OutOfSync`이면 `argocd app diff <앱 이름>`으로 다른 리소스를 확인한다. 복구할 때는 이전에 검증한 digest 포함 이미지 주소를 다시 지정하고 Airflow는 해당 커밋도 함께 복원한다. 변경 범위를 확인한 뒤 해당 앱만 동기화하고 위 검사를 반복한다.
 
 ## 11-7 배포 설정 원본
+
+### Jenkins와 Argo CD의 배포 방식 구분 (#379)
+
+| 경로 | Application 배포 원본 | 동기화 및 복구 |
+| --- | --- | --- |
+| 기존 Jenkins 직접 동기화 | 엔코아 `dev`의 `infra/srcs/kubernetes/...` | `syncPolicy.automated` 항목 없이 Jenkins가 선택한 리비전만 동기화한다. 단일 이미지 변경과 직접 복구에도 같은 제한을 적용한다. |
+| GitOps 전환 후 | [앱 등록 파일](argocd/gitops-main.yaml)의 전용 저장소 `main` 아래 `apps/...` | 승인된 Git 변경을 Argo CD가 자동 동기화한다. `prune`, `selfHeal`, `allowEmpty`는 꺼 두고 `FailOnSharedResource=true`를 유지한다. 복구도 Git 이력에 남긴다. |
+
+직접 배포는 실행 가능한 앱 전체를 후보 적용 상태 진입과 잠금 전에 조회하고, 잠금 안에서 다시 검사한다.
+GitOps 모드는 등록 파일의 14개 앱을 검사하며 기존 앱 패치를 생성하지 않는다. 이미지와 설정 변경 모두
+대상 앱의 원본·동기화 정책과 기준 커밋을 먼저 확인한다. 다른 방식으로 자동 전환하지 않는다.
+오프라인 단위 검사 프로세스만 Jenkins의 `CD_*`와 `REDEPLOY_SERVICE`를 상속하지 않는다.
+
+전환 전에는 직접 배포를 중지한 상태에서 기존 앱의 자동 동기화와 삭제 설정을 별도 확인한다.
+특히 `dev`에서 자동 동기화가 켜져 있으면 Jenkins가 중단되어도 Argo CD는 변경을 적용할 수 있다.
+기존 이미지 재정의·패치와 렌더링 차이를 검토하고 필요한 값을 전용 저장소에 보존한 뒤 앱별로 전환한다.
+이 코드의 병합만으로 실행 중인 Application의 원본이나 정책은 바뀌지 않는다.
 
 GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration/ownership/sources.yaml이 함께 지정한다.
 배포 YAML과 관리 ConfigMap은 전용 저장소 main의 apps 아래에서 수정한다. 엔코아에는 Jenkins, Application 등록,

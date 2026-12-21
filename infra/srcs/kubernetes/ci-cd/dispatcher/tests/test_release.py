@@ -43,6 +43,67 @@ def application(name, sha=SHA):
 
 
 class ReleasePlan(unittest.TestCase):
+    def test_gitops_plan_uses_only_main(self):
+        candidate = dict(receipt(feedback=True), gitops_revision='b' * 40)
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true'), \
+                patch.object(release, 'application_file', side_effect=AssertionError('read dev registration')):
+            plan = release.preview(release.build_plan(candidate, feedback=True,
+                                                       profile='spark-nov-full', streams=True))
+        apps = plan['applications']
+        self.assertEqual(apps['frontend']['path'], 'apps/frontend')
+        self.assertEqual(apps['spark-nov-full']['path'], 'apps/spark')
+        self.assertEqual(apps['feedback-bronze-1216']['path'], 'apps/feedback')
+        self.assertFalse(any('patches' in item for item in apps.values()))
+        with self.assertRaisesRegex(ValueError, 'GitOps'):
+            release.validate_live(plan, 'backend', application('backend'))
+        with self.assertRaisesRegex(ValueError, 'GitOps'):
+            existing.cd.candidate_image('backend', candidate)
+
+    def test_gitops_registration_requires_reviewed_automation(self):
+        apps = list(yaml.safe_load_all((ARGO/'gitops-main.yaml').read_bytes()))
+        backend = next(app for app in apps if app['metadata']['name'] == 'backend')
+        self.assertEqual(release.gitops_source(backend, 'backend'), 'apps/backend')
+        for key, value in [('enabled', False), ('prune', True), ('selfHeal', True), ('allowEmpty', True)]:
+            invalid = deepcopy(backend)
+            invalid['spec']['syncPolicy']['automated'][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.gitops_source(invalid, 'backend')
+        for change in [dict(syncPolicy={}), dict(sources=[backend['spec']['source']]),
+                       dict(syncPolicy=dict(automated={}, syncOptions=['Replace=true'])),
+                       dict(source=dict(backend['spec']['source'], targetRevision='dev')),
+                       dict(source=dict(backend['spec']['source'], path='apps/frontend')),
+                       dict(ignoreDifferences=[dict(kind='Deployment')])]:
+            invalid = deepcopy(backend)
+            invalid['spec'].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release.gitops_source(invalid, 'backend')
+        for docs in [apps[:-1], apps + [backend]]:
+            with patch.object(release.yaml, 'safe_load_all', return_value=docs), self.assertRaises(ValueError):
+                release.gitops_preview(dict(applications={}))
+
+    def test_dev_automation_blocks_batch_and_single_patch(self):
+        candidate = receipt('backend')
+        plan = release.preview(release.build_plan(candidate, feedback=False))
+        app = application('backend')
+        release.validate_live(plan, 'backend', app)
+        app['status']['operationState'] = {'phase': 'Running'}
+        with self.assertRaisesRegex(ValueError, 'active operation'):
+            release.validate_live(plan, 'backend', app)
+        del app['status']['operationState']
+        app['spec']['syncPolicy'] = {'automated': {'enabled': True, 'prune': True}}
+        with self.assertRaisesRegex(ValueError, 'manual'):
+            release.validate_live(plan, 'backend', app)
+        with self.assertRaisesRegex(ValueError, 'manual'):
+            existing.cd.application_patch(app, 'backend', candidate['images']['api']['image'])
+
+    def test_gitops_mode_stops_single_image_before_ssh(self):
+        candidate = receipt('backend')
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true'):
+            result, calls = existing.deploy('backend', candidate=candidate)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('Direct sync disabled', result.stderr)
+        self.assertFalse(calls)
+
     def test_shared_image_exact_targets_and_holds(self):
         result = receipt()
         plan = release.preview(release.build_plan(result, feedback=False))

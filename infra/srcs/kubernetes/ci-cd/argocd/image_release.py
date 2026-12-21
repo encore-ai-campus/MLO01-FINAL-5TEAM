@@ -30,6 +30,8 @@ def image_commit(name, image):
 
 
 def candidate_image(name, candidate):
+    if 'gitops_revision' in candidate:
+        raise ValueError('GitOps candidates cannot use direct image patches')
     role, target, length = ROLES[name]
     commit = candidate['commit']
     if type(candidate['schema']) is not int or candidate['schema'] != 1 or not re.fullmatch('[0-9a-f]{40}', commit):
@@ -84,6 +86,8 @@ def application_patch(app, name, image):
 def release_patch(app, name, path, updates):
     """One compare-and-swap for all selected resources in the same Application."""
     meta, spec = app['metadata'], app['spec']
+    if spec.get('syncPolicy', {}).get('automated') is not None:
+        raise ValueError('Jenkins direct sync requires manual Argo CD sync: ' + name)
     source, dest = spec['source'], spec['destination']
     if (meta['name'] != name or meta['namespace'] != 'argocd' or spec.get('project') != 'default'
             or dest.get('server') != 'https://kubernetes.default.svc' or dest.get('namespace') != 'default'

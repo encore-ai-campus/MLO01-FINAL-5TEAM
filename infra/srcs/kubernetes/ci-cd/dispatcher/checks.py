@@ -39,7 +39,11 @@ def install_kubectl(directory):
 
 
 def python(*args):
-    subprocess.run([sys.executable, '-B', *args], check=True)
+    env = None
+    if args[:2] == ('-m', 'unittest'):
+        # Fixtures exercise both modes. A job's live CD settings must not select one for them.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CD_') and k != 'REDEPLOY_SERVICE'}
+    subprocess.run([sys.executable, '-B', *args], check=True, env=env)
 
 
 def validate_files(paths):

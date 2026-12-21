@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from test_release import ARGO, SHA, receipt, release
+from test_release import ARGO, SHA, application, receipt, release
 import activity_probe as probe
 import deployment_policy as policy
 import policy_checks as checks
@@ -331,8 +331,11 @@ class ReleaseGate(unittest.TestCase):
         batch = plan('frontend')
         facts = clear(batch)
         with patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                patch.object(cd, 'remote', side_effect=lambda *args: json.dumps(application(args[3]))) as read, \
                 patch.object(checks, 'observe', return_value=facts):
             cd.main('candidate')
+            self.assertEqual([c.args for c in read.call_args_list],
+                             [('argocd', 'app', 'get', name, '-o', 'json') for name in batch['applications']])
             self.launch.assert_called_once()
             self.assertEqual(json.loads(cd.REPORT.read_text().splitlines()[0])['event'], 'candidate')
             facts['lock/redis']['redis_idle'] = False
@@ -348,6 +351,43 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual([row['decision'] for row in decisions if row['app'] == 'cart-worker'],
                          ['ALLOW', 'ALLOW', 'ALLOW'])
         self.assertFalse(any(row['event'] in ('started', 'verified') for row in decisions))
+
+    def test_dev_automation_stops_batch_before_pending_lock_or_drain(self):
+        batch = plan('backend', 'conversion-worker')
+
+        def snapshot(*args):
+            name = args[3]
+            obj = application(name)
+            if name == 'backend':
+                obj['spec']['syncPolicy'] = {'automated': {'enabled': True, 'prune': True}}
+            return json.dumps(obj)
+        with patch.dict(os.environ, CD_MANAGE_PENDING='true'), \
+                patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                patch.object(checks, 'observe', return_value=clear(batch)), \
+                patch.object(cd, 'remote', side_effect=snapshot) as read, \
+                patch('pending_cd.begin') as begin, patch.object(cd, 'swap') as lock, \
+                self.assertRaisesRegex(RuntimeError, 'manual sync.*backend'):
+            cd.main('candidate')
+        self.assertEqual(read.call_args.args, ('argocd', 'app', 'get', 'backend', '-o', 'json'))
+        self.assertIn('direct-preflight-blocked', cd.REPORT.read_text())
+        begin.assert_not_called()
+        lock.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_gitops_preflight_rejects_legacy_sources_without_refresh(self):
+        import gitops_main
+        for name in ('frontend', 'backend', 'airflow', 'cloudflared', 'feedback-bronze-1216'):
+            obj = application(name)
+            if name == 'backend':
+                obj['spec']['syncPolicy'] = {'automated': {'enabled': True, 'prune': True}}
+            with self.subTest(app=name), patch.object(cd, 'remote', return_value=json.dumps(obj)) as read:
+                with self.assertRaisesRegex(RuntimeError, 'main source'):
+                    gitops_main.check_app(cd, name, SHA)
+                read.assert_called_once_with('argocd', 'app', 'get', name, '-o', 'json')
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true'), \
+                patch.object(cd, 'admission') as admission, self.assertRaisesRegex(RuntimeError, 'direct restore'):
+            cd.restore('backend', {}, 'owner', self.root, SHA)
+        admission.assert_not_called()
 
     def test_no_approval_from_candidate_and_no_credential_leak(self):
         batch = dict(commit=SHA, applications={'cloudflared': dict(action='sync', images={})},
