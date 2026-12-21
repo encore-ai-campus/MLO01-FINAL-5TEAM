@@ -42,7 +42,7 @@ FastAPI는 `web/recommendation_api`에서 빌드한 API 이미지를 사용합�
 
 [설정 검사](../../srcs/kubernetes/ci-cd/config/README.md)를 거친 뒤 수동 설치 시에는 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/backend/`를 사용합니다. `kubectl -n "$NS" rollout status deployment/backend`로 준비 상태를 확인합니다. 준비 검사는 HTTP `/metrics`를 사용합니다. 추천과 모델 로딩 결과는 실제 요청으로 별도 확인합니다.
 
-[백엔드 HPA](../../srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 2~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `1400m`의 60%인 `840m`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa backend -w`로 사용률과 복제 수를 확인합니다.
+[백엔드 HPA](../../srcs/kubernetes/backend/hpa.yaml)는 프론트와 같은 Metrics Server를 사용해 FastAPI 파드를 2~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `500m`의 60%인 `300m`입니다. 메모리 요청량은 파드당 `1Gi`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa backend -w`로 사용률과 복제 수를 확인합니다.
 
 ## 쇼핑몰 프론트 배포
 
@@ -62,17 +62,19 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 앱 릴리스마다 같은 이미지와 DB 설정으로 `python manage.py migrate --noinput`을 한 번 수행합니다. 이후 `infra/`에서 `kubectl -n "$NS" apply -k srcs/kubernetes/frontend/`로 적용합니다. [프론트 Kustomize 설정](../../srcs/kubernetes/frontend/kustomization.yaml)의 화면 행동 모드와 압축 형식은 생성된 ConfigMap을 통해 전달됩니다. Nginx 설정을 바꾼 뒤에는 `kubectl -n "$NS" rollout restart deployment/frontend`로 다시 읽힙니다.
 
-[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(Envoy 포함 파드당 400m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
+[프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 파드당 CPU 요청량 `300m`의 60%인 `180m`입니다. CPU와 메모리 요청량은 Nginx `50m/32Mi`, Django `150m/256Mi`, Envoy `100m/64Mi`입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
 ## 홈 추천 10번째 자리 탐색과 일 배치 인기 목록
 
-프론트(Django·`copy-static`)와 백엔드(FastAPI)는 #361·#362·#363을 포함한 `94cecde`의 게시 이미지를 digest로 고정한다. 기본 배포 설정은 양쪽의 `REC_HOME_EXPLORATION_ENABLED=0`과 프론트의 `SCREEN_BEHAVIOR_SCOPE=live`다. 프론트와 백엔드의 Kustomize `configMapGenerator.literals`에서 환경별 값을 관리한다.
+프론트(Django·`copy-static`)와 백엔드(FastAPI)는 #361·#362·#363을 포함한 `94cecde`의 게시 이미지를 digest로 고정한다. 기본 배포 설정은 양쪽의 `REC_HOME_EXPLORATION_ENABLED=1`과 프론트의 `SCREEN_BEHAVIOR_SCOPE=auto`다. 프론트와 백엔드의 Kustomize `configMapGenerator.literals`에서 환경별 값을 관리한다.
 
 | 적용 대상 | 설정 |
 | --- | --- |
 | Django | 탐색 연동 검증을 할 재생 환경에서 `SCREEN_BEHAVIOR_SCOPE=auto`, `REC_HOME_EXPLORATION_ENABLED=1`을 설정한다. `REDIS_URL`은 해당 실행의 `rec:clock:current`를 가진 Redis DB 0을 가리킨다. |
 | FastAPI | Django 전체가 새 설정으로 Ready가 된 뒤 `REC_HOME_EXPLORATION_ENABLED=1`을 설정한다. `REC_FEATURE_REDIS_URL`이 같은 재생 DB 0을 읽을 수 있어야 한다. |
-| FastAPI의 재생 없이 시작하는 환경 | 게시를 확인한 실행 ID를 `REC_FALLBACK_LIVE_RUN_ID=<실행 ID>`로 백엔드 literals에 추가한다. 기본 설정에는 키가 없다. 재생 중에는 요청의 재생 실행 ID로 명세를 조회한다. |
+| FastAPI의 재생 없이 시작하는 환경 | 백엔드 기본값은 `REC_FALLBACK_LIVE_RUN_ID=nov-full-20261212`다. 게시를 확인한 실행 ID로 관리한다. 재생 중에는 요청의 재생 실행 ID로 명세를 조회한다. |
+
+탐색 플래그, 행동 범위와 게시 실행 ID는 runtime ConfigMap을 통해 `envFrom`으로 받는다. 기존 Deployment나 Argo CD에 직접 지정한 `env`가 남아 있으면 그 값이 우선한다. 전환 전 직접 지정값과 ConfigMap의 일치 여부 및 기존 파드가 참조하는 ConfigMap의 존재를 확인한다.
 
 배포 승인 후 두 앱에 새 이미지가 반영됐는지 확인한다. #363에서 로그인 쿠키 이름이 바뀌므로 프론트 롤링 교체 중 구버전·신버전이 섞이는 시간을 고려해 점검 시간을 잡는다. 탐색을 활성화할 때는 먼저 Django 전 복제본의 롤아웃과 설정을 확인하고 FastAPI에서 마지막으로 켠다. 탐색을 끌 때는 FastAPI에서 먼저 끄고 Django 설정을 되돌린다. Argo CD 관리 환경에서는 승인된 Git 변경과 동기화 순서로 각 단계를 진행한다.
 

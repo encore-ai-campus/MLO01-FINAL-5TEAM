@@ -59,9 +59,6 @@ spec:
             - configMapRef:
                 name: backend-runtime
           env:
-            - name: REC_HOME_EXPLORATION_ENABLED
-              valueFrom:
-                configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
             - name: CONVERSION_BUNDLE_BUCKET
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
@@ -85,8 +82,8 @@ spec:
                 configMapKeyRef: {name: backend-runtime, key: REC_RANKING_SELECTION_SHA256}
           resources:
             requests:
-              cpu: 1400m
-              memory: 1.6Gi
+              cpu: 500m
+              memory: 1Gi
           # Keep transport readiness independent of optional recommendation bundles.
           readinessProbe:
             httpGet:

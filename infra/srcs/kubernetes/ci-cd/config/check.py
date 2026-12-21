@@ -136,10 +136,12 @@ def check_pod(name, rule, pod, maps, secrets):
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
             if not optional or key in maps[cm]:
                 require(maps[cm].get(key, '').strip(), f'{name}: missing {cm}/{key}')
-    if name == 'backend':
-        key = 'REC_FALLBACK_LIVE_RUN_ID'
-        require(key not in env and maps['backend-runtime'].get(key, '').strip(),
-                f'{name}: {key} must come only from backend-runtime via envFrom')
+    if name in ('frontend', 'backend'):
+        runtime = name + '-runtime'
+        mode = 'SCREEN_BEHAVIOR_SCOPE' if name == 'frontend' else 'REC_FALLBACK_LIVE_RUN_ID'
+        for key in ('REC_HOME_EXPLORATION_ENABLED', mode):
+            require(key not in env and maps[runtime].get(key, '').strip(),
+                    f'{name}: {key} must come only from {runtime} via envFrom')
     for key, (secret, field) in rule.get('secretKeys', {}).items():
         ref = env.get(key, {}).get('valueFrom', {}).get('secretKeyRef', {})
         require(ref.get('name') == secret and ref.get('key') == field and not ref.get('optional')
