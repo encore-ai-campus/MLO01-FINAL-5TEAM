@@ -47,11 +47,18 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["ci"]["builds"], {"frontend": "web"})
         self.assertEqual(result["cd_candidates"]["images"], {"web": ["frontend", "cart-worker"]})
 
+    def test_dedicated_worker(self):
+        for name in ("conversion_request_worker.py", "Dockerfile.worker"):
+            plan = self.select("web/recommendation_api/" + name)
+            self.assertEqual(plan["ci"]["builds"], {"conversion-worker": "conversion-worker"})
+            self.assertEqual(plan["cd_candidates"]["images"], {"conversion-worker": ["conversion-request-worker"]})
+        self.assertFalse(self.select("web/recommendation_api/test_conversion_request_worker.py")["ci"]["builds"])
+
     def test_api_nested_in_web(self):
         result = self.select("web/recommendation_api/main.py")
         self.assertEqual(result["ci"]["checks"], ["backend"])
         self.assertEqual(result["ci"]["builds"], {"backend": "api"})
-        self.assertEqual(result["cd_candidates"]["images"], {"api": ["backend", "conversion-request-worker"]})
+        self.assertEqual(result["cd_candidates"]["images"], {"api": ["backend"]})
 
     def test_model_build_context_and_pinned_inputs(self):
         for file in ("inference.py", "serving_selection.py"):
@@ -158,7 +165,11 @@ class SelectionTests(unittest.TestCase):
 
     def test_service_specific_images(self):
         for path, image in [
-            (K8S + "day-close/run.py", "daily-batch"),
+            ("data-pipeline/data09/run.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_coverage.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_evidence.py", "daily-batch"),
+            ("data-pipeline/data09/boundary_publish.py", "daily-batch"),
+            ("data-pipeline/data09/online_commit.py", "daily-batch"),
             (K8S + "airflow/Dockerfile.task", "airflow-task"),
             ("mlops/replay_daily.py", "airflow-task"),
             ("data-pipeline/data09/fallback_popularity.py", "daily-batch"),

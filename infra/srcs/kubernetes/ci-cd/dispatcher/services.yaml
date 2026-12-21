@@ -24,7 +24,11 @@ pipelines:
 
   backend:
     image: api
-    targets: [backend, conversion-request-worker]
+    targets: [backend]
+    exclude:
+      - web/recommendation_api/conversion_request_worker.py
+      - web/recommendation_api/test_conversion_request_worker.py
+      - web/recommendation_api/Dockerfile.worker
     sources:
       - web/recommendation_api/
       - data-pipeline/data06/online_features/
@@ -42,6 +46,16 @@ pipelines:
       - data-pipeline/reco/
       - data-pipeline/audit_2pct.py
       - infra/srcs/kubernetes/ci-cd/backend/
+
+  conversion-worker:
+    image: conversion-worker
+    targets: [conversion-request-worker]
+    sources:
+      - web/recommendation_api/conversion_request_worker.py
+      - web/recommendation_api/Dockerfile.worker
+      - web/recommendation_api/.dockerignore
+    checks:
+      - web/recommendation_api/test_conversion_request_worker.py
 
   ml:
     image: ml-train
@@ -141,8 +155,13 @@ pipelines:
       - data-pipeline/data09/publish_fallback_popularity.py
       - data-pipeline/data06/completion_guard.py
       - infra/srcs/kubernetes/day-close/Dockerfile
-      - infra/srcs/kubernetes/day-close/run.py
+      - data-pipeline/data09/run.py
+      - data-pipeline/data09/boundary_coverage.py
+      - data-pipeline/data09/boundary_evidence.py
+      - data-pipeline/data09/boundary_publish.py
+      - data-pipeline/data09/online_commit.py
     checks:
+      - infra/srcs/kubernetes/day-close/run.py
       - data-pipeline/tests/
       - data-pipeline/data09/
       - mlops/deploy/day-close-286/

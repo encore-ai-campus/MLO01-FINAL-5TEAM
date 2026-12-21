@@ -6,6 +6,8 @@ import sys
 
 import yaml
 
+import release_lock
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'dispatcher'))
 import operator_ci as ci
@@ -118,7 +120,8 @@ def baseline(cd, app, item):
 
 
 def synchronize(cd, app, record, owner, revision, recovering=False):
-    cd.admission(owner)
+    scopes = release_lock.scopes_for((app,))
+    cd.admission(owner, scopes)
     current = application(cd, app)
     live = idle(cd, app)
     src = current['spec']['source']
@@ -146,7 +149,7 @@ def synchronize(cd, app, record, owner, revision, recovering=False):
     cd.need(fresh['spec']['source'] == target and fresh['metadata']['uid'] == record['uid']
             and idle(cd, app)['metadata']['resourceVersion'] == live['metadata']['resourceVersion'],
             'concurrent Operator update')
-    cd.admission(owner)
+    cd.admission(owner, scopes)
     cd.remote(*ARGO, 'sync', app, '--revision', rev, '--resource', GROUP + ':' + KIND + ':' + name,
               '--timeout', '300')
     cd.remote(*ARGO, 'wait', app, '--operation', '--health', '--timeout', '300')

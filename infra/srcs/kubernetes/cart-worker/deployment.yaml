@@ -14,6 +14,7 @@ spec:
       labels:
         app: cart-worker
     spec:
+      terminationGracePeriodSeconds: 90
       imagePullSecrets:
         - name: team5-dockerhub
       containers:

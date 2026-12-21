@@ -14,7 +14,7 @@ NGINX_INDEXES = {
 }
 ROLES = {
     'frontend': 'web', 'cart-worker': 'web',
-    'backend': 'api', 'conversion-request-worker': 'api',
+    'backend': 'api', 'conversion-request-worker': 'conversion-worker',
     'redis-consumer': 'data06', 'event-replay': 'data06',
     'spark-decision': 'spark-stream', 'delta-loader': 'spark-stream',
     'feedback-bronze-1216': 'spark-stream',
@@ -37,7 +37,12 @@ def validate_images(name, pod):
     for container, image in refs.items():
         role = 'api' if (name, container) == ('redis-consumer', 'provide-prometheus-client') else ROLES[name]
         prefix = re.escape(REGISTRY + ':' + role) + r'-(?:sha-[0-9a-f]{7}|v[0-9]+)'
-        if name == 'feedback-bronze-1216':
+        if name == 'conversion-request-worker':
+            # Only the audited transition image may use a non-CI tag.
+            if image == 'seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6':
+                continue
+            prefix = re.escape(REGISTRY + ':' + role) + r'-sha-[0-9a-f]{7}'
+        elif name == 'feedback-bronze-1216':
             prefix = re.escape(REGISTRY + ':' + role) + r'-sha-[0-9a-f]{7}'
         elif (name, container) == ('frontend', 'nginx'):
             prefix = r'nginx:stable-alpine'

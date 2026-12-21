@@ -1,9 +1,15 @@
 #!/bin/sh
-# stdout is reserved for the receipt. Use a fresh Docker daemon for each job.
+# stdout is reserved for the receipt. Validate every local image before the first login.
 set +x
 set -eu
 ref=$1
 revision=$2
+tested=$3
+case "$#" in
+    3) ;;
+    4) [ "$4" = --check-only ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 repo=seonghyeonjo2/final-project
 case "$revision" in *[!0-9a-f]*) exit 2 ;; esac
 [ "${#revision}" = 40 ] || exit 2
@@ -13,14 +19,19 @@ case "$ref" in
     "$repo:"*"-sha-$short")
         role=${ref#*:}
         case "${role%-sha-*}" in
-            web|api|data06|spark-stream|spark-decision|daily-batch|airflow-control|airflow-task|mlflow) ;;
+            web|api|conversion-worker|data06|spark-stream|spark-decision|daily-batch|airflow-control|airflow-task|mlflow) ;;
             *) exit 2 ;;
         esac ;;
     *) exit 2 ;;
 esac
 id=$(docker image inspect --format '{{.Id}}' "$ref")
+[ -n "$tested" ] && [ "$id" = "$tested" ] || {
+    echo 'Local image changed since verification.' >&2
+    exit 1
+}
 actual=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
 [ "$actual" = "$revision" ] || exit 1
+[ "$#" -ne 4 ] || exit 0
 DOCKER_CONFIG=$(mktemp -d)
 export DOCKER_CONFIG
 trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT

@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [Jenkinsfile](../../../../../srcs/kubernetes/ci-cd/dispatcher/Jenkinsfile) |
-| 시그니처 | `pipeline` · `stage/CI 성공 기록 볼륨 확인` · `stage/서비스별 소스 테스트` · `stage/<dynamic>` · `stage/선택 이미지 빌드 및 실행 검사` · `stage/게시 결과와 배포 후보 기록` |
-| 파라미터 | CI_PUBLISH_ENABLED, CD_TRIGGER_ENABLED, BUILD_NUMBER, CI_REVISION, CI_DISCORD_ENABLED, team5-ci-discord-webhook |
-| 호출 | ci.py, operator_ci.py, ci-success-agent.yaml, success.py ci-preflight, success.py ci, team5-cd, notify_ci.py |
-| 기능 | 검사와 이미지 게시 후 서비스별 CI 성공 기록을 저장하고 조건에 따라 배포 후보를 CD 잡에 전달한다. 신뢰된 dev 잡에서 알림을 켜면 종료 시 CI 결과를 한 번 요약한다. 게시 전과 결과 수집 단계에서 CI 전용 에이전트를 사용하며, 성공 기록 PVC 마운트를 먼저 확인한다. |
+| 시그니처 | `pipeline` · `stage/서비스별 소스 테스트` · `stage/<dynamic>` · `stage/선택 이미지 빌드 및 실행 검사` · `stage/<dynamic>` · `stage/전체 검사 통과 이미지 일괄 게시` · `stage/게시 결과와 배포 후보 기록` |
+| 파라미터 | CD_CARRY_JSON, FULL_REBUILD, CI_PUBLISH_ENABLED, CD_TRIGGER_ENABLED, CI_REVISION, BUILD_NUMBER |
+| 호출 | pull-model-base.sh, check-model-compatibility.sh, ci.py plan --carry·collect, operator_ci.py, success.py ci, team5-cd, notify_ci.py |
+| 기능 | 워커 소스 시험에 backend/api-agent를 사용한다. 모든 그룹을 한 파드에서 검사하고 전체 ID 대조 후에만 게시 자격을 연결한다. leaders를 읽어 재사용 이미지도 check-model-compatibility.sh --http로 검사한다. 검사 완료가 확인되지 않으면 후보 생성을 막는다. GitOps 모드에서는 dev 소스를 보관한 뒤 별도 읽기 자격으로 main을 조회한다. 이 체크아웃은 폴링에서 제외한다. 기존 dev 폴링에 더해 신뢰된 team5-cd가 넘긴 보존 대상을 받아 테스트한다. 같은 커밋에서 검증된 digest는 새로 게시하지 않으며 최종 후보를 CD에 전달한다. CI 게시 전과 성공 기록 저장 시 전용 ci-success-agent 파드에서 CI PVC를 확인한다. |

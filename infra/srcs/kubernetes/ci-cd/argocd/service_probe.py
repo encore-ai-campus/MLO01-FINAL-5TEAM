@@ -71,6 +71,7 @@ def backend():
 
 
 def cart():
+    require(Path('/tmp/team5-worker-drain/ready').is_file(), 'worker-drain-protocol')
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cartsite.settings')
     import django
     django.setup()
@@ -83,6 +84,7 @@ def cart():
 
 
 def conversion():
+    require(Path('/tmp/team5-worker-drain/ready').is_file(), 'worker-drain-protocol')
     text = request(9108, '/metrics')
     lag = re.findall(r'^rec_conversion_request_lag_available\{[^}]+\}\s+([\d.]+)', text, re.M)
     require(lag and all(float(x) == 1 for x in lag), 'kafka-unavailable')

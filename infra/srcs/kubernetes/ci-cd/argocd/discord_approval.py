@@ -10,10 +10,10 @@ import sys
 from datetime import datetime, timezone
 
 OUT = Path(".ci-results")
-WAIT_SECONDS = 600
+WAIT_SECONDS = 60 * 60
 
 
-def load_request(out):
+def load_request(out, *, display=False):
     candidate_bytes = (out / "candidate.json").read_bytes()
     plan_bytes = (out / "plan.json").read_bytes()
     candidate = json.loads(candidate_bytes)
@@ -21,6 +21,11 @@ def load_request(out):
     revision = plan["commit"]
     if not re.fullmatch("[0-9a-f]{40}", revision) or candidate["commit"] != revision:
         raise ValueError("Candidate and plan revision differ")
+    if candidate.get("gitops_revision") != plan.get("gitops_revision"):
+        raise ValueError("Candidate and plan GitOps baselines differ")
+    # Display metadata comes from the same candidate bytes bound to this decision.
+    if display:
+        plan = dict(plan, ci_checks=candidate.get("checks", []))
     return plan, {
         "commit": revision,
         "candidate_sha256": sha256(candidate_bytes).hexdigest(),
@@ -33,6 +38,12 @@ def ids(value):
     if not all(re.fullmatch("[1-9][0-9]{16,19}", item.strip()) for item in parts):
         raise ValueError("Invalid Discord ID configuration")
     return {int(item) for item in parts}
+
+
+def approver_ids(env):
+    primary, = ids(env.get("CD_DISCORD_PRIMARY_APPROVER_ID", ""))
+    extra = env.get("CD_DISCORD_APPROVER_IDS", "").strip()
+    return {primary} | (ids(extra) if extra else set())
 
 
 def verify(out):
@@ -86,10 +97,59 @@ def make_view(discord, guild_id, channel_id, approvers):
     return ApprovalView()
 
 
+def approval_fields(plan):
+    if plan.get("kind") in ("config-review", "config-release"):
+        label = "검토 대상" if plan["kind"] == "config-review" else "배포 대상"
+        url = "https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps/compare/"
+        link = url + plan["gitops_revision"] + "..." + plan["proposal"]
+        return label, ", ".join(sorted(plan["applications"])), (
+            "✅ 설정 렌더링 및 변경 비교\\n"
+            f"[설정 변경 {len(plan['paths'])}개 보기]({link})")
+
+    targets = []
+    for app, item in sorted(plan["applications"].items()):
+        if item["action"] not in ("sync", "guarded"):
+            continue
+        names = sorted(item["images"])
+        if item.get("dags"):
+            names.append("Airflow DAG")
+        targets.extend(names or [app])
+    if plan.get("suspended_operator"):
+        targets.append("Spark Operator (중지 상태 유지)")
+
+    checks = set(plan.get("ci_checks", []))
+    passed = []
+    if checks:
+        passed.append("공통 검사")
+    for key, label in (
+        ("frontend", "프론트 · 상품 조회, 화면, 장바구니, PostgreSQL"),
+        ("backend", "백엔드 · 추천, 구매 전환, 화면 상태, 쿠폰"),
+        ("conversion-worker", "구매 전환 요청 워커"),
+        ("ml", "ML · 추천 순위, 순위 선택, 구매 전환 학습"),
+        ("airflow-task", "Airflow 일 배치"),
+        ("spark", "피드백 적재"),
+    ):
+        if key in checks:
+            passed.append(label)
+    if checks & {"airflow", "airflow-task", "ml"}:
+        passed.append("재생·재학습 검사")
+    if checks & {"spark", "spark-decision", "redis-consumer", "day-close", "data-pipeline"}:
+        passed.append("체크포인트·Delta 경로, Spark 메모리, 품질 요약")
+    if checks & {"monitoring", "redis-consumer"}:
+        passed.append("Redis 소비 지연 검사")
+    return ("배포 대상", ", ".join(targets) or "없음",
+            "\\n".join("✅ " + label for label in passed) or "CI 검사 기록 없음")
+
+
 async def ask(discord, env, plan, binding):
     channel_id, = ids(env["CD_DISCORD_CHANNEL_ID"])
     guild_id, = ids(env["CD_DISCORD_GUILD_ID"])
-    approvers = ids(env["CD_DISCORD_APPROVER_IDS"])
+    approvers = approver_ids(env)
+    ordered = sorted(approvers)
+    mentions = " ".join(f"<@{user_id}>" for user_id in ordered)
+    content = f"{mentions}\n1시간 안에 응답해 주세요."
+    if len(ordered) > 100 or len(content) > 2000:
+        raise ValueError("Too many Discord approvers for one request")
     client = discord.Client(intents=discord.Intents.none(), allowed_mentions=discord.AllowedMentions.none())
 
     async def request():
@@ -98,17 +158,23 @@ async def ask(discord, env, plan, binding):
             channel = await client.fetch_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
                 raise ValueError("Unexpected Discord channel")
-            embed = discord.Embed(title=f"배포 승인 요청 · #{env['BUILD_NUMBER']}", color=0xF0AB00)
-            embed.add_field(name="dev 커밋", value=binding["commit"], inline=False)
-            embed.add_field(name="배포 계획 SHA-256", value=binding["plan_sha256"], inline=False)
-            for name, item in plan["applications"].items():
-                if item["action"] in ("sync", "guarded"):
-                    versions = "\n".join(f"{target}  {ref}" for target, ref in item["images"].items())
-                    embed.add_field(name=name, value=versions or "Git 설정 동기화", inline=False)
-            if plan.get("suspended_operator"):
-                embed.add_field(name="Spark Operator", value="중지 상태에서 변경을 준비합니다. 이미지 정보는 Jenkins 계획 파일을 확인하세요.", inline=False)
+            config = plan.get("kind") in ("config-review", "config-release")
+            purpose = "설정 검토 승인 (배포 없음)" if config else "배포 승인 요청"
+            if plan.get("kind") == "config-release":
+                purpose = "설정 배포 승인 요청"
+            embed = discord.Embed(title=purpose, color=0xF0AB00)
+            label, targets, passed = approval_fields(plan)
+            embed.add_field(name=label, value=targets, inline=False)
+            embed.add_field(name="통과한 검사", value=passed, inline=False)
             view = make_view(discord, guild_id, channel_id, approvers)
-            view.message = await channel.send("10분 안에 응답해 주세요.", embed=embed, view=view)
+            if plan.get("kind") == "config-review":
+                for button in view.children:
+                    button.label = button.label.replace("배포", "설정")
+            allowed = discord.AllowedMentions(
+                everyone=False, roles=False, users=[discord.Object(id=user_id) for user_id in ordered],
+                replied_user=False,
+            )
+            view.message = await channel.send(content, embed=embed, view=view, allowed_mentions=allowed)
         try:
             result = await asyncio.wait_for(asyncio.shield(view.decision), WAIT_SECONDS)
         except TimeoutError:
@@ -118,6 +184,8 @@ async def ask(discord, env, plan, binding):
         view.stop()
         decision, user, interaction_id = result
         label = {"approve": "배포 승인", "reject": "배포 거절", "expired": "승인 요청 만료"}[decision]
+        if plan.get("kind") == "config-review":
+            label = label.replace("배포", "설정 검토")
         try:
             async with asyncio.timeout(8):
                 await view.message.edit(content=label, view=None)
@@ -149,7 +217,7 @@ def main():
         raise ValueError("Unknown approval command")
     import discord
 
-    plan, binding = load_request(OUT)
+    plan, binding = load_request(OUT, display=True)
     record = asyncio.run(ask(discord, os.environ, plan, binding))
     with (OUT / "discord-approval.json").open("x", encoding="utf8") as file:
         json.dump(record, file, indent=2)

@@ -1,11 +1,12 @@
 """Verify conversion request worker lag calculation, prefix commit, failed delivery, and alert rules."""
 
 import argparse
-from concurrent.futures import wait
+from concurrent.futures import Future, wait
 from pathlib import Path
 import re
 import signal
-from threading import Event
+from threading import Event, Thread
+import tempfile
 from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
@@ -185,6 +186,214 @@ def _parse_alert_rules(path):
     return {'groups': [{'name': 'rec_conversion_request', 'rules': rules}]}
 
 
+class StickyPauseConsumer(FakeConsumer):
+    """Application pause survives assign(), even after a temporary loss of ownership."""
+
+    def __init__(self, sizes):
+        super().__init__({i: 2 for i in range(len(sizes))},
+                         {i: (0, 2 + n) for i, n in enumerate(sizes)})
+        self.paused = set()
+        self.positions = {}
+        self.transitions = []
+
+    def committed(self, partitions, timeout=5):
+        if not partitions:
+            raise AssertionError('empty assignment must not query offsets')
+        return super().committed(partitions, timeout)
+
+    def assign(self, partitions):
+        super().assign(partitions)
+        self.positions = {p.partition: p.offset for p in partitions}
+
+    def change(self, operation, partitions):
+        numbers = {p.partition for p in partitions}
+        if not numbers or not numbers <= self.positions.keys():
+            raise AssertionError('fetch transition outside assignment')
+        self.transitions.append((operation, numbers))
+        if operation == 'pause':
+            self.paused.update(numbers)
+        else:
+            self.paused.difference_update(numbers)
+
+    def pause(self, partitions):
+        self.change('pause', partitions)
+
+    def resume(self, partitions):
+        self.change('resume', partitions)
+
+    def poll(self, timeout):
+        for p in self.assigned_partitions:
+            n = p.partition
+            offset = self.positions[n]
+            if n not in self.paused and offset < self.watermarks[n][1]:
+                self.positions[n] += 1
+                return FakeMessage(p.topic, n, offset)
+        return None
+
+
+class AssignmentTests(unittest.TestCase):
+    def worker(self, sizes):
+        args = _make_args()
+        args.max_buffered, args.max_partition_buffered = 256, 64
+        consumer = StickyPauseConsumer(sizes)
+        worker = ConversionRequestWorker(consumer, FakeProducer(), ScriptedApi({}), args)
+        self.addCleanup(worker.executor.shutdown, wait=True)
+        parts = [TopicPartition(args.topic, i) for i in range(len(sizes))]
+        worker.assigned(consumer, parts)
+        return worker, consumer, parts
+
+    def read(self, worker, complete=False):
+        seen = []
+        worker.control_fetch(False)
+        while (message := worker.consumer.poll(0)) is not None:
+            worker.receive(message)
+            n, offset = message.partition(), message.offset()
+            seen.append((n, offset))
+            if complete:
+                worker.partitions[n].pending[offset].complete = True
+                worker.commit()
+            worker.control_fetch(False)
+        return seen
+
+    def cycle(self, sizes, callback):
+        worker, consumer, parts = self.worker(sizes)
+        self.assertEqual(len(self.read(worker)), sum(sizes))
+        self.assertEqual(consumer.paused, {i for i, n in enumerate(sizes)
+                                           if n == 64 or sum(sizes) == 256})
+        getattr(worker, callback)(consumer, parts)
+        consumer.assign([])
+        self.assertFalse(consumer.commit_calls)
+        for i, n in enumerate(sizes):
+            consumer.watermarks[i] = (0, 2 + n + 2)
+        worker.assigned(consumer, parts)
+        seen = self.read(worker, complete=True)
+        expected = [(i, offset) for i, n in enumerate(sizes) for offset in range(2, 4 + n)]
+        self.assertEqual(len(seen), len(expected))
+        self.assertCountEqual(seen, expected)
+        self.assertEqual(consumer.committed_offsets, {i: 4 + n for i, n in enumerate(sizes)})
+
+    def test_reassignment_during_drain_stays_paused(self):
+        worker, consumer, parts = self.worker([3])
+        with patch.object(worker, 'drain_token', return_value='pending'):
+            worker.assigned(consumer, parts)
+            self.assertEqual(consumer.paused, {0})
+            self.assertIsNone(consumer.poll(0))
+        worker.control_fetch(False)
+        self.assertEqual(consumer.paused, set())
+
+    def test_normal_reassignment(self):
+        self.cycle([2] * 4, 'lost')
+
+    def test_full_queue_after_loss_or_revoke(self):
+        for callback in ('lost', 'revoked'):
+            with self.subTest(callback=callback):
+                self.cycle([64] * 4, callback)
+
+    def test_global_pause_across_six_partitions(self):
+        self.cycle([43, 43, 43, 43, 42, 42], 'lost')
+
+    def test_single_hot_partition(self):
+        self.cycle([64, 2, 2, 2], 'lost')
+
+    def test_normal_backpressure_only_changes_on_transitions(self):
+        worker, consumer, _ = self.worker([65])
+        self.assertEqual(len(self.read(worker)), 64)
+        worker.control_fetch(False)
+        self.assertIsNone(consumer.poll(0))
+        worker.partitions[0].pending[2].complete = True
+        worker.commit()
+        self.assertEqual(self.read(worker, complete=True), [(0, 66)])
+        self.assertEqual([op for op, _ in consumer.transitions], ['resume', 'pause', 'resume', 'pause'])
+        self.assertEqual(consumer.committed_offsets[0], 3)
+
+    def test_empty_then_changed_ownership_and_shutdown(self):
+        worker, consumer, parts = self.worker([64, 64, 2])
+        self.read(worker)
+        worker.lost(consumer, parts)
+        consumer.transitions.clear()
+        worker.assigned(consumer, [])
+        self.assertFalse(worker.partitions or worker.order or consumer.positions or consumer.transitions)
+        worker.assigned(consumer, parts[1:])
+        self.assertEqual(consumer.paused, {0})
+        self.assertEqual(len(self.read(worker, complete=True)), 66)
+        self.assertEqual(consumer.committed_offsets[0], 2)
+        worker.revoked(consumer, parts[1:])
+        worker.stop.set()
+        consumer.transitions.clear()
+        worker.assigned(consumer, parts)
+        self.assertEqual(consumer.paused, {0, 1, 2})
+        self.assertTrue(all(op == 'pause' for op, _ in consumer.transitions))
+
+    def test_lost_completion_cannot_commit_new_owner_or_skip_unfinished_prefix(self):
+        worker, consumer, parts = self.worker([3])
+        self.read(worker)
+        old = worker.partitions[0]
+        late = Future()
+        worker.futures[late] = old, old.pending[2]
+        old.pending[3].complete = True
+        worker.lost(consumer, parts)
+        worker.assigned(consumer, parts)
+        self.read(worker)
+        new = worker.partitions[0]
+        self.assertIsNot(old, new)
+        self.assertEqual([p.request_id for p in old.pending.values()],
+                         [p.request_id for p in new.pending.values()])
+        late.set_result(ApiResult('stored'))
+        worker.collect()
+        worker.commit()
+        self.assertFalse(new.pending[2].complete or consumer.commit_calls)
+        new.pending[2].complete = new.pending[4].complete = True
+        worker.revoked(consumer, parts)
+        self.assertEqual(consumer.commit_calls, [[(0, 3)]])
+        worker.assigned(consumer, parts)
+        self.assertEqual(self.read(worker, complete=True), [(0, 3), (0, 4)])
+        self.assertEqual(consumer.committed_offsets[0], 5)
+
+    def test_failed_topic_callback_from_lost_assignment_cannot_ack_replay(self):
+        worker, consumer, parts = self.worker([1])
+        self.read(worker)
+        old = worker.partitions[0]
+        old.pending[2].failure = ApiResult('failed', 'invalid', 400)
+        worker.send_failed(old, old.pending[2])
+        worker.lost(consumer, parts)
+        worker.assigned(consumer, parts)
+        self.read(worker)
+        worker.producer.produced[0]['on_delivery'](None, None)
+        worker.commit()
+        self.assertFalse(worker.partitions[0].pending[2].complete)
+        self.assertFalse(consumer.commit_calls)
+
+    def test_commit_failure_replays_same_id_then_advances_once(self):
+        worker, consumer, parts = self.worker([1])
+        worker.api.outcomes['{}'] = ApiResult('stored')
+        with patch.object(worker.api, 'predict', wraps=worker.api.predict) as predict:
+            for attempt in range(2):
+                self.assertEqual(self.read(worker), [(0, 2)])
+                worker.dispatch()
+                self.assertFalse(wait(list(worker.futures), timeout=2).not_done)
+                worker.collect()
+                if attempt == 0:
+                    with patch.object(consumer, 'commit', side_effect=KafkaException('timeout')):
+                        worker.revoked(consumer, parts)
+                    self.assertEqual(consumer.committed_offsets[0], 2)
+                    worker.assigned(consumer, parts)
+                else:
+                    worker.commit()
+            self.assertEqual(predict.call_count, 2)
+            self.assertEqual(predict.call_args_list[0], predict.call_args_list[1])
+        self.assertEqual(consumer.commit_calls, [[(0, 3)]])
+
+    def test_out_of_retention_does_not_resume_or_skip(self):
+        worker, consumer, parts = self.worker([1])
+        worker.lost(consumer, parts)
+        consumer.transitions.clear()
+        consumer.watermarks[0] = (3, 4)
+        with self.assertRaisesRegex(RuntimeError, 'outside retention'):
+            worker.assigned(consumer, parts)
+        worker.commit()
+        self.assertFalse(consumer.transitions or consumer.commit_calls)
+
+
 class ConversionRequestWorkerTests(unittest.TestCase):
     def _background_worker(self):
         consumer = FakeConsumer({0: 10}, {0: (0, 10)})
@@ -312,6 +521,7 @@ class ConversionRequestWorkerTests(unittest.TestCase):
             patch.object(Path, 'read_text', return_value='worker-test'),
             patch('conversion_request_worker.logging.basicConfig'),
             patch('conversion_request_worker.Consumer', side_effect=[primary, reader]),
+            patch('conversion_request_worker.DRAIN_DIR', Path(self.enterContext(tempfile.TemporaryDirectory()))),
             patch('conversion_request_worker.Producer'),
             patch.object(Metrics, 'serve'),
             patch('conversion_request_worker.signal.signal', side_effect=signals.__setitem__),
@@ -324,6 +534,89 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         reader.subscribe.assert_not_called()
         reader.poll.assert_not_called()
         reader.close.assert_called_once()
+
+    def test_drain_waits_for_commit_and_rewinds_unaccepted_prefetch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        token = '1' * 32
+        first_started, complete_http, allow_commit, seek_seen = Event(), Event(), Event(), Event()
+        errors = []
+        args = _make_args()
+        args.commit_interval_seconds = 0.02
+        blocked = Event()
+
+        def predict():
+            first_started.set()
+            if not complete_http.wait(4):
+                raise RuntimeError('Fixture waited too long')
+            return ApiResult('stored')
+
+        api = ScriptedApi({'first': predict, 'prefetch': ApiResult('stored')})
+        consumer = FakeConsumer({0: 10}, {0: (0, 12)})
+        confirmed = consumer.commit
+        consumer.commit = lambda offsets, asynchronous: (
+            confirmed(offsets, asynchronous) if allow_commit.is_set() else [])
+        consumer.seek = Mock(side_effect=lambda _: seek_seen.set())
+        consumer.pause = Mock(side_effect=lambda _: blocked.set())
+        first = FakeMessage(args.topic, 0, 10, b'first')
+        prefetched = FakeMessage(args.topic, 0, 11, b'prefetch')
+        poll_messages = [first]
+        consumer.subscribe = lambda topics, on_assign, **_: on_assign(consumer, [TopicPartition(args.topic, 0)])
+        consumer.close = Mock()
+
+        def poll(timeout):
+            sleep(min(timeout, 0.01))
+            return poll_messages.pop(0) if poll_messages else None
+
+        consumer.poll = poll
+        worker = ConversionRequestWorker(consumer, FakeProducer(), api, args, drain_dir=root)
+
+        def run():
+            try:
+                worker.run()
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(first_started.wait(3))
+            (root / 'request').write_text(token, encoding='ascii')
+            self.assertTrue(blocked.wait(3))
+            poll_messages.append(prefetched)
+            deadline = monotonic() + 3
+            while worker.partitions[0].rewind is None and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(worker.partitions[0].rewind, 11)
+            self.assertFalse((root / 'ack').exists())
+            complete_http.set()
+            deadline = monotonic() + 3
+            while not worker.partitions[0].pending[10].complete and monotonic() < deadline:
+                sleep(0.01)
+            self.assertTrue(worker.partitions[0].pending[10].complete)
+            self.assertFalse((root / 'ack').exists())
+            allow_commit.set()
+            deadline = monotonic() + 3
+            while not (root / 'ack').exists() and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual((root / 'ack').read_text(encoding='ascii'), token)
+            self.assertEqual(consumer.committed_offsets, {0: 11})
+            self.assertEqual(api.calls, ['first'])
+            (root / 'request').unlink()
+            self.assertTrue(seek_seen.wait(3))
+            self.assertEqual(consumer.seek.call_args.args[0].offset, 11)
+            poll_messages.append(prefetched)
+            deadline = monotonic() + 3
+            while consumer.committed_offsets[0] != 12 and monotonic() < deadline:
+                sleep(0.01)
+            self.assertEqual(consumer.committed_offsets, {0: 12})
+            self.assertEqual(api.calls, ['first', 'prefetch'])
+        finally:
+            complete_http.set()
+            allow_commit.set()
+            worker.stop.set()
+            thread.join(8)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors)
 
     def test_six_partitions_keep_valid_samples_for_a_full_watermark_sweep(self):
         consumer = FakeConsumer({i: 10 for i in range(6)}, {i: (0, 15) for i in range(6)})

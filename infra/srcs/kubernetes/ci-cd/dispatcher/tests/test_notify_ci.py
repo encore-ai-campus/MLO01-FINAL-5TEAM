@@ -108,3 +108,48 @@ class NoticeTests(unittest.TestCase):
             self.assertNotIn("secret-marker", str(error.exception))
             connection.return_value.request.assert_called_once()
             connection.return_value.close.assert_called_once()
+
+    @patch.object(notify_ci, "merged_pr", return_value=(348, "Dev-A"))
+    def test_failed_test_mentions_only_contact_and_mapped_author(self, lookup):
+        contact, author = "112345678901234567", "212345678901234567"
+        self.env.update(NOTICE_RESULT="FAILURE", NOTICE_STEP="소스 테스트 backend",
+                        CI_DISCORD_TEST_FAILURE_CONTACT_ID=contact,
+                        CI_DISCORD_GITHUB_USER_MAP=json.dumps({"dev-a": author}))
+        result = notify_ci.payload(self.env, self.plan)
+        self.assertEqual(result["allowed_mentions"], {"parse": [], "users": [contact, author]})
+        self.assertIn(f"<@{contact}> <@{author}>", result["content"])
+        lookup.assert_called_once_with(self.env["CI_REVISION"])
+        self.assertIn("#348", json.dumps(result, ensure_ascii=False))
+        self.env["CI_DISCORD_GITHUB_USER_MAP"] = json.dumps({"dev-a": contact})
+        self.assertEqual(notify_ci.payload(self.env, self.plan)["allowed_mentions"]["users"], [contact])
+        lookup.side_effect = TimeoutError
+        self.assertEqual(notify_ci.payload(self.env, self.plan)["allowed_mentions"]["users"], [contact])
+
+    @patch.object(notify_ci, "merged_pr")
+    def test_no_mentions_for_success_or_non_test_failure(self, lookup):
+        self.env["CI_DISCORD_TEST_FAILURE_CONTACT_ID"] = "112345678901234567"
+        for result, step in (("SUCCESS", "소스 테스트 backend"), ("FAILURE", "CD 요청"),
+                             ("FAILURE", "소스 테스트 frontend"), ("FAILURE", "Docker Hub 게시 frontend")):
+            self.env.update(NOTICE_RESULT=result, NOTICE_STEP=step)
+            self.assertEqual(notify_ci.payload(self.env, self.plan)["allowed_mentions"], {"parse": []})
+        lookup.assert_not_called()
+
+    @patch.object(notify_ci, "HTTPSConnection")
+    def test_merge_lookup_checks_dev_exact_sha_and_unique_pr(self, connection):
+        from io import BytesIO
+
+        sha = self.env["CI_REVISION"]
+        pr = {"base": {"ref": "dev"}, "merged_at": "2026-01-01", "merge_commit_sha": sha,
+              "number": 348, "user": {"login": "Dev-A"}}
+        response = BytesIO(json.dumps([pr, dict(pr, merge_commit_sha="b"*40),
+                                       dict(pr, merged_at=None), dict(pr, base={"ref": "main"})]).encode())
+        response.status = 200
+        client = connection.return_value
+        client.getresponse.return_value = response
+        self.assertEqual(notify_ci.merged_pr(sha), (348, "Dev-A"))
+        self.assertEqual(client.request.call_args.args[:2],
+                         ("GET", f"/repos/{notify_ci.REPO_PATH}/commits/{sha}/pulls"))
+        response = BytesIO(json.dumps([pr, dict(pr, number=349)]).encode())
+        response.status = 200
+        client.getresponse.return_value = response
+        self.assertIsNone(notify_ci.merged_pr(sha))

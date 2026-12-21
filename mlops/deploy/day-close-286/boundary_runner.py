@@ -165,6 +165,31 @@ def release_input(args, name, attempt):
     spec = approved['spec']['template']['spec']
     if [c['name'] for c in spec['initContainers'] + spec['containers']] != ['quality', 'rank', 'publish']:
         raise ValueError('Unexpected local day-close template')
+    # Old SHA jobs can still use the code overlay. Never change modes on retry.
+    stages = spec['initContainers'] + spec['containers']
+    if raw.strip():
+        legacy = [v for v in old.get('volumes', []) if v['name'] == 'batch-code']
+        if legacy:
+            expected, = [v for v in spec['volumes'] if v['name'] == 'batch-code']
+            if legacy[0]['configMap']['name'] != expected['configMap']['name']:
+                raise ValueError('Previous day-close code ConfigMap differs')
+        # Compare the overlay only. Kubernetes may default other volume fields.
+        def code_paths(stage):
+            return sorted((m['mountPath'], m.get('subPath'), m.get('readOnly', False))
+                          for m in stage.get('volumeMounts', []) if m['name'] == 'batch-code')
+        expected_paths = code_paths(stages[0]) if legacy else []
+        if any(code_paths(c) != expected_paths for c in old['initContainers'] + old['containers']):
+            raise ValueError('Inconsistent previous day-close code mounts')
+        bundled = not legacy
+    else:
+        bundled = ':daily-batch-sha-' in image
+    if bundled:
+        spec['volumes'] = [v for v in spec['volumes'] if v['name'] != 'batch-code']
+        for stage in stages:
+            mounts = [m for m in stage.get('volumeMounts', []) if m['name'] != 'batch-code']
+            if any(m['mountPath'] == '/opt' or m['mountPath'].startswith('/opt/') for m in mounts):
+                raise ValueError('Unexpected day-close code overlay')
+            stage['volumeMounts'] = mounts
     return approved, image
 
 
@@ -215,6 +240,11 @@ def day_job(args, cutoff, record, receipt, completion, completion_path):
         qualify['name'] = 'wait-for-processing'
         qualify['args'] = ['python3', '/opt/data09/boundary_evidence.py',
                            json.dumps(record, sort_keys=True), str(completion_path)]
+        # Earlier SHA images lack the six-file manifest. Fail before any batch writes.
+        if getattr(args, 'release_template', False) and not any(
+                v['name'] == 'batch-code' for v in pod['spec']['volumes']):
+            qualify['args'] = ['sh', '-ec', 'sha256sum -c /opt/data09/day-close.sha256 && exec "$@"',
+                               'verify-day-close', *qualify['args']]
         qualify['env'] += [{'name': key, 'value': value} for key, value in {
             'BOUNDARY_KAFKA': args.kafka, 'BOUNDARY_REFINED_TOPIC': args.refined_topic,
             'BOUNDARY_REDIS_GROUP': args.redis_group, 'BOUNDARY_BRONZE_ROOT': args.bronze_root,

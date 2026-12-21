@@ -14,17 +14,22 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def active(jobs):
+def active(jobs, scope=None):
+    if scope not in (None, 'pipeline', 'redis'):
+        raise ValueError('unexpected job scope')
     for job in jobs:
         meta = job['metadata']
-        names = (meta['name'], meta.get('labels', {}).get('app', ''),
-                 job['spec']['template'].get('metadata', {}).get('labels', {}).get('app', ''))
-        if any(n.startswith(('event-replay', 'replay', 'day-close', 'redis-db0', 'redis-recovery'))
-               for n in names) or any('replay' in str(c.get('command', []) + c.get('args', []))
-                                      for c in job['spec']['template']['spec']['containers']):
-            if not any(c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
-                       for c in job.get('status', {}).get('conditions', [])):
-                return True
+        template = job['spec']['template']
+        names = (meta['name'], meta.get('generateName', ''), meta.get('labels', {}).get('app', ''),
+                 template.get('metadata', {}).get('labels', {}).get('app', ''))
+        pipeline = scope != 'redis' and (
+            any(n.startswith(('event-replay', 'replay', 'day-close')) for n in names)
+            or any('replay' in arg for c in template['spec']['containers']
+                   for arg in c.get('command', []) + c.get('args', [])))
+        redis = scope != 'pipeline' and any(n.startswith(('redis-db0', 'redis-recovery')) for n in names)
+        if (pipeline or redis) and not any(c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
+                                          for c in job.get('status', {}).get('conditions', [])):
+            return True
     return False
 
 
@@ -45,11 +50,36 @@ def resolved(container, maps):
     return values
 
 
-def signature(pod):
+def writers(app):
+    # The old dev deployment is a single consumer. Only the GitOps fleet is partitioned.
+    return 3 if app == 'redis-consumer' and os.getenv('CD_GITOPS_ENABLED') == 'true' else 1
+
+
+def stable(app, live):
+    count = writers(app)
+    spec, status = live['spec'], live['status']
+    return (spec['strategy']['type'] == 'Recreate' and spec['replicas'] == count
+            and not spec.get('paused') and not status.get('terminatingReplicas')
+            and status['observedGeneration'] == live['metadata']['generation']
+            and all(status[k] == count for k in ('replicas', 'readyReplicas', 'updatedReplicas', 'availableReplicas')))
+
+
+def signature(pod, app=None):
     containers = pod['containers']
-    require(len(containers) == 1 and not pod.get('initContainers'), 'unexpected stream containers')
+    require(len(containers) == 1, 'unexpected stream containers')
     c = containers[0]
-    require(not c.get('envFrom'), 'unexpected envFrom')
+    init = pod.get('initContainers', [])
+    sources = c.get('envFrom', [])
+    if writers(app) == 3:
+        require(c['name'] == 'redis-consumer' and sources in ([], [{'configMapRef': {'name': 'redis-consumer-run'}}]),
+                'unexpected Redis environment source')
+        if init:
+            require(len(init) == 1 and init[0]['name'] == 'provide-prometheus-client'
+                    and init[0].get('volumeMounts') == [{'name': 'metrics-library', 'mountPath': '/shared'}]
+                    and not init[0].get('envFrom') and not init[0].get('env'), 'unexpected Redis init')
+    else:
+        require(not sources and not init, 'unexpected envFrom or init')
+    helpers = [(v['image'], v.get('command'), v.get('args')) for v in init]
     env = {v['name']: v.get('valueFrom', v.get('value')) for v in c.get('env', [])
            if v['name'] not in ('SPARK_IMAGE', 'DELTA_IMAGE')}
     # The API server adds v1 and may omit optional=false in live EnvVarSource fields.
@@ -61,7 +91,7 @@ def signature(pod):
     volumes = {v['name']: (v.get('persistentVolumeClaim'), v.get('configMap', {}).get('name'),
                            v.get('secret', {}).get('secretName'), 'emptyDir' in v)
                for v in pod.get('volumes', [])}
-    return (c['name'], c.get('command'), c.get('args'), env, c.get('volumeMounts'), volumes)
+    return (c['name'], c.get('command'), c.get('args'), env, c.get('volumeMounts'), volumes, helpers, sources)
 
 
 def check(app, desired, live, maps, jobs, probe, expected_run, image, phase, before=None):
@@ -74,17 +104,17 @@ def check(app, desired, live, maps, jobs, probe, expected_run, image, phase, bef
         require(before['identity'] == probe['identity'] and before['env'] == probe['env']
                 and before['run'] == expected_run and before['positions'].keys() == positions.keys()
                 and all(v >= before['positions'][k] for k, v in positions.items()), 'stream changed or regressed')
-    for doc in (desired, live):
-        spec = doc['spec']
-        require(spec['strategy']['type'] == 'Recreate' and spec['replicas'] == 1
-                and not spec.get('paused'), 'require a single Recreate writer')
-    status = live['status']
-    require(status['observedGeneration'] == live['metadata']['generation']
-            and all(status[k] == 1 for k in ('replicas', 'readyReplicas', 'updatedReplicas', 'availableReplicas'))
-            and not status.get('terminatingReplicas'), 'writer not stable')
+    count = writers(app)
+    spec = desired['spec']
+    require(spec['strategy']['type'] == 'Recreate' and spec['replicas'] == count
+            and not spec.get('paused'), 'unexpected Recreate topology')
+    require(stable(app, live), 'writer not stable')
+    if count == 3:
+        require(probe.get('group_verified') is True and (before is None or before.get('group_verified') is True),
+                'missing Redis group evidence')
     pod = desired['spec']['template']['spec']
     actual = live['spec']['template']['spec']
-    require(signature(pod) == signature(actual), 'stream settings differ from the live Deployment')
+    require(signature(pod, app) == signature(actual, app), 'stream settings differ from the live Deployment')
     c = pod['containers'][0]
     if app in ('spark', 'spark-nov-full', 'delta'):
         variable = 'DELTA_IMAGE' if app == 'delta' else 'SPARK_IMAGE'
@@ -102,6 +132,12 @@ def check(app, desired, live, maps, jobs, probe, expected_run, image, phase, bef
             if entry['name'] in ('SPARK_IMAGE', 'DELTA_IMAGE'):
                 require(entry.get('value') == image, 'live executor image mismatch')
     values = resolved(c, maps)
+    if count == 3 and c.get('envFrom'):
+        inherited = maps['redis-consumer-run']['data']
+        require('DATA06_REDIS_GROUP_ID' not in inherited, 'unexpected Redis group override')
+        # Explicit env entries take priority over envFrom in the GitOps Deployment.
+        for key in inherited.keys() & probe['env'].keys():
+            values.setdefault(key, inherited[key])
     for key, value in values.items():
         require(probe['env'].get(key) == (None if value is None else fingerprint(value)),
                 'running pod and configuration disagree: ' + key)

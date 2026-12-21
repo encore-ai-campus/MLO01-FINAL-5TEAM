@@ -84,6 +84,8 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         redeploy = recovery.validate(candidate, target, os.environ.get('CD_REDEPLOY_ENABLED') == 'true',
                                       recovery.success.ROOT, ROOT)
     sha = candidate['commit']
+    if ('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true'):
+        raise ValueError('CI and CD GitOps modes differ; regenerate the candidate')
     if (type(candidate['schema']) is not int or candidate['schema'] != 1
             or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
         raise ValueError('invalid candidate schema, commit or Spark profile')
@@ -141,7 +143,20 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         apps[name] = {'action': action, 'images': selected[name],
                       'path': PATHS.get(name, name),
                       'template_only': name in TEMPLATES}
+    if 'dags' in candidate:
+        sys.path.insert(0, str(HERE.parent / 'dispatcher'))
+        import dag_bundle
+        if ('gitops_revision' not in candidate or manifests != ['airflow']
+                or 'airflow' not in candidate.get('checks', [])
+                or candidate['dags'] != dag_bundle.hashes(K8S / 'airflow/dags')):
+            raise ValueError('Unverified Airflow DAG candidate')
+        apps['airflow']['dags'] = candidate['dags']
     result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
+    if 'gitops_revision' in candidate:
+        baseline = candidate['gitops_revision']
+        if not isinstance(baseline, str) or not re.fullmatch('[0-9a-f]{40}', baseline):
+            raise ValueError('Invalid GitOps baseline')
+        result['gitops_revision'] = baseline
     if redeploy:
         if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):
             raise ValueError('Service disabled or inactive Spark profile')

@@ -32,7 +32,8 @@ def validate_files(paths):
 def main():
     plan = json.loads(Path('.ci-results/plan.json').read_text(encoding='utf8'))
     checks = set(plan['ci']['checks'])
-    validate_files(set(plan['files']) - set(plan['ignored']))
+    changed = set(plan['files']) - set(plan['ignored'])
+    validate_files(changed | set(plan.get('validate_carried_manifests', ())))
     if not checks and not plan['ci']['validate_manifests']:
         return
     python(CI / 'config/versions.py')

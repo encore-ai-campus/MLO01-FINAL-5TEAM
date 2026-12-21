@@ -13,9 +13,30 @@ fi
 run_python() {
     docker run --rm --network none --entrypoint python3 "$id" -B "$@"
 }
+# Verify the exact files that legacy streaming and day-close ConfigMaps can shadow.
+case "$target" in
+    redis-consumer) files=data06/redis_kafka.py ;;
+    spark) files='data06/refined.py data06/delta_memory.py data06/feature_history.py' ;;
+    day-close) files='data06/online_features/daily_interest.py data09/run.py data09/boundary_coverage.py data09/boundary_evidence.py data09/boundary_publish.py data09/online_commit.py' ;;
+    *) files='' ;;
+esac
+for file in $files; do
+    # Compare LF-normalized bytes using the same interpreter as the candidate.
+    docker run --rm -i --network none --entrypoint python3 "$id" -B -c '
+import pathlib, sys
+source = sys.stdin.buffer.read().replace(b"\r\n", b"\n")
+image = pathlib.Path("/opt", sys.argv[1]).read_bytes().replace(b"\r\n", b"\n")
+if not source or source != image:
+    sys.exit("Unexpected image code: " + sys.argv[1])
+' "$file" < "data-pipeline/$file"
+done
 case "$target" in
     frontend) run_python -c 'import django; import store' ;;
     backend) run_python -c 'import fastapi, uvicorn' ;;
+    conversion-worker)
+        run_python -c 'import conversion_request_worker as w; assert w.DRAIN_DIR and callable(w.ConversionRequestWorker.control_fetch)'
+        run_python /app/conversion_request_worker.py --help >/dev/null
+        ;;
     redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
     spark)
         # Inspect the feedback CLI without opening Kafka, storage or a streaming query.
@@ -29,7 +50,8 @@ case "$target" in
             "$id" -B /opt/data06/verify_image_runtime.py --spark-delta
         ;;
     day-close)
-        run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard'
+        run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard, boundary_coverage, boundary_evidence, boundary_publish, online_commit, online_features.daily_interest'
+        docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/data09/day-close.sha256
         run_python /opt/data09/run.py --help
         ;;
     spark-decision)

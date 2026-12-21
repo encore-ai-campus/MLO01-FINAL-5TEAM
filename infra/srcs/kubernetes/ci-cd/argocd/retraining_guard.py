@@ -71,13 +71,13 @@ def begin(image):
     return state
 
 
-def finish(image):
+def finish(image, owner=None):
     import yaml
 
     # Argo sync completion can precede the ConfigMap projection into the scheduler.
     commit = image.split('@')[0].rsplit('-', 1)[-1]
     for attempt in range(61):
-        if GATE.read_text(encoding='ascii') != image:
+        if GATE.read_text(encoding='ascii') != (owner or image):
             raise ValueError('unexpected release owner')
         pod = yaml.safe_load(TEMPLATE.read_bytes())
         base, = [c for c in pod['spec']['containers'] if c['name'] == 'base']
@@ -95,8 +95,8 @@ if __name__ == '__main__':
         if len(sys.argv) == 1:
             print(main())
         else:
-            action, image = sys.argv[1:]
-            print({'begin': begin, 'finish': finish}[action](image))
+            action, *images = sys.argv[1:]
+            print({'begin': begin, 'finish': finish}[action](*images))
     except Exception:
         # Never write a database URL or driver error into a CI/CD log.
         sys.exit('ML release blocked: check Airflow metadata, DAGs, shared gate and worker template')

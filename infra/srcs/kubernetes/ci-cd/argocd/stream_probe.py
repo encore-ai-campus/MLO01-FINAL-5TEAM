@@ -68,11 +68,45 @@ def kafka(run):
         client.close()
 
 
-def main(app):
+def assignments(group, topic):
+    """Read the broker's actual assignments without joining the consumer group."""
+    from confluent_kafka.admin import AdminClient
+
+    admin = AdminClient({'bootstrap.servers': os.environ['KAFKA_BOOTSTRAP_SERVERS']})
+    future = admin.describe_consumer_groups([group], request_timeout=8)[group]
+    info = future.result(timeout=10)
+    if info.group_id != group or info.state.name != 'STABLE':
+        raise ValueError('Redis consumer group not stable')
+    owners = {}
+    for member in info.members:
+        host = member.host.lstrip('/')
+        if not host or host in owners:
+            raise ValueError('duplicate group host')
+        parts = member.assignment.topic_partitions
+        if not parts or any(p.topic != topic for p in parts):
+            raise ValueError('wrong or empty subscription')
+        owners[host] = [str(p.partition) for p in parts]
+    return owners
+
+
+def main(app, mode=None):
     run = app if app == 'feedback-bronze-1216' else os.environ['RUN_ID']
     if not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', run):
         raise ValueError('invalid run')
-    result = kafka(run) if app == 'redis-consumer' else checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
+    if app == 'redis-consumer':
+        if 'DATA06_REDIS_GROUP_ID' in os.environ:
+            raise ValueError('unexpected group override')
+        result = {} if mode == 'member' else kafka(run)
+        if mode == 'group':
+            result['owners'] = assignments(*result['identity'])
+        if mode:
+            result['code'] = hashlib.sha256(Path('/opt/data06/redis_kafka.py').read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+    else:
+        result = checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
+    if app == 'delta' and mode == 'mounted':
+        result['code'] = {name: hashlib.sha256((Path('/opt/data06') / name).read_bytes()
+                          .replace(b'\r\n', b'\n')).hexdigest()
+                          for name in ('refined.py', 'delta_memory.py', 'feature_history.py')}
     result['run'] = run
     result['env'] = {key: fingerprint(value) for key, value in os.environ.items()
                      if key in ('HADOOP_CONF_DIR', 'KAFKA_BOOTSTRAP_SERVERS', 'RUN_ID', 'ACTION_TOPIC',
@@ -80,12 +114,16 @@ def main(app):
                                 'DATA06_GOLD_DELTA_URI', 'DATA06_CHECKPOINT_ROOT', 'DATA06_REPLAY_SPEED',
                                 'DATA06_DECISION_ID_RETENTION_SECONDS', 'DATA06_STARTING_OFFSETS_JSON',
                                 'DATA06_FEEDBACK_DELTA_URI', 'DATA06_FEEDBACK_TABLE_NAME', 'PYSPARK_SUBMIT_ARGS',
-                                'DATA06_INTEREST_STORAGE_FORMAT', 'DATA06_USER_STATE_STORAGE_FORMAT')}
+                                'DATA06_INTEREST_STORAGE_FORMAT', 'DATA06_USER_STATE_STORAGE_FORMAT',
+                                'DATA06_DELTA_BOUNDED_HISTORY_COLLECT', 'DATA06_DELTA_BROADCAST_SESSION_KEYS',
+                                'DATA06_DELTA_CACHE_RELEASE_BATCHES', 'DATA06_DELTA_EVENT_ID_PRUNING',
+                                'DATA06_DELTA_HISTORY_MAX_ROWS', 'DATA06_DELTA_RECENT_HISTORY_FILTER',
+                                'DATA06_DELTA_SCHEDULER_METRICS', 'DATA06_DELTA_STATIC_HISTORY_FILTER')}
     print(json.dumps(result))
 
 
 if __name__ == '__main__':
     try:
-        main(sys.argv[1])
+        main(*sys.argv[1:])
     except Exception as exc:
         sys.exit('Stream checkpoint unavailable: ' + type(exc).__name__)

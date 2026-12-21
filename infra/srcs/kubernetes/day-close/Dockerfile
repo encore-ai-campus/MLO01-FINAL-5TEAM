@@ -19,6 +19,9 @@ COPY --from=team-dev data-pipeline/data06/completion_guard.py /opt/data06/
 # The base image contains the same Delta jars that dev's local harness resolves from Maven.
 RUN grep -Fq 'return configure_spark_with_delta_pip(builder).getOrCreate()' /opt/data09/verify_tools.py \
     && sed -i 's/return configure_spark_with_delta_pip(builder).getOrCreate()/return builder.getOrCreate()/' /opt/data09/verify_tools.py
-COPY run.py /opt/data09/run.py
+COPY --from=team-dev data-pipeline/data09/run.py data-pipeline/data09/boundary_coverage.py data-pipeline/data09/boundary_evidence.py data-pipeline/data09/boundary_publish.py data-pipeline/data09/online_commit.py /opt/data09/
+# daily_interest.py is inherited from the shared data_runtime stage.
+RUN sha256sum /opt/data09/run.py /opt/data09/boundary_coverage.py /opt/data09/boundary_evidence.py /opt/data09/boundary_publish.py /opt/data09/online_commit.py \
+    /opt/data06/online_features/daily_interest.py > /opt/data09/day-close.sha256
 ENV SPARK_LOCAL_IP=127.0.0.1 PYSPARK_SUBMIT_ARGS="--master local[2] --driver-memory 3g pyspark-shell"
 USER 185:0

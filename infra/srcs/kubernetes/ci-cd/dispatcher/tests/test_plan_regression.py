@@ -18,7 +18,8 @@ REGISTRY = 'seonghyeonjo2/final-project'
 # Independent expectations: never derive these from services.yaml or release.ORDER.
 IMAGES = {
     'frontend': ('web', ['frontend', 'cart-worker']),
-    'backend': ('api', ['backend', 'conversion-request-worker']),
+    'backend': ('api', ['backend']),
+    'conversion-worker': ('conversion-worker', ['conversion-request-worker']),
     'ml': ('ml-train', ['airflow-worker-release']),
     'redis-consumer': ('data06', ['redis-consumer', 'replay']),
     'spark': ('spark-stream', ['spark', 'delta']),
@@ -112,13 +113,16 @@ class PlanRegression(unittest.TestCase):
         cases = [
             ('web/store/views.py', ['frontend']),
             ('web/recommendation_api/main.py', ['backend']),
+            ('web/recommendation_api/conversion_request_worker.py', ['conversion-worker']),
             ('ml/rec_model/ranking_training.py', ['ml']),
             ('ml/rec_model/inference.py', ['backend', 'ml']),
             ('ml/retraining/steps.py', ['airflow', 'airflow-task', 'ml']),
             ('data-pipeline/data09/exploration_collector.py', ['redis-consumer']),
             ('data-pipeline/data06/redis_consumer.py', ['day-close', 'redis-consumer', 'spark']),
             (K8S + 'delta/Dockerfile', ['day-close', 'spark']),
-            (K8S + 'day-close/run.py', ['day-close']),
+            (K8S + 'day-close/run.py', []),
+            ('data-pipeline/data09/run.py', ['day-close']),
+            ('data-pipeline/data06/online_features/daily_interest.py', ['backend', 'day-close', 'redis-consumer', 'spark']),
             (K8S + 'airflow/Dockerfile.task', ['airflow-task']),
             (K8S + 'airflow/Dockerfile.control', ['airflow']),
             (K8S + 'overlays/spark-nov-full/decision.patch', ['spark-decision']),

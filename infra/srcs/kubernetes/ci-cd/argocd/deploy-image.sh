@@ -124,6 +124,10 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
         fi
         checkpoint save
     done
+    # Pause workers before replacing the web or API services that they may call.
+    for app in "$@"; do
+        case "$app" in cart-worker|conversion-request-worker) checkpoint drain ;; esac
+    done
     for app in "$@"; do
         checkpoint start
         echo "Sync $app at $revision"

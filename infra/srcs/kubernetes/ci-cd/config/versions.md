@@ -63,3 +63,7 @@ python infra/srcs/kubernetes/ci-cd/config/versions.py --snapshot outputs/audit33
 `snapshot only`는 해당 선택적 배포 파일이 체크아웃한 커밋에 없어 검사하지 못한 코드 마운트다. #343 배포 파일이 없을 때 `feedback-bronze-1216`의 3개 마운트가 여기에 해당한다. 파일이 포함되면 일반 서비스와 같은 기준으로 대조한다.
 
 검사는 클러스터와 통신하지 않는다. 스냅샷의 `inventory`에서 워크로드, ConfigMap 참조와 버전을 읽고 `status`에서 파드별 준비 상태와 이미지 ID, Job 성공 시각을 확인한다. 새 릴리스에서 기존 점검 기록과 차이가 생기면 새 기록과 변경 사유를 검토한다. Jenkins가 Argo CD에 지정하는 이미지 재정의는 Git 기본값보다 우선할 수 있다.
+
+## 12월 20일 구매 전환 워커 이관
+
+12월 17일 비교표는 과거 기록으로 유지한다. 12월 20일 확인한 전용 이미지 conversion-worker-258-13c31b88f54f의 digest 앞 12자리는 de092f88706d다. 초기 이관에서만 이 태그와 전체 digest 조합을 허용한다. 새 CI 후보에는 conversion-worker-sha-<7자리>와 게시 digest가 필요하다. 기존 API·워커 공동 후보는 새 규칙에서 거절되므로 전용 이미지로 다시 검사한다. 과거 비교용 코드 마운트는 배포에 포함하지 않는다.

@@ -18,6 +18,17 @@
       "optional": true
     }
   },
+  "redis-consumer": {
+    "redis-consumer": {
+      "image": "release",
+      "verify": "ready"
+    },
+    "provide-prometheus-client": {
+      "image": "manifest",
+      "verify": "completed",
+      "optional": true
+    }
+  },
   "backend": {
     "fastapi": {
       "image": "release",

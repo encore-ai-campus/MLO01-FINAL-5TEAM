@@ -9,11 +9,38 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[5]
 OUT = Path('.ci-results')
 REPO = 'seonghyeonjo2/final-project'
-PIPELINES = {'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
+PIPELINES = {'conversion-worker', 'frontend', 'backend', 'ml', 'redis-consumer', 'spark',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
 
 
-def prepare(repo, base, head, full=False):
+def read_carry(path):
+    carry = json.loads(path.read_bytes())
+    if (set(carry) != {'commit', 'images', 'manifests', 'published'}
+            or not re.fullmatch('[a-f0-9]{40}', carry['commit'])
+            or not isinstance(carry['images'], dict) or not isinstance(carry['published'], dict)
+            or not isinstance(carry['manifests'], list)
+            or any(not isinstance(names, list) for names in carry['images'].values())):
+        raise ValueError('Invalid pending CD rebuild request')
+    return carry
+
+
+def reuse_receipts(plan, carry):
+    if carry is None or carry['commit'] != plan['head']:
+        return {}
+    tags = plan['tags']
+    result = {}
+    for job, role in plan['ci']['builds'].items():
+        image = carry['published'].get(role)
+        if image is None:
+            continue
+        ref, _, checksum = image.partition('@')
+        if ref != tags[job] or not re.fullmatch('sha256:[a-f0-9]{64}', checksum):
+            raise ValueError(f'Unexpected verified receipt for {job}')
+        result[job] = image
+    return result
+
+
+def prepare(repo, base, head, full=False, carry=None):
     from detect_changes import detect, load_rules
     if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
         raise ValueError('Use the full checkout and previous successful commit IDs')
@@ -23,7 +50,7 @@ def prepare(repo, base, head, full=False):
     rules = load_rules()
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
-    plan = detect(repo, base or None, head, rules, full=full)
+    plan = detect(repo, base or None, head, rules, full=full, carry=carry)
     plan['full'] = full
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):
@@ -31,15 +58,84 @@ def prepare(repo, base, head, full=False):
             raise ValueError('Invalid image role')
         sha = head if job == 'ml' else head[:7]
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
+    if carry is not None:
+        plan['reused'] = reuse_receipts(plan, carry)
     return plan
 
 
-def model_pair(tags, root=ROOT):
+def gitops_plan(plan, checkout, carry=None):
+    import yaml
+    origin = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+    git = ['git', '-C', str(checkout)]
+    revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
+    if (not (checkout / '.git').is_dir() or checkout.is_symlink()
+            or subprocess.check_output(git + ['remote', 'get-url', 'origin'], text=True).strip() != origin
+            or subprocess.check_output(git + ['rev-parse', 'refs/remotes/origin/main'], text=True).strip() != revision
+            or subprocess.check_output(git + ['status', '--porcelain'])):
+        raise ValueError('Expected a clean GitOps main checkout')
+    apps = yaml.safe_load((checkout / 'migration/ownership/sources.yaml').read_bytes())['applications']
+    registration = Path(__file__).resolve().parents[1] / 'argocd/gitops-main.yaml'
+    expected = {}
+    for app in yaml.safe_load_all(registration.read_bytes()):
+        name = app['metadata']['name']
+        if name in expected:
+            raise ValueError('Duplicate GitOps application')
+        expected[name] = app['spec']['source']
+    if (apps.get('backend') != 'apps/backend' or apps.get('airflow') != 'apps/airflow'
+            or expected != {k: dict(repoURL=origin, targetRevision='main', path=v) for k, v in apps.items()}):
+        raise ValueError('GitOps source mapping differs from Argo CD')
+    targets = plan['cd_candidates']
+    from detect_changes import K8S, load_rules, matches
+    import dag_bundle
+    pending = set(carry['manifests']) if carry else set()
+    if pending - {'airflow'}:
+        raise ValueError('Review pending manifest targets before GitOps release')
+    rules = load_rules()['manifests']
+    changed = set(plan['files']) - set(plan['ignored'])
+    validation = {}
+    manual = []
+    for name in plan['ci']['validate_manifests']:
+        files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+        if name == 'airflow':
+            prefix = K8S + 'airflow/dags/'
+            dag_files = [f for f in files if f.startswith(prefix)]
+            if dag_files or name in pending:
+                if set(dag_files) - {prefix + n for n in dag_bundle.NAMES}:
+                    if name in pending:
+                        raise ValueError('Review pending Airflow DAG changes')
+                    manual.append(name)
+                    continue
+                dag_bundle.bundle(checkout / 'apps/airflow/dags')
+                plan['dags'] = dag_bundle.hashes(ROOT / prefix)
+                plan['ci']['checks'] = sorted(set(plan['ci']['checks']) | {'airflow'})
+                files = sorted(set(files) - set(dag_files))
+                if not files:
+                    continue
+        # Directory rules also match executable inputs (DAGs, launchers, etc.).
+        if name in apps and files and all(Path(f).suffix.lower() in ('.yaml', '.yml') for f in files):
+            validation[name] = files
+        else:
+            manual.append(name)
+    if manual and (plan['tags'] or plan.get('dags')) and not plan['review_required']:
+        raise ValueError('Separate unmanaged or executable manifest changes: ' + ', '.join(manual))
+    plan['gitops_revision'] = revision
+    plan['gitops_validation_only'] = sorted(validation)
+    plan['gitops_validation_files'] = validation
+    plan['gitops_manual_review'] = manual
+    targets['manifests'] = ['airflow'] if plan.get('dags') and not plan['review_required'] else []
+    if validation:
+        print('Validation only. Change deployment settings in GitOps main:', sorted(validation))
+    if manual:
+        print('Manual review required. No GitOps deployment:', manual)
+    return checkout / 'apps'
+
+
+def model_pair(tags, root=ROOT, *, apps=None):
     """Pair changed images with one another, or use the unchanged Git release."""
     if not {'backend', 'ml'}.intersection(tags):
         return {}
     import yaml
-    k8s = root / 'infra/srcs/kubernetes'
+    k8s = apps if apps is not None else root / 'infra/srcs/kubernetes'
     pair = {job: tags[job] for job in ('backend', 'ml') if job in tags}
     if 'backend' not in pair:
         deployment = yaml.safe_load((k8s / 'backend/deployment.yaml').read_bytes())
@@ -58,10 +154,29 @@ def model_pair(tags, root=ROOT):
     return pair
 
 
+def image_leaders(builds, pair):
+    """Schedule one shared API/ML check even when neither image needs a build."""
+    leaders = list(builds)
+    models = {'backend', 'ml'}
+    if pair and (set(pair) != models or not all(pair.values())):
+        raise ValueError('Incomplete model compatibility pair')
+    if models.intersection(builds) and not pair:
+        raise ValueError('Missing model compatibility pair')
+    if pair:
+        if not models.intersection(builds):
+            leaders.insert(0, 'backend')
+        elif models.issubset(builds):
+            leaders.remove('ml')
+    return leaders
+
+
 def candidate(plan, receipts, publish):
     """Only a fully checked, published set can be consumed by a separate CD job."""
     if not publish or plan['review_required']:
         raise ValueError('An unpublished or review-only plan has no release')
+    if 'gitops_revision' in plan and (plan['cd_candidates']['manifests'] != (['airflow'] if plan.get('dags') else [])
+                                      or (plan['tags'] and plan['gitops_manual_review'])):
+        raise ValueError('Unexpected GitOps manifest candidate')
     if set(receipts) != set(plan['tags']):
         raise ValueError('Missing or unexpected publication receipt')
     images = {}
@@ -71,8 +186,16 @@ def candidate(plan, receipts, publish):
             raise ValueError(f'Invalid digest for {job}')
         role = plan['ci']['builds'][job]
         images[role] = {'image': f'{tag}@{digest}', 'targets': plan['cd_candidates']['images'][role]}
-    return {'schema': 1, 'commit': plan['head'], 'base': plan['base'], 'images': images,
-            'manifests': plan['cd_candidates']['manifests'], 'checks': plan['ci']['checks']}
+    result = {'schema': 1, 'commit': plan['head'], 'base': plan['base'], 'images': images,
+              'manifests': plan['cd_candidates']['manifests'], 'checks': plan['ci']['checks']}
+    if 'gitops_revision' in plan:
+        revision = plan['gitops_revision']
+        if not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{40}', revision):
+            raise ValueError('Invalid GitOps baseline')
+        result['gitops_revision'] = revision
+        if plan.get('dags'):
+            result['dags'] = plan['dags']
+    return result
 
 
 def task_release(result):
@@ -85,6 +208,9 @@ def task_release(result):
         raise ValueError('Invalid daily task image or target')
     template = ROOT / 'infra/srcs/kubernetes/airflow/task/pod-template.yaml'
     pod = template.read_text(encoding='utf8')
+    if 'gitops_revision' in result:
+        import dag_bundle
+        pod = dag_bundle.daily_template(pod)
     if pod.count('__TASK_IMAGE__') != 1:
         raise ValueError('Expected one daily worker image')
     return {'apiVersion': 'v1', 'kind': 'ConfigMap',
@@ -98,18 +224,27 @@ def main():
     parser.add_argument('--head', required=True)
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--carry', type=Path)
+    parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     if args.action == 'plan':
-        plan = prepare(ROOT, args.base, args.head, args.full)
-        plan['model_pair'] = model_pair(plan['tags'])
+        carry = read_carry(args.carry) if args.carry is not None else None
+        plan = prepare(ROOT, args.base, args.head, args.full, carry)
+        reused = plan.get('reused', {})
+        apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
+        plan['model_pair'] = model_pair(plan['tags'], apps=apps)
+        plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
         OUT.mkdir(exist_ok=False)
         for job, ref in plan['model_pair'].items():
             (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
         (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
         # Only validated service names and tags cross into the Jenkins pipeline.
         (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')
-        (OUT / 'builds').write_text(' '.join(plan['tags']), encoding='ascii')
+        builds = sorted(plan['tags'].keys() - reused.keys())
+        (OUT / 'builds').write_text(' '.join(builds), encoding='ascii')
+        (OUT / 'leaders').write_text(' '.join(image_leaders(builds, plan['model_pair'])), encoding='ascii')
+        (OUT / 'reused').write_text(' '.join(reused), encoding='ascii')
         (OUT / 'mode').write_text('unmapped' if plan['unmapped'] else
                                   'bootstrap' if plan['review_required'] else 'normal', encoding='ascii')
         for job, tag in plan['tags'].items():
@@ -120,6 +255,10 @@ def main():
         if args.head != plan['head']:
             raise ValueError('Commit differs from plan')
         receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
+        reused = plan.get('reused', {})
+        if receipts.keys() & reused.keys():
+            raise ValueError('New receipts cannot replace a carried digest')
+        receipts.update({job: image.split('@')[1] for job, image in reused.items()})
         result = candidate(plan, receipts, args.publish)
         if 'airflow-task' in result['images']:
             (OUT / 'airflow-task-release.json').write_text(

@@ -133,6 +133,85 @@ class Success(unittest.TestCase):
             ledger.update(self.ci, 'ci', 5, rows)
         self.assertEqual(path.read_text(), '{')
 
+    def test_dag_survives_image_only_build(self):
+        hashes = {name: 'a'*64 for name in ledger.dag_bundle.NAMES}
+        record = dict(commit=SHA, hashes=hashes)
+        ledger.update(self.ci, 'ci', 4, {}, record)
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            ledger.update(self.ci, 'ci', 4, ledger.published(self.candidate))
+        ledger.update(self.ci, 'ci', 5, ledger.published(self.candidate))
+        result = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(result['manifests'], ['airflow'])
+        self.assertIn('web', result['images'])
+        self.assertEqual(ledger.read(self.ci/'success.json', 'ci')['dags']['build'], 4)
+        other = dict(record, hashes={name: 'c'*64 for name in hashes})
+        ledger.update(self.cd, 'cd', 1, {}, other)
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set())['manifests'])
+        with self.assertRaisesRegex(ValueError, 'Invalid Airflow'):
+            ledger.update(self.ci, 'ci', 6, {}, dict(record, hashes={'unknown.py': '0'*64}))
+
+    def test_dag_release_evidence(self):
+        hashes = ledger.dag_bundle.hashes(release.K8S / 'airflow/dags')
+        candidate = dict(commit=SHA, gitops_revision='a'*40, dags=hashes,
+                         checks=['airflow'], manifests=['airflow'])
+        item = dict(action='sync', dags=hashes)
+        plan = dict(commit=SHA, gitops_revision='a'*40, applications={'airflow': item})
+        projection = dict(event='dag-projection', app='airflow', hashes=hashes)
+        verified = dict(event='verified', app='airflow')
+        done = dict(event='release-complete')
+        for events in ([verified, done], [verified, projection, done], [projection, verified],
+                       [dict(projection, hashes={}), verified, done]):
+            with self.assertRaisesRegex(ValueError, 'projection'):
+                ledger.dag_receipt(candidate, plan, events)
+        item['action'] = 'hold'
+        self.assertIsNone(ledger.dag_receipt(candidate, plan, []))
+        with self.assertRaisesRegex(ValueError, 'Unverified'):
+            ledger.dag_receipt(dict(candidate, checks=[]))
+
+    def test_compare_ledgers(self):
+        from test_release import ci
+        import detect_changes
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set())['images'])
+        old = ledger.published(receipt('frontend', sha='c'*40))
+        ledger.update(self.ci, 'ci', 1, old)
+        api = ledger.published(receipt('backend'))
+        ledger.update(self.ci, 'ci', 2, api)
+        ledger.update(self.cd, 'cd', 1, api)
+        # A was published while CD was off. B was deployed. Only A needs current dev validation.
+        carry = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(carry['images'], {'web': ['cart-worker', 'frontend']})
+        self.assertEqual(carry['published'], {})
+        rules = detect_changes.load_rules()
+        for changed in ([], ['web/recommendation_api/main.py'], ['infra/srcs/kubernetes/backend/deployment.yaml']):
+            plan = detect_changes.plan(changed, rules, carry=carry)
+            self.assertIn('frontend', plan['ci']['checks'])
+            self.assertIn('web', plan['cd_candidates']['images'])
+            if changed and changed[0].startswith('web/'):
+                self.assertIn('api', plan['cd_candidates']['images'])
+        # A later CD restoration takes priority, even for a different digest.
+        restored = dict(old['frontend'], digest='sha256:'+'f'*64,
+                        image=old['frontend']['image'].split('@')[0]+'@sha256:'+'f'*64)
+        ledger.update(self.cd, 'cd', 2, {'frontend': restored})
+        self.assertEqual(ledger.undeployed(self.ci, self.cd, SHA, set())['images'], {'web': ['cart-worker']})
+        ledger.update(self.ci, 'ci', 3, ledger.published(receipt('frontend')))
+        carry = ledger.undeployed(self.ci, self.cd, SHA, set())
+        self.assertEqual(set(carry['published']), {'web'})
+        self.assertEqual(ci.reuse_receipts(dict(head=SHA, tags={'frontend': carry['published']['web'].split('@')[0]},
+                                                ci={'builds': {'frontend': 'web'}}), carry),
+                         {'frontend': carry['published']['web']})
+
+    def test_compare_held_and_invalid_records(self):
+        rows = ledger.published(receipt('spark', feedback=True))
+        ledger.update(self.ci, 'ci', 1, rows)
+        self.assertFalse(ledger.undeployed(self.ci, self.cd, SHA, set(rows))['images'])
+        self.assertEqual(ledger.undeployed(self.ci, self.cd, SHA, {'spark'})['images'],
+                         {'spark-stream': ['delta', 'feedback-bronze-1216']})
+        with self.assertRaises(ValueError):
+            ledger.undeployed(self.cd, self.ci, SHA, set())
+        (self.ci / 'success.json').write_text('{', encoding='ascii')
+        with self.assertRaises(ValueError):
+            ledger.undeployed(self.ci, self.cd, SHA, set())
+
     def test_ci_preflight_uses_mounted_ci_ledger_without_writing_success(self):
         with patch.object(sys, 'argv', ['success.py', 'ci-preflight']), \
                 patch.dict(ledger.os.environ, {'BUILD_NUMBER': '8'}), \
@@ -150,6 +229,14 @@ class Success(unittest.TestCase):
         claims = {v['metadata']['name'] for v in volumes if v['kind'] == 'PersistentVolumeClaim'}
         self.assertEqual(claims, {'team5-ci-success', 'team5-cd-success'})
         self.assertEqual(len({v['spec']['local']['path'] for v in volumes if v['kind'] == 'PersistentVolume'}), 2)
+        pod = yaml.safe_load((DISPATCH / 'cd-agent.yaml').read_bytes())['spec']
+        self.assertFalse(pod['automountServiceAccountToken'])
+        self.assertEqual(pod['volumes'][1]['persistentVolumeClaim'],
+                         {'claimName': 'team5-ci-success', 'readOnly': True})
+        self.assertIn(dict(name='published', mountPath='/var/lib/team5-published', readOnly=True),
+                      next(c for c in pod['containers'] if c['name'] == 'python')['volumeMounts'])
+        self.assertEqual(pod['volumes'][0]['persistentVolumeClaim']['claimName'], 'team5-cd-success')
+
         for template, claim in [('ci-success-agent.yaml', 'team5-ci-success'),
                                 ('cd-agent.yaml', 'team5-cd-success')]:
             pod = yaml.safe_load((DISPATCH / template).read_bytes())['spec']

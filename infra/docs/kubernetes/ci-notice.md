@@ -11,6 +11,10 @@
 
 CD 요청 전달은 후속 잡을 요청했다는 의미다. 승인 요청은 아래 CD 잡 설정을 사용한다.
 
+### CI 검사 실패 멘션
+
+통합 CI 잡 환경에 `CI_DISCORD_TEST_FAILURE_CONTACT_ID`로 여찬님의 Discord 사용자 ID를 지정한다. PR 작성자도 멘션하려면 `CI_DISCORD_GITHUB_USER_MAP`에 GitHub 로그인 이름을 소문자로, 대응하는 Discord 사용자 ID를 문자열로 넣는다. 예시는 `{"github-login":"123456789012345678"}`이다. CI는 검사 실패 시 GitHub API로 이번 dev 커밋과 정확히 일치하는 병합 PR 한 건을 확인한다. 직접 푸시, 작성자 매핑 누락, PR 조회 실패 시에는 여찬님만 멘션하고 기존 알림을 보낸다. 게시나 CD 요청 단계의 실패는 기존 알림만 보낸다.
+
 ## Discord 배포 승인·거절
 
 CD 잡의 승인 기능은 기본값이 꺼져 있다. 승인 단계를 사용하려면 기존 `team5-cd` 잡 환경에 아래 값을 설정한다.
@@ -20,12 +24,13 @@ CD 잡의 승인 기능은 기본값이 꺼져 있다. 승인 단계를 사용�
 | `CD_DISCORD_APPROVAL_ENABLED` | `true` |
 | `CD_DISCORD_GUILD_ID` | 승인 채널이 있는 Discord 서버 ID |
 | `CD_DISCORD_CHANNEL_ID` | 승인 요청을 받을 텍스트 채널 ID |
-| `CD_DISCORD_APPROVER_IDS` | 승인·거절이 가능한 Discord 사용자 ID를 쉼표로 연결 |
+| `CD_DISCORD_PRIMARY_APPROVER_ID` | 기본 승인자 Discord 사용자 ID 한 개. 필수이며 모든 요청에 포함 |
+| `CD_DISCORD_APPROVER_IDS` | 추가 승인자 Discord 사용자 ID를 쉼표로 연결. 선택 |
 | Jenkins Secret text `team5-cd-discord-bot` | 승인 전용 Discord 봇 토큰 |
 
 승인 전용 봇을 해당 서버에 설치하고 채널 보기, 메시지 보내기, 링크 임베드 권한을 부여한다. Discord 앱의 Interactions Endpoint URL은 비워 두어 Gateway로 버튼 이벤트를 받는다. Jenkins 에이전트에서 Discord HTTPS와 WSS로 나가는 연결이 필요하다. CI 결과 알림의 웹훅 설정은 그대로 사용한다.
 
-`CD_APPLY_ENABLED=true`인 CD 잡은 배포 계획을 만든 뒤 커밋, 적용할 앱과 이미지 digest, 계획 SHA-256을 표시하고 10분 동안 기다린다. 먼저 접수된 허용 사용자의 결정 하나만 적용한다. 거절, 만료, Discord 연결 실패 시 동기화 단계가 중단된다. 승인되면 후보와 계획을 다시 대조한 뒤 Argo CD 자격 증명을 읽는다. 같은 승인 절차는 마지막 성공 이미지의 수동 재배포에도 적용된다.
+`CD_APPLY_ENABLED=true`인 CD 잡은 배포 계획을 만든 뒤 커밋, 적용할 앱과 이미지 digest, 계획 SHA-256을 표시하고 10분 동안 기다린다. 승인 요청 메시지는 기본 승인자와 추가 승인자를 한 번씩 멘션한다. 먼저 접수된 허용 사용자의 결정 하나만 적용한다. 거절, 만료, Discord 연결 실패 시 동기화 단계가 중단된다. 승인되면 후보와 계획을 다시 대조한 뒤 Argo CD 자격 증명을 읽는다. 같은 승인 절차는 마지막 성공 이미지의 수동 재배포에도 적용된다.
 
 Jenkins의 `discord-approval.json` 아티팩트에서 처리 결과, 요청 메시지 ID, 응답자 ID, 후보와 계획 해시를 확인한다. Discord 요청에 표시되는 승인은 배포 진행 허가를 뜻하며, 배포 결과는 CD 잡에서 확인한다.
 

@@ -2,8 +2,11 @@
 def pods = [:]
 def checks = []
 def builds = []
+def reused = []
 def tags = [:]
 def modelImages = [:]
+def leaders = []
+def modelPairChecked = false
 def mode = ''
 def trusted = false
 def publish = false
@@ -24,6 +27,7 @@ pipeline {
     }
     triggers { pollSCM('H/2 * * * *') }
     parameters {
+        string(name: 'CD_CARRY_JSON', defaultValue: '', description: 'Only team5-cd may resume retained targets.')
         booleanParam(name: 'FULL_REBUILD', defaultValue: false, description: '직전 성공 기준이 있는 경우 10종 전체를 다시 검사하고 빌드')
     }
     stages {
@@ -42,11 +46,33 @@ pipeline {
                     env.CI_REVISION = revision.GIT_COMMIT
                     env.CI_BASE = revision.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: ''
                     echo "CI ${env.CI_BASE ?: 'bootstrap'} -> ${env.CI_REVISION}"
+                    if (params.CD_CARRY_JSON) {
+                        def causes = currentBuild.getBuildCauses()
+                        if (!trusted || causes.size() != 1 || !causes[0].upstreamBuild ||
+                            causes[0].upstreamProject != 'team5-cd' ||
+                            !causes[0]._class?.endsWith('UpstreamCause')) {
+                            error('Only the trusted CD job can request a rebuild of pending targets.')
+                        }
+                        writeFile file: '.cd-carry.json', text: params.CD_CARRY_JSON
+                    }
                     // Stash only tracked content once. A later merge cannot change a running build.
                     sh 'git archive --format=tar --output=.ci-source.tar HEAD'
                     stash name: 'source', includes: '.ci-source.tar'
+                    if (env.CD_GITOPS_ENABLED == 'true') {
+                        if (!trusted) {
+                            error('GitOps planning requires trusted dev.')
+                        }
+                        // Keep the private checkout out of the source archive and Poll SCM.
+                        dir('.ci-gitops') {
+                            checkout(changelog: false, poll: false, scm: [
+                                $class: 'GitSCM', branches: [[name: '*/main']],
+                                userRemoteConfigs: [[credentialsId: 'team5-gitops-main-read',
+                                    url: 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git',
+                                    refspec: '+refs/heads/main:refs/remotes/origin/main']]])
+                        }
+                    }
                     for (kind in ['frontend/web-agent', 'backend/api-agent', 'ml/ml-build-agent',
-                                  'frontend/web-browser-agent', 'backend/api-build-agent', 'dispatcher/plan-agent',
+                                  'frontend/web-browser-agent', 'backend/api-build-agent', 'dispatcher/batch-agent', 'dispatcher/plan-agent',
                                   'dispatcher/ci-success-agent']) {
                         pods[kind] = readFile("${ci}/${kind}.yaml")
                     }
@@ -59,6 +85,8 @@ pipeline {
                             "$py" -m pip install -q --disable-pip-version-check -r "$dispatch/requirements.txt"
                             set -- --head "$CI_REVISION" --base "${CI_BASE:-}"
                             if [ "${FULL_REBUILD:-false}" = true ]; then set -- "$@" --full; fi
+                            if [ -n "${CD_CARRY_JSON:-}" ]; then set -- "$@" --carry .cd-carry.json; fi
+                            if [ "${CD_GITOPS_ENABLED:-false}" = true ]; then set -- "$@" --gitops-root .ci-gitops; fi
                             "$py" -B "$dispatch/ci.py" plan "$@"
                             "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
                         '''
@@ -68,18 +96,20 @@ pipeline {
                     hasPlan = true
                     checks = readFile('.ci-results/checks').tokenize()
                     builds = readFile('.ci-results/builds').tokenize()
+                    leaders = readFile('.ci-results/leaders').tokenize()
+                    reused = readFile('.ci-results/reused').tokenize()
                     mode = readFile('.ci-results/mode').trim()
                     for (target in builds) {
                         tags[target] = readFile(".ci-results/${target}.tag").trim()
                     }
-                    if (builds.contains('backend') || builds.contains('ml')) {
+                    if ((builds + reused).any { it in ['backend', 'ml'] }) {
                         for (target in ['backend', 'ml']) {
                             modelImages[target] = readFile(".ci-results/compat-${target}").trim()
                         }
                     }
                     publish = trusted && env.CI_PUBLISH_ENABLED == 'true' && mode == 'normal'
                     lastStep = '공통 검사'
-                    echo "Checks=${checks} builds=${builds} mode=${mode} publish=${publish}"
+                    echo "Checks=${checks} builds=${builds} reused=${reused} mode=${mode} publish=${publish}"
                     container('python') {
                         sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py'
                     }
@@ -109,8 +139,8 @@ pipeline {
         stage('서비스별 소스 테스트') {
             steps {
                 script {
-                    def suites = [frontend: 'frontend/web-agent', backend: 'backend/api-agent', ml: 'dispatcher/plan-agent']
-                    for (target in ['frontend', 'backend', 'ml']) {
+                    def suites = [frontend: 'frontend/web-agent', backend: 'backend/api-agent', 'conversion-worker': 'backend/api-agent', ml: 'dispatcher/plan-agent']
+                    for (target in ['frontend', 'backend', 'conversion-worker', 'ml']) {
                         if (checks.contains(target)) {
                             lastStep = "소스 테스트 ${target}"
                             stage("Test ${target}") {
@@ -119,7 +149,11 @@ pipeline {
                                         unstash 'source'
                                         sh 'tar -xf .ci-source.tar'
                                         container('python') {
-                                            sh "sh ${ci}/${target}/run-tests.sh"
+                                            if (target == 'conversion-worker') {
+                                                sh "sh ${ci}/backend/run-api-tests.sh test_conversion_request_worker"
+                                            } else {
+                                                sh "sh ${ci}/${target}/run-tests.sh"
+                                            }
                                             passed.add(lastStep)
                                         }
                                     }
@@ -134,86 +168,116 @@ pipeline {
         stage('선택 이미지 빌드 및 실행 검사') {
             steps {
                 script {
-                    // Keep the two models and their reader on one disposable Docker daemon.
-                    // No publication credentials are bound until both have passed.
-                    for (leader in builds) {
-                        if (leader == 'ml' && builds.contains('backend')) {
-                            continue
+                    if (!leaders) {
+                        if (builds || modelImages) {
+                            error('Image checks are missing from the plan.')
                         }
-                        def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] : [leader]
-                        lastStep = "이미지 검사 ${group.join(' + ')}"
-                        stage("Image ${group.join(' + ')}") {
-                            def kind = leader == 'frontend' ? 'frontend/web-browser-agent' :
-                                leader == 'backend' ? 'backend/api-build-agent' : 'ml/ml-build-agent'
-                            podTemplate(cloud: 'onprem', yaml: pods[kind]) {
-                                node(POD_LABEL) {
-                                    unstash 'source'
-                                    sh 'tar -xf .ci-source.tar'
-                                    container('docker') {
-                                        for (target in group) {
-                                            withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
-                                                def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
-                                                try {
-                                                    if (target == 'spark-decision') {
-                                                        if (!trusted) {
-                                                            error('Private base image access is limited to the team dev job.')
-                                                        }
-                                                        withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
-                                                            usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
-                                                            sh buildCmd
-                                                        }
-                                                    } else {
-                                                        sh buildCmd
-                                                    }
-                                                    if (target == 'spark') {
-                                                        sh '''
-                                                            set -eu
-                                                            help=$(docker run --rm --pull never --network none --entrypoint python3 "$IMAGE" -B /opt/data06/stream.py --stage decision --help)
-                                                            printf '%s\\n' "$help" | grep -Eq -- '--stage .*decision[,}]'
-                                                            printf '%s\\n' "$help" | grep -Eq -- '--stage .*delta[,}]'
-                                                            for flag in --run-id --continuous --topic --refined-topic --kafka --delta-batch-size --trigger; do
-                                                                printf '%s\\n' "$help" | grep -Eq -- "^[[:space:]]+$flag([[:space:]]|$)"
-                                                            done
-                                                        '''
-                                                    }
-                                                } finally {
-                                                    if (target == 'frontend' || target == 'backend') {
-                                                        archiveArtifacts artifacts: '.storefront-browser-*/results/*,.api-image-ci-*/results/*.log', allowEmptyArchive: true
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if (leader == 'backend' || leader == 'ml') {
-                                            if (group.size() == 1) {
-                                                if (!trusted) {
-                                                    error('Private baseline requires trusted dev. Run the pair check locally with two image IDs.')
-                                                }
-                                                def other = leader == 'ml' ? 'backend' : 'ml'
-                                                withEnv(["REFERENCE=${modelImages[other]}"]) {
-                                                    withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
-                                                        usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
-                                                        sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/pull-model-base.sh "$REFERENCE"'
-                                                    }
-                                                }
-                                            }
-                                            withEnv(["API_IMAGE=${modelImages.backend}", "ML_IMAGE=${modelImages.ml}"]) {
-                                                sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE" --http'
-                                            }
-                                        }
-                                        passed.add(lastStep)
-                                        if (publish) {
+                        return
+                    }
+                    def kind = 'ml/ml-build-agent'
+                    if (leaders.size() > 1) {
+                        kind = 'dispatcher/batch-agent'
+                    } else if (leaders[0] == 'frontend') {
+                        kind = 'frontend/web-browser-agent'
+                    } else if (leaders[0] == 'backend') {
+                        kind = 'backend/api-build-agent'
+                    }
+                    def verified = new HashMap()
+                    podTemplate(cloud: 'onprem', yaml: pods[kind]) {
+                        node(POD_LABEL) {
+                            for (leader in leaders) {
+                                def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] :
+                                    builds.contains(leader) ? [leader] : []
+                                def label = group ? group.join(' + ') : 'backend + ml (pinned)'
+                                lastStep = "이미지 검사 ${label}"
+                                stage("Image ${label}") {
+                                    dir("check-${leader}") {
+                                        unstash 'source'
+                                        sh 'tar -xf .ci-source.tar'
+                                        container('docker') {
                                             for (target in group) {
                                                 withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
-                                                    lastStep = "Docker Hub 게시 ${target}"
-                                                    withCredentials([usernamePassword(credentialsId: 'dockerhub-push',
-                                                        usernameVariable: 'DOCKERHUB_USERNAME', passwordVariable: 'DOCKERHUB_TOKEN')]) {
-                                                        sh 'mkdir -p .ci-results && sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" > ".ci-results/$TARGET.digest"'
+                                                    def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
+                                                    try {
+                                                        if (target == 'spark-decision') {
+                                                            if (!trusted) {
+                                                                error('Private base image access is limited to the team dev job.')
+                                                            }
+                                                            withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                                                usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                                                sh buildCmd
+                                                            }
+                                                        } else {
+                                                            sh buildCmd
+                                                        }
+                                                        verified[target] = sh(returnStdout: true,
+                                                            script: 'docker image inspect --format "{{.Id}}" "$IMAGE"').trim()
+                                                        if (target == 'spark') {
+                                                            sh '''
+                                                                set -eu
+                                                                help=$(docker run --rm --pull never --network none --entrypoint python3 "$IMAGE" -B /opt/data06/stream.py --stage decision --help)
+                                                                printf '%s\\n' "$help" | grep -Eq -- '--stage .*decision[,}]'
+                                                                printf '%s\\n' "$help" | grep -Eq -- '--stage .*delta[,}]'
+                                                                for flag in --run-id --continuous --topic --refined-topic --kafka --delta-batch-size --trigger; do
+                                                                    printf '%s\\n' "$help" | grep -Eq -- "^[[:space:]]+$flag([[:space:]]|$)"
+                                                                done
+                                                            '''
+                                                        }
+                                                    } finally {
+                                                        if (target == 'frontend' || target == 'backend') {
+                                                            archiveArtifacts artifacts: '.storefront-browser-*/results/*,.api-image-ci-*/results/*.log', allowEmptyArchive: true
+                                                        }
                                                     }
-                                                    published.add(target)
-                                                    stash name: "digest-${target}", includes: ".ci-results/${target}.digest"
-                                                    archiveArtifacts artifacts: ".ci-results/${target}.digest"
                                                 }
                                             }
+                                            if (leader == 'backend' || leader == 'ml') {
+                                                lastStep = 'API·ML 이미지 호환성 및 HTTP 검사'
+                                                for (other in ['backend', 'ml'] - group) {
+                                                    if (!trusted) {
+                                                        error('Private baseline requires trusted dev. Run the pair check locally with two image IDs.')
+                                                    }
+                                                    withEnv(["REFERENCE=${modelImages[other]}"]) {
+                                                        withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                                            usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                                            sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/pull-model-base.sh "$REFERENCE"'
+                                                        }
+                                                    }
+                                                }
+                                                withEnv(["API_IMAGE=${modelImages.backend}", "ML_IMAGE=${modelImages.ml}"]) {
+                                                    sh 'sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh "$API_IMAGE" "$ML_IMAGE" --http'
+                                                }
+                                                modelPairChecked = true
+                                            }
+                                            passed.add(lastStep)
+                                        }
+                                    }
+                                }
+                            }
+                            if (verified.size() != builds.size() || !verified.keySet().containsAll(builds) || (modelImages && !modelPairChecked)) {
+                                error('Incomplete image verification. Publication blocked.')
+                            }
+                            if (publish && builds) {
+                                stage('전체 검사 통과 이미지 일괄 게시') {
+                                    unstash 'source'
+                                    container('docker') {
+                                        sh 'tar -xf .ci-source.tar infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh && mkdir -p .ci-results'
+                                        lastStep = '검증 이미지 전체 ID 대조'
+                                        for (target in builds) {
+                                            withEnv(["IMAGE=${tags[target]}", "TESTED_ID=${verified[target]}"]) {
+                                                sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" "$TESTED_ID" --check-only'
+                                            }
+                                        }
+                                        for (target in builds) {
+                                            lastStep = "Docker Hub 게시 ${target}"
+                                            withEnv(["TARGET=${target}", "IMAGE=${tags[target]}", "TESTED_ID=${verified[target]}"]) {
+                                                withCredentials([usernamePassword(credentialsId: 'dockerhub-push',
+                                                    usernameVariable: 'DOCKERHUB_USERNAME', passwordVariable: 'DOCKERHUB_TOKEN')]) {
+                                                    sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" "$TESTED_ID" > ".ci-results/$TARGET.digest"'
+                                                }
+                                            }
+                                            published.add(target)
+                                            stash name: "digest-${target}", includes: ".ci-results/${target}.digest"
+                                            archiveArtifacts artifacts: ".ci-results/${target}.digest"
                                         }
                                     }
                                 }
@@ -228,6 +292,9 @@ pipeline {
             steps {
                 script {
                     lastStep = '배포 후보 확인'
+                    if (modelImages && !modelPairChecked) {
+                        error('Missing API/ML compatibility check. No deployment candidate.')
+                    }
                     if (mode == 'unmapped') {
                         error('Unclassified paths. Check plan.json and update services.yaml before publishing.')
                     }

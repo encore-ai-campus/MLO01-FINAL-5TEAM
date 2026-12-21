@@ -16,11 +16,13 @@ import yaml
 
 import release
 import operator_cd
-import stream_guard
+import policy_checks
+import deployment_policy
+import release_lock
+import worker_drain
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path('.ci-results/deployment.jsonl')
-LOCK = 'team5-release-lock'
 SAFE = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', *release.TEMPLATES}
 CHECK = {'frontend': 'django', 'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
          'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
@@ -48,7 +50,8 @@ def remote(*args, body='', denied=False):
            '-i', env['ARGO_SSH_KEY'], '--', env['ARGO_SSH_USER'] + '@192.168.0.228', shlex.join(args)]
     res = subprocess.run(cmd, input=body, text=True, capture_output=True, timeout=360)
     if denied:
-        need(res.returncode and 'team5-release-in-progress' in res.stderr, 'admission not enforced')
+        need(res.returncode and 'team5-release-in-progress/' + denied in res.stderr,
+             'admission not enforced for ' + denied)
     else:
         need(not res.returncode, 'remote command failed: ' + ' '.join(args[:3]))
     return res.stdout
@@ -62,34 +65,19 @@ def get(*args):
     return json.loads(kube('get', *args, '-o', 'json'))
 
 
-def swap(expected, new):
-    cm = get('configmap', LOCK)
-    need(cm['data']['owner'] == expected, 'deployment lock busy or ownership lost')
-    patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': cm['metadata']['resourceVersion']},
-             {'op': 'test', 'path': '/data/owner', 'value': expected},
-             {'op': 'replace', 'path': '/data/owner', 'value': new}]
-    kube('patch', 'configmap', LOCK, '--type=json', '-p', json.dumps(patch))
+def swap(scopes, expected, new):
+    cm = get('configmap', release_lock.NAME)
+    patch = release_lock.change_owners(cm, scopes, expected, new)
+    kube('patch', 'configmap', release_lock.NAME, '--type=json', '-p', json.dumps(patch))
 
 
-def idle():
-    jobs = get('jobs')['items']
-    need(not stream_guard.active(jobs), 'protected job active')
-    tasks = get('pods', '-l', 'app=airflow-task')['items']
-    need(all(p['status']['phase'] in ('Succeeded', 'Failed') for p in tasks), 'Airflow task active')
-    status = kube('exec', '-i', 'deployment/airflow', '-c', 'scheduler', '--', 'python', '-B', '-',
-                  body=(HERE / 'retraining_guard.py').read_text(encoding='utf8'))
-    need(status.strip() == 'IDLE', 'training busy')
-
-
-def admission(owner):
-    need(get('configmap', LOCK)['data']['owner'] == owner, 'lock lost')
-    for kind in ['Job', 'Pod']:
-        pod = dict(restartPolicy='Never', containers=[{'name': 'check', 'image': 'example.invalid/test'}])
-        body = dict(kind=kind, apiVersion='v1' if kind == 'Pod' else 'batch/v1',
-                    metadata=dict(name='team5-lock-test-' + owner, labels={'app': 'airflow-task'}),
-                    spec=pod if kind == 'Pod' else {'template': {'spec': pod}})
-        kube('create', '--dry-run=server', '-f', '-', body=json.dumps(body), denied=True)
-    idle()
+def admission(owner, scopes):
+    release_lock.check_owners(get('configmap', release_lock.NAME), scopes, owner)
+    for scope in scopes:
+        if scope in release_lock.PROBES:
+            body = release_lock.dry_run_request(scope, owner)
+            kube('create', '--dry-run=server', '-f', '-', body=json.dumps(body), denied=scope)
+    policy_checks.check_lock_activity(sys.modules[__name__], scopes)
 
 
 def containers(pod):
@@ -133,7 +121,8 @@ def inspect_deploy(name, app, expected, *, desired=None):
          'rollout not ready')
     images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
-    policy = CONTAINER_POLICY.get(app)
+    # The companion recovery watcher has its own container and image contract.
+    policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
     if policy:
         policy_images(app, images, expected, desired)
     elif expected:
@@ -241,13 +230,12 @@ def snapshot(app, current, ops):
 def stream_proof(app, folder):
     name, names = release.WORKLOADS[app][0]
     old = json.loads((folder / (app + '.baseline')).read_bytes())
-    current = json.loads(kube('exec', '-i', 'deployment/'+name, '-c', names[0], '--', 'python3', '-B', '-', app,
-                              body=(HERE / 'stream_probe.py').read_text(encoding='utf8')))
+    current = policy_checks.stream_state(sys.modules[__name__], app, name, names[0])
     need(current == old, 'stream progressed or changed; manual compatibility review required')
 
 
 def restore(app, record, owner, folder, revision):
-    admission(owner)
+    admission(owner, release_lock.scopes_for((app,)))
     if app not in SAFE:
         # Explicit, per-application compatibility decision for this exact revision pair.
         approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
@@ -266,6 +254,17 @@ def restore(app, record, owner, folder, revision):
          and spec['source'] in (record['target'], record['source'])
          and current['status']['history'][-1]['revision'] in (revision, record['revision']),
          'concurrent operation or configuration drift')
+    if app in worker_drain.WORKERS:
+        cd = sys.modules[__name__]
+        worker_drain.wait(cd, folder, app)
+        fresh = json.loads(remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
+        need(fresh['metadata']['uid'] == current['metadata']['uid']
+             and fresh['spec'] == spec and not fresh.get('operation')
+             and not fresh['metadata'].get('deletionTimestamp')
+             and fresh['status']['history'][-1] == current['status']['history'][-1],
+             'application changed during recovery drain')
+        current = fresh
+        worker_drain.verify(cd, folder, app)
     args = ('argocd', 'app')
     if spec['source'] != record['source']:
         patch = [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': current['metadata']['resourceVersion']},
@@ -295,21 +294,34 @@ def hook(folder, action, app, work):
     item = plan['applications'][app]
     need(item['action'] in ('sync', 'guarded'), 'unexpected app')
     record = folder / (app + '.json')
-    if action in ('start', 'pre-sync'):
-        admission(folder.name)
+    if action in ('drain', 'start', 'pre-sync'):
+        admission(folder.name, release_lock.scopes_for((app,)))
         need(record.is_file(), 'snapshot required')
     operator_cd.legacy_guard(sys.modules[__name__], app)
     if action == 'pre-sync':
         need(app in operator_cd.LEGACY, 'unexpected pre-sync target')
         return
+    cd = sys.modules[__name__]
     if action == 'save':
+        if app in worker_drain.WORKERS:
+            spec = policy_checks.rendered(cd, app, plan['commit'])
+            worker_drain.check_spec(spec)
+            need(spec['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 90,
+                 'worker termination grace is too short')
         value = snapshot(app, json.loads((work / (app + '.json')).read_bytes()),
                          json.loads((work / (app + '.patch')).read_bytes()))
         record.write_text(json.dumps(value), encoding='utf8')
         if app in release.PENDING:
             (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
             audit(app, 'checkpoint-before', positions=json.loads((work / (app + '.baseline')).read_bytes())['positions'])
+    elif action == 'drain':
+        need(app in worker_drain.WORKERS, 'unexpected drain target')
+        worker_drain.wait(cd, folder, app)
     elif action == 'start':
+        policy_checks.enforce(cd, plan, app=app)
+        worker = {'frontend': 'cart-worker', 'backend': 'conversion-request-worker'}.get(app, app)
+        if worker in worker_drain.WORKERS and plan['applications'].get(worker, {}).get('action') == 'sync':
+            worker_drain.verify(cd, folder, worker)
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
@@ -327,23 +339,51 @@ def hook(folder, action, app, work):
         raise ValueError('unknown hook')
 
 
-def apply(candidate, folder, revision, operator=None):
+def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failure=None):
     owner = folder.name
-    swap('', owner)
-    unlock = True
+    selected, _ = deployment_policy.targets(plan)
+    scopes = release_lock.scopes_for(selected)
     try:
-        admission(owner)
+        swap(scopes, '', owner)
+    except release_lock.Busy as exc:
+        audit('batch', 'lock-busy', scopes=scopes, reason=str(exc))
+        raise policy_checks.Deferred('another deployment owns a required scope') from exc
+    retained = set()
+    unsafe_workers = set()
+    preflight_failure = None
+    try:
+        audit('batch', 'locked', owner=owner, scopes=scopes)
+        admission(owner, scopes)
         cd = sys.modules[__name__]
-        records = {app: operator_cd.baseline(cd, app, item) for app, item in (operator or {}).items()}
+        if gitops is not None:
+            return gitops()
+        operator = plan.get('suspended_operator', {})
+        records = {app: operator_cd.baseline(cd, app, item) for app, item in operator.items()}
         subprocess.run(['sh', str(HERE / 'deploy-image.sh'), '--release', str(candidate)],
                        check=True, env=dict(os.environ, CD_RECORD=str(folder)))
-        if records:
-            operator_cd.deploy(cd, folder, revision, records)
+        for app, record in records.items():
+            policy_checks.enforce(cd, plan, app=app)
+            operator_cd.deploy(cd, folder, revision, {app: record})
     except BaseException as failure:
-        audit('batch', 'failed', reason=type(failure).__name__)
+        if (folder/'gitops-attempt').exists():
+            from gitops_main import Recovered
+            if isinstance(failure, Recovered):
+                raise
+            retained.update(scopes)
+            unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
+            audit('batch', 'manual-recovery', reason='verify GitOps main and Argo CD before unlocking')
+            raise RuntimeError('GitOps outcome requires review') from failure
         journal = folder / 'journal'
+        deferred = isinstance(failure, policy_checks.Deferred) or (
+            isinstance(failure, subprocess.CalledProcessError) and failure.returncode == 75)
+        if deferred and not journal.exists():
+            raise policy_checks.Deferred('activity detected before first change') from failure
+        audit('batch', 'failed', reason=type(failure).__name__)
+        if gitops is not None and isinstance(failure, Exception) and not journal.exists():
+            preflight_failure = type(failure).__name__
         if journal.exists():
-            unlock = False
+            retained.update(scopes)
+            unsafe_workers = worker_drain.WORKERS.keys() & selected.keys()
             failed = []
             for app in reversed(journal.read_text().splitlines()):
                 try:
@@ -355,32 +395,49 @@ def apply(candidate, folder, revision, operator=None):
                 except Exception as exc:
                     failed.append(app)
                     audit(app, 'manual-recovery', reason=str(exc) if type(exc) is RuntimeError else type(exc).__name__)
-            unlock = not failed
+            retained = set(release_lock.scopes_for(failed))
+            unsafe_workers.intersection_update(failed)
+        if isinstance(failure, policy_checks.Deferred):
+            raise RuntimeError('activity detected after deployment started') from failure
         raise
     finally:
-        if unlock:
-            swap(owner, '')
-        else:
-            audit('batch', 'lock-retained', owner=owner)
+        left_drained = worker_drain.cleanup(sys.modules[__name__], folder, unsafe_workers)
+        retained.update(release_lock.scopes_for(left_drained))
+        if retained:
+            audit('batch', 'lock-retained', owner=owner, scopes=sorted(retained))
+        clear = tuple(scope for scope in scopes if scope not in retained)
+        if clear:
+            swap(clear, owner, '')
+        if left_drained:
+            raise RuntimeError('worker drain cleanup requires manual recovery')
+        # Only a confirmed, clean failure may release the pending ticket.
+        # Any exception during drain cleanup or unlock skips this transition.
+        if preflight_failure and not retained and on_preflight_failure is not None:
+            on_preflight_failure(preflight_failure)
 
 
 def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
-    queue = subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate, '--action', 'queue'],
-                                    text=True).split()
-    operator = None
-    if os.getenv('CD_SPARK_PROFILE') == 'operator':
-        plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
-        need(plan['commit'] == queue[0], 'candidate changed')
-        operator = plan.get('suspended_operator')
-    if len(queue) < 2 and not operator:
-        audit('batch', 'nothing-to-deploy')
-        return
+    token = os.environ.pop('GITOPS_TOKEN', None)
+    plan = json.loads(subprocess.check_output([sys.executable, str(HERE/'release.py'), candidate]))
     with tempfile.TemporaryDirectory() as path:
         folder = Path(path) / uuid.uuid4().hex
         folder.mkdir()
-        audit('batch', 'candidate', revision=queue[0], owner=folder.name)
-        apply(candidate, folder, queue[0], operator)
+        audit('batch', 'candidate', revision=plan['commit'], owner=folder.name)
+        if os.getenv('CD_GITOPS_ENABLED') == 'true':
+            import gitops_main
+            need(token and os.getenv('CD_SPARK_PROFILE') == 'spark-nov-full', 'invalid GitOps settings')
+            return gitops_main.prepare(sys.modules[__name__], folder, plan, token)
+        decision = policy_checks.enforce(sys.modules[__name__], plan)
+        if decision == 'SKIP':
+            audit('batch', 'nothing-to-deploy')
+            return
+        if os.getenv('CD_MANAGE_PENDING') == 'true':
+            import pending_cd
+            pending_cd.success.require_mount()
+            pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
+        apply(candidate, folder, plan['commit'], plan)
+        audit('batch', 'release-complete')
 
 
 if __name__ == '__main__':
@@ -390,6 +447,9 @@ if __name__ == '__main__':
         else:
             action, app, work = sys.argv[1:]
             hook(Path(os.environ['CD_RECORD']), action, app, Path(work))
+    except policy_checks.Deferred as exc:
+        audit('batch', 'deferred', reason=str(exc))
+        sys.exit(75)
     except Exception as exc:
         reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         audit('batch', 'error', reason=reason)
