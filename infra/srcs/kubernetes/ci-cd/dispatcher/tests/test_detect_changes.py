@@ -31,6 +31,25 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(any(result["ci"].values()))
         self.assertFalse(any(result["cd_candidates"].values()))
 
+    def test_release_tools_only_select_checks(self):
+        for path, group in (
+            (K8S + "ci-cd/argocd/config-review/Jenkinsfile", "argocd"),
+            (K8S + "ci-cd/argocd/container-policy.json", "argocd"),
+            ("infra/srcs/support/stream-release/compose.yaml", "data-pipeline"),
+            ("infra/srcs/support/stream-release/verify_resume.py", "data-pipeline"),
+        ):
+            with self.subTest(path=path):
+                result = self.select(path)
+                self.assertEqual(result["ci"]["checks"], [group])
+                self.assertFalse(result["ci"]["builds"])
+                self.assertFalse(any(result["cd_candidates"].values()))
+
+        result = self.select("web/Dockerfile", "infra/srcs/support/stream-release/verify_resume.py")
+        self.assertEqual(result["ci"]["builds"], {"frontend": "web"})
+        unknown = detector.plan(["infra/srcs/support/stream-release/unknown.py"], RULES)
+        self.assertTrue(unknown["review_required"])
+        self.assertFalse(any(unknown["cd_candidates"].values()))
+
     def test_operational_checks_do_not_create_images(self):
         result = self.select(".gitignore", "mlops/checks/check_airflow.py",
                              "mlops/checks/test_replay_dag.py", "data-pipeline/data09/test_collector.py",

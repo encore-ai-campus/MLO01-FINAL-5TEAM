@@ -240,13 +240,20 @@ checks:
     - infra/test/live_decision_test.py
   argocd:
     - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
+    - infra/srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile
+    - infra/srcs/kubernetes/ci-cd/argocd/container-policy.json
     - infra/srcs/kubernetes/ci-cd/argocd/pending/
     - infra/srcs/kubernetes/ci-cd/argocd/*.sh
     - infra/srcs/kubernetes/ci-cd/argocd/*.py
     - infra/srcs/kubernetes/ci-cd/argocd/.gitattributes
   configuration: [infra/srcs/kubernetes/ci-cd/config/, infra/srcs/kubernetes/onprem/pipeline-config.yaml, infra/srcs/kubernetes/onprem/redis-consumer-run.yaml]
   spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
-  data-pipeline: [data-pipeline/requirements*.txt, data-pipeline/experiments/, data-pipeline/scripts/feedback_backup/]
+  data-pipeline:
+    - data-pipeline/requirements*.txt
+    - data-pipeline/experiments/
+    - data-pipeline/scripts/feedback_backup/
+    - infra/srcs/support/stream-release/compose.yaml
+    - infra/srcs/support/stream-release/verify_resume.py
   dispatcher: [infra/srcs/kubernetes/ci-cd/dispatcher/]
   build: [infra/srcs/kubernetes/ci-cd/build/]
   monitoring:

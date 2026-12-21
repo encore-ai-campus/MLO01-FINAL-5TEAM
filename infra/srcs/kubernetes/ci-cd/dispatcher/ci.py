@@ -66,7 +66,7 @@ def reuse_receipts(plan, carry):
     return result
 
 
-def prepare(repo, base, head, full=False, carry=None):
+def prepare(repo, base, head, full=False, carry=None, unpublished=None):
     from detect_changes import detect, load_rules
     if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
         raise ValueError('Use the full checkout and previous successful commit IDs')
@@ -76,7 +76,17 @@ def prepare(repo, base, head, full=False, carry=None):
     rules = load_rules()
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
-    plan = detect(repo, base or None, head, rules, full=full, carry=carry)
+    # Combine targets, not receipts. The detector rechecks optional targets against HEAD.
+    requested = carry
+    if unpublished:
+        images = {role: set(names) for role, names in (carry or {}).get('images', {}).items()}
+        for target, item in unpublished.items():
+            images.setdefault(item['role'], set()).add(target)
+        requested = dict(images={role: sorted(names) for role, names in images.items()},
+                         manifests=(carry or {}).get('manifests', []))
+    plan = detect(repo, base or None, head, rules, full=full, carry=requested)
+    if unpublished:
+        plan['resumed_publications'] = unpublished
     plan['full'] = full
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):
@@ -86,6 +96,11 @@ def prepare(repo, base, head, full=False, carry=None):
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
     if carry is not None:
         plan['reused'] = reuse_receipts(plan, carry)
+        # A deferred role needs a fresh check and publication, even on a CD retry.
+        pending = {item['role'] for item in (unpublished or {}).values()}
+        for job, role in plan['ci']['builds'].items():
+            if role in pending:
+                plan['reused'].pop(job, None)
     return plan
 
 
@@ -288,6 +303,7 @@ def main():
     parser.add_argument('--base')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--carry', type=Path)
+    parser.add_argument('--resume-unpublished', action='store_true')
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
@@ -304,7 +320,12 @@ def main():
         parser.error('--head is required for plan and collect')
     if args.action == 'plan':
         carry = read_carry(args.carry) if args.carry is not None else None
-        plan = prepare(ROOT, args.base, args.head, args.full, carry)
+        unpublished = {}
+        if args.resume_unpublished:
+            import success
+            success.require_mount()
+            unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
+        plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished)
         reused = plan.get('reused', {})
         apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
         plan['model_pair'] = model_pair(plan['tags'], apps=apps)

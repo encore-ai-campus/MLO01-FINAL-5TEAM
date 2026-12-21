@@ -1,4 +1,6 @@
 """Exercise the dispatcher offline, including a stand-in for the Docker CLI."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +14,9 @@ import yaml
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import checks
 import ci
+import success
 from checks import validate_files
 
 SHA = '1234567890' * 4
@@ -51,8 +55,8 @@ class PlanTools(unittest.TestCase):
         self.assertLess(cd.index('discord_approval.py" verify'), cd.rindex('ci.py check-controls'))
         self.assertLess(cd.rindex('ci.py check-controls'), cd.index('withCredentials(bindings)'))
         config = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        self.assertEqual(config.count('ci.py check-controls'), 1)
         self.assertLess(config.index('ci.py check-controls'), config.index('team5-gitops-main-write'))
-
 
     def test_cutover_rejects_overrides_and_unsafe_policy(self):
         original = (ci.ROOT / ci.CONTROL_FILES[0]).read_bytes()
@@ -80,6 +84,52 @@ class PlanTools(unittest.TestCase):
                 entry.write_bytes(original.replace(before, after, 1))
                 with self.assertRaisesRegex(ValueError, 'Unsafe'):
                     ci.validate_cutover(checkout)
+
+    def test_client_checksum_before_execution(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'platform', 'linux'), \
+                patch('checks.platform.machine', return_value='x86_64'), \
+                patch('checks.subprocess.run') as download:
+            binary = Path(folder) / 'kubectl'
+            binary.write_bytes(b'corrupt')
+            with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+                checks.install_kubectl(folder)
+            download.assert_called_once()
+            command = download.call_args.args[0]
+            self.assertEqual(command[-1], f'https://dl.k8s.io/release/{checks.KUBECTL_VERSION}/bin/linux/amd64/kubectl')
+            self.assertEqual(command[command.index('--output') + 1], binary)
+            binary.write_bytes(b'fixture')
+            with patch.dict(checks.KUBECTL_SHA256, amd64=hashlib.sha256(b'fixture').hexdigest()):
+                checks.install_kubectl(folder)
+            if os.name == 'posix':
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
+
+    def test_manifest_only_prepares_client_but_empty_plan_does_not(self):
+        plan = {'ci': {'checks': [], 'validate_manifests': []}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py', '--install-kubectl']), patch.dict(os.environ), \
+                patch.object(Path, 'read_text', side_effect=lambda **kw: json.dumps(plan)), \
+                patch('checks.install_kubectl') as install, patch('checks.shutil.which') as which, \
+                patch('checks.subprocess.run') as execute, patch('checks.run_suites') as suites:
+            checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
+            plan['ci']['validate_manifests'] = ['frontend']
+            which.return_value = '/tools/kubectl'
+            checks.main()
+            install.assert_called_once()
+            which.assert_called_once_with('kubectl', path=install.call_args.args[0])
+            self.assertEqual(os.environ['PATH'].split(os.pathsep)[0], install.call_args.args[0])
+            execute.assert_called_once_with(['/tools/kubectl', 'version', '--client'], check=True)
+            suites.assert_called_once_with(set())
+
+    def test_missing_local_client_fails_before_suites_without_download(self):
+        plan = {'ci': {'checks': ['frontend']}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py']), patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value=None), patch('checks.install_kubectl') as install, \
+                patch('checks.run_suites') as suites:
+            with self.assertRaisesRegex(SystemExit, 'kubectl not found'):
+                checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
 
 
 class Plans(unittest.TestCase):
@@ -221,6 +271,70 @@ class Plans(unittest.TestCase):
         self.assertEqual(release['commit'], head)
         self.assertEqual(release['images']['api']['targets'], ['backend'])
         self.assertEqual(release['images']['web']['image'], f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}')
+
+    def test_two_check_only_builds_resume_at_latest_head_then_clear_after_publication(self):
+        ledger = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(ledger)
+        first = self.commit('web/store/cart.py')
+        second = self.commit('web/recommendation_api/main.py')
+        head = self.commit('mlops/replay_training.py')
+        for number, before, rev in [(1, self.base, first), (2, first, second)]:
+            self.git('checkout', '--detach', rev)
+            plan = ci.prepare(self.repo, before, rev)
+            self.assertEqual(len(plan['tags']), 1)
+            (root / 'plan.json').write_text(json.dumps(plan), encoding='utf8')
+            with patch.object(success, 'ROOT', root), patch.object(success, 'OUT', root), \
+                    patch.object(success, 'require_mount'), patch.object(sys, 'argv', ['success.py', 'ci-defer']), \
+                    patch.dict(os.environ, CI_REVISION=rev, BUILD_NUMBER=str(number)):
+                success.main()
+            self.assertFalse((root / 'candidate.json').exists())
+            self.assertFalse((root / 'ci-success.json').exists())
+        pending = json.loads((root / 'ci-unpublished.json').read_bytes())
+        self.assertEqual(set(pending), {'frontend', 'cart-worker', 'backend'})
+        self.assertEqual(success.read(root / 'success.json', 'ci')['services'], {})
+        self.assertFalse(success.undeployed(root, root / 'cd', head, set())['images'])
+        self.git('checkout', '--detach', head)
+        out = root / 'new'
+        with patch.object(ci, 'ROOT', self.repo), patch.object(ci, 'OUT', out), \
+                patch.object(success, 'ROOT', root), patch.object(success, 'require_mount') as mount, \
+                patch.object(sys, 'argv', ['ci.py', 'plan', '--base', second, '--head', head, '--resume-unpublished']):
+            ci.main()
+            mount.assert_called_once_with()
+        resumed = json.loads((out / 'plan.json').read_bytes())
+        self.assertEqual(resumed['resumed_publications'], pending)
+        self.assertEqual(set(resumed['tags']), {'frontend', 'backend', 'ml'})
+        self.assertEqual(set(resumed['ci']['checks']), {'frontend', 'backend', 'ml'})
+        self.assertEqual(set(resumed['model_pair']), {'backend', 'ml'})
+        self.assertEqual(resumed['tags']['frontend'], f'{ci.REPO}:web-sha-{head[:7]}')
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            ci.candidate(resumed, {'frontend': DIGEST}, True)
+        self.assertEqual(success.read(root / 'success.json', 'ci')['unpublished'], pending)
+        candidate = ci.candidate(resumed, dict.fromkeys(resumed['tags'], DIGEST), True)
+        data = success.update(root, 'ci', 3, success.published(candidate))
+        self.assertEqual(data['unpublished'], {})
+        self.assertTrue(all(item['commit'] == head for item in data['services'].values()))
+        self.assertEqual(ci.prepare(self.repo, head, head, unpublished=data['unpublished'])['tags'], {})
+
+    def test_publication_backlog_on_unchanged_source_preserves_carry_and_review(self):
+        pending = {'frontend': dict(role='web', commit=self.base, build=1)}
+        head = self.commit('docs/next.md')
+        carry = dict(commit=head, images={'api': ['backend'], 'web': ['frontend']}, manifests=[],
+                     published={role: f'{ci.REPO}:{role}-sha-{head[:7]}@{DIGEST}' for role in ('api', 'web')})
+        for base in (self.base, head):
+            result = ci.prepare(self.repo, base, head, carry=carry, unpublished=pending)
+            self.assertEqual(result['ci']['builds'], {'backend': 'api', 'frontend': 'web'})
+            self.assertEqual(result['reused'], {'backend': carry['published']['api']})
+        invalid = {'feedback-bronze-1216': dict(role='spark-stream', commit=self.base, build=1)}
+        with self.assertRaisesRegex(ValueError, 'Pending image targets'):
+            ci.prepare(self.repo, self.base, head, unpublished=invalid)
+        unknown = self.commit('unexpected.file')
+        for base in (head, None):
+            result = ci.prepare(self.repo, base, unknown, unpublished=pending)
+            self.assertTrue(result['review_required'])
+            with self.assertRaisesRegex(ValueError, 'review-only'):
+                ci.candidate(result, {}, True)
+            with self.assertRaisesRegex(ValueError, 'normal plan'):
+                success.deferred_images(result, unknown)
 
 
     def test_carried_roles_are_built_again_on_a_new_commit_and_same_commit_receipts_are_reused(self):
@@ -394,6 +508,7 @@ class Plans(unittest.TestCase):
             self.assertNotIn('argocd-', text)
             self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
         self.assertEqual(text.count('checkout scm'), 1)
+        self.assertEqual(text.count('checks.py --install-kubectl'), 1)
         self.assertIn('GIT_PREVIOUS_SUCCESSFUL_COMMIT', text)
         self.assertIn("mode == 'normal'", text)
         self.assertIn("revision.GIT_BRANCH == 'origin/dev'", text)
