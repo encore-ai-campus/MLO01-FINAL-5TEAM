@@ -168,9 +168,14 @@ sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci
 ### 11-12 전체 검사와 게시 경계
 
 - 여러 그룹은 [배치 에이전트](batch-agent.yaml) 하나에서 실행한다. 단일 그룹은 기존 전용 에이전트를 유지한다.
-  Docker 데이터는 파드 수명 동안만 유지하며 이미지 tar를 Jenkins 컨트롤러로 전송하지 않는다.
-- 배치 에이전트의 Docker 컨테이너는 임시 저장소 12Gi를 요청하고 36Gi로 제한한다.
-  Docker 데이터 emptyDir 한도는 32Gi다. 이미지·캐시·테스트 의존성·작업 공간을 포함한 실제 최대 사용량은 클러스터 적용 전 확인한다.
+  Docker 데이터는 [전용 로컬 PV·PVC](build-storage.yaml)에 유지하며 이미지 tar를 Jenkins 컨트롤러로 전송하지 않는다.
+- 전환 전에 k8s-04의 별도 60GB 디스크를 /mnt/jenkins-build에 영구 마운트한다. 재부팅 후에도 별도 장치의 UUID와 마운트가 일치하고 포맷 후 가용 공간이 50Gi 이상인지 확인한다.
+  마운트를 확인한 뒤에만 디스크 안에 docker-data 디렉터리와 빈 파일 docker-data/.team5-jenkins-build를 준비한다. 루트 파일시스템에 대체 경로를 만들지 않는다.
+- 관리자가 ci-cd 네임스페이스의 team5-jenkins-build PVC와 동명 PV가 Bound인지 확인한 뒤 에이전트를 전환한다.
+  PVC가 없으면 파드가 시작되지 않으며, 표식 파일이 없으면 Docker 시작을 거부한다. PV 노드 제약으로 k8s-04에만 배치된다.
+- 50Gi는 바인딩 기준이며 파일시스템 사용 상한이 아니다. Docker 컨테이너의 임시 저장소 요청 12Gi와 제한 36Gi는 그대로 두며 PVC 사용량과 별도로 관리한다.
+  Retain 정책으로 캐시가 남는다. ReadWriteOnce는 같은 노드의 복수 파드를 허용하므로 team5-ci 전용으로 사용하고 기존 파드 종료 전에는 다른 데몬이 열지 않도록 한다.
+  캐시 정리와 여유 공간 검사는 별도 작업이다. Docker 데이터는 성공 기록으로 사용하지 않고 매 실행마다 이미지 ID를 검증한다.
 - publish.sh의 필수 인자는 이미지 태그, 전체 커밋, 검사한 로컬 이미지 ID 순이다.
   선택 인자 --check-only는 로그인 전에 종료한다. 게시 시에도 같은 ID를 다시 확인한다.
   재사용 이미지는 기존 digest로 호환성을 검사하며 새로 게시하지 않는다.

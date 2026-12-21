@@ -801,9 +801,40 @@ class PublishTests(unittest.TestCase):
         pod = yaml.safe_load((HERE / 'batch-agent.yaml').read_bytes())['spec']
         self.assertFalse(pod['automountServiceAccountToken'])
         self.assertEqual([v['name'] for v in pod['volumes']], ['docker-data'])
-        self.assertIn('emptyDir', pod['volumes'][0])
+        self.assertEqual(pod['volumes'][0], {
+            'name': 'docker-data',
+            'persistentVolumeClaim': {'claimName': 'team5-jenkins-build'},
+        })
         self.assertIn("pods[kind]", job)
         self.assertEqual(job.count("'dispatcher/batch-agent'"), 2)
+
+    def test_batch_storage_binding(self):
+        pv, pvc = yaml.safe_load_all((HERE / 'build-storage.yaml').read_bytes())
+        pod = yaml.safe_load((HERE / 'batch-agent.yaml').read_bytes())['spec']
+        self.assertEqual([pv['kind'], pvc['kind']], ['PersistentVolume', 'PersistentVolumeClaim'])
+        claim = pod['volumes'][0]['persistentVolumeClaim']['claimName']
+        self.assertEqual(pvc['metadata'], {'namespace': 'ci-cd', 'name': claim})
+        self.assertEqual(pv['spec']['claimRef'], pvc['metadata'])
+        self.assertEqual(pvc['spec']['volumeName'], pv['metadata']['name'])
+        for spec in (pv['spec'], pvc['spec']):
+            self.assertEqual(spec['storageClassName'], '')
+            self.assertEqual(spec['volumeMode'], 'Filesystem')
+            self.assertEqual(spec['accessModes'], ['ReadWriteOnce'])
+        self.assertEqual(pv['spec']['capacity'], {'storage': '50Gi'})
+        self.assertEqual(pvc['spec']['resources']['requests'], pv['spec']['capacity'])
+        self.assertEqual(pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
+        self.assertEqual(pv['spec']['local']['path'], '/mnt/jenkins-build/docker-data')
+        terms = pv['spec']['nodeAffinity']['required']['nodeSelectorTerms']
+        self.assertEqual(terms, [{'matchExpressions': [
+            {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['k8s-04']},
+        ]}])
+        docker = next(c for c in pod['containers'] if c['name'] == 'docker')
+        self.assertEqual(docker['volumeMounts'], [{'name': 'docker-data', 'mountPath': '/var/lib/docker'}])
+        self.assertFalse(any(c.get('volumeMounts') for c in pod['containers'] if c['name'] != 'docker'))
+        start = docker['args'][0]
+        self.assertLess(start.index('exit 1'), start.index('exec dockerd-entrypoint.sh'))
+        self.assertIn('/var/lib/docker/.team5-jenkins-build', start)
+        self.assertIn('disableConcurrentBuilds()', (HERE / 'Jenkinsfile').read_text(encoding='utf-8'))
 
     def test_full_batch_receipts_and_success_ledger(self):
         paths = {'infra/srcs/kubernetes/feedback/deployment.yaml'}
