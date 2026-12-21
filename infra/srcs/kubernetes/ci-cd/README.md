@@ -268,6 +268,27 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
+## 프론트·백엔드 환경변수 충돌 검사 (11-28)
+
+Jenkins CD는 frontend와 backend의 배포 잠금 전과 변경 직전에 같은 정책을 실행한다.
+기존 CD는 배포 커밋, GitOps 이미지 배포는 기준 main 커밋, 설정 배포는 승인된 제안 커밋을
+Argo CD에서 렌더링한다. 같은 응답에서 Deployment, HPA, ConfigMap을 가져와 default 네임스페이스의
+현재 Deployment 파드 템플릿과 대조한다.
+
+- 일반 컨테이너와 초기화 컨테이너를 구분하고 이름이 같은 컨테이너끼리 비교한다.
+  `envFrom.configMapRef`는 생성된 ConfigMap 이름과 접두사를 적용한 키를 사용한다.
+  `valueFrom.configMapKeyRef`는 컨테이너 안의 환경변수 이름을 사용한다.
+- 운영 또는 렌더링 결과의 `env`에 해당 이름의 직접 지정값이 있으면 `unsafe:config_env_clear`로
+  배포를 차단한다. 빈 값이나 현재 설정과 같은 값도 이후 변경을 가릴 수 있다.
+  ConfigMap을 정상 참조하는 `valueFrom`과 무관한 환경변수는 충돌로 세지 않는다.
+- `envFrom` 대상 ConfigMap을 렌더링 결과에서 식별할 수 없거나 Deployment 조회가 실패하면
+  `unknown:config_env_clear`로 차단한다. 충돌 시 `.ci-results/deployment.jsonl`의
+  `config-env-conflict` 이벤트에서 앱, 리비전, 출처(live 또는 rendered), 컨테이너, 변수명,
+  ConfigMap 이름·키와 참조 방식을 확인한다. 환경변수 값은 기록하지 않는다.
+- 직접 지정값과 Argo CD의 Kustomize 패치를 확인하고 관리 원본을 정리한 뒤 재검사한다.
+  검사 자체는 설정을 삭제하거나 파드를 재시작하지 않는다. Jenkins를 거치지 않는
+  Argo CD 자체 자동 동기화는 이 검사로 차단되지 않는다.
+
 ## Airflow 실행별 설정 사전 검사 (11-16-7)
 
 Jenkins CD의 rollout.py와 설정 배포의 config_release.py는 공통 policy_checks.enforce를 사용한다.

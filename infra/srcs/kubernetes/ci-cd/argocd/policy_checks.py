@@ -64,9 +64,19 @@ def capacity(nodes, allocations, pod):
     return any(cpu >= need[0] and memory >= need[1] for cpu, memory in free.values())
 
 
-def rendered(cd, app, revision):
-    docs = [doc for doc in yaml.safe_load_all(cd.remote('argocd', 'app', 'manifests', app, '--revision', revision))
-            if doc and doc['metadata']['name'] == app and doc['metadata'].get('namespace', 'default') == 'default']
+def deployment_and_maps(cd, app, revision):
+    raw = cd.remote('argocd', 'app', 'manifests', app, '--revision', revision)
+    docs, maps = [], {}
+    for doc in yaml.safe_load_all(raw):
+        if not doc or doc['metadata'].get('namespace', 'default') != 'default':
+            continue
+        name = doc['metadata']['name']
+        if name == app:
+            docs.append(doc)
+        if doc['kind'] == 'ConfigMap':
+            if name in maps:
+                raise ValueError('ambiguous rendered ConfigMap')
+            maps[name] = set(doc.get('data', {}))
     spec, = [doc['spec'] for doc in docs if doc['kind'] == 'Deployment']
     if app in ('frontend', 'backend'):
         hpa, = [doc['spec'] for doc in docs if doc['kind'] == 'HorizontalPodAutoscaler']
@@ -74,7 +84,41 @@ def rendered(cd, app, revision):
         if ('replicas' in spec or hpa['minReplicas'] < 2 or target['kind'] != 'Deployment'
                 or target['name'] != app):
             raise ValueError('unsafe HPA or replica override')
-    return spec
+    return spec, maps
+
+
+def rendered(cd, app, revision):
+    return deployment_and_maps(cd, app, revision)[0]
+
+
+def config_env_conflicts(desired, live, maps):
+    """Compare names only. A matching literal would still mask the next ConfigMap change."""
+    conflicts = []
+    for group in ('containers', 'initContainers'):
+        current = {c['name']: c for c in live.get(group, [])}
+        if group == 'containers' and not current:
+            raise ValueError('missing live containers')
+        for container in desired.get(group, []):
+            name = container['name']
+            managed = {}
+            for source in container.get('envFrom', []):
+                if 'configMapRef' in source:
+                    cm = source['configMapRef']['name']
+                    for key in maps[cm]:
+                        managed[source.get('prefix', '') + key] = (cm, key, 'envFrom')
+            for env in container.get('env', []):
+                ref = env.get('valueFrom', {}).get('configMapKeyRef')
+                if ref:
+                    managed[env['name']] = (ref['name'], ref['key'], 'configMapKeyRef')
+            for origin, item in (('live', current.get(name, {})), ('rendered', container)):
+                for env in item.get('env', []):
+                    variable = env['name']
+                    # Kubernetes may omit value entirely for a literal empty string.
+                    if variable in managed and ('value' in env or not env.get('valueFrom')):
+                        cm, key, via = managed[variable]
+                        conflicts.append(dict(origin=origin, container=name, variable=variable,
+                                              configmap=cm, key=key, via=via))
+    return conflicts
 
 
 def rolling(spec):
@@ -86,7 +130,10 @@ def rolling(spec):
 
 def web(cd, app, revision):
     live = cd.get('deployment', app)
-    desired = rendered(cd, app, revision)
+    desired, maps = deployment_and_maps(cd, app, revision)
+    conflicts = config_env_conflicts(desired['template']['spec'], live['spec']['template']['spec'], maps)
+    if conflicts:
+        cd.audit(app, 'config-env-conflict', revision=revision, conflicts=conflicts)
     nodes = json.loads(cd.remote('kubectl', 'get', 'nodes', '-o', 'json'))['items']
     # Only resource requests leave the control plane. No Pod specs or environment values.
     columns = ('NODE:.spec.nodeName,CPU:.spec.containers[*].resources.requests.cpu,'
@@ -94,7 +141,8 @@ def web(cd, app, revision):
                'IRAM:.spec.initContainers[*].resources.requests.memory,OC:.spec.overhead.cpu,OM:.spec.overhead.memory')
     allocations = cd.remote('kubectl', 'get', 'pods', '-A', '--field-selector=status.phase!=Succeeded,status.phase!=Failed',
                             '--no-headers', '-o', 'custom-columns=' + columns)
-    return dict(rolling_safe=rolling(desired) and desired.get('minReadySeconds', 0) >= 10
+    return dict(config_env_clear=not conflicts,
+                rolling_safe=rolling(desired) and desired.get('minReadySeconds', 0) >= 10
                 and desired['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 60,
                 two_ready=min(live['status']['readyReplicas'], live['status']['availableReplicas']) >= 2,
                 surge_capacity=capacity(nodes, allocations, desired['template']['spec']))
