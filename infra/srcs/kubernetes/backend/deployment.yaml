@@ -55,13 +55,13 @@ spec:
           envFrom:
             - secretRef:
                 name: backend-env
+            # The legacy Argo patch sets the same ID explicitly until cutover.
+            - configMapRef:
+                name: backend-runtime
           env:
             - name: REC_HOME_EXPLORATION_ENABLED
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
-            - name: REC_FALLBACK_LIVE_RUN_ID
-              valueFrom:
-                configMapKeyRef: {name: backend-runtime, key: REC_FALLBACK_LIVE_RUN_ID, optional: true}
             - name: CONVERSION_BUNDLE_BUCKET
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
