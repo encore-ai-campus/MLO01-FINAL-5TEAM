@@ -65,6 +65,7 @@ pipeline {
                         error('Only manual or SCM config jobs may publish.')
                     }
                     int status
+                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls'
                     withCredentials([
                         string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'),
                         sshUserPrivateKey(credentialsId: 'argocd-deploy', usernameVariable: 'ARGO_SSH_USER',

@@ -160,6 +160,21 @@ pipeline {
                                     }
                                 }
                                 archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+                                // Keep the registered ticket waiting. Both fresh and timer builds
+                                // must check the current checkout before approval or credentials.
+                                if (applying && env.CD_GITOPS_ENABLED == 'true') {
+                                    int review = sh(returnStatus: true, script:
+                                        'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls')
+                                    if (review == 3) {
+                                        notifyRun = false
+                                        currentBuild.description = '배포 대기 · Argo CD 설정 검토 필요'
+                                        echo 'Review gitops-main.yaml and release-lock.yaml before setting CD_ARGOCD_REVIEWED_SHA256.'
+                                        return
+                                    }
+                                    if (review != 0) {
+                                        error('Argo CD 설정 파일 검증 실패')
+                                    }
+                                }
                                 candidateReady = true
                             }
                         }
@@ -227,6 +242,7 @@ pipeline {
                                     if (!autoRecheck || env.CD_DISCORD_APPROVAL_ENABLED != 'true') {
                                         error('GitOps requires Discord approval and pending rechecks.')
                                     }
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls'
                                     bindings.add(string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'))
                                 }
                                 withCredentials(bindings) {

@@ -35,7 +35,7 @@ pipeline {
             agent {
                 kubernetes {
                     cloud 'onprem'
-                    yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/plan-ledger-agent.yaml'
                 }
             }
             steps {
@@ -45,6 +45,7 @@ pipeline {
                         revision.GIT_URL == 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git'
                     env.CI_REVISION = revision.GIT_COMMIT
                     env.CI_BASE = revision.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: ''
+                    env.CI_RESUME_PUBLICATION = trusted && env.CI_PUBLISH_ENABLED == 'true' ? 'true' : 'false'
                     echo "CI ${env.CI_BASE ?: 'bootstrap'} -> ${env.CI_REVISION}"
                     if (params.CD_CARRY_JSON) {
                         def causes = currentBuild.getBuildCauses()
@@ -86,6 +87,7 @@ pipeline {
                             set -- --head "$CI_REVISION" --base "${CI_BASE:-}"
                             if [ "${FULL_REBUILD:-false}" = true ]; then set -- "$@" --full; fi
                             if [ -n "${CD_CARRY_JSON:-}" ]; then set -- "$@" --carry .cd-carry.json; fi
+                            if [ "$CI_RESUME_PUBLICATION" = true ]; then set -- "$@" --resume-unpublished; fi
                             if [ "${CD_GITOPS_ENABLED:-false}" = true ]; then set -- "$@" --gitops-root .ci-gitops; fi
                             "$py" -B "$dispatch/ci.py" plan "$@"
                             "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
@@ -298,12 +300,21 @@ pipeline {
                     if (mode == 'unmapped') {
                         error('Unclassified paths. Check plan.json and update services.yaml before publishing.')
                     }
-                    if (publish) {
+                    if (publish || (trusted && mode == 'normal' && builds)) {
                         podTemplate(cloud: 'onprem', yaml: pods['dispatcher/ci-success-agent']) {
                             node(POD_LABEL) {
                                 unstash 'source'
                                 sh 'tar -xf .ci-source.tar'
                                 unstash 'plan'
+                                if (!publish) {
+                                    lastStep = '미게시 서비스 저장'
+                                    container('python') {
+                                        sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py ci-defer'
+                                    }
+                                    archiveArtifacts artifacts: '.ci-results/ci-unpublished.json', fingerprint: true
+                                    candidateState = '검사 완료 · 이미지 게시 대기'
+                                    return
+                                }
                                 for (target in builds) {
                                     unstash "digest-${target}"
                                 }
