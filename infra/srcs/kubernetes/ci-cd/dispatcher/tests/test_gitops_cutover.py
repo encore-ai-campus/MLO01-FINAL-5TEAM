@@ -1,5 +1,7 @@
 """Exercise the manual GitOps handover with synthetic snapshots only."""
 import base64
+import json
+from unittest.mock import patch
 from copy import deepcopy
 from pathlib import Path
 import subprocess
@@ -26,6 +28,89 @@ class Cutover(unittest.TestCase):
         app['status'] = dict(health={'status': 'Healthy'}, sync=dict(
             status='Synced', revision=self.rev, comparedTo={'source': deepcopy(app['spec']['source'])}))
         return app
+
+    def comparison(self, app, container):
+        pod = dict(containers=[dict(name=container, image='image@sha256:' + 'a'*64)])
+        deployment = dict(kind='Deployment', metadata=dict(name=app), spec=dict(template=dict(spec=pod)))
+        return dict(kind='List', items=[deployment]), pod
+
+    def test_runtime_migration_keeps_values_and_blocks_temporary_flags(self):
+        live, pod = self.comparison('frontend', 'django')
+        data = dict(SCREEN_BEHAVIOR_SCOPE='live', REC_HOME_EXPLORATION_ENABLED='0')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='old'), data=data))
+        pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='old'))]
+        rendered = deepcopy(live['items'])
+        rendered[1]['metadata']['name'] = 'new'
+        container = rendered[0]['spec']['template']['spec']['containers'][0]
+        container.pop('envFrom')
+        container['env'] = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='new', key=k))) for k in data]
+        self.assertEqual(cutover.compare('frontend', live, rendered), [])
+        data['SCREEN_BEHAVIOR_SCOPE'] = 'auto'
+        pod['containers'][0]['env'] = [dict(name='REC_HOME_EXPLORATION_ENABLED', value='1')]
+        self.assertEqual(cutover.compare('frontend', live, rendered),
+                         ['django.env.REC_HOME_EXPLORATION_ENABLED', 'django.env.SCREEN_BEHAVIOR_SCOPE'])
+        with self.assertRaises(KeyError):
+            cutover.compare('frontend', live, rendered[:1])
+
+    def test_backend_override_and_secret_redaction(self):
+        live, pod = self.comparison('backend', 'fastapi')
+        item = pod['containers'][0]
+        item['env'] = [dict(name='REC_HOME_EXPLORATION_ENABLED', value='0'),
+                       dict(name='REC_FALLBACK_LIVE_RUN_ID', value='private-fixture')]
+        rendered = deepcopy(live['items'])
+        item['env'][1]['value'] = 'other-fixture'
+        self.assertEqual(cutover.compare('backend', live, rendered), ['fastapi.env.REC_FALLBACK_LIVE_RUN_ID'])
+        with self.assertRaises(ValueError):
+            cutover.compare('backend', live, rendered + [dict(kind='Secret')])
+        with self.assertRaises(ValueError):
+            cutover.compare('backend', live, rendered * 2)
+
+    def test_feedback_preserves_storage_and_image(self):
+        live, pod = self.comparison('feedback-bronze-1216', 'feedback')
+        pod['volumes'] = [dict(name='state', persistentVolumeClaim=dict(claimName='state'))]
+        rendered = deepcopy(live['items'])
+        pod['volumes'].clear()
+        pod['containers'][0].update(image='other', args=['changed'])
+        self.assertEqual(cutover.compare('feedback-bronze-1216', live, rendered),
+                         ['feedback.args', 'feedback.image', 'persistent-volume'])
+
+    def test_airflow_projections_and_output(self):
+        live, pod = self.comparison('airflow', 'scheduler')
+        sources = [dict(configMap=dict(name=k)) for k in ('airflow-dag', 'airflow-managed-dags')]
+        pod['volumes'] = [dict(name='dags', projected=dict(sources=sources))]
+        pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='airflow-config'))]
+        for key in ('airflow-config', 'airflow-worker-release', 'airflow-executor', 'airflow-managed-dags'):
+            live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={'fixture': 'ok'}))
+        live['items'][2]['data'].update(image='fixture', gitCommit=self.rev)
+        live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] = '/opt/airflow/shared/retraining'
+        rendered = deepcopy(live['items'])
+        for key in ('airflow-training', 'airflow-dag'):
+            live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={}))
+        for key in ('.airflowignore', 'training-worker-283.yaml',
+                    'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
+            live['items'][-1]['data'][key] = 'present'
+        self.assertEqual(cutover.compare('airflow', live, rendered), [])
+        live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] += '/test'
+        live['items'][3]['data'].clear()
+        self.assertEqual(cutover.compare('airflow', live, rendered),
+                         ['airflow.projection.airflow-executor', 'scheduler.env.ML_RETRAINING_OUTPUT_ROOT'])
+
+    def test_cli_cannot_skip_comparison(self):
+        for action in ('reconcile', 'enable'):
+            with patch('sys.argv', ['tool', action, '--app', 'frontend']), patch('sys.stderr'), \
+                    patch.object(cutover, 'operation') as operation, self.assertRaises(SystemExit) as err:
+                cutover.main()
+            self.assertEqual(err.exception.code, 2)
+            operation.assert_not_called()
+        live, pod = self.comparison('cloudflared', 'cloudflared')
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / filename for filename in ('live', 'rendered')]
+            files[0].write_text(json.dumps(live))
+            pod['containers'][0]['image'] = 'mutable'
+            files[1].write_text(yaml.safe_dump(live['items'][0]))
+            args = ['tool', 'enable', '--app', 'cloudflared', '--live', str(files[0]), '--rendered', str(files[1])]
+            with patch('sys.argv', args), self.assertRaisesRegex(ValueError, 'cloudflared.image'):
+                cutover.main()
 
     def test_repository_generator(self):
         spec = cutover.repository()

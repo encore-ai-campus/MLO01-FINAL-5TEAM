@@ -254,10 +254,54 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
    같은 digest라도 태그에 digest를 추가하면 Pod 템플릿이 바뀌어 재시작할 수 있다.
 4. **자동 동기화 검토**. 수동 비교 단계가 적용된 뒤 동일 GitOps main의 전체 SHA와 비교 원본,
    Synced 및 Healthy를 확인한다. 차이가 있으면 자동으로 동기화하지 않고 별도 변경 절차를 따른다.
-   `apps | python -B "$tool" enable --app cloudflared --repo <(repo_status) --revision "$reviewed_sha"`는
-   해당 앱의 자동 동기화만 켜는 패치를 출력한다. 기존 UID와 resourceVersion이 바뀌면 다시 검토한다.
+   `apps | python -B "$tool" enable --app cloudflared --repo <(repo_status) --revision "$reviewed_sha" --live <(live_inputs cloudflared) --rendered <(rendered cloudflared)`는
+   해당 앱의 자동 동기화만 켜는 패치를 출력한다. 아래 설정 대조 절의 두 입력 함수를 먼저 준비한다. 기존 UID와 resourceVersion이 바뀌면 다시 검토한다.
    적용 직전에 main SHA와 활동 상태를 다시 확인한다. 이 도구는 main을 잠그거나 작업 안전 검사를 대신하지 않는다.
    적용 후 해당 앱의 실제 상태와 서비스 응답을 확인한 뒤 다음 앱으로 넘어간다.
+
+### 기존 5개 앱 전환 전 설정 대조 (#379-14-4)
+
+`compare`는 Deployment와 해당 ConfigMap만 입력받는다. Secret 값과 전체 네임스페이스 덤프는 사용하지 않는다.
+`frontend`, `backend`, `cloudflared`, `feedback-bronze-1216`, `airflow`의 `reconcile`과 `enable`은
+이 비교를 다시 수행한다. 아래 함수는 앞 절의 `tool` 및 검토한 GitOps 커밋의 깨끗한 작업 폴더 `gitops`를 사용한다.
+`reviewed_sha`는 현재 원격 main과 대조한다. 비교 중 main이 바뀌면 다시 시작한다.
+
+```bash
+live_inputs() {
+  local app=$1 dep refs
+  dep=$(kubectl -n default get deployment "$app" -o json) || return 1
+  refs=$(jq -r '.spec.template.spec | (.containers + (.initContainers // []))[] |
+    (.envFrom[]?.configMapRef.name, .env[]?.valueFrom.configMapKeyRef.name) | select(.)' <<<"$dep") || return 1
+  {
+    printf '%s\n' "$dep"
+    if [ "$app" = airflow ]; then
+      refs="$refs airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
+    fi
+    for ref in $(printf '%s\n' $refs | sort -u); do
+      kubectl -n default get configmap "$ref" --ignore-not-found -o json
+    done
+  } | jq -s '{kind:"List",items:.}'
+}
+rendered() {
+  local path=$1
+  [ "$path" != feedback-bronze-1216 ] || path=feedback
+  [ "$(git -C "$gitops" rev-parse HEAD)" = "$reviewed_sha" ] &&
+    [ -z "$(git -C "$gitops" status --porcelain)" ] &&
+    kubectl kustomize "$gitops/apps/$path"
+}
+app=frontend
+python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
+```
+
+- 같은 값으로 envFrom에서 configMapKeyRef로 이동해도 비교할 수 있다. 직접 지정한 env가 우선한다.
+  Secret 내부 값이나 실행 중 프로세스 환경, HTTP 응답, 체크포인트의 실제 데이터는 이 검사로 확인할 수 없다.
+- #258 시험 중에는 차이를 유지한다. 종료 승인 후 API 탐색, Django 탐색과 화면 모드 순으로 원복한 뒤 다시 비교한다.
+  기존 ConfigMap을 참조하는 파드와 ReplicaSet을 확인하기 전에는 삭제하지 않는다.
+- Airflow는 리허설 출력 경로를 상시 경로와 구분하고 기존 학습 이미지·커밋 및 #283 입력을 보존한다.
+  DAG와 실행기 투영 변경만 남았으면 수동 고정 SHA 비교안을 생성할 수 있다. 실제 반영은 작업 유휴와 DAG 검토 후 별도 승인한다.
+  자동 동기화 활성화 전에는 투영까지 일치해야 한다.
+- 피드백은 이미지, 명령, 인자, 환경변수, 마운트, PVC를 비교한다. 실제 교체 전 실행 ID·체크포인트를 별도 검증한다.
+  비교 통과는 배포 승인이 아니다. 이 명령은 운영 설정이나 GitOps 파일을 변경하지 않는다.
 
 ### 기존 앱의 재정의 충돌 처리 (#379-10-1)
 
@@ -279,7 +323,7 @@ GitOps 커밋을 묶은 `review_sha256`은 검토 대상을 식별한다. 이 �
 실제 차이와 영향을 검토하고 승인받은 해시만 다음 단계에 사용한다. 자동으로 이어 붙이지 않는다.
 
 ```bash
-apps | python -B "$tool" reconcile --app "$app" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256"
+apps | python -B "$tool" reconcile --app "$app" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
 
 출력은 UID·resourceVersion 검사를 거쳐 앱 spec을 한 번에 교체하는 JSON 패치다. 기존 dev 원본에서
