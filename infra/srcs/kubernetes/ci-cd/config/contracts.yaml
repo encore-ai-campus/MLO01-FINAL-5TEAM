@@ -18,8 +18,8 @@ groups:
       file: frontend/deployment.yaml
       container: django
       config:
-        frontend-runtime: [RECOMMENDATION_API_HOST, DATA06_INTEREST_STORAGE_FORMAT, SCREEN_BEHAVIOR_SCOPE,
-                           REC_HOME_EXPLORATION_ENABLED]
+        frontend-runtime: [RECOMMENDATION_API_HOST, DATA06_INTEREST_STORAGE_FORMAT]
+      configFrom: [frontend-runtime]
       secretFrom: frontend-env
       mounts: [recommendation-token]
     cart-worker:
@@ -34,8 +34,7 @@ groups:
       config:
         backend-runtime: [CONVERSION_BUNDLE_BUCKET, CONVERSION_CURRENT_KEY, CONVERSION_S3_ENDPOINT_URL,
                           CONVERSION_BUNDLE_REFRESH_SECONDS, REC_LEGACY_SELECTION_MODEL_VERSION,
-                          REC_RANKING_SELECTION_FILE, REC_RANKING_SELECTION_SHA256,
-                          REC_HOME_EXPLORATION_ENABLED]
+                          REC_RANKING_SELECTION_FILE, REC_RANKING_SELECTION_SHA256]
       configFrom: [backend-runtime]
       secretFrom: backend-env
       mounts: [recommendation-token]

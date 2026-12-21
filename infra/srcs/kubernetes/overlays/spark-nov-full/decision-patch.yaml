@@ -60,7 +60,7 @@ spec:
             - --conf
             - spark.kubernetes.executor.podTemplateFile=/opt/decision-fast/executor.yaml
             - --conf
-            - spark.executor.memoryOverhead=3g
+            - spark.executor.memoryOverhead=1536m
             - --driver-memory
             - 3g
             - --executor-memory
