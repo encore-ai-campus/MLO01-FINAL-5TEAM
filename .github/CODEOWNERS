@@ -14,6 +14,8 @@
 /libs/ @Ducks-Lee
 /scripts/ @Ducks-Lee
 /verification/ @Ducks-Lee
+/docs/ @Ducks-Lee
+/README.md @Ducks-Lee
 
 # 따로 정한 파일: 아래 extra는 추천 API 이미지(web/recommendation_api/Dockerfile)가 복사해 서빙에 쓰는 파일이다.
 /ml/conversion_model/models/logistic/model.py @escapedaily99 @1ritaron8
