@@ -395,9 +395,10 @@ class AssignmentTests(unittest.TestCase):
 
 
 class ConversionRequestWorkerTests(unittest.TestCase):
-    def _background_worker(self):
+    def _background_worker(self, reader=None):
         consumer = FakeConsumer({0: 10}, {0: (0, 10)})
-        reader = FakeConsumer({}, {0: (0, 15)})
+        if reader is None:
+            reader = FakeConsumer({}, {0: (0, 15)})
         reader.close = lambda: None
         worker = ConversionRequestWorker(consumer, FakeProducer(), ScriptedApi({}),
                                          _make_args(), watermark_consumer=reader)
@@ -416,9 +417,8 @@ class ConversionRequestWorkerTests(unittest.TestCase):
         self.fail('Background watermark sample did not arrive')
 
     def test_background_slow_lookup_does_not_block_metrics_and_recovers_after_failure(self):
-        worker, reader = self._background_worker()
+        reader = FakeConsumer({}, {0: (0, 15)})
         entered, release = Event(), Event()
-        self.addCleanup(release.set)
         observed_timeouts = []
 
         def delayed(part, timeout):
@@ -431,22 +431,30 @@ class ConversionRequestWorkerTests(unittest.TestCase):
             return reader.watermarks[part.partition]
 
         reader.get_watermark_offsets = delayed
+        # Install the slow lookup before assignment starts the reader thread.
+        worker, _ = self._background_worker(reader)
+        self.addCleanup(release.set)
         self.assertTrue(entered.wait(2))
         started = monotonic()
         worker.update_metrics()
         self.assertLess(monotonic() - started, 0.1)
         self.assertEqual(worker.partitions[0].lag_available, 1)
+        self.assertEqual(worker.partitions[0].high, 10)
         release.set()
-        self._wait_sample(worker, lambda sample: sample[2] >= started)
+        # The sample timestamp is the lookup start, which precedes entered.set().
+        self._wait_sample(worker, lambda sample: sample[1] == (0, 15))
         worker.update_metrics()
+        self.assertEqual(worker.partitions[0].high, 15)
         self.assertEqual(worker.partitions[0].lag_available, 1)
         self.assertTrue(all(value == 2.0 for value in observed_timeouts))
 
         reader.watermark_error = KafkaException('broker unavailable')
+        worker.watermarks.wake.set()
         self._wait_sample(worker, lambda sample: sample[1] is None)
         worker.update_metrics()
         self.assertEqual(worker.partitions[0].lag_available, 0)
         reader.watermark_error = None
+        worker.watermarks.wake.set()
         self._wait_sample(worker, lambda sample: sample[1] == (0, 15))
         worker.update_metrics()
         self.assertEqual(worker.partitions[0].lag_available, 1)
