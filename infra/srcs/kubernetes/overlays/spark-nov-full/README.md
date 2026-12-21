@@ -16,7 +16,7 @@
 
 [Dockerfile](Dockerfile)은 현재 배포된 spark-stream-sha-38d0e69를 다이제스트로 고정한다. [decision.patch](decision.patch)는 이 이미지의 두 파일을 LF로 정규화한 뒤 현재 파드 파일로 만드는 빌드용 차이다. 최신 dev 소스에 적용하지 않는다. 파일 해시가 바뀌면 빌드가 실패한다. 이 이미지는 현재 실행 재현용이므로 다음 버전으로 올릴 때는 새 기반 이미지에서 두 파일과 검증값을 다시 비교한다.
 
-[실행기 템플릿](executor.yaml)은 기존 워커 선호와 실행기 간 분산 규칙을 유지한다. 코드 덮어쓰기용 volumeMount와 volume을 제거했으므로 템플릿 자체 해시는 이전과 다르다. [판정 옵션](decision-patch.yaml)은 현재의 두 checkpointFileManagerClass, 실행기 템플릿, 배치 크기, 메모리와 초기 오프셋 참조를 유지한다. 드라이버 1500m/4Gi, 실행기 두 개는 각각 1500m/7Gi 요청이다. 공통 spark-streaming-resources는 변경하지 않는다.
+[실행기 템플릿](executor.yaml)은 기존 워커 선호와 실행기 간 분산 규칙을 유지한다. 코드 덮어쓰기용 volumeMount와 volume을 제거했으므로 템플릿 자체 해시는 이전과 다르다. [판정 옵션](decision-patch.yaml)은 현재의 두 checkpointFileManagerClass, 실행기 템플릿, 배치 크기, 메모리와 초기 오프셋 참조를 유지한다. 드라이버 1500m/4Gi, 실행기 두 개는 각각 CPU 1500m와 메모리 5632Mi를 요청한다. 메모리 5632Mi는 JVM 힙 4Gi와 오버헤드 1536Mi의 합이다. 공통 spark-streaming-resources는 변경하지 않는다.
 
 ## 배포 전 확인
 

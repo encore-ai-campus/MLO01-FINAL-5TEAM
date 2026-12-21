@@ -64,6 +64,60 @@ def run_checks():
 
 @unittest.skipUnless(find_spec('pyspark') and find_spec('delta'), 'Run in the team Spark/Delta image')
 class InlineMetadataTests(unittest.TestCase):
+    def test_first_valid_owner_and_expiry_after_restore(self):
+        from unittest.mock import Mock
+        from pyspark.sql import Row
+        from spark_decision import EventOwners
+
+        def map_state():
+            data = {}
+            state = Mock()
+            state.getValue.side_effect = data.get
+            state.updateValue.side_effect = data.__setitem__
+            state.keys.side_effect = data.keys
+            state.removeKey.side_effect = data.pop
+            return state
+
+        owners, expiries = map_state(), map_state()
+        clock = Mock()
+        clock.get.return_value = None
+        handle = Mock()
+        handle.getMapState.side_effect = lambda name, *_: {
+            'event_owners': owners, 'owner_expiries': expiries,
+        }[name]
+        handle.getValueState.return_value = clock
+        start, ttl = 1572566400000, 10800000
+
+        def event(group, offset, elapsed=0, rejection=None):
+            return Row(event={'event_id': 'A', 'replay_time_utc': None},
+                       event_ms=start + elapsed, broker_ms=start + offset,
+                       partition=offset % 2, offset=offset, decision_group=group,
+                       input_rejection=rejection, cross_key_duplicate=False)
+
+        processor = EventOwners(ttl)
+        processor.init(handle)
+        output = processor.handleInputRows((0,), iter([
+            event('bad', 0, rejection='invalid'), event('first', 1),
+            event('other', 2), event('first', 3),
+        ]), None)
+        self.assertEqual(next(output).input_rejection, 'invalid')
+        self.assertFalse(next(output).cross_key_duplicate)
+        owners.getValue.assert_not_called()
+        expiries.getValue.assert_not_called()
+        expiries.keys.assert_not_called()
+        self.assertEqual([r.cross_key_duplicate for r in output], [True, False])
+
+        # Rebind the persisted states to a new processor at the next batch.
+        clock.update.assert_called_once_with((start,))
+        clock.get.return_value = clock.update.call_args.args[0]
+        restored = EventOwners(ttl)
+        restored.init(handle)
+        output = restored.handleInputRows((0,), iter([
+            event('other', 4, ttl - 1), event('other', 5, ttl), event('first', 6, ttl),
+        ]), None)
+        self.assertEqual([r.cross_key_duplicate for r in output], [True, False, True])
+        self.assertEqual(owners.getValue(('A',)), ('other', start + 2 * ttl))
+
     def test_processor_contract(self):
         self.assertTrue(run_checks()['passed'])
 

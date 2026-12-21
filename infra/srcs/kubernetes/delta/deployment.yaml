@@ -176,10 +176,10 @@ spec:
               value: /opt/hadoop/conf
           resources:
             requests:
-              cpu: 1500m
-              memory: 3Gi
+              cpu: 1250m
+              memory: 4Gi
             limits:
-              memory: 3Gi
+              memory: 5Gi
           ports:
             - name: driver-rpc
               containerPort: 7078
