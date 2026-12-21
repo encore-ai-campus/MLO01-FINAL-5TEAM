@@ -136,6 +136,10 @@ def check_pod(name, rule, pod, maps, secrets):
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
             if not optional or key in maps[cm]:
                 require(maps[cm].get(key, '').strip(), f'{name}: missing {cm}/{key}')
+    if name == 'backend':
+        key = 'REC_FALLBACK_LIVE_RUN_ID'
+        require(key not in env and maps['backend-runtime'].get(key, '').strip(),
+                f'{name}: {key} must come only from backend-runtime via envFrom')
     for key, (secret, field) in rule.get('secretKeys', {}).items():
         ref = env.get(key, {}).get('valueFrom', {}).get('secretKeyRef', {})
         require(ref.get('name') == secret and ref.get('key') == field and not ref.get('optional')
@@ -172,8 +176,11 @@ def check_pod(name, rule, pod, maps, secrets):
 
 
 def check_app(name, values, pod):
+    require(values['REC_HOME_EXPLORATION_ENABLED'] in ('0', '1'), f'{name}: bad exploration flag')
     if name == 'frontend':
         require(values['SCREEN_BEHAVIOR_SCOPE'] in ('auto', 'live'), 'bad SCREEN_BEHAVIOR_SCOPE')
+        require(values['REC_HOME_EXPLORATION_ENABLED'] == '0'
+                or values['SCREEN_BEHAVIOR_SCOPE'] == 'auto', 'frontend exploration requires replay scope auto')
         require(values['DATA06_INTEREST_STORAGE_FORMAT'] == 'compressed', 'frontend storage format')
         return
     require(values['CONVERSION_BUNDLE_REFRESH_SECONDS'].isdecimal()

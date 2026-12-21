@@ -64,6 +64,25 @@ POSTGRES_TARGET_SESSION_ATTRS=read-write
 
 [프론트 HPA](../../srcs/kubernetes/frontend/hpa.yaml)는 Metrics Server의 CPU 지표를 사용해 파드를 2~3개로 조절합니다. 평균 사용률 목표는 CPU 요청량(Envoy 포함 파드당 400m)의 60%입니다. 배포한 네임스페이스에서 `kubectl -n "$NS" get hpa frontend -w`로 측정값과 복제 수를 확인합니다.
 
+## 홈 추천 10번째 자리 탐색과 일 배치 인기 목록
+
+프론트(Django·`copy-static`)와 백엔드(FastAPI)는 #361·#362·#363을 포함한 `94cecde`의 게시 이미지를 digest로 고정한다. 기본 배포 설정은 양쪽의 `REC_HOME_EXPLORATION_ENABLED=0`과 프론트의 `SCREEN_BEHAVIOR_SCOPE=live`다. 프론트와 백엔드의 Kustomize `configMapGenerator.literals`에서 환경별 값을 관리한다.
+
+| 적용 대상 | 설정 |
+| --- | --- |
+| Django | 탐색 연동 검증을 할 재생 환경에서 `SCREEN_BEHAVIOR_SCOPE=auto`, `REC_HOME_EXPLORATION_ENABLED=1`을 설정한다. `REDIS_URL`은 해당 실행의 `rec:clock:current`를 가진 Redis DB 0을 가리킨다. |
+| FastAPI | Django 전체가 새 설정으로 Ready가 된 뒤 `REC_HOME_EXPLORATION_ENABLED=1`을 설정한다. `REC_FEATURE_REDIS_URL`이 같은 재생 DB 0을 읽을 수 있어야 한다. |
+| FastAPI의 재생 없이 시작하는 환경 | 게시를 확인한 실행 ID를 `REC_FALLBACK_LIVE_RUN_ID=<실행 ID>`로 백엔드 literals에 추가한다. 기본 설정에는 키가 없다. 재생 중에는 요청의 재생 실행 ID로 명세를 조회한다. |
+
+배포 승인 후 두 앱에 새 이미지가 반영됐는지 확인한다. #363에서 로그인 쿠키 이름이 바뀌므로 프론트 롤링 교체 중 구버전·신버전이 섞이는 시간을 고려해 점검 시간을 잡는다. 탐색을 활성화할 때는 먼저 Django 전 복제본의 롤아웃과 설정을 확인하고 FastAPI에서 마지막으로 켠다. 탐색을 끌 때는 FastAPI에서 먼저 끄고 Django 설정을 되돌린다. Argo CD 관리 환경에서는 승인된 Git 변경과 동기화 순서로 각 단계를 진행한다.
+
+1. 형식 3 수신과 `bronze_feedback`의 `is_exploration` 열, 60초 집계기가 준비됐는지 확인한다. Redis DB 0의 `rec:bandit:exploration:{run}:{model}`이 해당 재생 실행과 서빙 모델의 10번째 위치에 해당하는지 확인한다. 유효한 빈 집계도 쓸 수 있으며, 적격 후보는 11개 이상이어야 한다. [집계 계약과 대조 도구](../../../data-pipeline/docs/EXPLORATION.md)
+2. 재생 시각이 진행 중인 상태에서 실제로 추첨된 10번째 카드를 한 번 노출하고 클릭한다. Kafka에서 두 이벤트가 형식 3이고 `is_exploration=true`인지, 클릭의 `impression_id`가 노출의 `log_id`와 일치하는지 확인한다. 일반 카드는 형식 2를 유지하는지 확인한다. Redis의 상품별 `[고유 노출 수, 클릭된 고유 노출 수]`가 노출 처리 후 `[+1, 0]`, 클릭 처리 후 누계 `[+1, +1]`인지 60초 갱신 경계 전후로 대조한다. 재생이 일시정지됐다면 재생 시각이 진행된 뒤 판정한다.
+3. 인기 목록은 Redis DB 0의 `rec:day-close:{run_id}:manifest`에서 실행 ID·게시 목록 버전·기준 시각을 확인한다. 추천 API가 쓰는 RustFS 추천 모델 버킷에서 명세가 가리키는 `popular.json`과 체크섬을 읽을 수 있어야 한다. 게시 후 실제 대체 추천 요청을 보내 HTTP 200과 상품 순서를 확인하고, FastAPI의 `fallback_publication_loaded` 로그에 나온 실행 ID·목록 버전·기준 시각을 Redis 명세와 대조한다. 기본 갱신 주기는 60초다.
+4. #363 회귀는 남아 있는 구버전 프론트가 없는 상태에서 확인한다. 로그인 만료 뒤 같은 브라우저의 익명 개인화와 클릭이 이어지고, 기존 탭의 행동 요청이 새 로그인으로 귀속되지 않는지 확인한다.
+
+[홈 탐색 및 발행](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/361) · [인기 목록 게시 연동](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/362) · [로그인 만료 처리](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/363)
+
 ## 장바구니 워커 배포
 
 [장바구니 워커](../../srcs/kubernetes/cart-worker/deployment.yaml)는 Django 이미지와 `frontend-env` Secret을 사용합니다. DB 마이그레이션을 마친 뒤 프론트와 같은 네임스페이스에서 `infra/` 기준으로 `kubectl -n "$NS" apply -f srcs/kubernetes/cart-worker/`를 실행합니다. 워커는 PostgreSQL에 커밋된 장바구니 행동을 Redis에 반영하며 프론트 복제 수와 독립적으로 실행됩니다.

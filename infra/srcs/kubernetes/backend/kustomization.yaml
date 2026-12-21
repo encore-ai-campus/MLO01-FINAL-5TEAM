@@ -13,6 +13,8 @@ resources:
 configMapGenerator:
   - name: backend-runtime
     literals:
+      - REC_HOME_EXPLORATION_ENABLED=0
+      - REC_FALLBACK_LIVE_RUN_ID=nov-full-20261212
       - CONVERSION_BUNDLE_BUCKET=team5-shop-test
       - CONVERSION_CURRENT_KEY=models/retraining/conversion_model/current.json
       - CONVERSION_S3_ENDPOINT_URL=http://192.168.0.83:9000
