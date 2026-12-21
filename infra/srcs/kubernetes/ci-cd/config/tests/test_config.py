@@ -302,14 +302,13 @@ class RenderTests(unittest.TestCase):
             pod = docs['Deployment/' + name]['spec']['template']['spec']
             app, = [c for c in pod['containers'] if c['name'] == container]
             env = {entry['name']: entry for entry in app['env']}
-            run_id = 'REC_FALLBACK_LIVE_RUN_ID'
-            if name == 'backend':
-                self.assertIn(run_id, config['data'])
-                self.assertNotIn(run_id, env)
-                self.assertIn({'configMapRef': {'name': config['metadata']['name']}}, app['envFrom'])
-            for key in expected:
-                if name == 'backend' and key == run_id:
-                    continue
+            mode = 'SCREEN_BEHAVIOR_SCOPE' if name == 'frontend' else 'REC_FALLBACK_LIVE_RUN_ID'
+            inherited = {'REC_HOME_EXPLORATION_ENABLED', mode}
+            self.assertEqual(app['envFrom'][-1], {'configMapRef': {'name': config['metadata']['name']}})
+            for key in inherited:
+                self.assertIn(key, config['data'])
+                self.assertNotIn(key, env)
+            for key in expected.keys() - inherited:
                 ref = env[key]['valueFrom']['configMapKeyRef']
                 self.assertEqual(ref['name'], config['metadata']['name'])
                 self.assertEqual(ref['key'], key)
