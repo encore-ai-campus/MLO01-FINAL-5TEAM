@@ -20,8 +20,10 @@
 
 | 구분 | 일반 Jenkins CI | 별도 격리 환경이 필요한 검사 |
 |---|---|---|
-| Django | DB 없는 화면·구매 정책·장바구니 재시도, 임시 PostgreSQL의 계정·카탈로그·가격·잠금·구매 중복 방지 | Redis를 쓰는 구매 재시도·장바구니 복원·재생 시계, PostgreSQL 두 대를 쓰는 장애 전환 |
-| FastAPI | 루프백 인증·추천·세션·과부하·지표, 모의 Redis 장애, 임시 PostgreSQL의 예측·피드백·쿠폰, 부하 결과 집계 | 전용 Redis와 DB를 쓰는 상품 상세, Kafka 구매 호환성, 관계 데이터가 준비된 PostgreSQL의 HTTP 전환, 실제 혼합 부하 |
+| Django | DB 없는 화면·구매 정책·장바구니 재시도, 임시 PostgreSQL의 계정·카탈로그·가격·잠금·구매 중복 방지, 임시 Redis를 쓰는 구매 재시도·장바구니 복원·재생 시계 | PostgreSQL 두 대를 쓰는 장애 전환 |
+| FastAPI | 루프백 인증·추천·세션·과부하·지표, 모의 Redis 장애, 임시 PostgreSQL의 예측·피드백·쿠폰, 임시 Redis와 PostgreSQL을 쓰는 상품 상세 추천, 부하 결과 집계 | Kafka 구매 호환성, 관계 데이터가 준비된 PostgreSQL의 HTTP 전환, 실제 혼합 부하 |
+
+[프론트 검사 파드](frontend/web-agent.yaml)와 [백엔드 검사 파드](backend/api-agent.yaml)는 각각 Redis를 `127.0.0.1:16379`에 띄운다. 각 파드 UID를 검사 클라이언트와 Redis의 연결 확인에 사용하며 별도 Jenkins 자격 증명이 필요하지 않다. 저장 파일과 AOF는 사용하지 않고 파드별 메모리 볼륨을 사용한다. 프론트는 구매 재시도·장바구니 복원·재생 시계에 DB 1·2·3을 각각 사용한다. 백엔드는 상품 상세 검사에 같은 파드의 PostgreSQL과 Redis DB 0을 사용한다. UID가 빠지거나 서비스가 준비되지 않으면 검사를 통과할 수 없다.
 
 여러 환경을 한 파일에서 다루면 필요한 클래스만 선택한다. 예를 들어 `test_load_probe_local.ProbeReportTests`는 측정 함수를 대체해 결과만 확인한다. `test_conversion_pg_failover`는 재시도 정책과 지정된 DB 시나리오만 실행하며, 전체 장애 전환 시험에는 PostgreSQL 두 대가 필요하다. 공용 서비스 주소를 시험용으로 지정하지 않는다.
 

@@ -68,6 +68,38 @@ class PlanTools(unittest.TestCase):
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
 
+    def test_web_api_disposable_redis_is_pod_local(self):
+        for service, agent, suites in (
+            ('frontend', 'web-agent.yaml', ('PurchaseRetryRepairTests', 'RestoreAtomicRedisTests',
+                                           'ReplayClockRedisIntegrationTests')),
+            ('backend', 'api-agent.yaml', ('DetailDatabaseTests',)),
+        ):
+            with self.subTest(service=service):
+                folder = HERE.parent / service
+                pod = yaml.safe_load((folder / agent).read_text(encoding='utf8'))['spec']
+                self.assertFalse(pod.get('hostNetwork'))
+                containers = {c['name']: c for c in pod['containers']}
+                cache = containers['redis']
+                self.assertRegex(cache['image'], r'^redis@sha256:[0-9a-f]{64}$')
+                self.assertEqual(cache['command'], ['redis-server'])
+                args = cache['args']
+                self.assertEqual(args[args.index('--bind') + 1], '127.0.0.1')
+                self.assertEqual(args[args.index('--requirepass') + 1], '$(REDISCLI_AUTH)')
+                self.assertEqual(args[args.index('--appendonly') + 1], 'no')
+                self.assertEqual(args[args.index('--save') + 1], '')
+                self.assertNotIn('ports', cache)
+                volumes = {v['name']: v for v in pod['volumes']}
+                self.assertEqual(volumes[cache['volumeMounts'][0]['name']]['emptyDir']['medium'], 'Memory')
+                for name, key in (('python', 'CI_REDIS_POD_UID'), ('redis', 'REDISCLI_AUTH')):
+                    env = next(v for v in containers[name]['env'] if v['name'] == key)
+                    self.assertEqual(env['valueFrom']['fieldRef']['fieldPath'], 'metadata.uid')
+                script = (folder / 'run-tests.sh').read_text(encoding='utf8')
+                port = args[args.index('--port') + 1]
+                self.assertIn('redis://:${CI_REDIS_POD_UID}@127.0.0.1:' + port, script)
+                self.assertIn('127.0.0.1 -p ' + port, cache['readinessProbe']['exec']['command'][-1])
+                for suite in suites:
+                    self.assertEqual(script.count(suite), 1)
+
     def test_disposable_redis_identity_required_before_fixtures(self):
         module = MagicMock()
         client = module.Redis.return_value.__enter__.return_value

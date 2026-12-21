@@ -22,6 +22,13 @@ py=.venv-storefront/bin/python
     store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests \
     store.test_screen_reflection
 
+case "${CI_REDIS_POD_UID:-}" in
+    ''|*[!a-f0-9-]*) echo 'Expected a disposable Redis pod UID' >&2; exit 1 ;;
+esac
+redis="redis://:${CI_REDIS_POD_UID}@127.0.0.1:16379"
+export DJANGO_REPAIR_REDIS_URL="$redis/1"
+export CART_RESTORE_TEST_REDIS_URL="$redis/2"
+export REPLAY_CLOCK_TEST_REDIS_URL="$redis/3"
 export POSTGRES_PORT=5432
 "$py" - <<'PY'
 import os
@@ -44,4 +51,6 @@ PY
     store.test_accounts store.test_catalog_cache \
     store.test_backend_repairs.CatalogCacheRepairTests store.test_backend_repairs.CartDatabaseRepairTests \
     store.test_product_display.ProductDisplayDatabaseTests store.test_product_display.DetailRecommendationProxyTests \
-    store.test_purchase_policy.PurchasePostgresIdempotencyTests store.test_projection_lock.ProjectionLockTests
+    store.test_purchase_policy.PurchasePostgresIdempotencyTests store.test_projection_lock.ProjectionLockTests \
+    store.test_backend_repairs.PurchaseRetryRepairTests store.test_projection_lock.RestoreAtomicRedisTests \
+    store.test_recommendations.ReplayClockRedisIntegrationTests
