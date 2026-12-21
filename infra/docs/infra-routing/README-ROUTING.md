@@ -214,25 +214,6 @@
 | [ansible/roles/redis/tasks/main.yml](../../srcs/ansible/roles/redis/tasks/main.yml) | [Redis 설치 태스크](ansible/roles/redis/tasks/main.yml.md) |
 | [ansible/roles/redis/templates/redis.conf.j2](../../srcs/ansible/roles/redis/templates/redis.conf.j2) | [단일 Redis 서버 설정](ansible/roles/redis/templates/redis.conf.j2.md) |
 
-## Kubernetes 클러스터와 컨트롤 플레인 Docker
-
-| 소스 | 문서 |
-|---|---|
-| [ansible/playbooks/kubernetes.yml](../../srcs/ansible/playbooks/kubernetes.yml) | [Kubernetes 클러스터 배포](ansible/playbooks/kubernetes.yml.md) |
-| [ansible/playbooks/kubernetes-node-monitor.yml](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml) | [Kubernetes 노드 장애 감지](ansible/playbooks/kubernetes-node-monitor.yml.md) |
-| [ansible/roles/kubernetes/defaults/main.yml](../../srcs/ansible/roles/kubernetes/defaults/main.yml) | [Kubernetes 기본 버전과 네트워크 대역](ansible/roles/kubernetes/defaults/main.yml.md) |
-| [ansible/roles/kubernetes/tasks/validate.yml](../../srcs/ansible/roles/kubernetes/tasks/validate.yml) | [대상 노드와 네트워크 대역 검사](ansible/roles/kubernetes/tasks/validate.yml.md) |
-| [ansible/roles/kubernetes/tasks/inspect.yml](../../srcs/ansible/roles/kubernetes/tasks/inspect.yml) | [기존 클러스터 식별](ansible/roles/kubernetes/tasks/inspect.yml.md) |
-| [ansible/roles/kubernetes/tasks/prepare.yml](../../srcs/ansible/roles/kubernetes/tasks/prepare.yml) | [Ubuntu 노드 공통 준비](ansible/roles/kubernetes/tasks/prepare.yml.md) |
-| [ansible/roles/kubernetes/tasks/docker.yml](../../srcs/ansible/roles/kubernetes/tasks/docker.yml) | [컨트롤 플레인의 Docker Engine](ansible/roles/kubernetes/tasks/docker.yml.md) |
-| [ansible/roles/kubernetes/templates/containerd.toml.j2](../../srcs/ansible/roles/kubernetes/templates/containerd.toml.j2) | [Kubernetes용 containerd 설정](ansible/roles/kubernetes/templates/containerd.toml.j2.md) |
-| [ansible/roles/kubernetes/tasks/controlplane.yml](../../srcs/ansible/roles/kubernetes/tasks/controlplane.yml) | [kubeadm 컨트롤 플레인 초기화](ansible/roles/kubernetes/tasks/controlplane.yml.md) |
-| [ansible/roles/kubernetes/tasks/calico.yml](../../srcs/ansible/roles/kubernetes/tasks/calico.yml) | [Calico 설치](ansible/roles/kubernetes/tasks/calico.yml.md) |
-| [ansible/roles/kubernetes/templates/calico-installation.yml.j2](../../srcs/ansible/roles/kubernetes/templates/calico-installation.yml.j2) | [Calico 네트워크 설정](ansible/roles/kubernetes/templates/calico-installation.yml.j2.md) |
-| [ansible/roles/kubernetes/tasks/workers.yml](../../srcs/ansible/roles/kubernetes/tasks/workers.yml) | [워커 가입](ansible/roles/kubernetes/tasks/workers.yml.md) |
-| [ansible/roles/kubernetes/tasks/verify.yml](../../srcs/ansible/roles/kubernetes/tasks/verify.yml) | [노드 Ready와 워커 할당량 확인](ansible/roles/kubernetes/tasks/verify.yml.md) |
-
-
 ## ansible/inventories
 
 | 소스·설정 | 라우팅 문서 |
@@ -494,6 +475,25 @@
 | [support/rustfs/fallback-publisher-policy.json](../../srcs/support/rustfs/fallback-publisher-policy.json) | [입력과 참조](support/rustfs/fallback-publisher-policy.json.md) |
 | [support/rustfs/rec-model-serving-policy.json](../../srcs/support/rustfs/rec-model-serving-policy.json) | [입력과 참조](support/rustfs/rec-model-serving-policy.json.md) |
 | [support/rustfs/team5-conversion-model-read.json](../../srcs/support/rustfs/team5-conversion-model-read.json) | [입력과 참조](support/rustfs/team5-conversion-model-read.json.md) |
+
+## Kubernetes 클러스터와 컨트롤 플레인 Docker
+
+| 소스 | 문서 |
+|---|---|
+| [ansible/playbooks/kubernetes.yml](../../srcs/ansible/playbooks/kubernetes.yml) | [Kubernetes 클러스터 배포](ansible/playbooks/kubernetes.yml.md) |
+| [ansible/playbooks/kubernetes-node-monitor.yml](../../srcs/ansible/playbooks/kubernetes-node-monitor.yml) | [Kubernetes 노드 장애 감지](ansible/playbooks/kubernetes-node-monitor.yml.md) |
+| [ansible/roles/kubernetes/defaults/main.yml](../../srcs/ansible/roles/kubernetes/defaults/main.yml) | [Kubernetes 기본 버전과 네트워크 대역](ansible/roles/kubernetes/defaults/main.yml.md) |
+| [ansible/roles/kubernetes/tasks/validate.yml](../../srcs/ansible/roles/kubernetes/tasks/validate.yml) | [대상 노드와 네트워크 대역 검사](ansible/roles/kubernetes/tasks/validate.yml.md) |
+| [ansible/roles/kubernetes/tasks/inspect.yml](../../srcs/ansible/roles/kubernetes/tasks/inspect.yml) | [기존 클러스터 식별](ansible/roles/kubernetes/tasks/inspect.yml.md) |
+| [ansible/roles/kubernetes/tasks/prepare.yml](../../srcs/ansible/roles/kubernetes/tasks/prepare.yml) | [Ubuntu 노드 공통 준비](ansible/roles/kubernetes/tasks/prepare.yml.md) |
+| [ansible/roles/kubernetes/tasks/docker.yml](../../srcs/ansible/roles/kubernetes/tasks/docker.yml) | [컨트롤 플레인의 Docker Engine](ansible/roles/kubernetes/tasks/docker.yml.md) |
+| [ansible/roles/kubernetes/templates/containerd.toml.j2](../../srcs/ansible/roles/kubernetes/templates/containerd.toml.j2) | [Kubernetes용 containerd 설정](ansible/roles/kubernetes/templates/containerd.toml.j2.md) |
+| [ansible/roles/kubernetes/tasks/controlplane.yml](../../srcs/ansible/roles/kubernetes/tasks/controlplane.yml) | [kubeadm 컨트롤 플레인 초기화](ansible/roles/kubernetes/tasks/controlplane.yml.md) |
+| [ansible/roles/kubernetes/tasks/calico.yml](../../srcs/ansible/roles/kubernetes/tasks/calico.yml) | [Calico 설치](ansible/roles/kubernetes/tasks/calico.yml.md) |
+| [ansible/roles/kubernetes/templates/calico-installation.yml.j2](../../srcs/ansible/roles/kubernetes/templates/calico-installation.yml.j2) | [Calico 네트워크 설정](ansible/roles/kubernetes/templates/calico-installation.yml.j2.md) |
+| [ansible/roles/kubernetes/tasks/workers.yml](../../srcs/ansible/roles/kubernetes/tasks/workers.yml) | [워커 가입](ansible/roles/kubernetes/tasks/workers.yml.md) |
+| [ansible/roles/kubernetes/tasks/verify.yml](../../srcs/ansible/roles/kubernetes/tasks/verify.yml) | [노드 Ready와 워커 할당량 확인](ansible/roles/kubernetes/tasks/verify.yml.md) |
+
 ### 홈 추천 탐색 배포 설정
 
 - [frontend/kustomization.yaml](kubernetes/frontend/kustomization.yaml.md)
