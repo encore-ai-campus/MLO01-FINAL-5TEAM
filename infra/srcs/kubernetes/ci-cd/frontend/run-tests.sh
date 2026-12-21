@@ -12,6 +12,7 @@ py=.venv-storefront/bin/python
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontCatalogViewTests \
     store.test_recommendations.ReplayClockSnapshotTests \
+    store.test_backend_repairs.RepairBoundariesTests \
     store.test_screen_events.ScreenViewTests store.test_screen_feedback.ScreenFeedbackTests \
     store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests \
     store.test_cart_and_deploy.CartAndDeployTests.test_web_session_cookie_attributes_and_db_outage_and_script_escape
