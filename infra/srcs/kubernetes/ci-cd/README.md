@@ -277,6 +277,26 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
+## 배포 이력이 비어 있는 웹 서비스의 복구 원본 (11-34)
+
+- 일반 배포 이력이 있으면 기존 검증을 그대로 적용한다. 이력이 있지만 원본이 다를 때는
+  마지막 동기화 기록으로 우회하지 않는다. 현재 `status.sync.revision`은 비교 기준으로만 사용한다.
+- 이력이 비었을 때 frontend, backend, cloudflared의 완료된 `Succeeded` 동기화만 검토한다.
+  `operationState.syncResult.revision`의 전체 커밋과 저장소·브랜치·경로를 확인한다.
+  일반적으로 동기화 결과가 `default`에서 `Synced`로 확인한 개별 ConfigMap만 허용한다.
+  실패·진행 중·모의 동기화와 여러 원본은 배제한다. Jenkins와 SSH 서버 양쪽에서 검사한다.
+- 최초 기준 예외는 엔코아 dev의 `058ed6fb2b11f3194eab878c088db807b635df12`에 한정한다.
+  이전 대조 기록과 같은 버전의 `frontend-runtime-49t96gmdft`, `frontend-envoy-97gt274cg9`,
+  `cloudflared-envoy-9hkgdcmtmh`는 해당 앱의 마지막 성공 커밋이 일치할 때만 개별 결과 누락을
+  허용한다. [복구 모듈](argocd/configmap_recovery.py)의 전체 SHA-256은 해당 커밋을 로컬에서
+  렌더링해 계산했다. 복구 시 다시 렌더링한 data·binaryData 해시까지 일치해야 한다.
+  이 예외는 GitOps main으로 이전되지 않는다. 설정값은 별도 파일로 저장하지 않는다.
+- `configmap-last-sync`는 복구 원본을 선택했다는 기록이다. 실제 생성과 재조회 성공은
+  `configmap-restored`로 구분한다. 원본을 확인할 수 없으면 11-30의 차단·경고 기준을 따른다.
+- #379 통합 시 `dispatcher/ci.py`의 `CONTROL_FILES`에 기존 두 파일과 함께
+  `infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml`을 포함해 검토 해시를 다시 계산한다.
+  해당 권한 파일을 서비스 자동 동기화 대상으로 등록하지 않는다. 기존 검토 해시를 재사용하지 않는다.
+
 ## 웹 ConfigMap 복구용 SSH와 권한 (11-33)
 
 승인된 CD의 frontend, backend, cloudflared 복구 검사에서만 기존 배포 키와 검증된 호스트 키를

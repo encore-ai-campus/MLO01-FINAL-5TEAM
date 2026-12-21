@@ -70,6 +70,62 @@ def source_ok(source, expected):
                     for p in options.get('patches', [])))
 
 
+# Verified dev rendering from the last successful frontend/cloudflared operation.
+# Store identities only. The server still fetches the object at the exact revision.
+BASELINE = '058ed6fb2b11f3194eab878c088db807b635df12'
+BASELINE_DIGESTS = {
+    'frontend': {
+        'frontend-runtime-49t96gmdft': 'b8cb925af492e515fb87a5f2866741b0b5bf4d28f36259ecdf07e4d4db0d4e04',
+        'frontend-envoy-97gt274cg9': '006b068b420cd5618ca6036b1da28600cfede31aea94d5a4b7c4a3bfaaaac97d',
+    },
+    'cloudflared': {
+        'cloudflared-envoy-9hkgdcmtmh': 'f9fdf5f5f9d6d6e0400acd60b7cc73e0a8f393580d9a6e13a8ff59840ea1871b',
+    },
+}
+
+
+def recovery_sources(app, status, expected):
+    """Newest first. None allows ordinary history, otherwise restrict names and hashes."""
+    rows = status.get('history') or []
+    revisions = {}
+    for row in reversed(rows):
+        rev = row.get('revision', '')
+        if re.fullmatch('[0-9a-f]{40}', rev) and source_ok(row.get('source', {}), expected):
+            revisions[rev] = None
+    if rows or app not in WEB:
+        return revisions
+
+    state = status.get('operationState') or {}
+    result = state.get('syncResult') or {}
+    sync = (state.get('operation') or {}).get('sync') or {}
+    rev = result.get('revision', '')
+    if (state.get('phase') != 'Succeeded' or not state.get('finishedAt')
+            or not re.fullmatch('[0-9a-f]{40}', rev) or sync.get('dryRun')
+            or result.get('sources') or result.get('revisions') or sync.get('sources')
+            or sync.get('revisions') or sync.get('manifests')
+            or sync.get('revision') not in (None, '', rev, expected['targetRevision'])):
+        return {}
+    sources = [item['source'] for item in (result, sync) if item.get('source')]
+    if any(not source_ok(source, expected) for source in sources):
+        return {}
+    pinned = (BASELINE_DIGESTS.get(app) if rev == BASELINE and expected['targetRevision'] == 'dev'
+              else None)
+    if pinned:
+        if sync.get('resources'):
+            return {}
+        if any(row.get('status') in ('SyncFailed', 'Pruned', 'PruneSkipped')
+               for row in result.get('resources') or []):
+            return {}
+        return {rev: pinned}
+    if not result.get('source'):
+        return {}
+    names = {row['name']: None for row in result.get('resources') or []
+             if row.get('kind') == 'ConfigMap' and not row.get('group')
+             and row.get('namespace') == 'default' and row.get('status') == 'Synced'
+             and not row.get('hookType') and eligible(app, row['name'])}
+    return {rev: names} if names else {}
+
+
 def history(cd, app, plan, gitops):
     obj = json.loads(cd.remote('argocd', 'app', 'get', app, '--refresh', '-o', 'json'))
     meta, spec, status = obj['metadata'], obj['spec'], obj['status']
@@ -94,12 +150,9 @@ def history(cd, app, plan, gitops):
             or status.get('operationState', {}).get('phase') in ('Running', 'Terminating')
             or any(c['type'].endswith('Error') for c in status.get('conditions', []))):
         raise RuntimeError('unsafe ConfigMap recovery source: ' + app)
-    revisions = []
-    for row in reversed(status.get('history', [])):
-        rev = row.get('revision', '')
-        if (re.fullmatch('[0-9a-f]{40}', rev) and rev not in revisions
-                and source_ok(row.get('source', {}), expected)):
-            revisions.append(rev)
+    revisions = recovery_sources(app, status, expected)
+    if revisions and not status.get('history'):
+        cd.audit(app, 'configmap-last-sync', revision=next(iter(revisions)))
     return meta['uid'], spec['source'], revisions
 
 
@@ -135,12 +188,19 @@ def candidate(docs, name, request):
 
 def resolve(cd, app, requests, revisions):
     originals = {}
-    for rev in revisions:
+    for rev, allowed in revisions.items():
+        wanted = requests.keys() - originals.keys()
+        if allowed is not None:
+            wanted &= allowed.keys()
+        if not wanted:
+            continue
         raw = cd.remote('argocd', 'app', 'manifests', app, '--revision', rev)
         docs = [d for d in yaml.safe_load_all(raw) if d and d['metadata'].get('namespace', 'default') == 'default']
-        for name in sorted(requests.keys() - originals.keys()):
+        for name in sorted(wanted):
             obj = candidate(docs, name, requests[name])
             if obj:
+                if allowed and allowed[name] and guard.fingerprint(obj)[1] != allowed[name]:
+                    raise RuntimeError('ConfigMap baseline mismatch: ' + name)
                 originals[name] = (rev, obj)
         if len(originals) == len(requests):
             break

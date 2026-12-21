@@ -36,7 +36,76 @@ class Restricted(unittest.TestCase):
     def send(self, *args):
         return ssh.dispatch(self.server, shlex.join(args))
 
+    def last_sync(self):
+        self.case.app['status']['history'] = []
+        state = dict(phase='Succeeded', finishedAt='2026-12-20T10:00:00Z',
+                     syncResult=dict(revision=fixture.OLD, source=self.case.app['spec']['source'],
+                                     resources=[dict(kind='ConfigMap', namespace='default',
+                                                     name=fixture.NAME, status='Synced')]))
+        self.case.app['status']['operationState'] = state
+        return state
+
+    def test_no_history_uses_last_success_not_current_revision(self):
+        self.last_sync()
+        self.exercise_client()
+
+    def test_no_history_confines_manifests_to_proven_names(self):
+        self.last_sync()
+        self.case.docs[fixture.OLD].append(dict(apiVersion='v1',kind='ConfigMap',
+            metadata=dict(name='backend-runtime-abcdefghij'), data=dict(FLAG='unknown')))
+        self.server.remote.side_effect = lambda *a: (json.dumps(self.case.app) if a[2]=='get'
+                                                   else self.case.remote(*a))
+        args = ['argocd','app','manifests','backend','--revision']
+        result = self.send(*args,fixture.OLD)
+        self.assertIn(fixture.NAME, result)
+        self.assertNotIn('backend-runtime-abcdefghij', result)
+        with self.assertRaises((KeyError,ValueError)):
+            self.send(*args,fixture.SHA)
+
+    def test_failed_or_unproven_operation_cannot_replace_history(self):
+        for change in [dict(phase='Failed'), dict(finishedAt=None),
+                       dict(operation=dict(sync=dict(dryRun=True))),
+                       dict(operation=dict(sync=dict(revision='a'*39))),
+                       dict(operation=dict(sync=dict(manifests=['untrusted'])))]:
+            self.last_sync().update(change)
+            with self.assertRaises((ValueError,RuntimeError)):
+                self.send(*self.request)
+        for change in [dict(source={}), dict(source=dict(repoURL='other')),
+                       dict(resources=[]), dict(revisions=[fixture.OLD]), dict(revision='dev'),
+                       dict(resources=[dict(kind='ConfigMap', name=fixture.NAME,
+                                            namespace='default', status='SyncFailed')])]:
+            self.last_sync()['syncResult'].update(change)
+            with self.assertRaises((ValueError,RuntimeError)):
+                self.send(*self.request)
+        self.last_sync()
+        self.case.app['status']['history'] = [dict(revision=fixture.BASE,source={'path':'other'})]
+        with self.assertRaises(ValueError):
+            self.send(*self.request)
+        self.assertFalse(self.case.created)
+
+    def test_verified_bootstrap_cannot_cross_app_or_repository(self):
+        for app in ('frontend','cloudflared'):
+            src = yaml.safe_load(fixture.release.application_file(app).read_bytes())['spec']['source']
+            state = self.last_sync()
+            state['syncResult'] = dict(revision=ssh.recovery.BASELINE)
+            status = dict(operationState=state)
+            revs = ssh.recovery.recovery_sources(app,status,src)
+            self.assertEqual(revs, {ssh.recovery.BASELINE:ssh.recovery.BASELINE_DIGESTS[app]})
+            self.assertFalse(ssh.recovery.recovery_sources(app,status,dict(src,targetRevision='main')))
+            name = next(iter(revs[ssh.recovery.BASELINE]))
+            self.server.remote.side_effect = None
+            spec = dict(containers=[dict(envFrom=[dict(configMapRef=dict(name=name))])])
+            self.server.remote.return_value = yaml.safe_dump_all([
+                dict(kind='Deployment',metadata=dict(name=app),spec=dict(template=dict(spec=spec))),
+                dict(kind='ConfigMap',apiVersion='v1',metadata=dict(name=name),data=dict(flag='wrong'))])
+            with self.assertRaisesRegex(RuntimeError, 'baseline mismatch'):
+                ssh.recovery.resolve(self.server,app,{name:dict(owners={app:'dep'},keys=set())},revs)
+        self.assertFalse(self.case.created)
+
     def test_real_client_through_forced_command_twice(self):
+        self.exercise_client()
+
+    def exercise_client(self):
         self.cm['data']['backend'] = ''
         self.case.spec['containers'][0]['env'] = [dict(name='PRIVATE', value='never-forward')]
         def kube(*args, body=None):

@@ -132,12 +132,17 @@ def dispatch(server, command):
     require(args[2:5] == ['manifests', app, '--revision'] and len(args) == 6
             and re.fullmatch('[0-9a-f]{40}', args[5]))
     live = json.loads(server.remote('argocd', 'app', 'get', app, '-o', 'json'))
-    require(any(h.get('revision') == args[5] for h in live['status'].get('history', [])))
+    mode = live['spec']['source']['targetRevision']
+    require(mode in ('dev', 'main'))
+    base = live['status']['sync']['revision']
+    plan = dict(commit=base, gitops_revision=base)
+    allowed = recovery.history(server, app, plan, mode == 'main')[2][args[5]]
     docs = yaml.safe_load_all(server.remote(*args))
     return yaml.safe_dump_all(workload(d, 'deployment') | {'kind': 'Deployment'} if d['kind'] == 'Deployment'
                               else d for d in docs if d and
                               ((d['kind'] == 'Deployment' and d['metadata']['name'] == app)
-                               or (d['kind'] == 'ConfigMap' and recovery.eligible(app, d['metadata']['name']))))
+                               or (d['kind'] == 'ConfigMap' and recovery.eligible(app, d['metadata']['name'])
+                                   and (allowed is None or d['metadata']['name'] in allowed))))
 
 
 if __name__ == '__main__':
