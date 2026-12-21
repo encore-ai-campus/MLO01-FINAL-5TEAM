@@ -1,0 +1,155 @@
+# 하네스 통과 확인: PR의 마지막 커밋이 담당자 PC의 push 직전 검사를 통과했는지만 본다.
+#
+# 검사(비밀값 점검, 하네스 검사, 에이전트 규칙, Docker 폴더 테스트)는 담당자 PC에서 push 직전에 돈다.
+# 통과하면 그 PC가 커밋에 "harness/local" 상태(설명: harness <판>)를 붙인다. 이 워크플로는 아래 두 가지만 본다.
+#   1. PR 마지막 커밋에 harness/local 성공 상태가 있다(push 뒤 붙기까지 1분 안팎이라 최대 15분 기다린다)
+#   2. 그 하네스 판이 기준 브랜치의 harness/min-harness-version.txt 판 이상이다
+# 품질 변경 표시가 붙은 커밋은 PR 본문에 "# ML 품질 변경 보고서" 제목이 있어야 한다.
+# GitHub 화면에서 만든 커밋처럼 PC 검사를 거치지 않은 커밋은 표시가 없어 실패한다.
+#
+# dev에서 main으로 가는 PR은 dev의 변경이 각자 dev로 들어올 때 이미 확인됐으므로 표시를 보지 않는다
+# (GitHub 화면의 병합 버튼으로 생긴 병합 커밋에는 표시가 없다).
+#
+# pull_request_target을 쓰는 이유: 이 워크플로는 PR 쪽이 아니라 저장소 기본 브랜치(main)의 것으로 돈다. 그래서 PR이 확인 방법을 바꿀 수 없다.
+# 같은 이유로 이 파일을 바꾸면 main에 들어간 뒤부터 적용된다(dev로 가는 PR도 같다).
+# 안전 규칙: PR 코드를 받지도 실행하지도 않는다. 권한은 읽기뿐이고 비밀값을 쓰지 않는다.
+
+name: 하네스 통과 확인
+
+on:
+  pull_request_target:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: harness-mark-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  statuses: read
+  pull-requests: read
+
+jobs:
+  mark:
+    name: 하네스 통과 확인
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 통과 표시와 하네스 판 확인
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          WAIT_SECONDS: "900"
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time
+
+          CONTEXT = "harness/local"
+          REPORT_TITLE = "# ML 품질 변경 보고서"
+          RECHECK = ("담당자 PC에서 다시 검사한다: 팀 저장소 폴더에서 이 브랜치를 받고 "
+                     "`python <하네스 저장소>/precheck.py --mark`(추천 품질을 바꾸는 작업이면 `--quality-change`도 붙임)를 실행한 뒤, "
+                     "이 PR의 검사 화면에서 다시 실행(Re-run)을 누른다.")
+
+
+          def gh(*args):
+              """(성공 여부, 출력, 오류 글)."""
+              out = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+              return out.returncode == 0, out.stdout, out.stderr
+
+
+          def has_report(body):
+              return any(line.strip() == REPORT_TITLE for line in (body or "").splitlines())
+
+
+          def parse_version(text):
+              core = text.strip().split("+", 1)[0].split("-", 1)[0]
+              parts = core.split(".")
+              return tuple(int(p) for p in parts) if parts and all(p.isdigit() for p in parts) else None
+
+
+          def version_at_least(found, minimum):
+              a, b = parse_version(found), parse_version(minimum)
+              if a is None or b is None:
+                  return False
+              n = max(len(a), len(b))
+              return a + (0,) * (n - len(a)) >= b + (0,) * (n - len(b))
+
+
+          def latest_mark(statuses):
+              """같은 이름의 상태는 최신 것이 앞에 온다."""
+              for s in statuses or []:
+                  if s.get("context") == CONTEXT:
+                      return s
+              return None
+
+
+          def judge(mark, minimum, pr_body):
+              """(통과 여부, 요약 줄 목록)."""
+              if mark is None:
+                  return False, ["마지막 커밋에 하네스 통과 표시가 없다.",
+                                 "GitHub 화면에서 만든 커밋이거나, push 직전 훅이 설치되지 않은 PC에서 push했을 수 있다.", RECHECK]
+              if mark.get("state") != "success":
+                  return False, [f"하네스 통과 표시의 상태가 성공이 아니다: {mark.get('state')}", RECHECK]
+              text = mark.get("description") or ""
+              if not text.startswith("harness "):
+                  return False, [f"통과 표시 설명을 읽지 못했다: {text}", RECHECK]
+              parts = [p.strip() for p in text[len("harness "):].split(";")]
+              version = parts[0]
+              if not version_at_least(version, minimum):
+                  return False, [f"하네스 판 {version}이 팀이 정한 최소 판 {minimum.strip()}보다 낮다.",
+                                 "하네스 저장소 폴더에서 `git pull`로 새 판을 받은 뒤 " + RECHECK]
+              if "quality-change" in parts[1:] and not has_report(pr_body):
+                  return False, ["추천 품질을 바꾸는 커밋으로 표시됐는데 PR 본문에 `# ML 품질 변경 보고서` 제목이 없다.",
+                                 "`python <하네스 저장소>/harness/ml_quality/check.py report` 출력을 PR 본문에 붙인다."]
+              return True, [f"하네스 {version}으로 담당자 PC에서 통과한 커밋이다(최소 판 {minimum.strip()})."]
+
+
+          def finish(ok, lines):
+              with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a", encoding="utf-8") as fh:
+                  fh.write("## 하네스 통과 확인\n\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+              print("\n".join(lines))
+              sys.exit(0 if ok else 1)
+
+
+          def release_pr(head_ref, base_ref, same_repo):
+              return same_repo and head_ref == "dev" and base_ref == "main"
+
+
+          def read_minimum(repo, base):
+              """기준 브랜치의 최소 판. 파일이 없을 때만 0.0.0이고, 그 밖의 오류는 None(확인 실패)."""
+              ok, out, err = gh("-H", "Accept: application/vnd.github.raw",
+                                f"repos/{repo}/contents/harness/min-harness-version.txt?ref={base}")
+              if ok:
+                  return out
+              return "0.0.0" if "404" in err or "Not Found" in err else None
+
+
+          def main():
+              repo, head, base = os.environ["REPO"], os.environ["HEAD_SHA"], os.environ["BASE_SHA"]
+              if release_pr(os.environ.get("HEAD_REF"), os.environ.get("BASE_REF"), os.environ.get("SAME_REPO") == "true"):
+                  finish(True, ["dev에서 main으로 가는 PR이다. dev의 변경은 dev로 들어올 때 확인했다."])
+              minimum = read_minimum(repo, base)
+              if minimum is None:
+                  finish(False, ["최소 하네스 판 파일을 읽지 못했다(GitHub API 오류). 잠시 뒤 다시 실행(Re-run)을 누른다."])
+              deadline = time.time() + int(os.environ.get("WAIT_SECONDS", "900"))
+              mark = None
+              while True:
+                  ok, raw, _ = gh(f"repos/{repo}/commits/{head}/statuses?per_page=100")
+                  mark = latest_mark(json.loads(raw) if ok and raw else [])
+                  if mark is not None or time.time() >= deadline:
+                      break
+                  time.sleep(20)
+              finish(*judge(mark, minimum, os.environ.get("PR_BODY", "")))
+
+
+          if __name__ == "__main__":
+              main()
+          PY

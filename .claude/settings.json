@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "if [ -z \"$HARNESS_HOME\" ]; then echo \"[하네스] HARNESS_HOME이 없어 규칙 최신판 확인을 건너뛴다. 하네스 저장소 INSTALL.md 2장을 따른다.\"; exit 0; fi; python3 \"$HARNESS_HOME/harness/session_sync.py\" 2>/dev/null || python \"$HARNESS_HOME/harness/session_sync.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "if [ -z \"$HARNESS_HOME\" ]; then exit 0; fi; for PY in python python3; do \"$PY\" -c 1 2>/dev/null && break; done; \"$PY\" \"$HARNESS_HOME/harness/edit_hook.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,472 @@
+{
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|C901|inspect_source": [
+  14
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|C901|protected": [
+  23
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|C901|review": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR0912|inspect_source": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR0912|protected": [
+  22
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR0912|review": [
+  12
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR1702|inspect_source": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR1702|protected": [
+  7,
+  6,
+  5,
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/argocd/config_review.py|PLR1702|review": [
+  6,
+  5,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/argocd/deployment_policy.py|PLR0912|targets": [
+  9
+ ],
+ "srcs/kubernetes/ci-cd/argocd/discord_approval.py|C901|approval_fields": [
+  12
+ ],
+ "srcs/kubernetes/ci-cd/argocd/discord_approval.py|C901|ask": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/discord_approval.py|PLR0912|approval_fields": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/discord_approval.py|PLR0915|ask": [
+  55
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|C901|references": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|C901|requirements": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR0912|references": [
+  15
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR0912|requirements": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR0913|guard": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR0915|job_inputs": [
+  53
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR1702|references": [
+  7,
+  4,
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/argocd/external_refs.py|PLR1702|requirements": [
+  5
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops.py|C901|render": [
+  12
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops.py|PLR0912|render": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|C901|publish": [
+  28
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|C901|restore": [
+  14
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0912|edit": [
+  10
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0912|publish": [
+  28
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0912|restore": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0913|publish": [
+  9
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0913|restore": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR0915|publish": [
+  78
+ ],
+ "srcs/kubernetes/ci-cd/argocd/gitops_main.py|PLR1702|publish": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/image_release.py|C901|release_patch": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/image_release.py|PLR0912|release_patch": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/notify_cd.py|C901|payload": [
+  21
+ ],
+ "srcs/kubernetes/ci-cd/argocd/notify_cd.py|PLR0912|payload": [
+  18
+ ],
+ "srcs/kubernetes/ci-cd/argocd/notify_cd.py|PLR0915|payload": [
+  58
+ ],
+ "srcs/kubernetes/ci-cd/argocd/operator_cd.py|PLR0913|synchronize": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/pending_cd.py|C901|register": [
+  12
+ ],
+ "srcs/kubernetes/ci-cd/argocd/pending_cd.py|PLR0912|register": [
+  12
+ ],
+ "srcs/kubernetes/ci-cd/argocd/pending_cd.py|PLR1702|request_rebuild": [
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|C901|capacity": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|C901|observe": [
+  14
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|C901|stream_state": [
+  14
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|PLR0912|capacity": [
+  10
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|PLR0912|observe": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|PLR0912|stream_state": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/policy_checks.py|PLR0913|probe": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/release.py|C901|build_plan": [
+  30
+ ],
+ "srcs/kubernetes/ci-cd/argocd/release.py|PLR0912|build_plan": [
+  30
+ ],
+ "srcs/kubernetes/ci-cd/argocd/release.py|PLR0915|build_plan": [
+  76
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|C901|apply": [
+  18
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|C901|hook": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR0912|apply": [
+  19
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR0912|hook": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR0913|apply": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR0915|apply": [
+  68
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR1702|apply": [
+  5
+ ],
+ "srcs/kubernetes/ci-cd/argocd/rollout.py|PLR1702|inspect_deploy": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/argocd/stream_guard.py|C901|check": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/argocd/stream_guard.py|PLR0912|check": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/argocd/stream_guard.py|PLR0913|check": [
+  10
+ ],
+ "srcs/kubernetes/ci-cd/argocd/stream_guard.py|PLR1702|main": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/backend/check-model-http.py|PLR1702|await_models": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|C901|check": [
+  20
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|C901|check_pod": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|PLR0912|check": [
+  19
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|PLR0912|check_pod": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|PLR1702|check": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/config/check.py|PLR1702|check_worker_bindings": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/config/tests/test_config.py|PLR1702|ContractTests.test_feedback_pipeline_contract_before_and_after_manifest_arrives": [
+  5
+ ],
+ "srcs/kubernetes/ci-cd/config/tests/test_versions.py|PLR1702|ImageTests.test_envoy_requires_official_repository_and_digest": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|C901|compare_bindings": [
+  22
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|C901|validate_images": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|PLR0912|compare_bindings": [
+  21
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|PLR0912|main": [
+  9
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|PLR0912|validate_images": [
+  15
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|PLR1702|compare_bindings": [
+  5,
+  4,
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/config/versions.py|PLR1702|main": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/check_dags.py|PLR0912|load_dags": [
+  9
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/check_dags.py|PLR1702|load_dags": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/check_dags.py|PLR1702|main": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/checks.py|C901|main": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/checks.py|PLR0912|main": [
+  10
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/ci.py|C901|gitops_plan": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/ci.py|PLR0912|gitops_plan": [
+  16
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/ci.py|PLR0915|gitops_plan": [
+  56
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/ci.py|PLR1702|gitops_plan": [
+  5,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|C901|load_rules": [
+  18
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|C901|plan": [
+  19
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|PLR0912|load_rules": [
+  15
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|PLR0912|plan": [
+  17
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|PLR0913|detect": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|PLR0913|plan": [
+  6
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/detect_changes.py|PLR1702|plan": [
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/notify_ci.py|PLR0912|payload": [
+  9
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py|PLR1702|Plans.test_gitops_mixed": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_config_review.py|PLR1702|ConfigReview.test_approval": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_deployment_policy.py|PLR1702|Decisions.test_complete_coverage_and_strict_evidence": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py|C901|GitOpsRecovery.setUp": [
+  14
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py|PLR0915|GitOpsMain.test_dag_only": [
+  51
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py|PLR0915|GitOpsRecovery.setUp": [
+  54
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py|PLR0913|deploy": [
+  7
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py|PLR1702|ReleaseTests.test_render_changes_only_selected_images_and_worker_commit": [
+  5
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py|PLR1702|TrainingStatusTests.test_gate_only_stays_closed_for_an_admitted_release": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py|PLR1702|ComparisonPlan.test_reuse_matrix": [
+  6,
+  5,
+  5
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_model_http.py|PLR1702|ModelHttpTests.test_conversion_rejects_wrong_probability_or_model_before_accepting_the_db_row": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py|PLR0913|PlanRegression.assert_flow": [
+  7
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py|C901|ReleasePlan.test_render_every_image_and_template_offline": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py|PLR0912|ReleasePlan.test_render_every_image_and_template_offline": [
+  13
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py|PLR1702|BatchSync.run_batch": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py|PLR1702|ReleasePlan.test_render_every_image_and_template_offline": [
+  5,
+  5,
+  5,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_rollout.py|PLR1702|Release.test_partial_failure_reverse_order_and_failed_recovery": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_stream_release.py|C901|Guard.test_run_config_and_recovery_drift": [
+  11
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_stream_release.py|PLR0912|Guard.test_run_config_and_recovery_drift": [
+  10
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_stream_release.py|PLR1702|Guard.test_checkpoint_requires_matching_pin_commits_offsets_and_query": [
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_stream_release.py|PLR1702|Guard.test_run_config_and_recovery_drift": [
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4
+ ],
+ "srcs/kubernetes/ci-cd/dispatcher/tests/test_success.py|PLR1702|evidence": [
+  4
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|C901|day_job": [
+  12
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|C901|reconcile": [
+  13
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|C901|validate_receipts": [
+  14
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|PLR0912|day_job": [
+  12
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|PLR0912|reconcile": [
+  13
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|PLR0912|validate_receipts": [
+  13
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|PLR0913|day_job": [
+  6
+ ],
+ "srcs/kubernetes/day-close/boundary_runner.py|PLR0915|day_job": [
+  56
+ ],
+ "srcs/kubernetes/discord-notifier/notifier.py|PLR0913|NoRedirect.redirect_request": [
+  6
+ ],
+ "srcs/kubernetes/discord-notifier/notifier.py|PLR1702|Kubernetes.watch": [
+  5,
+  4
+ ],
+ "srcs/kubernetes/discord-notifier/notifier.py|PLR1702|run": [
+  4,
+  4
+ ],
+ "srcs/kubernetes/discord-notifier/notifier.py|PLR1702|sync_feed": [
+  4,
+  4
+ ],
+ "srcs/kubernetes/prometheus/redis_lag.py|C901|scrape": [
+  14
+ ],
+ "srcs/kubernetes/prometheus/redis_lag.py|PLR0912|scrape": [
+  11
+ ],
+ "srcs/kubernetes/redis-consumer/recover-lost-db0.py|C901|rebuild": [
+  11
+ ],
+ "srcs/kubernetes/redis-consumer/recover-lost-db0.py|PLR0912|rebuild": [
+  11
+ ],
+ "srcs/kubernetes/redis-consumer/recover-lost-db0.py|PLR1702|wait_for_empty_restart": [
+  4
+ ],
+ "srcs/kubernetes/redis-consumer/verify-saved-restart.py|PLR0912|main": [
+  10
+ ],
+ "srcs/kubernetes/redis-consumer/verify-saved-restart.py|PLR1702|check_saved_state": [
+  5,
+  5,
+  4,
+  4,
+  4,
+  4
+ ],
+ "srcs/kubernetes/redis-consumer/verify-saved-restart.py|PLR1702|main": [
+  5,
+  5,
+  4
+ ],
+ "srcs/support/rustfs/fallback_read_policy.py|C901|extend_policy": [
+  13
+ ],
+ "srcs/support/rustfs/fallback_read_policy.py|PLR0912|extend_policy": [
+  13
+ ],
+ "srcs/support/stream-release/verify_resume.py|PLR0912|phase": [
+  10
+ ],
+ "srcs/support/stream-release/verify_resume.py|PLR1702|phase": [
+  5,
+  4
+ ],
+ "srcs/support/stream-release/verify_resume.py|PLR1702|running": [
+  4
+ ]
+}

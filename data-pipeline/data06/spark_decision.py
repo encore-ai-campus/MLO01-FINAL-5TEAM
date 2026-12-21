@@ -47,6 +47,9 @@ class EventOwners(StatefulProcessor):
     def handleInputRows(self, key, rows, timerValues):
         saved = self.clock.get()
         clock = saved[0] if saved else 0
+        # A missing clock identifies a new group in this atomic state store.
+        # Only its first valid row is guaranteed not to have an existing owner.
+        fresh = saved is None
         pending_bucket = None
         pending_ids = []
         for row in sorted(rows, key=lambda item: (item.broker_ms, item.partition, item.offset)):
@@ -66,7 +69,7 @@ class EventOwners(StatefulProcessor):
             if pending_bucket is not None and target != pending_bucket:
                 self.expiries.updateValue(pending_bucket, (pending_ids,))
                 pending_bucket = None
-            if next_clock // MINUTE_MS > clock // MINUTE_MS:
+            if not fresh and next_clock // MINUTE_MS > clock // MINUTE_MS:
                 for bucket, in elapsed_buckets(self.expiries, clock, next_clock):
                     entry = self.expiries.getValue((bucket,))
                     if entry is None:
@@ -79,15 +82,16 @@ class EventOwners(StatefulProcessor):
                     self.expiries.removeKey((bucket,))
             clock = next_clock
             identifier = (event[fields.EVENT_ID],)
-            owner = self.owners.getValue(identifier)
+            owner = None if fresh else self.owners.getValue(identifier)
             if owner is None or owner[1] <= clock:
                 expires = clock + self.retention_ms
                 if pending_bucket is None:
                     pending_bucket = target
-                    entry = self.expiries.getValue(target)
+                    entry = None if fresh else self.expiries.getValue(target)
                     pending_ids = list(entry[0]) if entry else []
                 pending_ids.append(identifier[0])
                 self.owners.updateValue(identifier, (row.decision_group, expires))
+                fresh = False
             elif owner[0] != row.decision_group:
                 yield Row(**{**row.asDict(), 'cross_key_duplicate': True})
                 continue

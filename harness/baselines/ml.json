@@ -1,0 +1,762 @@
+{
+ "conversion_model/data_prep/builder.py|PLR1702|build_candidates": [
+  4
+ ],
+ "conversion_model/data_prep/import_prediction_truth.py|C901|import_truth": [
+  29
+ ],
+ "conversion_model/data_prep/import_prediction_truth.py|PLR0912|import_truth": [
+  29
+ ],
+ "conversion_model/data_prep/import_prediction_truth.py|PLR0913|import_truth": [
+  7
+ ],
+ "conversion_model/data_prep/import_prediction_truth.py|PLR0915|import_truth": [
+  81
+ ],
+ "conversion_model/data_prep/import_prediction_truth.py|PLR1702|import_truth": [
+  7,
+  7,
+  6,
+  6,
+  6,
+  5,
+  5,
+  5,
+  5,
+  5
+ ],
+ "conversion_model/data_prep/labels.py|PLR0913|_label_at_visit_close": [
+  6
+ ],
+ "conversion_model/data_prep/labels.py|PLR0913|label_candidate": [
+  6
+ ],
+ "conversion_model/data_prep/labels.py|PLR0913|legacy_dataset_label": [
+  7
+ ],
+ "conversion_model/data_prep/team_data.py|C901|TeamSnapshot.label": [
+  15
+ ],
+ "conversion_model/data_prep/team_data.py|C901|TeamSnapshot.load": [
+  14
+ ],
+ "conversion_model/data_prep/team_data.py|C901|TeamSnapshot.pending_quality": [
+  20
+ ],
+ "conversion_model/data_prep/team_data.py|C901|TeamSnapshot.rows": [
+  21
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0912|TeamSnapshot.label": [
+  15
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0912|TeamSnapshot.load": [
+  14
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0912|TeamSnapshot.pending_quality": [
+  20
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0912|TeamSnapshot.rows": [
+  20
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0913|TeamSnapshot.label": [
+  8
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0915|TeamSnapshot.pending_quality": [
+  51
+ ],
+ "conversion_model/data_prep/team_data.py|PLR0915|TeamSnapshot.rows": [
+  66
+ ],
+ "conversion_model/evaluation/candidate_decision.py|PLR0912|decision_record": [
+  9
+ ],
+ "conversion_model/evaluation/candidate_decision.py|PLR0913|decision_record": [
+  8
+ ],
+ "conversion_model/evaluation/coupon.py|PLR0913|first_coupon_indices": [
+  6
+ ],
+ "conversion_model/evaluation/coupon.py|PLR0913|first_coupon_metrics": [
+  7
+ ],
+ "conversion_model/evaluation/replay.py|C901|purchase_report": [
+  18
+ ],
+ "conversion_model/evaluation/replay.py|PLR0912|purchase_report": [
+  17
+ ],
+ "conversion_model/evaluation/replay.py|PLR0915|purchase_report": [
+  53
+ ],
+ "conversion_model/evaluation/replay.py|PLR1702|purchase_report": [
+  4,
+  4
+ ],
+ "conversion_model/models/lightgbm/preprocessor.py|C901|fit_rows": [
+  13
+ ],
+ "conversion_model/models/lightgbm/preprocessor.py|PLR0912|fit_rows": [
+  14
+ ],
+ "conversion_model/models/lightgbm/preprocessor.py|PLR0913|run": [
+  6
+ ],
+ "conversion_model/models/lightgbm/preprocessor.py|PLR1702|run": [
+  5,
+  5
+ ],
+ "conversion_model/models/lightgbm/training/fit.py|PLR0913|fit_lightgbm": [
+  8
+ ],
+ "conversion_model/models/logistic/bundle_registry.py|PLR0913|submit_model_version": [
+  9
+ ],
+ "conversion_model/models/logistic/training/fit.py|PLR0913|fit_logistic": [
+  8
+ ],
+ "conversion_model/models/logistic/training/fit.py|PLR1702|fit_logistic": [
+  4
+ ],
+ "conversion_model/tests/test_october_training.py|PLR0913|fixture.add": [
+  6
+ ],
+ "conversion_model/workflows/evaluate_purchase_parquet.py|PLR0913|evaluate_handoff": [
+  8
+ ],
+ "conversion_model/workflows/train_purchase_parquet/__init__.py|PLR0913|run": [
+  7
+ ],
+ "october_registration.py|PLR0913|preflight": [
+  6
+ ],
+ "october_registration.py|PLR0913|submitted_evaluation": [
+  6
+ ],
+ "october_registration.py|PLR0915|preflight": [
+  55
+ ],
+ "rec_model/candidates/team_context.py|PLR0913|TeamCandidateState.__init__": [
+  6
+ ],
+ "rec_model/candidates/team_prior_interest.py|PLR0913|supplement_team_prior_interest": [
+  7
+ ],
+ "rec_model/evaluation/comparison.py|C901|compare_display_prices": [
+  18
+ ],
+ "rec_model/evaluation/comparison.py|C901|read_results": [
+  11
+ ],
+ "rec_model/evaluation/comparison.py|PLR0912|compare_display_prices": [
+  17
+ ],
+ "rec_model/evaluation/comparison.py|PLR0912|paired_interval": [
+  9
+ ],
+ "rec_model/evaluation/comparison.py|PLR0912|read_results": [
+  11
+ ],
+ "rec_model/evaluation/comparison.py|PLR0913|paired_interval": [
+  6
+ ],
+ "rec_model/evaluation/comparison.py|PLR0915|compare_display_prices": [
+  52
+ ],
+ "rec_model/evaluation/comparison.py|PLR1702|read_results": [
+  5,
+  5,
+  4,
+  4,
+  4
+ ],
+ "rec_model/evaluation/display_prices.py|PLR1702|compare_file.inputs": [
+  5,
+  4
+ ],
+ "rec_model/evaluation/generate_rankings.py|PLR0913|generate": [
+  6
+ ],
+ "rec_model/evaluation/generate_rankings.py|PLR0913|ranking_pair": [
+  6
+ ],
+ "rec_model/evaluation/generate_rankings.py|PLR0915|generate": [
+  57
+ ],
+ "rec_model/evaluation/generate_rankings.py|PLR1702|generate": [
+  4
+ ],
+ "rec_model/evaluation/ranking_modes.py|PLR0913|check_evidence": [
+  9
+ ],
+ "rec_model/evaluation/ranking_modes.py|PLR0913|compare": [
+  10
+ ],
+ "rec_model/evaluation/replay.py|C901|recommendation_report": [
+  27
+ ],
+ "rec_model/evaluation/replay.py|PLR0912|_score": [
+  9
+ ],
+ "rec_model/evaluation/replay.py|PLR0912|recommendation_report": [
+  25
+ ],
+ "rec_model/evaluation/replay.py|PLR0913|recommendation_report": [
+  6
+ ],
+ "rec_model/evaluation/replay.py|PLR0915|recommendation_report": [
+  82
+ ],
+ "rec_model/evaluation/replay.py|PLR1702|recommendation_report": [
+  5,
+  4,
+  4
+ ],
+ "rec_model/handoff_training.py|C901|run_handoff": [
+  11
+ ],
+ "rec_model/handoff_training.py|PLR0913|run_handoff": [
+  6
+ ],
+ "rec_model/handoff_training.py|PLR0915|run_handoff": [
+  76
+ ],
+ "rec_model/inference.py|C901|rank_team_request": [
+  17
+ ],
+ "rec_model/inference.py|PLR0912|rank_team_request": [
+  18
+ ],
+ "rec_model/inference.py|PLR0913|rank_team_request": [
+  10
+ ],
+ "rec_model/inference.py|PLR0913|request_team_candidates": [
+  9
+ ],
+ "rec_model/input_contract.py|C901|training_receipt": [
+  13
+ ],
+ "rec_model/input_contract.py|PLR0912|training_receipt": [
+  12
+ ],
+ "rec_model/input_contract.py|PLR1702|training_receipt": [
+  4
+ ],
+ "rec_model/lineage.py|PLR1702|training_code_receipt": [
+  4
+ ],
+ "rec_model/load_postgres_relations.py|C901|_verify_rows": [
+  11
+ ],
+ "rec_model/load_postgres_relations.py|PLR0912|_verify_rows": [
+  10
+ ],
+ "rec_model/load_postgres_relations.py|PLR0913|_verify_rows": [
+  7
+ ],
+ "rec_model/price_inputs/team_handoff.py|PLR0913|rebuild_table": [
+  9
+ ],
+ "rec_model/price_inputs/team_handoff.py|PLR0915|rebuild_table": [
+  73
+ ],
+ "rec_model/price_inputs/team_training.py|PLR0913|prepare_team_training_context": [
+  7
+ ],
+ "rec_model/price_inputs/team_training.py|PLR0913|prepare_team_training_request": [
+  8
+ ],
+ "rec_model/ranking_replay.py|C901|recommend": [
+  15
+ ],
+ "rec_model/ranking_replay.py|PLR0912|recommend": [
+  14
+ ],
+ "rec_model/ranking_replay.py|PLR0913|recommend": [
+  13
+ ],
+ "rec_model/ranking_replay.py|PLR1702|recommend": [
+  4,
+  4,
+  4
+ ],
+ "rec_model/serving_selection.py|PLR0913|rank_selected_team_request": [
+  7
+ ],
+ "rec_model/tests/test_display_prices.py|PLR0913|DisplayPriceTests.rank": [
+  6
+ ],
+ "rec_model/tests/test_display_prices.py|PLR1702|DisplayPriceTests.test_personalized_shelf_keeps_only_available_items_at_every_size": [
+  4
+ ],
+ "rec_model/tests/test_handoff_training.py|PLR0915|HandoffTests.test_real_closed_event_index_rebuilds_selected_requests_without_training": [
+  55
+ ],
+ "rec_model/tests/test_handoff_training.py|PLR1702|HandoffTests.test_170_session_may_close_at_split_end_but_not_after_it": [
+  4
+ ],
+ "rec_model/tests/test_handoff_training.py|PLR1702|HandoffTests.test_corruptions_rejected_before_fit": [
+  4
+ ],
+ "rec_model/tests/test_recommendation_ranking.py|PLR0913|RecommendationRankingTest.replay": [
+  7
+ ],
+ "rec_model/tests/test_recommendation_ranking.py|PLR1702|RecommendationRankingTest.test_model_config_checks_replay_identity_hash_time_and_feature_order": [
+  4
+ ],
+ "rec_model/tests/test_team_session_ids.py|PLR0913|row": [
+  7
+ ],
+ "rec_model/tests/test_team_training_parity.py|PLR0913|fixture_event": [
+  7
+ ],
+ "rec_model/tests/test_team_training_parity.py|PLR1702|TeamTrainingParityTest.test_home_after_purchase_excludes_bought_item_in_reconstruction_and_serving": [
+  4
+ ],
+ "retraining/airflow_tasks.py|C901|add_model_tasks": [
+  31
+ ],
+ "retraining/airflow_tasks.py|C901|add_model_tasks.path": [
+  29
+ ],
+ "retraining/airflow_tasks.py|C901|add_model_tasks.path.apply": [
+  12
+ ],
+ "retraining/airflow_tasks.py|PLR0912|add_model_tasks.path.apply": [
+  11
+ ],
+ "retraining/airflow_tasks.py|PLR0913|_check_legacy_replay_approval": [
+  6
+ ],
+ "retraining/airflow_tasks.py|PLR0913|add_model_tasks": [
+  7
+ ],
+ "retraining/airflow_tasks.py|PLR0915|add_model_tasks": [
+  83
+ ],
+ "retraining/airflow_tasks.py|PLR0915|add_model_tasks.path": [
+  78
+ ],
+ "retraining/conversion_trial.py|C901|prepare": [
+  28
+ ],
+ "retraining/conversion_trial.py|PLR0912|prepare": [
+  28
+ ],
+ "retraining/conversion_trial.py|PLR0913|_evaluation_source": [
+  7
+ ],
+ "retraining/conversion_trial.py|PLR0913|_import_checked": [
+  7
+ ],
+ "retraining/conversion_trial.py|PLR0913|compare": [
+  8
+ ],
+ "retraining/conversion_trial.py|PLR0913|execute": [
+  9
+ ],
+ "retraining/conversion_trial.py|PLR0913|prepare": [
+  7
+ ],
+ "retraining/conversion_trial.py|PLR0915|prepare": [
+  93
+ ],
+ "retraining/conversion_worker.py|C901|ConversionWorker.prepared": [
+  11
+ ],
+ "retraining/conversion_worker.py|PLR0912|ConversionWorker.prepared": [
+  11
+ ],
+ "retraining/conversion_worker.py|PLR0913|ConversionWorker.__init__": [
+  9
+ ],
+ "retraining/cutoff_inputs.py|C901|_check_paths": [
+  16
+ ],
+ "retraining/cutoff_inputs.py|C901|_identity": [
+  11
+ ],
+ "retraining/cutoff_inputs.py|PLR0912|_check_paths": [
+  10
+ ],
+ "retraining/cutoff_inputs.py|PLR0912|_identity": [
+  10
+ ],
+ "retraining/cutoff_inputs.py|PLR0912|checked_pair": [
+  9
+ ],
+ "retraining/cutoff_inputs.py|PLR0912|prepare_cutoff_request": [
+  10
+ ],
+ "retraining/frozen_input.py|C901|source_context": [
+  18
+ ],
+ "retraining/frozen_input.py|PLR0912|source_context": [
+  17
+ ],
+ "retraining/frozen_input.py|PLR0912|verify_selection": [
+  9
+ ],
+ "retraining/model_inputs.py|C901|assemble": [
+  11
+ ],
+ "retraining/model_inputs.py|PLR0912|assemble": [
+  11
+ ],
+ "retraining/official_inputs.py|PLR0912|prepare": [
+  10
+ ],
+ "retraining/official_inputs.py|PLR1702|native_purchase_rows.records": [
+  4
+ ],
+ "retraining/official_inputs.py|PLR1702|prepare": [
+  5,
+  5,
+  4
+ ],
+ "retraining/parquet_quality.py|PLR0915|execute": [
+  53
+ ],
+ "retraining/parquet_quality.py|PLR1702|execute": [
+  4
+ ],
+ "retraining/performance_decline.py|C901|review_performance": [
+  13
+ ],
+ "retraining/performance_decline.py|PLR0912|decline_decision": [
+  10
+ ],
+ "retraining/performance_decline.py|PLR0912|review_performance": [
+  12
+ ],
+ "retraining/performance_decline.py|PLR0913|decline_decision": [
+  7
+ ],
+ "retraining/quality_inputs.py|PLR0912|official_quality_request": [
+  9
+ ],
+ "retraining/recommendation_health.py|C901|normal_recommendation_passed": [
+  12
+ ],
+ "retraining/recommendation_health.py|C901|validate_request": [
+  15
+ ],
+ "retraining/recommendation_health.py|PLR0912|normal_recommendation_passed": [
+  11
+ ],
+ "retraining/recommendation_health.py|PLR0912|validate_request": [
+  15
+ ],
+ "retraining/recommendation_health.py|PLR0913|normal_recommendation_passed": [
+  10
+ ],
+ "retraining/recommendation_inputs.py|C901|FrozenRecommendationInputs._check_comparison": [
+  14
+ ],
+ "retraining/recommendation_inputs.py|C901|FrozenRecommendationInputs.records": [
+  16
+ ],
+ "retraining/recommendation_inputs.py|PLR0912|FrozenRecommendationInputs._check_comparison": [
+  13
+ ],
+ "retraining/recommendation_inputs.py|PLR0912|FrozenRecommendationInputs.records": [
+  18
+ ],
+ "retraining/recommendation_inputs.py|PLR1702|FrozenRecommendationInputs.records": [
+  6,
+  5,
+  5,
+  5,
+  5,
+  4
+ ],
+ "retraining/recommendation_stages.py|C901|RecommendationStages.compare": [
+  22
+ ],
+ "retraining/recommendation_stages.py|C901|reconstructed_query": [
+  14
+ ],
+ "retraining/recommendation_stages.py|PLR0912|RecommendationStages.compare": [
+  21
+ ],
+ "retraining/recommendation_stages.py|PLR0912|checked_fit_timing": [
+  9
+ ],
+ "retraining/recommendation_stages.py|PLR0912|reconstructed_query": [
+  16
+ ],
+ "retraining/recommendation_stages.py|PLR0913|RecommendationStages.__init__": [
+  7
+ ],
+ "retraining/recommendation_stages.py|PLR0913|checked_fit_timing": [
+  8
+ ],
+ "retraining/recommendation_stages.py|PLR0915|RecommendationStages.compare": [
+  78
+ ],
+ "retraining/recommendation_stages.py|PLR0915|RecommendationStages.train": [
+  54
+ ],
+ "retraining/recommendation_stages.py|PLR1702|RecommendationStages.compare": [
+  5,
+  5,
+  4,
+  4,
+  4,
+  4,
+  4
+ ],
+ "retraining/recommendation_stages.py|PLR1702|checked_fit_timing": [
+  4,
+  4
+ ],
+ "retraining/recommendation_stages.py|PLR1702|reconstructed_query": [
+  4
+ ],
+ "retraining/recommendation_worker.py|C901|ConfiguredWorker.__getattr__": [
+  14
+ ],
+ "retraining/recommendation_worker.py|C901|ConfiguredWorker.__getattr__.call": [
+  12
+ ],
+ "retraining/recommendation_worker.py|C901|RecommendationWorker.registration_inputs": [
+  12
+ ],
+ "retraining/recommendation_worker.py|C901|RecommendationWorker.serving_validation_passed": [
+  14
+ ],
+ "retraining/recommendation_worker.py|PLR0912|ConfiguredWorker.__getattr__.call": [
+  11
+ ],
+ "retraining/recommendation_worker.py|PLR0912|RecommendationWorker.registration_inputs": [
+  11
+ ],
+ "retraining/recommendation_worker.py|PLR0912|RecommendationWorker.serving_validation_passed": [
+  13
+ ],
+ "retraining/recommendation_worker.py|PLR0913|RecommendationWorker.__init__": [
+  6
+ ],
+ "retraining/recommendation_worker.py|PLR0913|registration_evidence": [
+  6
+ ],
+ "retraining/recommendation_worker.py|PLR0915|RecommendationWorker.registration_inputs": [
+  51
+ ],
+ "retraining/request_replay.py|PLR0913|RequestReplay.prepare": [
+  6
+ ],
+ "retraining/request_replay.py|PLR1702|reconstruct_pairs": [
+  4
+ ],
+ "retraining/retry_policy.py|C901|transient_relation_error": [
+  11
+ ],
+ "retraining/retry_policy.py|PLR0912|transient_relation_error": [
+  10
+ ],
+ "retraining/saved_evaluation.py|PLR0913|make_plan": [
+  6
+ ],
+ "retraining/saved_registration.py|C901|completed_evaluation": [
+  21
+ ],
+ "retraining/saved_registration.py|PLR0912|completed_evaluation": [
+  20
+ ],
+ "retraining/saved_registration.py|PLR0913|SavedWorker.__init__": [
+  6
+ ],
+ "retraining/saved_registration.py|PLR0913|configured_call": [
+  7
+ ],
+ "retraining/saved_registration.py|PLR0915|completed_evaluation": [
+  63
+ ],
+ "retraining/saved_registration.py|PLR1702|completed_evaluation": [
+  4
+ ],
+ "retraining/service_validation.py|C901|ServiceValidation.probe": [
+  14
+ ],
+ "retraining/service_validation.py|C901|ServiceValidation.serving_validation_passed": [
+  16
+ ],
+ "retraining/service_validation.py|PLR0912|ServiceValidation.probe": [
+  14
+ ],
+ "retraining/service_validation.py|PLR0912|ServiceValidation.serving_validation_passed": [
+  15
+ ],
+ "retraining/service_validation.py|PLR0913|api_metadata.NoRedirect.redirect_request": [
+  6
+ ],
+ "retraining/service_validation.py|PLR0915|ServiceValidation.serving_validation_passed": [
+  56
+ ],
+ "retraining/service_validation.py|PLR1702|ServiceValidation.serving_validation_passed": [
+  4,
+  4
+ ],
+ "retraining/steps.py|C901|recommendation_decision": [
+  19
+ ],
+ "retraining/steps.py|C901|run_inputs": [
+  19
+ ],
+ "retraining/steps.py|PLR0912|recommendation_decision": [
+  18
+ ],
+ "retraining/steps.py|PLR0912|run_inputs": [
+  18
+ ],
+ "retraining/steps.py|PLR1702|recommendation_decision": [
+  4
+ ],
+ "retraining/tests/test_conversion_trial.py|PLR1702|ConversionTrialTest.test_fit_reload_compare_and_defer_without_publishing": [
+  7,
+  5,
+  5
+ ],
+ "retraining/tests/test_conversion_trial.py|PLR1702|ConversionTrialTest.test_rejects_conflicting_snapshot_id_and_noninteger_export_versions_before_fit": [
+  4
+ ],
+ "retraining/tests/test_conversion_trial.py|PLR1702|ConversionTrialTest.test_reserved_december_in_all_windows_stops_before_fit": [
+  4
+ ],
+ "retraining/tests/test_conversion_worker.py|PLR1702|ConversionWorkerTest.test_comparison_retry_binds_current_evaluation_and_candidate_hashes": [
+  4
+ ],
+ "retraining/tests/test_cutoff_claims.py|PLR1702|CutoffClaimsTests.test_first_read_value_error_stops_even_with_valid_approval": [
+  4
+ ],
+ "retraining/tests/test_cutoff_inputs.py|PLR1702|CutoffInputsTests.test_actual_shared_audit_reader_binds_the_attempt_to_both_inputs": [
+  4
+ ],
+ "retraining/tests/test_cutoff_inputs.py|PLR1702|CutoffInputsTests.test_code_version_is_bound_even_without_an_image_override": [
+  4,
+  4
+ ],
+ "retraining/tests/test_cutoff_inputs.py|PLR1702|CutoffInputsTests.test_counts_are_required_even_if_the_receipt_is_rehashed": [
+  4
+ ],
+ "retraining/tests/test_cutoff_inputs.py|PLR1702|CutoffInputsTests.test_either_missing_or_changed_manifest_blocks_both": [
+  4
+ ],
+ "retraining/tests/test_cutoff_inputs.py|PLR1702|CutoffInputsTests.test_service_factories_read_each_cutoff_without_fixed_manifests": [
+  5,
+  5
+ ],
+ "retraining/tests/test_evaluation_streaming.py|PLR1702|StreamingEvaluationTests.test_compare_scores_before_fetching_the_next_pair_and_rejects_old_pattern": [
+  4
+ ],
+ "retraining/tests/test_evaluation_streaming.py|PLR1702|StreamingEvaluationTests.test_streaming_matches_sorted_reconstruction_including_reversed_exports": [
+  4
+ ],
+ "retraining/tests/test_feature_trial.py|PLR1702|FeatureTrialTests.test_baseline_and_release_registry_required_before_training": [
+  4
+ ],
+ "retraining/tests/test_official_purchase.py|PLR1702|OfficialPurchaseTrialTest.test_source_scope_window_or_file_change_is_rejected_before_fit": [
+  4,
+  4
+ ],
+ "retraining/tests/test_preparation_dependencies.py|PLR1702|PreparationDependenciesTests.test_either_failed_preparation_blocks_both_training_paths": [
+  4
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_actual_workers_early_runtime_evidence_errors_reach_defer_and_release": [
+  4,
+  4,
+  4,
+  4,
+  4
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_committed_pointer_read_failure_preserves_candidate_until_health_check": [
+  5,
+  5
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_corrupt_local_registration_defers_and_releases_only_owned_candidate": [
+  4,
+  4
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_evidence_exception_before_adapter_defers_and_releases_own_candidate": [
+  4
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_retry_after_health_error_uses_existing_infra_rollback_guard": [
+  4
+ ],
+ "retraining/tests/test_publishing_contract.py|PLR1702|PublishingContractTests.test_unconfirmed_rollback_fails_then_retry_confirms_without_repromoting": [
+  4
+ ],
+ "retraining/tests/test_recommendation_stages.py|PLR0915|RecommendationStageTests.test_real_lightgbm_and_paired_evaluation": [
+  55
+ ],
+ "retraining/tests/test_request_replay.py|PLR0913|RequestReplayTests.compare": [
+  7
+ ],
+ "retraining/tests/test_request_replay.py|PLR0913|reference": [
+  7
+ ],
+ "retraining/tests/test_request_replay.py|PLR0913|row": [
+  7
+ ],
+ "retraining/tests/test_saved_evaluation.py|PLR1702|SavedEvaluationTests.test_strict_training_check_is_unchanged_and_scope_cannot_authorize_mutated_inputs": [
+  4,
+  4
+ ],
+ "retraining/tests/test_service_validation.py|PLR1702|ServiceValidationTests.test_unreadable_current_pointer_propagates_on_both_reads": [
+  4
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_invalid_run_id_stops_both_models_before_input_preparation": [
+  4
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_missing_malformed_or_different_audit_versions_stop_both_models_before_preparation": [
+  4
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_mixed_candidate_files_fail_before_registration_even_with_few_requests": [
+  6,
+  4
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_only_integer_versions_identify_the_selected_delta_snapshot": [
+  4,
+  4
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_published_audit_must_carry_inspected_table_versions_before_either_worker_runs": [
+  5,
+  5
+ ],
+ "retraining/tests/test_steps.py|PLR1702|RetrainingTests.test_purchase_task_path_checks_evidence_before_registration": [
+  4
+ ],
+ "retraining/tests/test_worker_registration_boundaries.py|PLR0915|RegistrationTimingEvidenceTests.test_distinct_actual_ranker_validation_and_relation_times_remain_visible": [
+  61
+ ],
+ "trial_registry.py|C901|read_trial": [
+  13
+ ],
+ "trial_registry.py|C901|register_trial": [
+  42
+ ],
+ "trial_registry.py|PLR0912|read_trial": [
+  12
+ ],
+ "trial_registry.py|PLR0912|register_trial": [
+  41
+ ],
+ "trial_registry.py|PLR0912|tags_for": [
+  9
+ ],
+ "trial_registry.py|PLR0913|register_trial": [
+  13
+ ],
+ "trial_registry.py|PLR0913|registration_run": [
+  7
+ ],
+ "trial_registry.py|PLR0915|register_trial": [
+  133
+ ],
+ "trial_registry.py|PLR1702|register_trial": [
+  4,
+  4,
+  4
+ ]
+}
