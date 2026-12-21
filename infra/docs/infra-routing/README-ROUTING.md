@@ -26,6 +26,7 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| ConfigMap 보존 및 복구 검사 | [configmap_guard.py](../../srcs/kubernetes/ci-cd/argocd/configmap_guard.py) | [입력과 동작](kubernetes/ci-cd/argocd/configmap_guard.py.md) |
 | 외부 설정 참조 검사 | [external_refs.py](../../srcs/kubernetes/ci-cd/argocd/external_refs.py) | [입력과 동작](kubernetes/ci-cd/argocd/external_refs.py.md) |
 | 설정 배포 및 복구 검사 | [test_config_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_release.py.md) |
 | 승인된 GitOps 설정 반영 | [config_release.py](../../srcs/kubernetes/ci-cd/argocd/config_release.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_release.py.md) |
@@ -64,6 +65,7 @@
 | Spark Operator 이미지 회귀 검사 | [test_operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py.md) |
 | On-Premises 통합 배포 | [onprem.yml](../../srcs/ansible/playbooks/onprem.yml) | [실행 순서와 입력](ansible/playbooks/onprem.yml.md) |
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
+| Cloudflare 설정 보존 | [kustomization.yaml](../../srcs/kubernetes/cloudflared/kustomization.yaml) | [입력과 동작](kubernetes/cloudflared/kustomization.yaml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
 | 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
 | 장바구니 워커 | [deployment.yaml](../../srcs/kubernetes/cart-worker/deployment.yaml) | [실행 명령과 자원](kubernetes/cart-worker/deployment.yaml.md) |

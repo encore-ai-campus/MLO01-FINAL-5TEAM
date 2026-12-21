@@ -14,6 +14,7 @@ import uuid
 
 import yaml
 
+import configmap_guard
 import release
 import operator_cd
 import policy_checks
@@ -110,7 +111,7 @@ def policy_images(app, images, expected, desired):
             need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=None):
+def inspect_deploy(name, app, expected, *, desired=None, previous=None):
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -128,7 +129,9 @@ def inspect_deploy(name, app, expected, *, desired=None):
     elif expected:
         need(all(ref == expected for ref in images.values()), 'unexpected image')
     selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
-    pods = [p for p in get('pods', '-l', selector)['items'] if not p['metadata'].get('deletionTimestamp')]
+    selected = get('pods', '-l', selector)['items']
+    maps = configmap_guard.check(sys.modules[__name__], app, obj, selector, selected, previous)
+    pods = [p for p in selected if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
     facts = []
     for p in pods:
@@ -152,10 +155,10 @@ def inspect_deploy(name, app, expected, *, desired=None):
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
             facts.append(json.loads(raw.strip().splitlines()[-1]))
-    return images, facts
+    return images, facts, maps
 
 
-def inspect_app(app, refs, *, desired=None):
+def inspect_app(app, refs, *, desired=None, previous=None):
     result = {}
     if app in release.TEMPLATES:
         cm = get('configmap', release.TEMPLATES[app])['data']
@@ -167,7 +170,9 @@ def inspect_app(app, refs, *, desired=None):
              all(c['image'] == image for c in containers(pod)), 'template image')
         return {'template': image, 'checksum': hashlib.sha256(cm[key].encode()).hexdigest()}
     for name, _ in release.WORKLOADS.get(app, [(app, [])]):
-        images, facts = inspect_deploy(name, app, refs.get(app), desired=desired)
+        baseline = previous['configmaps'][name] if previous is not None else None
+        images, facts, maps = inspect_deploy(name, app, refs.get(app), desired=desired, previous=baseline)
+        result.setdefault('configmaps', {})[name] = maps
         result[name] = images
         if app == 'backend':
             need(all(f == facts[0] for f in facts), 'model mismatch between pods')
@@ -182,10 +187,10 @@ def inspect_app(app, refs, *, desired=None):
     return result
 
 
-def verify(app, refs, prior=None, *, desired=None):
+def verify(app, refs, prior=None, *, desired=None, baseline=None):
     for attempt in range(6):
         try:
-            state = inspect_app(app, refs, desired=desired)
+            state = inspect_app(app, refs, desired=desired, previous=prior if prior is not None else baseline)
             if prior is not None:
                 need(state == prior, 'recovery differs from original')
             return state
@@ -322,14 +327,16 @@ def hook(folder, action, app, work):
         worker = {'frontend': 'cart-worker', 'backend': 'conversion-request-worker'}.get(app, app)
         if worker in worker_drain.WORKERS and plan['applications'].get(worker, {}).get('action') == 'sync':
             worker_drain.verify(cd, folder, worker)
+        configmap_guard.before_change(cd, app, json.loads(record.read_bytes())['state'])
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
     elif action == 'check':
         desired = rendered_images(app, plan['commit']) if app in CONTAINER_POLICY else None
-        state = verify(app, item['images'], desired=desired)
+        baseline = json.loads(record.read_bytes())['state']
+        state = verify(app, item['images'], desired=desired, baseline=baseline)
         if app == 'backend':
-            old = json.loads(record.read_bytes())['state']['models']
+            old = baseline['models']
             for key in ('rec_model', 'conversion_model'):
                 need(state['models'][key] == old[key], 'unplanned model change')
         if app in release.PENDING:

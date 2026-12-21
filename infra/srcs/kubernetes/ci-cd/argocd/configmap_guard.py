@@ -1,0 +1,96 @@
+"""Read-only ConfigMap retention checks for the Deployment rollout journal."""
+import hashlib
+import json
+import re
+
+from external_refs import references
+
+
+def collect(pod, required, optional):
+    for kind, name, keys, soft in references(pod):
+        if kind == 'configmap':
+            target = optional if soft else required
+            target.setdefault(name, set()).update(keys)
+
+
+def lookup(cd, names):
+    """Read only named ConfigMaps. Never return the payload to the audit writer."""
+    if not names:
+        return {}
+    if not all(re.fullmatch('[a-z0-9][a-z0-9.-]*', n) for n in names):
+        raise ValueError('invalid ConfigMap name')
+    raw = cd.kube('get', 'configmap', *sorted(names), '--ignore-not-found', '-o', 'json')
+    obj = json.loads(raw)
+    items = obj['items'] if obj['kind'] in ('List', 'ConfigMapList') else [obj]
+    found = {}
+    for item in items:
+        meta = item['metadata']
+        name = meta['name']
+        if (item['kind'] != 'ConfigMap' or name not in names or name in found
+                or meta.get('namespace', 'default') != 'default'):
+            raise ValueError('unexpected ConfigMap inventory')
+        if not meta.get('deletionTimestamp'):
+            data = [item.get('data', {}), item.get('binaryData', {})]
+            digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+            found[name] = (set(data[0]) | set(data[1]), digest)
+    return found
+
+
+def unavailable(found, needed):
+    return sorted(name for name, keys in needed.items()
+                  if name not in found or not set(keys) <= found[name][0])
+
+
+def check(cd, app, deployment, selector, pods, previous=None):
+    meta = deployment['metadata']
+    uid = meta['uid']
+    active, history, optional = {}, {}, {}
+    collect(deployment['spec']['template']['spec'], active, optional)
+    template = set(active) | set(optional)
+    for pod in pods:
+        if pod['status'].get('phase') not in ('Succeeded', 'Failed'):
+            collect(pod['spec'], active, optional)
+
+    owned = []
+    for rs in cd.get('replicasets', '-l', selector)['items']:
+        owners = rs['metadata'].get('ownerReferences', [])
+        if not any(o.get('controller') and o['kind'] == 'Deployment' and o['uid'] == uid for o in owners):
+            continue
+        owned.append(rs['metadata']['name'])
+        idle = rs['spec'].get('replicas') == 0 and rs['status'].get('replicas') == 0
+        collect(rs['spec']['template']['spec'], history if idle else active, optional)
+    if not owned:
+        raise RuntimeError('no owned ReplicaSet for ' + meta['name'])
+
+    # Recheck even if a pod disappeared or revisionHistoryLimit evicted its ReplicaSet.
+    retained = previous['protected'] if previous is not None else {}
+    found = lookup(cd, active.keys() | history.keys() | optional.keys() | retained.keys())
+    blocked = sorted(set(unavailable(found, active) + unavailable(found, retained)))
+    stale = unavailable(found, history)
+    cd.audit(app, 'configmap-retention', deployment=meta['name'], replicaSets=sorted(owned),
+             available=sorted(found), missing=blocked, unavailableHistory=stale,
+             optional=unavailable(found, optional))
+    if blocked:
+        raise RuntimeError('required ConfigMap or keys unavailable: ' + ', '.join(blocked))
+
+    # Freeze the original protection list for this attempt. New ReplicaSets must not
+    # invalidate a rollback just because the history grew during the rollout.
+    if previous is None:
+        for refs in (history, optional):
+            for name, keys in refs.items():
+                if name in found:
+                    active.setdefault(name, set()).update(keys & found[name][0])
+        retained = {name: sorted(keys) for name, keys in active.items()}
+    return dict(protected=retained, current={n: found[n][1] for n in template if n in found})
+
+
+def before_change(cd, app, state):
+    """After drains and locks, refuse to start if a rollback dependency was lost."""
+    for name, prior in state.get('configmaps', {}).items():
+        found = lookup(cd, prior['protected'])
+        missing = unavailable(found, prior['protected'])
+        changed = sorted(n for n, digest in prior['current'].items()
+                         if n in found and found[n][1] != digest)
+        if missing or changed:
+            cd.audit(app, 'configmap-changed', deployment=name, missing=missing, changed=changed)
+            raise RuntimeError('ConfigMap changed before promotion')

@@ -134,7 +134,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 [cloudflared Application](argocd/apps/cloudflared.yaml)은 `dev`의 Kustomize 경로를 사용한다. Kustomization이 준비되기 전에는 계획에서 수동 검토로 남긴다. 처음 연결할 때는 기존 터널 리소스의 소유권을 확인하고, 승인받은 첫 동기화로 이력을 남긴 뒤 CD 흐름에 포함한다. cloudflared와 Envoy의 외부 이미지 digest는 배포 로그에서 확인한다. 팀 이미지 게시 기록에는 넣지 않는다. 터널 자동 복구는 기존 운영 정책의 `CD_RECOVERY_PAIRS`를 따른다. 터널 파드 Ready 확인과 공개 주소 장애 전환 시험은 별도로 기록한다.
 
-`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 해시가 붙는 Envoy ConfigMap 교체 후 남은 이전 리소스는 Argo CD 동기화 상태에 영향을 줄 수 있다. #345의 Kustomize 설정에서 생성 ConfigMap에 `argocd.argoproj.io/compare-options: IgnoreExtraneous`를 붙이는 방법을 검토하고, 미사용 리소스 정리는 별도로 확인한다. 기존 복구는 이전 리비전과 파드 상태를 검증하며 일괄 삭제 없이 동작한다.
+`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 생성 ConfigMap의 보존과 복구 검사는 11-29 절을 따른다.
 
 [일괄 배포](argocd/rollout.py)는 기존 버전과 앱 설정을 보관하고 각 동기화 후 파드와 서비스 응답을 검사한다. 실패 시 후속 배포를 중지하고 복구 가능한 앱부터 역순으로 복원한다. [전제 조건과 수동 복구 기준](../../../docs/kubernetes/release.md)을 먼저 확인한다.
 
@@ -267,6 +267,32 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
   다시 검사한 뒤 새 승인을 받는다. 기존 대기·거절 기록 및 15분 재요청 제한은 유지한다.
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
+
+## 배포 중 ConfigMap 보존과 복구 확인 (11-29)
+
+- 엔코아의 frontend, backend, cloudflared, redis-consumer는 Kustomize가 생성하는 해시 이름의
+  ConfigMap에 [Prune=false](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/)와
+  [IgnoreExtraneous](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)를 붙인다.
+  Argo CD 동기화 시 이전 버전을 남기고, 이전 버전이 남았다는 이유만으로 앱이 OutOfSync로
+  표시되지 않게 한다. 현재 매니페스트에서 이미 빠진 기존 객체에는 소급 적용되지 않는다.
+  별도 GitOps 저장소는 이번 변경 대상에서 제외되며 기존 GitOps CD는 자동 prune이 꺼져야 진행한다.
+- Jenkins CD의 Deployment 검사는 default 네임스페이스에서 대상 Deployment, 셀렉터에 맞는
+  파드, 해당 Deployment UID 소유의 ReplicaSet을 읽는다. CD 계정에 ReplicaSet 목록 조회와
+  참조된 ConfigMap 조회 권한이 필요하다. 종료 중인 파드도 완료 전까지 포함한다.
+  일반·초기화 컨테이너의 env, envFrom, 볼륨과 projected 볼륨에서 참조 이름과 필요한 키를 확인한다.
+- 변경 전 필수 참조 누락, 삭제 진행 중, 조회 실패는 배포를 막는다. 희망·현재 복제 수가 모두 0인
+  ReplicaSet만 참조하는 설정이 처음부터 빠져 있으면 `unavailableHistory`에 경고로 기록한다.
+  해당 이력은 복구 가능한 것으로 간주하지 않는다. 선택 참조의 최초 누락도 별도로 기록한다.
+- 변경 직전에는 배포 전까지 존재한 ConfigMap과 키가 그대로 있는지 다시 확인한다. 현재 Deployment가
+  사용하는 설정의 내용이 바뀌어도 중단한다. 배포 뒤에는 ReplicaSet 교체 여부와 관계없이
+  보호 목록을 다시 확인한다. 이때 정상적인 새 해시 이름은 허용한다.
+- 복구 뒤에는 이미지와 서비스 응답 외에 현재 Deployment의 ConfigMap 이름과 data·binaryData의
+  SHA-256을 배포 전과 대조한다. 검증에 실패하면 기존 수동 복구·잠금 유지 절차를 따른다.
+  `.ci-results/deployment.jsonl`에서 `configmap-retention`, `configmap-changed`를 확인한다.
+  원문 값과 Secret 내용은 기록하지 않는다.
+- 이 검사는 ConfigMap을 직접 생성하거나 삭제하지 않는다. 수동 삭제와 Jenkins를 우회한 작업을
+  차단하는 클러스터 정책은 별도다. 누락 시 기존 배포 리비전에서 원래 이름과 내용을 확인한 뒤
+  승인된 절차로 복원하고 다시 검사한다. 사용하지 않는 이전 설정의 정리도 별도 작업이다.
 
 ## 프론트·백엔드 환경변수 충돌 검사 (11-28)
 

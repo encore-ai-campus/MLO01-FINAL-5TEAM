@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import subprocess
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,6 +28,164 @@ def module(file):
     obj = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(obj)
     return obj
+
+
+def replica_set(pod, count=1, uid='owner', name='rs'):
+    owner = dict(controller=True, kind='Deployment', uid=uid)
+    return dict(metadata=dict(name=name, ownerReferences=[owner]),
+                spec=dict(replicas=count, template=dict(spec=pod)), status=dict(replicas=count))
+
+
+class GeneratedConfigMaps(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('kubectl'), 'requires local kubectl kustomize')
+    def test_generated_configmaps_resist_pruning(self):
+        for app in ('frontend', 'backend', 'cloudflared', 'redis-consumer'):
+            folder = release.K8S / app
+            generated = yaml.safe_load((folder / 'kustomization.yaml').read_bytes())['configMapGenerator']
+            # This test renders local files only. Never contact the API server.
+            docs = list(yaml.safe_load_all(subprocess.check_output(['kubectl', 'kustomize', str(folder)])))
+            for item in generated:
+                cm, = [d for d in docs if d['kind'] == 'ConfigMap'
+                       and d['metadata']['name'].startswith(item['name'] + '-')]
+                annotations = cm['metadata']['annotations']
+                self.assertEqual(annotations['argocd.argoproj.io/sync-options'], 'Prune=false')
+                self.assertEqual(annotations['argocd.argoproj.io/compare-options'], 'IgnoreExtraneous')
+
+
+class ConfigMapRetention(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(cd, 'REPORT', self.root / 'journal.jsonl'))
+        self.enterContext(patch.object(cd, 'remote', side_effect=AssertionError('SSH disabled')))
+        self.enterContext(patch.object(cd.time, 'sleep'))
+        image = 'repo@sha256:' + 'a' * 64
+        container = dict(name='worker', image=image, envFrom=[{'configMapRef': {'name': 'runtime'}}])
+        self.spec = dict(containers=[container])
+        self.dep = dict(metadata=dict(name='demo', uid='owner', generation=2),
+                        spec=dict(replicas=1, selector=dict(matchLabels={'app': 'demo'}),
+                                  template=dict(spec=self.spec)),
+                        status=dict(observedGeneration=2, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
+        self.pods = [dict(metadata=dict(name='pod'), spec=self.spec, status=dict(
+            phase='Running', containerStatuses=[dict(name='worker', ready=True, imageID=image)]))]
+        self.old = dict(containers=[dict(name='old', env=[dict(name='FLAG', valueFrom={
+            'configMapKeyRef': {'name': 'old-runtime', 'key': 'flag'}})])])
+        self.sets = [replica_set(self.spec), replica_set(self.old, count=0, name='old')]
+        self.maps = {name: dict(kind='ConfigMap', metadata={'name': name}, data={'flag': 'private-fixture'})
+                     for name in ('runtime', 'old-runtime')}
+        self.enterContext(patch.object(cd, 'get', side_effect=self.get))
+        self.query = self.enterContext(patch.object(cd, 'kube', side_effect=self.kube))
+
+    def get(self, *args):
+        if args == ('deployment', 'demo'):
+            return self.dep
+        kind, flag, selector = args
+        self.assertEqual((flag, selector), ('-l', 'app=demo'))
+        return dict(items={'pods': self.pods, 'replicasets': self.sets}[kind])
+
+    def kube(self, *args):
+        self.assertEqual(args[:2], ('get', 'configmap'))
+        self.assertEqual(args[-3:], ('--ignore-not-found', '-o', 'json'))
+        names = args[2:-3]
+        self.assertTrue(names)
+        maps = [self.maps[n] for n in names if n in self.maps]
+        if len(names) == 1 and maps:
+            return json.dumps(maps[0])
+        return json.dumps(dict(kind='List', items=maps))
+
+    def test_rollback_matches_original_settings_not_history_count(self):
+        state = cd.verify('demo', {})
+        self.sets.append(replica_set(self.spec, 0, name='new-revision'))
+        self.assertEqual(cd.verify('demo', {}, state), state)
+        self.maps['runtime']['data']['flag'] = 'other-private-fixture'
+        with self.assertRaisesRegex(RuntimeError, 'changed before promotion'):
+            cd.configmap_guard.before_change(cd, 'demo', state)
+        with self.assertRaisesRegex(RuntimeError, 'recovery differs'):
+            cd.verify('demo', {}, state)
+        self.assertNotIn('private-fixture', json.dumps(state) + cd.REPORT.read_text())
+
+    def test_before_sync_blocks_before_journal_or_write(self):
+        state = cd.verify('demo', {})
+        (self.root / 'stream-plan').write_text(json.dumps(batch('frontend')))
+        (self.root / 'frontend.json').write_text(json.dumps({'state': state}))
+        self.maps['runtime']['metadata']['deletionTimestamp'] = 'now'
+        with patch.object(cd, 'admission'), patch.object(cd.policy_checks, 'enforce'), \
+                self.assertRaisesRegex(RuntimeError, 'changed before promotion'):
+            cd.hook(self.root, 'start', 'frontend', self.root)
+        self.assertFalse((self.root / 'journal').exists())
+
+    def test_new_map_allowed_if_previous_version_is_still_recoverable(self):
+        state = cd.verify('demo', {})
+        self.maps['new'] = dict(kind='ConfigMap', metadata=dict(name='new'), data={'flag': 'changed'})
+        ref = self.spec['containers'][0]['envFrom'][0]['configMapRef']
+        ref['name'] = 'new'
+        fresh = cd.verify('demo', {}, baseline=state)
+        self.assertNotEqual(fresh['configmaps']['demo']['current'], state['configmaps']['demo']['current'])
+        with self.assertRaisesRegex(RuntimeError, 'recovery differs'):
+            cd.verify('demo', {}, state)
+        ref['name'] = 'runtime'
+        self.assertEqual(cd.verify('demo', {}, state), state)
+
+    def test_lost_zero_replica_dependency_blocks_even_after_history_rotation(self):
+        state = cd.verify('demo', {})
+        self.maps.pop('old-runtime')
+        self.sets.pop()
+        with self.assertRaisesRegex(RuntimeError, 'changed before promotion'):
+            cd.configmap_guard.before_change(cd, 'demo', state)
+        with self.assertRaisesRegex(RuntimeError, 'old-runtime'):
+            cd.verify('demo', {}, baseline=state)
+        with self.assertRaisesRegex(RuntimeError, 'old-runtime'):
+            cd.verify('demo', {}, state)
+
+    def test_preexisting_stale_history_and_foreign_owners(self):
+        self.maps.pop('old-runtime')
+        cd.verify('demo', {})
+        self.assertIn('"unavailableHistory": ["old-runtime"]', cd.REPORT.read_text())
+        self.sets[-1]['status']['replicas'] = 1
+        with self.assertRaisesRegex(RuntimeError, 'old-runtime'):
+            cd.verify('demo', {})
+        self.sets[-1] = replica_set(self.old, uid='other')
+        cd.verify('demo', {})
+        self.assertNotIn('old-runtime', self.query.call_args.args)
+        self.sets.pop(0)
+        with self.assertRaisesRegex(RuntimeError, 'no owned ReplicaSet'):
+            cd.verify('demo', {})
+
+    def test_terminating_pod_init_and_projected_volume_are_protected(self):
+        old = dict(containers=[dict(name='old')], initContainers=self.old['containers'],
+                   volumes=[dict(name='cfg', projected={'sources': [dict(
+                       configMap=dict(name='settings', items=[dict(key='required', path='mounted')]))]})])
+        self.pods.append(dict(metadata=dict(name='ending', deletionTimestamp='now'),
+                              spec=old, status=dict(phase='Running')))
+        self.maps['old-runtime']['data'].clear()
+        with self.assertRaisesRegex(RuntimeError, 'old-runtime, settings'):
+            cd.verify('demo', {})
+        self.maps['old-runtime']['data']['flag'] = 'new'
+        self.maps['settings'] = dict(kind='ConfigMap', metadata={'name': 'settings'},
+                                     binaryData={'required': 'AQ=='})
+        cd.verify('demo', {})
+        self.maps['settings']['metadata']['deletionTimestamp'] = 'now'
+        with self.assertRaisesRegex(RuntimeError, 'settings'):
+            cd.verify('demo', {})
+
+    def test_optional_missing_key_and_secret_are_not_required(self):
+        self.spec['containers'][0]['env'] = [
+            dict(name='OPT', valueFrom={'configMapKeyRef': dict(name='maybe', key='optional', optional=True)}),
+            dict(name='PRIVATE', valueFrom={'secretKeyRef': dict(name='secret-name', key='private')})]
+        self.spec['volumes'] = [dict(name='volume', configMap=dict(name='runtime',
+                                items=[dict(key='flag', path='file')]))]
+        cd.verify('demo', {})
+        self.assertNotIn('secret-name', self.query.call_args.args)
+        self.maps['runtime']['data'].clear()
+        with self.assertRaisesRegex(RuntimeError, 'runtime'):
+            cd.verify('demo', {})
+
+    def test_unavailable_inventory_or_disappearing_live_map_blocks(self):
+        self.maps.pop('runtime')
+        with self.assertRaisesRegex(RuntimeError, 'runtime'):
+            cd.verify('demo', {})
+        self.query.side_effect = PermissionError('denied')
+        with self.assertRaises(PermissionError):
+            cd.verify('demo', {})
 
 
 class Release(unittest.TestCase):
@@ -55,11 +214,11 @@ class Release(unittest.TestCase):
         digest = 'sha256:' + 'a'*64
         pod = {'containers': [dict(name='worker', image='repo@'+digest)]}
         status = dict(observedGeneration=1, updatedReplicas=1, availableReplicas=1, readyReplicas=1)
-        deploy = dict(metadata=dict(generation=1), status=status,
+        deploy = dict(metadata=dict(generation=1, name='demo', uid='owner'), status=status,
                       spec=dict(replicas=1, selector=dict(matchLabels={'app': 'demo'}), template=dict(spec=pod)))
         runtime = dict(name='worker', ready=True, imageID='repo@'+digest)
         pods = {'items': [dict(metadata={}, spec=pod, status=dict(containerStatuses=[runtime]))]}
-        with patch.object(cd, 'get', side_effect=[deploy, pods, deploy, pods]):
+        with patch.object(cd, 'get', side_effect=[deploy, pods, dict(items=[replica_set(pod)])] * 2):
             cd.inspect_deploy('demo', 'demo', 'repo@'+digest)
             runtime['imageID'] = 'repo@sha256:' + 'b'*64
             with self.assertRaises(RuntimeError):
@@ -83,8 +242,9 @@ class Release(unittest.TestCase):
         statuses = [dict(name=c['name'], ready=True, imageID=c['image']) for c in spec['containers']]
         init_status = dict(name='copy-static', imageID=candidate, state={'terminated': {'exitCode': 0}})
         status = dict(observedGeneration=1, updatedReplicas=2, availableReplicas=2, readyReplicas=2)
-        deploy = dict(metadata=dict(generation=1), status=status, spec=dict(
-            replicas=2, selector=dict(matchLabels={'app': 'frontend'}), template=dict(spec=spec)))
+        deploy = dict(metadata=dict(generation=1, name='frontend', uid='owner'), status=status,
+                      spec=dict(replicas=2, selector=dict(matchLabels={'app': 'frontend'}),
+                                template=dict(spec=spec)))
         pods = {'items': [dict(metadata={'name': str(n)}, spec=spec, status=dict(
             containerStatuses=statuses, initContainerStatuses=[init_status])) for n in range(2)]}
 
@@ -92,7 +252,8 @@ class Release(unittest.TestCase):
             rendered = {c['name']: c['image'] for c in cd.containers(manifest)}
             for name in ('django', 'copy-static'):
                 rendered[name] = candidate
-            with patch.object(cd, 'get', side_effect=[deploy, pods]), patch.object(cd, 'kube', return_value='{}'):
+            rows = [deploy, pods, dict(items=[replica_set(spec)])]
+            with patch.object(cd, 'get', side_effect=rows), patch.object(cd, 'kube', return_value='{}'):
                 # Argo CD may retain the previous web override during a config-only update.
                 return cd.inspect_deploy('frontend', 'frontend', None, desired=rendered if desired else None)[0]
 

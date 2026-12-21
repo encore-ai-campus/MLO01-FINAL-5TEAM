@@ -8,6 +8,7 @@ import time
 
 import yaml
 
+import configmap_guard
 import deployment_policy
 import discord_approval
 import external_refs
@@ -399,6 +400,8 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
         raise policy_checks.Deferred('GitOps main advanced; recheck required')
     if revision != base:
+        for app in apps:
+            configmap_guard.before_change(cd, app, prior[app])
         if 'airflow' in apps:
             ml = yaml.safe_load((repo/'apps/airflow/worker-release.yaml').read_bytes())['data']['image']
             release.images.image_commit('airflow', ml)
@@ -420,7 +423,7 @@ def publish(cd, folder, repo, token, apps, plan, checks, revision, *, config_gua
         for app, item in apps.items():
             require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
             desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
-            state = cd.verify(app, item['images'], desired=desired)
+            state = cd.verify(app, item['images'], desired=desired, baseline=prior[app])
             check_projection(cd, app, state)
             if item.get('dags'):
                 check_dags(cd, item['dags'])
