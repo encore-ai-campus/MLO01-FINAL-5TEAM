@@ -1,4 +1,5 @@
 """Recreate only missing, versioned ConfigMaps from this application's deployment history."""
+from contextvars import ContextVar
 import base64
 import hashlib
 import json
@@ -12,6 +13,10 @@ import deployment_policy
 import policy_checks
 import release
 import release_lock
+
+
+WEB = ('frontend', 'backend', 'cloudflared')
+RESTRICTED = ContextVar('restricted_recovery', default=False)
 
 
 # External runtime maps and mutable names have no reliable historical identity.
@@ -146,7 +151,7 @@ def resolve(cd, app, requests, revisions):
     return originals
 
 
-def restore(cd, app, revision, obj):
+def restore(cd, app, revision, obj, *, plan, owner, gitops):
     name = obj['metadata']['name']
     expected = guard.fingerprint(obj)
     existing = guard.lookup(cd, [name], reject_deleting=True)
@@ -157,7 +162,14 @@ def restore(cd, app, revision, obj):
         return
     cd.audit(app, 'configmap-create', configmap=name, revision=revision, sha256=expected[1])
     # Create-only. A competing create or uncertain response stops this attempt.
-    cd.kube('create', '-f', '-', '-o', 'name', body=json.dumps(obj))
+    if app in WEB:
+        base = plan['gitops_revision' if gitops else 'commit']
+        receipt = cd.remote('team5-configmap-recover', app, 'main' if gitops else 'dev',
+                            base, revision, owner, name, expected[1])
+        if receipt.strip() != 'restored ' + name:
+            raise RuntimeError('ConfigMap recovery receipt mismatch')
+    else:
+        cd.kube('create', '-f', '-', '-o', 'name', body=json.dumps(obj))
     if guard.lookup(cd, [name], reject_deleting=True).get(name) != expected:
         raise RuntimeError('ConfigMap recovery verification failed: ' + name)
     cd.audit(app, 'configmap-restored', configmap=name, revision=revision, sha256=expected[1])
@@ -173,39 +185,48 @@ def preflight(cd, folder, plan, *, authorize=None):
     for app in sorted(selected.keys() & GENERATORS.keys()):
         if gitops and app == 'redis-consumer':
             continue  # GitOps treats the Redis scripts as external runtime mounts.
-        initial = missing(cd, app)
-        if not initial:
-            continue
-        if not policy_checks.approved(plan):
-            raise RuntimeError('ConfigMap recovery requires current approval')
-        if authorize:
-            authorize()
-        identity = history(cd, app, plan, gitops)
-        owner = folder.name
-        scopes = release_lock.scopes_for((app,))
+        token = RESTRICTED.set(app in WEB)
         try:
-            cd.swap(scopes, '', owner)
-        except release_lock.Busy as exc:
-            raise policy_checks.Deferred('ConfigMap recovery lock busy') from exc
-        try:
-            cd.admission(owner, scopes)
-            current = targets(cd, app)
-            if any(current.get(name) != req for name, req in initial.items()):
-                raise RuntimeError('ConfigMap references changed during lock acquisition')
-            # Resolve even if another writer created the object while we waited.
-            # restore() must compare that object's contents to the verified source.
-            originals = resolve(cd, app, initial, identity[2])
-            for name, (revision, obj) in originals.items():
-                if authorize:
-                    authorize()
-                if not policy_checks.approved(plan) or history(cd, app, plan, gitops) != identity:
-                    raise RuntimeError('ConfigMap recovery authorization or source changed')
-                if targets(cd, app).get(name) != initial[name]:
-                    raise RuntimeError('ConfigMap recovery target changed')
-                cd.admission(owner, scopes)
-                restore(cd, app, revision, obj)
-        except Exception as exc:
-            cd.audit(app, 'configmap-recovery-failed', reason=type(exc).__name__)
-            raise
+            recover_app(cd, folder, plan, app, authorize)
         finally:
-            cd.swap(scopes, owner, '')
+            RESTRICTED.reset(token)
+
+
+def recover_app(cd, folder, plan, app, authorize):
+    gitops = authorize is not None
+    initial = missing(cd, app)
+    if not initial:
+        return
+    if not policy_checks.approved(plan):
+        raise RuntimeError('ConfigMap recovery requires current approval')
+    if authorize:
+        authorize()
+    identity = history(cd, app, plan, gitops)
+    owner = folder.name
+    scopes = release_lock.scopes_for((app,))
+    try:
+        cd.swap(scopes, '', owner)
+    except release_lock.Busy as exc:
+        raise policy_checks.Deferred('ConfigMap recovery lock busy') from exc
+    try:
+        cd.admission(owner, scopes)
+        current = targets(cd, app)
+        if any(current.get(name) != req for name, req in initial.items()):
+            raise RuntimeError('ConfigMap references changed during lock acquisition')
+        # Resolve even if another writer created the object while we waited.
+        # restore() must compare that object's contents to the verified source.
+        originals = resolve(cd, app, initial, identity[2])
+        for name, (revision, obj) in originals.items():
+            if authorize:
+                authorize()
+            if not policy_checks.approved(plan) or history(cd, app, plan, gitops) != identity:
+                raise RuntimeError('ConfigMap recovery authorization or source changed')
+            if targets(cd, app).get(name) != initial[name]:
+                raise RuntimeError('ConfigMap recovery target changed')
+            cd.admission(owner, scopes)
+            restore(cd, app, revision, obj, plan=plan, owner=owner, gitops=gitops)
+    except Exception as exc:
+        cd.audit(app, 'configmap-recovery-failed', reason=type(exc).__name__)
+        raise
+    finally:
+        cd.swap(scopes, owner, '')

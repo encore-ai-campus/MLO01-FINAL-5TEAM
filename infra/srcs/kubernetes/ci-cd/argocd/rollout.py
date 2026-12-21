@@ -47,9 +47,10 @@ def audit(app, event, **data):
 
 def remote(*args, body='', denied=False):
     env = os.environ
+    user = 'team5-recovery' if configmap_recovery.RESTRICTED.get() else env['ARGO_SSH_USER']
     cmd = ['ssh', '-oBatchMode=yes', '-oConnectTimeout=10', '-oStrictHostKeyChecking=yes',
            '-oIdentitiesOnly=yes', '-oForwardAgent=no', '-oUserKnownHostsFile=' + env['ARGO_SSH_HOST_KEYS'],
-           '-i', env['ARGO_SSH_KEY'], '--', env['ARGO_SSH_USER'] + '@192.168.0.228', shlex.join(args)]
+           '-i', env['ARGO_SSH_KEY'], '--', user + '@192.168.0.228', shlex.join(args)]
     res = subprocess.run(cmd, input=body, text=True, capture_output=True, timeout=360)
     if denied:
         need(res.returncode and 'team5-release-in-progress/' + denied in res.stderr,

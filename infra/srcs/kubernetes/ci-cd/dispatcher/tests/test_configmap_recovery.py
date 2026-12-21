@@ -73,6 +73,13 @@ class Recovery(unittest.TestCase):
         return json.dumps(dict(kind='List', items=items))
 
     def remote(self, *args):
+        if args[0] == 'team5-configmap-recover':
+            self.assertTrue(recovery.RESTRICTED.get())
+            self.assertEqual(args[4:7], (OLD, self.folder.name, NAME))
+            obj = recovery.candidate(self.docs[OLD], NAME, dict(owners={'backend': 'dep'}, keys=set()))
+            self.assertEqual(args[-1], recovery.guard.fingerprint(obj)[1])
+            self.cd.kube('create', '-f', '-', '-o', 'name', body=json.dumps(obj))
+            return 'restored ' + NAME
         if args == ('argocd', 'app', 'get', 'backend', '--refresh', '-o', 'json'):
             return json.dumps(self.app)
         self.assertEqual(args[:-1], ('argocd', 'app', 'manifests', 'backend', '--revision'))
@@ -211,7 +218,8 @@ class Recovery(unittest.TestCase):
     def test_racing_create_and_failed_verification(self):
         self.maps[NAME] = dict(self.original, data={'FLAG': 'changed'})
         with self.assertRaisesRegex(RuntimeError, 'conflict'):
-            recovery.restore(self.cd, 'backend', OLD, self.original)
+            recovery.restore(self.cd, 'backend', OLD, self.original, plan=self.plan,
+                             owner=self.folder.name, gitops=False)
         self.assertFalse(self.created)
         self.maps.clear()
 

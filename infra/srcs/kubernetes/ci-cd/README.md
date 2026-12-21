@@ -277,6 +277,37 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
+## 웹 ConfigMap 복구용 SSH와 권한 (11-33)
+
+승인된 CD의 frontend, backend, cloudflared 복구 검사에서만 기존 배포 키와 검증된 호스트 키를
+사용해 `team5-recovery`로 접속한다. 검사 종료나 실패 시 기존 SSH 계정을 사용한다. 별도 계정이
+준비되지 않으면 해당 검사는 실패한다. 기존 배포 계정으로 우회하지 않는다. Redis와 일반 배포
+명령은 기존 경로에 남는다. 이 구성만으로 일반 CD의 SSH 제한이 해제되지는 않는다.
+
+운영 적용 전 별도 승인이 필요하다. 다음 구성은 저장소에만 두며 자동 설치하지 않는다.
+
+1. [권한 정의](argocd/recovery-access.yaml)의 ServiceAccount와 Role, 검증 정책과 바인딩을 먼저
+   준비한다. Kubernetes RBAC만으로 create의 이름을 제한할 수 없어 정책이 필요하다.
+   정책 컴파일 및 허용·거부 검증 후 RoleBinding을 마지막에 연결한다. 기본 네임스페이스에서
+   ConfigMap get·create, 잠금 하나의 patch, Deployment 세 개 get, Pod·ReplicaSet list만 허용한다.
+   목록 조회 범위와 생성 원본은 [SSH 프로그램](argocd/recovery_ssh.py)에서도 제한한다.
+2. 전용 계정에는 관리자 그룹·sudo·비밀번호 로그인을 허용하지 않는다. 서버 관리자 소유의 읽기 전용
+   경로에 검토한 저장소와 Python 의존성을 배치한다. 전용 계정의 유일한 허용 키에 다음 제한을 둔다.
+   경로는 예시이며 기존 배포 계정의 키 설정은 유지한다.
+
+   ```text
+   restrict,command="/opt/team5/venv/bin/python -EsB /opt/team5/repo/infra/srcs/kubernetes/ci-cd/argocd/recovery_ssh.py" <검증된 Jenkins 배포 공개키>
+   ```
+
+3. 서버의 `/usr/bin/kubectl`과 `/usr/local/bin/argocd` 경로를 확인한다.
+   `/etc/team5/recovery.kubeconfig`는 `ci-cd/team5-cm-recovery` 전용으로,
+   `/etc/team5/recovery.argocd`는 세 Application의 get과 이력 조회만 가능한 계정으로 구성한다.
+   인증 파일은 저장소에 두지 않는다. SSH 환경변수 주입과 사용자 시작 스크립트를 금지한다.
+4. 서버는 조회 시 강제 새로고침을 생략한다. 비교 리비전이 다르면 중단한다. 잠금은 서비스별
+   원자적 변경만 허용한다. `team5-configmap-recover` 요청은 배포 이력과 현재 참조를 다시 대조한다.
+   임의 YAML, 셸, exec, Secret 조회, sync, 삭제와 기존 설정 덮어쓰기는 허용하지 않는다.
+   승인 확인은 Jenkins가 담당한다. 배포 키 접근 권한은 신뢰된 CD 잡에만 부여한다.
+
 ## 누락된 ConfigMap 자동 복구 (11-30)
 
 [복구 단계](argocd/configmap_recovery.py)는 Jenkins CD의 배포 전 검사에서만 실행한다.
