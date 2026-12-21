@@ -9,13 +9,18 @@ python -m venv .venv-storefront
 py=.venv-storefront/bin/python
 "$py" -m pip install --disable-pip-version-check -r requirements.txt
 "$py" manage.py check
+# No database or Redis. Select classes explicitly in mixed integration modules.
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontCatalogViewTests \
+    store.test_cart_history store.test_cart_and_deploy \
+    store.test_product_display.CategoryDisplayTests \
+    store.test_purchase_policy.PurchasePolicyTests store.test_purchase_policy.StoreScopeContextTests \
+    store.test_recommendations.RecommendationProxyTests store.test_recommendations.HomePopularityProxyTests \
     store.test_recommendations.ReplayClockSnapshotTests \
     store.test_backend_repairs.RepairBoundariesTests \
     store.test_screen_events.ScreenViewTests store.test_screen_feedback.ScreenFeedbackTests \
     store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests \
-    store.test_cart_and_deploy.CartAndDeployTests.test_web_session_cookie_attributes_and_db_outage_and_script_escape
+    store.test_screen_reflection
 
 export POSTGRES_PORT=5432
 "$py" - <<'PY'
@@ -35,4 +40,8 @@ for attempt in range(30):
         time.sleep(2)
 PY
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
-    test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests
+    test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests \
+    store.test_accounts store.test_catalog_cache \
+    store.test_backend_repairs.CatalogCacheRepairTests store.test_backend_repairs.CartDatabaseRepairTests \
+    store.test_product_display.ProductDisplayDatabaseTests store.test_product_display.DetailRecommendationProxyTests \
+    store.test_purchase_policy.PurchasePostgresIdempotencyTests store.test_projection_lock.ProjectionLockTests
