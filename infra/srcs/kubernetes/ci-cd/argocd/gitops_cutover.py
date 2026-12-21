@@ -1,6 +1,7 @@
 """Offline cutover planner. Never run kubectl, connect to Argo CD or handle tokens."""
 import argparse
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -82,7 +83,52 @@ def conflicts(name, apps, target):
     return reasons
 
 
-def operation(action, target, apps, repo, revision=None):
+def transition(action, current, target, patch, revision, reviewed):
+    """Move only a reviewed legacy spec to a pinned, manual comparison."""
+    name = target['metadata']['name']
+    if name not in ('frontend', 'backend', 'feedback-bronze-1216', 'airflow'):
+        raise ValueError('Unexpected migration target')
+    legacy = yaml.safe_load(release.application_file(name).read_bytes())['spec']['source']
+    spec, status = current['spec'], current['status']
+    source = dict(spec['source'])
+    overrides = source.pop('kustomize', {})
+    policy = spec.get('syncPolicy', {})
+    allowed = {'frontend': {'images'}, 'backend': {'images', 'patches'},
+               'feedback-bronze-1216': {'patches'}, 'airflow': {'patches'}}
+    if (source != legacy or not overrides or set(overrides) != allowed[name]
+            or set(spec) - {'project', 'source', 'destination', 'syncPolicy', 'ignoreDifferences'}
+            or set(blockers(current, target)) & {'ownership', 'managed-or-busy'}
+            or status.get('health', {}).get('status') != 'Healthy' or status.get('conditions')
+            or status.get('sync', {}).get('status') not in ('Synced', 'OutOfSync')):
+        raise ValueError('Unrecognized or unsafe legacy Application')
+    if action == 'pause':
+        if name != 'backend' or set(policy) != {'automated'} or spec.get('ignoreDifferences'):
+            raise ValueError('Only the legacy backend may pause automation')
+        return patch + [{'op': 'remove', 'path': '/spec/syncPolicy/automated'}]
+    if policy and not (name == 'airflow' and policy == {'syncOptions': ['RespectIgnoreDifferences=true']}):
+        raise ValueError('Pause automation and review custom sync options first')
+    ignored = spec.get('ignoreDifferences', [])
+    if ignored and (name != 'airflow' or any(
+            r.get('kind') != 'ConfigMap' or r.get('name') not in ('airflow-config', 'airflow-training')
+            or r.get('namespace') != 'default' for r in ignored)):
+        raise ValueError('Unknown ignore rules')
+    if not re.fullmatch('[0-9a-f]{40}', revision or ''):
+        raise ValueError('Full GitOps revision required')
+    # Bind the reviewed dev baseline, overrides, resource differences and destination.
+    evidence = [current['metadata']['uid'], spec, status['sync'], status.get('resources', []), target, revision]
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    if action == 'review':
+        return dict(app=name, revision=revision, review_sha256=digest,
+                    overrides=sorted(overrides), ignored_maps=[r['name'] for r in ignored])
+    if action != 'reconcile' or reviewed != digest:
+        raise ValueError('Review the exact legacy settings and GitOps revision first')
+    manual = deepcopy(target['spec'])
+    manual['source']['targetRevision'] = revision
+    del manual['syncPolicy']['automated']
+    return patch + [{'op': 'replace', 'path': '/spec', 'value': manual}]
+
+
+def operation(action, target, apps, repo, revision=None, reviewed=None):
     """Return a create-only Application or a resourceVersion-guarded JSON patch."""
     if (repo.get('repo') != release.GITOPS_URL or repo.get('type') != 'git'
             or repo.get('project') != 'default' or repo.get('insecure')
@@ -91,17 +137,26 @@ def operation(action, target, apps, repo, revision=None):
     name = target['metadata']['name']
     release.gitops_source(target, name)
     current = apps.get(name)
-    reasons = conflicts(name, apps, target)
-    if reasons:
-        raise ValueError(name + ': ' + ', '.join(reasons))
     manual = deepcopy(target)
     del manual['spec']['syncPolicy']['automated']
-    if action == 'stage' and current is None:
+    reasons = conflicts(name, apps, target)
+    if action == 'stage' and current is None and not reasons:
         return manual
     if not current:
-        raise ValueError('Stage the Application first')
+        raise ValueError(', '.join(reasons) or 'Stage the Application first')
     patch = [{'op': 'test', 'path': '/metadata/' + key, 'value': current['metadata'][key]}
              for key in ('uid', 'resourceVersion')]
+    if action in ('pause', 'review', 'reconcile'):
+        return transition(action, current, target, patch, revision, reviewed)
+    if action == 'stage' and revision and re.fullmatch('[a-f0-9]{40}', revision):
+        pinned = deepcopy(manual['spec'])
+        pinned['source']['targetRevision'] = revision
+        sync = current['status']['sync']
+        if (current['spec'] == pinned and not conflicts(name, apps, dict(target, spec=pinned))
+                and sync.get('revision') == revision and sync.get('comparedTo', {}).get('source') == pinned['source']):
+            return patch + [{'op': 'replace', 'path': '/spec/source/targetRevision', 'value': 'main'}]
+    if reasons:
+        raise ValueError(name + ': ' + ', '.join(reasons))
     if action == 'stage':
         if current['spec']['source'] == manual['spec']['source']:
             raise ValueError('Already using GitOps main')
@@ -118,10 +173,11 @@ def operation(action, target, apps, repo, revision=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
-    parser.add_argument('--revision', help='Reviewed full GitOps main SHA for enable')
+    parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
+    parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')
     args = parser.parse_args()
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
@@ -137,7 +193,8 @@ def main():
         return
     if args.app not in targets or not args.repo:
         parser.error('Specify one registered --app and its --repo status file')
-    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()), args.revision)
+    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
     print(json.dumps(result, indent=2))
 
 

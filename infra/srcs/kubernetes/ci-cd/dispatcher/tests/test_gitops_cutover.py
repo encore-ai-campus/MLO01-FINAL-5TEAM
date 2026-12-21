@@ -103,6 +103,76 @@ class Cutover(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 cutover.operation('enable', target, {'frontend': app}, self.repo, self.rev)
 
+    def test_reviewed_legacy_apps_only_transition_to_manual_comparison(self):
+        for name in ('backend', 'frontend', 'feedback-bronze-1216', 'airflow'):
+            target = self.targets[name]
+            live = self.snapshot(yaml.safe_load(release.application_file(name).read_bytes()))
+            spec = live['spec']
+            overrides = spec['source']['kustomize'] = {}
+            if name in ('frontend', 'backend'):
+                overrides['images'] = ['old-image']
+            if name != 'frontend':
+                overrides['patches'] = [{'patch': 'sensitive-fixture'}]
+            if name in ('airflow', 'frontend'):
+                live['status']['sync']['status'] = 'OutOfSync'
+
+            def plan(action, digest=None, revision=self.rev):
+                return cutover.operation(action, target, {name: live}, self.repo, revision, digest)
+
+            if name == 'backend':
+                spec['syncPolicy'] = {'automated': {'enabled': True, 'prune': True}}
+                with self.assertRaises(ValueError):
+                    plan('review')
+                self.assertEqual(plan('pause')[2:], [{'op': 'remove', 'path': '/spec/syncPolicy/automated'}])
+                del spec['syncPolicy']['automated']
+            with self.assertRaises(ValueError):
+                plan('stage')
+            review = plan('review')
+            self.assertNotIn('sensitive-fixture', str(review))
+            digest = review['review_sha256']
+            for token, revision in [(None, self.rev), (digest, 'c'*40)]:
+                with self.assertRaises(ValueError):
+                    plan('reconcile', token, revision)
+            live['status']['resources'] = [{'status': 'OutOfSync'}]
+            with self.assertRaises(ValueError):
+                plan('reconcile', digest)
+            del live['status']['resources']
+            patch = plan('reconcile', digest)
+            self.assertEqual(len(patch), 3)
+            self.assertEqual(patch[2]['path'], '/spec')
+            live['spec'] = manual = patch[2]['value']
+            self.assertNotIn('automated', manual['syncPolicy'])
+            self.assertNotIn('kustomize', manual['source'])
+            self.assertNotIn('ignoreDifferences', manual)
+            self.assertEqual(manual['source']['targetRevision'], self.rev)
+            with self.assertRaises(ValueError):
+                plan('stage')
+            live['status']['sync'].update(status='Synced', comparedTo={'source': deepcopy(manual['source'])})
+            with self.assertRaises(ValueError):
+                plan('enable')
+            self.assertEqual(plan('stage')[2:], [{'op': 'replace', 'path': '/spec/source/targetRevision',
+                                                 'value': 'main'}])
+            manual['source']['targetRevision'] = 'main'
+            with self.assertRaises(ValueError):
+                plan('enable')
+            live['status']['sync']['comparedTo']['source'] = deepcopy(manual['source'])
+            self.assertEqual(plan('enable')[2]['value'], {'prune': False, 'selfHeal': False})
+
+    def test_unknown_or_active_application_cannot_be_reconciled(self):
+        target = self.targets['frontend']
+        for field, value in [('operation', {'sync': {}}), ('spec.project', 'other'),
+                             ('spec.source.targetRevision', 'feature'), ('spec.source.kustomize', {'other': []}),
+                             ('spec.ignoreDifferences', [{}]), ('metadata.ownerReferences', [{}]),
+                             ('status.health', {'status': 'Degraded'})]:
+            app = self.snapshot(yaml.safe_load(release.application_file('frontend').read_bytes()))
+            app['spec']['source']['kustomize'] = {'images': ['old']}
+            node = app
+            for key in field.split('.')[:-1]:
+                node = node[key]
+            node[field.split('.')[-1]] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                cutover.operation('review', target, {'frontend': app}, self.repo, self.rev)
+
     def test_duplicate_incomplete_or_conflicting_ownership(self):
         app = self.targets['frontend']
         for rows, meta in [([app, app], {}), ([], {'continue': 'next'})]:

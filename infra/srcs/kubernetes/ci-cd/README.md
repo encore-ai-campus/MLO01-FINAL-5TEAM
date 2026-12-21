@@ -250,6 +250,36 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
    적용 직전에 main SHA와 활동 상태를 다시 확인한다. 이 도구는 main을 잠그거나 작업 안전 검사를 대신하지 않는다.
    적용 후 해당 앱의 실제 상태와 서비스 응답을 확인한 뒤 다음 앱으로 넘어간다.
 
+### 기존 앱의 재정의 충돌 처리 (#379-10-1)
+
+기존 앱 네 개는 일반 `stage`로 재정의를 지울 수 없다. 아래 순서는 로컬에서 검토용 패치만 생성한다.
+실제 적용 전에 기존 앱과 실행 설정을 안전한 위치에 백업하고, 직접 배포와 main 변경을 중지한다.
+저장소의 연결 성공 여부, 작업 잠금, 앱별 서비스 상태 및 롤백 가능성을 별도로 확인한다.
+SHA는 원격 main과 대조한 전체 커밋을 사용한다. 검토 중 main이 이동하면 처음부터 다시 비교한다.
+
+| 앱 | 전환 전에 보존하거나 확인할 내용 |
+|---|---|
+| backend | `pause`로 자동 동기화 정책만 제거하는 패치를 먼저 검토한다. 적용 후 재조회한다. 서비스 계정 토큰 자동 마운트 해제, /metrics 준비 검사, REC_FALLBACK_LIVE_RUN_ID의 실제 값과 backend-runtime 참조를 대조한다. |
+| frontend | 이전 이미지 재정의와 실제 Django·정적 파일 복사 이미지를 구분한다. frontend-runtime 두 버전과 참조 중인 ReplicaSet을 확인하고 기존 ConfigMap을 삭제하지 않는다. |
+| feedback-bronze-1216 | feedback 이미지와 실행 ID, 체크포인트, 입력 위치가 유지되는지 확인한다. 진행 중인 적재를 재시작하지 않는다. |
+| airflow | 리허설 전용 ML_RETRAINING_OUTPUT_ROOT와 상시 경로를 구분한다. 재학습·일 배치가 유휴 상태인지 확인한다. 외부 airflow-training과 airflow-dag의 #283 파일 3개, 관리 대상 airflow-managed-dags, 실행기의 두 ConfigMap 투영과 학습 커밋을 대조한다. |
+
+위 Bash 함수로 `apps | python -B "$tool" review --app "$app" --repo <(repo_status) --revision "$reviewed_sha"`를 실행한다.
+백엔드의 `pause`도 같은 방식으로 출력한다. 기존 앱의 UID, spec, 비교 상태, 리소스 목록, 목표 정의와
+GitOps 커밋을 묶은 `review_sha256`은 검토 대상을 식별한다. 이 해시는 사람의 승인이나 값의 동등성 검사 결과가 아니다.
+실제 차이와 영향을 검토하고 승인받은 해시만 다음 단계에 사용한다. 자동으로 이어 붙이지 않는다.
+
+```bash
+apps | python -B "$tool" reconcile --app "$app" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256"
+```
+
+출력은 UID·resourceVersion 검사를 거쳐 앱 spec을 한 번에 교체하는 JSON 패치다. 기존 dev 원본에서
+재정의만 먼저 제거하지 않는다. GitOps 커밋을 고정하고 자동 동기화와 자동 삭제를 끈 상태로 비교한다.
+이 단계에서 `audit`은 고정 SHA를 최종 main과 다른 원본으로 표시한다. OutOfSync이면 변경 내용을
+다시 확인하고 별도 승인 전에는 동기화하지 않는다. 같은 SHA로 Synced / Healthy를 확인한 뒤
+`stage --revision "$reviewed_sha"`에 동일한 앱과 저장소 인자를 주면 main으로 전환할 패치만 출력한다.
+main 기준 재비교까지 마쳐야 위의 `enable`을 사용할 수 있다. 예상하지 못한 차이가 있으면 전환을 중지한다.
+
 ## 11-8 코드와 설정이 같은 dev 변경에 포함된 경우
 
 GitOps 모드에서만 다음 기준을 사용한다. dev의 YAML 내용을 GitOps에 복사하지 않는다.
