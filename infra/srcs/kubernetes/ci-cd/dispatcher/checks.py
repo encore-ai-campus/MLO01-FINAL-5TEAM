@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 import yaml
 
@@ -56,6 +57,8 @@ def validate_files(paths):
             compile(file.read_bytes(), path, 'exec')
         elif file.suffix in ('.yaml', '.yml'):
             list(yaml.safe_load_all(file.read_text(encoding='utf8')))
+        elif file.name == 'ruff.toml':
+            tomllib.loads(file.read_text(encoding='utf-8-sig'))
         elif file.suffix == '.json':
             json.loads(file.read_text(encoding='utf-8-sig'))
         elif file.suffix == '.sh':

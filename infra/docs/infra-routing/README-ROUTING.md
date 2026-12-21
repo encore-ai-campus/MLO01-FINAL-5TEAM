@@ -341,6 +341,7 @@
 | [kubernetes/ci-cd/dispatcher/smoke.sh](../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/smoke.sh.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_model_http.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_http.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_http.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_release.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_release.py.md) |

@@ -2,6 +2,7 @@
 # 여러 파이프라인에 일치하면 모두 선택한다. 한 이미지는 한 번만 빌드한다.
 pipelines:
   frontend:
+    exclude: [web/cartsite/ruff.toml, web/store/ruff.toml]
     image: web
     targets: [frontend, cart-worker]
     sources:
@@ -26,6 +27,7 @@ pipelines:
     image: api
     targets: [backend]
     exclude:
+      - web/recommendation_api/ruff.toml
       - web/recommendation_api/conversion_request_worker.py
       - web/recommendation_api/test_conversion_request_worker.py
       - web/recommendation_api/Dockerfile.worker
@@ -58,6 +60,7 @@ pipelines:
       - web/recommendation_api/test_conversion_request_worker.py
 
   ml:
+    exclude: [libs/ruff.toml, ml/ruff.toml, scripts/ruff.toml]
     image: ml-train
     targets: [airflow-worker-release]
     sources:
@@ -98,6 +101,7 @@ pipelines:
 
   # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
   redis-consumer:
+    exclude: [libs/ruff.toml]
     image: data06
     targets: [redis-consumer, replay]
     # Collectors share the consumer image but do not yet have managed deployments.
@@ -116,6 +120,7 @@ pipelines:
     checks: [data-pipeline/tests/]
 
   spark:
+    exclude: [libs/ruff.toml]
     image: spark-stream
     targets: [spark, delta]
     # Activate only after the deployment is part of the commit being built.
@@ -139,6 +144,7 @@ pipelines:
     checks: [infra/srcs/kubernetes/overlays/spark-nov-full/prepare_patch.py]
 
   day-close:
+    exclude: [libs/ruff.toml]
     image: daily-batch
     targets: [day-close]
     shared: *data06
@@ -233,6 +239,34 @@ manifests:
 
 # 배포 코드가 아닌 검증 전용 경로
 checks:
+  # 등록한 개발 도구 설정만 검사한다. 새 워크플로와 실행 코드는 검토 대상으로 남긴다.
+  harness:
+    - .claude/settings.json
+    - .codex/hooks.json
+    - .github/CODEOWNERS
+    - .github/workflows/harness-mark.yml
+    - .github/workflows/harness-scope.yml
+    - harness/min-harness-version.txt
+    - harness/ml_quality/baseline.json
+    - harness/ml_quality/sample.json
+    - harness/baselines/data-pipeline.json
+    - harness/baselines/infra.json
+    - harness/baselines/libs.json
+    - harness/baselines/ml.json
+    - harness/baselines/mlops.json
+    - harness/baselines/scripts.json
+    - harness/baselines/web__cartsite.json
+    - harness/baselines/web__recommendation_api.json
+    - harness/baselines/web__store.json
+    - data-pipeline/ruff.toml
+    - infra/ruff.toml
+    - libs/ruff.toml
+    - ml/ruff.toml
+    - mlops/ruff.toml
+    - scripts/ruff.toml
+    - web/cartsite/ruff.toml
+    - web/recommendation_api/ruff.toml
+    - web/store/ruff.toml
   live-spark-decision:
     - infra/srcs/kubernetes/live-spark-decision/
     - infra/srcs/support/rustfs/fallback_read_policy.py
