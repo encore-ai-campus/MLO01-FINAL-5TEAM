@@ -494,3 +494,9 @@
 | [support/rustfs/fallback-publisher-policy.json](../../srcs/support/rustfs/fallback-publisher-policy.json) | [입력과 참조](support/rustfs/fallback-publisher-policy.json.md) |
 | [support/rustfs/rec-model-serving-policy.json](../../srcs/support/rustfs/rec-model-serving-policy.json) | [입력과 참조](support/rustfs/rec-model-serving-policy.json.md) |
 | [support/rustfs/team5-conversion-model-read.json](../../srcs/support/rustfs/team5-conversion-model-read.json) | [입력과 참조](support/rustfs/team5-conversion-model-read.json.md) |
+### 홈 추천 탐색 배포 설정
+
+- [frontend/kustomization.yaml](kubernetes/frontend/kustomization.yaml.md)
+- [backend/kustomization.yaml](kubernetes/backend/kustomization.yaml.md)
+- [ci-cd/config/contracts.yaml](kubernetes/ci-cd/config/contracts.yaml.md)
+- [ci-cd/config/check.py](kubernetes/ci-cd/config/check.py.md)

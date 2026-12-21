@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-05fb1b2@sha256:9d3c071060372cbea82f3bf98220fdeb05a2f79d2d1f52343911ff22bbc17440
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-05fb1b2@sha256:9d3c071060372cbea82f3bf98220fdeb05a2f79d2d1f52343911ff22bbc17440
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           ports:
             - name: gunicorn
               containerPort: 8000
@@ -93,6 +93,9 @@ spec:
             - name: DATA06_INTEREST_STORAGE_FORMAT
               valueFrom:
                 configMapKeyRef: {name: frontend-runtime, key: DATA06_INTEREST_STORAGE_FORMAT}
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
             - name: SCREEN_BEHAVIOR_SCOPE
               valueFrom:
                 configMapKeyRef: {name: frontend-runtime, key: SCREEN_BEHAVIOR_SCOPE}

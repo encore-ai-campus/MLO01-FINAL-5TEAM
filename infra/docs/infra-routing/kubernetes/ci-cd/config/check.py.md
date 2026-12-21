@@ -1,9 +1,26 @@
-# kubernetes/ci-cd/config/check.py
+# ci-cd/config/check.py
+
+<!-- routing-signature: class ConfigError(ValueError) -->
+<!-- routing-signature: def require(condition, message) -->
+<!-- routing-signature: def read(path) -->
+<!-- routing-signature: def documents(path) -->
+<!-- routing-signature: def public_values(data, name) -->
+<!-- routing-signature: def app_config(app) -->
+<!-- routing-signature: def validate_run(doc, *, resumed=...) -->
+<!-- routing-signature: def active_workloads(rules) -->
+<!-- routing-signature: def workload(name, rule) -->
+<!-- routing-signature: def check_pod(name, rule, pod, maps, secrets) -->
+<!-- routing-signature: def check_app(name, values, pod) -->
+<!-- routing-signature: def check_worker_bindings(kustomization) -->
+<!-- routing-signature: def check_airflow(maps) -->
+<!-- routing-signature: def check(group, run=..., inventory=...) -->
+<!-- routing-signature: def run_patch(name, run) -->
+<!-- routing-signature: def main() -->
 
 | 항목 | 내용 |
 |---|---|
 | 경로 | [check.py](../../../../../srcs/kubernetes/ci-cd/config/check.py) |
-| 시그니처 | `class ConfigError(ValueError)` · `def require(condition, message)` · `def read(path)` · `def documents(path)` · `def public_values(data, name)` · `def app_config(app)` · `def validate_run(doc, *, resumed=...)` · `def active_workloads(rules)` · `def workload(name, rule)` · `def check_pod(name, rule, pod, maps, secrets)` · `def check_app(name, values, pod)` · `def check_worker_bindings(kustomization)` · `def check_airflow(maps)` · `def check(group, run=..., inventory=...)` · `def run_patch(name, run)` · `def main()` |
-| 파라미터 | `condition` · `message` · `path` · `data` · `name` · `app` · `doc` · `resumed` · `rules` · `rule` · `pod` · `maps` · `secrets` · `values` · `kustomization` · `group` · `run` · `inventory` |
-| 호출 | `Path` · `isinstance` · `main` · `re.compile` · `str` · `sys.exit` · `sys.path.insert` · `type` · `ConfigError` · `path.read_text` · `yaml.safe_load` · `yaml.safe_load_all` · `SENSITIVE.search` · `data.items` · `re.search` · `require` · `len` · `line.partition` · `public_values` · `read` · `spec.get` · `value.strip` · `all` · `data.get` · `float` · `int` · `json.loads` · `map` · `meta.get` · `offsets.keys` · `parts.values` · `range` · `re.fullmatch` · `set` · `validate_replay_speed` · `rule.get` · `rules.items` · `documents` · `any` · `c.get` · `component.get` · `container.get` · `direct.get` · `direct.keys` · `env.get` · `env.items` · `item.get` · `m.get` · `pod.get` · `ref.get` · `s.get` · `v.get` · `base64.b64decode` · `hashlib.sha256` · `mount.get` · `found.add` · `kustomization.get` · `active_workloads` · `airflow_policy.check_application` · `app_config` · `check_airflow` · `check_app` · `check_pod` · `check_worker_bindings` · `inventory.get` · `keys.issubset` · `required.items` · `required.setdefault` · `validate_images` · `validate_run` · `workload` · `argparse.ArgumentParser` · `check` · `keys.values` · `parser.add_argument` · `parser.error` · `parser.parse_args` · `print` · `run_patch` · `yaml.safe_dump` |
-| 기능 | Validate repository inputs without kubectl, a cluster token or Secret contents. |
+| 시그니처 | `def check_app(name, values, pod)` |
+| 파라미터 | 검사 그룹과 선택적 재생 설정, Secret 키 목록 |
+| 호출 | contracts.yaml과 Kubernetes 매니페스트 |
+| 기능 | Kubernetes 배포 입력과 탐색 플래그를 오프라인에서 검사한다. |

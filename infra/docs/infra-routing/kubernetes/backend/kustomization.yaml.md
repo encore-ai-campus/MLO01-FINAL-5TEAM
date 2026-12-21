@@ -1,9 +1,11 @@
-# kubernetes/backend/kustomization.yaml
+# backend/kustomization.yaml
+
+<!-- routing-signature: Kustomization -->
 
 | 항목 | 내용 |
 |---|---|
 | 경로 | [kustomization.yaml](../../../../srcs/kubernetes/backend/kustomization.yaml) |
 | 시그니처 | `Kustomization` |
-| 파라미터 | `kustomize.config.k8s.io/v1beta1` |
-| 호출 | `deployment.yaml` · `service.yaml` · `hpa.yaml` · `ranking-selection.yaml` · `pdb.yaml` |
-| 기능 | `Kustomization`의 구성 파일과 패치 참조를 묶는다. |
+| 파라미터 | backend-runtime의 REC_HOME_EXPLORATION_ENABLED, 선택 값 REC_FALLBACK_LIVE_RUN_ID |
+| 호출 | Deployment/backend와 기존 모델 선택 ConfigMap |
+| 기능 | FastAPI 설정 ConfigMap과 해시 참조를 렌더링한다. |

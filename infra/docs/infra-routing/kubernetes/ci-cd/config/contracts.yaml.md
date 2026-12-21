@@ -1,9 +1,25 @@
-# kubernetes/ci-cd/config/contracts.yaml
+# ci-cd/config/contracts.yaml
+
+<!-- routing-signature: secrets/team5-dockerhub -->
+<!-- routing-signature: secrets/frontend-env -->
+<!-- routing-signature: secrets/backend-env -->
+<!-- routing-signature: secrets/recommendation-token -->
+<!-- routing-signature: secrets/delta-rustfs-credentials -->
+<!-- routing-signature: secrets/airflow-metadata -->
+<!-- routing-signature: secrets/airflow-login -->
+<!-- routing-signature: secrets/airflow-backup-discord -->
+<!-- routing-signature: secrets/airflow-model-access -->
+<!-- routing-signature: secrets/mlflow-env -->
+<!-- routing-signature: secrets/fallback-publisher -->
+<!-- routing-signature: groups/frontend -->
+<!-- routing-signature: groups/backend -->
+<!-- routing-signature: groups/pipeline -->
+<!-- routing-signature: groups/airflow -->
 
 | 항목 | 내용 |
 |---|---|
 | 경로 | [contracts.yaml](../../../../../srcs/kubernetes/ci-cd/config/contracts.yaml) |
-| 시그니처 | `secrets/team5-dockerhub` · `secrets/frontend-env` · `secrets/backend-env` · `secrets/recommendation-token` · `secrets/delta-rustfs-credentials` · `secrets/airflow-metadata` · `secrets/airflow-login` · `secrets/airflow-backup-discord` · `secrets/airflow-model-access` · `secrets/mlflow-env` · `secrets/fallback-publisher` · `groups/frontend` · `groups/backend` · `groups/pipeline` · `groups/airflow` |
-| 파라미터 | `.dockerconfigjson` · `DJANGO_SECRET_KEY` · `POSTGRES_DB` · `POSTGRES_USER` · `POSTGRES_PASSWORD` · `POSTGRES_HOST` · `POSTGRES_PORT` · `REDIS_URL` · `KAFKA_BOOTSTRAP_SERVERS` · `REC_FEATURE_REDIS_URL` · `CONVERSION_DATABASE_DSN` · `REC_BUNDLE_BUCKET` · `REC_CURRENT_KEY` · `REC_RELATION_DSN` · `recommendation_token` · `rustfs-spark.jceks` · `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` · `AIRFLOW__CORE__FERNET_KEY` · `AIRFLOW__API_AUTH__JWT_SECRET` · `AIRFLOW__API__SECRET_KEY` · `passwords.json` · `url` · `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `REC_POSTGRES_DSN` · `MLFLOW_BACKEND_STORE_URI` · `frontend` · `cart-worker` · `backend` · `conversion-request-worker` · `redis-consumer` · `spark-decision` · `delta-loader` · `feedback-bronze-1216` · `event-replay` · `day-close` · `airflow` · `airflow-task-template` · `mlflow` |
-| 호출 | `frontend/deployment.yaml` · `django` · `frontend-runtime` · `cart-worker/deployment.yaml` · `cart-worker` · `backend/deployment.yaml` · `fastapi` · `backend-runtime` · `conversion-request-worker/deployment.yaml` · `worker` · `pipeline-config` · `redis-consumer/deployment.yaml` · `redis-consumer` · `redis-consumer-run` · `spark/decision.yaml` · `driver` · `delta/deployment.yaml` · `delta-storage` · `feedback/deployment.yaml` · `feedback` · `replay/job.yaml` · `producer` · `day-close/job.yaml` · `publish` · `airflow/components.yaml` · `scheduler` · `airflow/executor.yaml` · `base` · `mlflow/components.yaml` · `mlflow` |
-| 기능 | config에서 사용하는 contracts.yaml 설정의 항목과 참조를 정의한다. |
+| 시그니처 | `secrets/team5-dockerhub` |
+| 파라미터 | 서비스별 ConfigMap 키, Secret 키 이름과 마운트 |
+| 호출 | CI 설정 검사기 check.py |
+| 기능 | 프론트·백엔드 탐색 플래그와 백엔드 게시 실행 선택을 검사 대상에 포함한다. |

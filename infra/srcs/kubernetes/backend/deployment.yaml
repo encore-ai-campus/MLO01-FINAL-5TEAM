@@ -48,7 +48,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:api-sha-05fb1b2@sha256:239899866b598eabd9ced16fcaec02cf14f6140ea1b5b6569abdd4c663dd0b3b
+          image: seonghyeonjo2/final-project:api-sha-94cecde@sha256:ca6dcc04e924040a141b40b8a110fd475024f1fbf5f081a4b44d725cac768f9b
           ports:
             - name: http
               containerPort: 8000
@@ -56,6 +56,12 @@ spec:
             - secretRef:
                 name: backend-env
           env:
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
+            - name: REC_FALLBACK_LIVE_RUN_ID
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_FALLBACK_LIVE_RUN_ID, optional: true}
             - name: CONVERSION_BUNDLE_BUCKET
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
