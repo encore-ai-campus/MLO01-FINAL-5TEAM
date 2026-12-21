@@ -111,7 +111,7 @@ pipeline {
                     lastStep = '공통 검사'
                     echo "Checks=${checks} builds=${builds} reused=${reused} mode=${mode} publish=${publish}"
                     container('python') {
-                        sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py'
+                        sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py --install-kubectl'
                     }
                     passed.add('공통 검사')
                 }

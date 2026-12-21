@@ -1,12 +1,41 @@
-"""Validate changed inputs and run offline checks before the first image build."""
+"""Prepare the plan agent and run offline checks before the first image build."""
+import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import platform
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import yaml
 
 CI = Path('infra/srcs/kubernetes/ci-cd')
+KUBECTL_VERSION = 'v1.36.1'
+# From https://dl.k8s.io/release/<version>/bin/linux/<arch>/kubectl.sha256
+KUBECTL_SHA256 = {
+    'amd64': '629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b0ec2b7',
+    'arm64': '59f7ee8e477fae658447607dc3c8790ac17a1b016c01c622c12070e969e2d4e7',
+}
+
+
+def install_kubectl(directory):
+    """Install only in the private checks directory, never in the shared workspace."""
+    machine = platform.machine()
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(machine)
+    if sys.platform != 'linux' or not arch:
+        raise SystemExit(f'Unsupported kubectl platform: {sys.platform}/{machine}')
+    binary = Path(directory) / 'kubectl'
+    url = f'https://dl.k8s.io/release/{KUBECTL_VERSION}/bin/linux/{arch}/kubectl'
+    subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
+                    '--retry', '2', '--connect-timeout', '10', '--max-time', '120',
+                    '--output', binary, url], check=True)
+    with binary.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != KUBECTL_SHA256[arch]:
+            raise SystemExit(f'kubectl {KUBECTL_VERSION} linux/{arch} SHA-256 mismatch')
+    binary.chmod(0o700)
 
 
 def python(*args):
@@ -30,12 +59,30 @@ def validate_files(paths):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--install-kubectl', action='store_true',
+                        help='Fetch the pinned Linux client for the Jenkins plan agent')
+    args = parser.parse_args()
     plan = json.loads(Path('.ci-results/plan.json').read_text(encoding='utf8'))
     checks = set(plan['ci']['checks'])
     changed = set(plan['files']) - set(plan['ignored'])
     validate_files(changed | set(plan.get('validate_carried_manifests', ())))
     if not checks and not plan['ci']['validate_manifests']:
         return
+    with tempfile.TemporaryDirectory(prefix='plan-tools-') as tools:
+        if args.install_kubectl:
+            install_kubectl(tools)
+            os.environ['PATH'] = tools + os.pathsep + os.environ['PATH']
+        # A non-executable temporary mount must not silently select a different client.
+        client = shutil.which('kubectl', path=tools if args.install_kubectl else None)
+        if not client:
+            raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
+        print(f'kubectl: {client}', flush=True)
+        subprocess.run([client, 'version', '--client'], check=True)
+        run_suites(checks)
+
+
+def run_suites(checks):
     python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')

@@ -1,4 +1,6 @@
 """Exercise the dispatcher offline, including a stand-in for the Docker CLI."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,11 +14,60 @@ import yaml
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import checks
 import ci
 from checks import validate_files
 
 SHA = '1234567890' * 4
 DIGEST = 'sha256:' + 'b' * 64
+
+
+class PlanTools(unittest.TestCase):
+    def test_client_checksum_before_execution(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'platform', 'linux'), \
+                patch('checks.platform.machine', return_value='x86_64'), \
+                patch('checks.subprocess.run') as download:
+            binary = Path(folder) / 'kubectl'
+            binary.write_bytes(b'corrupt')
+            with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+                checks.install_kubectl(folder)
+            download.assert_called_once()
+            command = download.call_args.args[0]
+            self.assertEqual(command[-1], f'https://dl.k8s.io/release/{checks.KUBECTL_VERSION}/bin/linux/amd64/kubectl')
+            self.assertEqual(command[command.index('--output') + 1], binary)
+            binary.write_bytes(b'fixture')
+            with patch.dict(checks.KUBECTL_SHA256, amd64=hashlib.sha256(b'fixture').hexdigest()):
+                checks.install_kubectl(folder)
+            if os.name == 'posix':
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
+
+    def test_manifest_only_prepares_client_but_empty_plan_does_not(self):
+        plan = {'ci': {'checks': [], 'validate_manifests': []}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py', '--install-kubectl']), patch.dict(os.environ), \
+                patch.object(Path, 'read_text', side_effect=lambda **kw: json.dumps(plan)), \
+                patch('checks.install_kubectl') as install, patch('checks.shutil.which') as which, \
+                patch('checks.subprocess.run') as execute, patch('checks.run_suites') as suites:
+            checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
+            plan['ci']['validate_manifests'] = ['frontend']
+            which.return_value = '/tools/kubectl'
+            checks.main()
+            install.assert_called_once()
+            which.assert_called_once_with('kubectl', path=install.call_args.args[0])
+            self.assertEqual(os.environ['PATH'].split(os.pathsep)[0], install.call_args.args[0])
+            execute.assert_called_once_with(['/tools/kubectl', 'version', '--client'], check=True)
+            suites.assert_called_once_with(set())
+
+    def test_missing_local_client_fails_before_suites_without_download(self):
+        plan = {'ci': {'checks': ['frontend']}, 'files': [], 'ignored': []}
+        with patch.object(sys, 'argv', ['checks.py']), patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value=None), patch('checks.install_kubectl') as install, \
+                patch('checks.run_suites') as suites:
+            with self.assertRaisesRegex(SystemExit, 'kubectl not found'):
+                checks.main()
+            install.assert_not_called()
+            suites.assert_not_called()
 
 
 class Plans(unittest.TestCase):
@@ -300,6 +351,7 @@ class Plans(unittest.TestCase):
             self.assertNotIn('argocd-deploy', text)
             self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
         self.assertEqual(text.count('checkout scm'), 1)
+        self.assertEqual(text.count('checks.py --install-kubectl'), 1)
         self.assertIn('GIT_PREVIOUS_SUCCESSFUL_COMMIT', text)
         self.assertIn("mode == 'normal'", text)
         self.assertIn("revision.GIT_BRANCH == 'origin/dev'", text)

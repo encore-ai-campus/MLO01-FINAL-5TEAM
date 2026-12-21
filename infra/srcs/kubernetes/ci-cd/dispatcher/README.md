@@ -2,9 +2,11 @@
 
 [CI 종료 알림 설정과 확인 방법](../../../../docs/kubernetes/ci-notice.md)
 
-저장소 루트에서 Python 가상환경을 활성화하고 실행한다.
+저장소 루트에서 Python 가상환경을 활성화하고 실행한다. 로컬 검사에는 Git과
+`kubectl kustomize`를 지원하는 클라이언트가 필요하다. 클러스터 접속 정보는 필요하지 않다.
 
 ```sh
+kubectl version --client
 python -m pip install -r infra/srcs/kubernetes/ci-cd/dispatcher/requirements.txt
 python infra/srcs/kubernetes/ci-cd/dispatcher/detect_changes.py --base 7d2b841 --head ee6accd
 python -m unittest discover -s infra/srcs/kubernetes/ci-cd/dispatcher/tests -v
@@ -85,6 +87,20 @@ CI는 입력 데이터를 적재하지 않는다. [CD 계획](../argocd/release.
 ## 통합 Jenkins CI
 
 [통합 Jenkinsfile](Jenkinsfile)은 한 번 체크아웃한 커밋의 Git 아카이브를 각 에이전트에 전달한다. 실행 중 다른 커밋이 들어와도 테스트와 빌드에는 같은 소스가 사용된다. Jenkins에서 실행할 때는 전체 Git 이력이 필요하다.
+
+공통 검사 단계는 [checks.py](checks.py)에 `--install-kubectl`을 전달한다. 검사 대상 또는
+검증할 매니페스트가 있으면 Python 컨테이너의 `curl`로 Kubernetes 공식 배포 경로에서
+Linux용 `kubectl v1.36.1`을 받는다. 에이전트에서 `dl.k8s.io`와 HTTPS 리디렉션 대상에
+접속할 수 있어야 한다. 버전을 바꿀 때는 amd64와 arm64 각각의 공식 SHA-256도 함께 갱신한다.
+
+임시 폴더에 받은 파일의 해시를 검증한 뒤 실행 권한을 주고, 공통 검사에서만 해당 경로를
+우선 사용한다. 경로와 `kubectl version --client` 결과를 로그에 남긴다. 다운로드나 검증에
+실패하면 빌드 전에 중단한다. 로컬에서 설치 옵션을 생략하면 기존 PATH에서 클라이언트를 찾는다.
+
+Argo CD 설정 검토용 Jenkinsfile과 컨테이너 정책 파일은 `argocd` 검사로 분류한다.
+스트리밍 복구 시험용 `stream-release/compose.yaml`과 `verify_resume.py`는
+`data-pipeline` 검사로 분류한다. 이 네 파일만 변경되면 이미지 빌드나 배포 후보를 생성하지 않는다.
+CI에서 스트리밍 시험 환경을 기동하지 않는다. 미분류 경로가 있으면 기존대로 게시를 차단한다.
 
 1. `GIT_PREVIOUS_SUCCESSFUL_COMMIT`부터 `GIT_COMMIT`까지 비교해 `.ci-results/plan.json`을 보관한다. 실패한 커밋 이후에 다른 변경이 들어와도 직전 성공 이후의 전체 차이를 검사한다.
 2. 변경 파일의 구문, 이미지 버전과 서비스 설정, 변경 감지 및 빌드 규칙을 확인한다. 관련 서비스의 소스 테스트를 먼저 실행하고 실패하면 빌드를 중단한다. 문서만 바뀌면 검사와 빌드를 생략한다. 설정이나 테스트만 바뀌면 선택된 검사만 실행한다.
