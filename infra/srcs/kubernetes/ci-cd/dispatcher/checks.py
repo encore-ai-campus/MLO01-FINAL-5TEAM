@@ -99,19 +99,27 @@ def run_suites(checks):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
     if 'live-spark-decision' in checks:
         python('-m', 'unittest', 'infra.test.live_decision_test')
-    if checks & {'spark', 'spark-decision', 'redis-consumer', 'day-close', 'data-pipeline'}:
-        for test in ('checkpoint_paths', 'delta_paths', 'spark_memory', 'quality_summary'):
-            python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
-    if 'spark' in checks:
-        for test in ('feedback_storage', 'bronze_feedback_storage'):
-            python('-m', 'unittest', 'discover', '-s', 'data-pipeline/tests', '-p', f'test_{test}.py')
+    data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
+                            'day-close', 'data-pipeline'}
+    if data_checks:
+        python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
+               'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
+               'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
+               'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
+        env = test_environment()
+        env.update(AWS_EC2_METADATA_DISABLED='true', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
+        subprocess.run([sys.executable, '-B', CI / 'dispatcher/data_checks.py', 'offline'],
+                       check=True, env=env)
+    if 'day-close' in checks:
+        python('-m', 'unittest', 'infra.test.day_close_boundary_test')
     # The ML service stage runs this same suite before image builds.
     if 'ml' not in checks and checks & {'airflow', 'airflow-task', 'day-close'}:
         subprocess.run(['sh', CI / 'ml/run-tests.sh', '--airflow-only'],
                        check=True, env=test_environment())
-    if checks & {'monitoring', 'redis-consumer'}:
+    if 'monitoring' in checks and not data_checks:
         python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
                'confluent-kafka==2.16.1')
+    if checks & {'monitoring', 'redis-consumer'}:
         python('-m', 'unittest', 'infra.test.redis_lag_test')
 
 

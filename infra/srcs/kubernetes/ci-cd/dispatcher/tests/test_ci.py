@@ -15,6 +15,7 @@ import yaml
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import checks
+import data_checks
 import ci
 import detect_changes
 import success
@@ -37,6 +38,42 @@ class PlanTools(unittest.TestCase):
                 self.assertFalse(plan['ci']['builds'])
                 self.assertTrue(set(plan['ci']['checks']) & {'ml', 'airflow', 'airflow-task'})
 
+    def test_pipeline_test_inventory_and_image_isolation(self):
+        tests = HERE.parents[4] / 'data-pipeline/tests'
+        rules = detect_changes.load_rules()
+        plan = detect_changes.plan(['data-pipeline/reco/pipeline.py'], rules)
+        self.assertIn('data-pipeline', plan['ci']['checks'])
+        self.assertNotIn('spark', plan['ci']['builds'])
+        dedicated_redis = {'test_daily_interest_recovery', 'test_interest_publication',
+                           'test_online_state_contract', 'test_redis_worker_recovery', 'test_storage_rollback'}
+        selected = data_checks.OFFLINE + data_checks.SPARK
+        self.assertEqual(len(selected), len(set(selected)))
+        modules = {name.partition('.')[0] for name in selected}
+        self.assertFalse(modules & dedicated_redis)
+        self.assertEqual({p.stem for p in tests.glob('test_*.py')}, modules | dedicated_redis)
+        for path in tests.glob('test_*.py'):
+            plan = detect_changes.plan(['data-pipeline/tests/' + path.name], rules)
+            self.assertIn('spark', plan['ci']['checks'])
+            self.assertFalse(plan['ci']['builds'])
+        smoke = Path(checks.__file__).with_name('smoke.sh').read_text(encoding='utf-8')
+        archive = next(line.strip() for line in smoke.splitlines() if 'tar -cf "$archive"' in line)
+        self.assertEqual(archive.split()[3:], ['data-pipeline/tests', 'infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py'])
+        self.assertIn('--pull never --network none --entrypoint sh', smoke)
+        self.assertIn('data_checks.py spark', smoke)
+
+    def test_pipeline_offline_selection(self):
+        for targets in ({'spark'}, {'spark-decision'}, {'live-spark-decision'}, {'data-pipeline'},
+                        {'redis-consumer'}, {'spark', 'day-close', 'redis-consumer', 'ml'}):
+            with self.subTest(targets=targets), patch('checks.python') as invoke, \
+                    patch('checks.subprocess.run') as run:
+                checks.run_suites(targets)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][-2:], [checks.CI / 'dispatcher/data_checks.py', 'offline'])
+                self.assertTrue(run.call_args.kwargs['check'])
+                modules = [c.args[-1] for c in invoke.call_args_list]
+                self.assertEqual('infra.test.day_close_boundary_test' in modules, 'day-close' in targets)
+                self.assertEqual('infra.test.redis_lag_test' in modules, 'redis-consumer' in targets)
+
     def test_airflow_offline_checks_once_before_builds(self):
         for targets in ({'airflow'}, {'airflow-task'}, {'day-close'}, {'airflow', 'airflow-task'},
                         {'ml'}, {'ml', 'airflow'}, {'frontend'}):
@@ -46,8 +83,9 @@ class PlanTools(unittest.TestCase):
                 if 'ml' in targets or 'frontend' in targets:
                     run.assert_not_called()
                 else:
-                    run.assert_called_once_with(['sh', checks.CI / 'ml/run-tests.sh', '--airflow-only'],
-                                                check=True, env=checks.test_environment())
+                    self.assertEqual(sum(c.args[0][-1] == '--airflow-only' for c in run.call_args_list), 1)
+                    run.assert_called_with(['sh', checks.CI / 'ml/run-tests.sh', '--airflow-only'],
+                                           check=True, env=checks.test_environment())
                     self.assertNotIn('CD_APPLY_ENABLED', run.call_args.kwargs['env'])
 
     def test_live_cd_settings_do_not_select_offline_test_mode(self):

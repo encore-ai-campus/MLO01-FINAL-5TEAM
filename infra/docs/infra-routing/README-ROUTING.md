@@ -331,6 +331,7 @@
 | [kubernetes/ci-cd/dispatcher/check_dags.py](../../srcs/kubernetes/ci-cd/dispatcher/check_dags.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/check_dags.py.md) |
 | [kubernetes/ci-cd/dispatcher/checks.py](../../srcs/kubernetes/ci-cd/dispatcher/checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/checks.py.md) |
 | [kubernetes/ci-cd/dispatcher/ci.py](../../srcs/kubernetes/ci-cd/dispatcher/ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/ci.py.md) |
+| [kubernetes/ci-cd/dispatcher/data_checks.py](../../srcs/kubernetes/ci-cd/dispatcher/data_checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/data_checks.py.md) |
 | [kubernetes/ci-cd/dispatcher/detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/detect_changes.py.md) |
 | [kubernetes/ci-cd/dispatcher/batch-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/batch-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/batch-agent.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/plan-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/plan-agent.yaml.md) |

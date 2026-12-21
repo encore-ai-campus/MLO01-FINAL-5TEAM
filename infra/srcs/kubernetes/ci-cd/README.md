@@ -36,6 +36,19 @@
 
 `ml/rec_model/tests/test_postgres_relation_import.py`는 전용 DB를 생성·삭제하므로 별도 격리 PostgreSQL 통합 시험으로 분리한다. 일반 검사에는 `REC_POSTGRES_TEST_DSN`을 제공하지 않는다. Airflow 검사는 모의 의존성과 로컬 요청을 사용하며 실제 스케줄러에서 DAG를 실행하지 않는다.
 
+## 데이터 파이프라인·Spark·Redis 검사
+
+[데이터 검사 목록](dispatcher/data_checks.py)은 실행 환경별로 모듈 또는 클래스를 선택한다. 누락된 모듈, 빈 그룹, 실패, 건너뛴 검사가 있으면 해당 단계를 중단한다.
+
+| 실행 단계 | 검사 범위 |
+|---|---|
+| Spark·판정·Redis 컨슈머·일 마감·데이터 파이프라인 공통 | [checks.py](dispatcher/checks.py)에서 재생 제어, Kafka 옵션, 체크포인트와 Delta 경로, 피드백 저장, 추천 평가, 품질·게시, 가짜 Redis와 로컬 지표를 한 번 검사한다. |
+| 일 마감·Redis 컨슈머 | 일 마감 경계와 Redis 소비 지연을 해당 대상에 따라 별도로 검사한다. 모니터링 변경도 소비 지연을 검사한다. |
+| Spark 스트리밍 이미지 빌드 후 | [smoke.sh](dispatcher/smoke.sh)가 검사 파일만 이미지 ID에 전달한다. 외부 네트워크 없이 내장 코드와 로컬 Spark·Delta로 피드백 연결·삭제, 중복 판정, 이벤트 버전, 복구·세션 계약을 검사한다. 테스트 파일만 변경하면 이미지 빌드와 이 단계는 실행하지 않는다. |
+| 별도 격리 통합 검사 | 실제 Redis 전용 다섯 모듈과 복구 준비·세션 수명·TTL의 실제 Redis 클래스, Soda가 필요한 일 품질 열 호환성 클래스는 공통 CI에서 실행하지 않는다. `probe_bandit_redis.py`는 서버에 접속하는 수동 진단 도구다. |
+
+새로운 `data-pipeline/tests/test_*.py`는 테스트 목록 또는 전용 Redis 분류에 등록한다. 테스트 파일 변경으로 서비스 이미지를 새로 만들지 않는지 [회귀 시험](dispatcher/tests/test_ci.py)에서 확인한다.
+
 ## 배포 설정 검사
 
 체크아웃 직후 [서비스 설정 검사](config/README.md)를 통과해야 이미지 빌드로 넘어간다. 프론트·백엔드 일반 설정은 Kustomize에서 생성하고, 외부 Secret은 참조와 키 이름만 관리한다. 기존 실행을 이어갈 때에는 샘플과 실행별 ConfigMap을 구분한다.
