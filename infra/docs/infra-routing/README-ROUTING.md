@@ -275,6 +275,7 @@
 |---|---|
 | [kubernetes/ci-cd/argocd/.gitattributes](../../srcs/kubernetes/ci-cd/argocd/.gitattributes) | [입력과 참조](kubernetes/ci-cd/argocd/.gitattributes.md) |
 | [kubernetes/ci-cd/argocd/airflow_policy.py](../../srcs/kubernetes/ci-cd/argocd/airflow_policy.py) | [입력과 참조](kubernetes/ci-cd/argocd/airflow_policy.py.md) |
+| [kubernetes/ci-cd/argocd/web_policy.py](../../srcs/kubernetes/ci-cd/argocd/web_policy.py) | [입력과 참조](kubernetes/ci-cd/argocd/web_policy.py.md) |
 | [kubernetes/ci-cd/argocd/airflow_release.py](../../srcs/kubernetes/ci-cd/argocd/airflow_release.py) | [입력과 참조](kubernetes/ci-cd/argocd/airflow_release.py.md) |
 | [kubernetes/ci-cd/argocd/apps/airflow-task-release.yaml](../../srcs/kubernetes/ci-cd/argocd/apps/airflow-task-release.yaml) | [입력과 참조](kubernetes/ci-cd/argocd/apps/airflow-task-release.yaml.md) |
 | [kubernetes/ci-cd/argocd/apps/airflow.yaml](../../srcs/kubernetes/ci-cd/argocd/apps/airflow.yaml) | [입력과 참조](kubernetes/ci-cd/argocd/apps/airflow.yaml.md) |

@@ -34,7 +34,7 @@ class Cutover(unittest.TestCase):
         deployment = dict(kind='Deployment', metadata=dict(name=app), spec=dict(template=dict(spec=pod)))
         return dict(kind='List', items=[deployment]), pod
 
-    def test_runtime_migration_keeps_values_and_blocks_temporary_flags(self):
+    def test_runtime_migration_preserves_effective_values(self):
         live, pod = self.comparison('frontend', 'django')
         data = dict(SCREEN_BEHAVIOR_SCOPE='live', REC_HOME_EXPLORATION_ENABLED='0')
         live['items'].append(dict(kind='ConfigMap', metadata=dict(name='old'), data=data))
@@ -51,6 +51,39 @@ class Cutover(unittest.TestCase):
                          ['django.env.REC_HOME_EXPLORATION_ENABLED', 'django.env.SCREEN_BEHAVIOR_SCOPE'])
         with self.assertRaises(KeyError):
             cutover.compare('frontend', live, rendered[:1])
+
+    def test_web_modes_and_cutover_drift(self):
+        for app, key in [('frontend', 'django'), ('backend', 'fastapi')]:
+            live, pod = self.comparison(app, key)
+            data = {'REC_HOME_EXPLORATION_ENABLED': '1'}
+            if app == 'frontend':
+                data['SCREEN_BEHAVIOR_SCOPE'] = 'auto'
+            else:
+                data['REC_FALLBACK_LIVE_RUN_ID'] = 'fixture'
+            live['items'].append(dict(kind='ConfigMap', metadata=dict(name='runtime'), data=data))
+            pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='runtime'))]
+            rendered = deepcopy(live['items'])
+            self.assertEqual(cutover.compare(app, live, rendered), [])
+            data['REC_HOME_EXPLORATION_ENABLED'] = '0'
+            self.assertEqual(cutover.compare(app, live, rendered), [key + '.env.REC_HOME_EXPLORATION_ENABLED'])
+            for flag in ('invalid', None):
+                if flag is None:
+                    del data['REC_HOME_EXPLORATION_ENABLED']
+                else:
+                    data['REC_HOME_EXPLORATION_ENABLED'] = flag
+                self.assertEqual(cutover.compare(app, live, deepcopy(live['items'])), [key + '.exploration-mode'])
+
+    def test_frontend_scope_combinations(self):
+        live, pod = self.comparison('frontend', 'django')
+        for flag, scope, valid in [('1', 'auto', True), ('0', 'live', True), ('0', 'auto', True),
+                                   ('1', 'live', False), ('0', 'invalid', False), ('1', None, False)]:
+            with self.subTest(flag=flag, scope=scope):
+                env = [dict(name='REC_HOME_EXPLORATION_ENABLED', value=flag)]
+                if scope is not None:
+                    env.append(dict(name='SCREEN_BEHAVIOR_SCOPE', value=scope))
+                pod['containers'][0]['env'] = env
+                self.assertEqual(cutover.compare('frontend', live, deepcopy(live['items'])),
+                                 [] if valid else ['django.screen-mode'])
 
     def test_backend_override_and_secret_redaction(self):
         live, pod = self.comparison('backend', 'fastapi')
