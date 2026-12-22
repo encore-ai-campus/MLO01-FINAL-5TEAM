@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 from io import StringIO
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 from types import SimpleNamespace
 import unittest
@@ -29,6 +32,7 @@ from redis import Redis
 
 from pg_failover_test_support import SwitchingProxy
 from store import db_retry
+from store.management.commands import run_cart_worker
 from store.models import Cart, CartAction, CartLine, Product
 from store.projection import redis_keys, version_key_for
 from store.purchase import apply_purchase, prepare, reserve
@@ -280,13 +284,18 @@ class DjangoPgFailoverTests(unittest.TestCase):
     def test_worker_query_timeout_waits_for_next_loop(self):
         timeout = OperationalError("statement deadline")
         timeout.__cause__ = psycopg.errors.QueryCanceled("statement deadline")
-        with patch("store.management.commands.run_cart_worker.process_one",
-                   side_effect=[timeout, KeyboardInterrupt]) as process, \
-                patch("store.management.commands.run_cart_worker.time.sleep") as sleep:
+        stop = Event()
+        with (
+            TemporaryDirectory() as drain_dir,
+            patch.object(run_cart_worker, "DRAIN_DIR", Path(drain_dir)),
+            patch.object(run_cart_worker, "Event", return_value=stop),
+            patch.object(stop, "wait", return_value=False) as wait,
+            patch.object(run_cart_worker, "process_one", side_effect=[timeout, KeyboardInterrupt]) as process,
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 call_command("run_cart_worker", stdout=StringIO(), stderr=StringIO())
         self.assertEqual(process.call_count, 2)
-        sleep.assert_called_once_with(1)
+        wait.assert_called_once_with(1)
 
     def test_statement_timeout_does_not_leak_to_next_request(self):
         with connection.cursor() as cursor:
