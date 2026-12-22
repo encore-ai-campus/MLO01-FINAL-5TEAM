@@ -1,6 +1,7 @@
 """시각이 정해진 상품 목록과 추천 카드에 같은 카탈로그 값을 제공한다."""
 
 from collections import OrderedDict
+from datetime import UTC
 from decimal import Decimal, InvalidOperation
 import json
 from math import isfinite
@@ -25,6 +26,10 @@ _CATALOG_CACHE_MAX = 1024
 _CATALOG_CACHE_LOCK = Lock()
 _COLUMNS_CACHE = {}
 _CARDS_CACHE = OrderedDict()
+_CATEGORY_CACHE = OrderedDict()
+_CATEGORY_CACHE_MAX = 16
+_HISTORY_CATEGORY = "COALESCE(NULLIF(category_code, ''), category_id::text, 'unknown')"
+_LISTED_PRICE = "price > 0 AND price < 'Infinity'"
 
 
 PAGE_SIZE = 48
@@ -112,7 +117,7 @@ def history_snapshot(order_columns, restrict_ids=False, *, include_time=False):
     selected_time = f", {at_column} AS snapshot_at" if include_time else ""
     return f"""
         SELECT DISTINCT ON (product_id) product_id,
-               COALESCE(NULLIF(category_code, ''), category_id::text, 'unknown') AS category,
+               {_HISTORY_CATEGORY} AS category,
                category_code, category_id, brand, NULLIF(price, 0) AS price, price AS source_price {selected_time}
         FROM catalog.product_history
         WHERE {at_column} <= %s {id_condition}
@@ -237,8 +242,7 @@ def cards_for_product_ids(at, product_ids):
 def listed_history_snapshot(columns):
     # Filter after selecting the latest row so an older priced observation cannot reappear.
     # PostgreSQL sorts NaN above Infinity; both must stay out of priced listings.
-    return (f"SELECT * FROM ({history_snapshot(columns)}) AS latest "
-            "WHERE price > 0 AND price < 'Infinity'")
+    return f"SELECT * FROM ({history_snapshot(columns)}) AS latest WHERE {_LISTED_PRICE}"
 
 
 def listed_sample_cards():
@@ -246,8 +250,76 @@ def listed_sample_cards():
     return [card for card in cards if card["price"] is not None and card["price"] > 0]
 
 
+def _category_periods(columns, hour):
+    # A category stays visible while any product in it is listed. Group initial
+    # rows by first change and sort only this hour's changes. A zero price ends
+    # the previous period, so filter prices after computing the next observation.
+    at_column, source_column, sequence_column = columns
+    with connection.cursor() as cursor:
+        cursor.execute(f"""
+            WITH changes AS MATERIALIZED (
+                SELECT product_id, {_HISTORY_CATEGORY} AS category, price, {at_column} AS start_at,
+                       lead({at_column}) OVER (
+                           PARTITION BY product_id ORDER BY {at_column}, {source_column}, {sequence_column}
+                       ) AS end_at
+                FROM catalog.product_history
+                WHERE {at_column} > %s AND {at_column} < %s + interval '1 hour'
+            ), periods AS (
+                SELECT category, NULL::timestamptz AS start_at, end_at
+                FROM ({history_snapshot(columns)}) AS baseline
+                LEFT JOIN (
+                    SELECT product_id, min(start_at) AS end_at FROM changes GROUP BY product_id
+                ) AS first_change USING (product_id)
+                GROUP BY category, end_at
+                HAVING bool_or({_LISTED_PRICE})
+                UNION ALL
+                SELECT category, start_at, end_at FROM changes WHERE {_LISTED_PRICE}
+            ), visible AS (
+                SELECT category, unnest(range_agg(tstzrange(start_at, end_at, '[)'))) AS period
+                FROM periods
+                GROUP BY category
+            )
+            SELECT category, lower(period), upper(period) FROM visible ORDER BY category, period
+        """, [hour, hour, hour])
+        return tuple(((key, category_label(key)), start, end) for key, start, end in cursor.fetchall())
+
+
+class _CategoryWindow:
+    def __init__(self):
+        self.lock = Lock()
+        self.expires_at = 0.0
+        self.periods = ()
+
+    def read(self, columns, hour):
+        # Serialize only this window's fill. Do not hold the card/metadata lock during SQL.
+        requested_at = time.monotonic()
+        with self.lock:
+            if requested_at >= self.expires_at:
+                started_at = time.monotonic()
+                self.periods = _category_periods(columns, hour)
+                self.expires_at = started_at + CATALOG_CACHE_TTL_S
+            return self.periods
+
+
+def _cached_categories(columns, at):
+    # The hour partitions storage only. Visibility uses the exact request time,
+    # including backward seeks and gaps when no product in a category is listed.
+    hour = at.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    key = (_catalog_database_key(), columns, hour)
+    with _CATALOG_CACHE_LOCK:
+        window = _CATEGORY_CACHE.get(key)
+        if window is None:
+            window = _CATEGORY_CACHE[key] = _CategoryWindow()
+        _CATEGORY_CACHE.move_to_end(key)
+        if len(_CATEGORY_CACHE) > _CATEGORY_CACHE_MAX:
+            _CATEGORY_CACHE.popitem(last=False)
+    return [item for item, start, end in window.read(columns, hour) if _cache_covers(at, start, end)]
+
+
 def catalog_categories(at):
     columns = history_order_columns()
+    if columns and CATALOG_CACHE_TTL_S > 0 and at is not None and timezone.is_aware(at):
+        return _cached_categories(columns, at)
     if columns:
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT DISTINCT category FROM ({listed_history_snapshot(columns)}) AS s ORDER BY category", [at])
