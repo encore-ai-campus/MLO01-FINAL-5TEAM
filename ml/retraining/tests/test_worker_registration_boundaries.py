@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from ml.retraining.recommendation_worker import RecommendationWorker, pin, registration_evidence
 from ml.retraining.steps import load_targets, utc
+from ml.tests.cli_workspace import cli_workspace
 
 
 class FrozenWorkerEvidenceTests(unittest.TestCase):
@@ -46,7 +47,7 @@ with patch('ml.retraining.recommendation_worker.json.dump', side_effect=interrup
     pin(sys.argv[1], {'complete': True})
 """
         result = subprocess.run([sys.executable, "-c", script, str(self.path)],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, **cli_workspace(self.root))
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertFalse(self.path.exists())
         self.assertEqual(pin(self.path, {"complete": True}), {"complete": True})
