@@ -13,6 +13,7 @@ from ml.conversion_model.workflows.train_october import DEFAULT_CONFIG, train_oc
 from ml.retraining.conversion_trial import execute, snapshot_hashes
 from ml.retraining.steps import load_targets
 from ml.retraining.tests.test_steps import quality, request
+from ml.tests.cli_workspace import cli_workspace
 
 
 class ConversionTrialTest(unittest.TestCase):
@@ -113,7 +114,7 @@ class ConversionTrialTest(unittest.TestCase):
             completed = subprocess.run(
                 [sys.executable, "-B", "-m", "ml.retraining.conversion_trial", "--spec", str(source),
                  "--snapshot", str(data), "--samples", str(manifest), "--output", str(output)],
-                cwd=Path(__file__).resolve().parents[3], check=False, capture_output=True, text=True,
+                capture_output=True, text=True, **cli_workspace(root),
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             result = json.loads(completed.stdout)
