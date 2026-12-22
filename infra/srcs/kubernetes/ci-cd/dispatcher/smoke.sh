@@ -37,7 +37,10 @@ case "$target" in
         run_python -c 'import conversion_request_worker as w; assert w.DRAIN_DIR and callable(w.ConversionRequestWorker.control_fetch)'
         run_python /app/conversion_request_worker.py --help >/dev/null
         ;;
-    redis-consumer) run_python /opt/data06/verify_image_runtime.py ;;
+    redis-consumer)
+        run_python /opt/data06/verify_image_runtime.py
+        sh "$(dirname "$0")/redis-tests.sh" "$id"
+        ;;
     spark)
         # Inspect the feedback CLI without opening Kafka, storage or a streaming query.
         feedback_help=$(run_python /opt/data06/stream.py --feedback-stage ingest --help)
@@ -48,6 +51,18 @@ case "$target" in
         docker run --rm --network none --entrypoint python3 -e SPARK_LOCAL_IP=127.0.0.1 \
             -e 'PYSPARK_SUBMIT_ARGS=--master local[2] --driver-memory 1g pyspark-shell' \
             "$id" -B /opt/data06/verify_image_runtime.py --spark-delta
+        # Transfer tests only. Imports must resolve to the candidate's own data06 files.
+        archive=$(mktemp)
+        trap 'rm -f -- "$archive"' EXIT
+        tar -cf "$archive" data-pipeline/tests infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py
+        docker run --rm -i --pull never --network none --entrypoint sh -e SPARK_LOCAL_IP=127.0.0.1 \
+            -e 'PYSPARK_SUBMIT_ARGS=--master local[2] --driver-memory 1g pyspark-shell' \
+            "$id" -ec '
+                dir=$(mktemp -d)
+                cd "$dir"
+                tar -xf -
+                python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py spark
+            ' < "$archive"
         ;;
     day-close)
         run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard, boundary_coverage, boundary_evidence, boundary_publish, online_commit, online_features.daily_interest'

@@ -283,6 +283,7 @@ checks:
   configuration: [infra/srcs/kubernetes/ci-cd/config/, infra/srcs/kubernetes/onprem/pipeline-config.yaml, infra/srcs/kubernetes/onprem/redis-consumer-run.yaml]
   spark-operator: [infra/srcs/kubernetes/spark-operator/, infra/test/spark_operator_test.py]
   data-pipeline:
+    - data-pipeline/reco/
     - data-pipeline/requirements*.txt
     - data-pipeline/experiments/
     - data-pipeline/scripts/feedback_backup/

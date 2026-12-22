@@ -185,6 +185,7 @@ pipeline {
                     def verified = new HashMap()
                     podTemplate(cloud: 'onprem', yaml: pods[kind]) {
                         node(POD_LABEL) {
+                            def firstImage = true
                             for (leader in leaders) {
                                 def group = leader == 'backend' && builds.contains('ml') ? ['backend', 'ml'] :
                                     builds.contains(leader) ? [leader] : []
@@ -195,7 +196,15 @@ pipeline {
                                         unstash 'source'
                                         sh 'tar -xf .ci-source.tar'
                                         container('docker') {
+                                            if (leaders.size() > 1 && !group) {
+                                                sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-space.sh next'
+                                            }
                                             for (target in group) {
+                                                if (leaders.size() > 1) {
+                                                    def phase = firstImage ? 'start' : 'next'
+                                                    sh "sh infra/srcs/kubernetes/ci-cd/dispatcher/build-space.sh ${phase}"
+                                                    firstImage = false
+                                                }
                                                 withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
                                                     def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
                                                     try {

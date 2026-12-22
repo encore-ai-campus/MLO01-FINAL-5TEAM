@@ -1,0 +1,31 @@
+# Static local storage on a dedicated 60 GB disk. Never create docker-data on the root filesystem.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: team5-jenkins-build
+spec:
+  capacity: {storage: 50Gi}
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: ci-cd, name: team5-jenkins-build}
+  local: {path: /mnt/jenkins-build/docker-data}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [k8s-04]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: team5-jenkins-build
+  namespace: ci-cd
+spec:
+  volumeMode: Filesystem
+  storageClassName: ""
+  volumeName: team5-jenkins-build
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 50Gi}

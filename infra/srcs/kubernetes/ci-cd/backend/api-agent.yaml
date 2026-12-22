@@ -29,6 +29,10 @@ spec:
       tty: true
       workingDir: /home/jenkins/agent
       env:
+        - name: CI_REDIS_POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
         - name: HOME
           value: /home/jenkins/agent
       resources:
@@ -40,6 +44,27 @@ spec:
       volumeMounts:
         - name: ci-secrets
           mountPath: /run/secrets
+    # The pod UID pairs the test process with its loopback Redis. It is not a deployment secret.
+    - name: redis
+      image: redis@sha256:da23c2478319ceb4903857d77a2fd7aa5137d9e9d4c8165dafbacedac6403e95
+      command: ["redis-server"]
+      args: ["--bind", "127.0.0.1", "--port", "16379", "--dir", "/data",
+             "--save", "", "--appendonly", "no", "--requirepass", "$(REDISCLI_AUTH)"]
+      env:
+        - name: REDISCLI_AUTH
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      readinessProbe:
+        exec:
+          command: ["sh", "-ec", 'redis-cli -h 127.0.0.1 -p 16379 ping | grep -qx PONG']
+        periodSeconds: 2
+      resources:
+        requests: {cpu: 50m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      volumeMounts:
+        - name: redis-data
+          mountPath: /data
     - name: postgres
       image: postgres:18-alpine
       args: ["postgres", "-c", "listen_addresses=127.0.0.1"]
@@ -66,6 +91,10 @@ spec:
         - name: postgres-data
           mountPath: /var/lib/postgresql
   volumes:
+    - name: redis-data
+      emptyDir:
+        medium: Memory
+        sizeLimit: 32Mi
     - name: ci-secrets
       emptyDir:
         medium: Memory
