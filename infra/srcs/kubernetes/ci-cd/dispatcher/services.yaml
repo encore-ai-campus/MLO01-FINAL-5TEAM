@@ -267,6 +267,10 @@ checks:
     - web/cartsite/ruff.toml
     - web/recommendation_api/ruff.toml
     - web/store/ruff.toml
+  replay-policy:
+    - infra/test/replay_policy_prepare_test.py
+    - infra/srcs/kubernetes/replay/start.py
+    - infra/srcs/support/rustfs/fallback_read_policy.py
   live-spark-decision:
     - infra/srcs/kubernetes/live-spark-decision/
     - infra/srcs/support/rustfs/fallback_read_policy.py

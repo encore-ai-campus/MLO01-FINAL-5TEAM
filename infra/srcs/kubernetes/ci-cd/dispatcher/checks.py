@@ -97,6 +97,8 @@ def run_suites(checks):
     python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
+    if 'replay-policy' in checks:
+        python('-m', 'unittest', 'infra.test.replay_policy_prepare_test')
     if 'live-spark-decision' in checks:
         python('-m', 'unittest', 'infra.test.live_decision_test')
     data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',

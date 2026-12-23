@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
+          image: seonghyeonjo2/final-project:web-v2026122301@sha256:2aaf7603e9ca734f23fb370126c72faf8163c2a3b1d0c8edfe3be59fbff8a729
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
+          image: seonghyeonjo2/final-project:web-v2026122301@sha256:2aaf7603e9ca734f23fb370126c72faf8163c2a3b1d0c8edfe3be59fbff8a729
           ports:
             - name: gunicorn
               containerPort: 8000

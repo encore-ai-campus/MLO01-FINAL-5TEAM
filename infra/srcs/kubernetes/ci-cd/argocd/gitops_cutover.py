@@ -10,6 +10,7 @@ import sys
 import yaml
 
 import release
+import web_policy
 
 
 def repository():
@@ -250,10 +251,8 @@ def compare(name, live, rendered):
                     issues.add(key + '.env.' + field)
             if key == 'fastapi' and not y.get('REC_FALLBACK_LIVE_RUN_ID'):
                 issues.add('fastapi.fallback-run-id')
-            if key in ('django', 'fastapi') and y.get('REC_HOME_EXPLORATION_ENABLED') != '0':
-                issues.add(key + '.exploration-mode')
-            if key == 'django' and y.get('SCREEN_BEHAVIOR_SCOPE') != 'live':
-                issues.add('django.screen-mode')
+            if (name, key) in (('frontend', 'django'), ('backend', 'fastapi')):
+                issues.update(key + '.' + error for error in web_policy.mode_errors(name, y))
             if name == 'feedback-bronze-1216':
                 for field in ('command', 'args', 'volumeMounts'):
                     if a.get(field) != b.get(field):
