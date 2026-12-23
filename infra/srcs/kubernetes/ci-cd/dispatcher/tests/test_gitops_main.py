@@ -41,6 +41,43 @@ class GitOpsMain(unittest.TestCase):
         web.assert_called_once_with(client, 'frontend', plan['gitops_revision'])
         tunnel.assert_called_once_with(client, plan['gitops_revision'])
 
+    def test_replay_launcher_checks_do_not_block_image_plan(self):
+        from test_release import ci, detect_changes
+
+        mapping = self.repo / 'migration/ownership/sources.yaml'
+        mapping.parent.mkdir(parents=True)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((release.HERE / 'gitops-main.yaml').read_bytes())}
+        mapping.write_text(yaml.safe_dump({'applications': sources}), encoding='utf8')
+        main.git(self.repo, 'init', '-b', 'main')
+        main.git(self.repo, 'add', '.')
+        main.git(self.repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                 'commit', '-m', 'fixture')
+        revision = main.git(self.repo, 'rev-parse', 'HEAD')
+        main.git(self.repo, 'remote', 'add', 'origin', main.URL)
+        main.git(self.repo, 'update-ref', 'refs/remotes/origin/main', revision)
+
+        launcher = 'infra/srcs/kubernetes/replay/start.py'
+        rules = detect_changes.load_rules()
+        plan = detect_changes.plan([launcher, 'web/store/cart.py'], rules)
+        tags = {'frontend': f'{ci.REPO}:web-sha-{SHA[:7]}'}
+        plan.update(head=SHA, base=revision, tags=tags)
+        ci.gitops_plan(plan, self.repo)
+        self.assertIn('replay-policy', plan['ci']['checks'])
+        self.assertEqual(plan['gitops_manual_review'], [])
+        result = ci.candidate(plan, {'frontend': 'sha256:' + 'b' * 64}, True)
+        self.assertEqual(result['manifests'], [])
+        self.assertEqual(set(result['images']), {'web'})
+        self.assertNotIn('replay', result['images']['web']['targets'])
+
+        for path in ('replay/kustomization.yaml', 'replay/another_launcher.py'):
+            with self.subTest(path=path):
+                mixed = detect_changes.plan([launcher, 'web/store/cart.py',
+                                             'infra/srcs/kubernetes/' + path], rules)
+                mixed.update(head=SHA, base=revision, tags=tags)
+                with self.assertRaisesRegex(ValueError, 'Separate .*: replay'):
+                    ci.gitops_plan(mixed, self.repo)
+
     def test_dag_only(self):
         from test_release import ci
         import dag_bundle
