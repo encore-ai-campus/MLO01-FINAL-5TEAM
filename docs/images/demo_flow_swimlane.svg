@@ -72,14 +72,14 @@
   <rect x="1045" y="282" width="210" height="46" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.2"/>
   <rect x="1045" y="352" width="210" height="46" rx="6" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.8"/>
   <rect x="1365" y="280" width="180" height="50" rx="6" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.8"/>
-  <text x="330" y="265" text-anchor="middle">인기 상품 추천 표시</text>
+  <text x="330" y="265" text-anchor="middle">인기 상품 줄 표시</text>
   <text x="590" y="256" text-anchor="middle">상품 상세 · 지금 상품 기준 추천</text>
   <text x="590" y="275" text-anchor="middle" font-size="11.5" fill="#475569">기록 전송을 기다리지 않음</text>
   <text x="810" y="256" text-anchor="middle">⑤ 홈 표시</text>
   <text x="810" y="275" text-anchor="middle" font-size="11.5">추천 영역 '불러오는 중'</text>
-  <text x="1150" y="240" text-anchor="middle">인기 목록으로 대체 표시</text>
+  <text x="1150" y="240" text-anchor="middle">추천 줄 숨김(인기 줄만)</text>
   <text x="1150" y="302" text-anchor="middle">이 세션의 기존 추천 표시</text>
-  <text x="1150" y="319" text-anchor="middle" font-size="11.5" fill="#475569">(없으면 인기 목록)</text>
+  <text x="1150" y="319" text-anchor="middle" font-size="11.5" fill="#475569">(없으면 추천 줄 숨김)</text>
   <text x="1150" y="380" text-anchor="middle" font-weight="700">⑥ 방금 본 상품 관련 추천</text>
   <text x="1455" y="310" text-anchor="middle" font-weight="700">⑧ 상품 상세 · 목표 달성</text>
 
