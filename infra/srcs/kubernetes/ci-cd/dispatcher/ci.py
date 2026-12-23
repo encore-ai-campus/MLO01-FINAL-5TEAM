@@ -176,6 +176,9 @@ def gitops_plan(plan, checkout, carry=None):
         # A carried manifest or any other input must still pass the existing checks.
         if name == 'argocd' and files and set(files) <= set(CONTROL_FILES):
             continue
+        # The CLI is checked by replay-policy and is never rendered as a manifest.
+        if name == 'replay' and files == [K8S + 'replay/start.py'] and 'replay-policy' in plan['ci']['checks']:
+            continue
         if name == 'airflow':
             prefix = K8S + 'airflow/dags/'
             dag_files = [f for f in files if f.startswith(prefix)]
