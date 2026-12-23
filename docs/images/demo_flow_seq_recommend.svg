@@ -73,7 +73,7 @@
 <circle cx="386" cy="672" r="9" fill="#1E3A8A"/>
 <text x="386" y="676" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">11</text>
 <rect x="125" y="735" width="250" height="18" fill="#FFFFFF" opacity="0.92"/>
-<text x="370" y="749" text-anchor="end" font-size="12.5">이 세션의 기존 추천(없으면 인기 목록)</text>
+<text x="370" y="749" text-anchor="end" font-size="12.5">이 세션의 기존 추천(없으면 추천 줄 숨김)</text>
 <line x1="396" y1="756" x2="156" y2="756" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#ah)"/>
 <circle cx="386" cy="756" r="9" fill="#1E3A8A"/>
 <text x="386" y="760" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">12</text>
