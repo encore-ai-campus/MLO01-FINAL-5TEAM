@@ -240,6 +240,6 @@ python conversion_request_worker.py --bootstrap-servers <Kafka 접속 주소> --
 
 #### 구매 완료 화면의 연관 상품 요청
 
-영수증이 있는 `/store/complete/<checkout_id>/` 화면에서 `GET /api/recommendations/`를 한 번 호출한다. 상품 상세와 같은 `X-Recommendation-Context`와 `X-Action-Checkpoint` 헤더를 사용한다. 화면 서버는 영수증 첫 상품을 기준 상품(`current_product_id`)으로, 주문에 포함된 모든 상품을 제외 목록(`excluded_ids`)으로 서명한다. 다른 브라우저에서는 이 서명을 쓸 수 없다.
+영수증이 있는 `/store/complete/<checkout_id>/` 화면에서 `GET /api/recommendations/`를 호출한다. 구매 위치가 아직 반영되지 않아 `action_not_applied`와 빈 목록이 오면 같은 서명으로 다시 조회한다. 화면의 반영 확인 간격과 제한 시간(기본 300ms·10초)을 적용한다. 화면을 떠나거나 다른 결과를 받으면 재시도를 멈춘다. 상품 상세와 같은 `X-Recommendation-Context`와 `X-Action-Checkpoint` 헤더를 사용한다. 화면 서버는 영수증 첫 상품을 기준 상품(`current_product_id`)으로, 주문에 포함된 모든 상품을 제외 목록(`excluded_ids`)으로 서명한다. 다른 브라우저에서는 이 서명을 쓸 수 없다.
 
 화면 서버는 `/internal/recommendations/detail`로 요청을 전달한다. 실시간 조회에서는 최근 30일 구매 기록도 제외 목록에 합친다. Redis 반영 전에도 주문에 든 상품은 추천 ID와 카드에서 제외한다. 대체 인기 목록에도 같은 제외 규칙을 적용하고 인기 목록임을 표시한다. 표시할 상품이 없으면 추천 칸을 숨긴다. 추천 조회에 실패해도 영수증은 그대로 볼 수 있다.
