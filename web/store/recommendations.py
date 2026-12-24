@@ -54,6 +54,8 @@ def recommendation_screen_token(request, guest, screen, product=None):
         product_id = product["id"]
         if len(product_id) <= 19 and product_id.isascii() and product_id.isdecimal() and 0 < int(product_id) < 2**63:
             fields["current_product_id"] = int(product_id)
+    if product and "receipt_ids" in product:
+        fields["excluded_ids"] = product["receipt_ids"]
     if category and len(category) <= 255:
         fields["category_key"] = category
     return signing.dumps(fields, salt=_screen_salt(guest, request.web_session_id))
@@ -205,6 +207,39 @@ def _display_cards(payload, at):
     ]
 
 
+def _prepare_detail(request, request_id, context, purchased):
+    if "raw_session_id" in context and context.get("replay_status") in {
+        "no_replay", "replaying", "operator_paused",
+    }:
+        # Purchase checkpoints are scoped to this browser and replay run.
+        # A local import avoids the reflection proxy's dependency on this module.
+        from .screen_reflection import _marker_clear
+
+        context.setdefault("replay_run_id", None)
+        if not _marker_clear(context):
+            logger.warning("recommendation purchase checkpoint unavailable request_id=%s", request_id)
+            return False
+    if context.get("replay_status") == "no_replay":
+        # Accepted purchases can commit before DE has reflected them in Redis.
+        # CartAction has no replay run: use this additional fence only for live traffic.
+        history = CartAction.objects.filter(
+            cart_id=guest_id(request), action_type="purchase", product_id__gt=0,
+            created_at__gte=timezone.now() - timedelta(days=30),
+        ).values_list("product_id", flat=True).distinct()
+        context["excluded_ids"] = sorted(set(history).union(purchased))
+    return True
+
+
+def _exclude_receipt_items(payload, purchased):
+    # Also guard against a stale or fallback ranking containing a purchased item.
+    if not purchased:
+        return
+    blocked = {str(pid) for pid in purchased}
+    payload["recommendations"] = [pid for pid in payload.get("recommendations", []) if str(pid) not in blocked]
+    payload["items"] = [row for row in payload.get("items", [])
+                        if str(row.get("product_id", row.get("item_id"))) not in blocked]
+
+
 @require_GET
 @never_cache
 def recommendations(request):
@@ -255,28 +290,14 @@ def recommendations(request):
                     context["clock_failure_reason"] = "redis_timeout"
         elif context:
             context["replay_status"] = "clock_unavailable"
+        purchased = context.get("excluded_ids", ())
         detail = context.get("page") == "detail"
-        if detail and "raw_session_id" in context and context.get("replay_status") in {
-            "no_replay", "replaying", "operator_paused",
-        }:
-            # Purchase checkpoints are scoped to this browser and replay run.
-            # A local import avoids the reflection proxy's dependency on this module.
-            from .screen_reflection import _marker_clear
-
-            context.setdefault("replay_run_id", None)
-            if not _marker_clear(context):
-                logger.warning("recommendation purchase checkpoint unavailable request_id=%s", request_id)
-                return JsonResponse(error, status=503)
-        if detail and context.get("replay_status") == "no_replay":
-            # Accepted purchases can commit before DE has reflected them in Redis.
-            # CartAction has no replay run: use this additional fence only for live traffic.
-            context["excluded_ids"] = list(CartAction.objects.filter(
-                cart_id=guest_id(request), action_type="purchase", product_id__gt=0,
-                created_at__gte=timezone.now() - timedelta(days=30),
-            ).values_list("product_id", flat=True).distinct())
+        if detail and not _prepare_detail(request, request_id, context, purchased):
+            return JsonResponse(error, status=503)
         path = "/internal/recommendations/detail" if detail else "/internal/recommendations"
         payload = internal_request(path, request_id, context,
                                    timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
+        _exclude_receipt_items(payload, purchased)
         exploration.prepare_card(payload, context)
         sid, writer = payload.pop("screen_session_id", None), payload.pop("screen_writer_run_id", None)
         if "raw_session_id" in context and sid and writer:

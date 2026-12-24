@@ -281,4 +281,9 @@ def complete(request, checkout_id):
         departments = []
     context = base_context(request, "complete", departments=departments)
     context["receipt"] = receipt
+    if receipt["items"]:
+        ids = [int(item["product_id"]) for item in receipt["items"]]
+        context["recommendation_context"] = recommendation_screen_token(
+            request, guest, "detail", {"id": str(ids[0]), "receipt_ids": ids},
+        )
     return render(request, "store_complete.html", context)

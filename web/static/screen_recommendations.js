@@ -19,7 +19,8 @@
   const rejectedFeedbackStatuses = new Set([400, 404, 409, 415, 422]);
   const cacheKey = "deskroom.recommendations.v3." + data.session;
   const unknown = { pending: true, last_action_position: null };
-  const detailPage = data.screen === "detail";
+  const receiptPage = data.screen === "complete";
+  const detailPage = data.screen === "detail" || receiptPage;
   const popularTarget = homePage ? popularShelf : catalogPage ? shelf : null;
   const popularHistoryKey = "deskroomPopularShelf";
   const updateShelfNavigation = setUpShelfNavigation(shelf);
@@ -640,11 +641,11 @@
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
+    const titles = { updated: receiptPage ? "구매 상품과 연관된 상품" : detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
       previous: "추천 상품", popular: "지금 인기 있는 상품" };
     target.querySelector("[data-shelf-title]").textContent = titles[kind];
     target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
-    if (homePage || data.screen === "catalog") target.hidden = !nodes.length;
+    if (homePage || receiptPage || data.screen === "catalog") target.hidden = !nodes.length;
     else if (detailPage) target.hidden = false;
     if (target === popularTarget) {
       popularDisplay = kind === "popular" && cards.length ? { cards, visit } : null;
