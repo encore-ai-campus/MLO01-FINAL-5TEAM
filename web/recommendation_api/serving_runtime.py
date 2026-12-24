@@ -94,6 +94,40 @@ def relation_pool(dsn):
     )
 
 
+async def _probe_available_connections(pool):
+    # pool.check() temporarily drains the queue and grows an idle pool.
+    # Rotate the available FIFO connections through the checkout check.
+    for _ in range(pool.get_stats().get("pool_available", 0)):
+        stats = pool.get_stats()
+        if stats.get("requests_waiting") or stats["pool_available"] < 1:
+            break
+        async with pool.connection(timeout=0.5):
+            pass
+
+
+async def _check_idle_relations(pool):
+    # Probe idle connections before the proxy's 60s inactivity boundary.
+    # Keep the existing checkout validation for failures between checks.
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await _probe_available_connections(pool)
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").warning(
+                "relation_pool_check_failed error=%s", type(exc).__name__,
+            )
+
+
+@asynccontextmanager
+async def _relation_maintenance(pool):
+    task = asyncio.create_task(_check_idle_relations(pool), name="relation-pool-check")
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @asynccontextmanager
 async def serving_lifespan(app):
     bucket = os.getenv("REC_BUNDLE_BUCKET")
@@ -106,7 +140,7 @@ async def serving_lifespan(app):
         raise RuntimeError("Set REC_BUNDLE_BUCKET, REC_CURRENT_KEY and REC_RELATION_DSN together")
     refresh_seconds = float(os.getenv("REC_BUNDLE_REFRESH_SECONDS", "5"))
     pool = relation_pool(dsn)
-    async with pool, feature_clients() as online_stores:
+    async with pool, feature_clients() as online_stores, _relation_maintenance(pool):
         with ExitStack() as storage:
             store_lock = Lock()
             bundle_store = None
