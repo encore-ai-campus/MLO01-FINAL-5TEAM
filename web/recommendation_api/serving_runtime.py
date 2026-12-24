@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from contextlib import ExitStack, asynccontextmanager
 from threading import Lock
@@ -16,7 +17,7 @@ from feature_store import feature_clients
 from online_candidates import CandidateInputs
 from online_ranking import prepare_ranking_assets, rank_recommendations
 from online_session import interest_item_ids, read_session_inputs
-from relation_lookup import require_ready, require_ready_async
+from relation_lookup import require_ready, require_ready_async, warm_detail_relations
 from request_bundle import BundleUnavailable, RequestBundles
 from ranking_input_version import runtime_input_code_version
 
@@ -72,6 +73,27 @@ def relation_pool_settings():
     return {"min_size": minimum, "max_size": maximum}
 
 
+async def _verify_and_warm(pool, version):
+    async with asyncio.timeout(2), pool.connection() as conn:
+        await require_ready_async(conn, version.retriever_version)
+    try:
+        async with asyncio.timeout(1):
+            await warm_detail_relations(pool, version)
+    except (TimeoutError, PoolTimeout, DatabaseError, BundleUnavailable, ValueError) as exc:
+        logging.getLogger("uvicorn.error").warning("relation_warm_failed error=%s", type(exc).__name__)
+
+
+def relation_pool(dsn):
+    return AsyncConnectionPool(
+        dsn, **relation_pool_settings(), timeout=2,
+        check=AsyncConnectionPool.check_connection, max_idle=120, reconnect_timeout=10,
+        kwargs={"autocommit": True, "connect_timeout": 2,
+                "keepalives": 1, "keepalives_idle": 15,
+                "keepalives_interval": 5, "keepalives_count": 3},
+        open=False,
+    )
+
+
 @asynccontextmanager
 async def serving_lifespan(app):
     bucket = os.getenv("REC_BUNDLE_BUCKET")
@@ -83,14 +105,7 @@ async def serving_lifespan(app):
     if not all((bucket, key, dsn)):
         raise RuntimeError("Set REC_BUNDLE_BUCKET, REC_CURRENT_KEY and REC_RELATION_DSN together")
     refresh_seconds = float(os.getenv("REC_BUNDLE_REFRESH_SECONDS", "5"))
-    pool = AsyncConnectionPool(
-        dsn, **relation_pool_settings(), timeout=2,
-        check=AsyncConnectionPool.check_connection, max_idle=60, reconnect_timeout=10,
-        kwargs={"autocommit": True, "connect_timeout": 2,
-                "keepalives": 1, "keepalives_idle": 15,
-                "keepalives_interval": 5, "keepalives_count": 3},
-        open=False,
-    )
+    pool = relation_pool(dsn)
     async with pool, feature_clients() as online_stores:
         with ExitStack() as storage:
             store_lock = Lock()
@@ -111,8 +126,7 @@ async def serving_lifespan(app):
                     return bundle_store
 
             async def verify_ready(version):
-                async with asyncio.timeout(2), pool.connection() as conn:
-                    await require_ready_async(conn, version.retriever_version)
+                await _verify_and_warm(pool, version)
 
             def read_object(name):
                 return store().read_object(name)

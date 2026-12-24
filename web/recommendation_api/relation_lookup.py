@@ -7,6 +7,7 @@ import os
 import random
 from time import monotonic, perf_counter
 from types import MappingProxyType
+from weakref import WeakKeyDictionary
 
 from postgres_relations import PostgresRelationReader
 from request_bundle import BundleUnavailable
@@ -19,6 +20,29 @@ _VERSION_STATE = (
 _RELATION_CACHE = OrderedDict()
 _RELATION_INFLIGHT = {}
 _RELATION_CACHE_MAX = 512
+_HOT_RELATIONS = WeakKeyDictionary()
+# October view counts, descending. No observations from the November replay.
+_HOT_DEFAULTS = (
+    "1004856,1004767,1005115,1004249,1004833,1005105,1004870,1002544,4804056,5100816,"
+    "1004741,1004836,1004873,1004739,1005160,1002524,1004785,1002633,1004750,1005100"
+)
+
+
+async def warm_detail_relations(pool, version):
+    """Keep one bounded, immutable set of neighbors per pool and ready version."""
+    configured = os.getenv("REC_HOT_PRODUCT_IDS", _HOT_DEFAULTS)
+    if not configured.strip() or _relation_cache_ttl() <= 0:
+        _HOT_RELATIONS.pop(pool, None)
+        return
+    ids = list(dict.fromkeys(int(item) for item in configured.split(",")))
+    if len(ids) > 100 or not all(0 < item < 2**63 for item in ids):
+        raise ValueError("Expected at most 100 positive bigint product IDs")
+    key = version.retriever_version
+    async with pool.connection() as conn:
+        rows = await PostgresRelationReader(conn, key).get_many_async(ids)
+    hot = {pid: MappingProxyType({pid: tuple(rows[pid])}) for pid in ids if rows.get(pid)}
+    _HOT_RELATIONS[pool] = (key, hot)
+    logger.info("relation_warm version=%s targets=%d loaded=%d", key, len(ids), len(hot))
 
 
 def _relation_cache_ttl():
@@ -53,20 +77,41 @@ def read_neighbors(pool, bundle, source_item_ids, request_id):
     return neighbors
 
 
+def _preloaded(pool, key):
+    if len(key[2]) != 1:
+        return None
+    try:
+        version, hot = _HOT_RELATIONS.get(pool, (None, {}))
+    except TypeError:
+        # Some lightweight connection adapters do not support weak references.
+        return None
+    return hot.get(key[2][0]) if version == key[1] else None
+
+
+def _cached_neighbors(pool, key):
+    cached = _preloaded(pool, key)
+    if cached is not None:
+        return cached, "preloaded"
+    entry = _RELATION_CACHE.get(key)
+    if entry is not None:
+        expires_at, cached = entry
+        if monotonic() < expires_at:
+            _RELATION_CACHE.move_to_end(key)
+            return cached, "hit"
+        _RELATION_CACHE.pop(key, None)
+    return None, "miss"
+
+
 async def read_neighbors_async(pool, bundle, source_item_ids, request_id):
     """Await checkout and one SELECT on the serving app's autocommit async pool."""
     started = perf_counter()
     ttl = _relation_cache_ttl()
     cache_key = (id(pool), bundle.version.retriever_version, tuple(sorted(set(source_item_ids))))
     if ttl > 0:
-        entry = _RELATION_CACHE.get(cache_key)
-        if entry is not None:
-            expires_at, cached_neighbors = entry
-            if monotonic() < expires_at:
-                _RELATION_CACHE.move_to_end(cache_key)
-                _log_lookup(request_id, bundle.version, cached_neighbors, started)
-                return cached_neighbors
-            _RELATION_CACHE.pop(cache_key, None)
+        cached, source = _cached_neighbors(pool, cache_key)
+        if cached is not None:
+            _log_lookup(request_id, bundle.version, cached, started, source)
+            return cached
 
     shared = _RELATION_INFLIGHT.get(cache_key)
     if shared is None:
@@ -109,10 +154,10 @@ async def _fetch_neighbors(pool, bundle, source_item_ids, cache_key, ttl):
     return neighbors
 
 
-def _log_lookup(request_id, version, neighbors, started):
+def _log_lookup(request_id, version, neighbors, started, cache="miss"):
     logger.info(
         "relation_lookup request_id=%s rec_model_version=%s retriever_version=%s "
-        "sources=%d neighbor_rows=%d elapsed_ms=%.3f",
+        "sources=%d neighbor_rows=%d elapsed_ms=%.3f cache=%s",
         request_id, version.rec_model_version, version.retriever_version, len(neighbors),
-        sum(len(rows) for rows in neighbors.values()), (perf_counter() - started) * 1000,
+        sum(len(rows) for rows in neighbors.values()), (perf_counter() - started) * 1000, cache,
     )
