@@ -4,11 +4,12 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
 from types import SimpleNamespace
+from time import monotonic
 from unittest import skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from django.db import connections, transaction
+from django.db import InterfaceError, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.template.loader import render_to_string
 
@@ -95,6 +96,48 @@ class CouponPurchaseTests(TransactionTestCase):
     send = repairs.PurchaseRetryRepairTests.send
     publish = repairs.PurchaseRetryRepairTests.publish
 
+    assert_single_purchase = repairs.PurchaseRetryRepairTests.assert_single_purchase
+
+    def _retry_after_identity_change(self, *, login, interrupted):
+        browser = "browser:" + self.payload["raw_session_id"]
+        before, after = (browser, "account:42") if login else ("account:42", browser)
+        first = issue(before, str(uuid4()), self.clock.at, self.clock.run_id)
+        other = issue(after, str(uuid4()), self.clock.at, self.clock.run_id)
+
+        def submit(owner):
+            payload = {**self.payload, "_owner": owner}
+            user = None if owner == browser else "web-42"
+            return repairs.purchase.publish_purchase(
+                payload, user, self.guest, self.clock, self.clock.behavior_topic,
+                self.store, monotonic() + 10,
+            ).status_code
+
+        if interrupted:
+            with patch.object(repairs.purchase, "apply_purchase", side_effect=InterfaceError("connection lost")):
+                self.assertEqual(submit(before), 503)
+            self.assertFalse(CheckoutAmount.objects.filter(cart_id=self.guest).exists())
+        else:
+            self.assertEqual(submit(before), 200)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(submit(after), 200)
+        self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+        order = CheckoutAmount.objects.get(cart_id=self.guest)
+        self.assertEqual((order.coupon_id, order.discount, order.total), (first.pk, 2, 18))
+        self.assertEqual(wallet.active(after, self.clock.run_id, self.clock.at), other)
+
+    def test_login_after_cart_503(self):
+        self._retry_after_identity_change(login=True, interrupted=True)
+
+    def test_login_expiry_after_cart_503(self):
+        self._retry_after_identity_change(login=False, interrupted=True)
+
+    def test_login_after_completion(self):
+        self._retry_after_identity_change(login=True, interrupted=False)
+
+    def test_login_expiry_after_completion(self):
+        self._retry_after_identity_change(login=False, interrupted=False)
+
     def test_expired_coupon_no_discount(self):
         owner = "browser:" + self.payload["raw_session_id"]
         issue(owner, "expired", self.clock.at - timedelta(hours=24), self.clock.run_id)
@@ -122,7 +165,6 @@ class CartScreenTests(TestCase):
         from django.contrib.auth import get_user_model
         from django.test import Client
         from django.urls import reverse
-        from unittest.mock import patch
         from .models import UserPrivacy
         from .replay_clock import ReplayClock
         from .screen_events import SESSION_COOKIE

@@ -457,12 +457,19 @@ def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, to
             raise ScreenUnavailable
 
 
+def _checkout_signature(payload):
+    # Login may change on retry. Keep the original coupon owner in the reserved bundle.
+    checkout = payload.copy()
+    checkout.pop("_owner", None)
+    return sha256(json.dumps(checkout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
     group = checkout_key(guest, raw, checkout_id)
     prefix = f"web:purchase:{{{guest}}}"
     keys = [group, f"{prefix}:active", *(f"{prefix}:event:{item['event_id']}" for item in items)]
-    signature = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    signature = _checkout_signature(payload)
     acknowledged = None
     token = None
     try:
