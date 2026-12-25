@@ -595,7 +595,9 @@ class DetailRecommendationProxyTests(TestCase):
     def test_detail_passes_scoped_purchase_checkpoint_without_waiting_for_view(self):
         position = {"run_id": "run-211", "partition": 2, "offset": 90}
 
-        def marker(query):
+        def marker(query, *, kind, request_id):
+            self.assertEqual(kind, "recommendation")
+            self.assertTrue(request_id)
             self.assertEqual(query["raw_session_id"], "web-" + self.browser)
             self.assertEqual(query["replay_run_id"], "run-211")
             query["last_purchase_position"] = position

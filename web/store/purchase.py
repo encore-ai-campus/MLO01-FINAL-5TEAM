@@ -20,7 +20,7 @@ from .models import Cart, CartAction, CartLine
 from .projection import redis_client
 from .screen_events import (
     RETRY_SECONDS, ScreenUnavailable, behavior_message, publish_one,
-    purchase_eval, remaining_seconds, valid_uuid4, valid_view,
+    _stage, record_purchase_failure, purchase_eval, remaining_seconds, valid_uuid4, valid_view,
 )
 from .views import CART_PRODUCT_LIMIT, api_error, cart_db_unavailable
 
@@ -171,6 +171,7 @@ def db_budget(deadline):
 
 
 def reserve(store, keys, signature, mode, bundle=""):
+    _stage("redis_reserve")
     result = store.eval(
         RESERVE, len(keys), *keys, signature, bundle, uuid4().hex, mode, RETRY_SECONDS,
     )
@@ -199,6 +200,7 @@ def reject_purchase(guest, items, store, group, active, token, error, status, de
 
 
 def prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *, publish=True):
+    _stage("cart_prepare")
     return run_db_retry(
         lambda: _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, publish=publish),
         deadline=deadline,
@@ -277,6 +279,7 @@ def apply_purchase(guest, items, bundle, store, group, token, deadline):
 
 
 def _apply_purchase(guest, items, bundle, store, group, token, deadline):
+    _stage("cart_commit")
     with db_budget(deadline):
         # A direct checkout reservation can survive a rolled-back first cart
         # INSERT in Redis. Recreate that empty cart before applying the purchase.
@@ -401,8 +404,50 @@ return true
 """
 
 
+def _receipt_items(bundle):
+    receipt_items = []
+    for snapshot in bundle["items"]:
+        card = snapshot["card"]
+        receipt_items.append({"product_id": card["id"], "quantity": snapshot["quantity"],
+                              "brand": card["brand"], "brand_display": card["brand_display"],
+                              "label": card.get("label"), "category": card.get("category"),
+                              "category_code": card.get("category_code"),
+                              "category_id": card.get("category_id"),
+                              "category_display": card.get("category_display"),
+                              "category_icon": card.get("category_icon"),
+                              "price": card["price"], "price_unit": card["price_unit"]})
+    return receipt_items
+
+
+def _send_batch(wires, acks, raw, topic, deadline):
+    from .screen_events import behavior_producer
+    _stage("kafka_connect")
+    producer = behavior_producer()
+    deliveries = []
+    send_error = None
+    _stage("kafka_send")
+    try:
+        for wire, ack in zip(wires, acks):
+            remaining_seconds(deadline)
+            deliveries.append(None if ack else producer.send(topic, key=raw.encode(), value=wire.encode()))
+    except (KafkaError, ScreenUnavailable) as exc:
+        send_error = exc
+        # Recover any acknowledged prefix even if enqueueing a later item failed.
+        if not deliveries:
+            raise
+    return deliveries, send_error
+
+
+def _finish(store, args, deadline):
+    _stage("redis_finish")
+    done = purchase_eval(store, FINISH, args, deadline)
+    if not done:
+        raise ScreenUnavailable
+    return response_for(json.loads(done))
+
+
 def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, topic, deadline):
-    from .screen_events import PUBLISH_LEASE_MS, behavior_producer
+    from .screen_events import PUBLISH_LEASE_MS
 
     raw = payload["raw_session_id"]
     indices = [i for i, ack in enumerate(saved_acks) if ack is None]
@@ -416,6 +461,7 @@ def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, to
         if any(event["replay_run_id"] != clock.run_id for event in events):
             raise PurchaseError("행동을 기록할 재생 실행이 변경되었습니다.", 409)
         args = (len(keys) + 1, group, *keys, token, owner, PUBLISH_LEASE_MS, RETRY_SECONDS, *wires)
+        _stage("redis_claim")
         status, *acks = purchase_eval(store, CLAIM_BATCH, args, deadline)
         if status == "changed":
             raise PurchaseError("다른 행동에 사용한 이벤트 ID입니다.", 409)
@@ -424,17 +470,9 @@ def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, to
 
         # One producer, one Kafka key, ordered sends. Save only a contiguous
         # prefix so a missing earlier ACK cannot be hidden by a later success.
-        producer = behavior_producer()
-        deliveries = []
+        deliveries, send_error = _send_batch(wires, acks, raw, topic, deadline)
         confirmed = []
-        try:
-            for wire, ack in zip(wires, acks):
-                remaining_seconds(deadline)
-                deliveries.append(None if ack else producer.send(topic, key=raw.encode(), value=wire.encode()))
-        except (KafkaError, ScreenUnavailable):
-            # Recover any acknowledged prefix even if enqueueing a later item failed.
-            if not deliveries:
-                raise
+        _stage("kafka_ack")
         try:
             for event, ack, delivery in zip(events, acks, deliveries):
                 if not ack:
@@ -449,10 +487,15 @@ def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, to
             if confirmed:
                 pairs = [value for i, ack in zip(slots, confirmed) for value in (f"ack:{i}", ack)]
                 args = (len(confirmed) + 1, group, *keys[:len(confirmed)], token, owner, RETRY_SECONDS, *pairs)
+                _stage("redis_ack")
                 if not purchase_eval(store, SAVE_PREFIX, args, deadline):
                     raise ScreenUnavailable
+                _stage("kafka_ack")
                 for i, ack in zip(slots, confirmed):
                     saved_acks[i] = ack
+        if send_error is not None:
+            _stage("kafka_send")
+            raise send_error
         if len(confirmed) != len(slots):
             raise ScreenUnavailable
 
@@ -494,13 +537,11 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
                        "message": "구매는 완료되었습니다."}
             args = (3, group, keys[1], purchase_marker(raw, clock.run_id), token,
                     json.dumps(receipt), PURCHASE_SECONDS, "")
-            done = purchase_eval(store, FINISH, args, deadline)
-            if not done:
-                raise ScreenUnavailable
-            return response_for(json.loads(done))
+            return _finish(store, args, deadline)
         purchase_run_id = original["replay_run_id"]
         fields = [f"ack:{i}" for i in range(len(items))]
         receipts = []
+        _stage("redis_read")
         saved_acks = store.hmget(group, fields)
         try:
             if len(items) >= BATCH_MIN_ITEMS:
@@ -514,27 +555,19 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
                                        "purchase", proposed_wire=snapshot["wire"])
                 if response.status_code != 200:
                     if response.status_code >= 500:
+                        record_purchase_failure(ScreenUnavailable(), payload, acknowledged)
                         return purchase_unavailable(payload, acknowledged)
                     reject_purchase(guest, items, store, group, keys[1], token,
                                     json.loads(response.content)["error"], response.status_code, deadline)
                     return response
                 acknowledged += 1
+                _stage("redis_ack")
                 saved = purchase_eval(store, SAVE_ITEM_ACK, (1, group, token, field, response.content.decode()), deadline)
                 if not saved:
                     raise ScreenUnavailable
             receipts.append(json.loads(saved))
 
-        receipt_items = []
-        for snapshot in bundle["items"]:
-            card = snapshot["card"]
-            receipt_items.append({"product_id": card["id"], "quantity": snapshot["quantity"],
-                                  "brand": card["brand"], "brand_display": card["brand_display"],
-                                  "label": card.get("label"), "category": card.get("category"),
-                                  "category_code": card.get("category_code"),
-                                  "category_id": card.get("category_id"),
-                                  "category_display": card.get("category_display"),
-                                  "category_icon": card.get("category_icon"),
-                                  "price": card["price"], "price_unit": card["price_unit"]})
+        receipt_items = _receipt_items(bundle)
         latest = max(receipts, key=lambda ack: ack["offset"])
         purchase_position = {"run_id": purchase_run_id, "partition": latest["partition"], "offset": latest["offset"]}
         receipt = {"checkout_id": checkout_id, "items": receipt_items, "receipts": receipts,
@@ -545,26 +578,26 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         # An earlier completed purchase keeps its existing mark during this checkout.
         marker = purchase_marker(raw, purchase_run_id)
         position = json.dumps(purchase_position)
+        _stage("redis_marker")
         purchase_eval(store, MARK_PURCHASE, (1, marker, position, PURCHASE_SECONDS), deadline)
         receipt.update(apply_purchase(guest, items, bundle, store, group, token, deadline) or {})
         # Finalize the Redis receipt only after the cart commit.
         # FINISH returns the existing receipt if only its Redis reply was lost.
         args = (3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),
                 PURCHASE_SECONDS, position)
-        done = purchase_eval(store, FINISH, args, deadline)
-        if not done:
-            raise ScreenUnavailable
-        return response_for(json.loads(done))
+        return _finish(store, args, deadline)
     except PurchaseError as exc:
         if token is not None:
             try:
                 reject_purchase(guest, items, store, group, keys[1], token, str(exc), exc.status, deadline)
-            except (ScreenUnavailable, RedisError, DatabaseError, InterfaceError):
+            except (ScreenUnavailable, RedisError, DatabaseError, InterfaceError) as error:
+                record_purchase_failure(error, payload, acknowledged)
                 return purchase_unavailable(payload, acknowledged)
         return api_error(str(exc), exc.status)
     except (ScreenUnavailable, RedisError, KafkaError, DatabaseError, InterfaceError) as exc:
         if isinstance(exc, (DatabaseError, InterfaceError)) and not cart_db_unavailable(exc):
             raise
+        record_purchase_failure(exc, payload, acknowledged)
         return purchase_unavailable(payload, acknowledged)
 
 
