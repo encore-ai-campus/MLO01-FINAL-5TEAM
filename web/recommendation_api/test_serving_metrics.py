@@ -39,6 +39,30 @@ def _parse_metrics(body_text):
     return samples
 
 
+class FailureLogTests(unittest.TestCase):
+    def test_fallback_and_coupon_failures_only(self):
+        api = _load_main_module()
+        state = {"request_id": "req-test", "is_fallback": True, "result_reason": "no_session"}
+        with self.assertNoLogs(api.logger, "WARNING"):
+            api._log_failure("/internal/recommendations", state, 200, 0.1)
+            api._log_failure("/internal/screen/coupon", {"request_id": "req-test"}, 200, 0.1)
+        req = SimpleNamespace(state=SimpleNamespace())
+        with self.assertRaises(TimeoutError):
+            with api.measure_stage(req, "relations"):
+                raise TimeoutError("private-host")
+        state.update(vars(req.state), result_reason="dependency_timeout")
+        with self.assertLogs(api.logger, "WARNING") as logs:
+            api._log_failure("/internal/recommendations", state, 200, 0.125)
+            api._log_failure("/internal/screen/coupon", {
+                "request_id": "req-test", "result_reason": "state_unavailable",
+            }, 200, 0.125)
+        self.assertIn("kind=recommendation stage=relations reason=dependency_timeout error=TimeoutError", logs.output[0])
+        self.assertIn("kind=coupon stage=coupon_state reason=state_unavailable", logs.output[1])
+        for line in logs.output:
+            self.assertIn("request_id=req-test elapsed_ms=125 service=recommendation_api", line)
+            self.assertNotIn("private-host", line)
+
+
 class StageMetricsTests(unittest.TestCase):
     def test_interrupted_stages_are_timed_with_bounded_labels(self):
         from serving_metrics import measure_stage, ServingMetrics

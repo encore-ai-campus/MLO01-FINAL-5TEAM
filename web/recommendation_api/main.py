@@ -78,6 +78,51 @@ class DetailRecommendationInput(RecommendationInput):
     raw_session_id: str = Field(pattern=r'^web-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 
 
+_EXPECTED_FALLBACKS = {
+    FallbackReason.SCREEN_REQUESTED_POPULAR, FallbackReason.NO_SESSION, FallbackReason.ACTION_PENDING,
+    FallbackReason.ACTION_NOT_APPLIED, FallbackReason.DETAIL_NO_NEIGHBORS, FallbackReason.NO_RECOMMENDATIONS,
+    FallbackReason.EMPTY_SESSION_EVENTS, FallbackReason.SESSION_CHANGED,
+}
+
+
+def _log_failure(path, state, status, elapsed):
+    cause = state.get("result_reason")
+    if path == "/internal/screen/coupon":
+        if status < 500 and not cause:
+            return
+        kind = "coupon"
+        stage = "coupon_database" if status >= 500 else "coupon_state"
+    elif path in ("/internal/recommendations", "/internal/recommendations/detail"):
+        if status < 500 and (not state.get("is_fallback") or cause in _EXPECTED_FALLBACKS):
+            return
+        kind = "recommendation"
+        stage = {
+            "overloaded": "admission", "bundle_unavailable": "bundle",
+            "clock_unavailable": "clock", "redis_timeout": "session",
+            "redis_not_ready": "session", "feature_store_unavailable": "session",
+            "rank_budget": "ranking", "ranking_unavailable": "ranking",
+        }.get(cause, "detail" if path.endswith("/detail") else "recommend")
+    else:
+        return
+    stage = "send" if cause == "send_timeout" else state.get("failure_stage", stage)
+    logger.warning(
+        "operation_failed status=%s kind=%s stage=%s reason=%s error=%s request_id=%s "
+        "elapsed_ms=%d service=recommendation_api",
+        status, kind, stage, cause or "unavailable", state.get("failure_error", "-"),
+        state["request_id"], round(elapsed * 1000),
+    )
+
+
+def _log_result(scope, status, state, elapsed_seconds):
+    ident = state['request_id']
+    if scope['path'] == '/internal/conversion-predictions':
+        elapsed = elapsed_seconds * 1000
+        logger.info('conversion request_id=%s status=%s elapsed_ms=%.3f', ident, status, elapsed)
+    elif scope['path'] != '/metrics':
+        logger.info('recommendation request_id=%s status=%s result=%s reason=%s', ident, status,
+                    state.get('ranking_mode', 'none'), state.get('result_reason', 'none'))
+
+
 class RequestTiming:
     def __init__(self, app, metrics=None):
         self.app = app
@@ -118,16 +163,15 @@ class RequestTiming:
                 raise
         try:
             await self.app(scope, receive, actual_send)
+        except Exception as exc:
+            state["failure_error"] = type(exc).__name__
+            raise
         finally:
             elapsed_seconds = asyncio.get_running_loop().time() - state['started_at']
+            _log_failure(scope['path'], state, status, elapsed_seconds)
             if self.metrics is not None:
                 self.metrics.observe_request(scope['path'], status, elapsed_seconds, state)
-            if scope['path'] == '/internal/conversion-predictions':
-                elapsed = elapsed_seconds * 1000
-                logger.info('conversion request_id=%s status=%s elapsed_ms=%.3f', ident, status, elapsed)
-            elif scope['path'] != '/metrics':
-                logger.info('recommendation request_id=%s status=%s result=%s reason=%s', ident, status,
-                            state.get('ranking_mode', 'none'), state.get('result_reason', 'none'))
+            _log_result(scope, status, state, elapsed_seconds)
 
 
 async def authenticate(
@@ -355,32 +399,38 @@ async def recommend(request: Request, _slot: Annotated[None, Depends(admit_recom
     return Response(content=body, media_type='application/json')
 
 
+def _validated_input(request, raw):
+    try:
+        payload = (
+            (DetailRecommendationInput if request.state.detail_request else RecommendationInput)
+            .model_validate_json(raw).model_dump(exclude_unset=True) if raw else {}
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, 'Invalid recommendation request') from exc
+    request.state.payload = payload
+    purpose = payload.get('request_purpose')
+    if purpose is not None:
+        if (request.state.detail_request or payload.get('page') != 'home'
+                or payload.get('popular_only') is not True
+                or payload.get('source', 'web') != 'web' or not payload.get('raw_session_id')):
+            raise HTTPException(422, 'Invalid home popularity context')
+        request.state.request_purpose = purpose
+    return payload
+
+
 async def _recommend(request):
     state = request.app.state
     request.state.payload = {}
     request.state.request_purpose = None
     request.state.detail_request = request.url.path == '/internal/recommendations/detail'
     deadline = request.state.recommendation_deadline
+    budget = asyncio.timeout_at(deadline)
     try:
-        async with asyncio.timeout_at(deadline):
+        async with budget:
             if asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError
             raw = await request.body()
-            try:
-                payload = (
-                    (DetailRecommendationInput if request.state.detail_request else RecommendationInput)
-                    .model_validate_json(raw).model_dump(exclude_unset=True) if raw else {}
-                )
-            except ValidationError as exc:
-                raise HTTPException(422, 'Invalid recommendation request') from exc
-            request.state.payload = payload
-            purpose = payload.get('request_purpose')
-            if purpose is not None:
-                if (request.state.detail_request or payload.get('page') != 'home'
-                        or payload.get('popular_only') is not True
-                        or payload.get('source', 'web') != 'web' or not payload.get('raw_session_id')):
-                    raise HTTPException(422, 'Invalid home popularity context')
-                request.state.request_purpose = purpose
+            payload = _validated_input(request, raw)
             # Retain validated purpose before any setup/clock/early fallback.
             # One in-memory model snapshot remains pinned for the whole request.
             registry = getattr(state, 'request_bundles', None)
@@ -428,12 +478,17 @@ async def _recommend(request):
         return _fallback(request, FallbackReason.FEATURE_STORE_UNAVAILABLE)
     except PersonalizationSkipped as exc:
         return _fallback(request, exc.reason)
-    except RedisTimeoutError:
+    except RedisTimeoutError as exc:
+        request.state.failure_error = type(exc).__name__
         return _fallback(request, FallbackReason.REDIS_TIMEOUT)
     except TimeoutError:
-        reason = FallbackReason.DEADLINE if asyncio.get_running_loop().time() >= deadline else FallbackReason.DEPENDENCY_TIMEOUT
+        request.state.failure_error = "TimeoutError"
+        # The loop can fire the timer just before the nominal deadline on coarse clocks.
+        expired = budget.expired() or asyncio.get_running_loop().time() >= deadline
+        reason = FallbackReason.DEADLINE if expired else FallbackReason.DEPENDENCY_TIMEOUT
         return _fallback(request, reason)
     except (BundleUnavailable, RedisError, DatabaseError, PoolTimeout, ConnectionError, OSError) as exc:
+        request.state.failure_error = type(exc).__name__
         return _fallback(request, type(exc).__name__)
 
 

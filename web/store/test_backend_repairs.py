@@ -92,7 +92,12 @@ class RepairBoundariesTests(SimpleTestCase):
         from . import screen_reflection
         fields = {"raw_session_id": "web-" + str(uuid4()), "pending": False, "last_action_position": None}
         request = RequestFactory().post("/api/screen/coupon/", HTTP_X_RECOMMENDATION_CONTEXT="fixture")
-        with patch.object(screen_reflection, "_page", return_value=fields), \
+        def grant(owner, run, sid, at, claim):
+            return SimpleNamespace(prediction_id=claim())
+
+        with patch.object(screen_reflection, "read_clock", return_value=SimpleNamespace(at=datetime.now(timezone.utc))), \
+                patch.object(screen_reflection.coupon_wallet, "issue", side_effect=grant), \
+                patch.object(screen_reflection, "_page", return_value=fields), \
                 patch.object(screen_reflection, "_clock_and_query", return_value={**fields, "replay_run_id": "run"}), \
                 patch.object(screen_reflection, "_marker_clear", return_value=True), \
                 patch.object(screen_reflection.signing, "loads", return_value=["run", "writer", "session"]), \
@@ -435,8 +440,20 @@ class PurchaseRetryRepairTests(TransactionTestCase):
             if json.loads(kwargs["value"])["sequence"] == 2:
                 return SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("uncertain second ACK")))
             return delivery
-        with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
-            first = self.publish()
+        trace = {"stage": "purchase", "started": screen_events.perf_counter()}
+        token = screen_events._progress.set(trace)
+        try:
+            with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
+                with self.assertLogs("store.screen_events", level="WARNING") as logs:
+                    first = self.publish()
+        finally:
+            screen_events._progress.reset(token)
+        line, = logs.output
+        for field in ("status=503 kind=purchase stage=kafka_ack reason=kafka error=KafkaTimeoutError",
+                      "checkout_id=" + self.payload["checkout_id"], "acknowledged=1 total=2"):
+            self.assertIn(field, line)
+        self.assertNotIn(self.payload["raw_session_id"], line)
+        self.assertNotIn("uncertain second ACK", line)
         self.assertEqual(first.status_code, 503)
         self.assertEqual(json.loads(first.content)["acknowledged"], 1)
         self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 2)
