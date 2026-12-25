@@ -758,6 +758,13 @@
       });
       if (visit.current() && result.prediction_id) {
         visit.predictionId = String(result.prediction_id);
+        const wallet = document.getElementById("wallet-coupon");
+        if (wallet && result.percent) {
+          wallet.dataset.percent = String(result.percent);
+          wallet.textContent = `보유 쿠폰 ${result.percent}% 할인 · ${result.expires_at} 만료 · 구매 시 자동 적용`;
+          wallet.hidden = false;
+          document.dispatchEvent(new Event("store:coupon-issued"));
+        }
         banner.querySelector("[data-coupon-message]").textContent = "사용 가능한 쿠폰이 있습니다.";
         showCoupon();
       }

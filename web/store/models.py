@@ -126,3 +126,39 @@ class CartAction(models.Model):
                 condition=models.Q(delivery_status__in=["pending", "applied"]), name="cart_action_delivery_state",
             ),
         ]
+
+
+class CouponGrant(models.Model):
+    owner = models.CharField(max_length=96)
+    run = models.CharField(max_length=260)
+    session_id = models.TextField()
+    prediction_id = models.TextField(unique=True)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    percent = models.PositiveSmallIntegerField()
+
+    class Meta:
+        db_table = '"web"."coupon_grant"'
+        constraints = [
+            models.UniqueConstraint(fields=["run", "session_id"], name="one_grant_per_session"),
+            models.CheckConstraint(condition=models.Q(percent__gt=0, percent__lte=100), name="valid_coupon_percent"),
+        ]
+        indexes = [models.Index(fields=["owner", "run", "expires_at"], name="coupon_by_owner")]
+
+
+class CheckoutAmount(models.Model):
+    cart_id = models.UUIDField()
+    checkout_id = models.UUIDField()
+    coupon = models.OneToOneField(CouponGrant, null=True, on_delete=models.PROTECT, related_name="order")
+    purchased_at = models.DateTimeField()
+    subtotal = models.DecimalField(max_digits=24, decimal_places=6)
+    discount = models.DecimalField(max_digits=24, decimal_places=6)
+    total = models.DecimalField(max_digits=24, decimal_places=6)
+
+    class Meta:
+        db_table = '"web"."checkout_amount"'
+        constraints = [
+            models.UniqueConstraint(fields=["cart_id", "checkout_id"], name="unique_cart_checkout"),
+            models.CheckConstraint(condition=models.Q(total=models.F("subtotal") - models.F("discount"),
+                                                       total__gte=0, discount__gte=0), name="valid_checkout_total"),
+        ]

@@ -134,6 +134,15 @@ histogram_quantile(0.95,
 
 Plane MLO01T5R-226의 네 확률 경계·세션당 1회 표시 검증 결과와 재현 절차는 [쿠폰 화면 완료 검증](COUPON_ACCEPTANCE.md)에 기록한다.
 
+#### 보유 쿠폰 조회와 구매 금액
+
+- 기존 화면 반영 확인과 서명 검사를 통과한 `POST /api/screen/coupon/`만 새 쿠폰을 안내한다. 기존 예측 API의 세션별 예약과 표시 기록을 유지한다. 새로 안내할 때만 `prediction_id`를 돌려준다. 장바구니에서 새로 발급하면 `percent`와 ISO 8601 `expires_at`도 돌려준다.
+- 장바구니 GET은 서버가 인증한 계정 또는 비로그인 브라우저 쿠키와 현재 재생 실행으로 보유 쿠폰을 읽는다. 세션이 바뀌거나 구매 확률이 바뀌어도 유효한 쿠폰을 유지한다. 자동 로그인 만료 시 다른 계정의 쿠폰은 보여주지 않는다. 계정과 브라우저의 이력을 합치지 않는다.
+- 발급 시각 이상, 만료 시각 미만에만 유효하다. 서버 재생 시각을 쓰고 실제 시각 모드에서는 서버 UTC를 쓴다. 로컬 기본값은 `STORE_COUPON_PERCENT=10`, `STORE_COUPON_HOURS=24`이며 발급 시 조건을 고정한다. 만료와 구매 시 장바구니를 다시 열면 사용 가능한 쿠폰에서 빠진다.
+- 구매 예약 시점의 상품과 시각으로 계산한다. 상품 합계에 할인율을 한 번 적용하고 센트 단위로 반올림한다. 주문 번호와 장바구니로 재시도를 식별하고 구매 행동과 할인 주문을 같은 웹 DB 트랜잭션에 저장한다. 할인은 서버에서 계산하며 원본 행동 가격을 변경하지 않는다.
+- 신규 웹 DB 마이그레이션 `0009_coupon_wallet`으로 두 표를 생성한다. `web.coupon_grant.prediction_id`로 예측의 예약·표시 기록과 연결하고 `web.checkout_amount.coupon_id`로 사용 주문을 연결한다. `store.coupon_wallet.summary(run)`은 발급 세션별 발급 수, 사용 주문 수, 사용 주문 합계를 반환한다. 예측 DB와 웹 DB가 분리돼 있으면 예측 ID로 내보낸 뒤 대조한다.
+
+
 - #205 행동·노출·클릭 전송 실패는 `503`과 `Retry-After: 1`을 유지한다. 브라우저는 단일 탭/세션에서 최대 200건·10분 동안 원래 ID로 재전송하며 `Deskroom.behavior.queueState()`와 `Deskroom.screenRecommendations.feedbackState()`로 `dropped_overflow`, `dropped_expired`, 합계 `dropped`, `rejected`를 조회한다. 노출·클릭은 `deskroom.feedback.v1.<session>` 키로 세션 저장소에 먼저 저장하고 노출 ACK 뒤 클릭을 보낸다. 저장소가 금지되거나 가득 차면 현재 페이지의 메모리 재시도만 가능하다. 멀티탭 리더 승계 등은 #224 범위다.
 - 피드백 서버는 동일 `log_id`의 원본과 ACK를 `rec:feedback:delivery:<session>:<log_id>`에 10분 보관해 HTTP 응답 유실 뒤 재전송을 중복 발행하지 않는다. Kafka 기록 직후 Redis ACK 보관까지 실패하는 경계에는 물리 중복 가능성이 남으므로 하류의 `log_id` 중복 제거는 계속 필요하다.
 - 추천 API 컨테이너에 DB 설계 4.3·A.3의 `conversion.prediction`을 읽고 저장할 `rec_api` 연결 주소를 `CONVERSION_DATABASE_DSN`으로 제공한다. `conversion.prediction` 테이블과 세션당 쿠폰 1회 제한 고유 색인(`predictions_one_coupon_per_session`) 및 중복 방지 제약(`predictions_one_per_event`) 생성 SQL은 [`web/recommendation_api/sql/conversion_predictions.sql`](recommendation_api/sql/conversion_predictions.sql)에 있으며, `CONVERSION_DATABASE_DSN`이 가리키는 예측 PostgreSQL DB(PostgreSQL 15 이상, `NULLS NOT DISTINCT` 지원)에 웹·추천 API 기동 전 별도 마이그레이션/DB 초기화 단계에서 적용한다.

@@ -17,6 +17,7 @@ from .accounts import realtime_allowed
 from .catalog_history import (
     CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time, history_order_columns,
 )
+from . import coupon_wallet
 from .recommendations import recommendation_screen_token
 from .product_display import (
     active_department, category_departments, category_display, category_icon, category_title, product_display_names,
@@ -240,7 +241,16 @@ def detail(request, at, product_id):
 
 @screen_view("cart")
 def cart(request, at):
-    return render(request, "store_cart.html", store_context(request, "cart", at))
+    context = store_context(request, "cart", at)
+    clock = getattr(request, "_store_replay_clock", None)
+    if clock and "at" not in request.GET and not context.get("cart_unavailable"):
+        owner = coupon_wallet.owner_key(request, context["raw_session_id"])
+        grant = coupon_wallet.active(owner, clock.run_id, clock.at)
+        if grant:
+            context["wallet_coupon"] = grant
+            reduction = coupon_wallet.discount(context["cart_total"], grant.percent)
+            context["shipping"]["final_total"] = round(context["shipping"]["final_total"] - float(reduction), 6)
+    return render(request, "store_cart.html", context)
 
 
 @require_GET

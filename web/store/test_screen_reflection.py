@@ -7,7 +7,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core import signing
 from django.middleware.csrf import get_token
-from django.test import Client, RequestFactory, SimpleTestCase
+from django.test import Client, RequestFactory, TestCase
 from django.urls import reverse
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -16,7 +16,7 @@ from .replay_clock import ReplayClock, ReplayClockUnavailable
 from .screen_events import SESSION_COOKIE
 
 
-class ScreenReflectionAndCouponTests(SimpleTestCase):
+class ScreenReflectionAndCouponTests(TestCase):
     def setUp(self):
         self.client = Client(enforce_csrf_checks=True)
         self.reflection_url = reverse("screen-reflection")
@@ -229,3 +229,7 @@ class ScreenReflectionAndCouponTests(SimpleTestCase):
         self.assertEqual(res_ok.status_code, 200)
         self.assertEqual(res_ok.json(), {"prediction_id": "pred-999"})
         self.assertEqual(req_ok.call_args.args[0], "/internal/screen/coupon")
+        from .models import CouponGrant
+        grant = CouponGrant.objects.get(prediction_id="pred-999")
+        self.assertEqual(grant.session_id, "web:s1")
+        self.assertEqual(grant.owner, "browser:web-" + self.browser)

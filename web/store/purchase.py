@@ -13,6 +13,7 @@ from django.utils import timezone
 from kafka.errors import KafkaError
 from redis.exceptions import RedisError
 
+from . import coupon_wallet
 from .catalog_history import cards_for_product_ids
 from .db_retry import run_db_retry
 from .models import Cart, CartAction, CartLine
@@ -263,7 +264,7 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *
             frozen.append({"card": card, "line_id": pk, "start_quantity": count,
                            "quantity": item["quantity"], "wire": wire})
         remaining_seconds(deadline)
-        bundle = json.dumps({"cursor": cursor, "items": frozen}, cls=DjangoJSONEncoder,
+        bundle = json.dumps({"cursor": cursor, "items": frozen, "order": coupon_wallet.terms(payload, clock)}, cls=DjangoJSONEncoder,
                             ensure_ascii=False, allow_nan=False)
         return reserve(store, keys, signature, mode, bundle)
 
@@ -293,7 +294,7 @@ def _apply_purchase(guest, items, bundle, store, group, token, deadline):
             stored = {(str(event_id), kind, pid, count) for event_id, kind, pid, count in previous}
             if stored != expected:
                 raise PurchaseError("이미 다른 장바구니 행동에 사용한 이벤트 ID입니다.", 409)
-            return
+            return coupon_wallet.settle(guest, bundle, retry=True)
 
         # New rows, later additions and intervening reductions belong to the live cart.
         # Only units which still remain from the captured row may be subtracted.
@@ -326,6 +327,7 @@ def _apply_purchase(guest, items, bundle, store, group, token, deadline):
         CartAction.objects.bulk_create(changes)
         cart.revision += len(changes)
         cart.save(update_fields=["revision", "updated_at"])
+        return coupon_wallet.settle(guest, bundle)
 
 
 def response_for(receipt):
@@ -455,12 +457,19 @@ def _publish_batches(store, group, token, payload, bundle, saved_acks, clock, to
             raise ScreenUnavailable
 
 
+def _checkout_signature(payload):
+    # Login may change on retry. Keep the original coupon owner in the reserved bundle.
+    checkout = payload.copy()
+    checkout.pop("_owner", None)
+    return sha256(json.dumps(checkout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
     group = checkout_key(guest, raw, checkout_id)
     prefix = f"web:purchase:{{{guest}}}"
     keys = [group, f"{prefix}:active", *(f"{prefix}:event:{item['event_id']}" for item in items)]
-    signature = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    signature = _checkout_signature(payload)
     acknowledged = None
     token = None
     try:
@@ -537,7 +546,7 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
         marker = purchase_marker(raw, purchase_run_id)
         position = json.dumps(purchase_position)
         purchase_eval(store, MARK_PURCHASE, (1, marker, position, PURCHASE_SECONDS), deadline)
-        apply_purchase(guest, items, bundle, store, group, token, deadline)
+        receipt.update(apply_purchase(guest, items, bundle, store, group, token, deadline) or {})
         # Finalize the Redis receipt only after the cart commit.
         # FINISH returns the existing receipt if only its Redis reply was lost.
         args = (3, group, keys[1], marker, token, json.dumps(receipt, ensure_ascii=False),

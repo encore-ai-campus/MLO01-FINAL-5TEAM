@@ -10,6 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from redis.exceptions import RedisError
 
+from . import coupon_wallet
 from .accounts import realtime_allowed
 from .projection import redis_client
 from .recommendations import UpstreamRejected, internal_request, screen_inputs, session_scope
@@ -119,14 +120,25 @@ def coupon(request):
     except (ValueError, RecursionError):
         return api_error("행동 수신 확인 값을 확인해 주세요.", 400)
 
-    prediction = None
     try:
         query = _clock_and_query(request, fields)
         if not query["pending"] and query["replay_run_id"] == run and _marker_clear(query):
             query.update(expected_session_id=sid, expected_writer_run_id=writer)
-            row = internal_request("/internal/screen/coupon", str(uuid4()), query,
-                                   timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
-            prediction = row.get("prediction_id")
+            return _grant_response(request, query, fields, sid)
     except (ReplayClockUnavailable, OSError, HTTPException, UpstreamRejected, ValueError, RedisError):
         pass
-    return JsonResponse({"prediction_id": prediction})
+    return JsonResponse({"prediction_id": None})
+
+
+def _grant_response(request, query, fields, sid):
+    def claim():
+        row = internal_request("/internal/screen/coupon", str(uuid4()), query,
+                               timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
+        return row.get("prediction_id")
+
+    owner = coupon_wallet.owner_key(request, query["raw_session_id"])
+    grant = coupon_wallet.issue(owner, query["replay_run_id"], sid, read_clock(request).at, claim)
+    result = {"prediction_id": grant.prediction_id if grant else None}
+    if grant and fields.get("page") == "cart":
+        result.update(percent=grant.percent, expires_at=grant.expires_at.isoformat())
+    return JsonResponse(result)
