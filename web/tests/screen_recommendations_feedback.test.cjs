@@ -279,6 +279,61 @@ function setupRecentScreen(fetchImpl, options = {}) {
     : fetchImpl(url, options), { ...options, scope: { ...options.scope, screen: "home" } });
 }
 
+test("구매 완료는 구매 반영 지연 후 같은 화면에서 연관 상품을 표시한다", async () => {
+  const calls = [];
+  const app = setupScreen(async (url, opts) => {
+    calls.push(opts.headers["X-Recommendation-Context"]);
+    assert.equal(url, "/api/recommendations/");
+    const result = calls.length === 1
+      ? { status: "unavailable", fallback_reason: "action_not_applied", recommendations: [], items: [] }
+      : { request_id: "after-purchase", is_fallback: false, recommendations: ["1003"],
+          items: [{ item_id: "1003", label: "스피커" }] };
+    return { ok: true, async json() { return result; } };
+  }, { scope: { screen: "complete" } });
+  const opening = app.open(() => { throw Error("No view needed"); });
+  await until(() => [...app.timers.values()].some(t => t.delay === 300));
+  assert.equal(app.shelfItems.children.length, 0);
+  app.runTimers(300);
+  await opening;
+  assert.deepEqual(calls, ["signed-ctx", "signed-ctx"]);
+  assert.equal(app.shelf.hidden, false);
+  assert.equal(app.shelfItems.children.length, 1);
+  assert.match(app.shelfItems.textContent, /스피커/);
+});
+
+test("구매 완료의 반영 대기는 화면 이탈이나 시간 초과 뒤 추가 요청을 보내지 않는다", async () => {
+  for (const close of [true, false]) {
+    let calls = 0;
+    const app = setupScreen(async () => {
+      calls++;
+      return { ok: true, async json() {
+        return { status: "unavailable", fallback_reason: "action_not_applied", recommendations: [], items: [] };
+      } };
+    }, { scope: { screen: "complete" } });
+    const opening = app.open(() => null);
+    await until(() => [...app.timers.values()].some(t => t.delay === 300));
+    if (close) app.close();
+    else app.runTimers(10000);
+    app.runTimers(300);
+    await opening;
+    assert.equal(calls, 1);
+    assert.equal(app.shelfItems.children.length, 0);
+  }
+});
+
+test("구매 완료에서 다른 원인의 빈 추천은 반복 요청하지 않는다", async () => {
+  let calls = 0;
+  const app = setupScreen(async () => {
+    calls++;
+    return { ok: true, async json() {
+      return { status: "unavailable", fallback_reason: "redis_not_ready", recommendations: [], items: [] };
+    } };
+  }, { scope: { screen: "complete" } });
+  await app.open(() => null);
+  assert.equal(calls, 1);
+  assert.equal(app.shelf.hidden, true);
+});
+
 test("상세 추천은 조회 ACK와 Redis 반영 확인을 기다리지 않고 서명된 화면으로 즉시 조회한다", async () => {
   const calls = [];
   let checkpointReads = 0;

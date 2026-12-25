@@ -19,7 +19,8 @@
   const rejectedFeedbackStatuses = new Set([400, 404, 409, 415, 422]);
   const cacheKey = "deskroom.recommendations.v3." + data.session;
   const unknown = { pending: true, last_action_position: null };
-  const detailPage = data.screen === "detail";
+  const receiptPage = data.screen === "complete";
+  const detailPage = data.screen === "detail" || receiptPage;
   const popularTarget = homePage ? popularShelf : catalogPage ? shelf : null;
   const popularHistoryKey = "deskroomPopularShelf";
   const updateShelfNavigation = setUpShelfNavigation(shelf);
@@ -640,11 +641,11 @@
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
+    const titles = { updated: receiptPage ? "구매 상품과 연관된 상품" : detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
       previous: "추천 상품", popular: "지금 인기 있는 상품" };
     target.querySelector("[data-shelf-title]").textContent = titles[kind];
     target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
-    if (homePage || data.screen === "catalog") target.hidden = !nodes.length;
+    if (homePage || receiptPage || data.screen === "catalog") target.hidden = !nodes.length;
     else if (detailPage) target.hidden = false;
     if (target === popularTarget) {
       popularDisplay = kind === "popular" && cards.length ? { cards, visit } : null;
@@ -656,14 +657,41 @@
     observeCardFeedback(visit, cardNodes, meta);
   }
 
+  async function fetchShelf(visit, url, requestHeaders) {
+    const options = { headers: requestHeaders, signal: visit.signal };
+    if (!receiptPage) return requestJson(url, options);
+
+    // Only a pending purchase can change without another user action.
+    const deadline = performance.now() + timeoutMs;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = window.setTimeout(stop, timeoutMs);
+    visit.signal.addEventListener("abort", stop, { once: true });
+    try {
+      while (visit.current() && !controller.signal.aborted && performance.now() < deadline) {
+        const result = await requestJson(url, { ...options, signal: controller.signal });
+        if (result.fallback_reason !== "action_not_applied" || result.recommendations?.length) return result;
+        if (!visit.current() || controller.signal.aborted || performance.now() + intervalMs >= deadline) break;
+        await delay(intervalMs);
+      }
+      return null;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      visit.signal.removeEventListener("abort", stop);
+    }
+  }
+
   async function recommendations(visit, checkpoint, popular, scope, target = shelf) {
     if (catalogPage && !popular) return;
     const requestHeaders = headers(checkpoint);
     if (popular) requestHeaders["X-Recommendation-Mode"] = "popular";
     const homePopular = target === popularShelf;
     if (homePopular) requestHeaders["X-Recommendation-Purpose"] = "home_popular";
-    const result = await requestJson(target.dataset.url, { headers: requestHeaders, signal: visit.signal });
-    if (!visit.current()) return;
+    const result = await fetchShelf(visit, target.dataset.url, requestHeaders);
+    if (!result || !visit.current()) return;
     if (!homePopular && !popular) elapsed("first_recommendation_response", visit, result.request_id);
     if (homePage && !homePopular && (result.is_fallback !== false || result.status === "unavailable")) {
       shelf.hidden = true;

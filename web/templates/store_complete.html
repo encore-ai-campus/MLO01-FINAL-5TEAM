@@ -28,4 +28,7 @@
   <a href="{% url 'store-home' %}">홈으로</a>
   <a href="{% url 'store-home' %}" data-continue-catalog>계속 둘러보기</a>
 </nav>
+{% if recommendation_context %}
+  {% include "_store_recommendation_shelf.html" %}
+{% endif %}
 {% endblock %}
