@@ -6,6 +6,12 @@
   <h1 class="page-heading">구매가 완료되었습니다</h1>
   <p>결제 없이 진행된 구매입니다.</p>
 </header>
+{% if receipt.total %}
+<section aria-label="주문 금액">
+  <p>상품 합계 ${{ receipt.subtotal }} · 쿠폰 할인 −${{ receipt.discount }}</p>
+  <strong>주문 합계 ${{ receipt.total }}</strong>
+</section>
+{% endif %}
 <ul class="receipt-items" aria-label="구매한 상품">
   {% for item in receipt.items %}
   <li>

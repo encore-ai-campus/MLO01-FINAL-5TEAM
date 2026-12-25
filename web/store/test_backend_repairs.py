@@ -92,7 +92,12 @@ class RepairBoundariesTests(SimpleTestCase):
         from . import screen_reflection
         fields = {"raw_session_id": "web-" + str(uuid4()), "pending": False, "last_action_position": None}
         request = RequestFactory().post("/api/screen/coupon/", HTTP_X_RECOMMENDATION_CONTEXT="fixture")
-        with patch.object(screen_reflection, "_page", return_value=fields), \
+        def grant(owner, run, sid, at, claim):
+            return SimpleNamespace(prediction_id=claim())
+
+        with patch.object(screen_reflection, "read_clock", return_value=SimpleNamespace(at=datetime.now(timezone.utc))), \
+                patch.object(screen_reflection.coupon_wallet, "issue", side_effect=grant), \
+                patch.object(screen_reflection, "_page", return_value=fields), \
                 patch.object(screen_reflection, "_clock_and_query", return_value={**fields, "replay_run_id": "run"}), \
                 patch.object(screen_reflection, "_marker_clear", return_value=True), \
                 patch.object(screen_reflection.signing, "loads", return_value=["run", "writer", "session"]), \

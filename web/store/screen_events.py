@@ -321,6 +321,9 @@ def admit_behavior(request, payload, kind, guest):
             topic = None
         _stage("identity")
         user_id = analysis_user_id(request)
+        if kind == "purchase":
+            from .coupon_wallet import owner_key
+            payload = {**payload, "_owner": owner_key(request, payload["raw_session_id"])}
         remaining_seconds(deadline)
         _stage("worker_queue")
         job = _workers.submit(Context().run, _run_with_trace, _progress.get(), kind, payload,
