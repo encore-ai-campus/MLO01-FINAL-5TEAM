@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from threading import BoundedSemaphore
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 from django.http import JsonResponse
@@ -197,7 +197,20 @@ def _publish_in_worker(kind, payload, user_id, clock, topic, store, deadline):
         remaining_seconds(deadline)
         pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
         if result == "busy":
-            raise ScreenUnavailable
+            # A concurrent request owns the send. Only reuse its committed receipt.
+            until = min(deadline - 0.05, monotonic() + 0.25)
+            delay = 0.01
+            while True:
+                left = until - monotonic()
+                if left <= 0:
+                    raise ScreenUnavailable
+                sleep(min(delay, left))
+                saved, receipt = store.hmget(key, "wire", "ack")
+                if saved != wire:
+                    raise ScreenUnavailable
+                if receipt:
+                    return JsonResponse(json.loads(receipt))
+                delay = min(0.05, delay * 2)
         if pinned == wire and result is None:
             break
         # A competing worker may have pinned the same log before this request.

@@ -245,20 +245,29 @@
     return null;
   }
 
-  function elapsed(name, visit, requestId, end = performance.now()) {
-    performance.measure("rec.screen." + name, {
-      start: visit.started, end, detail: { screen: data.screen, request_id: requestId || null },
+  function homeMark(visit, name, info = {}, end = performance.now()) {
+    if (!homePage || !visit.current()) return;
+    performance.measure("rec.home." + name, {
+      start: visit.started, end, detail: { visit_id: visit.id, ...info },
     });
   }
 
-  function observeFirstCard(visit, nodes, requestId) {
+  function elapsed(name, visit, requestId, end = performance.now()) {
+    performance.measure("rec.screen." + name, {
+      start: visit.started, end, detail: { screen: data.screen, visit_id: visit.id, request_id: requestId || null },
+    });
+  }
+
+  function observeFirstCard(visit, nodes, requestId, kind) {
     if (!nodes.length || !("IntersectionObserver" in window)) return;
     let inView = false;
     let measured = false;
     function visible() {
       if (measured || !visit.current() || !inView || !canExpose(visible)) return;
       measured = true;
-      elapsed("first_card_visible", visit, requestId);
+      const at = performance.now();
+      elapsed("first_card_visible", visit, requestId, at);
+      homeMark(visit, "visible", { request_id: requestId, kind }, at);
       firstObserver.disconnect();
       document.removeEventListener("visibilitychange", visible);
     }
@@ -653,7 +662,7 @@
     }
     (target === popularShelf ? updatePopularNavigation : updateShelfNavigation)();
     target.querySelector("[data-shelf-status]").textContent = nodes.length ? "" : "추천할 상품이 없습니다.";
-    if (target === shelf && kind !== "popular") observeFirstCard(visit, nodes, requestId);
+    if (target === shelf && kind !== "popular") observeFirstCard(visit, nodes, requestId, kind);
     observeCardFeedback(visit, cardNodes, meta);
   }
 
@@ -692,7 +701,13 @@
     if (homePopular) requestHeaders["X-Recommendation-Purpose"] = "home_popular";
     const result = await fetchShelf(visit, target.dataset.url, requestHeaders);
     if (!result || !visit.current()) return;
-    if (!homePopular && !popular) elapsed("first_recommendation_response", visit, result.request_id);
+    if (!homePopular && !popular) {
+      const at = performance.now();
+      elapsed("first_recommendation_response", visit, result.request_id, at);
+      homeMark(visit, "response", {
+        request_id: result.request_id, fallback: result.is_fallback !== false || result.status === "unavailable",
+      }, at);
+    }
     if (homePage && !homePopular && (result.is_fallback !== false || result.status === "unavailable")) {
       shelf.hidden = true;
       displayRecent([], false);
@@ -829,10 +844,12 @@
     currentVisit = new AbortController();
     const signal = currentVisit.signal;
     const visit = {
+      id: homePage ? newEvent().event_id : null,
       signal, current: () => !signal.aborted && isCurrent(),
       started: restoring ? performance.now() : 0,
       predictionId: null,
     };
+    homeMark(visit, "entry", {}, visit.started);
     if (savedPopular) display({ ...visit, predictionId: null, restoredPopular: true }, savedPopular.cards, "popular",
       savedPopular.meta.request_id, savedPopular.meta, popularTarget);
     // Popularity starts immediately. The catalog keeps this list for the whole visit.
@@ -852,8 +869,12 @@
       const pollStarted = performance.now();
       const result = await reflect(visit, readCheckpoint);
       if (!visit.current()) return;
+      homeMark(visit, "reflection", {
+        status: result.status, event_id: result.checkpoint?.last_action_event_id || null,
+        position: result.checkpoint?.last_action_position || null,
+      });
       performance.measure("rec.screen.reflection_wait", {
-        start: pollStarted, detail: { screen: data.screen, status: result.status },
+        start: pollStarted, detail: { screen: data.screen, visit_id: visit.id, status: result.status },
       });
       if (!detailPage && result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
       // Catalog reflection is only for coupon eligibility, never for replacing popularity.
@@ -871,7 +892,10 @@
       await recommendations(visit, result.checkpoint, popularOnly, verifiedScope);
     } catch (error) {
       if (!visit.current() || !shelf) return;
-      if (homePage) { shelf.hidden = true; displayRecent([], false); return; }
+      if (homePage) {
+        homeMark(visit, "error");
+        shelf.hidden = true; displayRecent([], false); return;
+      }
       if (catalogPage) return; // A coupon reflection failure leaves popularity usable.
       shelf.hidden = false;
       if (error.status === 403) shelf.querySelector("[data-shelf-items]").replaceChildren();
