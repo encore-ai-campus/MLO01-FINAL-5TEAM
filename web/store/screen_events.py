@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from threading import BoundedSemaphore, Lock
-from time import monotonic
+from time import monotonic, perf_counter
 from uuid import UUID, uuid4
 
 from django.db import DatabaseError, InterfaceError, close_old_connections, connection, transaction
@@ -20,6 +20,7 @@ from kafka.errors import KafkaError
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .catalog_history import cards_for_product_ids
+from .failure_log import Failure
 from .models import CartAction
 from .projection import redis_client
 from .accounts import account_unavailable, realtime_allowed, analysis_user_id
@@ -104,8 +105,22 @@ def _failure_reason(error, stage):
     return {"admission": "capacity", "redis_pin": "busy", "redis_ack": "ack_missing"}.get(stage, "unavailable")
 
 
-def _record_failure(error, kind, payload, trace):
+def record_purchase_failure(error, payload, acknowledged):
+    trace = _progress.get()
+    if trace is not None:
+        _record_failure(error, "purchase", payload, trace, acknowledged)
+
+
+def _record_failure(error, kind, payload, trace, acknowledged=None):
+    if trace.get("logged"):
+        return
+    trace["logged"] = True
     stage = trace["stage"]
+    if kind == "purchase":
+        Failure(kind, 503, payload["checkout_id"], trace["started"]).log(_log, stage, error,
+                reason=_failure_reason(error, stage), checkout_id=payload["checkout_id"],
+                acknowledged=acknowledged, total=len(payload["items"]))
+        return
     _log.warning(
         "behavior_failed status=503 kind=%s stage=%s reason=%s error=%s event_id=%s elapsed_ms=%d",
         kind, stage, _failure_reason(error, stage), type(error).__name__,
@@ -367,7 +382,7 @@ def record_behavior(request, kind="view"):
 
 
 def _dispatch_behavior(request, payload, kind, guest):
-    trace = {"start": monotonic(), "stage": "account"}
+    trace = {"start": monotonic(), "started": perf_counter(), "stage": "account"}
     token = _progress.set(trace)
     try:
         if account_unavailable(request):

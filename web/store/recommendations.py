@@ -24,6 +24,7 @@ from . import exploration
 from .accounts import realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .catalog_history import cards_for_product_ids, make_card
+from .failure_log import Failure
 from .models import CartAction
 from .product_display import apply_display_names, matches_catalog_category
 from .screen_events import SESSION_COOKIE, valid_uuid4
@@ -130,13 +131,31 @@ def _take_idle(host):
 
 
 def internal_request(path, request_id, context, *, timeout):
+    if path != "/internal/screen/coupon":
+        return _call_api(path, request_id, context, timeout=timeout)
+    started = perf_counter()
+    try:
+        return _call_api(path, request_id, context, timeout=timeout)
+    except (UpstreamRejected, OSError, HTTPException, ValueError) as exc:
+        # The coupon proxy deliberately returns 200 with no prediction on failure.
+        Failure("coupon", 200, request_id, started).log(logger, "coupon_api", exc,
+                upstream=exc.status if isinstance(exc, UpstreamRejected) else "-")
+        raise
+
+
+def _api_headers(path, context, request_id):
     token = Path("/run/secrets/recommendation_token").read_text(encoding="ascii").strip()
     if not token:
         raise ValueError("The recommendation service token is empty")
-    host = settings.RECOMMENDATION_API_HOST
     headers = {"Authorization": f"Bearer {token}", "X-Request-ID": request_id}
     if path == "/internal/recommendations" and exploration.request_draw(context):
         headers["X-Home-Exploration"] = "1"
+    return headers
+
+
+def _call_api(path, request_id, context, *, timeout):
+    headers = _api_headers(path, context, request_id)
+    host = settings.RECOMMENDATION_API_HOST
     reusable = path in _KEEPALIVE_PATHS
     client = _take_idle(host) if reusable else None
     reused = client is not None
@@ -170,6 +189,7 @@ def internal_request(path, request_id, context, *, timeout):
 
 def _display_cards(payload, at):
     """Decorate ranked output only: display names never become recommendation inputs."""
+    started = perf_counter()
     rows = {str(row.get("product_id", row.get("item_id"))): row
             for row in payload.get("items", []) if isinstance(row, dict)}
     recommended = [str(pid) for pid in payload.get("recommendations", [])]
@@ -190,8 +210,8 @@ def _display_cards(payload, at):
         missing = [card for pid, card in cards.items() if pid not in resolved]
         apply_display_names(missing)
         cards.update(resolved)
-    except (DatabaseError, InterfaceError):
-        logger.warning("recommendation display catalog unavailable; using response metadata")
+    except (DatabaseError, InterfaceError) as exc:
+        Failure("recommendation", 200, payload.get("request_id", "-"), started).log(logger, "display_catalog", exc)
 
     def fields(pid):
         card = cards[pid]
@@ -216,8 +236,7 @@ def _prepare_detail(request, request_id, context, purchased):
         from .screen_reflection import _marker_clear
 
         context.setdefault("replay_run_id", None)
-        if not _marker_clear(context):
-            logger.warning("recommendation purchase checkpoint unavailable request_id=%s", request_id)
+        if not _marker_clear(context, kind="recommendation", request_id=request_id):
             return False
     if context.get("replay_status") == "no_replay":
         # Accepted purchases can commit before DE has reflected them in Redis.
@@ -238,6 +257,23 @@ def _exclude_receipt_items(payload, purchased):
     payload["recommendations"] = [pid for pid in payload.get("recommendations", []) if str(pid) not in blocked]
     payload["items"] = [row for row in payload.get("items", [])
                         if str(row.get("product_id", row.get("item_id"))) not in blocked]
+
+
+def _filter_catalog(payload, context):
+    category = context.get("category_key") if context.get("page") == "list" else None
+    if category or context.get("request_purpose") == "home_popular":
+        # The generic fallback can fill a short category ranking with overall
+        # bestsellers. Check the final catalog metadata before showing cards.
+        payload["items"] = [
+            row for row in payload.get("items", [])
+            if type(row.get("price")) in (int, float) and isfinite(row["price"]) and row["price"] > 0
+            and (not category or matches_catalog_category(
+                row.get("category_code") or str(row.get("category_id") or "unknown"), category,
+            ))
+        ]
+        visible = {str(row["item_id"]) for row in payload["items"]}
+        payload["recommendations"] = [pid for pid in payload.get("recommendations", [])
+                                      if str(pid) in visible]
 
 
 @require_GET
@@ -267,6 +303,7 @@ def recommendations(request):
         return JsonResponse({"request_id": request_id, "detail": "화면 세션을 확인해 주세요."}, status=403)
     except (ValueError, RecursionError):
         return JsonResponse({"request_id": request_id, "detail": "행동 수신 확인 값을 확인해 주세요."}, status=400)
+    stage = "clock"
     try:
         display_at = None
         catalog_at = context.pop("catalog_at", None)
@@ -285,6 +322,7 @@ def recommendations(request):
                 if clock.run_id is not None or "raw_session_id" in context:
                     context["replay_at"] = display_at.isoformat()
             except ReplayClockUnavailable as exc:
+                Failure("recommendation", 200, request_id, started).log(logger, stage, exc, reason="clock")
                 context["replay_status"] = "clock_unavailable"
                 if exc.failure_reason == "redis_timeout":
                     context["clock_failure_reason"] = "redis_timeout"
@@ -292,11 +330,14 @@ def recommendations(request):
             context["replay_status"] = "clock_unavailable"
         purchased = context.get("excluded_ids", ())
         detail = context.get("page") == "detail"
+        stage = "purchase_history"
         if detail and not _prepare_detail(request, request_id, context, purchased):
             return JsonResponse(error, status=503)
         path = "/internal/recommendations/detail" if detail else "/internal/recommendations"
+        stage = "recommendation_api"
         payload = internal_request(path, request_id, context,
                                    timeout=settings.REC_REQUEST_TIMEOUT_S + 1)
+        stage = "display"
         _exclude_receipt_items(payload, purchased)
         exploration.prepare_card(payload, context)
         sid, writer = payload.pop("screen_session_id", None), payload.pop("screen_writer_run_id", None)
@@ -307,25 +348,12 @@ def recommendations(request):
             _display_cards(payload, display_at)
             logger.debug("display_cards request_id=%s elapsed_ms=%.2f", request_id,
                          (perf_counter() - display_started) * 1000)
-        category = context.get("category_key") if context.get("page") == "list" else None
-        if category or context.get("request_purpose") == "home_popular":
-            # The generic fallback can fill a short category ranking with overall
-            # bestsellers. Check the final catalog metadata before showing cards.
-            payload["items"] = [
-                row for row in payload.get("items", [])
-                if type(row.get("price")) in (int, float) and isfinite(row["price"]) and row["price"] > 0
-                and (not category or matches_catalog_category(
-                    row.get("category_code") or str(row.get("category_id") or "unknown"), category,
-                ))
-            ]
-            visible = {str(row["item_id"]) for row in payload["items"]}
-            payload["recommendations"] = [pid for pid in payload.get("recommendations", [])
-                                          if str(pid) in visible]
+        _filter_catalog(payload, context)
     except UpstreamRejected as exc:
-        logger.warning("recommendation request_id=%s upstream_status=%d", request_id, exc.status)
+        Failure("recommendation", 502, request_id, started).log(logger, stage, exc, upstream=exc.status)
         return JsonResponse(error, status=502)
     except (OSError, HTTPException, ValueError, DatabaseError, InterfaceError) as exc:
-        logger.warning("recommendation request_id=%s error=%s", request_id, type(exc).__name__)
+        Failure("recommendation", 503, request_id, started).log(logger, stage, exc)
         return JsonResponse(error, status=503)
 
     logger.info("recommendation request_id=%s upstream_status=200 elapsed_ms=%.2f",

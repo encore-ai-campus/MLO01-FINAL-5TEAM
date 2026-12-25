@@ -1,5 +1,7 @@
 """다음 화면이 열린 뒤의 반영 확인과 한 번짜리 쿠폰 안내."""
 import json
+import logging
+from time import perf_counter
 from http.client import HTTPException
 from uuid import uuid4
 
@@ -11,6 +13,7 @@ from django.views.decorators.http import require_GET, require_POST
 from redis.exceptions import RedisError
 
 from .accounts import realtime_allowed
+from .failure_log import Failure
 from .projection import redis_client
 from .recommendations import UpstreamRejected, internal_request, screen_inputs, session_scope
 from .replay_clock import ReplayClockUnavailable, read_clock
@@ -26,7 +29,20 @@ def _page(request, *, include_detail=False):
     return fields
 
 
+logger = logging.getLogger(__name__)
+
+
 def _clock_and_query(request, fields):
+    started = perf_counter()
+    try:
+        return _query(request, fields)
+    except (ReplayClockUnavailable, OSError, ValueError, RedisError) as exc:
+        kind = "coupon" if request.method == "POST" else "reflection"
+        Failure(kind, 200, uuid4(), started).log(logger, "clock", exc, reason="clock")
+        raise
+
+
+def _query(request, fields):
     clock = read_clock(request)
     if clock.status not in {"replaying", "operator_paused", "no_replay"}:
         raise ReplayClockUnavailable("This screen cannot confirm the current session")
@@ -44,7 +60,8 @@ def _coupon_salt(request, fields):
                                                   fields.get("user_id"), checkpoint])
 
 
-def _marker_clear(query):
+def _marker_clear(query, *, kind="coupon", request_id=None):
+    started = perf_counter()
     # The API must pass this purchase checkpoint before trusting a session's purchased=0.
     # Its current session ID, not this marker's wall-clock TTL, decides coupon eligibility.
     try:
@@ -56,10 +73,11 @@ def _marker_clear(query):
                 or position["run_id"] != query["replay_run_id"]
                 or type(position["partition"]) is not int or not 0 <= position["partition"] < 2**31
                 or type(position["offset"]) is not int or not 0 <= position["offset"] < 2**63):
-            return False
+            raise ValueError("Invalid purchase marker")
         query["last_purchase_position"] = position
         return True
-    except (RedisError, UnicodeError, ValueError, TypeError):
+    except (RedisError, UnicodeError, ValueError, TypeError) as exc:
+        Failure(kind, 503 if kind == "recommendation" else 200, request_id or uuid4(), started).log(logger, "purchase_marker", exc, reason="redis" if isinstance(exc, RedisError) else "invalid_marker")
         return False
 
 
@@ -78,7 +96,7 @@ def reflection(request):
         return JsonResponse(result)
     try:
         query = _clock_and_query(request, fields)
-        if fields.get("page") != "detail" and not _marker_clear(query):
+        if fields.get("page") != "detail" and not _marker_clear(query, kind="reflection"):
             return JsonResponse(result)
         row = internal_request("/internal/screen/reflection", str(uuid4()), query, timeout=2)
         # Only the API's processed position can establish application/expiry.

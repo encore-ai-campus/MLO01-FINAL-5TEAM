@@ -435,8 +435,20 @@ class PurchaseRetryRepairTests(TransactionTestCase):
             if json.loads(kwargs["value"])["sequence"] == 2:
                 return SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("uncertain second ACK")))
             return delivery
-        with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
-            first = self.publish()
+        trace = {"stage": "purchase", "started": screen_events.perf_counter()}
+        token = screen_events._progress.set(trace)
+        try:
+            with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
+                with self.assertLogs("store.screen_events", level="WARNING") as logs:
+                    first = self.publish()
+        finally:
+            screen_events._progress.reset(token)
+        line, = logs.output
+        for field in ("status=503 kind=purchase stage=kafka_ack reason=kafka error=KafkaTimeoutError",
+                      "checkout_id=" + self.payload["checkout_id"], "acknowledged=1 total=2"):
+            self.assertIn(field, line)
+        self.assertNotIn(self.payload["raw_session_id"], line)
+        self.assertNotIn("uncertain second ACK", line)
         self.assertEqual(first.status_code, 503)
         self.assertEqual(json.loads(first.content)["acknowledged"], 1)
         self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 2)
