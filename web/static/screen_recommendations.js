@@ -19,7 +19,8 @@
   const rejectedFeedbackStatuses = new Set([400, 404, 409, 415, 422]);
   const cacheKey = "deskroom.recommendations.v3." + data.session;
   const unknown = { pending: true, last_action_position: null };
-  const detailPage = data.screen === "detail";
+  const receiptPage = data.screen === "complete";
+  const detailPage = data.screen === "detail" || receiptPage;
   const popularTarget = homePage ? popularShelf : catalogPage ? shelf : null;
   const popularHistoryKey = "deskroomPopularShelf";
   const updateShelfNavigation = setUpShelfNavigation(shelf);
@@ -244,20 +245,29 @@
     return null;
   }
 
-  function elapsed(name, visit, requestId, end = performance.now()) {
-    performance.measure("rec.screen." + name, {
-      start: visit.started, end, detail: { screen: data.screen, request_id: requestId || null },
+  function homeMark(visit, name, info = {}, end = performance.now()) {
+    if (!homePage || !visit.current()) return;
+    performance.measure("rec.home." + name, {
+      start: visit.started, end, detail: { visit_id: visit.id, ...info },
     });
   }
 
-  function observeFirstCard(visit, nodes, requestId) {
+  function elapsed(name, visit, requestId, end = performance.now()) {
+    performance.measure("rec.screen." + name, {
+      start: visit.started, end, detail: { screen: data.screen, visit_id: visit.id, request_id: requestId || null },
+    });
+  }
+
+  function observeFirstCard(visit, nodes, requestId, kind) {
     if (!nodes.length || !("IntersectionObserver" in window)) return;
     let inView = false;
     let measured = false;
     function visible() {
       if (measured || !visit.current() || !inView || !canExpose(visible)) return;
       measured = true;
-      elapsed("first_card_visible", visit, requestId);
+      const at = performance.now();
+      elapsed("first_card_visible", visit, requestId, at);
+      homeMark(visit, "visible", { request_id: requestId, kind }, at);
       firstObserver.disconnect();
       document.removeEventListener("visibilitychange", visible);
     }
@@ -640,11 +650,11 @@
       if (impressionId) cardNodes.push(Object.assign(card, { node: li }));
       return li;
     });
-    const titles = { updated: detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
+    const titles = { updated: receiptPage ? "구매 상품과 연관된 상품" : detailPage ? "다른 고객이 함께 본 상품" : "추천 상품",
       previous: "추천 상품", popular: "지금 인기 있는 상품" };
     target.querySelector("[data-shelf-title]").textContent = titles[kind];
     target.querySelector("[data-shelf-items]").replaceChildren(...nodes);
-    if (homePage || data.screen === "catalog") target.hidden = !nodes.length;
+    if (homePage || receiptPage || data.screen === "catalog") target.hidden = !nodes.length;
     else if (detailPage) target.hidden = false;
     if (target === popularTarget) {
       popularDisplay = kind === "popular" && cards.length ? { cards, visit } : null;
@@ -652,8 +662,35 @@
     }
     (target === popularShelf ? updatePopularNavigation : updateShelfNavigation)();
     target.querySelector("[data-shelf-status]").textContent = nodes.length ? "" : "추천할 상품이 없습니다.";
-    if (target === shelf && kind !== "popular") observeFirstCard(visit, nodes, requestId);
+    if (target === shelf && kind !== "popular") observeFirstCard(visit, nodes, requestId, kind);
     observeCardFeedback(visit, cardNodes, meta);
+  }
+
+  async function fetchShelf(visit, url, requestHeaders) {
+    const options = { headers: requestHeaders, signal: visit.signal };
+    if (!receiptPage) return requestJson(url, options);
+
+    // Only a pending purchase can change without another user action.
+    const deadline = performance.now() + timeoutMs;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = window.setTimeout(stop, timeoutMs);
+    visit.signal.addEventListener("abort", stop, { once: true });
+    try {
+      while (visit.current() && !controller.signal.aborted && performance.now() < deadline) {
+        const result = await requestJson(url, { ...options, signal: controller.signal });
+        if (result.fallback_reason !== "action_not_applied" || result.recommendations?.length) return result;
+        if (!visit.current() || controller.signal.aborted || performance.now() + intervalMs >= deadline) break;
+        await delay(intervalMs);
+      }
+      return null;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      visit.signal.removeEventListener("abort", stop);
+    }
   }
 
   async function recommendations(visit, checkpoint, popular, scope, target = shelf) {
@@ -662,9 +699,15 @@
     if (popular) requestHeaders["X-Recommendation-Mode"] = "popular";
     const homePopular = target === popularShelf;
     if (homePopular) requestHeaders["X-Recommendation-Purpose"] = "home_popular";
-    const result = await requestJson(target.dataset.url, { headers: requestHeaders, signal: visit.signal });
-    if (!visit.current()) return;
-    if (!homePopular && !popular) elapsed("first_recommendation_response", visit, result.request_id);
+    const result = await fetchShelf(visit, target.dataset.url, requestHeaders);
+    if (!result || !visit.current()) return;
+    if (!homePopular && !popular) {
+      const at = performance.now();
+      elapsed("first_recommendation_response", visit, result.request_id, at);
+      homeMark(visit, "response", {
+        request_id: result.request_id, fallback: result.is_fallback !== false || result.status === "unavailable",
+      }, at);
+    }
     if (homePage && !homePopular && (result.is_fallback !== false || result.status === "unavailable")) {
       shelf.hidden = true;
       displayRecent([], false);
@@ -730,6 +773,13 @@
       });
       if (visit.current() && result.prediction_id) {
         visit.predictionId = String(result.prediction_id);
+        const wallet = document.getElementById("wallet-coupon");
+        if (wallet && result.percent) {
+          wallet.dataset.percent = String(result.percent);
+          wallet.textContent = `보유 쿠폰 ${result.percent}% 할인 · ${result.expires_at} 만료 · 구매 시 자동 적용`;
+          wallet.hidden = false;
+          document.dispatchEvent(new Event("store:coupon-issued"));
+        }
         banner.querySelector("[data-coupon-message]").textContent = "사용 가능한 쿠폰이 있습니다.";
         showCoupon();
       }
@@ -801,10 +851,12 @@
     currentVisit = new AbortController();
     const signal = currentVisit.signal;
     const visit = {
+      id: homePage ? newEvent().event_id : null,
       signal, current: () => !signal.aborted && isCurrent(),
       started: restoring ? performance.now() : 0,
       predictionId: null,
     };
+    homeMark(visit, "entry", {}, visit.started);
     if (savedPopular) display({ ...visit, predictionId: null, restoredPopular: true }, savedPopular.cards, "popular",
       savedPopular.meta.request_id, savedPopular.meta, popularTarget);
     // Popularity starts immediately. The catalog keeps this list for the whole visit.
@@ -824,8 +876,12 @@
       const pollStarted = performance.now();
       const result = await reflect(visit, readCheckpoint);
       if (!visit.current()) return;
+      homeMark(visit, "reflection", {
+        status: result.status, event_id: result.checkpoint?.last_action_event_id || null,
+        position: result.checkpoint?.last_action_position || null,
+      });
       performance.measure("rec.screen.reflection_wait", {
-        start: pollStarted, detail: { screen: data.screen, status: result.status },
+        start: pollStarted, detail: { screen: data.screen, visit_id: visit.id, status: result.status },
       });
       if (!detailPage && result.status === "applied") void coupon(visit, result.checkpoint, result.coupon_token);
       // Catalog reflection is only for coupon eligibility, never for replacing popularity.
@@ -843,7 +899,10 @@
       await recommendations(visit, result.checkpoint, popularOnly, verifiedScope);
     } catch (error) {
       if (!visit.current() || !shelf) return;
-      if (homePage) { shelf.hidden = true; displayRecent([], false); return; }
+      if (homePage) {
+        homeMark(visit, "error");
+        shelf.hidden = true; displayRecent([], false); return;
+      }
       if (catalogPage) return; // A coupon reflection failure leaves popularity usable.
       shelf.hidden = false;
       if (error.status === 403) shelf.querySelector("[data-shelf-items]").replaceChildren();

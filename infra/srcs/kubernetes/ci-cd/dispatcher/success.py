@@ -180,7 +180,7 @@ def read(path, phase):
     return data
 
 
-def update(root, phase, build, changes, dags=None, *, deferred=None):
+def update(root, phase, build, changes, dags=None, *, deferred=None, initial_only=False):
     # Jenkins serializes each job. Lock the read/merge/replace as well on Linux agents.
     path = root / 'success.json'
     with (root / '.lock').open('a') as lock:
@@ -190,6 +190,10 @@ def update(root, phase, build, changes, dags=None, *, deferred=None):
         else:
             import msvcrt
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        if initial_only:
+            require(phase == 'cd' and changes and dags is None and deferred is None
+                    and not os.path.lexists(path) and not os.path.lexists(root / 'pending-cd.json'),
+                    'Refusing to overwrite CD state or pending work')
         data = read(path, phase)
         services = data['services']
         pending = data.get('unpublished', {})

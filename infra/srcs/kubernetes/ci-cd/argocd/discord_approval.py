@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 OUT = Path(".ci-results")
 WAIT_SECONDS = 60 * 60
+APPROVAL_TTL = 6 * 60 * 60
 
 
 def load_request(out, *, display=False):
@@ -47,11 +48,19 @@ def approver_ids(env):
 
 
 def verify(out):
-    _, expected = load_request(out)
+    plan, expected = load_request(out)
     record = json.loads((out / "discord-approval.json").read_bytes())
-    if (record["decision"] != "approve" or record["build"] != os.environ["BUILD_NUMBER"] or
-            any(record[key] != value for key, value in expected.items())):
+    if (record.get("decision") != "approve" or record.get("build") != os.environ["BUILD_NUMBER"] or
+            any(record.get(key) != value for key, value in expected.items())):
         raise ValueError("The current plan lacks matching approval")
+    if (record.get("user_id") not in approver_ids(os.environ)
+            or str(record.get("guild_id")) != os.getenv("CD_DISCORD_GUILD_ID")
+            or str(record.get("channel_id")) != os.getenv("CD_DISCORD_CHANNEL_ID")):
+        raise ValueError("Discord approval is outside the configured scope")
+    timestamp = datetime.fromisoformat(record.get("time", ""))
+    if timestamp.tzinfo is None or not 0 <= (datetime.now(timezone.utc) - timestamp).total_seconds() < APPROVAL_TTL:
+        raise ValueError("Discord approval is outside the allowed time window")
+    return plan
 
 
 def make_view(discord, guild_id, channel_id, approvers):

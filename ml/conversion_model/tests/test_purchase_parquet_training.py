@@ -3,7 +3,7 @@
 import hashlib
 import json
 import unittest
-from pathlib import Path
+from tempfile import gettempdir
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -28,9 +28,7 @@ class PurchaseParquetTests(unittest.TestCase):
                 'coefficients': [0] * len(columns), 'intercept': -2.}
 
     def setUp(self):
-        stage = staging_directory(Path.cwd())
-        self.root = stage.__enter__()
-        self.addCleanup(stage.__exit__, None, None, None)
+        self.root = self.enterContext(staging_directory(gettempdir()))
         config = read_json(DEFAULT_CONFIG)
         self.rows = []
         self.prep = {'scope': 'offline_input_preparation_only', 'purchase': {'splits': {}}}

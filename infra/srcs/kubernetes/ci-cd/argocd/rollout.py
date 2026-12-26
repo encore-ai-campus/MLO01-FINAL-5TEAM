@@ -113,7 +113,7 @@ def policy_images(app, images, expected, desired):
             need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=None, previous=None):
+def inspect_deploy(name, app, expected, *, desired=None, probe=True, previous=None):
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -153,7 +153,7 @@ def inspect_deploy(name, app, expected, *, desired=None, previous=None):
                     need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
                 else:
                     need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
-        if app in CHECK:
+        if probe and app in CHECK:
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
             facts.append(json.loads(raw.strip().splitlines()[-1]))
@@ -242,6 +242,7 @@ def stream_proof(app, folder):
 
 
 def restore(app, record, owner, folder, revision):
+    need(os.getenv('CD_GITOPS_ENABLED') != 'true', 'direct restore disabled for GitOps')
     admission(owner, release_lock.scopes_for((app,)))
     if app not in SAFE:
         # Explicit, per-application compatibility decision for this exact revision pair.
@@ -286,7 +287,9 @@ def restore(app, record, owner, folder, revision):
     remote(*args, 'wait', app, '--operation', '--health', '--timeout', '300')
     final = json.loads(remote(*args, 'get', app, '--refresh', '-o', 'json'))
     status = final['status']
-    need(final['spec']['source'] == record['source'] and status['health']['status'] == 'Healthy'
+    need(final['spec']['source'] == record['source'] and not final['spec'].get('sources')
+         and final['spec'].get('syncPolicy', {}).get('automated') is None
+         and status['health']['status'] == 'Healthy'
          and status['operationState']['phase'] == 'Succeeded'
          and status['operationState']['syncResult']['revision'] == record['revision'], 'restore revision')
     operator_cd.legacy_guard(sys.modules[__name__], app)
@@ -425,6 +428,21 @@ def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failur
             on_preflight_failure(preflight_failure)
 
 
+def check_direct_apps(plan):
+    """Check all eligible dev apps before entering applying state or acquiring locks."""
+    need('gitops_revision' not in plan, 'direct sync disabled for GitOps candidates')
+    for name, item in plan['applications'].items():
+        if item['action'] not in ('sync', 'guarded'):
+            continue
+        try:
+            app = json.loads(remote('argocd', 'app', 'get', name, '-o', 'json'))
+            release.validate_live(plan, name, app)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            # Do not log SSH output, source overrides or arbitrary cluster data.
+            audit(name, 'direct-preflight-blocked', reason=type(exc).__name__)
+            raise RuntimeError('Check dev source, manual sync and revision for ' + name) from exc
+
+
 def main(candidate):
     need(os.getenv('CD_APPLY_ENABLED') == 'true', 'CD disabled')
     token = os.environ.pop('GITOPS_TOKEN', None)
@@ -442,6 +460,7 @@ def main(candidate):
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')
             return
+        check_direct_apps(plan)
         if os.getenv('CD_MANAGE_PENDING') == 'true':
             import pending_cd
             pending_cd.success.require_mount()

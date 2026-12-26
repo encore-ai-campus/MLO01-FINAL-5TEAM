@@ -4,6 +4,6 @@
 |---|---|
 | 경로 | [batch-agent.yaml](../../../../../srcs/kubernetes/ci-cd/dispatcher/batch-agent.yaml) |
 | 시그니처 | Pod |
-| 파라미터 | jenkins-agent, docker-data, /var/lib/docker, 32Gi |
+| 파라미터 | jenkins-agent, docker-data, /var/lib/docker, team5-jenkins-build PVC |
 | 호출 | jenkins/inbound-agent:jdk21, docker:29-dind, dockerd |
-| 기능 | 여러 그룹에서 검증한 이미지를 게시까지 한 파드의 emptyDir에 보존한다. |
+| 기능 | 전용 디스크 표식 확인 후 Docker를 시작하고 여러 그룹의 검증 이미지를 k8s-04의 전용 PVC에 유지한다. |

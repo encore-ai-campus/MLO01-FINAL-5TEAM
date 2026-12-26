@@ -68,6 +68,7 @@ async def _state(request, query, *, include_identity=False):
         async with asyncio.timeout_at(deadline):
             return await _read_state(request, query, include_identity=include_identity)
     except TimeoutError:
+        request.state.failure_error = "TimeoutError"
         return _result('unavailable')
 
 
@@ -131,7 +132,8 @@ async def _read_state(request, query, *, include_identity=False):
         if include_identity:
             result['redis_run_id'] = identity
         return result
-    except (OnlineFeatureReadError, RedisError, OSError, KeyError, ValueError, TypeError, OverflowError):
+    except (OnlineFeatureReadError, RedisError, OSError, KeyError, ValueError, TypeError, OverflowError) as exc:
+        request.state.failure_error = type(exc).__name__
         return _result("unavailable")
 
 
@@ -151,6 +153,8 @@ async def screen_coupon(request: Request, query: CouponQuery):
     try:
         return await retry_database(claim_once, deadline=deadline)
     except (DatabaseError, PoolTimeout, TimeoutError, OSError) as exc:
+        request.state.failure_error = type(exc).__name__
+        request.state.failure_stage = "coupon_database"
         raise HTTPException(503, "Coupon database unavailable") from exc
 
 
@@ -165,15 +169,18 @@ async def _claim_coupon(request, query):
     result = {"request_id": request.state.request_id, "prediction_id": None}
     row = await _state(request, query, include_identity=True)
     if row['status'] == 'unavailable':
+        request.state.result_reason = 'state_unavailable'
         return {**result, 'status': 'unavailable'}
     if (row["status"] != "applied" or not row["can_check_coupon"]
             or row["session_id"] != query.expected_session_id or row["writer_run_id"] != query.expected_writer_run_id):
         return result
     pool = getattr(request.app.state, "conversion_pool", None)
     if pool is None:
+        request.state.result_reason = "pool_unavailable"
         raise HTTPException(503, "Coupon database unavailable")
     identity = row.get('redis_run_id')
     if not isinstance(identity, str) or not identity:
+        request.state.result_reason = "identity_unavailable"
         return {**result, 'status': 'unavailable'}
 
     async def recheck():
@@ -203,6 +210,7 @@ async def _claim_coupon(request, query):
                 await _ensure_coupon_connected(request)
                 # Redis and PostgreSQL have no shared transaction; this is the final pre-commit fence.
     except RedisNotReadyError:
+        request.state.result_reason = "recheck_failed"
         return {**result, 'status': 'unavailable'}
     if claim:
         result["prediction_id"] = claim[0]

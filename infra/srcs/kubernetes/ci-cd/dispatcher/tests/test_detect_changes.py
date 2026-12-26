@@ -24,6 +24,26 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["review_required"], result["unmapped"])
         return result
 
+    def test_replay_policy_checks(self):
+        import checks
+
+        test = "infra/test/replay_policy_prepare_test.py"
+        result = self.select(test)
+        self.assertEqual(result["ci"]["checks"], ["replay-policy"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+        with patch.object(checks, "python") as invoke:
+            checks.run_suites(set(result["ci"]["checks"]))
+        invoke.assert_any_call("-m", "unittest", "infra.test.replay_policy_prepare_test")
+
+        for source in (K8S + "replay/start.py", "infra/srcs/support/rustfs/fallback_read_policy.py"):
+            self.assertIn("replay-policy", self.select(source)["ci"]["checks"])
+        web = "web/store/catalog_history.py"
+        self.assertEqual(self.select(test, web)["cd_candidates"], self.select(web)["cd_candidates"])
+        unknown = detector.plan([test, web, "infra/test/unregistered_test.py"], RULES)
+        self.assertTrue(unknown["review_required"])
+        self.assertFalse(any(unknown["cd_candidates"].values()))
+
     def test_docs_only(self):
         result = self.select("README.md", "infra/docs/운영.md", "docs/images/map.png",
                              "web/README.md", "data-pipeline/docs/sample.txt")

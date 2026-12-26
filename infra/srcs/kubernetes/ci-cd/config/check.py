@@ -17,6 +17,7 @@ K8S = HERE.parents[1]
 sys.path.insert(0, str(K8S.parents[2] / 'data-pipeline/data06'))
 sys.path.insert(0, str(HERE.parent / 'argocd'))
 import airflow_policy
+import web_policy
 from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
 
 RUN_MAP = 'redis-consumer-run'
@@ -178,11 +179,9 @@ def check_pod(name, rule, pod, maps, secrets):
 
 
 def check_app(name, values, pod):
-    require(values['REC_HOME_EXPLORATION_ENABLED'] in ('0', '1'), f'{name}: bad exploration flag')
+    errors = web_policy.mode_errors(name, values)
+    require(not errors, f"{name}: invalid web settings ({', '.join(errors)})")
     if name == 'frontend':
-        require(values['SCREEN_BEHAVIOR_SCOPE'] in ('auto', 'live'), 'bad SCREEN_BEHAVIOR_SCOPE')
-        require(values['REC_HOME_EXPLORATION_ENABLED'] == '0'
-                or values['SCREEN_BEHAVIOR_SCOPE'] == 'auto', 'frontend exploration requires replay scope auto')
         require(values['DATA06_INTEREST_STORAGE_FORMAT'] == 'compressed', 'frontend storage format')
         return
     require(values['CONVERSION_BUNDLE_REFRESH_SECONDS'].isdecimal()

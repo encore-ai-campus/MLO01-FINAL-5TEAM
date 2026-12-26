@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" font-size="13" fill="#1F2937">
+  <defs>
+    <marker id="mp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7C3AED"/></marker>
+    <marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4B5563"/></marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="600" fill="#FFFFFF"/>
+  <text x="20" y="38" font-size="20" font-weight="700">AWS 학습용 EC2</text>
+  <text x="20" y="62" font-size="13" fill="#4B5563">AWS에는 재학습 때만 켜는 EC2 1대를 둔다. 학습 입력은 노트북 클러스터에서 읽고, 결과도 노트북 클러스터에 쓴다.</text>
+
+  <!-- 노트북 클러스터 -->
+  <rect x="20" y="88" width="480" height="402" rx="12" fill="#F9FAFB" stroke="#6B7280" stroke-width="1.5"/>
+  <text x="40" y="114" font-weight="700">강의장 노트북 클러스터 (상시 가동)</text>
+  <g text-anchor="middle">
+    <rect x="250" y="132" width="226" height="66" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+    <text x="363" y="159" font-weight="700">Airflow</text>
+    <text x="363" y="180" font-size="11.5" fill="#4B5563">재학습 시작 · EC2 켜고 끄기</text>
+    <rect x="250" y="218" width="226" height="66" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="363" y="245" font-weight="700">객체 저장소</text>
+    <text x="363" y="266" font-size="11.5" fill="#4B5563">학습 입력 · 모델 묶음 · 현재 버전 정보</text>
+    <rect x="250" y="304" width="226" height="66" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+    <text x="363" y="331" font-weight="700">MLflow</text>
+    <text x="363" y="352" font-size="11.5" fill="#4B5563">모델 등록 · 버전 · 평가 기록</text>
+    <rect x="250" y="390" width="226" height="66" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="363" y="417" font-weight="700">PostgreSQL</text>
+    <text x="363" y="438" font-size="11.5" fill="#4B5563">상품 관계 테이블</text>
+    <rect x="40" y="218" width="150" height="66" rx="8" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="115" y="245" font-weight="700">추천·구매 전환</text>
+    <text x="115" y="264" font-weight="700">예측 API</text>
+  </g>
+  <line x1="250" y1="251" x2="192" y2="251" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+  <text x="115" y="304" text-anchor="middle" font-size="11.5" fill="#4B5563">새 버전을 읽어 교체</text>
+
+  <!-- AWS -->
+  <rect x="860" y="88" width="320" height="402" rx="12" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="880" y="114" font-weight="700">AWS 서울 리전 (재학습 때만)</text>
+  <rect x="884" y="132" width="272" height="324" rx="8" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.5"/>
+  <g text-anchor="middle">
+    <text x="1020" y="162" font-weight="700">학습용 EC2 1대</text>
+    <text x="1020" y="183" font-size="11.5" fill="#4B5563">m5a.xlarge · 4 vCPU · 16GiB</text>
+    <rect x="908" y="206" width="224" height="40" rx="6" fill="#F5F3FF" stroke="#7C3AED"/><text x="1020" y="231">추천 모델 학습·평가</text>
+    <line x1="1020" y1="246" x2="1020" y2="268" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+    <rect x="908" y="270" width="224" height="40" rx="6" fill="#F5F3FF" stroke="#7C3AED"/><text x="1020" y="295">구매 전환 예측 모델 학습·평가</text>
+    <line x1="1020" y1="310" x2="1020" y2="332" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+    <rect x="908" y="334" width="224" height="40" rx="6" fill="#F5F3FF" stroke="#7C3AED"/><text x="1020" y="359">통과한 모델 등록·게시</text>
+    <text x="1020" y="408" font-size="11.5" fill="#4B5563">데이터를 남기지 않음</text>
+    <text x="1020" y="428" font-size="11.5" fill="#4B5563">가동 시간 상한이 되면 스스로 꺼짐</text>
+  </g>
+
+  <!-- WireGuard 구간 -->
+  <rect x="540" y="206" width="280" height="250" rx="8" fill="#F3F4F6"/>
+  <text x="680" y="230" text-anchor="middle" font-weight="700" fill="#374151">WireGuard (암호화된 사설망)</text>
+  <line x1="476" y1="165" x2="882" y2="165" stroke="#4B5563" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mg)"/>
+  <text x="680" y="155" text-anchor="middle" font-size="12">① 켜기 · 끝나면 끄기</text>
+  <line x1="476" y1="262" x2="882" y2="262" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+  <text x="680" y="253" text-anchor="middle" font-size="12">② 학습 입력 읽기</text>
+  <path d="M882,337 H478" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+  <text x="680" y="328" text-anchor="middle" font-size="12">④ 모델 등록</text>
+  <path d="M882,300 H510 V275 H478" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+  <text x="680" y="291" text-anchor="middle" font-size="12">⑤ 모델 묶음·현재 버전 정보 게시</text>
+  <path d="M882,423 H478" fill="none" stroke="#7C3AED" stroke-width="2" marker-end="url(#mp)"/>
+  <text x="680" y="414" text-anchor="middle" font-size="12">③ 상품 관계 테이블 적재</text>
+
+  <rect x="20" y="508" width="1160" height="40" rx="8" fill="#F9FAFB" stroke="#D1D5DB"/>
+  <text x="40" y="533" font-size="12.5" fill="#374151">기동 실패, 가동 시간 상한 초과, 중지 실패는 알림 채널로 보낸다. AWS 비용은 EC2 가동 시간, 중지 중 디스크, 전송 요금이다.</text>
+  <g font-size="12" fill="#374151">
+    <line x1="20" y1="576" x2="56" y2="576" stroke="#7C3AED" stroke-width="2.5"/><text x="64" y="580">학습 데이터와 모델</text>
+    <line x1="210" y1="576" x2="246" y2="576" stroke="#4B5563" stroke-width="2.5" stroke-dasharray="6 4"/><text x="254" y="580">EC2 켜고 끄기</text>
+  </g>
+</svg>

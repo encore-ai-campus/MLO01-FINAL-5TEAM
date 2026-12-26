@@ -63,6 +63,30 @@ def classify(path, code, body):
     return 'normal' if ok else 'error'
 
 
+def _observed_outcome(path, request, code, answer):
+    outcome = classify(path, code, answer)
+    if path != 'recommendations' or code != 200 or not isinstance(answer, dict):
+        return outcome
+    page = request.get('page')
+    if (outcome == 'fallback' and answer.get('fallback_reason') == 'screen_requested_popular'
+            and request.get('popular_only') is True
+            and (page == 'list' or (page == 'home' and request.get('request_purpose') == 'home_popular'))):
+        return 'popular'
+    if (page == 'home' and not request.get('popular_only') and answer.get('status') == 'ok'
+            and answer.get('is_fallback') is False and answer.get('recommendation_basis') == 'personalized'
+            and answer.get('recommendations') == []):
+        return 'empty_home'
+    return outcome
+
+
+def _indicators(rows):
+    kinds = Counter(kind for _, kind, _ in rows)
+    failures = sum(kinds[k] for k in ('rejected', 'error', 'timeout'))
+    return dict(intentional_popular=kinds['popular'], empty_personalized_home=kinds['empty_home'],
+                raw_fallback_lists=kinds['fallback'] + kinds['popular'],
+                failure_percent=round(failures * 100 / len(rows), 3) if rows else None)
+
+
 def p95(values):
     times = sorted(values)
     return round(times[ceil(len(times) * .95) - 1], 3) if times else None
@@ -99,7 +123,7 @@ class Phase:
         try:
             async with asyncio.timeout(self.timeout):
                 code, answer = await self.send(path, body)
-            outcome = classify(path, code, answer)
+            outcome = _observed_outcome(path, body, code, answer)
         except TimeoutError:
             outcome, answer = 'timeout', None
         except (OSError, HTTPException, ValueError):
@@ -146,22 +170,23 @@ class Phase:
     def summary(self, elapsed, sending=None):
         def counts(rows):
             total = Counter(kind for _, kind, _ in rows)
+            total['normal'] += total['popular'] + total['empty_home']
             return {kind: total[kind] for kind in OUTCOMES}
 
         def rates(rows):
             return {k: round(v * 100 / len(rows), 3) if rows else None for k, v in counts(rows).items()}
 
         def throughput(rows):
-            successes = [ms for _, kind, ms in rows if kind in SUCCESS]
+            successes = [ms for _, kind, ms in rows if kind in (*SUCCESS, 'popular', 'empty_home')]
             return dict(sent_per_second=round(len(rows) / (sending or elapsed), 3),
                         successful_per_second=round(len(successes) / elapsed, 3),
                         success_p95_ms=p95(successes))
 
         lists = [r for r in self.rows if r[0] in RECOMMENDATIONS]
         routes = {p: [r for r in self.rows if r[0] == p] for p in sorted(set(r[0] for r in self.rows))}
-        times = [ms for _, kind, ms in lists if kind in SUCCESS]
+        times = [ms for _, kind, ms in lists if kind in (*SUCCESS, 'popular')]
         # Completed includes final failures and client timeouts. Only normal and fallback are successes.
-        return dict(requests=len(self.rows), outcomes=counts(self.rows), percent_all=rates(self.rows),
+        return dict(**_indicators(self.rows), requests=len(self.rows), outcomes=counts(self.rows), percent_all=rates(self.rows),
                     by_route={p: counts(rows) for p, rows in routes.items()},
                     route_stats={p: throughput(rows) for p, rows in routes.items()},
                     percent_recommendations=rates(lists), list_p95_ms=p95(times), list_responses=len(times),

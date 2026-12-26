@@ -294,13 +294,21 @@ class ModelVersionAuthenticationTests(unittest.TestCase):
     def test_rollback_stale_api_expires_without_reporting_success(self):
         versions, publisher, worker, context = self.rollback_publisher("rec_model")
         self.reply = {"rec_model_version": "rec_model-failed", "bundle_sha256": "b" * 64}
+        clock = [100.0]
+
+        def pause(seconds):
+            clock[0] += seconds
+
         with patch.dict(sys.modules, {"mlops.model_versions": versions}), \
+                patch.object(self.dag, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(self.dag, "sleep", side_effect=pause), \
                 patch.dict(os.environ, {
-                    "MODEL_VERSION_WAIT_SECONDS": "0.05", "MODEL_VERSION_POLL_SECONDS": "0.005"}):
+                    "MODEL_VERSION_WAIT_SECONDS": "10", "MODEL_VERSION_POLL_SECONDS": "4"}):
             with self.assertRaisesRegex(RuntimeError, "Rollback API"):
                 worker.rollback(context, "rec_model-failed", context["current_version"])
         publisher.change.assert_called_once()
-        self.assertGreater(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(clock[0], 110.0)
 
     def test_rollback_wrong_checksum_or_production_alias_cannot_pass(self):
         for mismatch in ("api_checksum", "alias_version", "alias_checksum"):

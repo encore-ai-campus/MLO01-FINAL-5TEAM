@@ -1,6 +1,5 @@
 from copy import deepcopy
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +11,7 @@ from reco.core import FEATURES
 from ml.rec_model.evaluation import ranking_modes as ranking
 from ml.rec_model.price_policy import PRICE_POLICY
 from ml.rec_model.lineage import input_code_receipt
+from ml.tests.cli_workspace import cli_workspace
 
 
 class RankingModeTests(unittest.TestCase):
@@ -292,41 +292,51 @@ class RankingModeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Training sample differs'):
             self.compare()
 
-    def test_cli_writes_complete_report_once_and_error_writes_nothing(self):
-        self.populate(self.minimum_requests)
-        output = self.root / 'result.json'
+    def run_cli(self, workspace, output):
         command = [sys.executable, '-B', '-m', 'ml.rec_model.evaluation.ranking_modes',
                    '--frozen', str(self.frozen), '--rules', str(self.rules), '--hybrid', str(self.hybrid),
                    '--evidence', str(self.evidence), '--model-folder', str(self.model),
                    '--events', str(self.events), '--relations', str(self.relations), '--interest-batches', str(self.batches),
                    '--repeats', '10', '--output', str(output)]
-        environment = os.environ.copy()
-        completed = subprocess.run(command, capture_output=True, text=True, env=environment)
+        return subprocess.run(command, capture_output=True, text=True, **workspace)
+
+    def test_cli_writes_complete_report_once_and_error_writes_nothing(self):
+        self.populate(self.minimum_requests)
+        output = self.root / 'result.json'
+        workspace = cli_workspace(self.root)
+        completed = self.run_cli(workspace, output)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = json.loads(output.read_text('utf-8'))
         self.assertEqual(result['T-RET-05']['decision'], 'recommend_hybrid')
         first_hash = ranking.digest(output)
-        repeated = subprocess.run(command, capture_output=True, text=True, env=environment)
+        repeated = self.run_cli(workspace, output)
         self.assertNotEqual(repeated.returncode, 0)
         self.assertEqual(ranking.digest(output), first_hash)
         self.report['input_code_version'] = None
         self.write_all()
         failed_path = self.root / 'failed.json'
-        failed = subprocess.run(command[:-1] + [str(failed_path)], capture_output=True, text=True, env=environment)
+        failed = self.run_cli(workspace, failed_path)
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse(failed_path.exists())
 
     def test_cli_source_mismatch_writes_no_result(self):
         output = self.root/'source-mismatch.json'
         self.batches.write_bytes(self.batches.read_bytes()+b' ')
-        command = [sys.executable, '-B', '-m', 'ml.rec_model.evaluation.ranking_modes',
-                   '--frozen', str(self.frozen), '--rules', str(self.rules), '--hybrid', str(self.hybrid),
-                   '--evidence', str(self.evidence), '--model-folder', str(self.model),
-                   '--events', str(self.events), '--relations', str(self.relations), '--interest-batches', str(self.batches),
-                   '--repeats', '10', '--output', str(output)]
-        completed = subprocess.run(command, capture_output=True, text=True)
+        completed = self.run_cli(cli_workspace(self.root), output)
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn('checksum mismatch', completed.stderr)
+        self.assertFalse(output.exists())
+
+    def test_cli_reads_thresholds_from_its_temporary_repository(self):
+        workspace = cli_workspace(self.root)
+        targets = workspace['cwd'] / 'ml/retraining/targets.json'
+        policy = ranking.read(targets)
+        policy['T-RET-05']['maximum_recall_drop'] += 0.01
+        self.write_json(targets, policy)
+        output = self.root / 'threshold-mismatch.json'
+        completed = self.run_cli(workspace, output)
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn('Frozen thresholds differ from current T-RET-05', completed.stderr)
         self.assertFalse(output.exists())
 
 

@@ -256,12 +256,15 @@ class FrozenRecommendationInputs:
         return [(event, event.session) for event in events]
 
     def requests(self):
-        rows = list(self.records(self.spec["requests"]))
+        return list(self._request_rows())
+
+    def _request_rows(self):
+        """Validate every split in export order, even after the last evaluation request."""
         seen = set()
         required = {"request_id", "event_id", "user_id", "session_id", "split", "visible_event_count",
                     "read_at_utc", "truth_final_at_utc", "eligible_purchase_ids",
                     "last_raw_session_event_utc", "browser_purchase_ids", "retriever_version"}
-        for row in rows:
+        for row in self.records(self.spec["requests"]):
             if missing := required.difference(row):
                 raise ValueError(f"Missing ML request evidence: {sorted(missing)}")
             if (not isinstance(row["request_id"], str) or not row["request_id"] or row["request_id"] in seen
@@ -273,7 +276,7 @@ class FrozenRecommendationInputs:
                 for item in row[key]:
                     identifier(item, "product_id")
             seen.add(row["request_id"])
-        return rows
+            yield row
 
     def relation(self, version, context):
         from ml.rec_model.relation_provenance import read_generation_report, relation_times
@@ -458,12 +461,16 @@ class FrozenRecommendationInputs:
         from ml.retraining.request_replay import RequestReplay
         events = self.history(context)
         replay = RequestReplay(events, self.spec["publication"]["policy"])
-        rows = [row for row in self.requests() if row["split"] == "evaluation"]
         # Keep export order, but retain only the current pair of candidate matrices.
         # RequestReplay resets safely if a supplied prefix moves backwards.
-        for row in rows:
-            yield tuple(self.query(row, events, version, context, replay=replay)
-                        for version in (previous, proposed))
+        for row in self._request_rows():
+            if row["split"] != "evaluation":
+                continue
+            with replay.evaluation_pair():
+                pair = tuple(self.query(row, events, version, context, replay=replay)
+                             for version in (previous, proposed))
+            yield pair
+            del pair
         self.verify_inputs(context)
 
     def serving_evidence(self, context):

@@ -8,14 +8,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import checks
+import data_checks
 import ci
+import detect_changes
 import success
 from checks import validate_files
 
@@ -24,6 +26,156 @@ DIGEST = 'sha256:' + 'b' * 64
 
 
 class PlanTools(unittest.TestCase):
+    def test_ml_and_airflow_test_sources_do_not_build(self):
+        rules = detect_changes.load_rules()
+        for path in ('ml/rec_model/evaluation/tests/test_example.py',
+                     'ml/retraining/tests/test_example.py', 'ml/conversion_model/tests/test_example.py',
+                     'mlops/checks/test_replay_automation.py', 'mlops/checks/test_replay_vm.py',
+                     'mlops/checks/test_replay_daily.py', 'mlops/test_model_version_auth.py'):
+            with self.subTest(path=path):
+                plan = detect_changes.plan([path], rules)
+                self.assertFalse(plan['review_required'])
+                self.assertFalse(plan['ci']['builds'])
+                self.assertTrue(set(plan['ci']['checks']) & {'ml', 'airflow', 'airflow-task'})
+
+    def test_pipeline_test_inventory_and_image_isolation(self):
+        tests = HERE.parents[4] / 'data-pipeline/tests'
+        rules = detect_changes.load_rules()
+        plan = detect_changes.plan(['data-pipeline/reco/pipeline.py'], rules)
+        self.assertIn('data-pipeline', plan['ci']['checks'])
+        self.assertNotIn('spark', plan['ci']['builds'])
+        dedicated_redis = {'test_daily_interest_recovery', 'test_interest_publication',
+                           'test_online_state_contract', 'test_redis_worker_recovery', 'test_storage_rollback'}
+        isolated = data_checks.REDIS + (data_checks.REDIS_WORKER,)
+        self.assertTrue(dedicated_redis <= set(isolated))
+        self.assertIn('test_session_safety_ttl.ActualSafetyTTLTests', isolated)
+        self.assertIn('test_session_lifecycle.SessionLifecycleTests', isolated)
+        self.assertIn('test_redis_recovery_ready.ActualRedisReadyTests', isolated)
+        selected = data_checks.OFFLINE + data_checks.SPARK
+        self.assertEqual(len(selected), len(set(selected)))
+        modules = {name.partition('.')[0] for name in selected}
+        self.assertFalse(modules & dedicated_redis)
+        self.assertFalse(set(selected) & set(isolated))
+        modules.update(name.partition('.')[0] for name in isolated)
+        self.assertEqual({p.stem for p in tests.glob('test_*.py')}, modules)
+        for path in tests.glob('test_*.py'):
+            plan = detect_changes.plan(['data-pipeline/tests/' + path.name], rules)
+            self.assertIn('spark', plan['ci']['checks'])
+            self.assertFalse(plan['ci']['builds'])
+        smoke = Path(checks.__file__).with_name('smoke.sh').read_text(encoding='utf-8')
+        archive = next(line.strip() for line in smoke.splitlines() if 'tar -cf "$archive"' in line)
+        self.assertEqual(archive.split()[3:], ['data-pipeline/tests', 'infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py'])
+        self.assertIn('--pull never --network none --entrypoint sh', smoke)
+        self.assertIn('data_checks.py spark', smoke)
+
+    def test_web_api_disposable_redis_is_pod_local(self):
+        for service, agent, suites in (
+            ('frontend', 'web-agent.yaml', ('PurchaseRetryRepairTests', 'RestoreAtomicRedisTests',
+                                           'ReplayClockRedisIntegrationTests')),
+            ('backend', 'api-agent.yaml', ('DetailDatabaseTests',)),
+        ):
+            with self.subTest(service=service):
+                folder = HERE.parent / service
+                pod = yaml.safe_load((folder / agent).read_text(encoding='utf8'))['spec']
+                self.assertFalse(pod.get('hostNetwork'))
+                containers = {c['name']: c for c in pod['containers']}
+                cache = containers['redis']
+                self.assertRegex(cache['image'], r'^redis@sha256:[0-9a-f]{64}$')
+                self.assertEqual(cache['command'], ['redis-server'])
+                args = cache['args']
+                self.assertEqual(args[args.index('--bind') + 1], '127.0.0.1')
+                self.assertEqual(args[args.index('--requirepass') + 1], '$(REDISCLI_AUTH)')
+                self.assertEqual(args[args.index('--appendonly') + 1], 'no')
+                self.assertEqual(args[args.index('--save') + 1], '')
+                self.assertNotIn('ports', cache)
+                volumes = {v['name']: v for v in pod['volumes']}
+                self.assertEqual(volumes[cache['volumeMounts'][0]['name']]['emptyDir']['medium'], 'Memory')
+                for name, key in (('python', 'CI_REDIS_POD_UID'), ('redis', 'REDISCLI_AUTH')):
+                    env = next(v for v in containers[name]['env'] if v['name'] == key)
+                    self.assertEqual(env['valueFrom']['fieldRef']['fieldPath'], 'metadata.uid')
+                script = (folder / 'run-tests.sh').read_text(encoding='utf8')
+                port = args[args.index('--port') + 1]
+                self.assertIn('redis://:${CI_REDIS_POD_UID}@127.0.0.1:' + port, script)
+                self.assertIn('127.0.0.1 -p ' + port, cache['readinessProbe']['exec']['command'][-1])
+                for suite in suites:
+                    self.assertEqual(script.count(suite), 1)
+
+    def test_disposable_redis_identity_required_before_fixtures(self):
+        module = MagicMock()
+        client = module.Redis.return_value.__enter__.return_value
+        client.info.return_value = {'run_id': 'fresh'}
+        with patch.dict(sys.modules, redis=module), patch.dict(os.environ, clear=True):
+            with self.assertRaisesRegex(SystemExit, 'identity required'):
+                data_checks.prepare_redis()
+            module.Redis.assert_not_called()
+            os.environ['CI_DISPOSABLE_REDIS_ID'] = 'stale'
+            with self.assertRaisesRegex(SystemExit, 'Unexpected Redis'):
+                data_checks.prepare_redis()
+            self.assertNotIn('DATA09_TEST_REDIS_URL', os.environ)
+            self.assertNotIn('DATA01_TEST_SIX_MINUTES', os.environ)
+            os.environ.update(CI_DISPOSABLE_REDIS_ID='fresh', DATA01_TEST_OUTPUT='unused',
+                              DATA06_REDIS_SENTINELS='unused', DATA06_REDIS_SENTINEL_MASTER='unused',
+                              DATA04_TEST_REDIS_URL='redis://unused.invalid')
+            data_checks.prepare_redis()
+            module.Redis.assert_called_with(host='127.0.0.1', port=6379, socket_connect_timeout=3, socket_timeout=3)
+            self.assertFalse(set(os.environ) & {'DATA06_REDIS_SENTINELS', 'DATA06_REDIS_SENTINEL_MASTER',
+                                                'DATA01_TEST_OUTPUT'})
+            for group in ('DATA01', 'DATA04', 'DATA09'):
+                self.assertEqual(os.environ[group + '_TEST_REDIS_URL'], 'redis://127.0.0.1:6379')
+            self.assertEqual(os.environ['DATA01_TEST_SIX_MINUTES'], '1')
+
+    def test_redis_worker_failure_stops_remaining_checks(self):
+        cases = MagicMock()
+        cases.__iter__.return_value = [unittest.FunctionTestCase(lambda: None)] * 2
+        with patch.object(sys, 'argv', ['data_checks.py', 'redis']), patch.object(sys, 'path', sys.path.copy()), \
+                patch.object(data_checks, 'prepare_redis'), \
+                patch.object(unittest.defaultTestLoader, 'loadTestsFromName', return_value=cases), \
+                patch('data_checks.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'fixture')) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                data_checks.main()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-2], 'redis-worker')
+            self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_pipeline_offline_selection(self):
+        for targets in ({'spark'}, {'spark-decision'}, {'live-spark-decision'}, {'data-pipeline'},
+                        {'redis-consumer'}, {'spark', 'day-close', 'redis-consumer', 'ml'}):
+            with self.subTest(targets=targets), patch('checks.python') as invoke, \
+                    patch('checks.subprocess.run') as run:
+                checks.run_suites(targets)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][-2:], [checks.CI / 'dispatcher/data_checks.py', 'offline'])
+                self.assertTrue(run.call_args.kwargs['check'])
+                modules = [c.args[-1] for c in invoke.call_args_list]
+                self.assertEqual('infra.test.day_close_boundary_test' in modules, 'day-close' in targets)
+                self.assertEqual('infra.test.redis_lag_test' in modules, 'redis-consumer' in targets)
+
+    def test_airflow_offline_checks_once_before_builds(self):
+        for targets in ({'airflow'}, {'airflow-task'}, {'day-close'}, {'airflow', 'airflow-task'},
+                        {'ml'}, {'ml', 'airflow'}, {'frontend'}):
+            with self.subTest(targets=targets), patch('checks.python'), \
+                    patch('checks.subprocess.run') as run, patch.dict(os.environ, CD_APPLY_ENABLED='true'):
+                checks.run_suites(targets)
+                if 'ml' in targets or 'frontend' in targets:
+                    run.assert_not_called()
+                else:
+                    self.assertEqual(sum(c.args[0][-1] == '--airflow-only' for c in run.call_args_list), 1)
+                    run.assert_called_with(['sh', checks.CI / 'ml/run-tests.sh', '--airflow-only'],
+                                           check=True, env=checks.test_environment())
+                    self.assertNotIn('CD_APPLY_ENABLED', run.call_args.kwargs['env'])
+
+    def test_live_cd_settings_do_not_select_offline_test_mode(self):
+        with patch.dict(os.environ, CD_GITOPS_ENABLED='true', CD_APPLY_ENABLED='true',
+                        REDEPLOY_SERVICE='frontend', PYTHONPATH='fixture'), \
+                patch('checks.subprocess.run') as run:
+            checks.python('-m', 'unittest', 'discover')
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['PYTHONPATH'], 'fixture')
+            self.assertFalse(set(env) & {'CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED', 'REDEPLOY_SERVICE'})
+            self.assertEqual(os.environ['CD_GITOPS_ENABLED'], 'true')
+            checks.python('verify.py')
+            self.assertIsNone(run.call_args.kwargs['env'])
+
     def test_all_control_files_are_bound_to_the_trusted_job_review(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)), \
                 patch.dict(os.environ, CD_ARGOCD_REVIEWED_SHA256=''), \
@@ -84,6 +236,55 @@ class PlanTools(unittest.TestCase):
                 entry.write_bytes(original.replace(before, after, 1))
                 with self.assertRaisesRegex(ValueError, 'Unsafe'):
                     ci.validate_cutover(checkout)
+
+    def test_gitops_and_deploy_credential_bindings(self):
+        ci_job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
+        deploy = (HERE.parent / 'argocd/Jenkinsfile').read_text(encoding='utf8')
+        review = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        for job, action in ((ci_job, 'read-main'), (review, 'read-review')):
+            self.assertIn("string(credentialsId: 'team5-gitops-main-read-https', variable: 'GITOPS_READ_TOKEN')", job)
+            self.assertIn(f"dispatcher/ci.py {action}'", job)
+            self.assertNotIn('$GITOPS_READ_TOKEN', job)
+        self.assertLess(ci_job.index("if (!trusted)"), ci_job.index("ci.py read-main"))
+        for binding in ("sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh'",
+                        "file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS'",
+                        "string(credentialsId: 'team5-gitops-main-write', variable: 'GITOPS_TOKEN'"):
+            self.assertNotIn(binding.split("'")[1], ci_job)
+            for job in (deploy, review):
+                self.assertEqual(job.count(binding), 1)
+                self.assertLess(job.index('ci.py check-controls'), job.index(binding))
+
+    def test_private_gitops_reads_are_scoped_and_redacted(self):
+        token = 'offline-fixture-only'
+        with patch.dict(os.environ, GIT_TRACE='1', GITOPS_TOKEN='unrelated'), patch('ci.subprocess.run') as run:
+            os.environ.pop('GITOPS_READ_TOKEN', None)
+            with self.assertRaisesRegex(ValueError, 'credential'):
+                ci.fetch_gitops('read-main')
+            run.assert_not_called()
+            for action in ('read-main', 'read-review'):
+                os.environ['GITOPS_READ_TOKEN'] = token
+                run.return_value.returncode = 0
+                with patch.object(sys, 'argv', ['ci.py', action]):
+                    ci.main()
+                cmd, args = run.call_args.args[0], run.call_args.kwargs
+                self.assertNotIn(token, str(cmd))
+                self.assertNotIn('GITOPS_READ_TOKEN', os.environ)
+                self.assertEqual(args['env']['GITOPS_READ_TOKEN'], token)
+                self.assertFalse(set(args['env']) & {'GIT_TRACE', 'GITOPS_TOKEN'})
+                self.assertTrue(args['capture_output'])
+                self.assertIn('http.followRedirects=false', cmd)
+                self.assertIn(ci.GITOPS_URL, cmd)
+                if action == 'read-main':
+                    self.assertEqual(cmd[-3:], ['main', ci.GITOPS_URL, '.ci-gitops'])
+                else:
+                    self.assertEqual(cmd[-2:], ['+refs/heads/main:refs/remotes/origin/main',
+                                                '+refs/heads/config-review:refs/remotes/origin/config-review'])
+            run.return_value.returncode = 128
+            run.return_value.stderr = token.encode()
+            os.environ['GITOPS_READ_TOKEN'] = token
+            with self.assertRaisesRegex(ValueError, 'GitOps read failed') as error:
+                ci.fetch_gitops('read-main')
+            self.assertNotIn(token, str(error.exception))
 
     def test_client_checksum_before_execution(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'platform', 'linux'), \
@@ -487,25 +688,12 @@ class Plans(unittest.TestCase):
         with self.assertRaises(yaml.YAMLError):
             validate_files([str(bad)])
 
-    def test_cd_jobs_bind_registered_ssh_credentials(self):
-        bindings = (
-            "sshUserPrivateKey(credentialsId: 'argocd-deploy-ssh', usernameVariable: 'ARGO_SSH_USER', "
-            "keyFileVariable: 'ARGO_SSH_KEY')",
-            "file(credentialsId: 'argocd-deploy-known-hosts', variable: 'ARGO_SSH_HOST_KEYS')",
-        )
-        for job in ('argocd/Jenkinsfile', 'argocd/config-review/Jenkinsfile'):
-            with self.subTest(job=job):
-                script = ' '.join((HERE.parent / job).read_text(encoding='utf8').split())
-                self.assertEqual(script.count("credentialsId: 'argocd-"), len(bindings))
-                for binding in bindings:
-                    self.assertEqual(script.count(binding), 1)
-
     def test_single_poller_and_no_deployment_access(self):
         for job in ('frontend', 'backend', 'ml', 'dispatcher'):
             text = (HERE.parent / job / 'Jenkinsfile').read_text(encoding='utf8')
             self.assertEqual(text.count('pollSCM('), int(job == 'dispatcher'))
             self.assertNotIn('deploy-image.sh', text)
-            self.assertNotIn('argocd-', text)
+            self.assertNotIn('argocd-deploy', text)
             self.assertEqual('dockerhub-push' in text, job == 'dispatcher')
         self.assertEqual(text.count('checkout scm'), 1)
         self.assertEqual(text.count('checks.py --install-kubectl'), 1)
@@ -541,8 +729,56 @@ esac
 """
 
 
+class RedisImageTests(unittest.TestCase):
+    def test_redis_isolation_cleanup_and_exit_status(self):
+        smoke = (HERE / 'smoke.sh').read_text(encoding='utf8')
+        self.assertIn('sh "$(dirname "$0")/redis-tests.sh" "$id"', smoke)
+        shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
+        for stage, expected in [('success', 0), ('start', 7), ('identity', 1), ('suite', 8)]:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'data-pipeline/tests').mkdir(parents=True)
+                runner = root / 'infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py'
+                runner.parent.mkdir(parents=True)
+                runner.touch()
+                fake = root / 'docker'
+                fake.write_text("""#!/bin/sh
+echo "$@" >> trace
+case "$1" in
+    create) echo disposable ;;
+    start) if [ "$STAGE" = start ]; then exit 7; fi ;;
+    exec)
+        case "$*" in
+            *ping) echo PONG ;;
+            *info*) if [ "$STAGE" != identity ]; then echo "run_id:$SHA"; fi ;;
+        esac ;;
+    run) cat >/dev/null; if [ "$STAGE" = suite ]; then exit 8; fi ;;
+    rm) exit 0 ;;
+    *) exit 90 ;;
+esac
+""", encoding='utf8', newline='\n')
+                fake.chmod(0o700)
+                (root / 'redis-tests.sh').write_text((HERE / 'redis-tests.sh').read_text(encoding='utf8'),
+                                                     encoding='utf8', newline='\n')
+                result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
+                                         'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
+                                         'sh redis-tests.sh candidate-id'], cwd=root, timeout=45,
+                                        env=dict(os.environ, STAGE=stage, SHA=SHA), capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                trace = (root / 'trace').read_text()
+                self.assertIn('create --network none --tmpfs /data redis@sha256:', trace)
+                self.assertIn('--bind 127.0.0.1', trace)
+                self.assertTrue(trace.rstrip().endswith('rm -fv disposable'))
+                if stage in ('success', 'suite'):
+                    self.assertIn('--network container:disposable', trace)
+                    self.assertIn('CI_DISPOSABLE_REDIS_ID=' + SHA, trace)
+                    self.assertIn('--entrypoint sh candidate-id', trace)
+                else:
+                    self.assertNotIn('run --rm', trace)
+
+
 class PublishTests(unittest.TestCase):
-    def attempt(self, mode, tag=None, *, tested="tested", check=False):
+    def attempt(self, mode, tag=None, *, tested="tested", check=False, digest=DIGEST):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             fake = root / 'docker'
@@ -553,7 +789,7 @@ class PublishTests(unittest.TestCase):
             result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
                                       'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
                                       'sh publish.sh "$TAG" "$SHA" "$TESTED" ' + ('--check-only' if check else '')], cwd=root,
-                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=DIGEST, TESTED=tested,
+                                    env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=digest, TESTED=tested,
                                              DOCKERHUB_USERNAME='fixture', DOCKERHUB_TOKEN='dummy',
                                              TAG=tag or f'{ci.REPO}:web-sha-{SHA[:7]}'),
                                     capture_output=True, text=True)
@@ -599,9 +835,75 @@ class PublishTests(unittest.TestCase):
         pod = yaml.safe_load((HERE / 'batch-agent.yaml').read_bytes())['spec']
         self.assertFalse(pod['automountServiceAccountToken'])
         self.assertEqual([v['name'] for v in pod['volumes']], ['docker-data'])
-        self.assertIn('emptyDir', pod['volumes'][0])
+        self.assertEqual(pod['volumes'][0], {
+            'name': 'docker-data',
+            'persistentVolumeClaim': {'claimName': 'team5-jenkins-build'},
+        })
         self.assertIn("pods[kind]", job)
         self.assertEqual(job.count("'dispatcher/batch-agent'"), 2)
+
+    def test_batch_storage_binding(self):
+        pv, pvc = yaml.safe_load_all((HERE / 'build-storage.yaml').read_bytes())
+        pod = yaml.safe_load((HERE / 'batch-agent.yaml').read_bytes())['spec']
+        self.assertEqual([pv['kind'], pvc['kind']], ['PersistentVolume', 'PersistentVolumeClaim'])
+        claim = pod['volumes'][0]['persistentVolumeClaim']['claimName']
+        self.assertEqual(pvc['metadata'], {'namespace': 'ci-cd', 'name': claim})
+        self.assertEqual(pv['spec']['claimRef'], pvc['metadata'])
+        self.assertEqual(pvc['spec']['volumeName'], pv['metadata']['name'])
+        for spec in (pv['spec'], pvc['spec']):
+            self.assertEqual(spec['storageClassName'], '')
+            self.assertEqual(spec['volumeMode'], 'Filesystem')
+            self.assertEqual(spec['accessModes'], ['ReadWriteOnce'])
+        self.assertEqual(pv['spec']['capacity'], {'storage': '50Gi'})
+        self.assertEqual(pvc['spec']['resources']['requests'], pv['spec']['capacity'])
+        self.assertEqual(pv['spec']['persistentVolumeReclaimPolicy'], 'Retain')
+        self.assertEqual(pv['spec']['local']['path'], '/mnt/jenkins-build/docker-data')
+        terms = pv['spec']['nodeAffinity']['required']['nodeSelectorTerms']
+        self.assertEqual(terms, [{'matchExpressions': [
+            {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['k8s-04']},
+        ]}])
+        docker = next(c for c in pod['containers'] if c['name'] == 'docker')
+        self.assertEqual(docker['volumeMounts'], [{'name': 'docker-data', 'mountPath': '/var/lib/docker'}])
+        self.assertFalse(any(c.get('volumeMounts') for c in pod['containers'] if c['name'] != 'docker'))
+        start = docker['args'][0]
+        self.assertLess(start.index('exit 1'), start.index('exec dockerd-entrypoint.sh'))
+        self.assertIn('/var/lib/docker/.team5-jenkins-build', start)
+        self.assertIn('disableConcurrentBuilds()', (HERE / 'Jenkinsfile').read_text(encoding='utf-8'))
+
+    def test_full_batch_receipts_and_success_ledger(self):
+        paths = {'infra/srcs/kubernetes/feedback/deployment.yaml'}
+        plan = detect_changes.plan([], detect_changes.load_rules(), full=True, present=paths)
+        plan.update(head=SHA, base='b' * 40)
+        with patch.object(subprocess, 'check_output', return_value=SHA), \
+                patch.object(detect_changes, 'detect', return_value=plan):
+            plan = ci.prepare(ci.ROOT, plan['base'], SHA, full=True)
+        self.assertEqual(set(plan['tags']), ci.PIPELINES)
+        for tag in plan['tags'].values():
+            result, commands = self.attempt('missing', tag, check=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(commands, ['image', 'image'])
+        receipts = {}
+        for job, tag in plan['tags'].items():
+            digest = 'sha256:' + hashlib.sha256(tag.encode()).hexdigest()
+            result, commands = self.attempt('missing', tag, digest=digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(commands.count('push'), 1)
+            self.assertEqual(result.stdout.strip(), digest)
+            receipts[job] = result.stdout.strip()
+        with self.assertRaises(ValueError):
+            ci.candidate(plan, receipts, False)
+        with self.assertRaises(ValueError):
+            ci.candidate(plan, dict(list(receipts.items())[:-1]), True)
+        candidate = ci.candidate(plan, receipts, True)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            success.update(root, 'ci', 1, success.published(candidate))
+            records = success.read(root / 'success.json', 'ci')['services']
+            self.assertIn('feedback-bronze-1216', records)
+            for job, role in plan['ci']['builds'].items():
+                for target in plan['cd_candidates']['images'][role]:
+                    self.assertEqual(records[target]['digest'], receipts[job])
+                    self.assertEqual(records[target]['commit'], SHA)
 
     def test_dedicated_worker_tag(self):
         result, commands = self.attempt('missing', f'{ci.REPO}:conversion-worker-sha-{SHA[:7]}')

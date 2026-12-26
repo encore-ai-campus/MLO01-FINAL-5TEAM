@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,8 @@ class ConfigReview(unittest.TestCase):
             plan, binding = review.approval.load_request(self.root)
             self.assertEqual(list(plan["applications"]), ["frontend"])
             self.assertNotIn("TIMEOUT", str(plan))
-            receipt = dict(binding, decision="approve", user_id=12345678901234567, guild_id=42, channel_id=43, build="17")
+            receipt = dict(binding, decision="approve", user_id=12345678901234567, guild_id=42, channel_id=43,
+                           build="17", time=datetime.now(timezone.utc).isoformat())
             for change in ({"decision": "reject"}, {"decision": "expired"}, {"user_id": 2}, {"channel_id": 1},
                            {"plan_sha256": "bad"}, {"build": "16"}, {}):
                 (self.root/"discord-approval.json").write_text(json.dumps(receipt | change))
@@ -98,7 +100,7 @@ class ConfigReview(unittest.TestCase):
     def test_job_approval_before_write(self):
         job = (ARGO/"config-review/Jenkinsfile").read_text(encoding="utf8")
         self.assertIn("CD_CONFIG_APPLY_ENABLED", job)
-        for token in ("sshUserPrivateKey(", "file(credentialsId:", "main-write", "config_release.py"):
+        for token in ("argocd-deploy", "main-write", "config_release.py"):
             self.assertLess(job.index("config_review.py verify"), job.index(token))
         for token in ("git push", "kubectl apply", "rollout.py"):
             self.assertNotIn(token, job)

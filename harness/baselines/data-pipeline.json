@@ -1,0 +1,1196 @@
+{
+ "data06/benchmark.py|PLR0913|measure": [
+  6
+ ],
+ "data06/benchmark.py|PLR1702|measure": [
+  4
+ ],
+ "data06/benchmark_refined.py|PLR0912|Workload.workers": [
+  10
+ ],
+ "data06/benchmark_refined.py|PLR0913|Workload.__init__": [
+  20
+ ],
+ "data06/benchmark_refined.py|PLR0913|Workload.wait": [
+  6
+ ],
+ "data06/benchmark_refined.py|PLR1702|Workload.publish": [
+  5,
+  5,
+  5,
+  4,
+  4
+ ],
+ "data06/benchmark_s3_concurrent.py|PLR1702|latency_breakdown": [
+  4
+ ],
+ "data06/benchmark_s3_concurrent.py|PLR1702|measure": [
+  6,
+  5
+ ],
+ "data06/bootstrap_redis.py|PLR0913|publish_seed_interest": [
+  6
+ ],
+ "data06/checkpoint_paths.py|PLR0912|checkpoint_location": [
+  9
+ ],
+ "data06/compare_data03_day.py|C901|compare_case": [
+  12
+ ],
+ "data06/compare_data03_day.py|C901|run": [
+  18
+ ],
+ "data06/compare_data03_day.py|C901|write_pm_evidence": [
+  13
+ ],
+ "data06/compare_data03_day.py|PLR0912|run": [
+  17
+ ],
+ "data06/compare_data03_day.py|PLR0912|write_pm_evidence": [
+  13
+ ],
+ "data06/compare_data03_day.py|PLR0913|compare_case": [
+  11
+ ],
+ "data06/compare_data03_day.py|PLR0913|cross_key_probe": [
+  13
+ ],
+ "data06/compare_data03_day.py|PLR0913|run": [
+  19
+ ],
+ "data06/compare_data03_day.py|PLR0915|run": [
+  84
+ ],
+ "data06/compare_data03_day.py|PLR0915|write_pm_evidence": [
+  51
+ ],
+ "data06/compare_data03_day.py|PLR1702|resume_interrupted": [
+  4
+ ],
+ "data06/compare_data03_day.py|PLR1702|run": [
+  4
+ ],
+ "data06/dashboard.py|C901|status": [
+  11
+ ],
+ "data06/dashboard.py|PLR0912|read_progress": [
+  9
+ ],
+ "data06/dashboard.py|PLR0912|status": [
+  10
+ ],
+ "data06/dashboard.py|PLR1702|read_progress": [
+  5,
+  4
+ ],
+ "data06/dashboard.py|PLR1702|recent_actions": [
+  4,
+  4,
+  4
+ ],
+ "data06/dashboard.py|PLR1702|status": [
+  5,
+  5
+ ],
+ "data06/delta_contract.py|PLR1702|batch_replay_time": [
+  4
+ ],
+ "data06/feature_history.py|C901|write_history": [
+  22
+ ],
+ "data06/feature_history.py|PLR0912|write_history": [
+  20
+ ],
+ "data06/feature_history.py|PLR0913|advance": [
+  6
+ ],
+ "data06/feature_history.py|PLR0913|write_history": [
+  8
+ ],
+ "data06/feature_history.py|PLR0915|write_history": [
+  68
+ ],
+ "data06/feature_history.py|PLR1702|write_history": [
+  4,
+  4
+ ],
+ "data06/feedback_storage.py|PLR0912|pin_feedback_storage": [
+  9
+ ],
+ "data06/migrate_feedback.py|C901|migrate_snapshot": [
+  13
+ ],
+ "data06/migrate_feedback.py|PLR0912|migrate_snapshot": [
+  15
+ ],
+ "data06/migrate_feedback.py|PLR0915|migrate_snapshot": [
+  51
+ ],
+ "data06/migrate_feedback.py|PLR1702|migrate_snapshot": [
+  5,
+  4
+ ],
+ "data06/migrate_session_feature.py|C901|snapshots": [
+  11
+ ],
+ "data06/migrate_session_feature.py|PLR0912|snapshots": [
+  10
+ ],
+ "data06/migrate_session_feature.py|PLR1702|snapshots": [
+  4,
+  4,
+  4
+ ],
+ "data06/online_features/__init__.py|C901|read_session_features": [
+  13
+ ],
+ "data06/online_features/__init__.py|PLR0912|read_session_features": [
+  12
+ ],
+ "data06/online_features/__init__.py|PLR0913|read_session_features": [
+  7
+ ],
+ "data06/online_features/__init__.py|PLR1702|read_session_features": [
+  4
+ ],
+ "data06/online_features/daily_interest.py|C901|_publish": [
+  14
+ ],
+ "data06/online_features/daily_interest.py|PLR0912|_publish": [
+  14
+ ],
+ "data06/online_features/daily_interest.py|PLR0913|_publish": [
+  8
+ ],
+ "data06/online_features/daily_interest.py|PLR0913|publish": [
+  8
+ ],
+ "data06/online_features/daily_interest.py|PLR0913|publish_for_recovery": [
+  8
+ ],
+ "data06/online_features/daily_interest.py|PLR1702|_publish": [
+  6
+ ],
+ "data06/online_features/daily_interest.py|PLR1702|main": [
+  4
+ ],
+ "data06/online_features/daily_interest.py|PLR1702|prune_generations": [
+  4,
+  4
+ ],
+ "data06/online_features/interest_storage.py|PLR1702|encode_items": [
+  4
+ ],
+ "data06/prediction_outcomes.py|C901|build": [
+  12
+ ],
+ "data06/prediction_outcomes.py|PLR0912|build": [
+  10
+ ],
+ "data06/prediction_outcomes.py|PLR0912|label_group": [
+  10
+ ],
+ "data06/profile_decision_log.py|C901|profile": [
+  15
+ ],
+ "data06/profile_decision_log.py|C901|profile_shuffle_and_state": [
+  11
+ ],
+ "data06/profile_decision_log.py|PLR0912|profile": [
+  14
+ ],
+ "data06/profile_decision_log.py|PLR0912|profile_shuffle_and_state": [
+  10
+ ],
+ "data06/profile_decision_log.py|PLR1702|profile": [
+  4
+ ],
+ "data06/recent_actions.py|PLR0913|advance_actions": [
+  6
+ ],
+ "data06/recover_redis.py|C901|restore": [
+  21
+ ],
+ "data06/recover_redis.py|PLR0912|restore": [
+  21
+ ],
+ "data06/recover_redis.py|PLR0913|restore_serving_keys": [
+  6
+ ],
+ "data06/recover_redis.py|PLR0915|restore": [
+  90
+ ],
+ "data06/recovery_fixtures.py|PLR0913|replay_event": [
+  6
+ ],
+ "data06/redis_connection.py|PLR0912|connect_redis": [
+  9
+ ],
+ "data06/redis_kafka.py|C901|apply_replay_groups": [
+  25
+ ],
+ "data06/redis_kafka.py|C901|apply_replay_groups.measured": [
+  16
+ ],
+ "data06/redis_kafka.py|C901|poll_records": [
+  20
+ ],
+ "data06/redis_kafka.py|PLR0912|apply_replay_groups.measured": [
+  11
+ ],
+ "data06/redis_kafka.py|PLR0912|poll_records": [
+  13
+ ],
+ "data06/redis_kafka.py|PLR0913|apply_replay_groups": [
+  8
+ ],
+ "data06/redis_kafka.py|PLR0913|poll_records": [
+  6
+ ],
+ "data06/redis_kafka.py|PLR0915|apply_replay_groups": [
+  72
+ ],
+ "data06/redis_kafka.py|PLR0915|poll_records": [
+  75
+ ],
+ "data06/redis_kafka.py|PLR1702|apply_replay_groups.measured": [
+  5,
+  4,
+  4
+ ],
+ "data06/redis_kafka.py|PLR1702|poll_records": [
+  4,
+  4
+ ],
+ "data06/redis_recovery_ready.py|C901|compare": [
+  15
+ ],
+ "data06/redis_recovery_ready.py|C901|main": [
+  12
+ ],
+ "data06/redis_recovery_ready.py|C901|validate_manifest": [
+  13
+ ],
+ "data06/redis_recovery_ready.py|PLR0912|compare": [
+  15
+ ],
+ "data06/redis_recovery_ready.py|PLR0912|main": [
+  12
+ ],
+ "data06/redis_recovery_ready.py|PLR0912|validate_manifest": [
+  12
+ ],
+ "data06/redis_recovery_ready.py|PLR1702|compare": [
+  4
+ ],
+ "data06/redis_recovery_ready.py|PLR1702|main": [
+  5,
+  5,
+  4
+ ],
+ "data06/redis_recovery_ready.py|PLR1702|run_after_redis_recovery": [
+  4
+ ],
+ "data06/refined.py|C901|apply_recent_actions": [
+  11
+ ],
+ "data06/refined.py|C901|decision_worker": [
+  13
+ ],
+ "data06/refined.py|C901|delta_merge": [
+  13
+ ],
+ "data06/refined.py|C901|main": [
+  26
+ ],
+ "data06/refined.py|C901|publish_decisions": [
+  12
+ ],
+ "data06/refined.py|C901|redis_worker": [
+  17
+ ],
+ "data06/refined.py|C901|redis_worker.process": [
+  16
+ ],
+ "data06/refined.py|C901|rejection_reason": [
+  26
+ ],
+ "data06/refined.py|C901|run_query": [
+  11
+ ],
+ "data06/refined.py|C901|spark_decision_worker": [
+  17
+ ],
+ "data06/refined.py|PLR0912|apply_recent_actions": [
+  11
+ ],
+ "data06/refined.py|PLR0912|delta_merge": [
+  13
+ ],
+ "data06/refined.py|PLR0912|main": [
+  26
+ ],
+ "data06/refined.py|PLR0912|next_user_state": [
+  9
+ ],
+ "data06/refined.py|PLR0912|publish_decisions": [
+  10
+ ],
+ "data06/refined.py|PLR0912|redis_worker.process": [
+  15
+ ],
+ "data06/refined.py|PLR0912|rejection_reason": [
+  26
+ ],
+ "data06/refined.py|PLR0912|run_query": [
+  12
+ ],
+ "data06/refined.py|PLR0912|spark_decision_worker": [
+  12
+ ],
+ "data06/refined.py|PLR0913|apply_recent_actions": [
+  6
+ ],
+ "data06/refined.py|PLR0913|apply_redis_pipeline": [
+  6
+ ],
+ "data06/refined.py|PLR0913|cleanup_frontier": [
+  6
+ ],
+ "data06/refined.py|PLR0913|decision_message": [
+  8
+ ],
+ "data06/refined.py|PLR0913|kafka_stream": [
+  6
+ ],
+ "data06/refined.py|PLR0913|rejection_reason": [
+  6
+ ],
+ "data06/refined.py|PLR0915|apply_recent_actions": [
+  53
+ ],
+ "data06/refined.py|PLR0915|main": [
+  113
+ ],
+ "data06/refined.py|PLR0915|redis_worker": [
+  61
+ ],
+ "data06/refined.py|PLR0915|redis_worker.process": [
+  52
+ ],
+ "data06/refined.py|PLR0915|spark_decision_worker": [
+  65
+ ],
+ "data06/refined.py|PLR1702|decision_worker.process": [
+  4
+ ],
+ "data06/refined.py|PLR1702|redis_worker": [
+  5,
+  4,
+  4
+ ],
+ "data06/refined.py|PLR1702|run_query": [
+  5,
+  5
+ ],
+ "data06/report_data03_targets.py|PLR1702|main": [
+  4
+ ],
+ "data06/rewrite_storage_legacy.py|C901|rewrite": [
+  12
+ ],
+ "data06/rewrite_storage_legacy.py|PLR0912|rewrite": [
+  12
+ ],
+ "data06/run_cluster_check.py|C901|run_case": [
+  11
+ ],
+ "data06/run_cluster_check.py|PLR0912|run_case": [
+  14
+ ],
+ "data06/run_cluster_check.py|PLR0915|run_case": [
+  59
+ ],
+ "data06/run_cluster_check.py|PLR1702|run_case": [
+  7,
+  4,
+  4
+ ],
+ "data06/run_direct_day_check.py|C901|run": [
+  16
+ ],
+ "data06/run_direct_day_check.py|PLR0912|run": [
+  15
+ ],
+ "data06/run_direct_day_check.py|PLR0913|run": [
+  6
+ ],
+ "data06/run_direct_day_check.py|PLR0913|wait_offsets": [
+  6
+ ],
+ "data06/run_direct_day_check.py|PLR0915|run": [
+  99
+ ],
+ "data06/run_direct_day_check.py|PLR1702|latency": [
+  6,
+  6
+ ],
+ "data06/run_load_failure_check.py|PLR0913|run": [
+  6
+ ],
+ "data06/session_outcomes.py|C901|build": [
+  11
+ ],
+ "data06/session_outcomes.py|PLR0912|build": [
+  10
+ ],
+ "data06/session_outcomes.py|PLR0912|outcomes_for_user": [
+  9
+ ],
+ "data06/session_outcomes.py|PLR0915|build": [
+  55
+ ],
+ "data06/spark_decision.py|C901|EventOwners.handleInputRows": [
+  15
+ ],
+ "data06/spark_decision.py|PLR0912|ActionDecisions.advance_seen_clock": [
+  9
+ ],
+ "data06/spark_decision.py|PLR0912|ActionDecisions.classify": [
+  9
+ ],
+ "data06/spark_decision.py|PLR0912|EventOwners.handleInputRows": [
+  14
+ ],
+ "data06/spark_decision.py|PLR0913|ActionDecisions.classify": [
+  7
+ ],
+ "data06/spark_decision.py|PLR0913|decision_metadata": [
+  8
+ ],
+ "data06/spark_decision.py|PLR0913|decisions": [
+  11
+ ],
+ "data06/spark_decision.py|PLR1702|ActionDecisions.advance_seen_clock": [
+  4
+ ],
+ "data06/spark_decision.py|PLR1702|EventOwners.handleInputRows": [
+  5,
+  4
+ ],
+ "data06/stream.py|C901|poll": [
+  14
+ ],
+ "data06/stream.py|PLR0912|poll.process": [
+  9
+ ],
+ "data06/stream.py|PLR0915|poll": [
+  59
+ ],
+ "data06/tool_kafka.py|C901|snapshot_records": [
+  12
+ ],
+ "data06/tool_kafka.py|PLR0912|snapshot_records": [
+  11
+ ],
+ "data06/tool_kafka.py|PLR0913|send_record": [
+  7
+ ],
+ "data06/tool_kafka.py|PLR1702|snapshot_records": [
+  4,
+  4
+ ],
+ "data06/verify.py|PLR0915|verify": [
+  58
+ ],
+ "data06/verify_data04_feature_contract.py|C901|parity": [
+  14
+ ],
+ "data06/verify_data04_feature_contract.py|PLR0912|parity": [
+  10
+ ],
+ "data06/verify_data04_feature_contract.py|PLR0913|parity.add": [
+  6
+ ],
+ "data06/verify_data04_feature_contract.py|PLR0915|parity": [
+  70
+ ],
+ "data06/verify_data06_recovery_contract.py|C901|main": [
+  26
+ ],
+ "data06/verify_data06_recovery_contract.py|PLR0912|main": [
+  10
+ ],
+ "data06/verify_data06_recovery_contract.py|PLR0913|main.web": [
+  6
+ ],
+ "data06/verify_data06_recovery_contract.py|PLR0915|main": [
+  274
+ ],
+ "data06/verify_data06_recovery_contract.py|PLR1702|main": [
+  4,
+  4,
+  4
+ ],
+ "data06/verify_decision_retention.py|PLR0913|verify.spark": [
+  6
+ ],
+ "data06/verify_decision_retention.py|PLR0915|verify": [
+  62
+ ],
+ "data06/verify_delta_contract.py|PLR0915|main": [
+  75
+ ],
+ "data06/verify_driver_replacement.py|PLR0915|verify_replacement": [
+  56
+ ],
+ "data06/verify_feedback.py|PLR0915|verify": [
+  54
+ ],
+ "data06/verify_full_day_trigger.py|PLR1702|delta_rows": [
+  5
+ ],
+ "data06/verify_online_features.py|PLR0915|main": [
+  70
+ ],
+ "data06/verify_online_features.py|PLR1702|main": [
+  4,
+  4
+ ],
+ "data06/verify_pr136_recovery.py|PLR0915|main": [
+  73
+ ],
+ "data06/verify_pr136_recovery.py|PLR1702|main": [
+  5
+ ],
+ "data06/verify_pr136_recovery.py|PLR1702|snapshot": [
+  4
+ ],
+ "data06/verify_recent_actions.py|PLR0915|verify": [
+  64
+ ],
+ "data06/verify_recovery.py|C901|verify": [
+  14
+ ],
+ "data06/verify_recovery.py|PLR0915|verify": [
+  103
+ ],
+ "data06/verify_redis_consumer.py|PLR0913|compare_decision_parallelism": [
+  9
+ ],
+ "data06/verify_redis_consumer.py|PLR0913|compare_task_state": [
+  8
+ ],
+ "data06/verify_redis_restart.py|C901|main": [
+  18
+ ],
+ "data06/verify_redis_restart.py|PLR0912|main": [
+  10
+ ],
+ "data06/verify_redis_restart.py|PLR0915|main": [
+  132
+ ],
+ "data06/verify_redis_sentinel.py|C901|main": [
+  12
+ ],
+ "data06/verify_redis_sentinel.py|PLR0912|main": [
+  12
+ ],
+ "data06/verify_redis_sentinel.py|PLR0915|main": [
+  83
+ ],
+ "data06/verify_redis_sentinel.py|PLR1702|main": [
+  4,
+  4
+ ],
+ "data06/verify_refined.py|C901|verify": [
+  15
+ ],
+ "data06/verify_refined.py|PLR0915|verify": [
+  121
+ ],
+ "data06/verify_refined.py|PLR1702|verify.first_refined_copies": [
+  5
+ ],
+ "data06/verify_replay_producer_retry.py|PLR0915|verify": [
+  62
+ ],
+ "data06/verify_revision_sync.py|C901|run_case": [
+  11
+ ],
+ "data06/verify_revision_sync.py|PLR0912|run_case": [
+  10
+ ],
+ "data06/verify_session_contract.py|C901|verify": [
+  11
+ ],
+ "data06/verify_session_contract.py|PLR0915|verify": [
+  94
+ ],
+ "data06/verify_session_write_failures.py|PLR0912|verify_case": [
+  13
+ ],
+ "data06/verify_session_write_failures.py|PLR0913|event": [
+  9
+ ],
+ "data06/verify_session_write_failures.py|PLR0913|worker.crash_after_redis": [
+  6
+ ],
+ "data06/verify_session_write_failures.py|PLR0915|verify_case": [
+  80
+ ],
+ "data06/verify_session_write_failures.py|PLR1702|verify_case": [
+  4,
+  4
+ ],
+ "data06/verify_vm_keyed_benchmark.py|C901|main": [
+  14
+ ],
+ "data06/verify_vm_keyed_benchmark.py|PLR0912|main": [
+  13
+ ],
+ "data06/verify_vm_keyed_benchmark.py|PLR0915|main": [
+  65
+ ],
+ "data06/verify_vm_keyed_benchmark.py|PLR1702|main": [
+  5,
+  4
+ ],
+ "data06/verify_wire_v2.py|C901|main": [
+  17
+ ],
+ "data06/verify_wire_v2.py|PLR0912|main": [
+  17
+ ],
+ "data06/verify_wire_v2.py|PLR0913|main.row": [
+  6
+ ],
+ "data06/verify_wire_v2.py|PLR0915|main": [
+  120
+ ],
+ "data06/verify_wire_v2.py|PLR1702|main": [
+  4,
+  4
+ ],
+ "data08/verify_catalog.py|PLR0915|verify": [
+  57
+ ],
+ "data09/bandit_counts.py|C901|aggregate": [
+  17
+ ],
+ "data09/bandit_counts.py|PLR0912|aggregate": [
+  16
+ ],
+ "data09/bandit_counts.py|PLR0913|delta_rows": [
+  6
+ ],
+ "data09/bandit_counts.py|PLR0913|demo_snapshots": [
+  6
+ ],
+ "data09/bandit_counts.py|PLR0913|periodic": [
+  9
+ ],
+ "data09/bandit_counts.py|PLR1702|periodic": [
+  4
+ ],
+ "data09/bootstrap_state.py|C901|offline_reference": [
+  13
+ ],
+ "data09/bootstrap_state.py|PLR0912|offline_reference": [
+  12
+ ],
+ "data09/bootstrap_state.py|PLR0913|batch_history": [
+  6
+ ],
+ "data09/bootstrap_state.py|PLR0913|offline_reference": [
+  6
+ ],
+ "data09/bootstrap_state.py|PLR1702|run": [
+  4
+ ],
+ "data09/boundary_evidence.py|PLR0912|main": [
+  10
+ ],
+ "data09/boundary_evidence.py|PLR0913|prove": [
+  9
+ ],
+ "data09/boundary_evidence.py|PLR1702|main": [
+  5,
+  4,
+  4
+ ],
+ "data09/compare_exploration.py|PLR0912|compare": [
+  9
+ ],
+ "data09/daily_quality.py|PLR0912|run": [
+  12
+ ],
+ "data09/daily_quality.py|PLR0915|run": [
+  66
+ ],
+ "data09/daily_quality_batch.py|PLR0915|main": [
+  57
+ ],
+ "data09/exploration_collector.py|PLR0913|FeedbackSource.__init__": [
+  6
+ ],
+ "data09/fallback_popularity.py|C901|build": [
+  19
+ ],
+ "data09/fallback_popularity.py|PLR0912|build": [
+  19
+ ],
+ "data09/fallback_popularity.py|PLR0913|build": [
+  11
+ ],
+ "data09/online_commit.py|PLR1702|publish_online": [
+  4
+ ],
+ "data09/publication_batch/batch_runner.py|C901|main": [
+  12
+ ],
+ "data09/publication_batch/batch_runner.py|C901|prepare_staged_files": [
+  12
+ ],
+ "data09/publication_batch/batch_runner.py|PLR0912|main": [
+  11
+ ],
+ "data09/publication_batch/batch_runner.py|PLR0915|main": [
+  59
+ ],
+ "data09/publication_batch/start_publication.py|C901|main": [
+  14
+ ],
+ "data09/publication_batch/start_publication.py|PLR0912|main": [
+  13
+ ],
+ "data09/publication_batch/start_publication.py|PLR0915|main": [
+  64
+ ],
+ "data09/publish_fallback_popularity.py|C901|verify_list": [
+  16
+ ],
+ "data09/publish_fallback_popularity.py|PLR0912|publish": [
+  9
+ ],
+ "data09/publish_fallback_popularity.py|PLR0912|verify_list": [
+  15
+ ],
+ "data09/recommendation_metrics.py|C901|demo_ctr": [
+  16
+ ],
+ "data09/recommendation_metrics.py|C901|future_view_metrics": [
+  30
+ ],
+ "data09/recommendation_metrics.py|PLR0912|demo_ctr": [
+  15
+ ],
+ "data09/recommendation_metrics.py|PLR0912|future_view_metrics": [
+  29
+ ],
+ "data09/recommendation_metrics.py|PLR0913|future_view_metrics": [
+  6
+ ],
+ "data09/recommendation_metrics.py|PLR0915|demo_ctr": [
+  59
+ ],
+ "data09/recommendation_metrics.py|PLR0915|future_view_metrics": [
+  107
+ ],
+ "data09/recommendation_metrics.py|PLR1702|future_view_metrics": [
+  4,
+  4,
+  4
+ ],
+ "data09/run.py|PLR0912|inputs": [
+  9
+ ],
+ "data09/verify_daily_republish.py|PLR1702|invoke": [
+  4
+ ],
+ "data09/verify_fallback_popularity.py|PLR0915|main": [
+  58
+ ],
+ "data09/verify_fallback_publication.py|C901|verify": [
+  15
+ ],
+ "data09/verify_fallback_publication.py|PLR0912|verify": [
+  11
+ ],
+ "data09/verify_fallback_publication.py|PLR0915|verify": [
+  70
+ ],
+ "experiments/day_trial_recovery/reliable_day_producer.py|PLR0912|snapshot": [
+  9
+ ],
+ "experiments/day_trial_recovery/reliable_day_producer.py|PLR1702|snapshot": [
+  5,
+  4,
+  4
+ ],
+ "experiments/day_trial_recovery/runner.py|PLR1702|wait_rows": [
+  4
+ ],
+ "experiments/day_trial_recovery/verify_full_day_trigger.py|PLR1702|delta_rows": [
+  5
+ ],
+ "experiments/integration_request_redis.py|PLR1702|run": [
+  4,
+  4
+ ],
+ "experiments/measure_redis_memory_budget.py|C901|main": [
+  15
+ ],
+ "experiments/measure_redis_memory_budget.py|PLR0912|main": [
+  14
+ ],
+ "experiments/measure_redis_memory_budget.py|PLR0915|main": [
+  59
+ ],
+ "experiments/verify_compressed_state_recovery.py|PLR0913|event": [
+  8
+ ],
+ "experiments/verify_prediction_outcomes_contract.py|PLR0915|main": [
+  55
+ ],
+ "experiments/verify_redis_contract.py|C901|run": [
+  12
+ ],
+ "experiments/verify_redis_contract.py|PLR0915|run": [
+  74
+ ],
+ "experiments/week3_wbs_exports.py|C901|ranking_exports": [
+  19
+ ],
+ "experiments/week3_wbs_exports.py|PLR0912|ranking_exports": [
+  9
+ ],
+ "experiments/week3_wbs_exports.py|PLR0915|ranking_exports": [
+  77
+ ],
+ "experiments/week3_wbs_exports.py|PLR1702|ranking_exports": [
+  4
+ ],
+ "reco/cf.py|C901|_fit_histories": [
+  12
+ ],
+ "reco/cf.py|PLR0912|_fit_histories": [
+  11
+ ],
+ "reco/convert_parquet.py|PLR1702|convert": [
+  4,
+  4
+ ],
+ "reco/core.py|C901|generate": [
+  24
+ ],
+ "reco/core.py|PLR0912|generate": [
+  23
+ ],
+ "reco/core.py|PLR0913|generate": [
+  8
+ ],
+ "reco/core.py|PLR0915|generate": [
+  64
+ ],
+ "reco/cumulative.py|C901|build": [
+  14
+ ],
+ "reco/cumulative.py|C901|ingest": [
+  13
+ ],
+ "reco/cumulative.py|PLR0912|build": [
+  15
+ ],
+ "reco/cumulative.py|PLR0912|ingest": [
+  13
+ ],
+ "reco/cumulative.py|PLR0915|build": [
+  88
+ ],
+ "reco/cumulative.py|PLR0915|ingest": [
+  55
+ ],
+ "reco/cumulative.py|PLR1702|ingest": [
+  6,
+  6,
+  5,
+  5,
+  5,
+  5,
+  5
+ ],
+ "reco/data.py|PLR0912|sample": [
+  9
+ ],
+ "reco/data.py|PLR0915|sample": [
+  60
+ ],
+ "reco/data.py|PLR1702|sample": [
+  4
+ ],
+ "reco/evaluate_cumulative.py|C901|run": [
+  13
+ ],
+ "reco/evaluate_cumulative.py|PLR0912|run": [
+  14
+ ],
+ "reco/evaluate_cumulative.py|PLR0913|replay_month": [
+  9
+ ],
+ "reco/evaluate_cumulative.py|PLR0915|run": [
+  71
+ ],
+ "reco/evaluate_cumulative.py|PLR1702|run": [
+  5
+ ],
+ "reco/kafka_replay.py|C901|DurableReplaySink.__init__": [
+  13
+ ],
+ "reco/kafka_replay.py|C901|DurableReplaySink.flush": [
+  14
+ ],
+ "reco/kafka_replay.py|PLR0912|DurableReplaySink.__init__": [
+  12
+ ],
+ "reco/kafka_replay.py|PLR0912|DurableReplaySink.flush": [
+  11
+ ],
+ "reco/kafka_replay.py|PLR1702|DurableReplaySink._read_progress": [
+  4
+ ],
+ "reco/kafka_replay.py|PLR1702|DurableReplaySink.flush": [
+  6,
+  5,
+  4,
+  4,
+  4
+ ],
+ "reco/performance_monitor.py|C901|assess": [
+  11
+ ],
+ "reco/performance_monitor.py|PLR0912|assess": [
+  11
+ ],
+ "reco/pipeline.py|C901|query_plan": [
+  11
+ ],
+ "reco/pipeline.py|C901|train": [
+  12
+ ],
+ "reco/pipeline.py|PLR0912|query_plan": [
+  10
+ ],
+ "reco/pipeline.py|PLR0912|train": [
+  11
+ ],
+ "reco/pipeline.py|PLR0912|validate_config": [
+  9
+ ],
+ "reco/pipeline.py|PLR0913|replay": [
+  7
+ ],
+ "reco/pipeline.py|PLR0915|train": [
+  91
+ ],
+ "reco/pipeline.py|PLR1702|query_plan": [
+  4,
+  4,
+  4
+ ],
+ "reco/prediction_labels.py|C901|marked_late_visits": [
+  11
+ ],
+ "reco/prediction_labels.py|PLR0912|classify": [
+  9
+ ],
+ "reco/prediction_labels.py|PLR0912|marked_late_visits": [
+  10
+ ],
+ "reco/prior_interest.py|PLR0913|supplement_prior_interest": [
+  6
+ ],
+ "reco/rename_common_parquet_columns.py|PLR1702|migrate": [
+  4
+ ],
+ "reco/replay_boundaries.py|PLR0913|record_boundary": [
+  7
+ ],
+ "reco/replay_control.py|PLR1702|main": [
+  4
+ ],
+ "reco/replay_parquet.py|C901|replay": [
+  31
+ ],
+ "reco/replay_parquet.py|C901|replay_to_kafka": [
+  18
+ ],
+ "reco/replay_parquet.py|PLR0912|control_from_stdin": [
+  9
+ ],
+ "reco/replay_parquet.py|PLR0912|replay": [
+  22
+ ],
+ "reco/replay_parquet.py|PLR0912|replay_to_kafka": [
+  10
+ ],
+ "reco/replay_parquet.py|PLR0913|replay": [
+  12
+ ],
+ "reco/replay_parquet.py|PLR0915|replay": [
+  94
+ ],
+ "reco/replay_parquet.py|PLR0915|replay_to_kafka": [
+  68
+ ],
+ "reco/replay_parquet.py|PLR1702|ReplayClock.emit_at": [
+  4
+ ],
+ "reco/replay_parquet.py|PLR1702|replay": [
+  4,
+  4,
+  4
+ ],
+ "reco/replay_reader.py|C901|events_in_order": [
+  26
+ ],
+ "reco/replay_reader.py|PLR0912|events_in_order": [
+  23
+ ],
+ "reco/replay_reader.py|PLR0915|events_in_order": [
+  79
+ ],
+ "reco/replay_reader.py|PLR1702|events_in_order": [
+  6,
+  6,
+  5,
+  5,
+  5,
+  5,
+  5,
+  5
+ ],
+ "reco/replay_status.py|PLR0913|RedisReplayStatus.__init__": [
+  10
+ ],
+ "reco/replay_status.py|PLR1702|RedisReplayStatus.heartbeat": [
+  5
+ ],
+ "reco/replay_status.py|PLR1702|RedisReplayStatus.publish": [
+  4
+ ],
+ "reco/sample_parquet.py|C901|sample_month": [
+  11
+ ],
+ "reco/sample_parquet.py|PLR0912|sample_month": [
+  10
+ ],
+ "reco/serve.py|PLR0913|recommend": [
+  6
+ ],
+ "reco/store.py|PLR0912|install": [
+  10
+ ],
+ "reco/store.py|PLR1702|install": [
+  5,
+  5,
+  5,
+  4
+ ],
+ "reco/team_replay.py|PLR0913|common_evaluation": [
+  8
+ ],
+ "reco/team_replay.py|PLR0913|compare": [
+  9
+ ],
+ "reco/team_replay.py|PLR0913|evaluate_snapshot": [
+  6
+ ],
+ "reco/team_replay.py|PLR0913|recommend": [
+  9
+ ],
+ "reco/team_replay.py|PLR1702|recommend": [
+  4,
+  4,
+  4
+ ],
+ "reco/training_tables.py|C901|build_tables": [
+  11
+ ],
+ "reco/training_tables.py|PLR0912|build_tables": [
+  10
+ ],
+ "reco/training_tables.py|PLR0913|build_tables": [
+  6
+ ],
+ "scripts/feedback_backup/backup_restore.py|C901|_backup_preflight": [
+  17
+ ],
+ "scripts/feedback_backup/backup_restore.py|PLR0912|_backup_preflight": [
+  16
+ ],
+ "scripts/feedback_backup/backup_restore.py|PLR0912|delta_snapshot": [
+  9
+ ],
+ "scripts/feedback_backup/backup_restore.py|PLR0915|_backup_preflight": [
+  53
+ ],
+ "scripts/feedback_backup/backup_restore.py|PLR1702|delta_snapshot": [
+  4,
+  4
+ ],
+ "scripts/feedback_backup/export_runtime.py|PLR1702|<module>": [
+  5,
+  4,
+  4,
+  4
+ ],
+ "scripts/feedback_backup/export_runtime.py|PLR1702|row_hash": [
+  4
+ ],
+ "tests/test_column_name_compatibility.py|PLR1702|ReplayColumnCompatibilityTests.test_out_of_order_rows_are_rejected_in_every_format": [
+  4
+ ],
+ "tests/test_column_name_compatibility.py|PLR1702|ReplayColumnCompatibilityTests.test_repeated_positions_are_rejected_in_every_format": [
+  4
+ ],
+ "tests/test_inline_decision_metadata.py|C901|run_checks": [
+  17
+ ],
+ "tests/test_inline_decision_metadata.py|PLR0915|run_checks": [
+  56
+ ],
+ "tests/test_interest_storage.py|PLR1702|InterestStorageTests.test_web_and_common_public_readers_accept_legacy_and_compressed_storage": [
+  5
+ ],
+ "tests/test_online_state_contract.py|PLR0913|event": [
+  9
+ ],
+ "tests/test_publication_batch.py|PLR1702|PublicationStagingRecoveryTests.test_all_partial_file_combinations_recover": [
+  4
+ ],
+ "tests/test_quality_limits.py|PLR1702|QualityLimitsTests.test_missing_replaced_and_invalid_rules_block_configuration": [
+  4
+ ],
+ "tests/test_redis_apply_metrics.py|C901|MetricsTest.run_poll": [
+  12
+ ],
+ "tests/test_redis_apply_metrics.py|PLR0913|MetricsTest.run_poll.apply": [
+  6
+ ],
+ "tests/test_redis_apply_metrics.py|PLR0915|MetricsTest.run_poll": [
+  60
+ ],
+ "tests/test_redis_worker_recovery.py|C901|WorkerRecoveryTests.exercise": [
+  11
+ ],
+ "tests/test_redis_worker_recovery.py|PLR0915|WorkerRecoveryTests.exercise": [
+  60
+ ],
+ "tests/test_replay_start_guards.py|PLR1702|ReplayRunReuseTests.test_second_launch_same_id_rejected_before_source_read_in_default_and_continuous_mode": [
+  6
+ ],
+ "tests/test_replay_start_guards.py|PLR1702|ReplayRuntimeOptionTests.test_both_new_modes_reject_missing_id_or_redis_before_producer_creation": [
+  4
+ ]
+}

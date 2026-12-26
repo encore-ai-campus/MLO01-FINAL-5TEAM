@@ -13,6 +13,7 @@ spec:
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
   containers:
     - name: jnlp
       image: jenkins/inbound-agent:jdk21
@@ -25,7 +26,14 @@ spec:
           memory: 1Gi
     - name: docker
       image: docker:29-dind
-      args: ["dockerd", "--host=unix:///var/run/docker.sock"]
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          if [ ! -f /var/lib/docker/.team5-jenkins-build ]; then
+            echo "Dedicated Jenkins build disk marker missing" >&2
+            exit 1
+          fi
+          exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock
       workingDir: /home/jenkins/agent
       securityContext:
         privileged: true
@@ -45,5 +53,5 @@ spec:
           mountPath: /var/lib/docker
   volumes:
     - name: docker-data
-      emptyDir:
-        sizeLimit: 32Gi
+      persistentVolumeClaim:
+        claimName: team5-jenkins-build

@@ -24,7 +24,7 @@ TTL = 24 * 60 * 60
 SETTINGS = ('CD_STREAM_ENABLED', 'CD_SPARK_PROFILE', 'CD_STREAM_RUN_ID', 'CD_RECOVERY_PAIRS',
             'CD_TUNNEL_WINDOW', 'CD_DISCORD_APPROVAL_ENABLED', 'CD_DISCORD_GUILD_ID',
             'CD_DISCORD_CHANNEL_ID', 'CD_DISCORD_APPROVER_IDS', 'CD_DISCORD_PRIMARY_APPROVER_ID')
-APPROVAL_TTL = 6 * 60 * 60
+APPROVAL_TTL = discord_approval.APPROVAL_TTL
 
 
 def read(path):
@@ -394,6 +394,7 @@ def rejected(root, out, now):
     decision = read(path)
     if (decision['decision'] in ('reject', 'expired') and decision['build'] == os.environ['BUILD_NUMBER']
             and all(decision[key] == value for key, value in binding.items())):
+        record.pop('approval', None)
         record['state'] = 'review'
         atomic_write(root / PENDING, record)
 

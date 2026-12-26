@@ -26,6 +26,61 @@ class GitOpsMain(unittest.TestCase):
         for name in ('components.yaml', 'kustomization.yaml'):
             (self.path/name).write_bytes((release.K8S/'mlflow'/name).read_bytes())
 
+    def test_approval_uses_dev_plan_while_probes_render_gitops(self):
+        policy = main.policy_checks
+        plan = dict(self.plan, gitops_revision='b' * 40)
+        probes = {name: policy.policy.RULES[name] for name in ('frontend', 'cloudflared')}
+        client = Mock()
+        with patch.object(policy, 'lock_activity'), patch.object(policy, 'web') as web, \
+                patch.object(policy, 'tunnel_safe', return_value=True) as tunnel, \
+                patch.object(policy, 'approved', return_value=True) as approved:
+            facts = policy.observe(client, plan, probes)
+        self.assertTrue(facts['cloudflared']['approved'])
+        approved.assert_called_once_with(plan)
+        self.assertEqual(plan['commit'], SHA)
+        web.assert_called_once_with(client, 'frontend', plan['gitops_revision'])
+        tunnel.assert_called_once_with(client, plan['gitops_revision'])
+
+    def test_replay_launcher_checks_do_not_block_image_plan(self):
+        from test_release import ci, detect_changes
+
+        mapping = self.repo / 'migration/ownership/sources.yaml'
+        mapping.parent.mkdir(parents=True)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((release.HERE / 'gitops-main.yaml').read_bytes())}
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True, exist_ok=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
+        mapping.write_text(yaml.safe_dump({'applications': sources}), encoding='utf8')
+        main.git(self.repo, 'init', '-b', 'main')
+        main.git(self.repo, 'add', '.')
+        main.git(self.repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                 'commit', '-m', 'fixture')
+        revision = main.git(self.repo, 'rev-parse', 'HEAD')
+        main.git(self.repo, 'remote', 'add', 'origin', main.URL)
+        main.git(self.repo, 'update-ref', 'refs/remotes/origin/main', revision)
+
+        launcher = 'infra/srcs/kubernetes/replay/start.py'
+        rules = detect_changes.load_rules()
+        plan = detect_changes.plan([launcher, 'web/store/cart.py'], rules)
+        tags = {'frontend': f'{ci.REPO}:web-sha-{SHA[:7]}'}
+        plan.update(head=SHA, base=revision, tags=tags)
+        ci.gitops_plan(plan, self.repo)
+        self.assertIn('replay-policy', plan['ci']['checks'])
+        self.assertEqual(plan['gitops_manual_review'], [])
+        result = ci.candidate(plan, {'frontend': 'sha256:' + 'b' * 64}, True)
+        self.assertEqual(result['manifests'], [])
+        self.assertEqual(set(result['images']), {'web'})
+        self.assertNotIn('replay', result['images']['web']['targets'])
+
+        for path in ('replay/kustomization.yaml', 'replay/another_launcher.py'):
+            with self.subTest(path=path):
+                mixed = detect_changes.plan([launcher, 'web/store/cart.py',
+                                             'infra/srcs/kubernetes/' + path], rules)
+                mixed.update(head=SHA, base=revision, tags=tags)
+                with self.assertRaisesRegex(ValueError, 'Separate .*: replay'):
+                    ci.gitops_plan(mixed, self.repo)
+
     def test_dag_only(self):
         from test_release import ci
         import dag_bundle
@@ -117,8 +172,7 @@ class GitOpsMain(unittest.TestCase):
             with patch.object(main.discord_approval, 'verify', side_effect=ValueError):
                 with self.assertRaises(ValueError):
                     main.prepare(cd, self.folder, self.plan, 'fake')
-            with patch.object(main.discord_approval, 'verify'), patch.object(
-                    main.discord_approval, 'load_request', return_value=(self.plan, {})), patch.object(
+            with patch.object(main.discord_approval, 'verify', return_value=self.plan), patch.object(
                     main.pending_cd, 'dev', return_value=SHA), patch.object(
                     main.pending_cd, 'verify', side_effect=ValueError):
                 with self.assertRaises(ValueError):
@@ -128,8 +182,8 @@ class GitOpsMain(unittest.TestCase):
     def test_advanced_dev_defers_before_gitops_access(self):
         flags = {k: 'true' for k in ('CD_GITOPS_ENABLED', 'CD_MANAGE_PENDING', 'CD_APPLY_ENABLED',
                                       'CD_RECHECK_ENABLED', 'CD_DISCORD_APPROVAL_ENABLED')}
-        with patch.object(os, 'environ', flags), patch.object(main.discord_approval, 'verify'), patch.object(
-                main.discord_approval, 'load_request', return_value=(self.plan, {})), patch.object(
+        with patch.object(os, 'environ', flags), patch.object(
+                main.discord_approval, 'verify', return_value=self.plan), patch.object(
                 main.pending_cd, 'dev', return_value='a'*40), patch.object(main.pending_cd, 'verify',
                 side_effect=ValueError), patch.object(main, 'git') as git:
             with self.assertRaises(main.policy_checks.Deferred):
@@ -232,8 +286,8 @@ class GitOpsMain(unittest.TestCase):
         self.enterContext(patch.object(main.policy_checks, 'enforce', return_value='ALLOW',
                                        side_effect=main.policy_checks.Deferred('busy') if wait else None))
         def locked():
-            main.publish(cd, self.folder, self.repo, 'fake', self.apps, self.plan,
-                         dict(self.plan, commit='a'*40), ('a' if noop else 'b')*40)
+            main.publish(cd, self.folder, self.repo, 'fake', self.apps,
+                         dict(self.plan, gitops_revision='a'*40), ('a' if noop else 'b')*40)
 
         cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
 
@@ -349,8 +403,8 @@ class GitOpsRecovery(unittest.TestCase):
 
     def attempt(self):
         def locked():
-            main.publish(cd, self.folder, self.repo, 'fake', self.apps, self.plan,
-                         dict(self.plan, commit=self.base), self.target)
+            main.publish(cd, self.folder, self.repo, 'fake', self.apps,
+                         dict(self.plan, gitops_revision=self.base), self.target)
         cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
 
     def test_partial_release_restores_exact_tree_then_unlocks(self):

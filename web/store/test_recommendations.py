@@ -96,6 +96,25 @@ class RecommendationProxyTests(SimpleTestCase):
         upstream.status = status
         self.client_socket.getresponse.return_value = upstream
 
+    def test_internal_failures_share_safe_fields(self):
+        from .recommendations import internal_request, UpstreamRejected
+        self.reply(503, {"detail": "sensitive-body"})
+        with self.assertLogs("store.recommendations", "WARNING") as logs:
+            response = self.client.get("/api/recommendations/")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("status=502 kind=recommendation stage=recommendation_api", logs.output[0])
+        self.assertIn("request_id=" + response.json()["request_id"], logs.output[0])
+        self.reply(503, {"detail": "sensitive-body"})
+        with self.assertLogs("store.recommendations", "WARNING") as coupon_logs:
+            with self.assertRaises(UpstreamRejected):
+                internal_request("/internal/screen/coupon", "test-id", {"raw_session_id": "secret-id"}, timeout=1)
+        self.assertIn("status=200 kind=coupon stage=coupon_api", coupon_logs.output[0])
+        for line in logs.output + coupon_logs.output:
+            for field in ("upstream_status=503", "error=UpstreamRejected", "elapsed_ms=", "service=store"):
+                self.assertIn(field, line)
+            for secret in ("sensitive-body", "secret-id", "unit-token"):
+                self.assertNotIn(secret, line)
+
     def test_success_forwards_token_and_returns_correlated_response(self):
         request_id = UUID("c1000000-0000-4000-8000-000000000001")
         payload = {"request_id": str(request_id), "status": "fallback", "is_fallback": True,

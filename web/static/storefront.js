@@ -200,6 +200,10 @@
     else openCartSheet();
   }
 
+  document.addEventListener("store:coupon-issued", () => {
+    if (currentCart) updateShippingAndSticky(currentCart.total, currentCart.quantity);
+  });
+
   function updateShippingAndSticky(total, quantity) {
     const priceUnits = currentCart.items.map(item =>
       (currentCart.line_details?.[item.product_id]?.price_unit
@@ -214,7 +218,9 @@
     const pct = applyKrwShipping ? Math.min(100, Math.round((total / FREE_SHIPPING_THRESHOLD) * 100)) : 0;
     const isFree = applyKrwShipping && total >= FREE_SHIPPING_THRESHOLD;
     const shippingFee = (!applyKrwShipping || total === 0 || isFree) ? 0 : BASE_SHIPPING_FEE;
-    const finalTotal = total + shippingFee;
+    const percent = Number(byId("wallet-coupon")?.dataset?.percent || 0);
+    const discount = Math.min(total, Math.round(total * percent + 1e-8) / 100);
+    const finalTotal = Math.round((total + shippingFee - discount) * 1e6) / 1e6;
 
     for (const node of document.querySelectorAll("[data-cart-summary-unit]")) {
       node.textContent = summaryUnit;

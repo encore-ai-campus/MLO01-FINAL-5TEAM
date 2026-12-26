@@ -99,6 +99,9 @@ $command"
 }
 sleep() { echo "wait $1" >> trace; }
 export CD_RECORD="$PWD"
+# Each test runs in its own temporary cwd. Keep mktemp paths relative so
+# native Windows Python can open them even without Git Bash path conversion.
+export TMPDIR=.
 python3() {
     case "$2" in */rollout.py) return 0 ;; esac
     "$TEST_PYTHON" "$@"

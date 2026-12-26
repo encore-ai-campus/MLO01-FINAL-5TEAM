@@ -99,6 +99,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
     if [ -z "${CD_RECORD:-}" ]; then
         exec python3 -B "$here/rollout.py" "$candidate"
     fi
+    [ "${CD_GITOPS_ENABLED:-false}" != true ] || { echo 'Direct sync disabled for GitOps.' >&2; exit 2; }
     checkpoint() { python3 -B "$here/rollout.py" "$1" "$app" "$work"; }
     release() { python3 -B "$here/release.py" "$candidate" --action "$@"; }
     queue=$(release queue)
@@ -147,6 +148,7 @@ if [ "$#" = 2 ] && [ "$1" = --release ]; then
 fi
 
 # Original single-image interface, including explicit rollback to a known good digest.
+[ "${CD_GITOPS_ENABLED:-false}" != true ] || { echo 'Direct sync disabled for GitOps.' >&2; exit 2; }
 if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
     echo 'Usage: deploy-image.sh --release candidate.json | <frontend|backend|airflow> (<image@sha256:...> | --candidate <candidate.json>)' >&2
     exit 2

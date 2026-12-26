@@ -3,6 +3,9 @@
 {% block content %}
 <div class="cart-page-header"><h1 class="page-heading">장바구니</h1></div>
 <div class="cart-page-body">
+  <p id="wallet-coupon" role="status" data-percent="{{ wallet_coupon.percent|default:0 }}"{% if not wallet_coupon %} hidden{% endif %}>
+    {% if wallet_coupon %}보유 쿠폰 {{ wallet_coupon.percent }}% 할인 · {{ wallet_coupon.expires_at|date:"c" }} 만료 · 구매 시 자동 적용{% endif %}
+  </p>
   {% if not cart_unavailable %}{% include "_store_cart_panel.html" %}{% endif %}
   <div class="cart-continue-row"><a class="back-link" href="{% url 'store-catalog' %}{{ time_query }}">상품 목록으로</a></div>
 </div>

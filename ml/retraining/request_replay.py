@@ -7,11 +7,13 @@ input evidence bookkeeping are shared across requests here.
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, fields, make_dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, fields, make_dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 from itertools import islice
 import json
+from types import MappingProxyType
 
 
 def canonical(value):
@@ -104,14 +106,49 @@ class RequestReplay:
         self.observed_events = 0
         self._reset()
         self._relations = {}
+        self._pair_interest = None
+
+    @contextmanager
+    def evaluation_pair(self):
+        """Share only prior interest while building both arms from one frozen row."""
+        self._pair_interest = {}
+        try:
+            yield
+        finally:
+            self._pair_interest = None
 
     def _reset(self):
         from ml.rec_model.price_policy import PriceState
         self.state = PriceState(self.config)
         self._position = 0
 
-    def prepare(self, prefix, event_id, neighbors, *, browser_purchases, interest_batches, feature_read_at):
+    def _prior_interest(self, position, count, interest_batches, feature_read_at):
         from ml.rec_model.price_inputs.team_training import reconstruct_prior_interest
+
+        pair = self._pair_interest
+        if pair is not None:
+            # Numeric equality alone could mask an invalid float cutoff or boolean read time.
+            batches = tuple((type(b), type(b.cutoff), b.cutoff, type(b.available_at), b.available_at)
+                            for b in interest_batches)
+            key = (position, count, type(feature_read_at), feature_read_at, batches)
+            if key in pair:
+                return pair[key]
+
+        anchor = self.history.rows[position][0]
+        read_at = anchor.ts if feature_read_at is None else feature_read_at
+        history = self.history.indexed_events(self.history.users[anchor.user], count)
+        # Only prior interest uses the daily seed. Keep the current session and purchase history intact.
+        seed = next((b.cutoff for b in interest_batches if isinstance(b, SeedInterestBatch)), None)
+        if seed is not None and any(b.cutoff > seed and b.available_at < read_at for b in interest_batches):
+            history = (event for event in history if event.ts >= seed)
+        prior = reconstruct_prior_interest(history, anchor, interest_batches=interest_batches,
+                                           feature_read_at=feature_read_at)
+        if pair is not None:
+            prior = replace(prior, items=MappingProxyType(prior.items))
+            pair[key] = prior
+        return prior
+
+    def prepare(self, prefix, event_id, neighbors, *, browser_purchases, interest_batches, feature_read_at):
         from ml.rec_model.inference import request_team_candidates
         from ml.rec_model.hybrid_replay import attach_context
         from reco.core import DAY
@@ -132,15 +169,7 @@ class RequestReplay:
             self.state.observe(self.history.rows[index][0])
             self.observed_events += 1
         self._position = prefix.count
-        history = self.history.indexed_events(self.history.users[anchor.user], prefix.count)
-        # Daily snapshots read replay events only. Retain bootstrap purchases,
-        # catalog state and the entire current session even across the boundary.
-        interest_batches = tuple(interest_batches)
-        seed = next((b.cutoff for b in interest_batches if isinstance(b, SeedInterestBatch)), None)
-        if seed is not None and any(b.cutoff > seed and b.available_at < read_at for b in interest_batches):
-            history = (event for event in history if event.ts >= seed)
-        prior = reconstruct_prior_interest(history, anchor, interest_batches=interest_batches,
-                                           feature_read_at=feature_read_at)
+        prior = self._prior_interest(position, prefix.count, tuple(interest_batches), feature_read_at)
         current = self.history.indexed_events(self.history.sessions[anchor.session], prefix.count)
         cutoff = prior.as_of - self.config['purchase_exclusion_days'] * DAY
         purchased = ({item for ts, item in self.state.purchases.get(anchor.user, ()) if ts > cutoff}

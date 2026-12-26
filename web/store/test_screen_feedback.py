@@ -384,6 +384,19 @@ class ScreenFeedbackTests(SimpleTestCase):
                 self.assertEqual(result.status_code, 409)
         self.producer.send.assert_called_once()
 
+    def test_busy_impression_waits_for_existing_receipt_without_resending(self):
+        first = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(first.status_code, 200)
+        envelope = self.pinned_envelope()
+        self.redis.hmget.side_effect = [
+            (envelope, None), (envelope, None), (envelope, first.content.decode()),
+        ]
+        self.publish_reply = lambda *args: (envelope, "busy")
+        retry = self.post_json(self.impression_url, self.impression_payload)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json(), first.json())
+        self.producer.send.assert_called_once()
+
     def test_active_publisher_lease_returns_503_without_duplicate_send(self):
         broker_waiting, release_broker = Event(), Event()
 
