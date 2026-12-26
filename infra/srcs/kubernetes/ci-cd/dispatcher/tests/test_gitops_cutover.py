@@ -165,6 +165,66 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.compare('airflow', live, rendered),
                          ['airflow.projection.airflow-executor', 'scheduler.env.ML_RETRAINING_OUTPUT_ROOT'])
 
+        live['items'][4]['data']['fixture'] = 'different'
+        self.assertIn('airflow.dag-content.fixture', cutover.compare('airflow', live, rendered))
+        pod['volumes'].append(dict(name='trial-279-templates'))
+        self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
+
+    def test_inventory_coverage(self):
+        self.assertEqual(set(self.targets), cutover.CHECKED_APPS)
+        for name in cutover.WORKER_APPS | set(release.TEMPLATES):
+            with self.subTest(name=name), patch('sys.argv', ['tool', 'enable', '--app', name]), \
+                    patch('sys.stderr'), patch.object(cutover, 'operation') as operation, self.assertRaises(SystemExit):
+                cutover.main()
+            operation.assert_not_called()
+
+    def test_worker_inventory(self):
+        docs = []
+        for dep, names in release.WORKLOADS['redis-consumer']:
+            live, pod = self.comparison(dep, names[0])
+            item = live['items'][0]
+            item['metadata']['generation'] = 1
+            item['status'] = dict(observedGeneration=1, readyReplicas=1, availableReplicas=1, updatedReplicas=1)
+            docs.append(item)
+        live = dict(kind='List', items=deepcopy(docs))
+        self.assertEqual(cutover.compare('redis-consumer', live, docs), [])
+        live['items'][0]['spec']['template']['spec']['containers'][0]['resources'] = {}
+        self.assertEqual(cutover.compare('redis-consumer', live, docs), [])
+        live['items'].pop()
+        live['items'][0]['status']['readyReplicas'] = 0
+        live['items'][0]['spec']['template']['spec']['containers'][0]['args'] = ['private-fixture']
+        issues = cutover.compare('redis-consumer', live, docs)
+        self.assertIn('redis-recovery-watcher.missing-deployment', issues)
+        self.assertIn('redis-consumer.not-ready', issues)
+        self.assertIn('redis-consumer.redis-consumer.args', issues)
+        self.assertNotIn('private-fixture', str(issues))
+
+    def test_stopped_streams(self):
+        for name in ('spark-nov-full', 'delta'):
+            dep, names = release.WORKLOADS[name][0]
+            live, pod = self.comparison(dep, names[0])
+            desired = deepcopy(live['items'])
+            live['items'][0]['spec']['replicas'] = 0
+            self.assertIn(dep + '.replicas', cutover.compare(name, live, desired))
+
+    def test_template_inventory(self):
+        for name, cm in release.TEMPLATES.items():
+            task = name == 'airflow-task-release'
+            field = 'daily-task.yaml' if task else 'job.yaml'
+            image = 'local@sha256:' + 'a'*64
+            pod = dict(containers=[dict(image=image)])
+            doc = dict(kind='Pod', spec=pod) if task else dict(kind='Job', spec=dict(template=dict(spec=pod)))
+            data = {'image': image, field: yaml.safe_dump(doc)}
+            desired = [dict(kind='ConfigMap', metadata=dict(name=cm), data=data)]
+            live = dict(kind='List', items=[])
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.missing-template'])
+            live['items'] = deepcopy(desired)
+            self.assertEqual(cutover.compare(name, live, desired), [])
+            live['items'][0]['data'][field] += '# changed'
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.template-content'])
+            data['image'] = 'mutable'
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.template-image'])
+
     def test_cli_cannot_skip_comparison(self):
         for action in ('reconcile', 'enable'):
             with patch('sys.argv', ['tool', action, '--app', 'frontend']), patch('sys.stderr'), \

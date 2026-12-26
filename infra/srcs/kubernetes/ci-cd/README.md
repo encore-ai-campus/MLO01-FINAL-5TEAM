@@ -310,23 +310,43 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
    적용 직전에 main SHA와 활동 상태를 다시 확인한다. 이 도구는 main을 잠그거나 작업 안전 검사를 대신하지 않는다.
    적용 후 해당 앱의 실제 상태와 서비스 응답을 확인한 뒤 다음 앱으로 넘어간다.
 
-### 기존 5개 앱 전환 전 설정 대조 (#379-14-4)
+### GitOps 앱 14개 전환 전 설정 대조 (#379-14-4, #338)
 
 `compare`는 Deployment와 해당 ConfigMap만 입력받는다. Secret 값과 전체 네임스페이스 덤프는 사용하지 않는다.
-`frontend`, `backend`, `cloudflared`, `feedback-bronze-1216`, `airflow`의 `reconcile`과 `enable`은
+등록된 모든 앱의 `reconcile`과 `enable`은
 이 비교를 다시 수행한다. 아래 함수는 앞 절의 `tool` 및 검토한 GitOps 커밋의 깨끗한 작업 폴더 `gitops`를 사용한다.
 `reviewed_sha`는 현재 원격 main과 대조한다. 비교 중 main이 바뀌면 다시 시작한다.
 
 ```bash
 live_inputs() {
-  local app=$1 dep refs
-  dep=$(kubectl -n default get deployment "$app" -o json) || return 1
+  local app=$1 dep refs ref
+  local -a targets=("$app")
+  case "$app" in
+    redis-consumer) targets=(redis-consumer redis-recovery-watcher) ;;
+    spark-nov-full) targets=(spark-decision) ;;
+    delta) targets=(delta-loader) ;;
+    airflow-task-release|replay|day-close)
+      ref="$app"
+      [ "$app" = airflow-task-release ] || ref="$app-template"
+      kubectl -n default get configmap "$ref" -o json | jq -s '{kind:"List",items:.}'
+      return ;;
+  esac
+  if [ "$app" = redis-consumer ]; then
+    kubectl -n default get deployment "${targets[@]}" -o json
+    return
+  fi
+  dep=$(kubectl -n default get deployment "${targets[@]}" -o json) || return 1
+  case "$app" in
+    cart-worker|conversion-request-worker|mlflow|spark-nov-full|delta)
+      jq -s '{kind:"List",items:.}' <<<"$dep"
+      return ;;
+  esac
   refs=$(jq -r '.spec.template.spec | (.containers + (.initContainers // []))[] |
     (.envFrom[]?.configMapRef.name, .env[]?.valueFrom.configMapKeyRef.name) | select(.)' <<<"$dep") || return 1
   {
     printf '%s\n' "$dep"
     if [ "$app" = airflow ]; then
-      refs="$refs airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
+      refs="$refs airflow-training airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
     fi
     for ref in $(printf '%s\n' $refs | sort -u); do
       kubectl -n default get configmap "$ref" --ignore-not-found -o json
@@ -336,6 +356,7 @@ live_inputs() {
 rendered() {
   local path=$1
   [ "$path" != feedback-bronze-1216 ] || path=feedback
+  [ "$path" != spark-nov-full ] || path=spark
   [ "$(git -C "$gitops" rev-parse HEAD)" = "$reviewed_sha" ] &&
     [ -z "$(git -C "$gitops" status --porcelain)" ] &&
     kubectl kustomize "$gitops/apps/$path"
@@ -343,6 +364,14 @@ rendered() {
 app=frontend
 python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
+
+### Airflow와 작업 서비스 전환 순서
+
+- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.
+- Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
+- airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
+- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 ConfigMap·Secret 내용이나 Kafka 처리 상태까지 검증하는 절차는 아니다.
+- Spark와 Delta가 0개면 정지 의도로 간주해 차단한다. 체크포인트, 실행 ID, 기존 드라이버, 처리 위치와 재개 승인을 별도로 확인한다. 비교를 통과해도 배포 잠금, 유휴 검사, 데이터 검증을 생략하지 않는다.
 
 ### 웹 설정 이관 확인
 

@@ -176,6 +176,73 @@ LIVE_APPS = {'frontend': 'django', 'backend': 'fastapi', 'cloudflared': 'cloudfl
              'airflow': 'scheduler', 'feedback-bronze-1216': 'feedback'}
 
 
+WORKER_APPS = {'cart-worker', 'conversion-request-worker', 'mlflow', 'redis-consumer', 'spark-nov-full', 'delta'}
+CHECKED_APPS = set(LIVE_APPS) | WORKER_APPS | set(release.TEMPLATES)
+
+
+def template_issues(name, before, after):
+    key = ('ConfigMap', release.TEMPLATES[name])
+    field = 'daily-task.yaml' if name == 'airflow-task-release' else 'job.yaml'
+    desired = after[key]['data']
+    doc = yaml.safe_load(desired[field])
+    task = field == 'daily-task.yaml'
+    if doc['kind'] != ('Pod' if task else 'Job'):
+        raise ValueError('Unexpected template kind')
+    pod = doc['spec'] if task else doc['spec']['template']['spec']
+    image = desired['image']
+    if (not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', image) or not pod['containers']
+            or any(c.get('image') != image for c in pod.get('initContainers', []) + pod['containers'])):
+        return [name + '.template-image']
+    if key not in before:
+        return [name + '.missing-template']
+    if before[key]['metadata'].get('deletionTimestamp'):
+        return [name + '.deleting-template']
+    return [] if before[key].get('data') == desired else [name + '.template-content']
+
+
+def workload_issues(name, before, after):
+    issues = set()
+    for dep, required in release.WORKLOADS[name]:
+        key = ('Deployment', dep)
+        if key not in before or key not in after:
+            issues.add(dep + '.missing-deployment')
+            continue
+        live, desired = before[key], after[key]
+        count = live['spec'].get('replicas', 1)
+        status = live.get('status', {})
+        if not count or count != desired['spec'].get('replicas', 1):
+            issues.add(dep + '.replicas')
+        if (not count or not live['metadata'].get('generation') or any(status.get(k) != count for k in ('readyReplicas', 'availableReplicas', 'updatedReplicas'))
+                or status.get('observedGeneration') != live['metadata'].get('generation')
+                or live['metadata'].get('deletionTimestamp')):
+            issues.add(dep + '.not-ready')
+        old, new = [d['spec']['template']['spec'] for d in (live, desired)]
+        for field in ('volumes', 'serviceAccountName', 'nodeSelector'):
+            a, b = [deepcopy(p.get(field)) for p in (old, new)]
+            if field == 'volumes':
+                for vol in (a or []) + (b or []):
+                    for kind in ('configMap', 'secret', 'projected'):
+                        if vol.get(kind, {}).get('defaultMode') == 420:
+                            del vol[kind]['defaultMode']
+            if a != b:
+                issues.add(dep + '.' + field)
+        for section in ('initContainers', 'containers'):
+            a, b = old.get(section, []), new.get(section, [])
+            if ([c['name'] for c in a] != [c['name'] for c in b]
+                    or (section == 'containers' and not set(required) <= {c['name'] for c in b})):
+                issues.add(dep + '.' + section)
+                continue
+            for x, y in zip(a, b):
+                label = dep + '.' + y['name']
+                if x.get('image') != y['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', y['image']):
+                    issues.add(label + '.image')
+                for field in ('command', 'args', 'env', 'envFrom', 'volumeMounts', 'resources'):
+                    default = {} if field == 'resources' else []
+                    if x.get(field, default) != y.get(field, default):
+                        issues.add(label + '.' + field)
+    return sorted(issues)
+
+
 def resources(docs):
     index = {}
     for doc in docs:
@@ -227,9 +294,13 @@ def web_references(container):
 
 def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
-    if name not in LIVE_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
+    if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
         raise ValueError('Expected one complete live resource list')
     before, after = resources(live['items']), resources(rendered)
+    if name in release.TEMPLATES:
+        return template_issues(name, before, after)
+    if name in WORKER_APPS:
+        return workload_issues(name, before, after)
     maps = [{k: v.get('data', {}) for (kind, k), v in group.items() if kind == 'ConfigMap'}
             for group in (before, after)]
     current, desired = maps
@@ -279,6 +350,10 @@ def compare(name, live, rendered, *, check_refs=False):
                         issues.add(key + '.' + field)
     if name == 'airflow':
         for pod in (old, new):
+            if (any(v['name'] == 'trial-279-templates' for v in pod.get('volumes', []))
+                    or any(m['name'] == 'trial-279-templates' for c in pod['containers']
+                           for m in c.get('volumeMounts', []))):
+                issues.add('airflow.trial-279-templates')
             sources = next((v.get('projected', {}).get('sources', []) for v in pod.get('volumes', [])
                             if v['name'] == 'dags'), [])
             if {s.get('configMap', {}).get('name') for s in sources} != {'airflow-dag', 'airflow-managed-dags'}:
@@ -292,6 +367,11 @@ def compare(name, live, rendered, *, check_refs=False):
                     'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
             if not current['airflow-dag'].get(key):
                 issues.add('airflow.missing.' + key)
+        # A manual projection migration must not silently replace the active DAG code.
+        active = current.get('airflow-managed-dags') if 'airflow.projection.dags' not in issues else current['airflow-dag']
+        for filename, code in desired['airflow-managed-dags'].items():
+            if not code or (active or {}).get(filename) != code:
+                issues.add('airflow.dag-content.' + filename)
         for key in ('airflow-executor', 'airflow-managed-dags'):
             if not desired[key]:
                 raise ValueError('Empty Airflow projection')
@@ -317,8 +397,8 @@ def main():
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
     targets = registrations()
-    if args.action == 'compare' or (args.app in LIVE_APPS and args.action in ('reconcile', 'enable')):
-        if args.app not in LIVE_APPS or not args.live or not args.rendered:
+    if args.action in ('compare', 'reconcile', 'enable'):
+        if args.app not in CHECKED_APPS or not args.live or not args.rendered:
             parser.error('Supply --app, --live and --rendered for the cutover comparison')
         issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
                          check_refs=args.check_refs or args.action == 'enable')
