@@ -368,6 +368,9 @@ python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <
 ### Airflow와 작업 서비스 전환 순서
 
 - 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.
+- Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
+- #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
+- #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
 - Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
 - airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
 - 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 ConfigMap·Secret 내용이나 Kafka 처리 상태까지 검증하는 절차는 아니다.
@@ -416,7 +419,7 @@ SHA는 원격 main과 대조한 전체 커밋을 사용한다. 검토 중 main�
 | backend | `pause`로 자동 동기화 정책만 제거하는 패치를 먼저 검토한다. 적용 후 재조회한다. 서비스 계정 토큰 자동 마운트 해제, /metrics 준비 검사, REC_FALLBACK_LIVE_RUN_ID의 실제 값과 backend-runtime 참조를 대조한다. |
 | frontend | 이전 이미지 재정의와 실제 Django·정적 파일 복사 이미지를 구분한다. frontend-runtime 두 버전과 참조 중인 ReplicaSet을 확인하고 기존 ConfigMap을 삭제하지 않는다. |
 | feedback-bronze-1216 | feedback 이미지와 실행 ID, 체크포인트, 입력 위치가 유지되는지 확인한다. 진행 중인 적재를 재시작하지 않는다. |
-| airflow | 리허설 전용 ML_RETRAINING_OUTPUT_ROOT와 상시 경로를 구분한다. 재학습·일 배치가 유휴 상태인지 확인한다. 외부 airflow-training과 airflow-dag의 #283 파일 3개, 관리 대상 airflow-managed-dags, 실행기의 두 ConfigMap 투영과 학습 커밋을 대조한다. |
+| airflow | 리허설 전용 ML_RETRAINING_OUTPUT_ROOT와 상시 경로를 구분한다. 재학습·일 배치가 유휴 상태인지 확인한다. 외부 airflow-training과 airflow-dag의 #283 파일 3개와 .airflowignore, 관리 대상 airflow-managed-dags, 실행기의 두 ConfigMap 투영과 학습 커밋을 대조한다. |
 
 위 Bash 함수로 `apps | python -B "$tool" review --app "$app" --repo <(repo_status) --revision "$reviewed_sha"`를 실행한다.
 백엔드의 `pause`도 같은 방식으로 출력한다. 기존 앱의 UID, spec, 비교 상태, 리소스 목록, 목표 정의와

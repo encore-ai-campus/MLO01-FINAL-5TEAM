@@ -144,13 +144,22 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.compare('feedback-bronze-1216', live, rendered),
                          ['feedback.args', 'feedback.image', 'persistent-volume'])
 
-    def test_airflow_projections_and_output(self):
+    def airflow_fixture(self):
         live, pod = self.comparison('airflow', 'scheduler')
-        sources = [dict(configMap=dict(name=k)) for k in ('airflow-dag', 'airflow-managed-dags')]
+        external = ['.airflowignore', 'training-worker-283.yaml', 'common_model_retraining_283_1218.py',
+                    'replay_automation_283_1218.py']
+        folder = release.K8S / 'airflow/dags'
+        code = {p.name: p.read_text(encoding='utf8') for p in folder.glob('*.py')}
+        sources = []
+        for name, files in [('airflow-dag', external), ('airflow-managed-dags', code)]:
+            sources.append(dict(configMap=dict(name=name, items=[dict(key=k, path=k) for k in files])))
         pod['volumes'] = [dict(name='dags', projected=dict(sources=sources))]
+        pod['containers'][0]['volumeMounts'] = [dict(name='dags', mountPath='/opt/team-dags')]
         pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='airflow-config'))]
         for key in ('airflow-config', 'airflow-worker-release', 'airflow-executor', 'airflow-managed-dags'):
             live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={'fixture': 'ok'}))
+        live['items'][3]['data'] = {'pod_template_file.yaml': yaml.safe_dump(dict(spec=pod))}
+        live['items'][4]['data'] = code
         live['items'][2]['data'].update(image='fixture', gitCommit=self.rev)
         live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] = '/opt/airflow/shared/retraining'
         rendered = deepcopy(live['items'])
@@ -159,14 +168,56 @@ class Cutover(unittest.TestCase):
         for key in ('.airflowignore', 'training-worker-283.yaml',
                     'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
             live['items'][-1]['data'][key] = 'present'
+        return live, pod, rendered
+
+    def test_trial_references_block_handover(self):
+        for trial in ('trial-279-dag-source', 'trial-279-templates'):
+            live, pod, rendered = self.airflow_fixture()
+            sources = pod['volumes'][0]['projected']['sources']
+            sources.append(dict(configMap=dict(name=trial)))
+            self.assertIn('airflow.' + trial, cutover.compare('airflow', live, rendered))
+        live, pod, rendered = self.airflow_fixture()
+        pod['volumes'].append(dict(name='other', configMap=dict(name='trial-279-templates')))
+        self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_missing_mount_or_external_file(self):
+        live, _, rendered = self.airflow_fixture()
+        rendered[0]['spec']['template']['spec']['containers'][0]['volumeMounts'].clear()
+        self.assertIn('airflow.invalid-scheduler-target', cutover.compare('airflow', live, rendered))
+        live, _, rendered = self.airflow_fixture()
+        del live['items'][-1]['data']['training-worker-283.yaml']
+        self.assertIn('airflow.missing.training-worker-283.yaml', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_projection_paths(self):
+        for where in ('scheduler', 'executor'):
+            live, _, rendered = self.airflow_fixture()
+            data = rendered[3]['data']
+            template = yaml.safe_load(data['pod_template_file.yaml'])
+            obj = template if where == 'executor' else rendered[0]['spec']['template']
+            items = obj['spec']['volumes'][0]['projected']['sources'][0]['configMap']['items']
+            items[0]['path'] = 'renamed'
+            data['pod_template_file.yaml'] = yaml.safe_dump(template)
+            self.assertIn('airflow.invalid-' + where + '-target', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_source_and_external_ownership(self):
+        live, _, rendered = self.airflow_fixture()
+        for docs in (live['items'], rendered):
+            docs[4]['data']['replay_automation.py'] = 'old code'
+        self.assertIn('airflow.source-drift', cutover.compare('airflow', live, rendered))
+        rendered.append(dict(kind='ConfigMap', metadata=dict(name='trial-279-dag-source')))
+        with self.assertRaisesRegex(ValueError, 'unmanaged'):
+            cutover.compare('airflow', live, rendered)
+
+    def test_airflow_projections_and_output(self):
+        live, pod, rendered = self.airflow_fixture()
         self.assertEqual(cutover.compare('airflow', live, rendered), [])
         live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] += '/test'
         live['items'][3]['data'].clear()
         self.assertEqual(cutover.compare('airflow', live, rendered),
                          ['airflow.projection.airflow-executor', 'scheduler.env.ML_RETRAINING_OUTPUT_ROOT'])
 
-        live['items'][4]['data']['fixture'] = 'different'
-        self.assertIn('airflow.dag-content.fixture', cutover.compare('airflow', live, rendered))
+        live['items'][4]['data']['replay_automation.py'] = 'different'
+        self.assertIn('airflow.dag-content.replay_automation.py', cutover.compare('airflow', live, rendered))
         pod['volumes'].append(dict(name='trial-279-templates'))
         self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
 

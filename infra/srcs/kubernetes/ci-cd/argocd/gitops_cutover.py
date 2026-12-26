@@ -292,6 +292,107 @@ def web_references(container):
     return imports, refs
 
 
+EXTERNAL_DAGS = {'.airflowignore', 'training-worker-283.yaml',
+                 'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'}
+
+
+def trial_inputs(pod):
+    names = set()
+    for volume in pod.get('volumes', []):
+        names.add(volume['name'])
+        inputs = [volume] + volume.get('projected', {}).get('sources', [])
+        names.update(item.get('configMap', {}).get('name') for item in inputs)
+    for c in pod.get('containers', []) + pod.get('initContainers', []):
+        names.update(m['name'] for m in c.get('volumeMounts', []))
+        for entry in c.get('env', []):
+            if entry['name'].startswith('AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE'):
+                names.add('trial-279-namespaces')
+    return {'airflow.' + key for key in names if key and key.startswith('trial-279-')}
+
+
+def dag_mount(container):
+    mounts = [m for m in container.get('volumeMounts', []) if m['name'] == 'dags']
+    if len(mounts) != 1:
+        return False
+    m = mounts[0]
+    return m['mountPath'] == '/opt/team-dags' and 'subPath' not in m and 'subPathExpr' not in m
+
+
+def projected_dags(pod, expected):
+    consumers = [c for c in pod['containers'] if c['name'] in ('api', 'scheduler', 'dag-processor', 'base')]
+    if not consumers or not all(dag_mount(c) for c in consumers):
+        return False
+    volumes = [v for v in pod.get('volumes', []) if v['name'] == 'dags']
+    if len(volumes) != 1:
+        return False
+    sources = volumes[0].get('projected', {}).get('sources', [])
+    remaining = dict(expected)
+    for source in sources:
+        ref = source.get('configMap', {})
+        keys = remaining.pop(ref.get('name'), None)
+        if not keys or ref.get('optional') or set(source) != {'configMap'}:
+            return False
+        files = [(item['key'], item['path']) for item in ref.get('items', [])]
+        if sorted(files) != sorted((key, key) for key in keys):
+            return False
+    return not remaining
+
+
+def airflow_issues(old, new, current, desired):
+    sys.path.insert(0, str(release.HERE.parent / 'dispatcher'))
+    try:
+        import dag_bundle
+    finally:
+        sys.path.pop(0)
+    code = dag_bundle.bundle(release.K8S / 'airflow/dags')
+    expected = {'airflow-dag': EXTERNAL_DAGS, 'airflow-managed-dags': set(code)}
+    issues = trial_inputs(old) | trial_inputs(new)
+    if desired['airflow-managed-dags'] != {key: data.decode() for key, data in code.items()}:
+        issues.add('airflow.source-drift')
+    if not projected_dags(new, expected):
+        issues.add('airflow.invalid-scheduler-target')
+    executor = yaml.safe_load(desired['airflow-executor']['pod_template_file.yaml'])['spec']
+    issues.update(trial_inputs(executor))
+    if not projected_dags(executor, expected):
+        issues.add('airflow.invalid-executor-target')
+    previous = current.get('airflow-executor', {}).get('pod_template_file.yaml')
+    if previous:
+        issues.update(trial_inputs(yaml.safe_load(previous)['spec']))
+    issues.update(airflow_runtime(current, desired))
+    issues.update(airflow_content(old, current, desired, code, expected))
+    return issues
+
+
+def airflow_runtime(current, desired):
+    issues = set()
+    if desired['airflow-config']['ML_RETRAINING_OUTPUT_ROOT'] != '/opt/airflow/shared/retraining':
+        issues.add('airflow.output-root')
+    worker = desired['airflow-worker-release']
+    if not worker.get('image') or not worker.get('gitCommit') or current['airflow-worker-release'] != worker:
+        issues.add('airflow.worker-release')
+    for key in EXTERNAL_DAGS:
+        if not current['airflow-dag'].get(key, '').strip():
+            issues.add('airflow.missing.' + key)
+    return issues
+
+
+def airflow_content(old, current, desired, code, expected):
+    issues = set()
+    active = current.get('airflow-managed-dags', {})
+    if not projected_dags(old, expected):
+        issues.add('airflow.projection.dags')
+        active = current['airflow-dag']
+    for filename in code:
+        if not active.get(filename) or active[filename] != desired['airflow-managed-dags'].get(filename):
+            issues.add('airflow.dag-content.' + filename)
+    for key in ('airflow-executor', 'airflow-managed-dags'):
+        if not desired[key]:
+            raise ValueError('Empty Airflow projection')
+        if current.get(key) != desired[key]:
+            issues.add('airflow.projection.' + key)
+    return issues
+
+
 def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
     if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
@@ -305,6 +406,8 @@ def compare(name, live, rendered, *, check_refs=False):
             for group in (before, after)]
     current, desired = maps
     if name == 'airflow':
+        if any(key.startswith('trial-279-') for key in desired):
+            raise ValueError('External trial settings must remain unmanaged')
         for external in ('airflow-training', 'airflow-dag'):
             if external in desired:
                 raise ValueError('External Airflow settings must remain unmanaged')
@@ -349,34 +452,7 @@ def compare(name, live, rendered, *, check_refs=False):
                     if a.get(field) != b.get(field):
                         issues.add(key + '.' + field)
     if name == 'airflow':
-        for pod in (old, new):
-            if (any(v['name'] == 'trial-279-templates' for v in pod.get('volumes', []))
-                    or any(m['name'] == 'trial-279-templates' for c in pod['containers']
-                           for m in c.get('volumeMounts', []))):
-                issues.add('airflow.trial-279-templates')
-            sources = next((v.get('projected', {}).get('sources', []) for v in pod.get('volumes', [])
-                            if v['name'] == 'dags'), [])
-            if {s.get('configMap', {}).get('name') for s in sources} != {'airflow-dag', 'airflow-managed-dags'}:
-                issues.add('airflow.projection.dags' if pod is old else 'airflow.invalid-dag-target')
-        if desired['airflow-config']['ML_RETRAINING_OUTPUT_ROOT'] != '/opt/airflow/shared/retraining':
-            issues.add('airflow.output-root')
-        if (not desired['airflow-worker-release'].get('image') or not desired['airflow-worker-release'].get('gitCommit')
-                or current['airflow-worker-release'] != desired['airflow-worker-release']):
-            issues.add('airflow.worker-release')
-        for key in ('.airflowignore', 'training-worker-283.yaml',
-                    'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
-            if not current['airflow-dag'].get(key):
-                issues.add('airflow.missing.' + key)
-        # A manual projection migration must not silently replace the active DAG code.
-        active = current.get('airflow-managed-dags') if 'airflow.projection.dags' not in issues else current['airflow-dag']
-        for filename, code in desired['airflow-managed-dags'].items():
-            if not code or (active or {}).get(filename) != code:
-                issues.add('airflow.dag-content.' + filename)
-        for key in ('airflow-executor', 'airflow-managed-dags'):
-            if not desired[key]:
-                raise ValueError('Empty Airflow projection')
-            if current.get(key) != desired[key]:
-                issues.add('airflow.projection.' + key)
+        issues.update(airflow_issues(old, new, current, desired))
     return sorted(issues)
 
 
