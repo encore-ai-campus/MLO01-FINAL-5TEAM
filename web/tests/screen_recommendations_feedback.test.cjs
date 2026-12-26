@@ -2587,3 +2587,26 @@ for (const persistent of [false, true]) test(`피드백 CSRF 한 번 갱신과 �
   assert.equal(app.feedbackState().rejected, 0);
   app.close();
 });
+
+test("홈 반영과 추천 표시를 같은 방문으로 기록하고 복원 시 새 ID를 만든다", async () => {
+  const app = setupScreen(async (url, options) => {
+    if (isHomePopular(options)) return recommendationReply("popular", [], { is_fallback: true });
+    if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+    if (url === "/api/recommendations/") return recommendationReply("personal", [{ product_id: "1002", price: 23 }]);
+    return jsonReply({});
+  }, homeOptions);
+  const checkpoint = { ...homeCheckpoint, last_action_event_id: "web:third" };
+  await app.open(checkpoint);
+  app.expose(app.shelfItems.children[0]);
+  const marks = app.measures.filter(m => m.name.startsWith("rec.home."));
+  assert.deepEqual(marks.map(m => m.name.slice(9)), ["entry", "reflection", "response", "visible"]);
+  assert.ok(marks[0].detail.visit_id);
+  assert.ok(marks.every(m => m.detail.visit_id === marks[0].detail.visit_id));
+  assert.equal(marks[1].detail.event_id, "web:third");
+  assert.equal(marks[2].detail.request_id, "personal");
+  assert.equal(marks[3].detail.kind, "updated");
+  await app.open(checkpoint, () => true, true);
+  const entries = app.measures.filter(m => m.name === "rec.home.entry");
+  assert.notEqual(entries[0].detail.visit_id, entries[1].detail.visit_id);
+  app.close();
+});
