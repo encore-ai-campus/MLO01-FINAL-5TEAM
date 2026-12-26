@@ -52,6 +52,43 @@ class Cutover(unittest.TestCase):
         with self.assertRaises(KeyError):
             cutover.compare('frontend', live, rendered[:1])
 
+    def test_web_reference_drift(self):
+        live, pod = self.comparison('frontend', 'django')
+        data = dict(SCREEN_BEHAVIOR_SCOPE='auto', REC_HOME_EXPLORATION_ENABLED='1')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='old'), data=data))
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='old', key=k))) for k in data]
+        pod['containers'][0]['env'] = env
+        desired = deepcopy(live['items'])
+        desired[1]['metadata']['name'] = 'new'
+        for entry in desired[0]['spec']['template']['spec']['containers'][0]['env']:
+            entry['valueFrom']['configMapKeyRef']['name'] = 'new'
+        env[0] = dict(name='SCREEN_BEHAVIOR_SCOPE', value='auto')
+        self.assertEqual(cutover.compare('frontend', live, desired), [])
+        self.assertEqual(cutover.compare('frontend', live, desired, check_refs=True),
+                         sorted('django.configMapKeyRef.' + k for k in data))
+        aligned = deepcopy(desired)
+        aligned[0]['spec']['template']['spec']['containers'][0]['env'][0]['valueFrom']['configMapKeyRef']['optional'] = False
+        self.assertEqual(cutover.compare('frontend', dict(kind='List', items=aligned), desired, check_refs=True), [])
+
+    def test_enable_blocks_duplicate_import(self):
+        live, pod = self.comparison('backend', 'fastapi')
+        data = dict(REC_HOME_EXPLORATION_ENABLED='1', REC_FALLBACK_LIVE_RUN_ID='private-fixture')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='runtime'), data=data))
+        item = pod['containers'][0]
+        item['env'] = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='runtime', key=k))) for k in data]
+        item['envFrom'] = [dict(secretRef=dict(name='fixture'))]
+        desired = deepcopy(live['items'])
+        item['envFrom'].append(dict(configMapRef=dict(name='runtime')))
+        self.assertEqual(cutover.compare('backend', live, desired), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/'live', Path(tmp)/'rendered'
+            before.write_text(json.dumps(live))
+            after.write_text(yaml.safe_dump_all(desired))
+            args = ['tool', 'enable', '--app', 'backend', '--live', str(before), '--rendered', str(after)]
+            with patch('sys.argv', args), self.assertRaisesRegex(ValueError, 'fastapi.configMapRef') as err:
+                cutover.main()
+            self.assertNotIn('private-fixture', str(err.exception))
+
     def test_web_modes_and_cutover_drift(self):
         for app, key in [('frontend', 'django'), ('backend', 'fastapi')]:
             live, pod = self.comparison(app, key)

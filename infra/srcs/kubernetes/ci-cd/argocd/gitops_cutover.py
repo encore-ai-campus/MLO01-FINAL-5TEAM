@@ -213,7 +213,19 @@ def environment(container, maps):
     return values, secrets
 
 
-def compare(name, live, rendered):
+def web_references(container):
+    """ConfigMap sources only. Normalize omitted API defaults and preserve import order."""
+    imports = [(s.get('prefix', ''), s['configMapRef']['name'], s['configMapRef'].get('optional', False))
+               for s in container.get('envFrom', []) if 'configMapRef' in s]
+    refs = {}
+    for entry in container.get('env', []):
+        ref = entry.get('valueFrom', {}).get('configMapKeyRef')
+        if ref:
+            refs[entry['name']] = (ref['name'], ref['key'], ref.get('optional', False))
+    return imports, refs
+
+
+def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
     if name not in LIVE_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
         raise ValueError('Expected one complete live resource list')
@@ -244,6 +256,14 @@ def compare(name, live, rendered):
                 issues.add(key + '.image')
             x, secrets = environment(a, current)
             y, expected = environment(b, desired)
+            if check_refs and name in ('frontend', 'backend'):
+                old_imports, old_refs = web_references(a)
+                new_imports, new_refs = web_references(b)
+                if old_imports != new_imports:
+                    issues.add(key + '.configMapRef')
+                for field in old_refs.keys() | new_refs.keys():
+                    if old_refs.get(field) != new_refs.get(field):
+                        issues.add(key + '.configMapKeyRef.' + field)
             if secrets != expected:
                 issues.add(key + '.secret-references')
             for field in x.keys() | y.keys():
@@ -289,7 +309,10 @@ def main():
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
     parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
     parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')
+    parser.add_argument('--check-refs', action='store_true', help='Also compare web ConfigMap references')
     args = parser.parse_args()
+    if args.check_refs and (args.action != 'compare' or args.app not in ('frontend', 'backend')):
+        parser.error('--check-refs is only for frontend or backend compare')
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
@@ -297,7 +320,8 @@ def main():
     if args.action == 'compare' or (args.app in LIVE_APPS and args.action in ('reconcile', 'enable')):
         if args.app not in LIVE_APPS or not args.live or not args.rendered:
             parser.error('Supply --app, --live and --rendered for the cutover comparison')
-        issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
+        issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
+                         check_refs=args.check_refs or args.action == 'enable')
         # Only the pinned manual comparison may precede the reviewed DAG volume migration.
         blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
         if blocked:

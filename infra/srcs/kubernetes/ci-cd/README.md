@@ -344,6 +344,27 @@ app=frontend
 python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
 
+### 웹 설정 이관 확인
+
+전환 전에는 위 compare 명령으로 유효값이 같은지 확인한다. 이관 후에는 아래처럼 참조도 검사한다.
+enable은 웹 앱에서 참조 검사까지 통과해야 한다. reconcile은 기존 참조에서 이관할 수 있도록 유효값만 비교한다.
+
+```bash
+for app in frontend backend; do
+  python -B "$tool" compare --check-refs --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
+done
+```
+
+| 대상 | GitOps로 통일할 설정 |
+|---|---|
+| Django | REC_HOME_EXPLORATION_ENABLED, SCREEN_BEHAVIOR_SCOPE의 직접 지정값을 해제하고 나머지 두 키와 함께 새 frontend-runtime을 개별 참조한다. |
+| FastAPI | REC_HOME_EXPLORATION_ENABLED, REC_FALLBACK_LIVE_RUN_ID를 backend-runtime에서 개별 참조한다. 같은 ConfigMap 전체를 읽는 중복 envFrom만 제외하고 Secret 참조는 유지한다. |
+
+기존 수동 설정의 이관은 별도 승인 후 앱별로 진행한다. 새 ConfigMap이 먼저 준비되어야 한다.
+GitOps main의 렌더링 결과를 기준으로 변경을 검토하고 이전 파드와 ReplicaSet의 ConfigMap은 보존한다.
+이미지, HPA, Secret은 이 정리의 변경 대상이 아니다. 참조 검사는 값이나 Secret 내용을 출력하지 않는다.
+이 검사만으로 Argo CD의 전체 동기화 상태를 판정할 수 없다.
+
 - 같은 값으로 envFrom에서 configMapKeyRef로 이동해도 비교할 수 있다. 직접 지정한 env가 우선한다.
   Secret 내부 값이나 실행 중 프로세스 환경, HTTP 응답, 체크포인트의 실제 데이터는 이 검사로 확인할 수 없다.
 - #258 시험 중에는 차이를 유지한다. 종료 승인 후 API 탐색, Django 탐색과 화면 모드 순으로 원복한 뒤 다시 비교한다.
