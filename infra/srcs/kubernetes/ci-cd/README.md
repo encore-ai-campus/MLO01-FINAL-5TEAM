@@ -365,6 +365,26 @@ app=frontend
 python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
 
+### 장바구니 워커와 MLflow 실행 이미지 대조
+
+위의 `tool`, `rendered`를 사용한다. 기본 네임스페이스에서 앱 하나의 Deployment, ReplicaSet, Pod를 함께 읽는다.
+입력은 파일로 남기지 않는다. 아래 조회는 빌드, 이미지 다운로드, 동기화 또는 파드 변경을 하지 않는다.
+
+```bash
+for app in cart-worker mlflow; do
+  python -B "$tool" runtime-images --app "$app" \
+    --live <(jq -s '{kind:"List",items:[.[0],.[1].items[]]}' \
+      <(kubectl -n default get deployment "$app" -o json) \
+      <(kubectl -n default get replicaset,pod -l "app=$app" -o json)) \
+    --rendered <(rendered "$app") || echo "$app 확인 필요" >&2
+done
+```
+
+`runtime_match`는 소유 관계와 Ready 상태를 확인한 파드의 imageID digest를 GitOps와 비교한 결과다.
+`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
+실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
+이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
+
 ### Airflow와 작업 서비스 전환 순서
 
 - 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.

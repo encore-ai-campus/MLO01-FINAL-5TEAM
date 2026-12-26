@@ -229,6 +229,59 @@ class Cutover(unittest.TestCase):
                 cutover.main()
             operation.assert_not_called()
 
+    def runtime_fixture(self, name):
+        live, pod = self.comparison(name, name)
+        dep = live['items'][0]
+        dep['metadata']['uid'] = 'dep'
+        desired = deepcopy(dep)
+        image = pod['containers'][0].pop('image')
+        pod['containers'][0]['image'] = 'local:v1'
+        ref = dict(controller=True, kind='Deployment', uid='dep')
+        live['items'].append(dict(kind='ReplicaSet', metadata=dict(uid='rs', ownerReferences=[ref])))
+        owner = dict(controller=True, kind='ReplicaSet', uid='rs')
+        status = dict(phase='Running', conditions=[dict(type='Ready', status='True')],
+                      containerStatuses=[dict(name=name, ready=True, imageID='docker.io/' + image)])
+        live['items'].append(dict(kind='Pod', metadata=dict(name='active', uid='pod', ownerReferences=[owner]),
+                                  status=status))
+        return live, [desired]
+
+    def test_digest_and_pin_are_independent(self):
+        for name in ('cart-worker', 'mlflow'):
+            live, desired = self.runtime_fixture(name)
+            old = deepcopy(live['items'][-1])
+            old['metadata'].update(deletionTimestamp='now', uid='old')
+            old['status']['containerStatuses'][0]['imageID'] = 'unknown'
+            live['items'].append(old)
+            result = cutover.runtime_images(name, live, desired)
+            self.assertEqual(result, dict(runtime_match=True, declaration_match=False, active=1, terminating=1))
+            self.assertIn(name + '.' + name + '.image', cutover.compare(name, live, desired))
+            live['items'].pop(-2)
+            with self.assertRaises(ValueError):
+                cutover.runtime_images(name, live, desired)
+
+    def test_runtime_image_evidence(self):
+        for case in ('not-ready', 'foreign', 'incomplete', 'missing-id'):
+            live, desired = self.runtime_fixture('mlflow')
+            pod = live['items'][-1]
+            if case == 'not-ready':
+                pod['status']['conditions'][0]['status'] = 'False'
+            elif case == 'foreign':
+                pod['metadata']['ownerReferences'][0]['uid'] = 'different'
+            elif case == 'incomplete':
+                live['metadata'] = {'continue': 'next'}
+            else:
+                pod['status']['containerStatuses'][0]['imageID'] = ''
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                cutover.runtime_images('mlflow', live, desired)
+
+    def test_runtime_image_mismatch(self):
+        live, desired = self.runtime_fixture('cart-worker')
+        live['items'][0]['spec'] = deepcopy(desired[0]['spec'])
+        live['items'][-1]['status']['containerStatuses'][0]['imageID'] = 'sha256:' + 'b'*64
+        result = cutover.runtime_images('cart-worker', live, desired)
+        self.assertFalse(result['runtime_match'])
+        self.assertTrue(result['declaration_match'])
+
     def test_worker_inventory(self):
         docs = []
         for dep, names in release.WORKLOADS['redis-consumer']:

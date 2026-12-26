@@ -200,6 +200,55 @@ def template_issues(name, before, after):
     return [] if before[key].get('data') == desired else [name + '.template-content']
 
 
+def controller_uid(item, kind):
+    refs = [r for r in item['metadata'].get('ownerReferences', []) if r.get('controller')]
+    if len(refs) != 1 or refs[0]['kind'] != kind:
+        raise ValueError('Expected one controlling owner')
+    return refs[0]['uid']
+
+
+def active_digest(pod, container, owners):
+    status = pod['status']
+    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
+    if (controller_uid(pod, 'ReplicaSet') not in owners or status.get('phase') != 'Running'
+            or ready != ['True']):
+        raise ValueError('Unexpected or unready Pod')
+    entry, = [c for c in status['containerStatuses'] if c['name'] == container]
+    match = re.fullmatch(r'(?:[^@\s]+@)?(sha256:[a-f0-9]{64})', entry.get('imageID', ''))
+    if not entry.get('ready') or not match:
+        raise ValueError('Missing ready container digest')
+    return match[1]
+
+
+def runtime_images(name, live, rendered):
+    # Separate evidence about running containers from the immutable deployment gate.
+    if name not in ('cart-worker', 'mlflow') or live.get('kind') != 'List' or live.get('metadata', {}).get('continue'):
+        raise ValueError('Expected a complete cart-worker or mlflow inventory')
+    items = live['items']
+    if any(i['metadata'].get('namespace', 'default') != 'default' for i in items):
+        raise ValueError('Unexpected namespace')
+    key = ('Deployment', name)
+    dep = resources(items)[key]
+    target = resources(rendered)[key]
+    if dep['metadata'].get('deletionTimestamp'):
+        raise ValueError('Deployment is terminating')
+    owners = {i['metadata']['uid'] for i in items if i['kind'] == 'ReplicaSet'
+              and controller_uid(i, 'Deployment') == dep['metadata']['uid'] and not i['metadata'].get('deletionTimestamp')}
+    pods = [i for i in items if i['kind'] == 'Pod']
+    active = [p for p in pods if not p['metadata'].get('deletionTimestamp')]
+    count = dep['spec'].get('replicas', 1)
+    if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:
+        raise ValueError('Incomplete or ambiguous active Pod set')
+    refs = [next((c['image'] for c in obj['spec']['template']['spec']['containers'] if c['name'] == name), '')
+            for obj in (dep, target)]
+    digest = re.fullmatch(r'[^@\s]+@(sha256:[a-f0-9]{64})', refs[1])
+    if not digest or not refs[0]:
+        raise ValueError('Expected container and pinned GitOps image')
+    actual = {active_digest(p, name, owners) for p in active}
+    return dict(active=len(active), terminating=len(pods) - len(active), runtime_match=actual == {digest[1]},
+                declaration_match=refs[0] == refs[1])
+
+
 def workload_issues(name, before, after):
     issues = set()
     for dep, required in release.WORKLOADS[name]:
@@ -458,7 +507,7 @@ def compare(name, live, rendered, *, check_refs=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
@@ -469,6 +518,14 @@ def main():
     args = parser.parse_args()
     if args.check_refs and (args.action != 'compare' or args.app not in ('frontend', 'backend')):
         parser.error('--check-refs is only for frontend or backend compare')
+    if args.action == 'runtime-images':
+        if not args.live or not args.rendered:
+            parser.error('Supply --app, --live and --rendered for image diagnosis')
+        result = runtime_images(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
+        print(json.dumps(result, sort_keys=True))
+        if not result['runtime_match'] or not result['declaration_match']:
+            raise ValueError('Review runtime image or deployment declaration')
+        return
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
