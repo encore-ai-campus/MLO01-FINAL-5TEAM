@@ -27,11 +27,11 @@
       "type": "array",
       "items": {"$ref": "#/$defs/reference"},
       "uniqueItems": true,
-      "description": "이전 결과의 표시 순번은 1부터 시작한다. 상대 가격은 한 상품의 당시 가격과 비교한다. 기준이 모호하거나 가격이 없으면 되묻는다."
+      "description": "position과 name은 직전 결과의 표시 순번(1부터)과 상품명이다. recent_viewed는 이번 세션에서 질문 전에 마지막으로 본 상품이다. 첫 질문인 '아까 본 것보다 싼 거'는 filter, catalog, recent_viewed 한 개와 가격 조건 lower_than_reference를 쓴다. 기준 상품과 당시 가격은 서버가 확인하며 없거나 모호하면 되묻는다."
     },
     "sort": {
-      "enum": ["keep", "relevance", "price_asc", "price_desc"],
-      "description": "새 검색의 기본값은 relevance다. 이어 가기에서 정렬 변경이 없으면 keep을 쓴다."
+      "enum": ["keep", "relevance", "price_asc", "price_desc", "sales_desc"],
+      "description": "많이 팔린 순은 sales_desc, 싼 순은 price_asc다. 새 검색의 기본값은 relevance다. 이어 가기에서 정렬 변경이 없으면 keep을 쓴다."
     }
   },
   "required": ["schema_version", "intent", "scope", "categories", "changes", "references", "sort"],
@@ -56,7 +56,7 @@
     },
     {
       "if": {"properties": {"scope": {"const": "catalog"}}},
-      "then": {"properties": {"sort": {"enum": ["relevance", "price_asc", "price_desc"]}}}
+      "then": {"properties": {"sort": {"enum": ["relevance", "price_asc", "price_desc", "sales_desc"]}}}
     },
     {
       "if": {
@@ -73,6 +73,12 @@
     "text": {"type": "string", "pattern": "\\S"},
     "reference": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {"by": {"const": "recent_viewed"}, "position": {"type": "null"}, "name": {"type": "null"}},
+          "required": ["by", "position", "name"],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
@@ -98,6 +104,7 @@
         "name": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
         "action": {"enum": ["set", "add", "remove", "clear"]},
         "operator": {
+          "description": "수치가 없는 상대 속성은 eq로 원문을 전달한다. '가벼운 노트북'의 무게는 eq, value는 '가벼운', upper와 unit은 null이다. neq는 제외 요청에만 쓴다. 수치 경계가 있는 '1.2kg 이하'는 lte, value는 '1.2', unit은 'kg'이다. 모델이 임의로 경곗값을 정하지 않는다.",
           "enum": [
             "eq",
             "neq",
@@ -167,6 +174,21 @@
           "then": {"properties": {"operator": {"const": "eq"}}}
         },
         {
+          "if": {
+            "properties": {"field": {"const": "attribute"}},
+            "anyOf": [
+              {"properties": {"operator": {"enum": ["lt", "lte", "gt", "gte", "between"]}}},
+              {"properties": {"unit": {"type": "string"}}}
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {"$ref": "#/$defs/quantity_text"},
+              "upper": {"anyOf": [{"$ref": "#/$defs/quantity_text"}, {"type": "null"}]}
+            }
+          }
+        },
+        {
           "if": {"properties": {"field": {"const": "price"}}},
           "then": {
             "properties": {
@@ -176,6 +198,11 @@
           }
         }
       ]
+    },
+    "quantity_text": {
+      "type": "string",
+      "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?![\\s\\S])",
+      "description": "속성의 수치와 단위를 분리한다. 부호와 소수는 허용한다."
     },
     "price_text": {
       "type": "string",
