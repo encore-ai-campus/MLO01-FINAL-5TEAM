@@ -18,6 +18,7 @@ __all__ = [
     'OnlineFeatureValueError',
     'RedisNotReadyError',
     'check_redis_recovery_ready',
+    'read_verified_hashes',
     'is_redis_timeout',
     'ACTION_CODES',
     'read_current_session',
@@ -236,22 +237,30 @@ async def check_redis_recovery_ready(redis, *, replay_run_id):
     Never cache this marker: an RDB can contain a previous process's approval.
     MULTI/EXEC keeps the marker and INFO on one server execution.
     """
+    identity, _ = await read_verified_hashes(redis, (), replay_run_id=replay_run_id)
+    return identity
+
+
+async def read_verified_hashes(redis, keys, *, replay_run_id):
+    """Read recovery identity and purchase hashes atomically from the same process."""
     redis = _client(redis, replay_run_id)
     try:
         async with redis.pipeline(transaction=True) as pipe:
             pipe.info('server').hgetall('rec:redis:recovered')
-            info, marker = await pipe.execute()
+            for key in keys:
+                pipe.hgetall(key)
+            info, marker, *rows = await pipe.execute()
     except ResponseError as exc:
         if 'WRONGTYPE' in str(exc):
             raise RedisNotReadyError('Recovery marker must be a hash') from exc
         raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
     except RedisError as exc:
         raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
-    fields = {'redis_run_id', 'checked_at', 'replay_run_id'}
-    if not isinstance(marker, dict) or marker.keys() != fields:
-        raise RedisNotReadyError('Recovery marker fields do not match contract 4.1')
+    return _recovery_identity(info, marker, replay_run_id), rows
+
+
+def _validate_checked_at(stamp):
     try:
-        stamp = marker['checked_at']
         if not isinstance(stamp, str) or 'T' not in stamp:
             raise ValueError('Expected an ISO-8601 timestamp')
         checked = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
@@ -259,6 +268,13 @@ async def check_redis_recovery_ready(redis, *, replay_run_id):
             raise ValueError('Expected a UTC timestamp')
     except (ValueError, OverflowError) as exc:
         raise RedisNotReadyError('Recovery timestamp is not valid UTC') from exc
+
+
+def _recovery_identity(info, marker, replay_run_id):
+    fields = {'redis_run_id', 'checked_at', 'replay_run_id'}
+    if not isinstance(marker, dict) or marker.keys() != fields:
+        raise RedisNotReadyError('Recovery marker fields do not match contract 4.1')
+    _validate_checked_at(marker['checked_at'])
     identity = info.get('run_id') if isinstance(info, dict) else None
     if not isinstance(identity, str) or not identity or marker['redis_run_id'] != identity:
         raise RedisNotReadyError('Recovery marker belongs to another Redis process')

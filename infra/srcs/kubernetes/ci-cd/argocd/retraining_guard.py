@@ -12,16 +12,22 @@ QUERY = """
 SELECT is_stale, has_import_errors,
        EXISTS (
            SELECT 1 FROM dag_run
-           WHERE dag_id = 'common_model_retraining'
+           WHERE dag_id IN ('common_model_retraining', 'performance_decline_retraining')
              AND (state IS NULL OR state NOT IN ('success', 'failed'))
        ),
        EXISTS (
            SELECT 1 FROM task_instance
-           WHERE (dag_id = 'common_model_retraining'
+           WHERE (dag_id IN ('common_model_retraining', 'performance_decline_retraining')
                   OR (dag_id = 'replay_automation' AND task_id = 'trigger_training'))
-             AND state NOT IN ('success', 'failed', 'removed', 'skipped', 'upstream_failed')
+             AND ((dag_id = 'performance_decline_retraining' AND state IS NULL)
+                  OR state NOT IN ('success', 'failed', 'removed', 'skipped', 'upstream_failed'))
        )
 FROM dag WHERE dag_id = 'common_model_retraining'
+  AND NOT EXISTS (
+      SELECT 1 FROM dag
+      WHERE dag_id = 'performance_decline_retraining'
+        AND (is_stale IS NOT FALSE OR has_import_errors IS NOT FALSE)
+  )
 """
 
 

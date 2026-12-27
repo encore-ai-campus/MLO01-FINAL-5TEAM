@@ -185,7 +185,7 @@ pipeline {
                                     if (review == 3) {
                                         notifyRun = false
                                         currentBuild.description = '배포 대기 · Argo CD 설정 검토 필요'
-                                        echo 'Review gitops-main.yaml and release-lock.yaml before setting CD_ARGOCD_REVIEWED_SHA256.'
+                                        echo 'Review gitops-main.yaml, release-lock.yaml, recovery-access.yaml and gitops-source-guard.yaml before setting CD_ARGOCD_REVIEWED_SHA256.'
                                         return
                                     }
                                     if (review != 0) {

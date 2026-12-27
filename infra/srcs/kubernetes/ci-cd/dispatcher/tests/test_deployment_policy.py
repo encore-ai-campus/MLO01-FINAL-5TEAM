@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import yaml
+
 from test_release import ARGO, SHA, application, receipt, release
 import activity_probe as probe
 import deployment_policy as policy
@@ -320,6 +322,101 @@ class Observations(unittest.TestCase):
                 self.assertFalse(checks.approved({'commit': 'c'*40}))
 
 
+class WebConfig(unittest.TestCase):
+    def setUp(self):
+        self.api = Mock()
+        self.enterContext(patch.object(checks, 'lock_activity', return_value={'redis_idle': True}))
+        self.enterContext(patch.object(checks, 'capacity', return_value=True))
+
+    def fixture(self, app):
+        container = 'django' if app == 'frontend' else 'fastapi'
+        deployment, hpa = [yaml.safe_load((release.K8S / app / file).read_bytes())
+                           for file in ('deployment.yaml', 'hpa.yaml')]
+        pod = deployment['spec']['template']['spec']
+        target, = [c for c in pod['containers'] if c['name'] == container]
+        cm = app + '-runtime-1234567890'
+        settings = dict(line.split('=', 1) for line in yaml.safe_load(
+            (release.K8S / app / 'kustomization.yaml').read_bytes())['configMapGenerator'][0]['literals'])
+        for item in target['envFrom']:
+            if 'configMapRef' in item:
+                item['configMapRef']['name'] = cm
+        for item in target['env']:
+            ref = item.get('valueFrom', {}).get('configMapKeyRef')
+            if ref:
+                ref['name'] = cm
+        self.docs = [deployment, hpa, dict(kind='ConfigMap', metadata={'name': cm}, data=settings)]
+        self.current = dict(name=container, env=[])
+        self.api.get.return_value = dict(spec={'template': {'spec': {'containers': [self.current]}}},
+                                         status=dict(readyReplicas=2, availableReplicas=2))
+        self.batch = dict(commit=SHA, applications={app: dict(action='sync', images={})})
+        return target
+
+    def check(self, app=None):
+        self.api.remote.side_effect = [yaml.safe_dump_all(self.docs), '{"items":[]}', 'requests']
+        return checks.enforce(self.api, self.batch, app=app)
+
+    def test_live_literals_block_even_when_equal_and_never_log_values(self):
+        for app, second in [('frontend', 'SCREEN_BEHAVIOR_SCOPE'), ('backend', 'REC_FALLBACK_LIVE_RUN_ID')]:
+            with self.subTest(app=app):
+                self.api.reset_mock()
+                target = self.fixture(app)
+                self.current['env'] = target['env'] + [
+                    dict(name='REC_HOME_EXPLORATION_ENABLED', value='1'),
+                    dict(name=second, value='private-fixture')]
+                with self.assertRaisesRegex(RuntimeError, 'blocked'):
+                    self.check()
+                audit = self.api.audit.call_args_list
+                event, = [c for c in audit if c.args == (app, 'config-env-conflict')]
+                hits = event.kwargs['conflicts']
+                self.assertEqual({h['variable'] for h in hits}, {'REC_HOME_EXPLORATION_ENABLED', second})
+                self.assertTrue(all(h['origin'] == 'live' and h['via'] == 'envFrom'
+                                    and h['container'] == target['name'] for h in hits))
+                self.assertIn('unsafe:config_env_clear', str(audit))
+                self.assertNotIn('private-fixture', str(audit))
+                self.assertNotIn('nov-full-', str(audit))
+
+    def test_config_proposal_rechecks_aliased_key_before_sync(self):
+        target = self.fixture('backend')
+        self.batch.update(kind='config-release', proposal='b' * 40)
+        target['envFrom'] = []
+        target['env'].append(dict(name='FLAG', valueFrom={'configMapKeyRef': {
+            'name': self.docs[-1]['metadata']['name'], 'key': 'REC_HOME_EXPLORATION_ENABLED'}}))
+        self.current['env'] = [dict(name='OTHER', value='literal')]
+        self.assertEqual(self.check(), 'ALLOW')
+        self.current['env'].append(dict(name='FLAG'))
+        with self.assertRaisesRegex(RuntimeError, 'blocked'):
+            self.check('backend')
+        event, = [c for c in self.api.audit.call_args_list if c.args[1] == 'config-env-conflict']
+        self.assertEqual(event.kwargs['revision'], self.batch['proposal'])
+        self.assertEqual(event.kwargs['conflicts'][0]['via'], 'configMapKeyRef')
+        self.assertEqual(self.api.remote.call_args_list[-3].args[-1], self.batch['proposal'])
+
+    def test_missing_or_ambiguous_map_blocks_without_guessing_keys(self):
+        for case in ('missing', 'foreign', 'duplicate'):
+            with self.subTest(case=case):
+                self.fixture('frontend')
+                if case == 'missing':
+                    self.docs.pop()
+                elif case == 'foreign':
+                    self.docs[-1]['metadata']['namespace'] = 'other'
+                else:
+                    self.docs.append(self.docs[-1])
+                with self.assertRaisesRegex(RuntimeError, 'blocked'):
+                    self.check()
+                self.assertIn('unknown:config_env_clear', str(self.api.audit.call_args_list))
+
+    def test_prefix_container_scope_and_rendered_override(self):
+        source = dict(prefix='P_', configMapRef={'name': 'settings'})
+        init = dict(name='init', envFrom=[source], env=[dict(name='P_FLAG', value='secret-fixture')])
+        desired = dict(containers=[dict(name='web')], initContainers=[init])
+        live = dict(containers=[dict(name='web', env=[dict(name='P_FLAG', value='1')])],
+                    initContainers=[dict(name='init', env=[dict(name='FLAG'), dict(name='P_FLAG', value='')])])
+        hits = checks.config_env_conflicts(desired, live, {'settings': {'FLAG'}})
+        self.assertEqual([(h['origin'], h['container'], h['variable']) for h in hits],
+                         [('live', 'init', 'P_FLAG'), ('rendered', 'init', 'P_FLAG')])
+        self.assertNotIn('secret-fixture', str(hits))
+
+
 class ReleaseGate(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -480,14 +577,17 @@ class ReleaseGate(unittest.TestCase):
     def test_realistic_rolling_plan_and_cart_recheck(self):
         batch = plan('frontend')
         api = Mock(HERE=ARGO, CHECK=cd.CHECK)
-        api.get.side_effect = [{'items': []}, dict(status=dict(readyReplicas=2, availableReplicas=2)),
+        frontend = yaml.safe_load((release.K8S / 'frontend/deployment.yaml').read_bytes())
+        api.get.side_effect = [{'items': []}, dict(frontend, status=dict(readyReplicas=2, availableReplicas=2)),
                                {'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}},
                                 'status': {'replicas': 1}}]
         api.kube.side_effect = [json.dumps({'redis_ok': True, 'drain_supported': False})]
         node = dict(metadata={'name': 'one'}, spec={}, status=dict(
             allocatable={'cpu': '2', 'memory': '2Gi'}, conditions=[{'type': 'Ready', 'status': 'True'}]))
         api.remote.side_effect = ['\n---\n'.join((release.K8S / 'frontend' / f).read_text(encoding='utf8')
-                                                for f in ('deployment.yaml', 'hpa.yaml')),
+                                                for f in ('deployment.yaml', 'hpa.yaml')) +
+                                  '\n---\nkind: ConfigMap\nmetadata: {name: frontend-runtime}\n'
+                                  'data: {REC_HOME_EXPLORATION_ENABLED: "1", SCREEN_BEHAVIOR_SCOPE: auto}',
                                   json.dumps({'items': [node]}), 'one 250m 1Gi <none> <none> <none> <none>']
         with self.assertRaisesRegex(RuntimeError, 'blocked'):
             checks.enforce(api, batch)

@@ -94,7 +94,16 @@ kubectl -n ci-cd port-forward svc/jenkins 8088:8080
 1. 위의 통합 CI 잡 이름을 `team5-ci`로 지정한다. 별도 잡 `team5-cd`도 같은 저장소의 `*/dev`를 사용하고 Script Path를 `infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile`로 지정한다. CD 잡에는 Poll SCM을 설정하지 않는다.
 2. CI에서 `CI_PUBLISH_ENABLED=true`로 게시에 성공하고 `CD_TRIGGER_ENABLED=true`인 경우에만 보관한 `.ci-results/candidate.json`을 `CANDIDATE_JSON`으로 전달한다. CI는 CD 완료를 기다리지 않는다. Jenkins의 Pipeline Build Step 플러그인이 필요하다.
 3. CD는 체크아웃의 HEAD가 후보 커밋과 같을 때만 `.ci-results/plan.json`을 생성하고 보관한다. 기본값에서는 여기서 끝난다. `dev`가 앞서 갔다면 두 커밋을 섞지 말고 미배포분을 포함해 후보를 다시 만든다. 자동 전달을 끈 기간이나 CD 실패 후에는 CI 성공 기준이 앞서갈 수 있으므로 누락된 변경을 확인하고 필요하면 `FULL_REBUILD`를 사용한다.
-4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. `team5-ci`에서 직접 호출된 실행만 SSH 키 `argocd-deploy-ssh`와 호스트 키 파일 `argocd-deploy-known-hosts`를 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
+4. 실제 배포하려면 CD 잡에만 `CD_APPLY_ENABLED=true`를 설정한다. 일반 배포와 GitOps 설정 배포는 같은 SSH 자격 증명을 사용한다. 두 잡의 구성·Replay 권한과 배포 키 접근 권한을 별도로 제한한다. 비밀 값은 후보에 넣지 않는다.
+
+[일반 배포](argocd/Jenkinsfile)와 [GitOps 설정 배포](argocd/config-review/Jenkinsfile)의 배포 단계에서만 아래 자격 증명을 연결한다.
+
+| Jenkins 자격 증명 ID | 종류 | 배포 스크립트 입력 |
+|---|---|---|
+| `argocd-deploy-ssh` | SSH Username with private key | `ARGO_SSH_USER`, `ARGO_SSH_KEY` |
+| `argocd-deploy-known-hosts` | Secret file | `ARGO_SSH_HOST_KEYS` |
+
+CI와 재빌드 잡에는 두 자격 증명을 연결하지 않는다. SSH 계정의 명령 실행 범위와 Kubernetes 권한은 별도로 관리한다.
 
 세 스위치는 기본적으로 꺼져 있다. 아래 명령은 같은 커밋의 체크아웃과 [파이썬 의존성](dispatcher/requirements.txt)을 사용해 SSH 접속 없이 계획만 출력한다.
 
@@ -185,7 +194,7 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 [cloudflared Application](argocd/apps/cloudflared.yaml)은 `dev`의 Kustomize 경로를 사용한다. Kustomization이 준비되기 전에는 계획에서 수동 검토로 남긴다. 처음 연결할 때는 기존 터널 리소스의 소유권을 확인하고, 승인받은 첫 동기화로 이력을 남긴 뒤 CD 흐름에 포함한다. cloudflared와 Envoy의 외부 이미지 digest는 배포 로그에서 확인한다. 팀 이미지 게시 기록에는 넣지 않는다. 터널 자동 복구는 기존 운영 정책의 `CD_RECOVERY_PAIRS`를 따른다. 터널 파드 Ready 확인과 공개 주소 장애 전환 시험은 별도로 기록한다.
 
-`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 해시가 붙는 Envoy ConfigMap 교체 후 남은 이전 리소스는 Argo CD 동기화 상태에 영향을 줄 수 있다. #345의 Kustomize 설정에서 생성 ConfigMap에 `argocd.argoproj.io/compare-options: IgnoreExtraneous`를 붙이는 방법을 검토하고, 미사용 리소스 정리는 별도로 확인한다. 기존 복구는 이전 리비전과 파드 상태를 검증하며 일괄 삭제 없이 동작한다.
+`#345` 변경을 합칠 때 기존 ClusterIP와 HPA를 유지하고 Deployment에 고정 복제본 수를 넣지 않는다. 프론트·백엔드의 런타임 ConfigMap, 롤링 업데이트 설정, 종료 훅과 Envoy·Headless·PDB 변경을 함께 렌더링해 확인한다. 생성 ConfigMap의 보존과 복구 검사는 11-29 절을 따른다.
 
 [일괄 배포](argocd/rollout.py)는 기존 버전과 앱 설정을 보관하고 각 동기화 후 파드와 서비스 응답을 검사한다. 실패 시 후속 배포를 중지하고 복구 가능한 앱부터 역순으로 복원한다. [전제 조건과 수동 복구 기준](../../../docs/kubernetes/release.md)을 먼저 확인한다.
 
@@ -301,23 +310,43 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
    적용 직전에 main SHA와 활동 상태를 다시 확인한다. 이 도구는 main을 잠그거나 작업 안전 검사를 대신하지 않는다.
    적용 후 해당 앱의 실제 상태와 서비스 응답을 확인한 뒤 다음 앱으로 넘어간다.
 
-### 기존 5개 앱 전환 전 설정 대조 (#379-14-4)
+### GitOps 앱 14개 전환 전 설정 대조 (#379-14-4, #338)
 
 `compare`는 Deployment와 해당 ConfigMap만 입력받는다. Secret 값과 전체 네임스페이스 덤프는 사용하지 않는다.
-`frontend`, `backend`, `cloudflared`, `feedback-bronze-1216`, `airflow`의 `reconcile`과 `enable`은
+등록된 모든 앱의 `reconcile`과 `enable`은
 이 비교를 다시 수행한다. 아래 함수는 앞 절의 `tool` 및 검토한 GitOps 커밋의 깨끗한 작업 폴더 `gitops`를 사용한다.
 `reviewed_sha`는 현재 원격 main과 대조한다. 비교 중 main이 바뀌면 다시 시작한다.
 
 ```bash
 live_inputs() {
-  local app=$1 dep refs
-  dep=$(kubectl -n default get deployment "$app" -o json) || return 1
+  local app=$1 dep refs ref
+  local -a targets=("$app")
+  case "$app" in
+    redis-consumer) targets=(redis-consumer redis-recovery-watcher) ;;
+    spark-nov-full) targets=(spark-decision) ;;
+    delta) targets=(delta-loader) ;;
+    airflow-task-release|replay|day-close)
+      ref="$app"
+      [ "$app" = airflow-task-release ] || ref="$app-template"
+      kubectl -n default get configmap "$ref" -o json | jq -s '{kind:"List",items:.}'
+      return ;;
+  esac
+  if [ "$app" = redis-consumer ]; then
+    kubectl -n default get deployment "${targets[@]}" -o json
+    return
+  fi
+  dep=$(kubectl -n default get deployment "${targets[@]}" -o json) || return 1
+  case "$app" in
+    cart-worker|conversion-request-worker|mlflow|spark-nov-full|delta)
+      jq -s '{kind:"List",items:.}' <<<"$dep"
+      return ;;
+  esac
   refs=$(jq -r '.spec.template.spec | (.containers + (.initContainers // []))[] |
     (.envFrom[]?.configMapRef.name, .env[]?.valueFrom.configMapKeyRef.name) | select(.)' <<<"$dep") || return 1
   {
     printf '%s\n' "$dep"
     if [ "$app" = airflow ]; then
-      refs="$refs airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
+      refs="$refs airflow-training airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
     fi
     for ref in $(printf '%s\n' $refs | sort -u); do
       kubectl -n default get configmap "$ref" --ignore-not-found -o json
@@ -327,6 +356,7 @@ live_inputs() {
 rendered() {
   local path=$1
   [ "$path" != feedback-bronze-1216 ] || path=feedback
+  [ "$path" != spark-nov-full ] || path=spark
   [ "$(git -C "$gitops" rev-parse HEAD)" = "$reviewed_sha" ] &&
     [ -z "$(git -C "$gitops" status --porcelain)" ] &&
     kubectl kustomize "$gitops/apps/$path"
@@ -334,6 +364,58 @@ rendered() {
 app=frontend
 python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
+
+### 장바구니 워커와 MLflow 실행 이미지 대조
+
+위의 `tool`, `rendered`를 사용한다. 기본 네임스페이스에서 앱 하나의 Deployment, ReplicaSet, Pod를 함께 읽는다.
+입력은 파일로 남기지 않는다. 아래 조회는 빌드, 이미지 다운로드, 동기화 또는 파드 변경을 하지 않는다.
+
+```bash
+for app in cart-worker mlflow; do
+  python -B "$tool" runtime-images --app "$app" \
+    --live <(jq -s '{kind:"List",items:[.[0],.[1].items[]]}' \
+      <(kubectl -n default get deployment "$app" -o json) \
+      <(kubectl -n default get replicaset,pod -l "app=$app" -o json)) \
+    --rendered <(rendered "$app") || echo "$app 확인 필요" >&2
+done
+```
+
+`runtime_match`는 소유 관계와 Ready 상태를 확인한 파드의 imageID digest를 GitOps와 비교한 결과다.
+`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
+실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
+이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
+
+### Airflow와 작업 서비스 전환 순서
+
+- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.
+- Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
+- #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
+- #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
+- Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
+- airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
+- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 ConfigMap·Secret 내용이나 Kafka 처리 상태까지 검증하는 절차는 아니다.
+- Spark와 Delta가 0개면 정지 의도로 간주해 차단한다. 체크포인트, 실행 ID, 기존 드라이버, 처리 위치와 재개 승인을 별도로 확인한다. 비교를 통과해도 배포 잠금, 유휴 검사, 데이터 검증을 생략하지 않는다.
+
+### 웹 설정 이관 확인
+
+전환 전에는 위 compare 명령으로 유효값이 같은지 확인한다. 이관 후에는 아래처럼 참조도 검사한다.
+enable은 웹 앱에서 참조 검사까지 통과해야 한다. reconcile은 기존 참조에서 이관할 수 있도록 유효값만 비교한다.
+
+```bash
+for app in frontend backend; do
+  python -B "$tool" compare --check-refs --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
+done
+```
+
+| 대상 | GitOps로 통일할 설정 |
+|---|---|
+| Django | REC_HOME_EXPLORATION_ENABLED, SCREEN_BEHAVIOR_SCOPE의 직접 지정값을 해제하고 나머지 두 키와 함께 새 frontend-runtime을 개별 참조한다. |
+| FastAPI | REC_HOME_EXPLORATION_ENABLED, REC_FALLBACK_LIVE_RUN_ID를 backend-runtime에서 개별 참조한다. 같은 ConfigMap 전체를 읽는 중복 envFrom만 제외하고 Secret 참조는 유지한다. |
+
+기존 수동 설정의 이관은 별도 승인 후 앱별로 진행한다. 새 ConfigMap이 먼저 준비되어야 한다.
+GitOps main의 렌더링 결과를 기준으로 변경을 검토하고 이전 파드와 ReplicaSet의 ConfigMap은 보존한다.
+이미지, HPA, Secret은 이 정리의 변경 대상이 아니다. 참조 검사는 값이나 Secret 내용을 출력하지 않는다.
+이 검사만으로 Argo CD의 전체 동기화 상태를 판정할 수 없다.
 
 - 같은 값으로 envFrom에서 configMapKeyRef로 이동해도 비교할 수 있다. 직접 지정한 env가 우선한다.
   Secret 내부 값이나 실행 중 프로세스 환경, HTTP 응답, 체크포인트의 실제 데이터는 이 검사로 확인할 수 없다.
@@ -357,7 +439,7 @@ SHA는 원격 main과 대조한 전체 커밋을 사용한다. 검토 중 main�
 | backend | `pause`로 자동 동기화 정책만 제거하는 패치를 먼저 검토한다. 적용 후 재조회한다. 서비스 계정 토큰 자동 마운트 해제, /metrics 준비 검사, REC_FALLBACK_LIVE_RUN_ID의 실제 값과 backend-runtime 참조를 대조한다. |
 | frontend | 이전 이미지 재정의와 실제 Django·정적 파일 복사 이미지를 구분한다. frontend-runtime 두 버전과 참조 중인 ReplicaSet을 확인하고 기존 ConfigMap을 삭제하지 않는다. |
 | feedback-bronze-1216 | feedback 이미지와 실행 ID, 체크포인트, 입력 위치가 유지되는지 확인한다. 진행 중인 적재를 재시작하지 않는다. |
-| airflow | 리허설 전용 ML_RETRAINING_OUTPUT_ROOT와 상시 경로를 구분한다. 재학습·일 배치가 유휴 상태인지 확인한다. 외부 airflow-training과 airflow-dag의 #283 파일 3개, 관리 대상 airflow-managed-dags, 실행기의 두 ConfigMap 투영과 학습 커밋을 대조한다. |
+| airflow | 리허설 전용 ML_RETRAINING_OUTPUT_ROOT와 상시 경로를 구분한다. 재학습·일 배치가 유휴 상태인지 확인한다. 외부 airflow-training과 airflow-dag의 #283 파일 3개와 .airflowignore, 관리 대상 airflow-managed-dags, 실행기의 두 ConfigMap 투영과 학습 커밋을 대조한다. |
 
 위 Bash 함수로 `apps | python -B "$tool" review --app "$app" --repo <(repo_status) --revision "$reviewed_sha"`를 실행한다.
 백엔드의 `pause`도 같은 방식으로 출력한다. 기존 앱의 UID, spec, 비교 상태, 리소스 목록, 목표 정의와
@@ -385,7 +467,7 @@ GitOps 모드에서만 다음 기준을 사용한다. dev의 YAML 내용을 GitO
 |---|---|
 | 코드 + 이관 대상 YAML/YML | 변경 파일 검사를 유지하고 검증된 이미지와 digest만 CD에 전달 |
 | 이관 대상 YAML/YML만 | 검증 기록만 남기며 CD 후보 없음 |
-| `argocd/gitops-main.yaml` 또는 `argocd/release-lock.yaml` | 두 파일을 검토 대상으로 분리하고 서비스 CI를 계속한다. 두 파일 자체는 GitOps 배포 후보에 넣지 않는다. |
+| `argocd/gitops-main.yaml`, `argocd/release-lock.yaml`, `argocd/recovery-access.yaml`, `argocd/gitops-source-guard.yaml` | 제어 파일 4개를 별도로 검토하고 서비스 CI를 계속한다. 이 파일은 배포 후보에서 제외한다. |
 | 일반 DAG 세 개 중 하나 이상 변경 | Airflow 검사 후 세 파일의 SHA-256을 한 후보에 기록. DAG 단독이면 이미지 빌드 없음 |
 | 관리 밖 설정 또는 미등록 DAG 등 실행 파일이 매니페스트 규칙에 포함됨 | 단독 변경은 수동 검토로 기록하고 이미지 빌드와 섞이면 계획 단계에서 중단 |
 | 이전 후보에 일반 DAG 외의 보류된 매니페스트가 있음 | 새 계획을 중단해 대기 대상을 임의로 소거하지 않음 |
@@ -407,14 +489,18 @@ GitOps 비활성 모드의 후보 생성 규칙은 유지한다.
 
 ### Argo CD 자체 설정 검토 (#379-2)
 
-GitOps 모드의 CI는 매번 위 두 파일의 경로와 SHA-256, 이번에 바뀐 경로를
+저장소 루트에서 `python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py preflight --gitops-root <GitOps 체크아웃>`을 실행한다.
+로컬 검사에서는 앱 14개의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
+실제 CI는 추가로 원격 주소와 origin/main 커밋 일치, 작업 폴더 청결 여부를 검사한다. 로컬 검사만으로 클러스터의 동기화 상태를 확인할 수 없다.
+
+GitOps 모드의 CI는 매번 위 네 파일의 경로와 SHA-256, 이번에 바뀐 경로를
 `plan.json`의 `gitops_control_review`에 남긴다. 그 밖의 미등록 설정과 실행 파일은 종전 차단 규칙을 따른다.
-검토자는 dev의 앱 원본과 배포 잠금 정책을 대조한 뒤 검토한 버전의 `gitops_control_review.sha256`을
+검토자는 dev의 앱 원본, 배포 잠금 정책, 복구 권한과 원본 보호 정책을 대조한 뒤 검토한 버전의 `gitops_control_review.sha256`을
 Jenkins의 신뢰된 CD 잡과 설정 반영 잡 환경변수 `CD_ARGOCD_REVIEWED_SHA256`에 등록한다.
-CI나 후보가 이 값을 자동으로 설정하지 않는다. 최초 등록과 두 파일을 수정할 때마다 검토가 필요하다.
+CI나 후보가 이 값을 자동으로 설정하지 않는다. 최초 등록과 네 파일 중 하나라도 수정할 때마다 검토가 필요하다.
 
 저장소 루트에서 `python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls`로 값을 대조한다.
-CRLF를 LF로 변환한 두 파일의 경로별 SHA-256을 키 오름차순의 공백 없는 JSON으로 묶어 다시 SHA-256을 계산한다.
+CRLF를 LF로 변환한 네 파일의 경로별 SHA-256을 키 오름차순의 공백 없는 JSON으로 묶어 다시 SHA-256을 계산한다.
 환경변수가 없거나 다르면 종료 코드 3을 반환한다. GitOps 실제 배포에서는 승인 요청 전에 후보를 대기 상태로 두며
 예약 실행도 다시 검사한다. 승인 후 쓰기 자격을 연결하기 전에도 검사한다. 별도 설정 반영 잡은 불일치 시 쓰기 전에 중단한다.
 파일이 없거나 잘못된 경우에는 검사를 실패 처리한다. 이 절차는 앱 등록이나 잠금 리소스 적용을 수행하지 않는다.
@@ -495,6 +581,128 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
   자동으로 추정하지 않는다. 최초 기준이 필요하면 세 파일을 포함한 검증 후보를 먼저 만든다.
 
+## 배포 이력이 비어 있는 웹 서비스의 복구 원본 (11-34)
+
+- 일반 배포 이력이 있으면 기존 검증을 그대로 적용한다. 이력이 있지만 원본이 다를 때는
+  마지막 동기화 기록으로 우회하지 않는다. 현재 `status.sync.revision`은 비교 기준으로만 사용한다.
+- 이력이 비었을 때 frontend, backend, cloudflared의 완료된 `Succeeded` 동기화만 검토한다.
+  `operationState.syncResult.revision`의 전체 커밋과 저장소·브랜치·경로를 확인한다.
+  일반적으로 동기화 결과가 `default`에서 `Synced`로 확인한 개별 ConfigMap만 허용한다.
+  실패·진행 중·모의 동기화와 여러 원본은 배제한다. Jenkins와 SSH 서버 양쪽에서 검사한다.
+- 최초 기준 예외는 엔코아 dev의 `058ed6fb2b11f3194eab878c088db807b635df12`에 한정한다.
+  이전 대조 기록과 같은 버전의 `frontend-runtime-49t96gmdft`, `frontend-envoy-97gt274cg9`,
+  `cloudflared-envoy-9hkgdcmtmh`는 해당 앱의 마지막 성공 커밋이 일치할 때만 개별 결과 누락을
+  허용한다. [복구 모듈](argocd/configmap_recovery.py)의 전체 SHA-256은 해당 커밋을 로컬에서
+  렌더링해 계산했다. 복구 시 다시 렌더링한 data·binaryData 해시까지 일치해야 한다.
+  이 예외는 GitOps main으로 이전되지 않는다. 설정값은 별도 파일로 저장하지 않는다.
+- `configmap-last-sync`는 복구 원본을 선택했다는 기록이다. 실제 생성과 재조회 성공은
+  `configmap-restored`로 구분한다. 원본을 확인할 수 없으면 11-30의 차단·경고 기준을 따른다.
+- #379 통합 후 `dispatcher/ci.py`의 `CONTROL_FILES`에 다른 제어 파일과 함께
+  `infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml`을 포함해 검토 해시를 다시 계산한다.
+  해당 권한 파일을 서비스 자동 동기화 대상으로 등록하지 않는다. 기존 검토 해시를 재사용하지 않는다.
+
+## 웹 ConfigMap 복구용 SSH와 권한 (11-33)
+
+승인된 CD의 frontend, backend, cloudflared 복구 검사에서만 기존 배포 키와 검증된 호스트 키를
+사용해 `team5-recovery`로 접속한다. 검사 종료나 실패 시 기존 SSH 계정을 사용한다. 별도 계정이
+준비되지 않으면 해당 검사는 실패한다. 기존 배포 계정으로 우회하지 않는다. Redis와 일반 배포
+명령은 기존 경로에 남는다. 이 구성만으로 일반 CD의 SSH 제한이 해제되지는 않는다.
+
+운영 적용 전 별도 승인이 필요하다. 다음 구성은 저장소에만 두며 자동 설치하지 않는다.
+
+1. [권한 정의](argocd/recovery-access.yaml)의 ServiceAccount와 Role, 검증 정책과 바인딩을 먼저
+   준비한다. Kubernetes RBAC만으로 create의 이름을 제한할 수 없어 정책이 필요하다.
+   정책 컴파일 및 허용·거부 검증 후 RoleBinding을 마지막에 연결한다. 기본 네임스페이스에서
+   ConfigMap get·create, 잠금 하나의 patch, Deployment 세 개 get, Pod·ReplicaSet list만 허용한다.
+   목록 조회 범위와 생성 원본은 [SSH 프로그램](argocd/recovery_ssh.py)에서도 제한한다.
+2. 전용 계정에는 관리자 그룹·sudo·비밀번호 로그인을 허용하지 않는다. 서버 관리자 소유의 읽기 전용
+   경로에 검토한 저장소와 Python 의존성을 배치한다. 전용 계정의 유일한 허용 키에 다음 제한을 둔다.
+   경로는 예시이며 기존 배포 계정의 키 설정은 유지한다.
+
+   ```text
+   restrict,command="/opt/team5/venv/bin/python -EsB /opt/team5/repo/infra/srcs/kubernetes/ci-cd/argocd/recovery_ssh.py" <검증된 Jenkins 배포 공개키>
+   ```
+
+3. 서버의 `/usr/bin/kubectl`과 `/usr/local/bin/argocd` 경로를 확인한다.
+   `/etc/team5/recovery.kubeconfig`는 `ci-cd/team5-cm-recovery` 전용으로,
+   `/etc/team5/recovery.argocd`는 세 Application의 get과 이력 조회만 가능한 계정으로 구성한다.
+   인증 파일은 저장소에 두지 않는다. SSH 환경변수 주입과 사용자 시작 스크립트를 금지한다.
+4. 서버는 조회 시 강제 새로고침을 생략한다. 비교 리비전이 다르면 중단한다. 잠금은 서비스별
+   원자적 변경만 허용한다. `team5-configmap-recover` 요청은 배포 이력과 현재 참조를 다시 대조한다.
+   임의 YAML, 셸, exec, Secret 조회, sync, 삭제와 기존 설정 덮어쓰기는 허용하지 않는다.
+   승인 확인은 Jenkins가 담당한다. 배포 키 접근 권한은 신뢰된 CD 잡에만 부여한다.
+
+## 누락된 ConfigMap 자동 복구 (11-30)
+
+[복구 단계](argocd/configmap_recovery.py)는 Jenkins CD의 배포 전 검사에서만 실행한다.
+`CD_APPLY_ENABLED`와 `CD_DISCORD_APPROVAL_ENABLED`가 모두 `true`이고 해당 배포 계획에
+유효한 승인이 있어야 한다. 기존 CD와 GitOps 이미지·설정 배포에서 서비스 상태 검사 전에
+실행한다. 복구가 끝나도 기존 배포 정책과 11-29 검사를 모두 통과해야 배포를 계속할 수 있다.
+
+- `default`의 대상 Deployment, 아직 종료되지 않은 파드, 소유 ReplicaSet의 필수 참조만 확인한다.
+  frontend의 runtime·Envoy, backend의 runtime·추천 판정, cloudflared의 Envoy, 기존 CD의
+  redis-consumer 복구 스크립트처럼 버전이 이름에 포함된 항목만 복구한다. GitOps Redis의
+  외부 마운트, 고정 이름, 선택 참조와 Secret은 자동 생성하지 않는다.
+- 대상 Application의 저장소·경로·브랜치와 현재 리비전을 확인한다. 같은 원본의 Argo CD 배포
+  이력을 최신순으로 렌더링하고, 해당 Deployment가 같은 이름을 참조하고 필요한 키가 있는
+  ConfigMap만 사용한다. 추천 판정은 파일 해시 앞 12자리도 이름과 대조한다.
+  원본이 없는 필수 설정은 차단한다. 복제 수가 0인 이전 ReplicaSet만 참조하고 복구할 원본이
+  없으면 `configmap-no-source`에 경고를 남긴다. 현재 값을 과거 이름으로 복사하지 않는다.
+- 서비스 잠금 안에서 승인, 애플리케이션과 배포 대상, 참조를 다시 확인한다. 기존 객체를 수정하거나
+  삭제하지 않는다. 생성 전 다른 작업이 복구한 경우와 생성 직후에는 키 및 data·binaryData의
+  SHA-256을 대조한다. 삭제 중이거나 생성이 거절되거나 내용이 다르면 중단한다.
+  성공 기록 `configmap-restored`에는 이름, 원본 커밋과 내용 해시만 남기고 설정값은 기록하지 않는다.
+- CD 계정에는 지정된 앱의 배포 이력과 해당 리비전의 매니페스트 조회, 11-29의 읽기 권한,
+  `default`에서 대상 ConfigMap을 생성할 권한이 필요하다. 이 코드는 권한을 부여하지 않는다.
+  이력에서 찾을 수 없는 설정은 검증된 별도 원본으로 복구한 후 다시 검사한다.
+
+## 배포 중 ConfigMap 보존과 복구 확인 (11-29)
+
+- 엔코아의 frontend, backend, cloudflared, redis-consumer는 Kustomize가 생성하는 해시 이름의
+  ConfigMap에 [Prune=false](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/)와
+  [IgnoreExtraneous](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)를 붙인다.
+  Argo CD 동기화 시 이전 버전을 남기고, 이전 버전이 남았다는 이유만으로 앱이 OutOfSync로
+  표시되지 않게 한다. 현재 매니페스트에서 이미 빠진 기존 객체에는 소급 적용되지 않는다.
+  별도 GitOps 저장소는 이번 변경 대상에서 제외되며 기존 GitOps CD는 자동 prune이 꺼져야 진행한다.
+- Jenkins CD의 Deployment 검사는 default 네임스페이스에서 대상 Deployment, 셀렉터에 맞는
+  파드, 해당 Deployment UID 소유의 ReplicaSet을 읽는다. CD 계정에 ReplicaSet 목록 조회와
+  참조된 ConfigMap 조회 권한이 필요하다. 종료 중인 파드도 완료 전까지 포함한다.
+  일반·초기화 컨테이너의 env, envFrom, 볼륨과 projected 볼륨에서 참조 이름과 필요한 키를 확인한다.
+- 변경 전 필수 참조 누락, 삭제 진행 중, 조회 실패는 배포를 막는다. 희망·현재 복제 수가 모두 0인
+  ReplicaSet만 참조하는 설정이 처음부터 빠져 있으면 `unavailableHistory`에 경고로 기록한다.
+  해당 이력은 복구 가능한 것으로 간주하지 않는다. 선택 참조의 최초 누락도 별도로 기록한다.
+- 변경 직전에는 배포 전까지 존재한 ConfigMap과 키가 그대로 있는지 다시 확인한다. 현재 Deployment가
+  사용하는 설정의 내용이 바뀌어도 중단한다. 배포 뒤에는 ReplicaSet 교체 여부와 관계없이
+  보호 목록을 다시 확인한다. 이때 정상적인 새 해시 이름은 허용한다.
+- 복구 뒤에는 이미지와 서비스 응답 외에 현재 Deployment의 ConfigMap 이름과 data·binaryData의
+  SHA-256을 배포 전과 대조한다. 검증에 실패하면 기존 수동 복구·잠금 유지 절차를 따른다.
+  `.ci-results/deployment.jsonl`에서 `configmap-retention`, `configmap-changed`를 확인한다.
+  원문 값과 Secret 내용은 기록하지 않는다.
+- 11-29 보존 검사는 읽기 전용이다. 누락된 버전의 자동 복구는 11-30 절을 따른다. 수동 삭제와 Jenkins를 우회한 작업을
+  차단하는 클러스터 정책은 별도다. 자동 복구 범위 밖의 누락은 기존 배포 리비전에서 원래 이름과 내용을 확인한 뒤
+  승인된 절차로 복원하고 다시 검사한다. 사용하지 않는 이전 설정의 정리도 별도 작업이다.
+
+## 프론트·백엔드 환경변수 충돌 검사 (11-28)
+
+Jenkins CD는 frontend와 backend의 배포 잠금 전과 변경 직전에 같은 정책을 실행한다.
+기존 CD는 배포 커밋, GitOps 이미지 배포는 기준 main 커밋, 설정 배포는 승인된 제안 커밋을
+Argo CD에서 렌더링한다. 같은 응답에서 Deployment, HPA, ConfigMap을 가져와 default 네임스페이스의
+현재 Deployment 파드 템플릿과 대조한다.
+
+- 일반 컨테이너와 초기화 컨테이너를 구분하고 이름이 같은 컨테이너끼리 비교한다.
+  `envFrom.configMapRef`는 생성된 ConfigMap 이름과 접두사를 적용한 키를 사용한다.
+  `valueFrom.configMapKeyRef`는 컨테이너 안의 환경변수 이름을 사용한다.
+- 운영 또는 렌더링 결과의 `env`에 해당 이름의 직접 지정값이 있으면 `unsafe:config_env_clear`로
+  배포를 차단한다. 빈 값이나 현재 설정과 같은 값도 이후 변경을 가릴 수 있다.
+  ConfigMap을 정상 참조하는 `valueFrom`과 무관한 환경변수는 충돌로 세지 않는다.
+- `envFrom` 대상 ConfigMap을 렌더링 결과에서 식별할 수 없거나 Deployment 조회가 실패하면
+  `unknown:config_env_clear`로 차단한다. 충돌 시 `.ci-results/deployment.jsonl`의
+  `config-env-conflict` 이벤트에서 앱, 리비전, 출처(live 또는 rendered), 컨테이너, 변수명,
+  ConfigMap 이름·키와 참조 방식을 확인한다. 환경변수 값은 기록하지 않는다.
+- 직접 지정값과 Argo CD의 Kustomize 패치를 확인하고 관리 원본을 정리한 뒤 재검사한다.
+  검사 자체는 설정을 삭제하거나 파드를 재시작하지 않는다. Jenkins를 거치지 않는
+  Argo CD 자체 자동 동기화는 이 검사로 차단되지 않는다.
+
 ## Airflow 실행별 설정 사전 검사 (11-16-7)
 
 Jenkins CD의 rollout.py와 설정 배포의 config_release.py는 공통 policy_checks.enforce를 사용한다.
@@ -542,10 +750,10 @@ CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Disc
 검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
 team5-gitops-main-write, argocd-deploy-ssh, argocd-deploy-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
 
-frontend, backend, cart-worker, conversion-request-worker, cloudflared만 지원한다. 고정 이름 ConfigMap 내용 변경은
+frontend, backend, cart-worker, conversion-request-worker, cloudflared, mlflow의 설정 변경을 지원한다. 고정 이름 ConfigMap 내용 변경은
 재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.
-Cloudflare는 CD_RECOVERY_PAIRS의 cloudflared에 [제안 SHA, 기존 main SHA]가 있어야 하고
-이중화 조건 미충족 시 제안 SHA 기준 CD_TUNNEL_WINDOW도 필요하다. 상태 저장 서비스는 자동 반영하지 않는다.
+Cloudflare와 MLflow는 `CD_RECOVERY_PAIRS`의 해당 서비스 키에 `[제안 SHA, 기존 main SHA]`가 필요하다.
+Cloudflare 이중화 조건을 충족하지 못하면 제안 SHA 기준 `CD_TUNNEL_WINDOW`도 필요하다. 나머지 서비스는 설정만으로 배포하지 않는다.
 
 승인 후 다시 렌더링하고 dev, main, config-review SHA와 승인자·채널·빌드·6시간 유효 기간을 검사한다.
 기존 서비스 잠금과 워커 처리 완료 정책을 적용하고 반영 직전 승인과 원격 SHA를 다시 확인한다.
@@ -608,3 +816,22 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
 - GitOps 쓰기나 학습 잠금 결과가 불확실하거나 워커 정리·잠금 해제에 실패하면 applying을 자동 해제하지 않는다.
   실행이 중단되어 이미 남아 있는 applying 기록도 자동으로 변경하지 않는다.
   이 경우 GitOps main 이력, Argo CD 동기화 결과, 워커와 잠금 상태를 대조한 뒤 복구 여부를 판단한다.
+
+### 전환 전 로컬 검사
+
+개발 저장소 루트에서 PyYAML이 있는 Python으로 `python -B infra/srcs/kubernetes/ci-cd/dispatcher/preflight.py`를 실행한다.
+제어 파일 4개의 경로와 LF 기준 내용을 묶어 SHA-256을 출력한다. 운영 근거가 없으면 종료 코드 2다.
+해시는 검토 자료이며 승인값을 자동 입력하지 않는다. GitOps 검증 단계에서도 앱 목록과 정책 범위를 대조한다.
+
+`--evidence <로컬 JSON>`은 별도로 확인한 정보만 대조한다. 토큰과 자격 증명 원문은 넣지 않는다.
+최상위 ci, cd 객체에 각 잡의 환경변수 이름과 문자열 값, credentials에 자격 증명 ID 배열을 기록한다.
+`--config`를 추가하면 config 객체로 설정 승인 잡도 확인한다. 필요한 ID와 플래그 목록은
+[사전 검사](dispatcher/preflight.py)의 CREDENTIALS와 FLAGS가 기준이다. 알림을 켤 때는 웹훅 ID도 확인한다.
+cd와 config 각각에서 CD_ARGOCD_REVIEWED_SHA256, CD_DISCORD_GUILD_ID, CD_DISCORD_CHANNEL_ID,
+CD_DISCORD_PRIMARY_APPROVER_ID, CD_DISCORD_APPROVER_IDS를 확인한다. 조성현·이여찬 계정과 대조한 경우에만
+approvers_verified를 참으로 표시한다. 두 잡의 서버·채널·승인자 집합이 같아야 한다.
+일반 CD 잡은 현재 Jenkinsfile이 요구하는 배포 프로필 값도 대조한다.
+ci_pvc, cd_pvc, argo_sources, source_guard, restricted_ssh, recovery_rbac는 각각 성공 기록 재조회,
+앱 원본, 정책 적용, SSH 명령 제한, 복구 최소 권한을 점검해 최상위 불리언으로 기록한다.
+누락·불일치는 1, 입력 대조 성공은 0이다. 이 도구는 Jenkins나 클러스터를 조회하지 않는다.
+[병합 순서와 삭제 보류 사유](GITOPS-CUTOVER.md)를 함께 확인한다.

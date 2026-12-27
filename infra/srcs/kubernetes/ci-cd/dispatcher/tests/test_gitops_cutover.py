@@ -52,6 +52,43 @@ class Cutover(unittest.TestCase):
         with self.assertRaises(KeyError):
             cutover.compare('frontend', live, rendered[:1])
 
+    def test_web_reference_drift(self):
+        live, pod = self.comparison('frontend', 'django')
+        data = dict(SCREEN_BEHAVIOR_SCOPE='auto', REC_HOME_EXPLORATION_ENABLED='1')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='old'), data=data))
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='old', key=k))) for k in data]
+        pod['containers'][0]['env'] = env
+        desired = deepcopy(live['items'])
+        desired[1]['metadata']['name'] = 'new'
+        for entry in desired[0]['spec']['template']['spec']['containers'][0]['env']:
+            entry['valueFrom']['configMapKeyRef']['name'] = 'new'
+        env[0] = dict(name='SCREEN_BEHAVIOR_SCOPE', value='auto')
+        self.assertEqual(cutover.compare('frontend', live, desired), [])
+        self.assertEqual(cutover.compare('frontend', live, desired, check_refs=True),
+                         sorted('django.configMapKeyRef.' + k for k in data))
+        aligned = deepcopy(desired)
+        aligned[0]['spec']['template']['spec']['containers'][0]['env'][0]['valueFrom']['configMapKeyRef']['optional'] = False
+        self.assertEqual(cutover.compare('frontend', dict(kind='List', items=aligned), desired, check_refs=True), [])
+
+    def test_enable_blocks_duplicate_import(self):
+        live, pod = self.comparison('backend', 'fastapi')
+        data = dict(REC_HOME_EXPLORATION_ENABLED='1', REC_FALLBACK_LIVE_RUN_ID='private-fixture')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='runtime'), data=data))
+        item = pod['containers'][0]
+        item['env'] = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='runtime', key=k))) for k in data]
+        item['envFrom'] = [dict(secretRef=dict(name='fixture'))]
+        desired = deepcopy(live['items'])
+        item['envFrom'].append(dict(configMapRef=dict(name='runtime')))
+        self.assertEqual(cutover.compare('backend', live, desired), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/'live', Path(tmp)/'rendered'
+            before.write_text(json.dumps(live))
+            after.write_text(yaml.safe_dump_all(desired))
+            args = ['tool', 'enable', '--app', 'backend', '--live', str(before), '--rendered', str(after)]
+            with patch('sys.argv', args), self.assertRaisesRegex(ValueError, 'fastapi.configMapRef') as err:
+                cutover.main()
+            self.assertNotIn('private-fixture', str(err.exception))
+
     def test_web_modes_and_cutover_drift(self):
         for app, key in [('frontend', 'django'), ('backend', 'fastapi')]:
             live, pod = self.comparison(app, key)
@@ -107,13 +144,22 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.compare('feedback-bronze-1216', live, rendered),
                          ['feedback.args', 'feedback.image', 'persistent-volume'])
 
-    def test_airflow_projections_and_output(self):
+    def airflow_fixture(self):
         live, pod = self.comparison('airflow', 'scheduler')
-        sources = [dict(configMap=dict(name=k)) for k in ('airflow-dag', 'airflow-managed-dags')]
+        external = ['.airflowignore', 'training-worker-283.yaml', 'common_model_retraining_283_1218.py',
+                    'replay_automation_283_1218.py']
+        folder = release.K8S / 'airflow/dags'
+        code = {p.name: p.read_text(encoding='utf8') for p in folder.glob('*.py')}
+        sources = []
+        for name, files in [('airflow-dag', external), ('airflow-managed-dags', code)]:
+            sources.append(dict(configMap=dict(name=name, items=[dict(key=k, path=k) for k in files])))
         pod['volumes'] = [dict(name='dags', projected=dict(sources=sources))]
+        pod['containers'][0]['volumeMounts'] = [dict(name='dags', mountPath='/opt/team-dags')]
         pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='airflow-config'))]
         for key in ('airflow-config', 'airflow-worker-release', 'airflow-executor', 'airflow-managed-dags'):
             live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={'fixture': 'ok'}))
+        live['items'][3]['data'] = {'pod_template_file.yaml': yaml.safe_dump(dict(spec=pod))}
+        live['items'][4]['data'] = code
         live['items'][2]['data'].update(image='fixture', gitCommit=self.rev)
         live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] = '/opt/airflow/shared/retraining'
         rendered = deepcopy(live['items'])
@@ -122,11 +168,166 @@ class Cutover(unittest.TestCase):
         for key in ('.airflowignore', 'training-worker-283.yaml',
                     'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
             live['items'][-1]['data'][key] = 'present'
+        return live, pod, rendered
+
+    def test_trial_references_block_handover(self):
+        for trial in ('trial-279-dag-source', 'trial-279-templates'):
+            live, pod, rendered = self.airflow_fixture()
+            sources = pod['volumes'][0]['projected']['sources']
+            sources.append(dict(configMap=dict(name=trial)))
+            self.assertIn('airflow.' + trial, cutover.compare('airflow', live, rendered))
+        live, pod, rendered = self.airflow_fixture()
+        pod['volumes'].append(dict(name='other', configMap=dict(name='trial-279-templates')))
+        self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_missing_mount_or_external_file(self):
+        live, _, rendered = self.airflow_fixture()
+        rendered[0]['spec']['template']['spec']['containers'][0]['volumeMounts'].clear()
+        self.assertIn('airflow.invalid-scheduler-target', cutover.compare('airflow', live, rendered))
+        live, _, rendered = self.airflow_fixture()
+        del live['items'][-1]['data']['training-worker-283.yaml']
+        self.assertIn('airflow.missing.training-worker-283.yaml', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_projection_paths(self):
+        for where in ('scheduler', 'executor'):
+            live, _, rendered = self.airflow_fixture()
+            data = rendered[3]['data']
+            template = yaml.safe_load(data['pod_template_file.yaml'])
+            obj = template if where == 'executor' else rendered[0]['spec']['template']
+            items = obj['spec']['volumes'][0]['projected']['sources'][0]['configMap']['items']
+            items[0]['path'] = 'renamed'
+            data['pod_template_file.yaml'] = yaml.safe_dump(template)
+            self.assertIn('airflow.invalid-' + where + '-target', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_source_and_external_ownership(self):
+        live, _, rendered = self.airflow_fixture()
+        for docs in (live['items'], rendered):
+            docs[4]['data']['replay_automation.py'] = 'old code'
+        self.assertIn('airflow.source-drift', cutover.compare('airflow', live, rendered))
+        rendered.append(dict(kind='ConfigMap', metadata=dict(name='trial-279-dag-source')))
+        with self.assertRaisesRegex(ValueError, 'unmanaged'):
+            cutover.compare('airflow', live, rendered)
+
+    def test_airflow_projections_and_output(self):
+        live, pod, rendered = self.airflow_fixture()
         self.assertEqual(cutover.compare('airflow', live, rendered), [])
         live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] += '/test'
         live['items'][3]['data'].clear()
         self.assertEqual(cutover.compare('airflow', live, rendered),
                          ['airflow.projection.airflow-executor', 'scheduler.env.ML_RETRAINING_OUTPUT_ROOT'])
+
+        live['items'][4]['data']['replay_automation.py'] = 'different'
+        self.assertIn('airflow.dag-content.replay_automation.py', cutover.compare('airflow', live, rendered))
+        pod['volumes'].append(dict(name='trial-279-templates'))
+        self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
+
+    def test_inventory_coverage(self):
+        self.assertEqual(set(self.targets), cutover.CHECKED_APPS)
+        for name in cutover.WORKER_APPS | set(release.TEMPLATES):
+            with self.subTest(name=name), patch('sys.argv', ['tool', 'enable', '--app', name]), \
+                    patch('sys.stderr'), patch.object(cutover, 'operation') as operation, self.assertRaises(SystemExit):
+                cutover.main()
+            operation.assert_not_called()
+
+    def runtime_fixture(self, name):
+        live, pod = self.comparison(name, name)
+        dep = live['items'][0]
+        dep['metadata']['uid'] = 'dep'
+        desired = deepcopy(dep)
+        image = pod['containers'][0].pop('image')
+        pod['containers'][0]['image'] = 'local:v1'
+        ref = dict(controller=True, kind='Deployment', uid='dep')
+        live['items'].append(dict(kind='ReplicaSet', metadata=dict(uid='rs', ownerReferences=[ref])))
+        owner = dict(controller=True, kind='ReplicaSet', uid='rs')
+        status = dict(phase='Running', conditions=[dict(type='Ready', status='True')],
+                      containerStatuses=[dict(name=name, ready=True, imageID='docker.io/' + image)])
+        live['items'].append(dict(kind='Pod', metadata=dict(name='active', uid='pod', ownerReferences=[owner]),
+                                  status=status))
+        return live, [desired]
+
+    def test_digest_and_pin_are_independent(self):
+        for name in ('cart-worker', 'mlflow'):
+            live, desired = self.runtime_fixture(name)
+            old = deepcopy(live['items'][-1])
+            old['metadata'].update(deletionTimestamp='now', uid='old')
+            old['status']['containerStatuses'][0]['imageID'] = 'unknown'
+            live['items'].append(old)
+            result = cutover.runtime_images(name, live, desired)
+            self.assertEqual(result, dict(runtime_match=True, declaration_match=False, active=1, terminating=1))
+            self.assertIn(name + '.' + name + '.image', cutover.compare(name, live, desired))
+            live['items'].pop(-2)
+            with self.assertRaises(ValueError):
+                cutover.runtime_images(name, live, desired)
+
+    def test_runtime_image_evidence(self):
+        for case in ('not-ready', 'foreign', 'incomplete', 'missing-id'):
+            live, desired = self.runtime_fixture('mlflow')
+            pod = live['items'][-1]
+            if case == 'not-ready':
+                pod['status']['conditions'][0]['status'] = 'False'
+            elif case == 'foreign':
+                pod['metadata']['ownerReferences'][0]['uid'] = 'different'
+            elif case == 'incomplete':
+                live['metadata'] = {'continue': 'next'}
+            else:
+                pod['status']['containerStatuses'][0]['imageID'] = ''
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                cutover.runtime_images('mlflow', live, desired)
+
+    def test_runtime_image_mismatch(self):
+        live, desired = self.runtime_fixture('cart-worker')
+        live['items'][0]['spec'] = deepcopy(desired[0]['spec'])
+        live['items'][-1]['status']['containerStatuses'][0]['imageID'] = 'sha256:' + 'b'*64
+        result = cutover.runtime_images('cart-worker', live, desired)
+        self.assertFalse(result['runtime_match'])
+        self.assertTrue(result['declaration_match'])
+
+    def test_worker_inventory(self):
+        docs = []
+        for dep, names in release.WORKLOADS['redis-consumer']:
+            live, pod = self.comparison(dep, names[0])
+            item = live['items'][0]
+            item['metadata']['generation'] = 1
+            item['status'] = dict(observedGeneration=1, readyReplicas=1, availableReplicas=1, updatedReplicas=1)
+            docs.append(item)
+        live = dict(kind='List', items=deepcopy(docs))
+        self.assertEqual(cutover.compare('redis-consumer', live, docs), [])
+        live['items'][0]['spec']['template']['spec']['containers'][0]['resources'] = {}
+        self.assertEqual(cutover.compare('redis-consumer', live, docs), [])
+        live['items'].pop()
+        live['items'][0]['status']['readyReplicas'] = 0
+        live['items'][0]['spec']['template']['spec']['containers'][0]['args'] = ['private-fixture']
+        issues = cutover.compare('redis-consumer', live, docs)
+        self.assertIn('redis-recovery-watcher.missing-deployment', issues)
+        self.assertIn('redis-consumer.not-ready', issues)
+        self.assertIn('redis-consumer.redis-consumer.args', issues)
+        self.assertNotIn('private-fixture', str(issues))
+
+    def test_stopped_streams(self):
+        for name in ('spark-nov-full', 'delta'):
+            dep, names = release.WORKLOADS[name][0]
+            live, pod = self.comparison(dep, names[0])
+            desired = deepcopy(live['items'])
+            live['items'][0]['spec']['replicas'] = 0
+            self.assertIn(dep + '.replicas', cutover.compare(name, live, desired))
+
+    def test_template_inventory(self):
+        for name, cm in release.TEMPLATES.items():
+            task = name == 'airflow-task-release'
+            field = 'daily-task.yaml' if task else 'job.yaml'
+            image = 'local@sha256:' + 'a'*64
+            pod = dict(containers=[dict(image=image)])
+            doc = dict(kind='Pod', spec=pod) if task else dict(kind='Job', spec=dict(template=dict(spec=pod)))
+            data = {'image': image, field: yaml.safe_dump(doc)}
+            desired = [dict(kind='ConfigMap', metadata=dict(name=cm), data=data)]
+            live = dict(kind='List', items=[])
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.missing-template'])
+            live['items'] = deepcopy(desired)
+            self.assertEqual(cutover.compare(name, live, desired), [])
+            live['items'][0]['data'][field] += '# changed'
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.template-content'])
+            data['image'] = 'mutable'
+            self.assertEqual(cutover.compare(name, live, desired), [name + '.template-image'])
 
     def test_cli_cannot_skip_comparison(self):
         for action in ('reconcile', 'enable'):

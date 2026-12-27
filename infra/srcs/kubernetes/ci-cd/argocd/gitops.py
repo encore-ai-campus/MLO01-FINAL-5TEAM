@@ -68,6 +68,8 @@ def child(node, key):
 
 
 def preview(candidate, base):
+    if 'gitops_revision' in candidate:
+        raise ValueError('GitOps main candidates require gitops_main, not the legacy deploy branch')
     if not re.fullmatch('[0-9a-f]{40}', base):
         raise ValueError('expected full deploy commit')
     if candidate['commit'] != git('rev-parse', 'HEAD').strip():

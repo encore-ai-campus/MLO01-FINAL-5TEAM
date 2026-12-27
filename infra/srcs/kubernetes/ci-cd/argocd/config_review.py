@@ -16,6 +16,22 @@ import yaml
 import discord_approval as approval
 
 
+# Settings-only releases must have a matching verification and rollback path.
+# Stateful streams need image receipts and checkpoint proof; never fake those for a config diff.
+CONFIG_TARGETS = frozenset({
+    "frontend", "backend", "cloudflared", "cart-worker", "conversion-request-worker", "mlflow",
+})
+RECOVERY_REQUIRED = frozenset({"cloudflared", "mlflow"})
+
+
+def config_mode(app, promote):
+    if not promote:
+        return "review"
+    if app not in CONFIG_TARGETS:
+        raise ValueError("service requires separate state protection")
+    return "sync"
+
+
 class Strict(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         obj = super().construct_mapping(node, deep)
@@ -177,9 +193,8 @@ def review(repo, dev):
             if before == after or protected(before) != protected(after):
                 raise ValueError("ineffective or protected change")
             app = apps[directory]
+            action = config_mode(app, promote)
             if promote:
-                if app not in {"frontend", "backend", "cloudflared", "cart-worker", "conversion-request-worker"}:
-                    raise ValueError("service requires separate state protection")
                 for key, obj in before.items():
                     if key[1] == "ConfigMap" and key in after and obj != after[key]:
                         raise ValueError("fixed ConfigMap requires explicit reload")
@@ -189,7 +204,7 @@ def review(repo, dev):
                                      and k[-1][:-10] == key[-1][:-10]]
                         if len(new_names) != 1 or json.dumps(new_names[0]) not in json.dumps(dep["spec"]["template"]):
                             raise ValueError("missing ConfigMap rollover")
-            changes[app] = dict(action="sync" if promote else "review", images={}, previous=prior, rendered=digest)
+            changes[app] = dict(action=action, images={}, previous=prior, rendered=digest)
     candidate = dict(kind="config-release" if promote else "config-review", commit=dev,
                      gitops_revision=base, proposal=head, paths=paths)
     return candidate, dict(candidate, applications=changes)

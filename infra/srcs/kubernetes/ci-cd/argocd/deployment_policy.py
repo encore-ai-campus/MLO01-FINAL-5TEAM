@@ -12,7 +12,7 @@ class Rule:
     wait_for: tuple[str, ...] = ()
 
 
-WEB = Rule('rolling', ('rolling_safe', 'two_ready'), ('surge_capacity',))
+WEB = Rule('rolling', ('rolling_safe', 'two_ready', 'config_env_clear'), ('surge_capacity',))
 STREAM = Rule('conditional', ('writer_topology_ok', 'matching_run', 'checkpoint_valid', 'quality_ok'),
               ('replay_idle', 'batches_committed', 'caught_up'))
 OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('replay_idle',))

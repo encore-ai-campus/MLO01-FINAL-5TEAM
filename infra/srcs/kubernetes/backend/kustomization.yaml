@@ -10,6 +10,12 @@ resources:
   - service-headless.yaml
 
 # Only the legacy model uses this selection. New bundles include their own file.
+# Keep hashed revisions while old pods and ReplicaSets can still refer to them.
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+
 configMapGenerator:
   - name: backend-runtime
     literals:

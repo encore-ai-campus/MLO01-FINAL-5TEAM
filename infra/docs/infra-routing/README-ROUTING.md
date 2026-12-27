@@ -29,6 +29,12 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| ConfigMap 복구 전용 SSH 명령 제한 | [recovery_ssh.py](../../srcs/kubernetes/ci-cd/argocd/recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/argocd/recovery_ssh.py.md) |
+| 복구 SSH와 권한 회귀 검사 | [test_recovery_ssh.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py.md) |
+| ConfigMap 복구 전용 접근 권한 | [recovery-access.yaml](../../srcs/kubernetes/ci-cd/argocd/recovery-access.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/recovery-access.yaml.md) |
+| 배포 이력 기반 ConfigMap 자동 복구 | [configmap_recovery.py](../../srcs/kubernetes/ci-cd/argocd/configmap_recovery.py) | [입력과 동작](kubernetes/ci-cd/argocd/configmap_recovery.py.md) |
+| ConfigMap 자동 복구 회귀 검사 | [test_configmap_recovery.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_configmap_recovery.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_configmap_recovery.py.md) |
+| ConfigMap 보존 및 복구 검사 | [configmap_guard.py](../../srcs/kubernetes/ci-cd/argocd/configmap_guard.py) | [입력과 동작](kubernetes/ci-cd/argocd/configmap_guard.py.md) |
 | 외부 설정 참조 검사 | [external_refs.py](../../srcs/kubernetes/ci-cd/argocd/external_refs.py) | [입력과 동작](kubernetes/ci-cd/argocd/external_refs.py.md) |
 | 설정 배포 및 복구 검사 | [test_config_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_config_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_config_release.py.md) |
 | 승인된 GitOps 설정 반영 | [config_release.py](../../srcs/kubernetes/ci-cd/argocd/config_release.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_release.py.md) |
@@ -68,6 +74,7 @@
 | Spark Operator 이미지 회귀 검사 | [test_operator_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_operator_ci.py.md) |
 | On-Premises 통합 배포 | [onprem.yml](../../srcs/ansible/playbooks/onprem.yml) | [실행 순서와 입력](ansible/playbooks/onprem.yml.md) |
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
+| Cloudflare 설정 보존 | [kustomization.yaml](../../srcs/kubernetes/cloudflared/kustomization.yaml) | [입력과 동작](kubernetes/cloudflared/kustomization.yaml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
 | 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
 | 장바구니 워커 | [deployment.yaml](../../srcs/kubernetes/cart-worker/deployment.yaml) | [실행 명령과 자원](kubernetes/cart-worker/deployment.yaml.md) |
@@ -203,6 +210,7 @@
 | 소스 | 문서 |
 |---|---|
 | [ansible/playbooks/kafka.yml](../../srcs/ansible/playbooks/kafka.yml) | [Kafka 클러스터 배포](ansible/playbooks/kafka.yml.md) |
+| [ansible/playbooks/kafka-clean-retention.yml](../../srcs/ansible/playbooks/kafka-clean-retention.yml) | [정제 토픽 30일 보존](ansible/playbooks/kafka-clean-retention.yml.md) |
 | [ansible/playbooks/redis.yml](../../srcs/ansible/playbooks/redis.yml) | [단일 Redis 배포](ansible/playbooks/redis.yml.md) |
 | [ansible/playbooks/verify-kafka.yml](../../srcs/ansible/playbooks/verify-kafka.yml) | [Kafka 발행·소비 검증](ansible/playbooks/verify-kafka.yml.md) |
 | [ansible/roles/kafka/defaults/main.yml](../../srcs/ansible/roles/kafka/defaults/main.yml) | [Kafka 배포판](ansible/roles/kafka/defaults/main.yml.md) |
@@ -274,6 +282,7 @@
 | 소스·설정 | 라우팅 문서 |
 |---|---|
 | [kubernetes/ci-cd/argocd/.gitattributes](../../srcs/kubernetes/ci-cd/argocd/.gitattributes) | [입력과 참조](kubernetes/ci-cd/argocd/.gitattributes.md) |
+| [kubernetes/ci-cd/argocd/gitops-source-guard.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-source-guard.yaml) | [입력과 참조](kubernetes/ci-cd/argocd/gitops-source-guard.yaml.md) |
 | [kubernetes/ci-cd/argocd/airflow_policy.py](../../srcs/kubernetes/ci-cd/argocd/airflow_policy.py) | [입력과 참조](kubernetes/ci-cd/argocd/airflow_policy.py.md) |
 | [kubernetes/ci-cd/argocd/web_policy.py](../../srcs/kubernetes/ci-cd/argocd/web_policy.py) | [입력과 참조](kubernetes/ci-cd/argocd/web_policy.py.md) |
 | [kubernetes/ci-cd/argocd/airflow_release.py](../../srcs/kubernetes/ci-cd/argocd/airflow_release.py) | [입력과 참조](kubernetes/ci-cd/argocd/airflow_release.py.md) |
@@ -318,6 +327,7 @@
 | [kubernetes/ci-cd/build/README.md](../../srcs/kubernetes/ci-cd/build/README.md) | [입력과 참조](kubernetes/ci-cd/build/README.md.md) |
 | [kubernetes/ci-cd/build/tests/test_build.py](../../srcs/kubernetes/ci-cd/build/tests/test_build.py) | [입력과 참조](kubernetes/ci-cd/build/tests/test_build.py.md) |
 | [kubernetes/ci-cd/config/check.py](../../srcs/kubernetes/ci-cd/config/check.py) | [입력과 참조](kubernetes/ci-cd/config/check.py.md) |
+| [kubernetes/ci-cd/config/gitops_check.py](../../srcs/kubernetes/ci-cd/config/gitops_check.py) | [입력과 참조](kubernetes/ci-cd/config/gitops_check.py.md) |
 | [kubernetes/ci-cd/config/check.sh](../../srcs/kubernetes/ci-cd/config/check.sh) | [서비스 설정 검사 진입점](kubernetes/ci-cd/config/check.sh.md) |
 | [kubernetes/ci-cd/config/contracts.yaml](../../srcs/kubernetes/ci-cd/config/contracts.yaml) | [입력과 참조](kubernetes/ci-cd/config/contracts.yaml.md) |
 | [kubernetes/ci-cd/config/observed-20261217/bindings.yaml](../../srcs/kubernetes/ci-cd/config/observed-20261217/bindings.yaml) | [입력과 참조](kubernetes/ci-cd/config/observed-20261217/bindings.yaml.md) |
@@ -328,6 +338,8 @@
 | [kubernetes/ci-cd/config/versions.md](../../srcs/kubernetes/ci-cd/config/versions.md) | [입력과 참조](kubernetes/ci-cd/config/versions.md.md) |
 | [kubernetes/ci-cd/config/versions.py](../../srcs/kubernetes/ci-cd/config/versions.py) | [입력과 참조](kubernetes/ci-cd/config/versions.py.md) |
 | [kubernetes/ci-cd/dispatcher/.gitattributes](../../srcs/kubernetes/ci-cd/dispatcher/.gitattributes) | [입력과 참조](kubernetes/ci-cd/dispatcher/.gitattributes.md) |
+| [kubernetes/ci-cd/dispatcher/preflight.py](../../srcs/kubernetes/ci-cd/dispatcher/preflight.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/preflight.py.md) |
+| [kubernetes/ci-cd/dispatcher/pinned_inputs.py](../../srcs/kubernetes/ci-cd/dispatcher/pinned_inputs.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/pinned_inputs.py.md) |
 | [kubernetes/ci-cd/dispatcher/build-image.sh](../../srcs/kubernetes/ci-cd/dispatcher/build-image.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/build-image.sh.md) |
 | [kubernetes/ci-cd/dispatcher/check_dags.py](../../srcs/kubernetes/ci-cd/dispatcher/check_dags.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/check_dags.py.md) |
 | [kubernetes/ci-cd/dispatcher/checks.py](../../srcs/kubernetes/ci-cd/dispatcher/checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/checks.py.md) |
@@ -345,6 +357,8 @@
 | [kubernetes/ci-cd/dispatcher/services.yaml](../../srcs/kubernetes/ci-cd/dispatcher/services.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/services.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/smoke.sh](../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/smoke.sh.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_preflight.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_preflight.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_preflight.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_harness_selection.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_model_compatibility.py.md) |

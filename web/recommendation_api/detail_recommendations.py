@@ -5,7 +5,7 @@ from datetime import timedelta
 from math import isfinite
 
 from online_candidates import CandidateInputs
-from online_features import check_redis_recovery_ready
+from online_features import read_verified_hashes
 from online_session import _parse_position, _product_id, _store_clock, _utc
 from relation_lookup import read_neighbors_async
 from serving_metrics import measure_stage
@@ -16,10 +16,8 @@ async def _purchases(store, payload, at):
     keys = [f"rec:feat:browser:{payload['raw_session_id']}:purchased"]
     if payload.get('user_id'):
         keys.append(f"rec:feat:user:{payload['user_id']}:purchased")
-    async with store.pipeline(transaction=True) as pipe:
-        for key in keys:
-            pipe.hgetall(key)
-        rows = await pipe.execute()
+    identity, rows = await read_verified_hashes(
+        store, keys, replay_run_id=payload.get('replay_run_id') or None)
     marker = payload.get('last_purchase_position')
     if marker:
         if marker['run_id'] != payload.get('replay_run_id'):
@@ -46,7 +44,7 @@ async def _purchases(store, payload, at):
             if at - timedelta(days=30) < _utc(timestamp) <= at:
                 excluded.add(_product_id(product))
     excluded.add(payload['current_product_id'])
-    return excluded
+    return identity, excluded
 
 
 async def _catalog(request, product_ids, at):
@@ -56,11 +54,15 @@ async def _catalog(request, product_ids, at):
         await cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         observed, source, sequence = await reader._columns(cursor)
         await cursor.execute(f"""
-            SELECT DISTINCT ON (product_id) product_id, category_code, category_id,
-                   brand, NULLIF(price, 0)
-            FROM catalog.product_history
-            WHERE product_id = ANY(%s::bigint[]) AND {observed} <= %s
-            ORDER BY product_id, {observed} DESC, {source} DESC, {sequence} DESC
+            SELECT p.id, h.category_code, h.category_id, h.brand, NULLIF(h.price, 0)
+            FROM unnest(%s::bigint[]) AS p(id)
+            CROSS JOIN LATERAL (
+                SELECT category_code, category_id, brand, price
+                FROM catalog.product_history
+                WHERE product_id = p.id AND {observed} <= %s
+                ORDER BY {observed} DESC, {source} DESC, {sequence} DESC
+                LIMIT 1
+            ) AS h
         """, (list(product_ids), at))
         return {
             pid: {'item_id': str(pid), 'category_code': code,
@@ -74,14 +76,13 @@ async def _catalog(request, product_ids, at):
 async def recommend_detail(request, bundle, payload):
     """Only an empty relation list permits popularity; dependency errors fail closed."""
     state = request.app.state
-    db, run, at = _store_clock(payload)
+    db, _, at = _store_clock(payload)
     stores = getattr(state, 'online_stores', None) or getattr(state, 'screen_stores', {})
     store = stores.get(db)
     if store is None:
         raise PersonalizationSkipped(FallbackReason.FEATURE_STORE_UNAVAILABLE)
-    identity = await check_redis_recovery_ready(store, replay_run_id=run)
     with measure_stage(request, 'detail_purchases'):
-        excluded = await _purchases(store, payload, at)
+        identity, excluded = await _purchases(store, payload, at)
     anchor = payload['current_product_id']
     with measure_stage(request, 'relations'):
         neighbors = (await read_neighbors_async(state.relation_pool, bundle, [anchor], request.state.request_id))[anchor]
@@ -91,8 +92,9 @@ async def recommend_detail(request, bundle, payload):
         raise PersonalizationSkipped(FallbackReason.ANCHOR_PRODUCT_UNAVAILABLE)
     # A purchase may finish while SQL runs. Re-read exclusions before publishing.
     with measure_stage(request, 'detail_purchases'):
-        excluded.update(await _purchases(store, payload, at))
-    if await check_redis_recovery_ready(store, replay_run_id=run) != identity:
+        latest_identity, latest = await _purchases(store, payload, at)
+    excluded.update(latest)
+    if latest_identity != identity:
         raise PersonalizationSkipped(FallbackReason.REDIS_NOT_READY)
     request.state.session_snapshot = {'excluded_ids': sorted(excluded)}
     if not neighbors:

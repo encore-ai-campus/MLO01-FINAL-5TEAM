@@ -11,6 +11,7 @@ def mode = ''
 def trusted = false
 def publish = false
 def hasPlan = false
+def nginxDigest = ''
 def passed = []
 def published = []
 def lastStep = '변경 감지'
@@ -91,9 +92,6 @@ pipeline {
                             "$py" -B "$dispatch/operator_ci.py" verify "$CI_REVISION"
                         '''
                     }
-                    archiveArtifacts artifacts: '.ci-results/plan.json', fingerprint: true
-                    stash name: 'plan', includes: '.ci-results/plan.json,.ci-results/operator-inputs.json'
-                    hasPlan = true
                     checks = readFile('.ci-results/checks').tokenize()
                     builds = readFile('.ci-results/builds').tokenize()
                     leaders = readFile('.ci-results/leaders').tokenize()
@@ -113,6 +111,16 @@ pipeline {
                     container('python') {
                         sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py --install-kubectl'
                     }
+                    if (env.CD_GITOPS_ENABLED == 'true' && builds.contains('frontend')) {
+                        nginxDigest = readFile('.ci-results/nginx.sha256').trim()
+                        if (!(nginxDigest ==~ /[0-9a-f]{64}/)) {
+                            error('Missing verified GitOps Nginx input')
+                        }
+                        stash name: 'nginx', includes: '.ci-results/inputs/default.conf'
+                    }
+                    archiveArtifacts artifacts: '.ci-results/plan.json', fingerprint: true
+                    stash name: 'plan', includes: '.ci-results/plan.json,.ci-results/operator-inputs.json,.ci-results/inputs/pod-template.yaml.txt'
+                    hasPlan = true
                     passed.add('공통 검사')
                 }
             }
@@ -195,6 +203,9 @@ pipeline {
                                     dir("check-${leader}") {
                                         unstash 'source'
                                         sh 'tar -xf .ci-source.tar'
+                                        if (leader == 'frontend' && nginxDigest) {
+                                            unstash 'nginx'
+                                        }
                                         container('docker') {
                                             if (leaders.size() > 1 && !group) {
                                                 sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-space.sh next'
@@ -205,7 +216,7 @@ pipeline {
                                                     sh "sh infra/srcs/kubernetes/ci-cd/dispatcher/build-space.sh ${phase}"
                                                     firstImage = false
                                                 }
-                                                withEnv(["TARGET=${target}", "IMAGE=${tags[target]}"]) {
+                                                withEnv(["TARGET=${target}", "IMAGE=${tags[target]}", "CI_NGINX_SHA256=${nginxDigest}"]) {
                                                     def buildCmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
                                                     try {
                                                         if (target == 'spark-decision') {
