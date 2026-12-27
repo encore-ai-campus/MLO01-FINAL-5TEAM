@@ -11,6 +11,7 @@
 <!-- routing-signature: secrets/airflow-model-access -->
 <!-- routing-signature: secrets/mlflow-env -->
 <!-- routing-signature: secrets/fallback-publisher -->
+<!-- routing-signature: gitops -->
 <!-- routing-signature: groups/frontend -->
 <!-- routing-signature: groups/backend -->
 <!-- routing-signature: groups/pipeline -->
@@ -23,3 +24,4 @@
 | 파라미터 | 서비스별 ConfigMap 키, Secret 키 이름과 마운트 |
 | 호출 | CI 설정 검사기 check.py |
 | 기능 | 프론트와 백엔드의 runtime ConfigMap envFrom 참조를 검사 대상에 포함한다. |
+| GitOps 전환 | GitOps 렌더링 결과에서 다음 Job 템플릿과 실행기, 웹 서비스의 설정 소유 관계를 지정한다. |

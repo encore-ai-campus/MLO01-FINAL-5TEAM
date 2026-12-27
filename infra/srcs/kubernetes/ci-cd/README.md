@@ -467,7 +467,7 @@ GitOps 모드에서만 다음 기준을 사용한다. dev의 YAML 내용을 GitO
 |---|---|
 | 코드 + 이관 대상 YAML/YML | 변경 파일 검사를 유지하고 검증된 이미지와 digest만 CD에 전달 |
 | 이관 대상 YAML/YML만 | 검증 기록만 남기며 CD 후보 없음 |
-| `argocd/gitops-main.yaml`, `argocd/release-lock.yaml`, `argocd/recovery-access.yaml` | 세 파일을 검토 대상으로 분리하고 서비스 CI를 계속한다. 세 파일 자체는 GitOps 배포 후보에 넣지 않는다. |
+| `argocd/gitops-main.yaml`, `argocd/release-lock.yaml`, `argocd/recovery-access.yaml`, `argocd/gitops-source-guard.yaml` | 제어 파일 4개를 별도로 검토하고 서비스 CI를 계속한다. 이 파일은 배포 후보에서 제외한다. |
 | 일반 DAG 세 개 중 하나 이상 변경 | Airflow 검사 후 세 파일의 SHA-256을 한 후보에 기록. DAG 단독이면 이미지 빌드 없음 |
 | 관리 밖 설정 또는 미등록 DAG 등 실행 파일이 매니페스트 규칙에 포함됨 | 단독 변경은 수동 검토로 기록하고 이미지 빌드와 섞이면 계획 단계에서 중단 |
 | 이전 후보에 일반 DAG 외의 보류된 매니페스트가 있음 | 새 계획을 중단해 대기 대상을 임의로 소거하지 않음 |
@@ -493,14 +493,14 @@ GitOps 비활성 모드의 후보 생성 규칙은 유지한다.
 로컬 검사에서는 앱 14개의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
 실제 CI는 추가로 원격 주소와 origin/main 커밋 일치, 작업 폴더 청결 여부를 검사한다. 로컬 검사만으로 클러스터의 동기화 상태를 확인할 수 없다.
 
-GitOps 모드의 CI는 매번 위 세 파일의 경로와 SHA-256, 이번에 바뀐 경로를
+GitOps 모드의 CI는 매번 위 네 파일의 경로와 SHA-256, 이번에 바뀐 경로를
 `plan.json`의 `gitops_control_review`에 남긴다. 그 밖의 미등록 설정과 실행 파일은 종전 차단 규칙을 따른다.
-검토자는 dev의 앱 원본, 배포 잠금 정책과 복구 권한을 대조한 뒤 검토한 버전의 `gitops_control_review.sha256`을
+검토자는 dev의 앱 원본, 배포 잠금 정책, 복구 권한과 원본 보호 정책을 대조한 뒤 검토한 버전의 `gitops_control_review.sha256`을
 Jenkins의 신뢰된 CD 잡과 설정 반영 잡 환경변수 `CD_ARGOCD_REVIEWED_SHA256`에 등록한다.
-CI나 후보가 이 값을 자동으로 설정하지 않는다. 최초 등록과 세 파일 중 하나라도 수정할 때마다 검토가 필요하다.
+CI나 후보가 이 값을 자동으로 설정하지 않는다. 최초 등록과 네 파일 중 하나라도 수정할 때마다 검토가 필요하다.
 
 저장소 루트에서 `python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls`로 값을 대조한다.
-CRLF를 LF로 변환한 세 파일의 경로별 SHA-256을 키 오름차순의 공백 없는 JSON으로 묶어 다시 SHA-256을 계산한다.
+CRLF를 LF로 변환한 네 파일의 경로별 SHA-256을 키 오름차순의 공백 없는 JSON으로 묶어 다시 SHA-256을 계산한다.
 환경변수가 없거나 다르면 종료 코드 3을 반환한다. GitOps 실제 배포에서는 승인 요청 전에 후보를 대기 상태로 두며
 예약 실행도 다시 검사한다. 승인 후 쓰기 자격을 연결하기 전에도 검사한다. 별도 설정 반영 잡은 불일치 시 쓰기 전에 중단한다.
 파일이 없거나 잘못된 경우에는 검사를 실패 처리한다. 이 절차는 앱 등록이나 잠금 리소스 적용을 수행하지 않는다.
@@ -597,7 +597,7 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
   이 예외는 GitOps main으로 이전되지 않는다. 설정값은 별도 파일로 저장하지 않는다.
 - `configmap-last-sync`는 복구 원본을 선택했다는 기록이다. 실제 생성과 재조회 성공은
   `configmap-restored`로 구분한다. 원본을 확인할 수 없으면 11-30의 차단·경고 기준을 따른다.
-- #379 통합 후 `dispatcher/ci.py`의 `CONTROL_FILES`에 기존 두 파일과 함께
+- #379 통합 후 `dispatcher/ci.py`의 `CONTROL_FILES`에 다른 제어 파일과 함께
   `infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml`을 포함해 검토 해시를 다시 계산한다.
   해당 권한 파일을 서비스 자동 동기화 대상으로 등록하지 않는다. 기존 검토 해시를 재사용하지 않는다.
 
@@ -750,10 +750,10 @@ CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Disc
 검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
 team5-gitops-main-write, argocd-deploy-ssh, argocd-deploy-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
 
-frontend, backend, cart-worker, conversion-request-worker, cloudflared만 지원한다. 고정 이름 ConfigMap 내용 변경은
+frontend, backend, cart-worker, conversion-request-worker, cloudflared, mlflow의 설정 변경을 지원한다. 고정 이름 ConfigMap 내용 변경은
 재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.
-Cloudflare는 CD_RECOVERY_PAIRS의 cloudflared에 [제안 SHA, 기존 main SHA]가 있어야 하고
-이중화 조건 미충족 시 제안 SHA 기준 CD_TUNNEL_WINDOW도 필요하다. 상태 저장 서비스는 자동 반영하지 않는다.
+Cloudflare와 MLflow는 `CD_RECOVERY_PAIRS`의 해당 서비스 키에 `[제안 SHA, 기존 main SHA]`가 필요하다.
+Cloudflare 이중화 조건을 충족하지 못하면 제안 SHA 기준 `CD_TUNNEL_WINDOW`도 필요하다. 나머지 서비스는 설정만으로 배포하지 않는다.
 
 승인 후 다시 렌더링하고 dev, main, config-review SHA와 승인자·채널·빌드·6시간 유효 기간을 검사한다.
 기존 서비스 잠금과 워커 처리 완료 정책을 적용하고 반영 직전 승인과 원격 SHA를 다시 확인한다.
@@ -816,3 +816,22 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
 - GitOps 쓰기나 학습 잠금 결과가 불확실하거나 워커 정리·잠금 해제에 실패하면 applying을 자동 해제하지 않는다.
   실행이 중단되어 이미 남아 있는 applying 기록도 자동으로 변경하지 않는다.
   이 경우 GitOps main 이력, Argo CD 동기화 결과, 워커와 잠금 상태를 대조한 뒤 복구 여부를 판단한다.
+
+### 전환 전 로컬 검사
+
+개발 저장소 루트에서 PyYAML이 있는 Python으로 `python -B infra/srcs/kubernetes/ci-cd/dispatcher/preflight.py`를 실행한다.
+제어 파일 4개의 경로와 LF 기준 내용을 묶어 SHA-256을 출력한다. 운영 근거가 없으면 종료 코드 2다.
+해시는 검토 자료이며 승인값을 자동 입력하지 않는다. GitOps 검증 단계에서도 앱 목록과 정책 범위를 대조한다.
+
+`--evidence <로컬 JSON>`은 별도로 확인한 정보만 대조한다. 토큰과 자격 증명 원문은 넣지 않는다.
+최상위 ci, cd 객체에 각 잡의 환경변수 이름과 문자열 값, credentials에 자격 증명 ID 배열을 기록한다.
+`--config`를 추가하면 config 객체로 설정 승인 잡도 확인한다. 필요한 ID와 플래그 목록은
+[사전 검사](dispatcher/preflight.py)의 CREDENTIALS와 FLAGS가 기준이다. 알림을 켤 때는 웹훅 ID도 확인한다.
+cd와 config 각각에서 CD_ARGOCD_REVIEWED_SHA256, CD_DISCORD_GUILD_ID, CD_DISCORD_CHANNEL_ID,
+CD_DISCORD_PRIMARY_APPROVER_ID, CD_DISCORD_APPROVER_IDS를 확인한다. 조성현·이여찬 계정과 대조한 경우에만
+approvers_verified를 참으로 표시한다. 두 잡의 서버·채널·승인자 집합이 같아야 한다.
+일반 CD 잡은 현재 Jenkinsfile이 요구하는 배포 프로필 값도 대조한다.
+ci_pvc, cd_pvc, argo_sources, source_guard, restricted_ssh, recovery_rbac는 각각 성공 기록 재조회,
+앱 원본, 정책 적용, SSH 명령 제한, 복구 최소 권한을 점검해 최상위 불리언으로 기록한다.
+누락·불일치는 1, 입력 대조 성공은 0이다. 이 도구는 Jenkins나 클러스터를 조회하지 않는다.
+[병합 순서와 삭제 보류 사유](GITOPS-CUTOVER.md)를 함께 확인한다.
