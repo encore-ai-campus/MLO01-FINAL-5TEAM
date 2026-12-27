@@ -19,7 +19,7 @@ Metrics Server는 kubelet에서 컨테이너의 최근 CPU·메모리를 조회�
 
 [Prometheus](../../srcs/kubernetes/prometheus/components.yaml)는 워커를 자동으로 찾아 각 kubelet의 HTTPS `/metrics/resource`에서 15초마다 CPU·메모리 지표를 읽습니다. 예를 들어 첫 워커의 기본 주소는 `https://192.168.0.229:10250/metrics/resource`입니다. 각 워커의 kubelet 인증서는 클러스터 CA로 검증하며 인증서 SAN에 해당 내부 IP가 있어야 합니다. 데이터 PVC는 기본 StorageClass 또는 호환되는 5Gi 이상 PV가 필요합니다. AWS에서 gp3를 사용할 때는 gp3 StorageClass를 기본으로 지정하거나 PVC에 해당 이름을 지정합니다.
 
-`infra/`에서 `kubectl apply -f srcs/kubernetes/prometheus/`로 배포합니다. `kubectl -n kube-system get pvc prometheus-data`에서 Bound를 확인하고, `kubectl -n kube-system port-forward svc/prometheus 9090:9090`으로 조회합니다. 수집 설정을 수정한 뒤에는 `kubectl -n kube-system rollout restart deployment/prometheus`로 반영합니다.
+`infra/`에서 `kubectl apply -k srcs/kubernetes/prometheus/`로 배포합니다. `kubectl -n kube-system get pvc prometheus-data`에서 Bound를 확인하고, `kubectl -n kube-system port-forward svc/prometheus 9090:9090`으로 조회합니다. 수집 설정을 수정한 뒤에는 `kubectl -n kube-system rollout restart deployment/prometheus`로 반영합니다.
 
 이 폴더를 적용하면 kube-state-metrics도 기동합니다. Kubernetes API에서 파드의 이름·단계·앱 라벨을 조회합니다. Prometheus가 네임스페이스와 파드 이름으로 kubelet 사용량에 이 정보를 연결합니다. 요청량은 CPU `50m`, 메모리 `64Mi`입니다.
 
@@ -41,7 +41,7 @@ sum by (namespace, pod) (container_memory_working_set_bytes{job="worker-resource
 
 ```sh
 kubectl apply -f srcs/kubernetes/process-exporter/
-kubectl apply -f srcs/kubernetes/prometheus/
+kubectl apply -k srcs/kubernetes/prometheus/
 kubectl -n kube-system rollout restart deployment/prometheus
 kubectl -n kube-system rollout status daemonset/process-exporter
 kubectl -n kube-system get pods -l app=process-exporter -o wide
@@ -81,6 +81,31 @@ Grafana는 ConfigMap으로 읽기 전용 마운트한 JSON을 파일로 프로�
 운영 중인 VM 12대에는 부팅 시 시작하는 `team5-node-exporter.service`를 적용했습니다. 각 VM에서 `systemctl is-enabled team5-node-exporter`와 `systemctl is-active team5-node-exporter`로 자동 시작과 실행 상태를 확인합니다. 컨트롤 플레인의 `team5-grafana-port-forward.service`는 Kubernetes에서 Grafana가 다시 준비되면 내부망 주소의 연결을 재시도합니다. [내부망 Grafana](http://192.168.0.228:3000/d/team5-infra-onprem)
 
 Kubernetes 데이터는 **Explore → Prometheus**에서 `up{job="worker-resource"}`로 워커 수집 상태를, `up{job="pod-metadata"}`로 파드 메타데이터 수집 상태를 확인합니다. VM 카드와 그래프의 CPU는 최근 5분 평균 사용률입니다. Kubernetes의 파드·컨테이너 CPU는 최근 2분 평균을 코어 단위로 표시합니다.
+
+## 운영 구성 대조와 복원 준비 (#431)
+
+2026-12-27 KST에 운영 ConfigMap과 Prometheus가 읽은 구성을 확인했다. 수집 작업은 10개다. 구매 성능 시험용 작업과 Discord 카드 초안은 포함하지 않는다. 아래 경로는 `infra/` 기준이다.
+
+### 배포 전 확인
+
+1. `kubectl kustomize srcs/kubernetes/prometheus`와 `kubectl kustomize srcs/kubernetes/grafana`로 로컬에서 렌더링한다. Prometheus 디렉터리에는 코드 ConfigMap 생성기가 있으므로 디렉터리 전체에 `apply -f`를 쓰지 않는다. 실제 적용은 별도 승인 후 진행한다.
+2. `default`의 `obs225-api`, `obs225-worker`, `obs225-redis`는 각각 backend 8000, conversion-request-worker 9108, redis-consumer 9110의 /metrics를 찾는 headless Service다. `kubectl -n default get endpointslices -l kubernetes.io/service-name=obs225-api`에서 주소를 확인하고 나머지 이름도 같은 방식으로 조회한다.
+3. `kubectl -n default get deploy redis-consumer -o yaml`에서 RUN_ID와 REFINED_TOPIC의 ConfigMap 참조를 확인한다. 이번 재생은 `nov-full-20261212-run`의 `nov-full-20261212`, `rec_behavior_clean`이다. 소비자 3개 로그에서 확인한 그룹은 `nov-full-20261212-redis-group`이다. 기존 수집기 값 `rehearsal-20261209-redis-group`은 가용성 0이었다. [로컬 수집기](../../srcs/kubernetes/prometheus/redis-lag.yaml)는 소비자의 두 키와 기본 그룹 규칙을 사용한다. 재생 변경 시 참조를 함께 교체한다. 복구 세대나 DATA06_REDIS_GROUP_ID 재정의가 있으면 할당 로그와 대조해 실제 그룹으로 지정한다. 실행 중인 환경변수는 ConfigMap만 바꿔도 갱신되지 않는다.
+4. `default/team5-dockerhub` 및 `kube-system/team5-discord-webhook` Secret은 별도 관리한다. Alertmanager는 후자의 url 키를 읽는다. 기존 수신 정책을 유지하므로 적용 시 실제 알림이 발생할 수 있다. Alertmanager 상태는 emptyDir이며 파드 교체 시 이전 중복 억제 기록이 유지되지 않는다.
+5. Prometheus에서 `count by(job) (up)`과 `up == 0`을 함께 본다. `team5_redis_consumer_lag_available == 1`과 동일 그룹·토픽의 파티션 0~5를 모두 확인해야 밀림을 해석할 수 있다. 경보 규칙 5개와 활성 Alertmanager를 확인한다. 수집 실패는 0건이 아니다.
+
+### Grafana 복원
+
+[대시보드 목록](../../srcs/kubernetes/grafana/kustomization.yaml)은 파일 공급 방식의 8개만 등록한다. overview의 22501~22505는 두 API p95, 대체 응답, Redis 반영 지연, Kafka 밀림, 재시작을 표시한다. PostgreSQL 패널은 서버별 15초 표본을 사용하므로 순간 최대치나 거절 건수를 증명하지 않는다.
+
+[시연용 JSON](../../srcs/kubernetes/grafana/dashboards/demo-monitoring.json)은 별도 관리되는 버전 4다. 기존 UID `team5-demo-monitoring`이 있으면 중복 등록하지 않는다. 복구 시 읽기 전용 PostgreSQL 데이터소스 UID `team5-conversion-readonly` 및 `prometheus`를 먼저 확인하고 Grafana 대시보드 가져오기에서 JSON을 선택한다. 재생 실행 ID와 실제 시연 세션 ID를 입력한다. DB 인증정보 및 시연 PC 접근 제한은 대시보드에 포함되지 않는다.
+
+### 저장소 VM 수집기
+
+[수집 파일](../../srcs/vm/monitoring/)은 .234에서 확인한 구성이다. Node Exporter의 textfile 경로는 `/run/team5-storage-restarts`다. `team5-pg-connections.sh`는 확장자를 빼고 `team5-pg-connections`로 설치한다. 실행 파일은 `/usr/local/libexec/`, 유닛은 `/etc/systemd/system/` 기준이다. Linux로 옮길 때 LF와 셸 실행 권한을 유지한다.
+
+- 기존 VM은 `systemctl status team5-storage-restarts.timer`로 확인한다. 복원용 템플릿은 기존 단일 타이머와 동시에 실행하지 않는다. VM별로 `team5-storage-restarts@redis-server.timer`, `team5-storage-restarts@patroni.timer`, `team5-storage-restarts@kafka.timer` 중 하나를 사용한다. 20초마다 현재 부팅 journal의 성공 기동 수에서 1을 뺀다. 기록이 유실되면 전체 재시작 수는 불명이며 NRestarts는 자동 재시작만 나타낸다.
+- PostgreSQL VM에서는 `systemctl status team5-pg-connections.timer`도 확인한다. PostgreSQL 18 로컬 소켓과 postgres 사용자, 15초 주기를 사용한다. `team5_pg_sample_success == 1` 및 45초 이내 표본을 확인한다. `journalctl -u team5-pg-connections.service -n 20`에서 실패 원인을 조사한다.
 
 ## Discord 이벤트 알림
 

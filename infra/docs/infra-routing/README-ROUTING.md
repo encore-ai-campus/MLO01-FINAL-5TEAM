@@ -406,6 +406,8 @@
 
 | 소스·설정 | 라우팅 문서 |
 |---|---|
+| [kubernetes/grafana/dashboards/postgres-connections.json](../../srcs/kubernetes/grafana/dashboards/postgres-connections.json) | [입력과 참조](kubernetes/grafana/dashboards/postgres-connections.json.md) |
+| [kubernetes/grafana/dashboards/demo-monitoring.json](../../srcs/kubernetes/grafana/dashboards/demo-monitoring.json) | [입력과 참조](kubernetes/grafana/dashboards/demo-monitoring.json.md) |
 | [kubernetes/grafana/dashboards/app-groups.json](../../srcs/kubernetes/grafana/dashboards/app-groups.json) | [입력과 참조](kubernetes/grafana/dashboards/app-groups.json.md) |
 | [kubernetes/grafana/dashboards/aws.json](../../srcs/kubernetes/grafana/dashboards/aws.json) | [입력과 참조](kubernetes/grafana/dashboards/aws.json.md) |
 | [kubernetes/grafana/dashboards/onprem.json](../../srcs/kubernetes/grafana/dashboards/onprem.json) | [입력과 참조](kubernetes/grafana/dashboards/onprem.json.md) |
@@ -449,6 +451,10 @@
 
 | 소스·설정 | 라우팅 문서 |
 |---|---|
+| [kubernetes/prometheus/redis-lag.yaml](../../srcs/kubernetes/prometheus/redis-lag.yaml) | [입력과 참조](kubernetes/prometheus/redis-lag.yaml.md) |
+| [kubernetes/prometheus/metrics-services.yaml](../../srcs/kubernetes/prometheus/metrics-services.yaml) | [입력과 참조](kubernetes/prometheus/metrics-services.yaml.md) |
+| [kubernetes/prometheus/kustomization.yaml](../../srcs/kubernetes/prometheus/kustomization.yaml) | [입력과 참조](kubernetes/prometheus/kustomization.yaml.md) |
+| [kubernetes/prometheus/alertmanager.yaml](../../srcs/kubernetes/prometheus/alertmanager.yaml) | [입력과 참조](kubernetes/prometheus/alertmanager.yaml.md) |
 | [kubernetes/prometheus/alertmanager-discord.yaml](../../srcs/kubernetes/prometheus/alertmanager-discord.yaml) | [입력과 참조](kubernetes/prometheus/alertmanager-discord.yaml.md) |
 | [kubernetes/prometheus/kube-state-metrics.yaml](../../srcs/kubernetes/prometheus/kube-state-metrics.yaml) | [입력과 참조](kubernetes/prometheus/kube-state-metrics.yaml.md) |
 | [kubernetes/prometheus/redis_lag.py](../../srcs/kubernetes/prometheus/redis_lag.py) | [입력과 참조](kubernetes/prometheus/redis_lag.py.md) |
@@ -509,3 +515,14 @@
 - [backend/kustomization.yaml](kubernetes/backend/kustomization.yaml.md)
 - [ci-cd/config/contracts.yaml](kubernetes/ci-cd/config/contracts.yaml.md)
 - [ci-cd/config/check.py](kubernetes/ci-cd/config/check.py.md)
+
+## vm/monitoring
+
+| 소스 | 문서 |
+|---|---|
+| [vm/monitoring/team5-pg-connections.service](../../srcs/vm/monitoring/team5-pg-connections.service) | [입력과 참조](vm/monitoring/team5-pg-connections.service.md) |
+| [vm/monitoring/team5-pg-connections.sh](../../srcs/vm/monitoring/team5-pg-connections.sh) | [입력과 참조](vm/monitoring/team5-pg-connections.sh.md) |
+| [vm/monitoring/team5-pg-connections.timer](../../srcs/vm/monitoring/team5-pg-connections.timer) | [입력과 참조](vm/monitoring/team5-pg-connections.timer.md) |
+| [vm/monitoring/team5-storage-restarts.py](../../srcs/vm/monitoring/team5-storage-restarts.py) | [입력과 참조](vm/monitoring/team5-storage-restarts.py.md) |
+| [vm/monitoring/team5-storage-restarts@.service](../../srcs/vm/monitoring/team5-storage-restarts@.service) | [입력과 참조](vm/monitoring/team5-storage-restarts@.service.md) |
+| [vm/monitoring/team5-storage-restarts@.timer](../../srcs/vm/monitoring/team5-storage-restarts@.timer) | [입력과 참조](vm/monitoring/team5-storage-restarts@.timer.md) |
