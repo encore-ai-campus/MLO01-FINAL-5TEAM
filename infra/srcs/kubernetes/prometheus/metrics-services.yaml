@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs225-api
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    app: backend
+  ports:
+  - name: metrics
+    port: 8000
+    targetPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs225-worker
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    app: conversion-request-worker
+  ports:
+  - name: metrics
+    port: 9108
+    targetPort: 9108
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs225-redis
+  namespace: default
+spec:
+  clusterIP: None
+  selector:
+    app: redis-consumer
+  ports:
+  - name: metrics
+    port: 9110
+    targetPort: 9110

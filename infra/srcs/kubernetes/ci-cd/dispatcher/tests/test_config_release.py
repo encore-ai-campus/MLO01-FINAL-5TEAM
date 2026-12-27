@@ -37,6 +37,7 @@ class ConfigRelease(unittest.TestCase):
         self.proposal = self.save("config-review", 5)
         for target, name, options in [
             (main.external_refs, "guard", {}),
+            (deploy.configmap_recovery, "preflight", {}),
             (main, "git", dict(side_effect=self.transport)),
             (main.pending_cd, "dev", dict(return_value=self.dev)),
             (main.policy_checks, "enforce", dict(return_value="ALLOW")),
@@ -107,6 +108,7 @@ class ConfigRelease(unittest.TestCase):
     def test_exact_tree(self):
         self.approve()
         self.run_release()
+        deploy.configmap_recovery.preflight.assert_called_once()
         self.assertEqual(len(self.pushes), 1)
         self.assertEqual(self.git(self.repo, "rev-parse", self.head+"^{tree}"),
                          self.git(self.repo, "rev-parse", self.proposal+"^{tree}"))

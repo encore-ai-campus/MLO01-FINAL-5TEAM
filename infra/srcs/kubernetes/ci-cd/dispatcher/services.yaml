@@ -123,7 +123,7 @@ pipelines:
     exclude: [libs/ruff.toml]
     image: spark-stream
     targets: [spark, delta]
-    # Activate only after the deployment is part of the commit being built.
+    # Legacy uses the dev file. GitOps requires a registered apps/feedback and a rendered Deployment.
     optional_targets:
       feedback-bronze-1216: feedback/deployment.yaml
     shared: *data06

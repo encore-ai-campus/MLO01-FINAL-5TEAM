@@ -28,7 +28,7 @@ class BaselineTest(unittest.TestCase):
         self.row = success.read(self.ci / 'success.json', 'ci')['services']['backend']
         self.images = {'fastapi': IMAGE}
         for obj, name, value in [(b.gitops_main, 'check_app', 'uid'), (b.rollout, 'rendered_images', self.images),
-                                 (b.rollout, 'inspect_deploy', (self.images, [])), (subprocess, 'run', None)]:
+                                 (b.rollout, 'inspect_deploy', (self.images, [], {})), (subprocess, 'run', None)]:
             mock = patch.object(obj, name, return_value=value)
             if name == 'inspect_deploy':
                 self.inspect_patch = mock
@@ -94,12 +94,15 @@ class BaselineTest(unittest.TestCase):
     def test_runtime_image_ids_without_exec(self):
         self.inspect_patch.stop()
         pod = dict(containers=[dict(name='fastapi', image=IMAGE)])
-        obj = dict(metadata=dict(generation=1), spec=dict(replicas=2, template=dict(spec=pod),
+        obj = dict(metadata=dict(generation=1, name='backend', uid='backend-uid'), spec=dict(replicas=2, template=dict(spec=pod),
                    selector=dict(matchLabels=dict(app='backend'))), status=dict(observedGeneration=1,
                    updatedReplicas=2, availableReplicas=2, readyReplicas=2))
         status = dict(name='fastapi', ready=True, imageID=IMAGE)
         ready = dict(metadata={}, spec=pod, status=dict(containerStatuses=[status]))
-        with patch.object(b.rollout, 'get', side_effect=[obj, dict(items=[ready, ready])] * 2), \
+        owner = dict(controller=True, kind='Deployment', uid=obj['metadata']['uid'])
+        rs = dict(metadata=dict(name='backend-rs', ownerReferences=[owner]), spec=obj['spec'])
+        inventory = [obj, dict(items=[ready, ready]), dict(items=[rs])]
+        with patch.object(b.rollout, 'get', side_effect=inventory * 2), \
                 patch.object(b.rollout, 'kube', side_effect=AssertionError('no exec')):
             self.assertIn('backend', self.execute()['services'])
             status['imageID'] = 'sha256:' + 'd' * 64

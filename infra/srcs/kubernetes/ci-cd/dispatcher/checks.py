@@ -78,7 +78,7 @@ def main():
     checks = set(plan['ci']['checks'])
     changed = set(plan['files']) - set(plan['ignored'])
     validate_files(changed | set(plan.get('validate_carried_manifests', ())))
-    if not checks and not plan['ci']['validate_manifests']:
+    if not checks and not plan['ci']['validate_manifests'] and 'gitops_revision' not in plan:
         return
     with tempfile.TemporaryDirectory(prefix='plan-tools-') as tools:
         if args.install_kubectl:
@@ -90,11 +90,16 @@ def main():
             raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
         print(f'kubectl: {client}', flush=True)
         subprocess.run([client, 'version', '--client'], check=True)
-        run_suites(checks)
+        if 'gitops_revision' in plan:
+            python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
+            run_suites(checks, gitops=True)
+        else:
+            run_suites(checks)
 
 
-def run_suites(checks):
-    python(CI / 'config/versions.py')
+def run_suites(checks, *, gitops=False):
+    if not gitops:
+        python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
     if 'replay-policy' in checks:
@@ -105,7 +110,7 @@ def run_suites(checks):
                             'day-close', 'data-pipeline'}
     if data_checks:
         python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
-               'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
+               'duckdb==2.0.0', 'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
                'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
                'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
         env = test_environment()

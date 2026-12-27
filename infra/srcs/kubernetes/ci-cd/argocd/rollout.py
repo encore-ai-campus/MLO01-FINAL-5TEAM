@@ -10,10 +10,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 
 import yaml
 
+import configmap_guard
+import configmap_recovery
 import release
 import operator_cd
 import policy_checks
@@ -45,9 +48,10 @@ def audit(app, event, **data):
 
 def remote(*args, body='', denied=False):
     env = os.environ
+    user = 'team5-recovery' if configmap_recovery.RESTRICTED.get() else env['ARGO_SSH_USER']
     cmd = ['ssh', '-oBatchMode=yes', '-oConnectTimeout=10', '-oStrictHostKeyChecking=yes',
            '-oIdentitiesOnly=yes', '-oForwardAgent=no', '-oUserKnownHostsFile=' + env['ARGO_SSH_HOST_KEYS'],
-           '-i', env['ARGO_SSH_KEY'], '--', env['ARGO_SSH_USER'] + '@192.168.0.228', shlex.join(args)]
+           '-i', env['ARGO_SSH_KEY'], '--', user + '@192.168.0.228', shlex.join(args)]
     res = subprocess.run(cmd, input=body, text=True, capture_output=True, timeout=360)
     if denied:
         need(res.returncode and 'team5-release-in-progress/' + denied in res.stderr,
@@ -110,7 +114,29 @@ def policy_images(app, images, expected, desired):
             need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=None, probe=True):
+def deployment_images(name, app, spec, expected, desired):
+    images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
+    need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
+    # The companion recovery watcher has its own container and image contract.
+    policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
+    if policy:
+        policy_images(app, images, expected, desired)
+    else:
+        if desired is not None:
+            need(images == desired, 'unexpected rendered image: ' + name)
+        if expected:
+            need(all(ref == expected for ref in images.values()), 'unexpected image')
+    return images, policy
+
+
+class Inspection(NamedTuple):
+    desired: dict | None = None
+    probe: bool = True
+    previous: dict | None = None
+
+
+def inspect_deploy(name, app, expected, **options):
+    inspection = Inspection(**options)
     obj = get('deployment', name)
     spec = obj['spec']
     n = spec['replicas']
@@ -119,16 +145,11 @@ def inspect_deploy(name, app, expected, *, desired=None, probe=True):
          status['observedGeneration'] == obj['metadata']['generation'] and
          all(status[k] == n for k in ['updatedReplicas', 'availableReplicas', 'readyReplicas']),
          'rollout not ready')
-    images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
-    need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
-    # The companion recovery watcher has its own container and image contract.
-    policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
-    if policy:
-        policy_images(app, images, expected, desired)
-    elif expected:
-        need(all(ref == expected for ref in images.values()), 'unexpected image')
-    selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
-    pods = [p for p in get('pods', '-l', selector)['items'] if not p['metadata'].get('deletionTimestamp')]
+    images, policy = deployment_images(name, app, spec, expected, inspection.desired)
+    selector = configmap_guard.pod_selector(obj)
+    selected = get('pods', '-l', selector)['items']
+    maps = configmap_guard.check(sys.modules[__name__], app, obj, selected, inspection.previous)
+    pods = [p for p in selected if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
     facts = []
     for p in pods:
@@ -148,14 +169,14 @@ def inspect_deploy(name, app, expected, *, desired=None, probe=True):
                     need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
                 else:
                     need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
-        if probe and app in CHECK:
+        if inspection.probe and app in CHECK:
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
             facts.append(json.loads(raw.strip().splitlines()[-1]))
-    return images, facts
+    return images, facts, maps
 
 
-def inspect_app(app, refs, *, desired=None):
+def inspect_app(app, refs, *, desired=None, previous=None):
     result = {}
     if app in release.TEMPLATES:
         cm = get('configmap', release.TEMPLATES[app])['data']
@@ -167,7 +188,9 @@ def inspect_app(app, refs, *, desired=None):
              all(c['image'] == image for c in containers(pod)), 'template image')
         return {'template': image, 'checksum': hashlib.sha256(cm[key].encode()).hexdigest()}
     for name, _ in release.WORKLOADS.get(app, [(app, [])]):
-        images, facts = inspect_deploy(name, app, refs.get(app), desired=desired)
+        baseline = previous['configmaps'][name] if previous is not None else None
+        images, facts, maps = inspect_deploy(name, app, refs.get(app), desired=desired, previous=baseline)
+        result.setdefault('configmaps', {})[name] = maps
         result[name] = images
         if app == 'backend':
             need(all(f == facts[0] for f in facts), 'model mismatch between pods')
@@ -182,10 +205,10 @@ def inspect_app(app, refs, *, desired=None):
     return result
 
 
-def verify(app, refs, prior=None, *, desired=None):
+def verify(app, refs, prior=None, *, desired=None, baseline=None):
     for attempt in range(6):
         try:
-            state = inspect_app(app, refs, desired=desired)
+            state = inspect_app(app, refs, desired=desired, previous=prior if prior is not None else baseline)
             if prior is not None:
                 need(state == prior, 'recovery differs from original')
             return state
@@ -325,14 +348,16 @@ def hook(folder, action, app, work):
         worker = {'frontend': 'cart-worker', 'backend': 'conversion-request-worker'}.get(app, app)
         if worker in worker_drain.WORKERS and plan['applications'].get(worker, {}).get('action') == 'sync':
             worker_drain.verify(cd, folder, worker)
+        configmap_guard.before_change(cd, app, json.loads(record.read_bytes())['state'])
         with (folder / 'journal').open('a', encoding='ascii') as log:
             print(app, file=log, flush=True)
         audit(app, 'started', images=item['images'])
     elif action == 'check':
         desired = rendered_images(app, plan['commit']) if app in CONTAINER_POLICY else None
-        state = verify(app, item['images'], desired=desired)
+        baseline = json.loads(record.read_bytes())['state']
+        state = verify(app, item['images'], desired=desired, baseline=baseline)
         if app == 'backend':
-            old = json.loads(record.read_bytes())['state']['models']
+            old = baseline['models']
             for key in ('rec_model', 'conversion_model'):
                 need(state['models'][key] == old[key], 'unplanned model change')
         if app in release.PENDING:
@@ -446,6 +471,7 @@ def main(candidate):
             import gitops_main
             need(token and os.getenv('CD_SPARK_PROFILE') == 'spark-nov-full', 'invalid GitOps settings')
             return gitops_main.prepare(sys.modules[__name__], folder, plan, token)
+        configmap_recovery.preflight(sys.modules[__name__], folder, plan)
         decision = policy_checks.enforce(sys.modules[__name__], plan)
         if decision == 'SKIP':
             audit('batch', 'nothing-to-deploy')

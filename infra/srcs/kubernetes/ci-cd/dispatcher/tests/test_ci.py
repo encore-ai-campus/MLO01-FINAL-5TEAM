@@ -176,7 +176,7 @@ class PlanTools(unittest.TestCase):
             checks.python('verify.py')
             self.assertIsNone(run.call_args.kwargs['env'])
 
-    def test_both_control_files_are_bound_to_the_trusted_job_review(self):
+    def test_all_control_files_are_bound_to_the_trusted_job_review(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)), \
                 patch.dict(os.environ, CD_ARGOCD_REVIEWED_SHA256=''), \
                 patch.object(sys, 'argv', ['ci.py', 'check-controls']):
@@ -207,7 +207,35 @@ class PlanTools(unittest.TestCase):
         self.assertLess(cd.index('discord_approval.py" verify'), cd.rindex('ci.py check-controls'))
         self.assertLess(cd.rindex('ci.py check-controls'), cd.index('withCredentials(bindings)'))
         config = (HERE.parent / 'argocd/config-review/Jenkinsfile').read_text(encoding='utf8')
+        self.assertEqual(config.count('ci.py check-controls'), 1)
         self.assertLess(config.index('ci.py check-controls'), config.index('team5-gitops-main-write'))
+
+    def test_cutover_rejects_overrides_and_unsafe_policy(self):
+        original = (ci.ROOT / ci.CONTROL_FILES[0]).read_bytes()
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'ROOT', Path(folder)):
+            entry = ci.ROOT / ci.CONTROL_FILES[0]
+            entry.parent.mkdir(parents=True)
+            entry.write_bytes(original)
+            docs = list(yaml.safe_load_all(original))
+            checkout = ci.ROOT / 'repo'
+            mapping = checkout / 'migration/ownership/sources.yaml'
+            mapping.parent.mkdir(parents=True)
+            sources = {doc['metadata']['name']: doc['spec']['source']['path'] for doc in docs}
+            mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
+            with self.assertRaisesRegex(ValueError, 'Kustomize'):
+                ci.validate_cutover(checkout)
+            for path in sources.values():
+                (checkout / path).mkdir(parents=True)
+                (checkout / path / 'kustomization.yaml').write_bytes(b'resources: []')
+            self.assertEqual(ci.validate_cutover(checkout), sources)
+            for before, after in [(b'targetRevision: main', b'targetRevision: dev'),
+                                  (b'prune: false', b'prune: true'),
+                                  (b'selfHeal: false', b'enabled: false'),
+                                  (b'path: apps/frontend', b'path: apps/frontend\n    kustomize: {}'),
+                                  (b'FailOnSharedResource=true', b'FailOnSharedResource=false')]:
+                entry.write_bytes(original.replace(before, after, 1))
+                with self.assertRaisesRegex(ValueError, 'Unsafe'):
+                    ci.validate_cutover(checkout)
 
     def test_gitops_and_deploy_credential_bindings(self):
         ci_job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
@@ -306,6 +334,12 @@ class PlanTools(unittest.TestCase):
 
 
 class Plans(unittest.TestCase):
+    def add_layout(self, sources):
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
+        self.git('add', 'apps', 'migration')
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -334,7 +368,7 @@ class Plans(unittest.TestCase):
         mapping = self.repo / 'migration/ownership/sources.yaml'
         mapping.parent.mkdir(parents=True)
         mapping.write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
-        self.git('add', 'migration')
+        self.add_layout(sources)
         self.git('commit', '-qm', 'sources')
         self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
@@ -362,7 +396,7 @@ class Plans(unittest.TestCase):
         sources = {doc['metadata']['name']: doc['spec']['source']['path']
                    for doc in yaml.safe_load_all((HERE.parent / 'argocd/gitops-main.yaml').read_bytes())}
         (directory / 'sources.yaml').write_text(yaml.safe_dump(dict(applications=sources)), encoding='utf8')
-        self.git('add', 'migration')
+        self.add_layout(sources)
         self.git('commit', '-qm', 'fixture')
         self.git('remote', 'add', 'origin', 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git')
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')

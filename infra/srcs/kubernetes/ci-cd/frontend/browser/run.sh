@@ -34,6 +34,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [ "${CD_GITOPS_ENABLED:-false}" = true ] || [ -n "${CI_NGINX_SHA256:-}" ]; then
+    input="$root/.ci-results/inputs/default.conf"
+    test -f "$input" && test ! -L "$input" || exit 1
+    test -n "${CI_NGINX_SHA256:-}" && test "$(sha256sum "$input" | cut -d ' ' -f1)" = "$CI_NGINX_SHA256" || exit 1
+    cp "$input" "$STOREFRONT_BROWSER_OUTPUT/default.conf"
+else
 awk '
     { sub(/\r$/, "") }
     /^  default[.]conf: \|$/ { printing = 1; next }
@@ -41,6 +47,7 @@ awk '
     printing && /^$/ { print; next }
     printing { exit }
 ' "$root/infra/srcs/kubernetes/frontend/nginx-config.yaml" > "$STOREFRONT_BROWSER_OUTPUT/default.conf"
+fi
 test -s "$STOREFRONT_BROWSER_OUTPUT/default.conf"
 
 for attempt in $(seq 1 45); do

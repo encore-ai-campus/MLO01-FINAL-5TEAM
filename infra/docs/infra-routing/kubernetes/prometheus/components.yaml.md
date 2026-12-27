@@ -1,9 +1,9 @@
-# 워커 파드 CPU·메모리 수집
+# kubernetes/prometheus/components.yaml
 
 | 항목 | 내용 |
 |---|---|
 | 경로 | [components.yaml](../../../../srcs/kubernetes/prometheus/components.yaml) |
-| 시그니처 | `kube-system/prometheus` Deployment·Service·ServiceAccount, ConfigMap, PVC, 조회용 RBAC |
-| 파라미터 | 파드 1개, CPU 250m, 메모리 512Mi, PVC 5Gi, 수집 주기 15초 |
-| 호출 | `worker-resource`는 각 kubelet의 HTTPS `/metrics/resource`를, `worker-process`는 [Process Exporter](../process-exporter/components.yaml.md) 파드의 `/metrics`를 읽는다. |
-| 기능 | 파드별 사용량과 워커별 프로세스 그룹의 CPU·RSS·개수 이력을 보관하고 내부 Service의 9090 포트로 조회를 제공한다. |
+| 시그니처 | `ServiceAccount/prometheus` · `ClusterRole/team5-prometheus-kubelet` · `ClusterRoleBinding/team5-prometheus-kubelet` · `Role/prometheus-process-exporter-discovery` · `RoleBinding/prometheus-process-exporter-discovery` · `ConfigMap/prometheus-config` · `PersistentVolumeClaim/prometheus-data` · `Deployment/prometheus` · `Service/prometheus` |
+| 파라미터 | kube-system, 15초, prometheus-data 5Gi, 9090 |
+| 호출 | prometheus.yml, workload-rules.yml, conversion-request-alerts.yml, purchase-alerts.yml, obs273-alertmanager.kube-system.svc:9093 |
+| 기능 | 11개 수집 작업을 등록하고 기록 규칙 5개와 경보 규칙 6개를 평가한다. 구매 성능은 별도 시험 구간을 사용한다. |

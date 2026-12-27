@@ -51,12 +51,17 @@ class WebFailoverRelease(unittest.TestCase):
             remote.assert_called_once_with('argocd', 'app', 'manifests', 'cloudflared', '--revision', SHA)
         statuses = [dict(name=n, imageID=ref, ready=True) for n, ref in images.items()]
         deploy = dict(document, spec=dict(document['spec'], replicas=1, selector={'matchLabels': {'app': 'cloudflared'}}),
-                      metadata=dict(generation=1),
+                      metadata=dict(name='cloudflared', uid='tunnel-id', generation=1),
                       status=dict(observedGeneration=1, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
         pods = {'items': [dict(metadata={}, spec=spec, status={'containerStatuses': statuses})]}
 
+        owner = dict(controller=True, kind='Deployment', uid='tunnel-id')
+        rs = dict(metadata=dict(name='tunnel-rs', ownerReferences=[owner]),
+                  spec=dict(replicas=1, template=dict(spec=spec)), status=dict(replicas=1))
+
         def inspect():
-            with patch.object(rollout, 'get', side_effect=[deploy, pods]):
+            with patch.object(rollout, 'get', side_effect=[deploy, pods, dict(items=[rs])]), \
+                    patch.object(rollout, 'audit'):
                 return rollout.inspect_deploy('cloudflared', 'cloudflared', None, desired=images)
 
         self.assertEqual(inspect()[0], images)

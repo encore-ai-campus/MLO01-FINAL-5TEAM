@@ -137,6 +137,11 @@ spec:
         - name: code
           configMap:
             name: team5-discord-notifier-code
+            items:
+              - key: notifier.py
+                path: notifier.py
+              - key: cards.py
+                path: embed/cards.py
         - name: discord
           secret:
             secretName: team5-discord-webhook

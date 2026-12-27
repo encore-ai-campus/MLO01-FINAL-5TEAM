@@ -5,15 +5,19 @@ from pathlib import Path
 import re
 import subprocess
 import time
+from typing import NamedTuple
 
 import yaml
 
+import configmap_guard
+import configmap_recovery
 import deployment_policy
 import discord_approval
 import external_refs
 import operator_cd
 import pending_cd
 import dag_bundle
+import pinned_inputs
 import policy_checks
 import release
 import stream_guard
@@ -32,9 +36,13 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def daily_template():
-    source = (release.K8S/'airflow/task/pod-template.yaml').read_text(encoding='utf8')
-    return dag_bundle.daily_template(source)
+def daily_template(directory):
+    path = directory / pinned_inputs.DAILY
+    require(path.resolve() == path.absolute() and path.is_file(), 'missing daily template')
+    try:
+        return pinned_inputs.daily(path.read_text(encoding='utf8'))
+    except ValueError as exc:
+        raise RuntimeError('daily task template changed') from exc
 
 
 def edit(path, service, target, operations, image):
@@ -54,13 +62,17 @@ def edit(path, service, target, operations, image):
         if daily:
             pattern = re.escape(release.images.REPO) + r':airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}'
             require(all(re.fullmatch(pattern, ref) for ref in (literal[6:], image)), 'invalid task image')
-            source = release.K8S / 'airflow/task'
-            expected = (source/'kustomization.yaml').read_text(encoding='utf8').replace(
-                '=pod-template.yaml', '=pod-template.yaml.txt').replace('__TASK_IMAGE__', literal[6:])
-            pod = path.with_name('pod-template.yaml.txt')
-            require(doc == yaml.safe_load(expected) and pod.resolve() == pod and
-                    yaml.safe_load(pod.read_bytes()) == yaml.safe_load(daily_template()),
-                    'daily task template changed')
+            daily_template(path.parent)
+            selector = {'kind': 'ConfigMap', 'name': 'airflow-task-release'}
+            require(doc['replacements'] == [{
+                'source': dict(selector, fieldPath='data.image'),
+                'targets': [{'select': selector, 'fieldPaths': [
+                    r'data.daily-task\.yaml.spec.containers.[name=base].image']}]
+            }] and set(doc) == {'apiVersion', 'kind', 'configMapGenerator', 'replacements'}
+                and set(gen) == {'files', 'name', 'literals', 'options'}
+                and gen['options'] == {'disableNameSuffixHash': True}
+                and doc['kind'] == 'Kustomization' and doc['apiVersion'] == 'kustomize.config.k8s.io/v1beta1',
+                'daily task template changed')
         changes[literal[6:]] = image
         gen['literals'] = ['image=' + image]
     else:
@@ -198,11 +210,11 @@ def gate(cd, action, image, *owner):
     require(status == ('IDLE' if action == 'begin' else 'READY'), 'ML gate not confirmed')
 
 
-def check_projection(cd, app, state):
+def check_projection(cd, app, state, repo):
     """ConfigMap sync may precede the scheduler volume update."""
     if app != 'airflow-task-release':
         return
-    source = daily_template()
+    source = daily_template(repo / 'apps' / app)
     expected = yaml.safe_load(source.replace('__TASK_IMAGE__', state['template']))
     for attempt in range(37):
         raw = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--',
@@ -255,6 +267,7 @@ def prepare(cd, folder, plan, token):
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
+    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(plan))
     require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
     revision = commit(repo, apps, plan['commit'])
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
@@ -325,9 +338,9 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-revert', previous=base, failed=revision, gitops=rollback)
     for app in apps:
         require(check_app(cd, app, rollback, wait=True) == identities[app], 'restored application changed')
-        desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY else None
+        desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         state = cd.verify(app, {}, prior[app], desired=desired)
-        check_projection(cd, app, state)
+        check_projection(cd, app, state, repo)
         if apps[app].get('dags'):
             import hashlib
             check_dags(cd, {n: hashlib.sha256(subprocess.check_output(
@@ -346,12 +359,14 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-restored', gitops=rollback)
 
 
-def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
-    base = plan['gitops_revision']
-    workers = worker_drain.WORKERS.keys() & apps.keys()
-    baselines = {}
+class ReleaseBaseline(NamedTuple):
+    prior: dict
+    identities: dict
+    streams: dict
+
+
+def capture_baseline(cd, repo, apps, base, workers):
     prior, identities = {}, {}
-    ml = None
     for app in apps:
         operator_cd.legacy_guard(cd, app)
         if app in workers:
@@ -360,26 +375,82 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
             require(spec['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 90,
                     'unsafe worker grace period')
         identities[app] = check_app(cd, app, base)
-        desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY else None
+        desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         prior[app] = cd.verify(app, {}, desired=desired)
-        check_projection(cd, app, prior[app])
+        check_projection(cd, app, prior[app], repo)
         cd.audit(app, 'baseline', revision=base, state=prior[app])
+    return ReleaseBaseline(prior, identities, {})
+
+
+def record_stream_baseline(folder, app, state, baselines):
+    baselines[app] = state
+    (folder / (app + '.baseline')).write_text(json.dumps(baselines[app]), encoding='utf8')
+    if app != 'feedback-bronze-1216':
+        for other, previous in baselines.items():
+            if other not in (app, 'feedback-bronze-1216'):
+                stream_guard.same_input(previous, baselines[app])
+
+
+def check_release_window(cd, folder, apps, plan, baseline):
+    base = plan['gitops_revision']
+    workers = worker_drain.WORKERS.keys() & apps.keys()
+    identities, baselines = baseline.identities, baseline.streams
+    for app in sorted(workers):
+        worker_drain.wait(cd, folder, app)
+    for app, item in apps.items():
+        require(check_app(cd, app, base) == identities[app], 'application changed before release')
+        if app in release.PENDING:
+            state = stream(cd, app, base, item['images'][app])
+            record_stream_baseline(folder, app, state, baselines)
+    cd.admission(folder.name, cd.release_lock.scopes_for(apps))
+    require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy changed')
+    for app in sorted(workers):
+        worker_drain.verify(cd, folder, app)
+
+
+def begin_gate(cd, folder, repo, apps):
+    ml = None
+    if 'airflow' in apps:
+        ml = yaml.safe_load((repo/'apps/airflow/worker-release.yaml').read_bytes())['data']['image']
+        release.images.image_commit('airflow', ml)
+    # A lost gate response can mean the scheduler is already locked.
+    attempt = folder/'gitops-attempt'
+    attempt.touch(exist_ok=False)
+    if ml:
+        try:
+            gate(cd, 'begin', ml)
+        except policy_checks.Deferred:
+            # BUSY confirms that the scheduler removed its gate.
+            attempt.unlink()
+            raise
+    return ml
+
+
+def verify_release(cd, repo, apps, revision, baseline):
+    prior, identities, baselines = baseline
+    for app, item in apps.items():
+        require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
+        desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
+        state = cd.verify(app, item['images'], desired=desired, baseline=prior[app])
+        check_projection(cd, app, state, repo)
+        if item.get('dags'):
+            check_dags(cd, item['dags'])
+        if app == 'backend':
+            require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
+                    'unplanned backend model change')
+        if app in release.PENDING:
+            stream(cd, app, revision, item['images'][app], baselines.get(app))
+        cd.audit(app, 'verified', state=state, gitops=revision)
+
+
+def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
+    base = plan['gitops_revision']
+    workers = worker_drain.WORKERS.keys() & apps.keys()
+    baseline = capture_baseline(cd, repo, apps, base, workers)
+    prior, identities = baseline.prior, baseline.identities
+    ml = None
     if revision != base:
-        for app in sorted(workers):
-            worker_drain.wait(cd, folder, app)
-        for app, item in apps.items():
-            require(check_app(cd, app, base) == identities[app], 'application changed before release')
-            if app in release.PENDING:
-                baselines[app] = stream(cd, app, base, item['images'][app])
-                (folder / (app + '.baseline')).write_text(json.dumps(baselines[app]), encoding='utf8')
-                if app != 'feedback-bronze-1216':
-                    for other, previous in baselines.items():
-                        if other not in (app, 'feedback-bronze-1216'):
-                            stream_guard.same_input(previous, baselines[app])
-        cd.admission(folder.name, cd.release_lock.scopes_for(apps))
-        require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy changed')
-        for app in sorted(workers):
-            worker_drain.verify(cd, folder, app)
+        check_release_window(cd, folder, apps, plan, baseline)
     external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
                         day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
     if config_guard:
@@ -391,37 +462,15 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
         raise policy_checks.Deferred('GitOps main advanced; recheck required')
     if revision != base:
-        if 'airflow' in apps:
-            ml = yaml.safe_load((repo/'apps/airflow/worker-release.yaml').read_bytes())['data']['image']
-            release.images.image_commit('airflow', ml)
-        # A lost gate response can mean the scheduler is already locked.
-        attempt = folder/'gitops-attempt'
-        attempt.touch(exist_ok=False)
-        if ml:
-            try:
-                gate(cd, 'begin', ml)
-            except policy_checks.Deferred:
-                # BUSY confirms that the scheduler removed its gate.
-                attempt.unlink()
-                raise
+        for app in apps:
+            configmap_guard.before_change(cd, app, prior[app])
+        ml = begin_gate(cd, folder, repo, apps)
         for app in apps:
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])
         git(repo, 'push', 'origin', 'HEAD:refs/heads/main', token=token)
         cd.audit('batch', 'gitops-published', gitops=revision)
     try:
-        for app, item in apps.items():
-            require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
-            desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
-            state = cd.verify(app, item['images'], desired=desired)
-            check_projection(cd, app, state)
-            if item.get('dags'):
-                check_dags(cd, item['dags'])
-            if app == 'backend':
-                require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
-                        'unplanned backend model change')
-            if app in release.PENDING:
-                stream(cd, app, revision, item['images'][app], baselines.get(app))
-            cd.audit(app, 'verified', state=state, gitops=revision)
+        verify_release(cd, repo, apps, revision, baseline)
         if revision != base:
             head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
             require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed before confirmation')

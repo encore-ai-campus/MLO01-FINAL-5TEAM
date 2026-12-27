@@ -77,7 +77,7 @@ def load_rules():
     return yaml.safe_load((HERE.parent / 'dispatcher/services.yaml').read_bytes())
 
 
-def build_plan(candidate, *, feedback, profile='spark', streams=False):
+def redeployment(candidate):
     redeploy = None
     target = os.environ.get('REDEPLOY_SERVICE')
     if target or 'redeploy' in candidate:
@@ -85,19 +85,21 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         import recovery
         redeploy = recovery.validate(candidate, target, os.environ.get('CD_REDEPLOY_ENABLED') == 'true',
                                       recovery.success.ROOT, ROOT)
+    return target, redeploy
+
+
+def validate_candidate(candidate, profile):
     sha = candidate['commit']
     if ('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true'):
         raise ValueError('CI and CD GitOps modes differ; regenerate the candidate')
     if (type(candidate['schema']) is not int or candidate['schema'] != 1
             or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
         raise ValueError('invalid candidate schema, commit or Spark profile')
-    rules = load_rules()
-    roles = {v['image']: v for v in rules['pipelines'].values()}
-    selected = {}
-    if redeploy:
-        if target == 'feedback-bronze-1216' and not feedback:
-            raise ValueError('missing feedback Deployment')
-        selected[APP.get(target, target)] = {target: redeploy['image']}
+    return sha
+
+
+def select_images(candidate, roles, selected, feedback):
+    sha = candidate['commit']
     for role, entry in candidate['images'].items():
         spec = roles[role]
         targets = list(spec['targets'])
@@ -113,6 +115,8 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         for target in targets:
             selected.setdefault(APP.get(target, target), {})[target] = image
 
+
+def select_manifests(candidate, rules, selected, feedback):
     manifests = candidate['manifests']
     if not isinstance(manifests, list) or not set(manifests) <= rules['manifests'].keys():
         raise ValueError('unknown manifest')
@@ -120,7 +124,7 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         raise ValueError('missing feedback Deployment')
     review = []
     for name in manifests:
-        if name == 'cloudflared' and not (K8S / 'cloudflared/kustomization.yaml').is_file():
+        if name == 'cloudflared' and 'gitops_revision' not in candidate and not (K8S / 'cloudflared/kustomization.yaml').is_file():
             review.append(name)
         elif name in ORDER:
             selected.setdefault(name, {})
@@ -128,6 +132,10 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
             review.append(name)
     if set(selected) - set(ORDER):
         raise ValueError('missing CD mapping')
+    return review
+
+
+def application_actions(selected, profile, streams):
     apps = {}
     for name in ORDER:
         if name not in selected:
@@ -145,7 +153,12 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         apps[name] = {'action': action, 'images': selected[name],
                       'path': PATHS.get(name, name),
                       'template_only': name in TEMPLATES}
+    return apps
+
+
+def attach_dags(candidate, apps):
     if 'dags' in candidate:
+        manifests = candidate['manifests']
         sys.path.insert(0, str(HERE.parent / 'dispatcher'))
         import dag_bundle
         if ('gitops_revision' not in candidate or manifests != ['airflow']
@@ -153,6 +166,24 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
                 or candidate['dags'] != dag_bundle.hashes(K8S / 'airflow/dags')):
             raise ValueError('Unverified Airflow DAG candidate')
         apps['airflow']['dags'] = candidate['dags']
+
+
+def build_plan(candidate, *, feedback, profile='spark', streams=False):
+    target, redeploy = redeployment(candidate)
+    sha = validate_candidate(candidate, profile)
+    rules = load_rules()
+    if 'gitops_revision' in candidate:
+        feedback = True
+    roles = {v['image']: v for v in rules['pipelines'].values()}
+    selected = {}
+    if redeploy:
+        if target == 'feedback-bronze-1216' and not feedback:
+            raise ValueError('missing feedback Deployment')
+        selected[APP.get(target, target)] = {target: redeploy['image']}
+    select_images(candidate, roles, selected, feedback)
+    review = select_manifests(candidate, rules, selected, feedback)
+    apps = application_actions(selected, profile, streams)
+    attach_dags(candidate, apps)
     result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
     if 'gitops_revision' in candidate:
         baseline = candidate['gitops_revision']
@@ -302,7 +333,7 @@ def main():
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if candidate['commit'] != sha:
         raise ValueError('candidate and CD checkout differ')
-    feedback = subprocess.check_output(
+    feedback = 'gitops_revision' in candidate or subprocess.check_output(
         ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
     plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,
                               streams=os.environ.get('CD_STREAM_ENABLED') == 'true'))

@@ -65,6 +65,15 @@ def long_job(path, run_id):
     return job
 
 
+def _write_review(candidate, path):
+    output = json.dumps(candidate, indent=2) + '\n'
+    if path:
+        with path.open('x', encoding='utf-8') as handle:
+            handle.write(output)
+    else:
+        sys.stdout.write(output)
+
+
 def launch(options):
     """Generate the review copy before any optional Kubernetes submission."""
     from infra.srcs.support.rustfs.fallback_read_policy import SID, extend_daily_policy, extend_policy
@@ -85,12 +94,7 @@ def launch(options):
         candidate = extend_daily_policy(current, run_id, options.start_date, options.end_date, revision)
 
     if not options.start:
-        output = json.dumps(candidate, indent=2) + '\n'
-        if options.output:
-            with options.output.open('x', encoding='utf-8') as handle:
-                handle.write(output)
-        else:
-            sys.stdout.write(output)
+        _write_review(candidate, options.output)
         return
 
     # A local snapshot is not proof of live access. Never write RustFS policy here.

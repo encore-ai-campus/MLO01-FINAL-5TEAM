@@ -38,7 +38,7 @@ def verify(target, row, revision):
                     'template changed')
     else:
         desired = rollout.rendered_images(app, revision)
-        images, _ = rollout.inspect_deploy(app, app, image, desired=desired, probe=False)
+        images, _, _ = rollout.inspect_deploy(app, app, image, desired=desired, probe=False)
         require(images == desired and success.observed(app, {app: images}) == image, 'deployment drift')
     require(uid and uid == gitops_main.check_app(rollout, app, revision), 'Application changed')
     return uid

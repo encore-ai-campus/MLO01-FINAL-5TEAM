@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: purchase-exporter
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: purchase-exporter}
+  template:
+    metadata:
+      labels: {app: purchase-exporter}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: kubernetes.io/hostname, operator: In, values: [k8s-01]}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: purchase-exporter
+          # Reuse the data06 runtime without launching its consumer.
+          image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/python3", "-B", "/exporter/exporter.py"]
+          env:
+            - {name: OPENBLAS_NUM_THREADS, value: "1"}
+            - {name: OMP_NUM_THREADS, value: "1"}
+          args:
+            - --bind
+            - 0.0.0.0
+            - --folder
+            - /snapshot
+            - --window
+            - "2019-11-02T00:00:00+00:00"
+          ports:
+            - {name: metrics, containerPort: 9112}
+          # Scan and verify the 128 Parquet files only once before serving.
+          readinessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: code
+              mountPath: /exporter
+              readOnly: true
+            - name: snapshot
+              mountPath: /snapshot/export-report.json
+              subPath: exports/ml08-nov-full-cutoff-20191121-20261216-a1/export-report.json
+              readOnly: true
+            - name: snapshot
+              mountPath: /snapshot/purchase/prediction_outcomes
+              subPath: exports/ml08-nov-full-cutoff-20191121-20261216-a1/purchase/prediction_outcomes
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: purchase-exporter-code
+        - name: snapshot
+          persistentVolumeClaim:
+            claimName: delta-state
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: purchase-exporter
+  namespace: default
+spec:
+  selector: {app: purchase-exporter}
+  ports:
+    - {name: metrics, port: 9112, targetPort: metrics}

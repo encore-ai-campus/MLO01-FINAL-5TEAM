@@ -4,6 +4,12 @@ resources:
   - deployment.yaml
   - recovery-watcher.yaml
   - recovery-db0-cronjob.yaml
+# Keep hashed revisions while old pods and ReplicaSets can still refer to them.
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+
 configMapGenerator:
   - name: redis-saved-restart
     files:

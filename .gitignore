@@ -125,3 +125,8 @@ vault-password*
 *.tfstate.*
 *.tfplan
 tfplan
+
+# Local CI receipts and transient GitOps checkout
+/.ci-results/
+/.ci-gitops/
+/.cd-carry.json

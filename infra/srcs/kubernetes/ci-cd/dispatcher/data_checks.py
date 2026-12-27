@@ -8,6 +8,7 @@ import unittest
 
 OFFLINE = (
     'test_bandit_counts',
+    'test_behavior_stats',
     'test_benchmark_audit',
     'test_bronze_feedback_integration.SelectedTables',
     'test_bronze_feedback_storage',
@@ -26,8 +27,10 @@ OFFLINE = (
     'test_interest_storage',
     'test_kafka_replay',
     'test_kafka_runtime.KafkaRuntimeTests',
+    'test_name_vectors',
     'test_prediction_labels',
     'test_prediction_outcomes',
+    'test_product_attributes',
     'test_publication_batch',
     'test_quality_audit_version',
     'test_quality_limits',
@@ -93,6 +96,15 @@ def prepare_redis():
     os.environ['DATA01_TEST_SIX_MINUTES'] = '1'
 
 
+def _run_redis_worker_tests():
+    # Each worker registers a process-wide Prometheus histogram and binds port 9110.
+    workers = unittest.defaultTestLoader.loadTestsFromName(REDIS_WORKER + '.WorkerRecoveryTests')
+    if not workers.countTestCases():
+        raise SystemExit('Missing Redis worker tests')
+    for case in workers:
+        subprocess.run([sys.executable, '-B', __file__, 'redis-worker', case.id()], check=True)
+
+
 def main():
     groups = {'offline': OFFLINE, 'spark': SPARK, 'redis': REDIS}
     # Image checks copy only the tests, never the checkout's data06.
@@ -107,12 +119,7 @@ def main():
         names = groups[sys.argv[1]]
         if sys.argv[1] == 'redis':
             prepare_redis()
-            # Each worker registers a process-wide Prometheus histogram and binds port 9110.
-            workers = unittest.defaultTestLoader.loadTestsFromName(REDIS_WORKER + '.WorkerRecoveryTests')
-            if not workers.countTestCases():
-                raise SystemExit('Missing Redis worker tests')
-            for case in workers:
-                subprocess.run([sys.executable, '-B', __file__, 'redis-worker', case.id()], check=True)
+            _run_redis_worker_tests()
     else:
         raise SystemExit('Expected offline, spark or redis')
     suite = unittest.TestSuite()
