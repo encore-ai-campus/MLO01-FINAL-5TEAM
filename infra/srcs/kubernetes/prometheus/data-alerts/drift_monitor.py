@@ -51,11 +51,7 @@ def category(value):
     return value
 
 
-def fit_reference(rows, features, *, bins=10, top_k=40):
-    if not features or any(kind not in ('numeric', 'categorical') for kind in features.values()):
-        raise ValueError('Declare each feature numeric or categorical')
-    if type(bins) is not int or bins < 2 or type(top_k) is not int or top_k < 1:
-        raise ValueError('Invalid bucket sizes')
+def _reference_values(rows, features):
     values = {name: [] if kind == 'numeric' else Counter() for name, kind in features.items()}
     missing = Counter()
     count = 0
@@ -71,24 +67,41 @@ def fit_reference(rows, features, *, bins=10, top_k=40):
                 values[name][value] += 1
     if not count:
         raise ValueError('Cannot fit a reference from zero rows')
+    return count, values, missing
+
+
+def _numeric_profile(values, missing, bins):
+    values.sort()
+    size = len(values)
+    edges = sorted({values[min(size - 1, size * i // bins)] for i in range(1, bins)}) if size else []
+    histogram = [0] * (len(edges) + 2)
+    for value in values:
+        histogram[bisect_right(edges, value)] += 1
+    histogram[-1] = missing
+    return {'edges': edges, 'min': values[0] if size else None,
+            'max': values[-1] if size else None, 'counts': histogram}
+
+
+def _categorical_profile(counts, missing, top_k):
+    ordered = sorted(counts, key=lambda label: (-counts[label], label))
+    vocabulary = ordered[:top_k]
+    other = sum(counts[label] for label in ordered[top_k:])
+    return {'vocabulary': vocabulary, 'seen_values': sorted(counts),
+            'counts': [counts[label] for label in vocabulary] + [other, missing]}
+
+
+def fit_reference(rows, features, *, bins=10, top_k=40):
+    if not features or any(kind not in ('numeric', 'categorical') for kind in features.values()):
+        raise ValueError('Declare each feature numeric or categorical')
+    if type(bins) is not int or bins < 2 or type(top_k) is not int or top_k < 1:
+        raise ValueError('Invalid bucket sizes')
+    count, values, missing = _reference_values(rows, features)
     profile = {'schema_version': 1, 'rows': count, 'features': {}}
     for name, kind in features.items():
-        value = values[name]
         if kind == 'numeric':
-            value.sort()
-            edges = sorted({value[min(len(value)-1, len(value)*i//bins)] for i in range(1, bins)}) if value else []
-            histogram = [0]*(len(edges)+2)
-            for item in value:
-                histogram[bisect_right(edges, item)] += 1
-            histogram[-1] = missing[name]
-            data = {'edges': edges, 'min': value[0] if value else None,
-                    'max': value[-1] if value else None, 'counts': histogram}
+            data = _numeric_profile(values[name], missing[name], bins)
         else:
-            ordered = sorted(value, key=lambda label: (-value[label], label))
-            vocabulary = ordered[:top_k]
-            data = {'vocabulary': vocabulary, 'seen_values': sorted(value),
-                    'counts': [value[label] for label in vocabulary]
-                              + [sum(value[label] for label in ordered[top_k:]), missing[name]]}
+            data = _categorical_profile(values[name], missing[name], top_k)
         profile['features'][name] = {'kind': kind, 'missing': missing[name], **data}
     return profile
 
@@ -106,25 +119,22 @@ def distribution_metrics(left, right, alpha):
     }
 
 
-def compare(rows, reference, policy):
-    validate_policy(policy)
-    if reference.get('schema_version') != 1 or not reference.get('features') or reference.get('rows', 0) < 1:
-        raise ValueError('Unsupported or empty reference')
+def _current_counts(rows, features):
     count = 0
-    histograms = {name: [0]*len(feature['counts']) for name,feature in reference['features'].items()}
+    histograms = {name: [0] * len(feature['counts']) for name, feature in features.items()}
     missing, unseen, below, above = Counter(), Counter(), Counter(), Counter()
-    category_indexes = {name: {value: i for i,value in enumerate(feature['vocabulary'])}
-                        for name,feature in reference['features'].items() if feature['kind']=='categorical'}
-    known = {name: set(feature['seen_values']) for name,feature in reference['features'].items()
-             if feature['kind']=='categorical'}
+    category_indexes = {name: {value: i for i, value in enumerate(feature['vocabulary'])}
+                        for name, feature in features.items() if feature['kind'] == 'categorical'}
+    known = {name: set(feature['seen_values']) for name, feature in features.items()
+             if feature['kind'] == 'categorical'}
     for row in rows:
         count += 1
-        for name,feature in reference['features'].items():
-            value = (numeric if feature['kind']=='numeric' else category)(row[name])
+        for name, feature in features.items():
+            value = (numeric if feature['kind'] == 'numeric' else category)(row[name])
             if value is None:
-                index = len(histograms[name])-1
+                index = len(histograms[name]) - 1
                 missing[name] += 1
-            elif feature['kind']=='numeric':
+            elif feature['kind'] == 'numeric':
                 index = bisect_right(feature['edges'], value)
                 below[name] += int(feature['min'] is not None and value < feature['min'])
                 above[name] += int(feature['max'] is not None and value > feature['max'])
@@ -132,6 +142,29 @@ def compare(rows, reference, policy):
                 index = category_indexes[name].get(value, len(feature['vocabulary']))
                 unseen[name] += int(value not in known[name])
             histograms[name][index] += 1
+    return count, histograms, missing, unseen, below, above
+
+
+def _drift_reasons(metrics, rates, policy):
+    reasons = []
+    for metric, value in {**metrics, **rates}.items():
+        if metric not in policy or value is None:
+            continue
+        if value >= policy[metric]['critical']:
+            severity = 'critical'
+        elif value >= policy[metric]['warning']:
+            severity = 'warning'
+        else:
+            continue
+        reasons.append({'metric': metric, 'value': value, 'severity': severity})
+    return reasons
+
+
+def compare(rows, reference, policy):
+    validate_policy(policy)
+    if reference.get('schema_version') != 1 or not reference.get('features') or reference.get('rows', 0) < 1:
+        raise ValueError('Unsupported or empty reference')
+    count, histograms, missing, unseen, below, above = _current_counts(rows, reference['features'])
     enough = count >= policy['min_rows'] and reference['rows'] >= policy['min_rows']
     results = {}
     for name,feature in reference['features'].items():
@@ -140,15 +173,7 @@ def compare(rows, reference, policy):
         metrics = distribution_metrics(feature['counts'],histograms[name],policy['smoothing_count']) if enough else None
         rates = {'missing_rate_increase': max(0.,current_missing-baseline_missing) if count else None,
                  'unseen_rate': unseen[name]/count if count and feature['kind']=='categorical' else None}
-        reasons = []
-        if enough:
-            for metric,value in {**metrics, **rates}.items():
-                if metric not in policy or value is None:
-                    continue
-                severity = ('critical' if value >= policy[metric]['critical'] else
-                            'warning' if value >= policy[metric]['warning'] else None)
-                if severity:
-                    reasons.append({'metric':metric,'value':value,'severity':severity})
+        reasons = _drift_reasons(metrics, rates, policy) if enough else []
         severity = ('critical' if any(r['severity']=='critical' for r in reasons) else
                     'warning' if reasons else None)
         results[name] = {'metrics':metrics,'reference_counts':feature['counts'],

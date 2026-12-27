@@ -46,79 +46,120 @@ def result(signals,*,measured=True,gate=None):
             'quality_gate_recommendation':gate}
 
 
-def assess_quality(rows,policy):
-    if rows is None:return result([],measured=False)
-    if not isinstance(rows,(list,tuple)):
-        return result([signal('quality_payload','critical','invalid_check_records')],gate='block')
-    blocking=set(policy['required_check_ids'])
-    expected=blocking|policy['quality_limits'].keys()
-    optional={'soda_execution','distribution_execution'}
-    signals=[];blocked=False
-    counts=Counter(r['check_id'] for r in rows if isinstance(r,dict) and isinstance(r.get('check_id'),str))
+def _limit_error(row, rule):
+    value = row.get('measurement')
+    if value is not None and (
+        type(value) not in (int, float) or not math.isfinite(value)
+        or value < 0 or (row['check_id'].endswith('_rate') and value > 1)
+    ):
+        return 'invalid_measurement'
+
+    expected = 'pass'
+    if value is None or value > rule['max']:
+        expected = 'warning' if rule['severity'] == 'warning' else 'violation'
+    if row['result'] != expected or row['severity'] != rule['severity']:
+        return 'limit_contract_mismatch'
+    return None
+
+
+def _quality_signal(row, allowed, blocking, limits):
+    if not isinstance(row, dict) or not isinstance(row.get('check_id'), str):
+        return signal('quality_payload', 'critical', 'invalid_check_record')
+    name = row['check_id']
+    outcome, severity = row.get('result'), row.get('severity')
+    if name not in allowed:
+        return signal(name, 'critical', 'unexpected_check_id')
+    failures = {'violation', 'missing_check', 'execution_error'}
+    if outcome not in failures | {'pass', 'warning'} or severity not in {'block', 'warning'}:
+        return signal(name, 'critical', 'invalid_check_result')
+    if outcome in failures:
+        return signal(name, 'critical', outcome)
+    if name in blocking and (severity != 'block' or outcome == 'warning'):
+        return signal(name, 'critical', 'required_check_not_passed')
+    if name in limits:
+        error = _limit_error(row, limits[name])
+        if error:
+            return signal(name, 'critical', error)
+    if outcome == 'warning':
+        return signal(name, 'warning', 'quality_threshold_exceeded',
+                      measurement=row.get('measurement'),
+                      threshold=limits.get(name, {}).get('max'), comparison='> or null')
+    return None
+
+
+def assess_quality(rows, policy):
+    if rows is None:
+        return result([], measured=False)
+    if not isinstance(rows, (list, tuple)):
+        return result([signal('quality_payload', 'critical', 'invalid_check_records')], gate='block')
+    blocking = set(policy['required_check_ids'])
+    limits = policy['quality_limits']
+    expected = blocking | limits.keys()
+    allowed = expected | {'soda_execution', 'distribution_execution'}
+    counts = Counter(r['check_id'] for r in rows
+                     if isinstance(r, dict) and isinstance(r.get('check_id'), str))
+    signals = []
     for name in sorted(expected):
-        if counts[name]!=1:
-            signals.append(signal(name,'critical','missing_check' if counts[name]==0 else 'duplicate_check_id'))
-            blocked=True
+        if counts[name] != 1:
+            reason = 'missing_check' if counts[name] == 0 else 'duplicate_check_id'
+            signals.append(signal(name, 'critical', reason))
     for row in rows:
-        if not isinstance(row,dict) or not isinstance(row.get('check_id'),str):
-            signals.append(signal('quality_payload','critical','invalid_check_record'));blocked=True;continue
-        name=row['check_id'];outcome=row.get('result');severity=row.get('severity')
-        if name not in expected|optional:
-            signals.append(signal(name,'critical','unexpected_check_id'));blocked=True;continue
-        if outcome not in {'pass','warning','violation','missing_check','execution_error'} or severity not in {'block','warning'}:
-            signals.append(signal(name,'critical','invalid_check_result'));blocked=True;continue
-        if outcome in {'violation','missing_check','execution_error'}:
-            signals.append(signal(name,'critical',outcome));blocked=True;continue
-        if name in blocking and (severity!='block' or outcome=='warning'):
-            signals.append(signal(name,'critical','required_check_not_passed'));blocked=True;continue
-        if name in policy['quality_limits']:
-            rule=policy['quality_limits'][name];value=row.get('measurement')
-            if value is not None and (type(value) not in (int,float) or not math.isfinite(value)
-                    or value<0 or name.endswith('_rate') and value>1):
-                signals.append(signal(name,'critical','invalid_measurement'));blocked=True;continue
-            expected_outcome='pass' if value is not None and value<=rule['max'] else ('warning' if rule['severity']=='warning' else 'violation')
-            if outcome!=expected_outcome or severity!=rule['severity']:
-                signals.append(signal(name,'critical','limit_contract_mismatch'));blocked=True;continue
-        if outcome=='warning':
-            rule=policy['quality_limits'].get(name,{})
-            signals.append(signal(name,'warning','quality_threshold_exceeded',measurement=row.get('measurement'),
-                                  threshold=rule.get('max'),comparison='> or null'))
-    return result(signals,gate='block' if blocked else 'allow')
+        item = _quality_signal(row, allowed, blocking, limits)
+        if item is not None:
+            signals.append(item)
+    blocked = any(item['level'] == 'critical' for item in signals)
+    return result(signals, gate='block' if blocked else 'allow')
 
 
-def assess_drift(report,policy):
-    if report is None:return result([],measured=False)
-    if not isinstance(report,dict):return result([signal('drift_payload','critical','invalid_report')])
-    signals=[]
-    for name in ('reference_rows','current_rows'):
-        if type(report.get(name)) is not int or report[name]<0:
-            return result([signal('drift_payload','critical','invalid_row_count')])
-    if min(report['reference_rows'],report['current_rows'])<policy['drift']['min_rows']:
-        observed=result([],measured=False)
-        observed['observation_status']='insufficient_data'
-        observed['row_counts']={name:report[name] for name in ('reference_rows','current_rows')}
+def _feature_signals(name, feature, policy):
+    if not isinstance(feature, dict) or not isinstance(feature.get('metrics'), dict):
+        yield signal(name, 'critical', 'invalid_drift_measurement')
+        return
+    values = {metric: feature['metrics'].get(metric) for metric in ('psi', 'js_bits')}
+    values.update({metric: feature.get(metric) for metric in ('missing_rate_increase', 'unseen_rate')})
+    for metric, value in values.items():
+        if value is None and metric == 'unseen_rate' and name in policy['drift_numeric_features']:
+            continue
+        identifier = name + ':' + metric
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or value < 0 or (metric != 'psi' and value > 1)):
+            yield signal(identifier, 'critical', 'invalid_drift_measurement')
+            continue
+        threshold = policy['drift'][metric]
+        if value >= threshold['critical']:
+            level = 'critical'
+        elif value >= threshold['warning']:
+            level = 'warning'
+        else:
+            continue
+        yield signal(identifier, level, 'drift_threshold_exceeded',
+                     measurement=value, threshold=threshold[level])
+
+
+def assess_drift(report, policy):
+    if report is None:
+        return result([], measured=False)
+    if not isinstance(report, dict):
+        return result([signal('drift_payload', 'critical', 'invalid_report')])
+    for name in ('reference_rows', 'current_rows'):
+        if type(report.get(name)) is not int or report[name] < 0:
+            return result([signal('drift_payload', 'critical', 'invalid_row_count')])
+    if min(report['reference_rows'], report['current_rows']) < policy['drift']['min_rows']:
+        observed = result([], measured=False)
+        observed['observation_status'] = 'insufficient_data'
+        observed['row_counts'] = {name: report[name] for name in ('reference_rows', 'current_rows')}
         return observed
-    features=report.get('features')
-    if not isinstance(features,dict):return result([signal('drift_payload','critical','missing_feature_results')])
-    for name in sorted(set(policy['drift_features'])-features.keys()):
-        signals.append(signal(name,'critical','missing_feature_result'))
-    for name in sorted(features.keys()-set(policy['drift_features'])):
-        signals.append(signal(name,'critical','unexpected_feature_result'))
+    features = report.get('features')
+    if not isinstance(features, dict):
+        return result([signal('drift_payload', 'critical', 'missing_feature_results')])
+    expected = set(policy['drift_features'])
+    signals = [signal(name, 'critical', 'missing_feature_result')
+               for name in sorted(expected - features.keys())]
+    signals.extend(signal(name, 'critical', 'unexpected_feature_result')
+                   for name in sorted(features.keys() - expected))
     for name in policy['drift_features']:
-        if name not in features:continue
-        feature=features[name]
-        if not isinstance(feature,dict) or not isinstance(feature.get('metrics'),dict):
-            signals.append(signal(name,'critical','invalid_drift_measurement'));continue
-        values={metric:feature['metrics'].get(metric) for metric in ('psi','js_bits')}
-        values.update({metric:feature.get(metric) for metric in ('missing_rate_increase','unseen_rate')})
-        for metric,value in values.items():
-            if value is None and metric=='unseen_rate' and name in policy['drift_numeric_features']:continue
-            if (type(value) not in (int,float) or not math.isfinite(value) or value<0
-                    or metric!='psi' and value>1):
-                signals.append(signal(name+':'+metric,'critical','invalid_drift_measurement'));continue
-            threshold=policy['drift'][metric]
-            level=('critical' if value>=threshold['critical'] else 'warning' if value>=threshold['warning'] else None)
-            if level:signals.append(signal(name+':'+metric,level,'drift_threshold_exceeded',measurement=value,threshold=threshold[level]))
+        if name in features:
+            signals.extend(_feature_signals(name, features[name], policy))
     return result(signals)
 
 

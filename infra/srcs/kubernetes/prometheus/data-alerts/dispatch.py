@@ -147,6 +147,15 @@ def dispatch(previous, current):
     deliver(batch)
 
 
+def _refresh(raw, prior, previous):
+    event = json.loads(raw)
+    current = parse_event(event) if event else []
+    dispatch(previous, current)
+    if prior != raw:
+        logging.info("accepted selection, active alerts %d", len(current))
+    return current
+
+
 def watch():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     prior, previous, next_refresh = None, [], 0
@@ -154,11 +163,7 @@ def watch():
         try:
             raw = SOURCE.read_bytes() if SOURCE.is_file() else b'{}'
             if raw != prior or time.monotonic() >= next_refresh:
-                event = json.loads(raw)
-                current = parse_event(event) if event else []
-                dispatch(previous, current)
-                if prior != raw:
-                    logging.info("accepted selection, active alerts %d", len(current))
+                current = _refresh(raw, prior, previous)
                 prior, previous, next_refresh = raw, current, time.monotonic() + 60
         except Exception as exc:
             logging.error("Evaluation or delivery failed: %s", type(exc).__name__)
