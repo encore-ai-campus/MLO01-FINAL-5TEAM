@@ -196,6 +196,49 @@ class Cases(unittest.TestCase):
         self.assertIn("important", str(body))
         self.assertEqual(body["allowed_mentions"]["parse"], [])
 
+    def test_measurement_and_boundary_for_each_worker_alert(self):
+        for name in (n for n in cards.NAMES if n.startswith("rec_conversion_")):
+            with self.subTest(name=name):
+                item = event(name)
+                item["alerts"][0]["annotations"] = {
+                    "measurement": "실측값 A",
+                    "threshold": "기준 B",
+                }
+                body = cards.alert(item)["description"]
+                self.assertIn("실측값 A", body)
+                self.assertIn("기준 B", body)
+                self.assertIn("viewPanel=22504", body)
+
+    def test_partitions_keep_units_and_skip_closed_items(self):
+        name = "rec_conversion_request_partition_stalled"
+        group = event(name)
+        group["alerts"] = []
+        for number in range(7):
+            state = "resolved" if number == 6 else "firing"
+            a = event(name, state)["alerts"][0]
+            a["labels"]["partition"] = str(number)
+            a["annotations"] = {
+                "measurement": f"최장 대기 {number + 61}초"
+                if number % 2
+                else f"밀림 {number + 1}건 · 3분간 커밋 변경 0회",
+                "threshold": "1분 지속",
+            }
+            group["alerts"].append(a)
+        body = cards.alert(group)["description"]
+        self.assertIn("P0", body)
+        self.assertIn("밀림 1건", body)
+        self.assertIn("P5", body)
+        self.assertIn("66초", body)
+        self.assertNotIn("P6", body)
+        self.assertIn(cards.PANEL, body)
+
+    def test_unknown_reading_is_not_zero(self):
+        e = event()
+        e["alerts"][0]["annotations"] = {"threshold": "100건 초과 · 2분 지속"}
+        body = cards.alert(e)["description"]
+        self.assertIn("미확인", body)
+        self.assertNotIn("0건 대기", body)
+
     def test_smoke_is_visible_without_mentions(self):
         for status in ("firing", "resolved"):
             c = cards.alert(event("team5_observability_273_smoke", status))

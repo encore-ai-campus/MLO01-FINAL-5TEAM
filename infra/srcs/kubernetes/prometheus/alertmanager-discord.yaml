@@ -24,7 +24,8 @@ data:
             title: |-
               {{ if eq .CommonLabels.team5_test "true" }}[테스트] {{ end }}🟠 [Prometheus] 예측 워커 · {{ $name := .CommonLabels.alertname -}}{{ if eq $name "rec_conversion_request_failed" }}요청 형식 오류{{ else if eq $name "rec_conversion_input_conflict" }}같은 요청의 입력 충돌{{ else if eq $name "rec_conversion_request_lag_high" }}Kafka 소비 밀림 누적{{ else if eq $name "rec_conversion_request_lag_unavailable" }}Kafka 소비 밀림 측정 불가{{ else if eq $name "rec_conversion_request_partition_stalled" }}Kafka 파티션 처리 멈춤{{ else }}{{ $name }}{{ end }}
             message: |-
-              {{ range .Alerts }}{{ .Annotations.description }}
-              {{ end }}확인 · `kubectl -n default logs deploy/conversion-request-worker --tail=100`
-              [Kafka 소비 밀림 패널](http://192.168.0.228:3000/d/team5-infra-overview?viewPanel=22504)
-              규칙 · `{{ .CommonLabels.alertname }}`
+              {{ range .Alerts }}{{ if .Annotations.measurement }}{{ if .Labels.partition }}P{{ .Labels.partition }} · {{ end }}**{{ .Annotations.measurement }}**
+              {{ if not $.CommonAnnotations.threshold }}기준 · {{ .Annotations.threshold }}
+              {{ end }}{{ else }}{{ .Annotations.description }}
+              {{ end }}{{ end }}{{ with .CommonAnnotations.threshold }}기준 · {{ . }}
+              {{ end }}[Kafka 소비 밀림 패널](http://192.168.0.228:3000/d/team5-infra-overview?viewPanel=22504)

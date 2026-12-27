@@ -107,9 +107,25 @@ def alert(event):
     )
 
 
+def worker_detail(active):
+    first = active[0]["annotations"]
+    readings = []
+    for item in active:
+        part = item["labels"].get("partition")
+        value = item.get("annotations", {}).get("measurement") or "측정값 미확인"
+        prefix = f"P{part} · " if part is not None else ""
+        readings.append(prefix + value)
+    threshold = first.get("threshold") or "미확인"
+    return f"**{' / '.join(readings)}** · 기준 {threshold}\n{PANEL}"
+
+
 def describe(name, active, body):
     labels = active[0]["labels"]
     ann = active[0].get("annotations", {})
+    if name.startswith("rec_conversion_") and (
+        "measurement" in ann or "threshold" in ann and "lag_count" not in ann
+    ):
+        return worker_detail(active)
     if name.endswith("_lag_high"):
         n = str(ann.get("lag_count", ""))
         count = (
