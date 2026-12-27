@@ -1,4 +1,5 @@
 """Offline batch-agent storage tests. Docker is always a shell stub."""
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
@@ -8,15 +9,23 @@ import unittest
 HERE = Path(__file__).resolve().parents[1]
 
 
+@dataclass(frozen=True)
+class DockerStorage:
+    marker: bool = True
+    mount: str = '/docker-data'
+    daemon: str = '/var/lib/docker'
+    capacity: int = 55
+
+
 class BuildSpace(unittest.TestCase):
-    def probe(self, phase='start', *, free='30 30', marker=True, mount='/docker-data',
-              daemon='/var/lib/docker', capacity=55, failure='none'):
+    def probe(self, phase='start', *, free='30 30', failure='none', **storage):
+        disk = DockerStorage(**storage)
         shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            if marker:
+            if disk.marker:
                 (root / 'marker').touch()
-            (root / 'mounts').write_text(f'1 2 8:1 {mount} /var/lib/docker rw - ext4 /dev/sdc rw\n')
+            (root / 'mounts').write_text(f'1 2 8:1 {disk.mount} /var/lib/docker rw - ext4 /dev/sdc rw\n')
             script = (HERE / 'build-space.sh').read_text(encoding='utf8')
             script = script.replace('/proc/self/mountinfo', 'mounts').replace('$root/.team5-jenkins-build', 'marker')
             stub = r"""
@@ -44,7 +53,7 @@ docker() {
             (root / 'guard').write_text(stub + script, encoding='utf8', newline='\n')
             (root / 'trace').touch()
             result = subprocess.run([shell, 'guard', phase], cwd=root, timeout=12, text=True, capture_output=True,
-                                    env=dict(os.environ, FAIL=failure, CAP=str(capacity * 1024**2), DAEMON=daemon,
+                                    env=dict(os.environ, FAIL=failure, CAP=str(disk.capacity * 1024**2), DAEMON=disk.daemon,
                                              DOCKER_HOST='invalid', DOCKER_CONTEXT='invalid',
                                              BUILDKIT_HOST='invalid', BUILDX_BUILDER='invalid'))
             trace = (root / 'trace').read_text().splitlines()

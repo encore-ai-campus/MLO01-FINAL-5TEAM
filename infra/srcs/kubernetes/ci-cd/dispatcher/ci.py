@@ -134,7 +134,7 @@ def fetch_gitops(action):
         return sha
 
 
-def gitops_plan(plan, checkout, carry=None):
+def _validated_gitops_checkout(checkout):
     import yaml
     origin = GITOPS_URL
     git = ['git', '-C', str(checkout)]
@@ -155,6 +155,11 @@ def gitops_plan(plan, checkout, carry=None):
     if (apps.get('backend') != 'apps/backend' or apps.get('airflow') != 'apps/airflow'
             or expected != {k: dict(repoURL=origin, targetRevision='main', path=v) for k, v in apps.items()}):
         raise ValueError('GitOps source mapping differs from Argo CD')
+    return revision, apps
+
+
+def gitops_plan(plan, checkout, carry=None):
+    revision, apps = _validated_gitops_checkout(checkout)
     targets = plan['cd_candidates']
     from detect_changes import K8S, load_rules, matches
     import dag_bundle

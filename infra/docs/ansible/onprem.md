@@ -74,6 +74,19 @@ Redis VM은 Ubuntu 24.04를 기준으로 구성합니다. Redis 명령의 Vault 
 
 Kafka의 `kafka_node_id`와 `kafka_cluster_id`는 데이터 디렉터리의 식별 정보입니다. 기존 클러스터를 재실행할 때 같은 값을 사용하고, 독립 AWS 클러스터를 만들 때는 별도의 클러스터 ID와 사설 주소를 지정합니다. 포트 9092·9093의 평문 통신 범위는 신뢰된 내부망으로 제한합니다. 토픽 자동 생성은 꺼져 있으므로 앱을 연결하기 전에 업무용 토픽을 생성합니다.
 
+### 정제 토픽 보존 기간
+
+운영 토픽 `rec_behavior_clean`을 생성하거나 다시 만들면 [보존 설정 플레이북](../../srcs/ansible/playbooks/kafka-clean-retention.yml)을 실행합니다. 토픽의 `retention.ms`를 30일(2,592,000,000ms)로 설정해 Redis 소비자가 중단 뒤 기존 위치에서 다시 읽을 수 있는 기간을 늘립니다. 브로커를 재시작할 필요가 없습니다.
+
+`infra/srcs/ansible`에서 접속 가능한 브로커 한 대를 지정합니다. 먼저 각 브로커의 디스크 여유와 재생량을 확인합니다. 점검 모드에서 `changed=1`이면 두 번째 명령으로 적용합니다. 적용 후 값을 다시 조회하며 같은 명령을 반복하면 `changed=0`입니다.
+
+```bash
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kafka-clean-retention.yml --limit kafka-01 --check
+ansible-playbook -i inventories/onprem/hosts.yml playbooks/kafka-clean-retention.yml --limit kafka-01
+```
+
+재생을 재개하기 전에는 소비자 그룹의 커밋 위치가 모든 파티션에서 현재 시작 위치와 끝 위치 사이인지 확인합니다. 보존 기간을 넘겼거나 그룹 커밋이 만료됐다면 복구 기록과 실제 반영 데이터를 대조한 뒤 재개 위치를 정합니다.
+
 ## Kubernetes 5대와 컨트롤 플레인의 Docker
 
 | 대상 | 구성 |
