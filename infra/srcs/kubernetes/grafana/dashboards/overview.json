@@ -1411,6 +1411,14 @@
       "includeVars": false
     },
     {
+      "title": "추천 성능",
+      "url": "/d/team5-rec-244-snapshot",
+      "type": "link",
+      "keepTime": false,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
       "title": "AWS",
       "url": "/d/team5-infra-aws",
       "type": "link",
