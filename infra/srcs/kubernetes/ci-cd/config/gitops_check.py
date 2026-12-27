@@ -108,6 +108,8 @@ def bindings(name, rule, pod, policy, maps, actual, external, streams):
 
 
 def validate(root):
+    import preflight
+    preflight.controls(ci.ROOT)
     pods, maps, actual, external = inventory(root)
     require('airflow-training' in external, 'Missing external Airflow training contract')
     # envFrom checks membership only. Live keys and values belong to external_refs at CD.
