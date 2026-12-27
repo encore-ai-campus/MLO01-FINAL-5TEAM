@@ -764,6 +764,18 @@
     }
   }
 
+  function couponDeadline(value) {
+    const expiry = value && new Date(value);
+    if (!expiry || !Number.isFinite(expiry.getTime())) return "";
+    // Match the cart template even when the browser uses another time zone.
+    const parts = new Intl.DateTimeFormat("ko-KR", {
+      timeZone: "Asia/Seoul", month: "numeric", day: "numeric",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(expiry);
+    const { month, day, hour, minute } = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${month}월 ${day}일 ${hour}:${minute}까지`;
+  }
+
   async function coupon(visit, checkpoint, token) {
     if (!banner || !token || !visit.current()) return;
     try {
@@ -776,7 +788,8 @@
         const wallet = document.getElementById("wallet-coupon");
         if (wallet && result.percent) {
           wallet.dataset.percent = String(result.percent);
-          wallet.textContent = `보유 쿠폰 ${result.percent}% 할인 · ${result.expires_at} 만료 · 구매 시 자동 적용`;
+          wallet.textContent = [`보유 쿠폰 ${result.percent}% 할인`, couponDeadline(result.expires_at),
+            "구매 시 자동 적용"].filter(Boolean).join(" · ");
           wallet.hidden = false;
           document.dispatchEvent(new Event("store:coupon-issued"));
         }

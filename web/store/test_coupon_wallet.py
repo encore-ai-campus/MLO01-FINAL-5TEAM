@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.db import InterfaceError, connections, transaction
-from django.test import TestCase, TransactionTestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.template.loader import render_to_string
 
 from . import coupon_wallet as wallet
@@ -158,6 +158,18 @@ class CouponPurchaseTests(TransactionTestCase):
         self.assertEqual(Decimal(receipt["total"]), 18)
         self.assertIn("18.00", render_to_string("store_complete.html", {"receipt": receipt, "default_category_icon": "test.svg"}))
         self.assertEqual(list(wallet.summary(self.clock.run_id)), [("session-a", 1, 1, Decimal("18"))])
+
+
+class CouponDeadlineTests(SimpleTestCase):
+    def test_cart_shows_korean_deadline(self):
+        for hour, label in [(16, "01:02"), (15, "00:02")]:
+            with self.subTest(hour=hour):
+                expiry = datetime(2019, 11, 5, hour, 2, tzinfo=timezone.utc)
+                html = render_to_string("store_cart.html", {
+                    "cart_unavailable": True,
+                    "wallet_coupon": SimpleNamespace(percent=10, expires_at=expiry),
+                })
+                self.assertIn(f"보유 쿠폰 10% 할인 · 11월 6일 {label}까지 · 구매 시 자동 적용", html)
 
 
 class CartScreenTests(TestCase):
