@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "대화형 추천 질문 해석 결과",
+  "description": "한 질문에서 바뀐 조건만 순서대로 전달한다. 생략한 조건은 유지한다. 상품 선택과 기준 가격 조회는 서버에서 처리한다.",
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": "interpretation.v1"},
+    "intent": {"enum": ["situation", "filter", "follow_up", "compare"]},
+    "scope": {
+      "enum": ["catalog", "previous_query", "previous_results"],
+      "description": "새 검색은 catalog, 직전 조건 변경은 previous_query, 직전 목록 안에서 찾기는 previous_results다."
+    },
+    "categories": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/text"},
+      "uniqueItems": true,
+      "maxItems": 4,
+      "description": "상황에 맞는 분류 키를 최대 네 개 고른다. 맞는 분류가 없으면 빈 배열로 지원 범위를 안내한다. 조건 검색의 분류명은 changes에 담는다."
+    },
+    "changes": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/change"},
+      "uniqueItems": true,
+      "description": "set은 교체, add는 추가, remove는 해당 값 제거, clear는 그 조건 전체 해제다. 모순과 해석할 수 없는 조건은 수신자가 되묻는다."
+    },
+    "references": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/reference"},
+      "uniqueItems": true,
+      "description": "이전 결과의 표시 순번은 1부터 시작한다. 상대 가격은 한 상품의 당시 가격과 비교한다. 기준이 모호하거나 가격이 없으면 되묻는다."
+    },
+    "sort": {
+      "enum": ["keep", "relevance", "price_asc", "price_desc"],
+      "description": "새 검색의 기본값은 relevance다. 이어 가기에서 정렬 변경이 없으면 keep을 쓴다."
+    }
+  },
+  "required": ["schema_version", "intent", "scope", "categories", "changes", "references", "sort"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"intent": {"const": "situation"}}},
+      "then": {"properties": {"scope": {"const": "catalog"}, "references": {"maxItems": 0}}},
+      "else": {"properties": {"categories": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"intent": {"const": "filter"}}},
+      "then": {"properties": {"scope": {"const": "catalog"}}}
+    },
+    {
+      "if": {"properties": {"intent": {"const": "follow_up"}}},
+      "then": {"properties": {"scope": {"enum": ["previous_query", "previous_results"]}}}
+    },
+    {
+      "if": {"properties": {"intent": {"const": "compare"}}},
+      "then": {"properties": {"references": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"scope": {"const": "catalog"}}},
+      "then": {"properties": {"sort": {"enum": ["relevance", "price_asc", "price_desc"]}}}
+    },
+    {
+      "if": {
+        "properties": {
+          "changes": {
+            "contains": {"properties": {"operator": {"enum": ["lower_than_reference", "higher_than_reference"]}}}
+          }
+        }
+      },
+      "then": {"properties": {"references": {"minItems": 1, "maxItems": 1}}}
+    }
+  ],
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "reference": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "by": {"const": "position"},
+            "position": {"type": "integer", "minimum": 1, "maximum": 12},
+            "name": {"type": "null"}
+          },
+          "required": ["by", "position", "name"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"by": {"const": "name"}, "position": {"type": "null"}, "name": {"$ref": "#/$defs/text"}},
+          "required": ["by", "position", "name"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "field": {"enum": ["category", "brand", "price", "attribute"]},
+        "name": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+        "action": {"enum": ["set", "add", "remove", "clear"]},
+        "operator": {
+          "enum": [
+            "eq",
+            "neq",
+            "lt",
+            "lte",
+            "gt",
+            "gte",
+            "between",
+            "lower_than_reference",
+            "higher_than_reference",
+            null
+          ]
+        },
+        "value": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+        "upper": {
+          "anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}],
+          "description": "between의 상한이며 양쪽 경계를 포함한다. 범위 순서와 단위 호환성은 수신자가 확인한다."
+        },
+        "unit": {"anyOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]}
+      },
+      "required": ["field", "name", "action", "operator", "value", "upper", "unit"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"field": {"const": "attribute"}}},
+          "then": {"properties": {"name": {"$ref": "#/$defs/text"}}},
+          "else": {"properties": {"name": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"action": {"const": "clear"}}},
+          "then": {
+            "properties": {
+              "operator": {"type": "null"},
+              "value": {"type": "null"},
+              "upper": {"type": "null"},
+              "unit": {"type": "null"}
+            }
+          },
+          "else": {"properties": {"operator": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"operator": {"enum": ["lower_than_reference", "higher_than_reference"]}}},
+          "then": {
+            "properties": {
+              "field": {"const": "price"},
+              "value": {"type": "null"},
+              "upper": {"type": "null"},
+              "unit": {"type": "null"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"operator": {"enum": ["eq", "neq", "lt", "lte", "gt", "gte", "between"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/text"}}}
+        },
+        {
+          "if": {"properties": {"operator": {"const": "between"}}},
+          "then": {"properties": {"upper": {"$ref": "#/$defs/text"}}},
+          "else": {"properties": {"upper": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"field": {"enum": ["category", "brand"]}}},
+          "then": {"properties": {"operator": {"enum": ["eq", "neq", null]}, "unit": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"action": {"const": "remove"}}},
+          "then": {"properties": {"operator": {"const": "eq"}}}
+        },
+        {
+          "if": {"properties": {"field": {"const": "price"}}},
+          "then": {
+            "properties": {
+              "value": {"anyOf": [{"$ref": "#/$defs/price_text"}, {"type": "null"}]},
+              "upper": {"anyOf": [{"$ref": "#/$defs/price_text"}, {"type": "null"}]}
+            }
+          }
+        }
+      ]
+    },
+    "price_text": {
+      "type": "string",
+      "description": "단위와 자릿수 구분자를 분리한 음이 아닌 십진수다. 환산하지 않는다.",
+      "pattern": "^[0-9]+(?:\\.[0-9]+)?(?![\\s\\S])"
+    }
+  }
+}
