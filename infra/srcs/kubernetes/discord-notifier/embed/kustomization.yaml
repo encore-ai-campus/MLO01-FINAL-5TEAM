@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: obs273-discord-cards
+    namespace: kube-system
+    files:
+      - bridge.py
+      - cards.py
+      - state.py

@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: obs273-alertmanager
+  name: obs273-alertmanager-embed
   namespace: kube-system
 data:
   alertmanager.yml: |
@@ -10,21 +10,87 @@ data:
       routes:
         - receiver: discord
           matchers:
+            - 'alertname="team5_observability_273_smoke"'
+            - 'team5_test="true"'
+          group_by: [alertname, team5_test]
+          group_wait: 2s
+          group_interval: 5s
+          repeat_interval: 10s
+        - receiver: discord
+          matchers:
             - 'alertname=~"rec_conversion_request_failed|rec_conversion_input_conflict|rec_conversion_request_lag_high|rec_conversion_request_lag_unavailable|rec_conversion_request_partition_stalled|team5_observability_273_smoke"'
-          group_by: [alertname]
+          group_by: [alertname, team5_test, test]
           group_wait: 5s
           group_interval: 5m
+          repeat_interval: 4h
+        - receiver: discord
+          matchers:
+            - 'alertname="PurchaseQualityDrop"'
+            - 'origin="purchase-monitor"'
+            - 'job="purchase-performance"'
+            - 'scope="shared-test"'
+            - 'test="true"'
+          group_by: [alertname, run_id, model_version, window_start]
+          group_wait: 10s
+          group_interval: 15s
+          repeat_interval: 4h
+        - receiver: discord
+          matchers:
+            - 'origin="data-pipeline"'
+            - 'alertname=~"team5_data_quality|team5_data_input_drift|team5_data_monitoring_unavailable"'
+            - 'severity=~"warning|critical"'
+            - 'run_id!=""'
+            - 'day_utc!=""'
+            - 'delta_table!=""'
+            - 'delta_version!=""'
+            - 'audit_attempt!=""'
+            - 'signal!=""'
+          group_by: [alertname, run_id, day_utc, delta_table, delta_version, audit_attempt, signal, severity, test]
+          group_wait: 5s
+          group_interval: 15s
           repeat_interval: 4h
     receivers:
       - name: discard
       - name: discord
-        discord_configs:
-          - webhook_url_file: /run/secrets/discord/url
-            send_resolved: false
-            title: |-
-              {{ if eq .CommonLabels.team5_test "true" }}[테스트] {{ end }}🟠 [Prometheus] 예측 워커 · {{ $name := .CommonLabels.alertname -}}{{ if eq $name "rec_conversion_request_failed" }}요청 형식 오류{{ else if eq $name "rec_conversion_input_conflict" }}같은 요청의 입력 충돌{{ else if eq $name "rec_conversion_request_lag_high" }}Kafka 소비 밀림 누적{{ else if eq $name "rec_conversion_request_lag_unavailable" }}Kafka 소비 밀림 측정 불가{{ else if eq $name "rec_conversion_request_partition_stalled" }}Kafka 파티션 처리 멈춤{{ else }}{{ $name }}{{ end }}
-            message: |-
-              {{ range .Alerts }}{{ .Annotations.description }}
-              {{ end }}확인 · `kubectl -n default logs deploy/conversion-request-worker --tail=100`
-              [Kafka 소비 밀림 패널](http://192.168.0.228:3000/d/team5-infra-overview?viewPanel=22504)
-              규칙 · `{{ .CommonLabels.alertname }}`
+        webhook_configs:
+          - url: http://127.0.0.1:9187/alerts
+            send_resolved: true
+---
+# Runtime data belongs to the receiver. Do not set or reset data.state.json here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: obs273-discord-state
+  namespace: kube-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: obs273-discord
+  namespace: kube-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: obs273-discord
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [obs273-discord-state]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: obs273-discord
+  namespace: kube-system
+subjects:
+  - kind: ServiceAccount
+    name: obs273-discord
+    namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: obs273-discord
