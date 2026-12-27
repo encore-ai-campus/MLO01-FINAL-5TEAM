@@ -1,0 +1,9 @@
+# kubernetes/discord-notifier/test_cards.py
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [test_cards.py](../../../../srcs/kubernetes/discord-notifier/test_cards.py) |
+| 시그니처 | `<module>` · `def event(name=..., state=..., start=...)` · `def pod()` · `def hpa()` · `def tunnel()` · `def examples()` · `class Cases(unittest.TestCase)` · `def Cases.test_alerts(self)` · `def Cases.test_no_value(self)` · `def Cases.test_edit_restart(self)` · `def Cases.test_pods(self)` · `def Cases.test_batch(self)` · `def Cases.test_event_cards_preserve_sender_and_do_not_mention(self)` · `def Cases.test_pc(self)` · `def Cases.test_tunnel(self)` · `def Cases.test_legacy_queue_drops_lifecycle_only(self)` · `def Cases.test_measurement_and_boundary_for_each_worker_alert(self)` · `def Cases.test_partitions_keep_units_and_skip_closed_items(self)` · `def Cases.test_unknown_reading_is_not_zero(self)` · `def Cases.test_smoke_is_visible_without_mentions(self)` · `def Cases.test_old_close_does_not_close_new_alarm(self)` · `def Cases.test_repeat_after_reopening_state_does_not_post_again(self)` · `def Cases.test_firing_replay_older_than_current_incident_is_ignored(self)` · `def Cases.test_partial_resolution_does_not_close_group(self)` · `def Cases.test_changed_value_edits_in_place(self)` · `def Cases.test_test_and_production_do_not_share_messages(self)` · `def Cases.test_deleted_message_does_not_create_a_close(self)` · `def Cases.test_unconfirmed_send_does_not_advance_state(self)` · `def Cases.test_new_process_uses_only_confirmed_configmap_ids(self)` · `def Cases.test_configmap_save_error_does_not_repeat_post(self)` · `def Cases.test_ambiguous_state_write_is_checked_on_retry(self)` · `def Cases.test_corrupt_state_stops_delivery(self)` · `class FakeState` · `def FakeState.read(self)` · `def FakeState.write(self, version, value)` |
+| 파라미터 | 합성 이벤트, 가짜 전송 함수, 임시 상태 저장소 |
+| 호출 | unittest, notifier, embed.bridge, embed.cards |
+| 기능 | 외부 메시지를 보내지 않고 카드 내용과 중복 억제, 해제 및 예외 처리를 검사한다. |

@@ -394,6 +394,11 @@
 | [kubernetes/discord-notifier/components.yaml](../../srcs/kubernetes/discord-notifier/components.yaml) | [입력과 참조](kubernetes/discord-notifier/components.yaml.md) |
 | [kubernetes/discord-notifier/kustomization.yaml](../../srcs/kubernetes/discord-notifier/kustomization.yaml) | [입력과 참조](kubernetes/discord-notifier/kustomization.yaml.md) |
 | [kubernetes/discord-notifier/notifier.py](../../srcs/kubernetes/discord-notifier/notifier.py) | [입력과 참조](kubernetes/discord-notifier/notifier.py.md) |
+| [kubernetes/discord-notifier/embed/bridge.py](../../srcs/kubernetes/discord-notifier/embed/bridge.py) | [입력과 참조](kubernetes/discord-notifier/embed/bridge.py.md) |
+| [kubernetes/discord-notifier/embed/cards.py](../../srcs/kubernetes/discord-notifier/embed/cards.py) | [입력과 참조](kubernetes/discord-notifier/embed/cards.py.md) |
+| [kubernetes/discord-notifier/embed/kustomization.yaml](../../srcs/kubernetes/discord-notifier/embed/kustomization.yaml) | [입력과 참조](kubernetes/discord-notifier/embed/kustomization.yaml.md) |
+| [kubernetes/discord-notifier/embed/state.py](../../srcs/kubernetes/discord-notifier/embed/state.py) | [입력과 참조](kubernetes/discord-notifier/embed/state.py.md) |
+| [kubernetes/discord-notifier/test_cards.py](../../srcs/kubernetes/discord-notifier/test_cards.py) | [입력과 참조](kubernetes/discord-notifier/test_cards.py.md) |
 
 ## kubernetes/frontend
 
@@ -416,6 +421,7 @@
 | [kubernetes/grafana/dashboards/vms.json](../../srcs/kubernetes/grafana/dashboards/vms.json) | [입력과 참조](kubernetes/grafana/dashboards/vms.json.md) |
 | [kubernetes/grafana/dashboards/workloads.json](../../srcs/kubernetes/grafana/dashboards/workloads.json) | [입력과 참조](kubernetes/grafana/dashboards/workloads.json.md) |
 | [kubernetes/grafana/kustomization.yaml](../../srcs/kubernetes/grafana/kustomization.yaml) | [입력과 참조](kubernetes/grafana/kustomization.yaml.md) |
+| [kubernetes/grafana/dashboards/recommendation.json](../../srcs/kubernetes/grafana/dashboards/recommendation.json) | [입력과 참조](kubernetes/grafana/dashboards/recommendation.json.md) |
 
 ## kubernetes/mlflow
 
@@ -458,6 +464,18 @@
 | [kubernetes/prometheus/alertmanager-discord.yaml](../../srcs/kubernetes/prometheus/alertmanager-discord.yaml) | [입력과 참조](kubernetes/prometheus/alertmanager-discord.yaml.md) |
 | [kubernetes/prometheus/kube-state-metrics.yaml](../../srcs/kubernetes/prometheus/kube-state-metrics.yaml) | [입력과 참조](kubernetes/prometheus/kube-state-metrics.yaml.md) |
 | [kubernetes/prometheus/redis_lag.py](../../srcs/kubernetes/prometheus/redis_lag.py) | [입력과 참조](kubernetes/prometheus/redis_lag.py.md) |
+| [kubernetes/prometheus/data-alerts/alert-policy.local.json](../../srcs/kubernetes/prometheus/data-alerts/alert-policy.local.json) | [입력과 참조](kubernetes/prometheus/data-alerts/alert-policy.local.json.md) |
+| [kubernetes/prometheus/data-alerts/alert_policy.py](../../srcs/kubernetes/prometheus/data-alerts/alert_policy.py) | [입력과 참조](kubernetes/prometheus/data-alerts/alert_policy.py.md) |
+| [kubernetes/prometheus/data-alerts/components.yaml](../../srcs/kubernetes/prometheus/data-alerts/components.yaml) | [입력과 참조](kubernetes/prometheus/data-alerts/components.yaml.md) |
+| [kubernetes/prometheus/data-alerts/dispatch.py](../../srcs/kubernetes/prometheus/data-alerts/dispatch.py) | [입력과 참조](kubernetes/prometheus/data-alerts/dispatch.py.md) |
+| [kubernetes/prometheus/data-alerts/drift_monitor.py](../../srcs/kubernetes/prometheus/data-alerts/drift_monitor.py) | [입력과 참조](kubernetes/prometheus/data-alerts/drift_monitor.py.md) |
+| [kubernetes/prometheus/data-alerts/kustomization.yaml](../../srcs/kubernetes/prometheus/data-alerts/kustomization.yaml) | [입력과 참조](kubernetes/prometheus/data-alerts/kustomization.yaml.md) |
+| [kubernetes/prometheus/data-alerts/local-limits.json](../../srcs/kubernetes/prometheus/data-alerts/local-limits.json) | [입력과 참조](kubernetes/prometheus/data-alerts/local-limits.json.md) |
+| [kubernetes/prometheus/data-alerts/quality_summary.py](../../srcs/kubernetes/prometheus/data-alerts/quality_summary.py) | [입력과 참조](kubernetes/prometheus/data-alerts/quality_summary.py.md) |
+| [kubernetes/prometheus/data-alerts/submit.py](../../srcs/kubernetes/prometheus/data-alerts/submit.py) | [입력과 참조](kubernetes/prometheus/data-alerts/submit.py.md) |
+| [kubernetes/prometheus/purchase/components.yaml](../../srcs/kubernetes/prometheus/purchase/components.yaml) | [입력과 참조](kubernetes/prometheus/purchase/components.yaml.md) |
+| [kubernetes/prometheus/purchase/exporter.py](../../srcs/kubernetes/prometheus/purchase/exporter.py) | [입력과 참조](kubernetes/prometheus/purchase/exporter.py.md) |
+| [kubernetes/prometheus/purchase/kustomization.yaml](../../srcs/kubernetes/prometheus/purchase/kustomization.yaml) | [입력과 참조](kubernetes/prometheus/purchase/kustomization.yaml.md) |
 
 ## kubernetes/redis-consumer
 
