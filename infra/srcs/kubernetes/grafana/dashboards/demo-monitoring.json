@@ -47,7 +47,7 @@
       },
       "id": 1,
       "options": {
-        "cellHeight": "sm",
+        "cellHeight": "md",
         "showHeader": true
       },
       "targets": [
@@ -76,12 +76,18 @@
         "defaults": {
           "custom": {
             "lineWidth": 2,
-            "showPoints": "auto",
-            "spanNulls": false
+            "showPoints": "never",
+            "spanNulls": false,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear"
           },
           "max": 1,
           "min": 0,
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          }
         },
         "overrides": []
       },
@@ -94,8 +100,12 @@
       "id": 2,
       "options": {
         "legend": {
+          "showLegend": true,
+          "placement": "bottom",
           "displayMode": "list",
-          "placement": "bottom"
+          "calcs": [
+            "lastNotNull"
+          ]
         },
         "tooltip": {
           "mode": "multi",
@@ -154,8 +164,18 @@
     "from": "now-2h",
     "to": "now"
   },
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "title": "시연 · 구매 전환 예측과 대체 추천",
   "uid": "team5-demo-monitoring",
-  "version": 4
+  "version": 5,
+  "links": [
+    {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    }
+  ]
 }

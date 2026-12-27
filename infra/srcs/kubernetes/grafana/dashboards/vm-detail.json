@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -173,11 +173,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 1
@@ -211,7 +211,18 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent"
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -219,7 +230,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "id": 2
@@ -253,7 +271,18 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent"
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -261,7 +290,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "id": 3
@@ -300,19 +336,24 @@
   },
   "links": [
     {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
       "title": "On-Premises 그룹",
-      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "url": "/d/team5-infra-onprem",
+      "type": "link",
+      "keepTime": true
     },
     {
       "title": "AWS 서버",
-      "url": "/d/team5-infra-aws?from=now-30m&to=now&refresh=10s",
-      "type": "link"
-    },
-    {
-      "title": "인프라 개요",
-      "url": "/d/team5-infra-overview?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "url": "/d/team5-infra-aws",
+      "type": "link",
+      "keepTime": true
     }
   ]
 }

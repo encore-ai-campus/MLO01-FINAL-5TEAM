@@ -1,23 +1,23 @@
 {
   "uid": "team5-infra-overview",
-  "title": "인프라 한눈에 보기 · AWS / On-Premises",
+  "title": "쇼핑몰 운영 현황",
   "tags": [
     "team5",
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
-    "from": "now-30m",
+    "from": "now-15m",
     "to": "now"
   },
   "panels": [
     {
       "type": "stat",
-      "title": "정상 수집",
+      "title": "전체 서버",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -25,14 +25,14 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 6,
-        "h": 3
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=~\"onprem-vm|aws-vm\"}) or vector(0)",
-          "legendFormat": "정상 수집",
+          "expr": "count(up{job=~\"onprem-vm|aws-vm\"})",
+          "legendFormat": "전체 서버",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -44,76 +44,27 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "min": 0,
-          "max": 100,
-          "noValue": "수집 없음",
+          "unit": "none",
+          "decimals": 0,
           "color": {
-            "mode": "thresholds"
+            "mode": "fixed",
+            "fixedColor": "#DCE0E6"
           },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 40
-              },
-              {
-                "color": "red",
-                "value": 60
-              }
-            ]
-          },
-          "mappings": [
+          "noValue": "미수집",
+          "links": [
             {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "수집 없음",
-                  "color": "gray"
-                }
-              }
+              "title": "온프레미스 상세",
+              "url": "/d/team5-infra-onprem?from=${__from}&to=${__to}",
+              "targetBlank": false
+            },
+            {
+              "title": "AWS EC2 상세",
+              "url": "/d/team5-infra-aws?from=${__from}&to=${__to}",
+              "targetBlank": false
             }
           ]
         },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "정상 수집"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          }
-        ]
+        "overrides": []
       },
       "options": {
         "reduceOptions": {
@@ -124,157 +75,108 @@
           "fields": ""
         },
         "orientation": "vertical",
-        "textMode": "value_and_name",
+        "textMode": "value",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
-        }
-      },
-      "id": 1
-    },
-    {
-      "type": "stat",
-      "title": "등록 대상",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 6,
-        "y": 0,
-        "w": 6,
-        "h": 3
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "count(up{job=~\"onprem-vm|aws-vm\"}) or vector(0)",
-          "legendFormat": "등록 대상",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "min": 0,
-          "max": 100,
-          "noValue": "수집 없음",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 40
-              },
-              {
-                "color": "red",
-                "value": 60
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "수집 없음",
-                  "color": "gray"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "등록 대상"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false,
-          "fields": ""
-        },
-        "orientation": "vertical",
-        "textMode": "value_and_name",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "wideLayout": true,
-        "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 32
         }
       },
       "id": 2
     },
     {
       "type": "stat",
-      "title": "평균 CPU",
+      "title": "응답 서버",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
+        "x": 4,
         "y": 0,
-        "w": 6,
-        "h": 3
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(up{job=~\"onprem-vm|aws-vm\"})",
+          "legendFormat": "응답 서버",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "links": [
+            {
+              "title": "온프레미스 상세",
+              "url": "/d/team5-infra-onprem?from=${__from}&to=${__to}",
+              "targetBlank": false
+            },
+            {
+              "title": "AWS EC2 상세",
+              "url": "/d/team5-infra-aws?from=${__from}&to=${__to}",
+              "targetBlank": false
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 32
+        }
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "CPU 평균",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
           "expr": "avg((clamp(100 * (1 - avg by(job, service, host) (rate(node_cpu_seconds_total{job=~\"onprem-vm|aws-vm\",mode=\"idle\"}[5m]))), 0, 100) and on (job, service, host) (up{job=~\"onprem-vm|aws-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 CPU",
+          "legendFormat": "CPU 평균",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -321,6 +223,18 @@
                 }
               }
             }
+          ],
+          "links": [
+            {
+              "title": "온프레미스 상세",
+              "url": "/d/team5-infra-onprem?from=${__from}&to=${__to}",
+              "targetBlank": false
+            },
+            {
+              "title": "AWS EC2 상세",
+              "url": "/d/team5-infra-aws?from=${__from}&to=${__to}",
+              "targetBlank": false
+            }
           ]
         },
         "overrides": []
@@ -334,36 +248,36 @@
           "fields": ""
         },
         "orientation": "vertical",
-        "textMode": "value_and_name",
+        "textMode": "value",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 32
         }
       },
       "id": 3
     },
     {
       "type": "stat",
-      "title": "평균 메모리",
+      "title": "메모리 평균",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 18,
+        "x": 12,
         "y": 0,
-        "w": 6,
-        "h": 3
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
           "expr": "avg((clamp(100 * (1 - node_memory_MemAvailable_bytes{job=~\"onprem-vm|aws-vm\"} / node_memory_MemTotal_bytes{job=~\"onprem-vm|aws-vm\"}), 0, 100) and on (job, service, host) (up{job=~\"onprem-vm|aws-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 메모리",
+          "legendFormat": "메모리 평균",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -409,6 +323,268 @@
                   "color": "gray"
                 }
               }
+            }
+          ],
+          "links": [
+            {
+              "title": "온프레미스 상세",
+              "url": "/d/team5-infra-onprem?from=${__from}&to=${__to}",
+              "targetBlank": false
+            },
+            {
+              "title": "AWS EC2 상세",
+              "url": "/d/team5-infra-aws?from=${__from}&to=${__to}",
+              "targetBlank": false
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "wideLayout": true,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 32
+        }
+      },
+      "id": 4
+    },
+    {
+      "type": "stat",
+      "title": "DB 접속률",
+      "id": 7,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          },
+          "noValue": "미수집",
+          "links": [
+            {
+              "title": "DB 접속 상세",
+              "url": "/d/team5-pg-connections?from=${__from}&to=${__to}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 32
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(100 * team5_pg_client_connections / team5_pg_max_connections and (time() - team5_pg_sample_timestamp_seconds < 45) and (team5_pg_sample_success == 1))",
+          "legendFormat": "최고 사용률",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "최근 45초 내 수집에 성공한 서버 중 접속 한도 사용률의 최댓값입니다. 응답이 없는 서버는 제외됩니다.",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Redis 밀림 측정",
+      "id": 8,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "noValue": "미수집",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "측정 불가",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "측정 가능",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "links": [
+            {
+              "title": "Kafka 소비 밀림",
+              "url": "/d/team5-infra-overview?from=${__from}&to=${__to}&viewPanel=22504",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 32
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(team5_redis_consumer_lag_available{job=\"rec-redis-lag\"})",
+          "legendFormat": "측정 가능 여부",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "수집기의 Kafka 오프셋 조회 여부입니다. Redis 자체의 기동 상태와 구분합니다.",
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "온프레미스 · 응답 / 전체",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "응답한 서버 수 / 전체 수집 대상 수와 수집 성공률입니다. 대상 시계열이 없으면 미수집으로 표시합니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg(up{job=\"onprem-vm\"}) * on() group_left(summary)\n  label_join(\n    count_values(\"ready\", sum(up{job=\"onprem-vm\"}))\n    * on() group_left(total) count_values(\"total\", count(up{job=\"onprem-vm\"})),\n    \"summary\", \" / \", \"ready\", \"total\"\n  )\nor on() label_replace(vector(-1), \"summary\", \"수집 대상 없음\", \"\", \"\")",
+          "legendFormat": "{{summary}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "gray",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "미수집",
+                  "color": "gray",
+                  "index": 0
+                },
+                "0": {
+                  "text": "0%",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "links": [
+            {
+              "title": "그룹 상세",
+              "url": "/d/team5-infra-onprem?from=${__from}&to=${__to}",
+              "oneClick": true
             }
           ]
         },
@@ -426,282 +602,28 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
-        }
-      },
-      "id": 4
-    },
-    {
-      "type": "stat",
-      "title": "On-Premises · VM 12대",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "정상 수집 중인 서버의 CPU·메모리 평균입니다.",
-      "gridPos": {
-        "x": 0,
-        "y": 3,
-        "w": 12,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\"}) or vector(0)",
-          "legendFormat": "정상 수집",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\"}) or vector(0)",
-          "legendFormat": "등록 대상",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "C",
-          "expr": "avg((clamp(100 * (1 - avg by(job, service, host) (rate(node_cpu_seconds_total{job=\"onprem-vm\",mode=\"idle\"}[5m]))), 0, 100) and on (job, service, host) (up{job=\"onprem-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 CPU",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "D",
-          "expr": "avg((clamp(100 * (1 - node_memory_MemAvailable_bytes{job=\"onprem-vm\"} / node_memory_MemTotal_bytes{job=\"onprem-vm\"}), 0, 100) and on (job, service, host) (up{job=\"onprem-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 메모리",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "min": 0,
-          "max": 100,
-          "noValue": "수집 없음",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 40
-              },
-              {
-                "color": "red",
-                "value": 60
-              }
-            ]
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "수집 없음",
-                  "color": "gray"
-                }
-              }
-            }
-          ],
-          "links": [
-            {
-              "title": "그룹 상세",
-              "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
-              "oneClick": true
-            }
-          ]
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "정상 수집"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "등록 대상"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false,
-          "fields": ""
-        },
-        "orientation": "vertical",
-        "textMode": "value_and_name",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "wideLayout": true,
-        "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 22,
+          "valueSize": 22
         }
       },
       "id": 5
     },
     {
       "type": "stat",
-      "title": "AWS · EC2",
+      "title": "서비스 상태 · 지표 수집률",
+      "id": 9,
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "정상 수집 중인 서버의 CPU·메모리 평균입니다.",
-      "gridPos": {
-        "x": 12,
-        "y": 3,
-        "w": 12,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(up{job=\"aws-vm\"}) or vector(0)",
-          "legendFormat": "정상 수집",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "B",
-          "expr": "count(up{job=\"aws-vm\"}) or vector(0)",
-          "legendFormat": "등록 대상",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "C",
-          "expr": "avg((clamp(100 * (1 - avg by(job, service, host) (rate(node_cpu_seconds_total{job=\"aws-vm\",mode=\"idle\"}[5m]))), 0, 100) and on (job, service, host) (up{job=\"aws-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 CPU",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "refId": "D",
-          "expr": "avg((clamp(100 * (1 - node_memory_MemAvailable_bytes{job=\"aws-vm\"} / node_memory_MemTotal_bytes{job=\"aws-vm\"}), 0, 100) and on (job, service, host) (up{job=\"aws-vm\"} == 1))) or vector(-1)",
-          "legendFormat": "평균 메모리",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        }
-      ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
-          "decimals": 1,
-          "min": 0,
-          "max": 100,
-          "noValue": "수집 없음",
+          "unit": "percentunit",
+          "decimals": 0,
+          "noValue": "미수집",
           "color": {
             "mode": "thresholds"
           },
@@ -709,98 +631,72 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "red",
                 "value": null
               },
               {
-                "color": "yellow",
-                "value": 40
+                "color": "orange",
+                "value": 0.001
               },
               {
-                "color": "red",
-                "value": 60
+                "color": "green",
+                "value": 1
               }
             ]
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "수집 없음",
-                  "color": "gray"
-                }
-              }
-            }
-          ],
-          "links": [
-            {
-              "title": "그룹 상세",
-              "url": "/d/team5-infra-aws?from=now-30m&to=now&refresh=10s",
-              "oneClick": true
-            }
-          ]
+          }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "정상 수집"
+              "id": "byFrameRefID",
+              "options": "A"
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "none"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
+                "id": "links",
+                "value": [
+                  {
+                    "title": "파드 상세",
+                    "oneClick": true,
+                    "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=default&var-workload=backend"
+                  }
+                ]
               }
             ]
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "등록 대상"
+              "id": "byFrameRefID",
+              "options": "B"
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "none"
-              },
+                "id": "links",
+                "value": [
+                  {
+                    "title": "파드 상세",
+                    "oneClick": true,
+                    "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=default&var-workload=conversion-request-worker"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
               {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "min",
-                "value": null
-              },
-              {
-                "id": "max",
-                "value": null
-              },
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "blue"
-                }
+                "id": "links",
+                "value": [
+                  {
+                    "title": "파드 상세",
+                    "oneClick": true,
+                    "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=default&var-workload=redis-consumer"
+                  }
+                ]
               }
             ]
           }
@@ -814,15 +710,156 @@
           "values": false,
           "fields": ""
         },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 22
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg(up{job=\"rec-api\"})",
+          "legendFormat": "추천 API",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "expr": "avg(up{job=\"rec-conversion-worker\"})",
+          "legendFormat": "예측 워커",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "expr": "avg(up{job=\"rec-redis-apply\"})",
+          "legendFormat": "Redis 반영",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "현재 탐색된 대상 중 마지막 수집이 성공한 비율입니다. 대상이 사라지면 해당 항목은 표시되지 않습니다.",
+      "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "AWS EC2 · 응답 / 전체",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "응답한 서버 수 / 전체 수집 대상 수와 수집 성공률입니다. 대상 시계열이 없으면 미수집으로 표시합니다.",
+      "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg(up{job=\"aws-vm\"}) * on() group_left(summary)\n  label_join(\n    count_values(\"ready\", sum(up{job=\"aws-vm\"}))\n    * on() group_left(total) count_values(\"total\", count(up{job=\"aws-vm\"})),\n    \"summary\", \" / \", \"ready\", \"total\"\n  )\nor on() label_replace(vector(-1), \"summary\", \"수집 대상 없음\", \"\", \"\")",
+          "legendFormat": "{{summary}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "gray",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "미수집",
+                  "color": "gray",
+                  "index": 0
+                },
+                "0": {
+                  "text": "0%",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "links": [
+            {
+              "title": "그룹 상세",
+              "url": "/d/team5-infra-aws?from=${__from}&to=${__to}",
+              "oneClick": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
         "orientation": "vertical",
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 22,
+          "valueSize": 22
         }
       },
       "id": 6
@@ -830,7 +867,7 @@
     {
       "id": 22501,
       "type": "timeseries",
-      "title": "추천·구매 확률 API 응답 시간 · 2xx p95",
+      "title": "API 응답 시간 · 2xx p95",
       "description": "최근 5분의 정상 응답(2xx)만 집계합니다. 지연은 초 단위이며 요청이 없으면 값이 없습니다.",
       "datasource": {
         "type": "prometheus",
@@ -838,9 +875,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 10,
-        "w": 12,
-        "h": 8
+        "y": 8,
+        "w": 8,
+        "h": 7
       },
       "targets": [
         {
@@ -858,91 +895,81 @@
         "defaults": {
           "unit": "s",
           "min": 0,
-          "noValue": "측정 없음"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 22502,
-      "type": "timeseries",
-      "title": "대체 추천 응답 비율",
-      "description": "최근 5분의 성공 추천 중 대체 추천 비율입니다. 성공 요청이 없는 구간은 비워 둡니다.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 10,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "(sum(rate(rec_api_recommendations_total{job=\"rec-api\",mode=\"fallback\"}[5m])) or (0 * sum(rate(rec_api_recommendations_total{job=\"rec-api\"}[5m])))) / (sum(rate(rec_api_recommendations_total{job=\"rec-api\"}[5m])) > 0)",
-          "legendFormat": "대체 추천 / 성공 추천",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+          "noValue": "측정 없음",
+          "color": {
+            "mode": "palette-classic"
           },
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "noValue": "측정 없음"
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "recommendations"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "추천"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "conversion_predictions"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "구매 예측"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
-          "displayMode": "list",
+          "showLegend": true,
           "placement": "bottom",
+          "displayMode": "list",
           "calcs": [
             "lastNotNull"
           ]
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
     },
     {
       "id": 22503,
       "type": "timeseries",
-      "title": "행동 이벤트 → Redis 반영 지연 · p95",
+      "title": "Redis 반영 지연 · p95",
       "description": "최근 5분. 원본 Kafka 브로커의 행동 메시지 기록 시각부터 Redis 쓰기 성공 응답까지 실제 경과 시간입니다.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 18,
-        "w": 12,
-        "h": 8
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 7
       },
       "targets": [
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le) (rate(team5_redis_apply_duration_seconds_bucket{job=\"rec-redis-apply\"}[5m])))",
-          "legendFormat": "원본 Kafka 수신 → Redis 쓰기 완료",
+          "legendFormat": "행동 기록 → Redis",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -954,37 +981,118 @@
         "defaults": {
           "unit": "s",
           "min": 0,
-          "noValue": "측정 없음"
+          "noValue": "측정 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
+          "showLegend": true,
           "placement": "bottom",
+          "displayMode": "list",
           "calcs": [
             "lastNotNull"
           ]
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
     },
     {
+      "id": 22502,
+      "type": "timeseries",
+      "title": "추천 대체 응답 비율",
+      "description": "최근 5분의 성공 추천 중 대체 추천 비율입니다. 성공 요청이 없는 구간은 비워 둡니다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(rec_api_recommendations_total{job=\"rec-api\",mode=\"fallback\"}[5m])) or (0 * sum(rate(rec_api_recommendations_total{job=\"rec-api\"}[5m])))) / (sum(rate(rec_api_recommendations_total{job=\"rec-api\"}[5m])) > 0)",
+          "legendFormat": "대체 추천",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "noValue": "측정 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "links": [
+        {
+          "title": "사유별 대체 비율과 예측 기록",
+          "url": "/d/team5-demo-monitoring?from=${__from}&to=${__to}",
+          "targetBlank": false
+        }
+      ]
+    },
+    {
       "id": 22504,
       "type": "timeseries",
-      "title": "Kafka 소비 밀림 · Redis 반영과 구매 전환 예측",
+      "title": "Kafka 소비 밀림",
       "description": "각 그룹의 파티션별 미처리 오프셋 합계입니다. 파티션 일부를 읽을 수 없으면 해당 그룹의 값을 표시하지 않습니다.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 18,
-        "w": 12,
-        "h": 8
+        "x": 0,
+        "y": 15,
+        "w": 8,
+        "h": 7
       },
       "targets": [
         {
@@ -1012,37 +1120,119 @@
         "defaults": {
           "unit": "short",
           "min": 0,
-          "noValue": "측정 없음"
+          "noValue": "측정 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
+          "showLegend": true,
           "placement": "bottom",
+          "displayMode": "list",
           "calcs": [
             "lastNotNull"
           ]
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
     },
     {
+      "id": 10,
+      "type": "timeseries",
+      "title": "PostgreSQL · 접속 수",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 15,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "team5_pg_client_connections and (time() - team5_pg_sample_timestamp_seconds < 45) and (team5_pg_sample_success == 1)",
+          "legendFormat": "{{host}}",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "수집 확인 필요",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom",
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "links": [
+        {
+          "title": "접속 한도와 서버별 상세",
+          "url": "/d/team5-pg-connections?from=${__from}&to=${__to}",
+          "targetBlank": false
+        }
+      ]
+    },
+    {
       "id": 22505,
       "type": "timeseries",
-      "title": "재시작 횟수 · 컨테이너와 저장소 VM 서비스",
+      "title": "컨테이너 · VM 재시작",
       "description": "컨테이너는 현재 파드의 누적 재시작 횟수입니다. 저장소 VM은 현재 부팅에서 journal에 기록된 성공 기동 중 첫 기동을 뺀 횟수입니다. 기동 기록을 확인할 수 없는 VM에는 systemd의 자동 재시작 횟수를 별도 범례로 표시합니다. 60초 이상 오래된 VM 샘플은 표시하지 않습니다.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 26,
-        "w": 24,
-        "h": 8
+        "x": 16,
+        "y": 15,
+        "w": 8,
+        "h": 7
       },
       "targets": [
         {
@@ -1080,20 +1270,114 @@
         "defaults": {
           "unit": "short",
           "min": 0,
-          "noValue": "측정 없음"
+          "noValue": "측정 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "list",
+          "showLegend": true,
           "placement": "bottom",
-          "calcs": [
-            "lastNotNull"
-          ]
+          "displayMode": "list",
+          "calcs": []
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "서버별 지표 수집 이력",
+      "type": "state-timeline",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 11
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"onprem-vm|aws-vm\"}",
+          "legendFormat": "{{job}} · {{host}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "초록은 수집 성공, 빨강은 실패, 빈 구간은 표본 없음입니다. VM 전원 상태를 직접 판정하지 않습니다.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "custom": {
+            "fillOpacity": 75,
+            "lineWidth": 0,
+            "spanNulls": false
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "실패",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "성공",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
         }
       }
     }
@@ -1101,6 +1385,39 @@
   "templating": {
     "list": []
   },
-  "links": [],
-  "description": "상단 수치는 VM 지표입니다. Kubernetes 파드 사용량은 On-Premises 화면에서 확인합니다."
+  "links": [
+    {
+      "title": "서비스 그룹",
+      "url": "/d/team5-infra-onprem",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
+      "title": "PostgreSQL",
+      "url": "/d/team5-pg-connections",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
+      "title": "시연 기록",
+      "url": "/d/team5-demo-monitoring",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
+      "title": "AWS",
+      "url": "/d/team5-infra-aws",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    }
+  ],
+  "description": "전체 서버는 onprem-vm과 aws-vm의 수집 대상 합계입니다. 환경별 응답 대수와 수집 성공률은 서버 전원이나 API 요청 성공률과 다릅니다."
 }

@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -35,7 +35,7 @@
           "links": [
             {
               "title": "파드별 상세",
-              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
               "oneClick": true
             }
           ]
@@ -50,11 +50,15 @@
           "fields": "",
           "values": false
         },
-        "orientation": "auto",
+        "orientation": "vertical",
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto"
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
@@ -91,7 +95,7 @@
           "links": [
             {
               "title": "파드별 상세",
-              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
               "oneClick": true
             }
           ]
@@ -106,11 +110,15 @@
           "fields": "",
           "values": false
         },
-        "orientation": "auto",
+        "orientation": "vertical",
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto"
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
@@ -147,7 +155,7 @@
           "links": [
             {
               "title": "파드별 상세",
-              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
+              "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}",
               "oneClick": true
             }
           ]
@@ -162,11 +170,15 @@
           "fields": "",
           "values": false
         },
-        "orientation": "auto",
+        "orientation": "vertical",
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto"
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
@@ -203,7 +215,7 @@
           "links": [
             {
               "title": "파드 선택",
-              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}&var-pod=${__field.labels.pod}",
+              "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__field.labels.namespace}&var-workload=${__field.labels.workload}&var-pod=${__field.labels.pod}",
               "oneClick": true
             }
           ]
@@ -218,11 +230,15 @@
           "fields": "",
           "values": false
         },
-        "orientation": "auto",
-        "textMode": "name",
+        "orientation": "vertical",
+        "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto"
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 22
+        }
       },
       "targets": [
         {
@@ -255,7 +271,18 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: 코어",
-          "noValue": "수집 데이터 없음"
+          "noValue": "수집 데이터 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -263,7 +290,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -297,7 +331,18 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
-          "noValue": "수집 데이터 없음"
+          "noValue": "수집 데이터 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -305,7 +350,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -339,7 +391,18 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix: 코어",
-          "noValue": "수집 데이터 없음"
+          "noValue": "수집 데이터 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -347,7 +410,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -381,7 +451,18 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
-          "noValue": "수집 데이터 없음"
+          "noValue": "수집 데이터 없음",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
@@ -389,7 +470,14 @@
         "legend": {
           "showLegend": true,
           "placement": "bottom",
-          "displayMode": "list"
+          "displayMode": "list",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
       },
       "targets": [
@@ -474,9 +562,18 @@
   },
   "links": [
     {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
       "title": "On-Premises 그룹",
-      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "url": "/d/team5-infra-onprem",
+      "type": "link",
+      "keepTime": true
     }
   ]
 }

@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -107,7 +107,7 @@
           "links": [
             {
               "title": "이 라벨의 파드 상세",
-              "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-workload=${workload:percentencode}",
+              "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-workload=${workload:percentencode}",
               "oneClick": true
             }
           ]
@@ -212,11 +212,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 1,
@@ -227,7 +227,7 @@
       "links": [
         {
           "title": "이 라벨의 파드 상세",
-          "url": "/d/team5-infra-workloads?from=now-30m&to=now&refresh=10s&var-workload=${workload:percentencode}"
+          "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-workload=${workload:percentencode}"
         }
       ]
     }
@@ -297,9 +297,18 @@
   },
   "links": [
     {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
       "title": "On-Premises 그룹",
       "type": "link",
-      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s"
+      "url": "/d/team5-infra-onprem",
+      "keepTime": true
     }
   ],
   "description": "서비스 그룹에 속한 앱 라벨을 선택해 파드 상세를 확인합니다."

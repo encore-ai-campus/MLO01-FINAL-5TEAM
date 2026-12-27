@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -32,7 +32,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\",service=\"postgresql\"}) or vector(0)",
+          "expr": "sum(up{job=\"onprem-vm\",service=\"postgresql\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -44,7 +44,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\",service=\"postgresql\"}) or vector(0)",
+          "expr": "count(up{job=\"onprem-vm\",service=\"postgresql\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -120,7 +120,7 @@
           "links": [
             {
               "title": "그룹 상세",
-              "url": "/d/team5-infra-vms?from=now-30m&to=now&refresh=10s&var-service=postgresql",
+              "url": "/d/team5-infra-vms?from=${__from}&to=${__to}&var-service=postgresql",
               "oneClick": true
             }
           ]
@@ -202,11 +202,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 1
@@ -228,7 +228,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\",service=\"kafka\"}) or vector(0)",
+          "expr": "sum(up{job=\"onprem-vm\",service=\"kafka\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -240,7 +240,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\",service=\"kafka\"}) or vector(0)",
+          "expr": "count(up{job=\"onprem-vm\",service=\"kafka\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -316,7 +316,7 @@
           "links": [
             {
               "title": "그룹 상세",
-              "url": "/d/team5-infra-vms?from=now-30m&to=now&refresh=10s&var-service=kafka",
+              "url": "/d/team5-infra-vms?from=${__from}&to=${__to}&var-service=kafka",
               "oneClick": true
             }
           ]
@@ -398,11 +398,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 2
@@ -424,7 +424,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\",service=\"redis\"}) or vector(0)",
+          "expr": "sum(up{job=\"onprem-vm\",service=\"redis\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -436,7 +436,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\",service=\"redis\"}) or vector(0)",
+          "expr": "count(up{job=\"onprem-vm\",service=\"redis\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -512,7 +512,7 @@
           "links": [
             {
               "title": "그룹 상세",
-              "url": "/d/team5-infra-vms?from=now-30m&to=now&refresh=10s&var-service=redis",
+              "url": "/d/team5-infra-vms?from=${__from}&to=${__to}&var-service=redis",
               "oneClick": true
             }
           ]
@@ -594,11 +594,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 3
@@ -620,7 +620,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\",service=\"kubernetes-nodes\"}) or vector(0)",
+          "expr": "sum(up{job=\"onprem-vm\",service=\"kubernetes-nodes\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -632,7 +632,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\",service=\"kubernetes-nodes\"}) or vector(0)",
+          "expr": "count(up{job=\"onprem-vm\",service=\"kubernetes-nodes\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -708,7 +708,7 @@
           "links": [
             {
               "title": "그룹 상세",
-              "url": "/d/team5-infra-vms?from=now-30m&to=now&refresh=10s&var-service=kubernetes-nodes",
+              "url": "/d/team5-infra-vms?from=${__from}&to=${__to}&var-service=kubernetes-nodes",
               "oneClick": true
             }
           ]
@@ -790,11 +790,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 4
@@ -891,7 +891,7 @@
           "links": [
             {
               "title": "앱 라벨 열기",
-              "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=cloudflared%7Cfrontend%7Cbackend%7Ccart-worker%7Cfrontend-migrate",
+              "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=cloudflared%7Cfrontend%7Cbackend%7Ccart-worker%7Cfrontend-migrate",
               "oneClick": true
             }
           ]
@@ -996,11 +996,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 5,
@@ -1008,7 +1008,7 @@
       "links": [
         {
           "title": "앱 라벨 열기",
-          "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=cloudflared%7Cfrontend%7Cbackend%7Ccart-worker%7Cfrontend-migrate"
+          "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=cloudflared%7Cfrontend%7Cbackend%7Ccart-worker%7Cfrontend-migrate"
         }
       ]
     },
@@ -1104,7 +1104,7 @@
           "links": [
             {
               "title": "앱 라벨 열기",
-              "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=grafana%7Cprometheus%7Cprocess-exporter%7Ckube-state-metrics",
+              "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=grafana%7Cprometheus%7Cprocess-exporter%7Ckube-state-metrics",
               "oneClick": true
             }
           ]
@@ -1209,11 +1209,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 6,
@@ -1221,7 +1221,7 @@
       "links": [
         {
           "title": "앱 라벨 열기",
-          "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=grafana%7Cprometheus%7Cprocess-exporter%7Ckube-state-metrics"
+          "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=grafana%7Cprometheus%7Cprocess-exporter%7Ckube-state-metrics"
         }
       ]
     },
@@ -1317,7 +1317,7 @@
           "links": [
             {
               "title": "앱 라벨 열기",
-              "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=calico-kube-controllers%7Ccalico-node%7Ccalico-typha%7Ccsi-node-driver",
+              "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=calico-kube-controllers%7Ccalico-node%7Ccalico-typha%7Ccsi-node-driver",
               "oneClick": true
             }
           ]
@@ -1422,11 +1422,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 7,
@@ -1434,7 +1434,7 @@
       "links": [
         {
           "title": "앱 라벨 열기",
-          "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=calico-kube-controllers%7Ccalico-node%7Ccalico-typha%7Ccsi-node-driver"
+          "url": "/d/team5-infra-app-groups?from=${__from}&to=${__to}&var-group=calico-kube-controllers%7Ccalico-node%7Ccalico-typha%7Ccsi-node-driver"
         }
       ]
     }
@@ -1444,19 +1444,24 @@
   },
   "links": [
     {
-      "title": "인프라 개요",
-      "url": "/d/team5-infra-overview?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
     },
     {
       "title": "미분류 파드",
       "type": "link",
-      "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=unlabeled"
+      "url": "/d/team5-infra-app-groups?var-group=unlabeled",
+      "keepTime": true
     },
     {
       "title": "전체 앱 라벨",
       "type": "link",
-      "url": "/d/team5-infra-app-groups?from=now-30m&to=now&refresh=10s&var-group=.*"
+      "url": "/d/team5-infra-app-groups?var-group=.*",
+      "keepTime": true
     }
   ]
 }

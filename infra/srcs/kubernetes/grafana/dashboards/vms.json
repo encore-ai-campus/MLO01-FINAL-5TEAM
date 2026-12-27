@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -31,7 +31,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"onprem-vm\",service=\"${service}\"}) or vector(0)",
+          "expr": "sum(up{job=\"onprem-vm\",service=\"${service}\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -43,7 +43,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"onprem-vm\",service=\"${service}\"}) or vector(0)",
+          "expr": "count(up{job=\"onprem-vm\",service=\"${service}\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -194,11 +194,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 1
@@ -295,7 +295,7 @@
           "links": [
             {
               "title": "서버 상세",
-              "url": "/d/team5-infra-vm-detail?from=now-30m&to=now&refresh=10s&var-job=onprem-vm&var-host=${host:percentencode}",
+              "url": "/d/team5-infra-vm-detail?from=${__from}&to=${__to}&var-job=onprem-vm&var-host=${host:percentencode}",
               "oneClick": true
             }
           ]
@@ -368,11 +368,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "repeat": "host",
@@ -427,9 +427,18 @@
   },
   "links": [
     {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
       "title": "상위 화면",
-      "url": "/d/team5-infra-onprem?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "url": "/d/team5-infra-onprem",
+      "type": "link",
+      "keepTime": true
     }
   ]
 }
