@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 import yaml
 
@@ -75,7 +76,15 @@ def inventory(root):
     return pods, maps, actual, external
 
 
-def bindings(name, rule, pod, policy, maps, actual, external, streams):
+class BindingSources(NamedTuple):
+    policy: dict
+    maps: dict
+    actual: dict
+    external: set
+
+
+def bindings(name, rule, pod, sources, streams):
+    policy, maps, actual, external = sources
     container, = [c for c in pod['containers'] if c['name'] == rule['container']]
     env = {e['name']: e for e in container.get('env', [])}
     config = rule.setdefault('config', {})
@@ -117,6 +126,7 @@ def validate(root):
     contract = check.read(HERE / 'contracts.yaml')
     policy = contract['gitops']
     streams = {}
+    sources = BindingSources(policy, maps, actual, external)
     release = maps['airflow-worker-release']
     api, = [c for c in pods['backend']['containers'] if c['name'] == 'fastapi']
     require(ci.model_pair({'ml': 'candidate'}, apps=root/'apps')['backend'] == api['image']
@@ -144,7 +154,7 @@ def validate(root):
     for group in contract['groups'].values():
         for name, rule in group.items():
             pod = deepcopy(pods.pop(name))
-            bindings(name, rule, pod, policy, maps, actual, external, streams)
+            bindings(name, rule, pod, sources, streams)
             check.check_pod(name, rule, pod, maps, contract['secrets'], gitops=True)
             if name != 'airflow-task-template':
                 validate_images(name, pod, gitops=True)

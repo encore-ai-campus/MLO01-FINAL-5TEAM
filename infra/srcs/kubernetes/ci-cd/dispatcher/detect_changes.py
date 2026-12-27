@@ -5,6 +5,7 @@ import json
 import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 import yaml
 
@@ -67,79 +68,107 @@ def matches(path, patterns):
     return False
 
 
-def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None, gitops_apps=None):
+class Selection(NamedTuple):
+    """Inputs common to Git-based detection and offline path simulations."""
+    full: bool = False
+    carry: dict | None = None
+    gitops_apps: dict | None = None
+
+
+def available_targets(pipelines, present, gitops_apps):
+    missing = set()
+    targets = {}
+    for job, spec in pipelines.items():
+        targets[job] = list(spec["targets"])
+        for name, file in spec.get("optional_targets", {}).items():
+            if gitops_apps is not None and gitops_apps.get(name) != "apps/" + PurePosixPath(file).parent.as_posix():
+                raise ValueError("Unregistered GitOps target: " + name)
+            if gitops_apps is None and K8S + file not in present:
+                missing.add(name)
+                continue
+            targets[job].append(name)
+    return targets, missing
+
+
+def ignored_path(path):
+    p = PurePosixPath(path)
+    return (
+        p.suffix.lower() == ".md"
+        or p.name == ".gitignore"
+        or path.startswith(("docs/", "infra/docs/", "data-pipeline/docs/", "outputs/rst146/"))
+        or path in {"web/coupon-226-results.json", "web/coupon-226-visible.jpg"}
+    )
+
+
+def match_pipeline(path, pipelines, checks, builds):
+    p = PurePosixPath(path)
+    matched = False
+    test_file = p.suffix == ".py" and ("tests" in p.parts or p.name.startswith("test_"))
+    for job, spec in pipelines.items():
+        if matches(path, spec.get("exclude", [])):
+            continue
+        source = matches(path, spec["sources"]) or matches(path, spec.get("shared", []))
+        if source or matches(path, spec.get("checks", [])):
+            checks.add(job)
+            matched = True
+            if source and not test_file:
+                builds.add(job)
+    return matched
+
+
+def select_path(path, rules, checks, builds, manifests):
+    matched = match_pipeline(path, rules["pipelines"], checks, builds)
+    for check, patterns in rules["checks"].items():
+        if matches(path, patterns):
+            checks.add(check)
+            matched = True
+    if path.startswith(K8S):
+        for target, patterns in rules["manifests"].items():
+            if matches(path[len(K8S):], patterns):
+                manifests.add(target)
+                matched = True
+    return matched
+
+
+def carried_jobs(carry, pipelines, targets, available):
+    jobs = {spec["image"]: job for job, spec in pipelines.items()}
+    selected = set()
+    for role, names in carry["images"].items():
+        job = jobs.get(role)
+        if job is None or not set(names) <= set(targets[job]):
+            raise ValueError(f"Pending image targets require review: {role}")
+        selected.add(job)
+    if not set(carry["manifests"]) <= available:
+        raise ValueError("Pending manifest targets require review")
+    return selected
+
+
+def plan(paths, rules, *, bootstrap=False, present=None, **options):
+    selection = Selection(**options)
+    return select_changes(sorted(set(paths)), rules, bootstrap, present, selection)
+
+
+def select_changes(files, rules, bootstrap, present, selection):
     pipelines = rules["pipelines"]
     checks, builds, manifests = set(), set(), set()
     ignored, unmapped = [], []
-    files = sorted(set(paths))
-    # Pure path simulations can supply the tree explicitly. Git callers always do.
     present = set(files) if present is None else present
-    missing = {target for spec in pipelines.values()
-               for target, file in spec.get("optional_targets", {}).items()
-               if K8S + file not in present}
-
-    if gitops_apps is not None:
-        for spec in pipelines.values():
-            for target, file in spec.get("optional_targets", {}).items():
-                if gitops_apps.get(target) != "apps/" + PurePosixPath(file).parent.as_posix():
-                    raise ValueError("Unregistered GitOps target: " + target)
-                missing.discard(target)
-
-    def targets(job):
-        spec = pipelines[job]
-        return spec["targets"] + [name for name in spec.get("optional_targets", {}) if name not in missing]
-
+    targets, missing = available_targets(pipelines, present, selection.gitops_apps)
     for path in files:
-        p = PurePosixPath(path)
-        if (
-            p.suffix.lower() == ".md"
-            or p.name == ".gitignore"
-            or path.startswith(("docs/", "infra/docs/", "data-pipeline/docs/", "outputs/rst146/"))
-            or path in {"web/coupon-226-results.json", "web/coupon-226-visible.jpg"}
-        ):
+        if ignored_path(path):
             ignored.append(path)
-            continue
-
-        matched = False
-        test_file = p.suffix == ".py" and ("tests" in p.parts or p.name.startswith("test_"))
-        for job, spec in pipelines.items():
-            if matches(path, spec.get("exclude", [])):
-                continue
-            source = matches(path, spec["sources"]) or matches(path, spec.get("shared", []))
-            if source or matches(path, spec.get("checks", [])):
-                checks.add(job)
-                matched = True
-                if source and not test_file:
-                    builds.add(job)
-
-        for check, patterns in rules["checks"].items():
-            if matches(path, patterns):
-                checks.add(check)
-                matched = True
-        if path.startswith(K8S):
-            for target, patterns in rules["manifests"].items():
-                if matches(path[len(K8S):], patterns):
-                    manifests.add(target)
-                    matched = True
-        if not matched:
+        elif not select_path(path, rules, checks, builds, manifests):
             unmapped.append(path)
 
-    if carry:
-        jobs = {spec["image"]: job for job, spec in pipelines.items()}
-        for role, names in carry["images"].items():
-            job = jobs.get(role)
-            if job is None or not set(names) <= set(targets(job)):
-                raise ValueError(f"Pending image targets require review: {role}")
-            checks.add(job)
-            builds.add(job)
-        names = set(carry["manifests"])
-        if not names <= rules["manifests"].keys() - missing:
-            raise ValueError("Pending manifest targets require review")
-        manifests.update(names)
+    if selection.carry:
+        jobs = carried_jobs(selection.carry, pipelines, targets, rules["manifests"].keys() - missing)
+        checks.update(jobs)
+        builds.update(jobs)
+        manifests.update(selection.carry["manifests"])
 
     # Never turn an uncertain comparison into permission to roll out everything.
     review = bootstrap or bool(unmapped)
-    if review or full:
+    if review or selection.full:
         checks.update(pipelines)
         builds.update(pipelines)
 
@@ -156,7 +185,7 @@ def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None,
         },
         "cd_candidates": {
             "images": {} if review else {
-                image: targets(job) for job, image in images.items()
+                image: targets[job] for job, image in images.items()
             },
             "manifests": [] if review else sorted(manifests - missing),
         },
@@ -167,7 +196,10 @@ def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo)
 
 
-def detect(repo, base, head, rules, *, full=False, carry=None, gitops_apps=None):
+def detect(repo, base, head, rules, **options):
+    selection = Selection(**options)
+    carry = selection.carry
+
     def resolve(revision):
         return git(repo, "rev-parse", "--verify", "--end-of-options",
                    revision + "^{commit}").decode("ascii").strip()
@@ -184,11 +216,10 @@ def detect(repo, base, head, rules, *, full=False, carry=None, gitops_apps=None)
     optional = {K8S + file for spec in rules["pipelines"].values()
                 for file in spec.get("optional_targets", {}).values()}
     present = set()
-    if optional and gitops_apps is None:
+    if optional and selection.gitops_apps is None:
         entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", *sorted(optional))
         present = {item.decode("utf-8") for item in entries.split(b"\0") if item}
-    result = plan(paths, rules, bootstrap=previous is None, full=full, present=present, carry=carry,
-                  gitops_apps=gitops_apps)
+    result = select_changes(sorted(set(paths)), rules, previous is None, present, selection)
     if carry and carry["manifests"]:
         entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", K8S)
         files = [item.decode("utf-8") for item in entries.split(b"\0") if item]

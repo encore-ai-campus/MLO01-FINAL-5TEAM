@@ -51,6 +51,11 @@ def unavailable(found, needed):
                   if name not in found or not set(keys) <= found[name][0])
 
 
+def pod_selector(deployment):
+    labels = deployment['spec']['selector']['matchLabels']
+    return ','.join(k + '=' + v for k, v in labels.items())
+
+
 def inventory(cd, deployment, selector, pods):
     meta = deployment['metadata']
     uid = meta['uid']
@@ -75,9 +80,18 @@ def inventory(cd, deployment, selector, pods):
     return active, history, optional, template, owned
 
 
-def check(cd, app, deployment, selector, pods, previous=None):
+def freeze_references(active, history, optional, found):
+    for refs in (history, optional):
+        for name, keys in refs.items():
+            if name in found:
+                active.setdefault(name, set()).update(keys & found[name][0])
+    retained = {name: sorted(keys) for name, keys in active.items()}
+    return retained
+
+
+def check(cd, app, deployment, pods, previous=None):
     meta = deployment['metadata']
-    active, history, optional, template, owned = inventory(cd, deployment, selector, pods)
+    active, history, optional, template, owned = inventory(cd, deployment, pod_selector(deployment), pods)
     # Recheck even if a pod disappeared or revisionHistoryLimit evicted its ReplicaSet.
     retained = previous['protected'] if previous is not None else {}
     found = lookup(cd, active.keys() | history.keys() | optional.keys() | retained.keys())
@@ -92,11 +106,7 @@ def check(cd, app, deployment, selector, pods, previous=None):
     # Freeze the original protection list for this attempt. New ReplicaSets must not
     # invalidate a rollback just because the history grew during the rollout.
     if previous is None:
-        for refs in (history, optional):
-            for name, keys in refs.items():
-                if name in found:
-                    active.setdefault(name, set()).update(keys & found[name][0])
-        retained = {name: sorted(keys) for name, keys in active.items()}
+        retained = freeze_references(active, history, optional, found)
     return dict(protected=retained, current={n: found[n][1] for n in template if n in found})
 
 

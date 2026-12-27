@@ -56,6 +56,30 @@ def controls(root):
     return review['sha256']
 
 
+def missing_credentials(job, env):
+    required = CREDENTIALS[job].copy()
+    if job != 'config' and env.get(job.upper() + '_DISCORD_ENABLED') == 'true':
+        required.add('team5-' + job + '-discord-webhook')
+    ids = env.get('credentials', [])
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ValueError('Expected credential IDs only')
+    return [job + '.' + key for key in sorted(required.difference(ids))]
+
+
+def check_approval_settings(job, env, identities, digest, problems):
+    try:
+        channel, = discord_approval.ids(env.get('CD_DISCORD_CHANNEL_ID', ''))
+        guild, = discord_approval.ids(env.get('CD_DISCORD_GUILD_ID', ''))
+        approvers = frozenset(discord_approval.approver_ids(env))
+        identities.add((guild, channel, approvers))
+        if len(approvers) != 2 or len(identities) != 1 or env.get('approvers_verified') is not True:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        problems.append(job + '.discord_identity')
+    if env.get('CD_ARGOCD_REVIEWED_SHA256') != digest:
+        problems.append(job + '.CD_ARGOCD_REVIEWED_SHA256')
+
+
 def missing(data, digest, config=False):
     problems = []
     identities = set()
@@ -66,25 +90,9 @@ def missing(data, digest, config=False):
         problems.extend(job + '.' + flag for flag in FLAGS[job] if env.get(flag) != 'true')
         if job == 'cd' and env.get('CD_SPARK_PROFILE') != 'spark-nov-full':
             problems.append('cd.CD_SPARK_PROFILE')
-        required = CREDENTIALS[job].copy()
-        if job != 'config' and env.get(job.upper() + '_DISCORD_ENABLED') == 'true':
-            required.add('team5-' + job + '-discord-webhook')
-        ids = env.get('credentials', [])
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            raise ValueError('Expected credential IDs only')
-        problems.extend(job + '.' + key for key in sorted(required.difference(ids)))
+        problems.extend(missing_credentials(job, env))
         if job != 'ci':
-            try:
-                channel, = discord_approval.ids(env.get('CD_DISCORD_CHANNEL_ID', ''))
-                guild, = discord_approval.ids(env.get('CD_DISCORD_GUILD_ID', ''))
-                approvers = frozenset(discord_approval.approver_ids(env))
-                identities.add((guild, channel, approvers))
-                if len(approvers) != 2 or len(identities) != 1 or env.get('approvers_verified') is not True:
-                    raise ValueError
-            except (ValueError, TypeError, AttributeError):
-                problems.append(job + '.discord_identity')
-            if env.get('CD_ARGOCD_REVIEWED_SHA256') != digest:
-                problems.append(job + '.CD_ARGOCD_REVIEWED_SHA256')
+            check_approval_settings(job, env, identities, digest, problems)
     for check in ('ci_pvc', 'cd_pvc', 'argo_sources', 'source_guard', 'restricted_ssh', 'recovery_rbac'):
         if data.get(check) is not True:
             problems.append(check)

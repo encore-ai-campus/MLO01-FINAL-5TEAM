@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import subprocess
 
@@ -67,16 +68,7 @@ def reuse_receipts(plan, carry):
     return result
 
 
-def prepare(repo, base, head, full=False, carry=None, unpublished=None, *, gitops_root=None):
-    from detect_changes import detect, load_rules
-    if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
-        raise ValueError('Use the full checkout and previous successful commit IDs')
-    current = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-    if head != current:
-        raise ValueError('The checkout changed before planning')
-    rules = load_rules()
-    if set(rules['pipelines']) != PIPELINES:
-        raise ValueError('Update CI tests and image checks for the new pipeline list')
+def requested_targets(carry, unpublished):
     # Combine targets, not receipts. The detector rechecks optional targets against HEAD.
     requested = carry
     if unpublished:
@@ -85,26 +77,51 @@ def prepare(repo, base, head, full=False, carry=None, unpublished=None, *, gitop
             images.setdefault(item['role'], set()).add(target)
         requested = dict(images={role: sorted(names) for role, names in images.items()},
                          manifests=(carry or {}).get('manifests', []))
-    if gitops_root:
-        checkout_revision(gitops_root)
-    registered = validate_cutover(gitops_root) if gitops_root else None
-    plan = detect(repo, base or None, head, rules, full=full, carry=requested, gitops_apps=registered)
-    if unpublished:
-        plan['resumed_publications'] = unpublished
-    plan['full'] = full
+    return requested
+
+
+def assign_images(plan, head, request):
     plan['tags'] = {}
     for job, role in sorted(plan['ci']['builds'].items()):
         if not re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*', role):
             raise ValueError('Invalid image role')
         sha = head if job == 'ml' else head[:7]
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
-    if carry is not None:
-        plan['reused'] = reuse_receipts(plan, carry)
+    if request.carry is not None:
+        plan['reused'] = reuse_receipts(plan, request.carry)
         # A deferred role needs a fresh check and publication, even on a CD retry.
-        pending = {item['role'] for item in (unpublished or {}).values()}
+        pending = {item['role'] for item in (request.unpublished or {}).values()}
         for job, role in plan['ci']['builds'].items():
             if role in pending:
                 plan['reused'].pop(job, None)
+
+
+class BuildRequest(NamedTuple):
+    full: bool = False
+    carry: dict | None = None
+    unpublished: dict | None = None
+
+
+def prepare(repo, base, head, *args, gitops_root=None, **options):
+    from detect_changes import detect, load_rules
+    request = BuildRequest(*args, **options)
+    if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
+        raise ValueError('Use the full checkout and previous successful commit IDs')
+    current = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+    if head != current:
+        raise ValueError('The checkout changed before planning')
+    rules = load_rules()
+    if set(rules['pipelines']) != PIPELINES:
+        raise ValueError('Update CI tests and image checks for the new pipeline list')
+    requested = requested_targets(request.carry, request.unpublished)
+    if gitops_root:
+        checkout_revision(gitops_root)
+    registered = validate_cutover(gitops_root) if gitops_root else None
+    plan = detect(repo, base or None, head, rules, full=request.full, carry=requested, gitops_apps=registered)
+    if request.unpublished:
+        plan['resumed_publications'] = request.unpublished
+    plan['full'] = request.full
+    assign_images(plan, head, request)
     return plan
 
 
@@ -338,6 +355,52 @@ def task_release(result, frozen=None):
             'data': {'daily-task.yaml': pod.replace('__TASK_IMAGE__', image['image'])}}
 
 
+def write_plan(args):
+    carry = read_carry(args.carry) if args.carry is not None else None
+    unpublished = {}
+    if args.resume_unpublished:
+        import success
+        success.require_mount()
+        unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
+    plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished, gitops_root=args.gitops_root)
+    reused = plan.get('reused', {})
+    apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
+    plan['model_pair'] = model_pair(plan['tags'], apps=apps)
+    plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
+    OUT.mkdir(exist_ok=False)
+    for job, ref in plan['model_pair'].items():
+        (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
+    (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
+    # Only validated service names and tags cross into the Jenkins pipeline.
+    (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')
+    builds = sorted(plan['tags'].keys() - reused.keys())
+    (OUT / 'builds').write_text(' '.join(builds), encoding='ascii')
+    (OUT / 'leaders').write_text(' '.join(image_leaders(builds, plan['model_pair'])), encoding='ascii')
+    (OUT / 'reused').write_text(' '.join(reused), encoding='ascii')
+    (OUT / 'mode').write_text('unmapped' if plan['unmapped'] else
+                              'bootstrap' if plan['review_required'] else 'normal', encoding='ascii')
+    for job, tag in plan['tags'].items():
+        (OUT / (job + '.tag')).write_text(tag, encoding='ascii')
+    print(json.dumps({key: plan[key] for key in ('base', 'head', 'ci', 'review_required', 'unmapped')}))
+
+
+def collect_receipts(args):
+    plan = json.loads((OUT / 'plan.json').read_text(encoding='utf8'))
+    if args.head != plan['head']:
+        raise ValueError('Commit differs from plan')
+    receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
+    reused = plan.get('reused', {})
+    if receipts.keys() & reused.keys():
+        raise ValueError('New receipts cannot replace a carried digest')
+    receipts.update({job: image.split('@')[1] for job, image in reused.items()})
+    result = candidate(plan, receipts, args.publish)
+    if 'airflow-task' in result['images']:
+        (OUT / 'airflow-task-release.json').write_text(
+            json.dumps(task_release(result, plan.get("inputs")), indent=2) + '\n', encoding='utf8')
+    if result['images'] or result['manifests']:
+        (OUT / 'candidate.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['plan', 'collect', 'check-controls', 'read-main', 'read-review', 'preflight'])
@@ -363,47 +426,9 @@ def main():
     if not args.head:
         parser.error('--head is required for plan and collect')
     if args.action == 'plan':
-        carry = read_carry(args.carry) if args.carry is not None else None
-        unpublished = {}
-        if args.resume_unpublished:
-            import success
-            success.require_mount()
-            unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
-        plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished, gitops_root=args.gitops_root)
-        reused = plan.get('reused', {})
-        apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
-        plan['model_pair'] = model_pair(plan['tags'], apps=apps)
-        plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
-        OUT.mkdir(exist_ok=False)
-        for job, ref in plan['model_pair'].items():
-            (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
-        (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
-        # Only validated service names and tags cross into the Jenkins pipeline.
-        (OUT / 'checks').write_text(' '.join(plan['ci']['checks']), encoding='ascii')
-        builds = sorted(plan['tags'].keys() - reused.keys())
-        (OUT / 'builds').write_text(' '.join(builds), encoding='ascii')
-        (OUT / 'leaders').write_text(' '.join(image_leaders(builds, plan['model_pair'])), encoding='ascii')
-        (OUT / 'reused').write_text(' '.join(reused), encoding='ascii')
-        (OUT / 'mode').write_text('unmapped' if plan['unmapped'] else
-                                  'bootstrap' if plan['review_required'] else 'normal', encoding='ascii')
-        for job, tag in plan['tags'].items():
-            (OUT / (job + '.tag')).write_text(tag, encoding='ascii')
-        print(json.dumps({key: plan[key] for key in ('base', 'head', 'ci', 'review_required', 'unmapped')}))
+        write_plan(args)
     else:
-        plan = json.loads((OUT / 'plan.json').read_text(encoding='utf8'))
-        if args.head != plan['head']:
-            raise ValueError('Commit differs from plan')
-        receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
-        reused = plan.get('reused', {})
-        if receipts.keys() & reused.keys():
-            raise ValueError('New receipts cannot replace a carried digest')
-        receipts.update({job: image.split('@')[1] for job, image in reused.items()})
-        result = candidate(plan, receipts, args.publish)
-        if 'airflow-task' in result['images']:
-            (OUT / 'airflow-task-release.json').write_text(
-                json.dumps(task_release(result, plan.get("inputs")), indent=2) + '\n', encoding='utf8')
-        if result['images'] or result['manifests']:
-            (OUT / 'candidate.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
+        collect_receipts(args)
 
 
 if __name__ == '__main__':

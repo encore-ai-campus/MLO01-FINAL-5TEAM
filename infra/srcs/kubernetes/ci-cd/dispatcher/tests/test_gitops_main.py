@@ -81,16 +81,7 @@ class GitOpsMain(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Separate .*: replay'):
                     ci.gitops_plan(mixed, self.repo)
 
-    def test_dag_only(self):
-        from test_release import ci
-        import dag_bundle
-        dest = self.repo/'apps/airflow/dags'
-        dest.mkdir(parents=True)
-        (dest.parent/'kustomization.yaml').write_bytes(b'resources: []')
-        for name in dag_bundle.NAMES:
-            (dest/name).write_bytes(b'# old')
-        extra = dest/'common_model_retraining_283_1218.py'
-        extra.write_bytes(b'# retained')
+    def init_dag_repository(self):
         mapping = self.repo/'migration/ownership/sources.yaml'
         mapping.parent.mkdir(parents=True)
         sources = {doc['metadata']['name']: doc['spec']['source']['path']
@@ -106,6 +97,19 @@ class GitOpsMain(unittest.TestCase):
         base = git('rev-parse', 'HEAD')
         git('remote', 'add', 'origin', main.URL)
         git('update-ref', 'refs/remotes/origin/main', base)
+        return base, git
+
+    def test_dag_only(self):
+        from test_release import ci
+        import dag_bundle
+        dest = self.repo/'apps/airflow/dags'
+        dest.mkdir(parents=True)
+        (dest.parent/'kustomization.yaml').write_bytes(b'resources: []')
+        for name in dag_bundle.NAMES:
+            (dest/name).write_bytes(b'# old')
+        extra = dest/'common_model_retraining_283_1218.py'
+        extra.write_bytes(b'# retained')
+        base, git = self.init_dag_repository()
         for name in dag_bundle.NAMES:
             from test_release import detect_changes
             plan = detect_changes.plan(['infra/srcs/kubernetes/airflow/dags/' + name], detect_changes.load_rules())

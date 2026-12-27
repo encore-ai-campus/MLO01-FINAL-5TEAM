@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 
 import yaml
@@ -113,15 +114,7 @@ def policy_images(app, images, expected, desired):
             need(expected == image, 'unexpected release image: ' + container)
 
 
-def inspect_deploy(name, app, expected, *, desired=None, probe=True, previous=None):
-    obj = get('deployment', name)
-    spec = obj['spec']
-    n = spec['replicas']
-    status = obj['status']
-    need(n >= (2 if app in ('frontend', 'backend') else 1) and
-         status['observedGeneration'] == obj['metadata']['generation'] and
-         all(status[k] == n for k in ['updatedReplicas', 'availableReplicas', 'readyReplicas']),
-         'rollout not ready')
+def deployment_images(name, app, spec, expected, desired):
     images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
     # The companion recovery watcher has its own container and image contract.
@@ -133,9 +126,29 @@ def inspect_deploy(name, app, expected, *, desired=None, probe=True, previous=No
             need(images == desired, 'unexpected rendered image: ' + name)
         if expected:
             need(all(ref == expected for ref in images.values()), 'unexpected image')
-    selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
+    return images, policy
+
+
+class Inspection(NamedTuple):
+    desired: dict | None = None
+    probe: bool = True
+    previous: dict | None = None
+
+
+def inspect_deploy(name, app, expected, **options):
+    inspection = Inspection(**options)
+    obj = get('deployment', name)
+    spec = obj['spec']
+    n = spec['replicas']
+    status = obj['status']
+    need(n >= (2 if app in ('frontend', 'backend') else 1) and
+         status['observedGeneration'] == obj['metadata']['generation'] and
+         all(status[k] == n for k in ['updatedReplicas', 'availableReplicas', 'readyReplicas']),
+         'rollout not ready')
+    images, policy = deployment_images(name, app, spec, expected, inspection.desired)
+    selector = configmap_guard.pod_selector(obj)
     selected = get('pods', '-l', selector)['items']
-    maps = configmap_guard.check(sys.modules[__name__], app, obj, selector, selected, previous)
+    maps = configmap_guard.check(sys.modules[__name__], app, obj, selected, inspection.previous)
     pods = [p for p in selected if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
     facts = []
@@ -156,7 +169,7 @@ def inspect_deploy(name, app, expected, *, desired=None, probe=True, previous=No
                     need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
                 else:
                     need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
-        if probe and app in CHECK:
+        if inspection.probe and app in CHECK:
             raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
                        app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
             facts.append(json.loads(raw.strip().splitlines()[-1]))

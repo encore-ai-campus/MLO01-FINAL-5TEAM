@@ -249,6 +249,43 @@ def runtime_images(name, live, rendered):
                 declaration_match=refs[0] == refs[1])
 
 
+def replica_issues(dep, live, desired, issues):
+    count = live['spec'].get('replicas', 1)
+    status = live.get('status', {})
+    if not count or count != desired['spec'].get('replicas', 1):
+        issues.add(dep + '.replicas')
+    if (not count or not live['metadata'].get('generation') or any(status.get(k) != count for k in ('readyReplicas', 'availableReplicas', 'updatedReplicas'))
+            or status.get('observedGeneration') != live['metadata'].get('generation')
+            or live['metadata'].get('deletionTimestamp')):
+        issues.add(dep + '.not-ready')
+
+
+def normalize_volumes(volumes):
+    for vol in volumes:
+        for kind in ('configMap', 'secret', 'projected'):
+            if vol.get(kind, {}).get('defaultMode') == 420:
+                del vol[kind]['defaultMode']
+
+
+def pod_spec_issues(dep, old, new, issues):
+    for field in ('volumes', 'serviceAccountName', 'nodeSelector'):
+        a, b = [deepcopy(p.get(field)) for p in (old, new)]
+        if field == 'volumes':
+            normalize_volumes((a or []) + (b or []))
+        if a != b:
+            issues.add(dep + '.' + field)
+
+
+def worker_container_issues(dep, x, y, issues):
+    label = dep + '.' + y['name']
+    if x.get('image') != y['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', y['image']):
+        issues.add(label + '.image')
+    for field in ('command', 'args', 'env', 'envFrom', 'volumeMounts', 'resources'):
+        default = {} if field == 'resources' else []
+        if x.get(field, default) != y.get(field, default):
+            issues.add(label + '.' + field)
+
+
 def workload_issues(name, before, after):
     issues = set()
     for dep, required in release.WORKLOADS[name]:
@@ -257,24 +294,9 @@ def workload_issues(name, before, after):
             issues.add(dep + '.missing-deployment')
             continue
         live, desired = before[key], after[key]
-        count = live['spec'].get('replicas', 1)
-        status = live.get('status', {})
-        if not count or count != desired['spec'].get('replicas', 1):
-            issues.add(dep + '.replicas')
-        if (not count or not live['metadata'].get('generation') or any(status.get(k) != count for k in ('readyReplicas', 'availableReplicas', 'updatedReplicas'))
-                or status.get('observedGeneration') != live['metadata'].get('generation')
-                or live['metadata'].get('deletionTimestamp')):
-            issues.add(dep + '.not-ready')
+        replica_issues(dep, live, desired, issues)
         old, new = [d['spec']['template']['spec'] for d in (live, desired)]
-        for field in ('volumes', 'serviceAccountName', 'nodeSelector'):
-            a, b = [deepcopy(p.get(field)) for p in (old, new)]
-            if field == 'volumes':
-                for vol in (a or []) + (b or []):
-                    for kind in ('configMap', 'secret', 'projected'):
-                        if vol.get(kind, {}).get('defaultMode') == 420:
-                            del vol[kind]['defaultMode']
-            if a != b:
-                issues.add(dep + '.' + field)
+        pod_spec_issues(dep, old, new, issues)
         for section in ('initContainers', 'containers'):
             a, b = old.get(section, []), new.get(section, [])
             if ([c['name'] for c in a] != [c['name'] for c in b]
@@ -282,13 +304,7 @@ def workload_issues(name, before, after):
                 issues.add(dep + '.' + section)
                 continue
             for x, y in zip(a, b):
-                label = dep + '.' + y['name']
-                if x.get('image') != y['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', y['image']):
-                    issues.add(label + '.image')
-                for field in ('command', 'args', 'env', 'envFrom', 'volumeMounts', 'resources'):
-                    default = {} if field == 'resources' else []
-                    if x.get(field, default) != y.get(field, default):
-                        issues.add(label + '.' + field)
+                worker_container_issues(dep, x, y, issues)
     return sorted(issues)
 
 
@@ -442,6 +458,46 @@ def airflow_content(old, current, desired, code, expected):
     return issues
 
 
+def reference_issues(key, a, b, issues):
+    old_imports, old_refs = web_references(a)
+    new_imports, new_refs = web_references(b)
+    if old_imports != new_imports:
+        issues.add(key + '.configMapRef')
+    for field in old_refs.keys() | new_refs.keys():
+        if old_refs.get(field) != new_refs.get(field):
+            issues.add(key + '.configMapKeyRef.' + field)
+
+
+def compare_env_fields(key, x, y, issues):
+    for field in x.keys() | y.keys():
+        if field not in x or field not in y or x[field] != y[field]:
+            issues.add(key + '.env.' + field)
+
+
+def container_issues(name, key, containers, maps, check_refs):
+    a, b = containers
+    current, desired = maps
+    issues = set()
+    if a['image'] != b['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', b['image']):
+        issues.add(key + '.image')
+    x, secrets = environment(a, current)
+    y, expected = environment(b, desired)
+    if check_refs and name in ('frontend', 'backend'):
+        reference_issues(key, a, b, issues)
+    if secrets != expected:
+        issues.add(key + '.secret-references')
+    compare_env_fields(key, x, y, issues)
+    if key == 'fastapi' and not y.get('REC_FALLBACK_LIVE_RUN_ID'):
+        issues.add('fastapi.fallback-run-id')
+    if (name, key) in (('frontend', 'django'), ('backend', 'fastapi')):
+        issues.update(key + '.' + error for error in web_policy.mode_errors(name, y))
+    if name == 'feedback-bronze-1216':
+        for field in ('command', 'args', 'volumeMounts'):
+            if a.get(field) != b.get(field):
+                issues.add(key + '.' + field)
+    return issues
+
+
 def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
     if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
@@ -474,35 +530,40 @@ def compare(name, live, rendered, *, check_refs=False):
         if left.keys() != right.keys() or (section == 'containers' and LIVE_APPS[name] not in right):
             issues.add('container-set')
         for key in left.keys() & right.keys():
-            a, b = left[key], right[key]
-            if a['image'] != b['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', b['image']):
-                issues.add(key + '.image')
-            x, secrets = environment(a, current)
-            y, expected = environment(b, desired)
-            if check_refs and name in ('frontend', 'backend'):
-                old_imports, old_refs = web_references(a)
-                new_imports, new_refs = web_references(b)
-                if old_imports != new_imports:
-                    issues.add(key + '.configMapRef')
-                for field in old_refs.keys() | new_refs.keys():
-                    if old_refs.get(field) != new_refs.get(field):
-                        issues.add(key + '.configMapKeyRef.' + field)
-            if secrets != expected:
-                issues.add(key + '.secret-references')
-            for field in x.keys() | y.keys():
-                if field not in x or field not in y or x[field] != y[field]:
-                    issues.add(key + '.env.' + field)
-            if key == 'fastapi' and not y.get('REC_FALLBACK_LIVE_RUN_ID'):
-                issues.add('fastapi.fallback-run-id')
-            if (name, key) in (('frontend', 'django'), ('backend', 'fastapi')):
-                issues.update(key + '.' + error for error in web_policy.mode_errors(name, y))
-            if name == 'feedback-bronze-1216':
-                for field in ('command', 'args', 'volumeMounts'):
-                    if a.get(field) != b.get(field):
-                        issues.add(key + '.' + field)
+            issues.update(container_issues(name, key, (left[key], right[key]), maps, check_refs))
     if name == 'airflow':
         issues.update(airflow_issues(old, new, current, desired))
     return sorted(issues)
+
+
+def diagnose_images(args, parser):
+    if not args.live or not args.rendered:
+        parser.error('Supply --app, --live and --rendered for image diagnosis')
+    result = runtime_images(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
+    print(json.dumps(result, sort_keys=True))
+    if not result['runtime_match'] or not result['declaration_match']:
+        raise ValueError('Review runtime image or deployment declaration')
+    return
+
+
+def require_match(args, parser):
+    if args.app not in CHECKED_APPS or not args.live or not args.rendered:
+        parser.error('Supply --app, --live and --rendered for the cutover comparison')
+    issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
+                     check_refs=args.check_refs or args.action == 'enable')
+    # Only the pinned manual comparison may precede the reviewed DAG volume migration.
+    blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
+    if blocked:
+        raise ValueError('Review runtime differences: ' + ', '.join(blocked))
+
+
+def audit_targets(targets, apps):
+    for name, target in targets.items():
+        state = 'missing' if name not in apps else 'manual-review'
+        if name in apps and apps[name]['spec'] == target['spec']:
+            state = 'gitops-configured'
+        print(name, ','.join(conflicts(name, apps, target)) or state)
+    return
 
 
 def main():
@@ -519,37 +580,19 @@ def main():
     if args.check_refs and (args.action != 'compare' or args.app not in ('frontend', 'backend')):
         parser.error('--check-refs is only for frontend or backend compare')
     if args.action == 'runtime-images':
-        if not args.live or not args.rendered:
-            parser.error('Supply --app, --live and --rendered for image diagnosis')
-        result = runtime_images(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
-        print(json.dumps(result, sort_keys=True))
-        if not result['runtime_match'] or not result['declaration_match']:
-            raise ValueError('Review runtime image or deployment declaration')
-        return
+        return diagnose_images(args, parser)
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
     targets = registrations()
     if args.action in ('compare', 'reconcile', 'enable'):
-        if args.app not in CHECKED_APPS or not args.live or not args.rendered:
-            parser.error('Supply --app, --live and --rendered for the cutover comparison')
-        issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
-                         check_refs=args.check_refs or args.action == 'enable')
-        # Only the pinned manual comparison may precede the reviewed DAG volume migration.
-        blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
-        if blocked:
-            raise ValueError('Review runtime differences: ' + ', '.join(blocked))
+        require_match(args, parser)
         if args.action == 'compare':
             print(args.app, 'matched checked settings')
             return
     apps = inventory(json.load(sys.stdin))
     if args.action == 'audit':
-        for name, target in targets.items():
-            state = 'missing' if name not in apps else 'manual-review'
-            if name in apps and apps[name]['spec'] == target['spec']:
-                state = 'gitops-configured'
-            print(name, ','.join(conflicts(name, apps, target)) or state)
-        return
+        return audit_targets(targets, apps)
     if args.app not in targets or not args.repo:
         parser.error('Specify one registered --app and its --repo status file')
     result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),

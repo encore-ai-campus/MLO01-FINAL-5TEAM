@@ -91,6 +91,32 @@ def rendered(cd, app, revision):
     return deployment_and_maps(cd, app, revision)[0]
 
 
+def managed_variables(container, maps):
+    managed = {}
+    for source in container.get('envFrom', []):
+        if 'configMapRef' in source:
+            cm = source['configMapRef']['name']
+            for key in maps[cm]:
+                managed[source.get('prefix', '') + key] = (cm, key, 'envFrom')
+    for env in container.get('env', []):
+        ref = env.get('valueFrom', {}).get('configMapKeyRef')
+        if ref:
+            managed[env['name']] = (ref['name'], ref['key'], 'configMapKeyRef')
+    return managed
+
+
+def literal_conflicts(origin, name, item, managed):
+    conflicts = []
+    for env in item.get('env', []):
+        variable = env['name']
+        # Kubernetes may omit value entirely for a literal empty string.
+        if variable in managed and ('value' in env or not env.get('valueFrom')):
+            cm, key, via = managed[variable]
+            conflicts.append(dict(origin=origin, container=name, variable=variable,
+                                  configmap=cm, key=key, via=via))
+    return conflicts
+
+
 def config_env_conflicts(desired, live, maps):
     """Compare names only. A matching literal would still mask the next ConfigMap change."""
     conflicts = []
@@ -100,24 +126,9 @@ def config_env_conflicts(desired, live, maps):
             raise ValueError('missing live containers')
         for container in desired.get(group, []):
             name = container['name']
-            managed = {}
-            for source in container.get('envFrom', []):
-                if 'configMapRef' in source:
-                    cm = source['configMapRef']['name']
-                    for key in maps[cm]:
-                        managed[source.get('prefix', '') + key] = (cm, key, 'envFrom')
-            for env in container.get('env', []):
-                ref = env.get('valueFrom', {}).get('configMapKeyRef')
-                if ref:
-                    managed[env['name']] = (ref['name'], ref['key'], 'configMapKeyRef')
+            managed = managed_variables(container, maps)
             for origin, item in (('live', current.get(name, {})), ('rendered', container)):
-                for env in item.get('env', []):
-                    variable = env['name']
-                    # Kubernetes may omit value entirely for a literal empty string.
-                    if variable in managed and ('value' in env or not env.get('valueFrom')):
-                        cm, key, via = managed[variable]
-                        conflicts.append(dict(origin=origin, container=name, variable=variable,
-                                              configmap=cm, key=key, via=via))
+                conflicts.extend(literal_conflicts(origin, name, item, managed))
     return conflicts
 
 

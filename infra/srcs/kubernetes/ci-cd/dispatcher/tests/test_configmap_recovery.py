@@ -241,16 +241,19 @@ class Recovery(unittest.TestCase):
             docs = list(yaml.safe_load_all(subprocess.check_output(
                 ['kubectl', 'kustomize', str(release.K8S / app)])))
             for dep in (d for d in docs if d['kind'] == 'Deployment'):
-                required = {}
-                recovery.guard.collect(dep['spec']['template']['spec'], required, {})
-                for name, keys in required.items():
-                    if not recovery.eligible(app, name):
-                        continue
-                    req = dict(owners={dep['metadata']['name']: 'uid'}, keys=keys)
-                    result = recovery.candidate(docs, name, req)
-                    self.assertEqual(result['metadata']['name'], name)
-                    if 'binaryData' in result:
-                        cm, = [d for d in docs if d['metadata']['name'] == name]
-                        cm['binaryData']['serving-selection.json'] = 'e30='
-                        with self.assertRaisesRegex(ValueError, 'hash'):
-                            recovery.candidate(docs, name, req)
+                self.assert_generated_maps(app, docs, dep)
+
+    def assert_generated_maps(self, app, docs, dep):
+        required = {}
+        recovery.guard.collect(dep['spec']['template']['spec'], required, {})
+        for name, keys in required.items():
+            if not recovery.eligible(app, name):
+                continue
+            req = dict(owners={dep['metadata']['name']: 'uid'}, keys=keys)
+            result = recovery.candidate(docs, name, req)
+            self.assertEqual(result['metadata']['name'], name)
+            if 'binaryData' in result:
+                cm, = [d for d in docs if d['metadata']['name'] == name]
+                cm['binaryData']['serving-selection.json'] = 'e30='
+                with self.assertRaisesRegex(ValueError, 'hash'):
+                    recovery.candidate(docs, name, req)

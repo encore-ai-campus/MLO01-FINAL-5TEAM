@@ -84,17 +84,22 @@ def check_daily_worker():
     print("Daily worker: isolated template and replay cutoff checks passed")
 
 
-def load_dags():
+def read_dags():
     from airflow.sdk import DAG
 
     dags = {}
     for path in sorted(Path("/opt/team-dags").glob("*.py")):
         for dag in runpy.run_path(str(path)).values():
-            if isinstance(dag, DAG):
-                if dag.dag_id in dags:
-                    raise ValueError(f"Duplicate DAG {dag.dag_id}")
-                dags[dag.dag_id] = dag
+            if not isinstance(dag, DAG):
+                continue
+            if dag.dag_id in dags:
+                raise ValueError(f"Duplicate DAG {dag.dag_id}")
+            dags[dag.dag_id] = dag
+    return dags
 
+
+def load_dags():
+    dags = read_dags()
     training = dags["common_model_retraining"]
     for model in ("rec_model", "conversion_model"):
         for stage in ("gate", "prepare", "train", "compare", "register", "apply"):

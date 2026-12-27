@@ -1,5 +1,6 @@
 """Recreate only missing, versioned ConfigMaps from this application's deployment history."""
 from contextvars import ContextVar
+from typing import Callable, NamedTuple
 import base64
 import hashlib
 import json
@@ -84,6 +85,25 @@ BASELINE_DIGESTS = {
 }
 
 
+def synced_sources(app, rev, expected, sync, result):
+    pinned = (BASELINE_DIGESTS.get(app) if rev == BASELINE and expected['targetRevision'] == 'dev'
+              else None)
+    if pinned:
+        if sync.get('resources'):
+            return {}
+        if any(row.get('status') in ('SyncFailed', 'Pruned', 'PruneSkipped')
+               for row in result.get('resources') or []):
+            return {}
+        return {rev: pinned}
+    if not result.get('source'):
+        return {}
+    names = {row['name']: None for row in result.get('resources') or []
+             if row.get('kind') == 'ConfigMap' and not row.get('group')
+             and row.get('namespace') == 'default' and row.get('status') == 'Synced'
+             and not row.get('hookType') and eligible(app, row['name'])}
+    return {rev: names} if names else {}
+
+
 def recovery_sources(app, status, expected):
     """Newest first. None allows ordinary history, otherwise restrict names and hashes."""
     rows = status.get('history') or []
@@ -108,22 +128,7 @@ def recovery_sources(app, status, expected):
     sources = [item['source'] for item in (result, sync) if item.get('source')]
     if any(not source_ok(source, expected) for source in sources):
         return {}
-    pinned = (BASELINE_DIGESTS.get(app) if rev == BASELINE and expected['targetRevision'] == 'dev'
-              else None)
-    if pinned:
-        if sync.get('resources'):
-            return {}
-        if any(row.get('status') in ('SyncFailed', 'Pruned', 'PruneSkipped')
-               for row in result.get('resources') or []):
-            return {}
-        return {rev: pinned}
-    if not result.get('source'):
-        return {}
-    names = {row['name']: None for row in result.get('resources') or []
-             if row.get('kind') == 'ConfigMap' and not row.get('group')
-             and row.get('namespace') == 'default' and row.get('status') == 'Synced'
-             and not row.get('hookType') and eligible(app, row['name'])}
-    return {rev: names} if names else {}
+    return synced_sources(app, rev, expected, sync, result)
 
 
 def history(cd, app, plan, gitops):
@@ -186,6 +191,19 @@ def candidate(docs, name, request):
     return result
 
 
+def revision_maps(cd, app, rev, requests, allowed):
+    originals = {}
+    raw = cd.remote('argocd', 'app', 'manifests', app, '--revision', rev)
+    docs = [d for d in yaml.safe_load_all(raw) if d and d['metadata'].get('namespace', 'default') == 'default']
+    for name in sorted(requests):
+        obj = candidate(docs, name, requests[name])
+        if obj:
+            if allowed and allowed[name] and guard.fingerprint(obj)[1] != allowed[name]:
+                raise RuntimeError('ConfigMap baseline mismatch: ' + name)
+            originals[name] = (rev, obj)
+    return originals
+
+
 def resolve(cd, app, requests, revisions):
     originals = {}
     for rev, allowed in revisions.items():
@@ -194,14 +212,8 @@ def resolve(cd, app, requests, revisions):
             wanted &= allowed.keys()
         if not wanted:
             continue
-        raw = cd.remote('argocd', 'app', 'manifests', app, '--revision', rev)
-        docs = [d for d in yaml.safe_load_all(raw) if d and d['metadata'].get('namespace', 'default') == 'default']
-        for name in sorted(wanted):
-            obj = candidate(docs, name, requests[name])
-            if obj:
-                if allowed and allowed[name] and guard.fingerprint(obj)[1] != allowed[name]:
-                    raise RuntimeError('ConfigMap baseline mismatch: ' + name)
-                originals[name] = (rev, obj)
+        candidates = {name: requests[name] for name in wanted}
+        originals.update(revision_maps(cd, app, rev, candidates, allowed))
         if len(originals) == len(requests):
             break
     for name in sorted(requests.keys() - originals.keys()):
@@ -211,7 +223,14 @@ def resolve(cd, app, requests, revisions):
     return originals
 
 
-def restore(cd, app, revision, obj, *, plan, owner, gitops):
+class RecoveryContext(NamedTuple):
+    plan: dict
+    owner: str
+    gitops: bool
+
+
+def restore(cd, app, revision, obj, **options):
+    context = RecoveryContext(**options)
     name = obj['metadata']['name']
     expected = guard.fingerprint(obj)
     existing = guard.lookup(cd, [name], reject_deleting=True)
@@ -223,9 +242,9 @@ def restore(cd, app, revision, obj, *, plan, owner, gitops):
     cd.audit(app, 'configmap-create', configmap=name, revision=revision, sha256=expected[1])
     # Create-only. A competing create or uncertain response stops this attempt.
     if app in WEB:
-        base = plan['gitops_revision' if gitops else 'commit']
-        receipt = cd.remote('team5-configmap-recover', app, 'main' if gitops else 'dev',
-                            base, revision, owner, name, expected[1])
+        base = context.plan['gitops_revision' if context.gitops else 'commit']
+        receipt = cd.remote('team5-configmap-recover', app, 'main' if context.gitops else 'dev',
+                            base, revision, context.owner, name, expected[1])
         if receipt.strip() != 'restored ' + name:
             raise RuntimeError('ConfigMap recovery receipt mismatch')
     else:
@@ -252,6 +271,33 @@ def preflight(cd, folder, plan, *, authorize=None):
             RESTRICTED.reset(token)
 
 
+class LockedRecovery(NamedTuple):
+    plan: dict
+    owner: str
+    authorize: Callable[[], None] | None
+    scopes: tuple[str, ...]
+
+
+def restore_locked(cd, app, initial, identity, attempt):
+    plan, owner, authorize, scopes = attempt
+    gitops = authorize is not None
+    current = targets(cd, app)
+    if any(current.get(name) != req for name, req in initial.items()):
+        raise RuntimeError('ConfigMap references changed during lock acquisition')
+    # Resolve even if another writer created the object while we waited.
+    # restore() must compare that object's contents to the verified source.
+    originals = resolve(cd, app, initial, identity[2])
+    for name, (revision, obj) in originals.items():
+        if authorize:
+            authorize()
+        if not policy_checks.approved(plan) or history(cd, app, plan, gitops) != identity:
+            raise RuntimeError('ConfigMap recovery authorization or source changed')
+        if targets(cd, app).get(name) != initial[name]:
+            raise RuntimeError('ConfigMap recovery target changed')
+        cd.admission(owner, scopes)
+        restore(cd, app, revision, obj, plan=plan, owner=owner, gitops=gitops)
+
+
 def recover_app(cd, folder, plan, app, authorize):
     gitops = authorize is not None
     initial = missing(cd, app)
@@ -270,21 +316,8 @@ def recover_app(cd, folder, plan, app, authorize):
         raise policy_checks.Deferred('ConfigMap recovery lock busy') from exc
     try:
         cd.admission(owner, scopes)
-        current = targets(cd, app)
-        if any(current.get(name) != req for name, req in initial.items()):
-            raise RuntimeError('ConfigMap references changed during lock acquisition')
-        # Resolve even if another writer created the object while we waited.
-        # restore() must compare that object's contents to the verified source.
-        originals = resolve(cd, app, initial, identity[2])
-        for name, (revision, obj) in originals.items():
-            if authorize:
-                authorize()
-            if not policy_checks.approved(plan) or history(cd, app, plan, gitops) != identity:
-                raise RuntimeError('ConfigMap recovery authorization or source changed')
-            if targets(cd, app).get(name) != initial[name]:
-                raise RuntimeError('ConfigMap recovery target changed')
-            cd.admission(owner, scopes)
-            restore(cd, app, revision, obj, plan=plan, owner=owner, gitops=gitops)
+        attempt = LockedRecovery(plan, owner, authorize, scopes)
+        restore_locked(cd, app, initial, identity, attempt)
     except Exception as exc:
         cd.audit(app, 'configmap-recovery-failed', reason=type(exc).__name__)
         raise

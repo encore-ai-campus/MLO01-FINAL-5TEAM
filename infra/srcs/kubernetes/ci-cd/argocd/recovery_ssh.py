@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import sys
+from typing import NamedTuple
 
 import yaml
 
@@ -42,7 +43,18 @@ class Server:
         pass  # Jenkins records the verified receipt, never dump a manifest here.
 
 
-def restore(server, app, mode, base, rev, owner, name, digest):
+class RestoreRequest(NamedTuple):
+    app: str
+    mode: str
+    base: str
+    revision: str
+    owner: str
+    name: str
+    digest: str
+
+
+def restore(server, request):
+    app, mode, base, rev, owner, name, digest = request
     require(app in APPS and mode in ('dev', 'main') and recovery.eligible(app, name))
     require(all(re.fullmatch('[a-f0-9]{40}', s) for s in (base, rev)))
     require(re.fullmatch('[a-f0-9]{32}', owner) and re.fullmatch('[a-f0-9]{64}', digest))
@@ -98,32 +110,35 @@ def workload(item, kind):
     return result
 
 
+def dispatch_kube(server, op):
+    if len(op) == 6 and op[:5] == ['patch', 'configmap', lock.NAME, '--type=json', '-p']:
+        return change_lock(server, op[5])
+    require(op[:1] == ['get'] and op[-2:] == ['-o', 'json'])
+    query = op[1:-2]
+    if query == ['configmap', lock.NAME]:
+        return server.kube(*op)
+    if query[0] == 'configmap' and query[-1] == '--ignore-not-found':
+        require(len(query) > 2 and all(any(recovery.eligible(app, n) for app in APPS)
+                                       for n in query[1:-1]))
+        return server.kube(*op)
+    if query[0] == 'deployment':
+        require(len(query) == 2 and query[1] in APPS)
+    else:
+        require(query[0] in ('pods', 'replicasets') and len(query) == 3
+                and query[1] == '-l' and query[2] in {'app=' + a for a in APPS})
+    result = server.get(*query)
+    if query[0] == 'deployment':
+        return json.dumps(workload(result, query[0]))
+    return json.dumps(dict(items=[workload(item, query[0]) for item in result['items']]))
+
+
 def dispatch(server, command):
     require(0 < len(command) <= 8192)
     args = shlex.split(command)
     if args[:1] == ['team5-configmap-recover'] and len(args) == 8:
-        return restore(server, *args[1:])
+        return restore(server, RestoreRequest(*args[1:]))
     if args[:3] == ['kubectl', '-n', 'default']:
-        op = args[3:]
-        if len(op) == 6 and op[:5] == ['patch', 'configmap', lock.NAME, '--type=json', '-p']:
-            return change_lock(server, op[5])
-        require(op[:1] == ['get'] and op[-2:] == ['-o', 'json'])
-        query = op[1:-2]
-        if query == ['configmap', lock.NAME]:
-            return server.kube(*op)
-        if query[0] == 'configmap' and query[-1] == '--ignore-not-found':
-            require(len(query) > 2 and all(any(recovery.eligible(app, n) for app in APPS)
-                                           for n in query[1:-1]))
-            return server.kube(*op)
-        if query[0] == 'deployment':
-            require(len(query) == 2 and query[1] in APPS)
-        else:
-            require(query[0] in ('pods', 'replicasets') and len(query) == 3
-                    and query[1] == '-l' and query[2] in {'app=' + a for a in APPS})
-        result = server.get(*query)
-        if query[0] == 'deployment':
-            return json.dumps(workload(result, query[0]))
-        return json.dumps(dict(items=[workload(item, query[0]) for item in result['items']]))
+        return dispatch_kube(server, args[3:])
     require(len(args) >= 4 and args[:2] == ['argocd', 'app'] and args[3] in APPS)
     app = args[3]
     # Avoid Argo refresh writes on the restricted read-only account.
