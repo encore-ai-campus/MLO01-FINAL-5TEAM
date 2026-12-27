@@ -172,7 +172,7 @@ def fetch_gitops(action):
         return sha
 
 
-def gitops_plan(plan, checkout, carry=None):
+def checkout_revision(checkout):
     git = ['git', '-C', str(checkout)]
     revision = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip()
     if (not (checkout / '.git').is_dir() or checkout.is_symlink()
@@ -180,6 +180,11 @@ def gitops_plan(plan, checkout, carry=None):
             or subprocess.check_output(git + ['rev-parse', 'refs/remotes/origin/main'], text=True).strip() != revision
             or subprocess.check_output(git + ['status', '--porcelain'])):
         raise ValueError('Expected a clean GitOps main checkout')
+    return revision
+
+
+def gitops_plan(plan, checkout, carry=None):
+    revision = checkout_revision(checkout)
     apps = validate_cutover(checkout)
     targets = plan['cd_candidates']
     from detect_changes import K8S, load_rules, matches
@@ -307,7 +312,7 @@ def candidate(plan, receipts, publish):
     return result
 
 
-def task_release(result):
+def task_release(result, frozen=None):
     """Create an offline ConfigMap artifact only from the matching verified receipt."""
     image = result['images']['airflow-task']
     revision = result['commit']
@@ -315,11 +320,13 @@ def task_release(result):
             or not re.fullmatch(re.escape(f'{REPO}:airflow-task-sha-{revision[:7]}') + r'@sha256:[0-9a-f]{64}',
                                 image['image'])):
         raise ValueError('Invalid daily task image or target')
-    template = ROOT / 'infra/srcs/kubernetes/airflow/task/pod-template.yaml'
-    pod = template.read_text(encoding='utf8')
     if 'gitops_revision' in result:
-        import dag_bundle
-        pod = dag_bundle.daily_template(pod)
+        import pinned_inputs as inputs
+        pod = inputs.daily(inputs.read(OUT / 'inputs', frozen, inputs.DAILY,
+                                       result['gitops_revision']).decode())
+    else:
+        template = ROOT / 'infra/srcs/kubernetes/airflow/task/pod-template.yaml'
+        pod = template.read_text(encoding='utf8')
     if pod.count('__TASK_IMAGE__') != 1:
         raise ValueError('Expected one daily worker image')
     return {'apiVersion': 'v1', 'kind': 'ConfigMap',
@@ -390,7 +397,7 @@ def main():
         result = candidate(plan, receipts, args.publish)
         if 'airflow-task' in result['images']:
             (OUT / 'airflow-task-release.json').write_text(
-                json.dumps(task_release(result), indent=2) + '\n', encoding='utf8')
+                json.dumps(task_release(result, plan.get("inputs")), indent=2) + '\n', encoding='utf8')
         if result['images'] or result['manifests']:
             (OUT / 'candidate.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
 

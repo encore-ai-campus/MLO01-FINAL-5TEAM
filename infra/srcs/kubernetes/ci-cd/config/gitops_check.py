@@ -1,0 +1,186 @@
+"""Validate only rendered resources from the reviewed GitOps revision, without a cluster."""
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / 'dispatcher'))
+import ci
+import pinned_inputs as inputs
+import check
+import external_refs
+from check import require
+from versions import validate_images
+
+
+def local_inputs(path):
+    # Keep the plan agent offline even when main contains a remote Kustomize base.
+    require(not any(p.is_symlink() for p in path.rglob('*')), 'Redirected GitOps file')
+    for entry in path.rglob('kustomization.yaml'):
+        spec = check.read(entry)
+        require(set(spec) <= {'apiVersion', 'kind', 'resources', 'components',
+                              'configMapGenerator', 'replacements'}, 'Unreviewed Kustomize field')
+        files = list(spec.get('resources', []))
+        for generator in spec.get('configMapGenerator', []):
+            require(set(generator) <= {'name', 'options', 'literals', 'files'}, 'Unsafe generator')
+            files.extend(item.split('=', 1)[-1] for item in generator.get('files', []))
+        for directory in spec.get('components', []):
+            files.append(directory + '/kustomization.yaml')
+        for name in files:
+            item = entry.parent / name
+            require(re.fullmatch(r'[a-zA-Z0-9_./-]+', name) and item.resolve().is_relative_to(entry.parent)
+                    and item.resolve() == item and item.is_file(), 'Non-local Kustomize input')
+
+
+def inventory(root):
+    apps = ci.validate_cutover(root)
+    rules = check.read(root / 'migration/ownership/sources.yaml')
+    external = {n for names in rules['externalConfigMaps'].values() for n in names}
+    owners = {n: app for app, names in rules['configMaps'].items() for n in names}
+    require(len(owners) == sum(map(len, rules['configMaps'].values())) and not external & owners.keys(),
+            'Conflicting ConfigMap ownership')
+    require({p.relative_to(root).as_posix() for p in (root/'apps').iterdir() if p.is_dir()} == set(apps.values()),
+            'Unregistered GitOps directory')
+    seen, rendered, maps, pods, actual = set(), {}, {}, {}, {}
+    for app, directory in apps.items():
+        path = root / directory
+        local_inputs(path)
+        raw = subprocess.run(['kubectl', 'kustomize', str(path)], capture_output=True, check=True, timeout=45).stdout
+        docs = list(yaml.safe_load_all(raw))
+        require(docs, 'Empty app ' + app)
+        rendered[app] = docs
+        for obj in docs:
+            meta, kind = obj['metadata'], obj['kind']
+            name = meta['name']
+            require(meta.get('namespace', 'default') == 'default' and (kind, name) not in seen
+                    and kind not in ('Secret', 'List', 'Pod', 'Job', 'CronJob', 'SecretList'),
+                    'Unexpected or duplicate resource in ' + app)
+            seen.add((kind, name))
+            if kind == 'Deployment':
+                pods[name] = obj['spec']['template']['spec']
+            if kind == 'ConfigMap':
+                key = name if name in owners else re.sub(r'-[a-z0-9]{10}$', '', name)
+                require(owners.get(key) == app and key not in maps, 'Unexpected ConfigMap in ' + app)
+                actual[key] = name
+                maps[key] = obj.get('data', {})
+    require(owners.keys() == maps.keys(), 'Unresolved ConfigMaps')
+    # Same reference and Secret key contract as CD, without querying external objects.
+    external_refs.requirements(rendered, rules)
+    return pods, maps, actual, external
+
+
+def bindings(name, rule, pod, policy, maps, actual, external, streams):
+    container, = [c for c in pod['containers'] if c['name'] == rule['container']]
+    env = {e['name']: e for e in container.get('env', [])}
+    config = rule.setdefault('config', {})
+    if name in policy['web']:
+        runtime = name + '-runtime'
+        require(not any('configMapRef' in e for e in container.get('envFrom', [])), 'Unexpected web source')
+        rule['configFrom'] = []
+        for key in maps[runtime]:
+            entry = env.get(key, {})
+            ref = entry.get('valueFrom', {}).get('configMapKeyRef', {})
+            require(ref.get('name') == actual[runtime] and ref.get('key') == key and 'value' not in entry
+                    and (not ref.get('optional') or key == 'REC_FALLBACK_LIVE_RUN_ID'), 'Invalid web binding ' + key)
+            ref['name'] = runtime
+        check.public_values(maps[runtime], runtime)
+    if name in policy['directPipeline']:
+        for key in config.pop('pipeline-config'):
+            value = env.get(key, {}).get('value')
+            require(isinstance(value, str) and value.strip() and 'valueFrom' not in env[key],
+                    'Missing pipeline input ' + key)
+            check.public_values({key: value}, name)
+            if key.endswith('_STORAGE_FORMAT'):
+                require(value == 'compressed', 'Invalid storage format')
+            if key == 'KAFKA_BOOTSTRAP_SERVERS':
+                streams.setdefault('brokers', set()).add(value)
+    if name in policy['streams']:
+        run = env['RUN_ID']['valueFrom']['configMapKeyRef']['name']
+        require(run in external and run != check.RUN_MAP, 'Missing dedicated replay settings')
+        streams.setdefault('run', set()).add(run)
+        config[run] = config.pop(check.RUN_MAP)
+
+
+def validate(root):
+    pods, maps, actual, external = inventory(root)
+    require('airflow-training' in external, 'Missing external Airflow training contract')
+    # envFrom checks membership only. Live keys and values belong to external_refs at CD.
+    maps['airflow-training'] = {}
+    contract = check.read(HERE / 'contracts.yaml')
+    policy = contract['gitops']
+    streams = {}
+    release = maps['airflow-worker-release']
+    api, = [c for c in pods['backend']['containers'] if c['name'] == 'fastapi']
+    require(ci.model_pair({'ml': 'candidate'}, apps=root/'apps')['backend'] == api['image']
+            and ci.model_pair({'backend': 'candidate'}, apps=root/'apps')['ml'] == release['image'],
+            'Rendered API or training image differs from compatibility inputs')
+    sha = release['gitCommit']
+    require(re.fullmatch('[a-f0-9]{40}', sha) and maps['airflow-config']['ML_TRAINING_GIT_COMMIT'] == sha
+            and re.fullmatch(re.escape(ci.REPO + ':ml-train-sha-' + sha) + r'@sha256:[a-f0-9]{64}', release['image'])
+            and maps['airflow-control-config']['AIRFLOW__CORE__EXECUTOR'] == 'KubernetesExecutor',
+            'Invalid Airflow worker binding')
+    check.check_worker_bindings(check.read(root/'apps/airflow/components/airflow-ml/kustomization.yaml'))
+    worker = yaml.safe_load(maps[policy['executor']]['pod_template_file.yaml'])
+    require(worker['kind'] == 'Pod' and worker['metadata']['name'] == 'airflow-task-template'
+            and worker['spec']['containers'][0]['image'] == release['image'], 'Unbound ML image')
+    pods['airflow-task-template'] = worker['spec']
+    for name, cm in policy['jobs'].items():
+        job = yaml.safe_load(maps[cm]['job.yaml'])
+        require(job['kind'] == 'Job' and job['metadata'].get('name', job['metadata'].get('generateName', '').rstrip('-')) == name
+                and job['spec']['backoffLimit'] == 0,
+                'Invalid next Job')
+        pod = job['spec']['template']['spec']
+        require(pod['restartPolicy'] == 'Never' and all(c['image'] == maps[cm]['image']
+                for c in pod.get('initContainers', []) + pod['containers']), 'Job release mismatch')
+        pods[name] = pod
+    for group in contract['groups'].values():
+        for name, rule in group.items():
+            pod = deepcopy(pods.pop(name))
+            bindings(name, rule, pod, policy, maps, actual, external, streams)
+            check.check_pod(name, rule, pod, maps, contract['secrets'], gitops=True)
+            if name != 'airflow-task-template':
+                validate_images(name, pod, gitops=True)
+            if name in policy['web']:
+                check.check_app(name, maps[name + '-runtime'], pod, root=root/'apps')
+    require(all(len(streams[key]) == 1 for key in ('brokers', 'run')), 'Inconsistent stream inputs')
+    validate_images('cloudflared', pods.pop('cloudflared'))
+    validate_images('redis-consumer', pods.pop('redis-recovery-watcher'))
+    require(not pods, 'Unrecognized Deployment')
+    daily = inputs.daily((root/'apps'/policy['task']/inputs.DAILY).read_text(encoding='utf8'))
+    task = maps[policy['task']]
+    require(re.fullmatch(re.escape(ci.REPO) + r':airflow-task-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}', task['image'])
+            and yaml.safe_load(daily.replace('__TASK_IMAGE__', task['image'])) == yaml.safe_load(task['daily-task.yaml']),
+            'Daily projection mismatch')
+    return {inputs.DAILY: daily.encode(), inputs.NGINX: maps['frontend-nginx']['default.conf'].encode()}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--plan', type=Path)
+    args = parser.parse_args()
+    if args.plan:
+        plan = json.loads(args.plan.read_bytes())
+        revision = plan['gitops_revision']
+        require(ci.checkout_revision(args.root) == revision, 'GitOps checkout changed')
+    files = validate(args.root.resolve())
+    if args.plan:
+        require(ci.checkout_revision(args.root) == revision, 'GitOps changed during checks')
+        folder = args.plan.parent
+        plan['inputs'] = inputs.freeze(folder/'inputs', files, revision)
+        (folder/'nginx.sha256').write_text(plan['inputs']['hashes'][inputs.NGINX], encoding='ascii')
+        args.plan.write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
+    print('GitOps rendered contracts OK. External values require CD checks.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (yaml.YAMLError, KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit('GitOps inputs rejected: ' + (str(exc) if isinstance(exc, check.ConfigError) else type(exc).__name__))

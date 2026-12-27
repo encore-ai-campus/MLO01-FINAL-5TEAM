@@ -118,7 +118,7 @@ def workload(name, rule):
     return obj['spec']['template']['spec']
 
 
-def check_pod(name, rule, pod, maps, secrets):
+def check_pod(name, rule, pod, maps, secrets, *, gitops=False):
     containers = pod['containers']
     selected = [c for c in containers if c['name'] == rule['container']]
     require(len(selected) == 1, f"{name}: expected a single {rule['container']} container")
@@ -132,6 +132,11 @@ def check_pod(name, rule, pod, maps, secrets):
     for cm, keys in rule.get('config', {}).items():
         for key in keys:
             ref = env.get(key, {}).get('valueFrom', {}).get('configMapKeyRef', {})
+            if gitops and cm not in maps:
+                require(ref == {'name': cm, 'key': key} or ref == {'name': cm, 'key': key, 'optional': False},
+                        f'{name}: wrong external reference {cm}/{key}')
+                require('value' not in env[key], f'{name}: shadowed reference')
+                continue
             optional = cm == RUN_MAP and key in (OFFSET, RETENTION)
             require(ref.get('name') == cm and ref.get('key') == key and 'value' not in env[key]
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
@@ -141,6 +146,13 @@ def check_pod(name, rule, pod, maps, secrets):
         runtime = name + '-runtime'
         mode = 'SCREEN_BEHAVIOR_SCOPE' if name == 'frontend' else 'REC_FALLBACK_LIVE_RUN_ID'
         for key in ('REC_HOME_EXPLORATION_ENABLED', mode):
+            if gitops and key in env:
+                ref = env[key].get('valueFrom', {}).get('configMapKeyRef', {})
+                require('value' not in env[key] and ref.get('name') == runtime and ref.get('key') == key
+                        and (not ref.get('optional') or key == 'REC_FALLBACK_LIVE_RUN_ID')
+                        and (maps[runtime].get(key, '').strip() or ref.get('optional')),
+                        f'{name}: conflicting runtime binding {key}')
+                continue
             require(key not in env and maps[runtime].get(key, '').strip(),
                     f'{name}: {key} must come only from {runtime} via envFrom')
     for key, (secret, field) in rule.get('secretKeys', {}).items():
@@ -160,7 +172,11 @@ def check_pod(name, rule, pod, maps, secrets):
             direct = {item['name']: item for item in component.get('env', [])}
             require(not {'ML_REQUIRE_CUTOFF_MANIFESTS', 'ML_SHARED_QUALITY_CHECKER_ROOT'} & direct.keys(),
                     'Airflow: explicit env shadows training policy')
-            if name == 'airflow-task-template' and component['name'] == 'base':
+            if gitops and name == 'airflow-task-template' and component['name'] == 'base':
+                require(direct.get('ML_TRAINING_GIT_COMMIT') == {
+                    'name': 'ML_TRAINING_GIT_COMMIT', 'value': maps['airflow-worker-release']['gitCommit']
+                }, 'Airflow: rendered commit differs from release')
+            elif name == 'airflow-task-template' and component['name'] == 'base':
                 require(direct.get('ML_TRAINING_GIT_COMMIT') == {'name': 'ML_TRAINING_GIT_COMMIT', 'value': ''},
                         'Airflow: use the release commit in the worker template')
             else:
@@ -178,7 +194,8 @@ def check_pod(name, rule, pod, maps, secrets):
                 f'{name}: missing read-only mount for {secret}')
 
 
-def check_app(name, values, pod):
+def check_app(name, values, pod, *, root=None):
+    root = root or K8S
     errors = web_policy.mode_errors(name, values)
     require(not errors, f"{name}: invalid web settings ({', '.join(errors)})")
     if name == 'frontend':
@@ -186,7 +203,7 @@ def check_app(name, values, pod):
         return
     require(values['CONVERSION_BUNDLE_REFRESH_SECONDS'].isdecimal()
             and int(values['CONVERSION_BUNDLE_REFRESH_SECONDS']) > 0, 'invalid conversion refresh interval')
-    selector = read(K8S / 'backend/ranking-selection.yaml')
+    selector = read(root / 'backend/ranking-selection.yaml')
     volume, = [v for v in pod['volumes'] if v['name'] == 'ranking-selection']
     mount, = [m for c in pod['containers'] if c['name'] == 'fastapi'
               for m in c['volumeMounts'] if m['name'] == 'ranking-selection']
@@ -194,7 +211,7 @@ def check_app(name, values, pod):
     require(mount.get('readOnly') and values['REC_RANKING_SELECTION_FILE'] ==
             mount['mountPath'] + '/serving-selection.json', 'legacy selection mount')
     require(volume['configMap']['name'] == selector['metadata']['name']
-            and 'ranking-selection.yaml' in read(K8S / 'backend/kustomization.yaml')['resources'],
+            and 'ranking-selection.yaml' in read(root / 'backend/kustomization.yaml')['resources'],
             'legacy selection ConfigMap')
     content = base64.b64decode(selector['binaryData']['serving-selection.json'], validate=True)
     require(hashlib.sha256(content).hexdigest() == expected, 'legacy selection SHA-256 mismatch')

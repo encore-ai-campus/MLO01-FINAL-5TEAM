@@ -23,7 +23,7 @@ ROLES = {
 }
 
 
-def validate_images(name, pod):
+def validate_images(name, pod, *, gitops=False):
     """Check every container, including copy-static, migrate, and day-close init steps."""
     if name == 'airflow-task-template':
         # Kustomize must fill this from the separately checked release.
@@ -37,7 +37,11 @@ def validate_images(name, pod):
     for container, image in refs.items():
         role = 'api' if (name, container) == ('redis-consumer', 'provide-prometheus-client') else ROLES[name]
         prefix = re.escape(REGISTRY + ':' + role) + r'-(?:sha-[0-9a-f]{7}|v[0-9]+)'
-        if name == 'conversion-request-worker':
+        if gitops and name == 'spark-decision':
+            if image == 'seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8':
+                continue
+            prefix = re.escape(REGISTRY + ':spark-decision-sha-') + r'[0-9a-f]{7}'
+        elif name == 'conversion-request-worker':
             # Only the audited transition image may use a non-CI tag.
             if image == 'seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6':
                 continue

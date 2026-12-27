@@ -12,6 +12,15 @@ secrets:
   mlflow-env: [MLFLOW_BACKEND_STORE_URI, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
   fallback-publisher: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
 
+# Rendered GitOps workloads use these ownership overrides, never the legacy file paths.
+gitops:
+  jobs: {event-replay: replay-template, day-close: day-close-template}
+  directPipeline: [redis-consumer, conversion-request-worker, delta-loader, spark-decision]
+  streams: [redis-consumer, delta-loader, spark-decision]
+  task: airflow-task-release
+  executor: airflow-executor
+  web: [frontend, backend]
+
 groups:
   frontend:
     frontend:
