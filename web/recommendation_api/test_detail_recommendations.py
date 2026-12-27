@@ -74,8 +74,16 @@ class DetailRecommendationTests(unittest.IsolatedAsyncioTestCase):
             detail, 'read_neighbors_async', AsyncMock(return_value={10: [(13, .9), (11, .8)]})))
         self.catalog = self.enterContext(patch.object(
             detail, '_catalog', AsyncMock(return_value={pid: catalog_card(pid) for pid in range(10, 17)})))
-        self.recovery = self.enterContext(patch.object(
-            detail, 'check_redis_recovery_ready', AsyncMock(return_value='redis-a')))
+        self.recovery = AsyncMock(return_value='redis-a')
+
+        async def verified(store, keys, *, replay_run_id):
+            identity = await self.recovery()
+            async with store.pipeline(transaction=True) as pipe:
+                for key in keys:
+                    pipe.hgetall(key)
+                return identity, await pipe.execute()
+
+        self.enterContext(patch.object(detail, 'read_verified_hashes', verified))
         self.enterContext(patch.object(main, 'internal_token', b'fixture-token'))
         self.enterContext(patch.dict(os.environ, {'REC_REQUEST_TIMEOUT_S': '2', 'REC_RELATION_CACHE_TTL_S': '0'}))
 
