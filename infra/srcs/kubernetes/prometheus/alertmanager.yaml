@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: obs273-alertmanager
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app: obs273-alertmanager
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: obs273-alertmanager
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --config.file=/etc/obs273/alertmanager.yml
+        - --storage.path=/alertmanager
+        - --cluster.listen-address=
+        image: prom/alertmanager:v0.32.1@sha256:51a825c2a40acc3e338fdd00d622e01ec090f72be2b3ea46be0839cd47a4d286
+        imagePullPolicy: IfNotPresent
+        name: obs273-alertmanager
+        ports:
+        - containerPort: 9093
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /-/ready
+            port: 9093
+            scheme: HTTP
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - mountPath: /etc/obs273
+          name: config
+          readOnly: true
+        - mountPath: /run/secrets/discord
+          name: discord
+          readOnly: true
+        - mountPath: /alertmanager
+          name: data
+      dnsConfig:
+        nameservers:
+        - 1.1.1.1
+        - 8.8.8.8
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: obs273-alertmanager
+        name: config
+      - emptyDir: {}
+        name: data
+      - name: discord
+        secret:
+          defaultMode: 420
+          secretName: team5-discord-webhook
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs273-alertmanager
+  namespace: kube-system
+spec:
+  ports:
+  - name: http
+    port: 9093
+    protocol: TCP
+    targetPort: 9093
+  selector:
+    app: obs273-alertmanager
