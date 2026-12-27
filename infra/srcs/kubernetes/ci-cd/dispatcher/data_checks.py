@@ -7,6 +7,7 @@ import unittest
 
 
 OFFLINE = (
+    'test_aws_integration_trace',
     'test_bandit_counts',
     'test_benchmark_audit',
     'test_bronze_feedback_integration.SelectedTables',

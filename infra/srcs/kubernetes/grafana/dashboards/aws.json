@@ -6,9 +6,9 @@
     "on-premises"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "editable": false,
-  "timezone": "browser",
+  "timezone": "Asia/Seoul",
   "refresh": "10s",
   "time": {
     "from": "now-30m",
@@ -31,7 +31,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(up{job=\"aws-vm\"}) or vector(0)",
+          "expr": "sum(up{job=\"aws-vm\"})",
           "legendFormat": "정상 수집",
           "datasource": {
             "type": "prometheus",
@@ -43,7 +43,7 @@
         },
         {
           "refId": "B",
-          "expr": "count(up{job=\"aws-vm\"}) or vector(0)",
+          "expr": "count(up{job=\"aws-vm\"})",
           "legendFormat": "등록 대상",
           "datasource": {
             "type": "prometheus",
@@ -194,11 +194,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "id": 1
@@ -219,7 +219,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up{job=\"aws-vm\"}) or vector(0)",
+          "expr": "count(up{job=\"aws-vm\"})",
           "legendFormat": "수집 대상",
           "datasource": {
             "type": "prometheus",
@@ -326,14 +326,14 @@
           "fields": ""
         },
         "orientation": "vertical",
-        "textMode": "value_and_name",
+        "textMode": "value",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 32
         }
       },
       "id": 2
@@ -430,7 +430,7 @@
           "links": [
             {
               "title": "서버 상세",
-              "url": "/d/team5-infra-vm-detail?from=now-30m&to=now&refresh=10s&var-job=aws-vm&var-host=${host:percentencode}",
+              "url": "/d/team5-infra-vm-detail?from=${__from}&to=${__to}&var-job=aws-vm&var-host=${host:percentencode}",
               "oneClick": true
             }
           ]
@@ -503,11 +503,11 @@
         "textMode": "value_and_name",
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "auto",
+        "justifyMode": "center",
         "wideLayout": true,
         "text": {
-          "titleSize": 14,
-          "valueSize": 24
+          "titleSize": 13,
+          "valueSize": 22
         }
       },
       "repeat": "host",
@@ -543,9 +543,12 @@
   },
   "links": [
     {
-      "title": "상위 화면",
-      "url": "/d/team5-infra-overview?from=now-30m&to=now&refresh=10s",
-      "type": "link"
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": true,
+      "targetBlank": false,
+      "includeVars": false
     }
   ]
 }

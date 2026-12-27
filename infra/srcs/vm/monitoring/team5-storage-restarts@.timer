@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Team5 storage service restart counters
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=20s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

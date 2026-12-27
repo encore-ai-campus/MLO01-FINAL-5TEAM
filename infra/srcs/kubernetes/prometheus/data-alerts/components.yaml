@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-alerts
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: data-alerts}
+  template:
+    metadata:
+      labels: {app: data-alerts}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: data-alerts
+          image: python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-B", "-u", "/policy/dispatch.py"]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 96Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: policy, mountPath: /policy, readOnly: true}
+            - {name: reports, mountPath: /reports, subPath: day-close, readOnly: true}
+            - {name: published, mountPath: /published, readOnly: true}
+      volumes:
+        - name: policy
+          configMap: {name: data-alerts-policy}
+        - name: reports
+          persistentVolumeClaim: {claimName: delta-state, readOnly: true}
+        - name: published
+          configMap: {name: data-alerts-published}
+---
+# Runtime event is set by the publisher. Do not overwrite an active event on apply.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-alerts-published
+  namespace: default

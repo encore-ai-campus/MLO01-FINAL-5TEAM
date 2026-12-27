@@ -1,0 +1,13 @@
+[Unit]
+Description=Team5 storage service restart counters
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/team5-storage-restarts.py %i.service
+RuntimeDirectory=team5-storage-restarts
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=15s
