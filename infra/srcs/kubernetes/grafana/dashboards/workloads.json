@@ -63,7 +63,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count by (namespace, workload) (team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "expr": "count by (namespace, workload) (team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
           "instant": true,
           "range": false,
           "legendFormat": "{{namespace}} / {{workload}}",
@@ -123,7 +123,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace, workload) (team5:pod_container_cpu:cores{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "expr": "sum by (namespace, workload) (team5:pod_container_cpu:cores{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
           "instant": true,
           "range": false,
           "legendFormat": "{{namespace}} / {{workload}}",
@@ -183,7 +183,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace, workload) (team5:pod_container_memory:bytes{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"})",
+          "expr": "sum by (namespace, workload) (team5:pod_container_memory:bytes{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"})",
           "instant": true,
           "range": false,
           "legendFormat": "{{namespace}} / {{workload}}",
@@ -243,7 +243,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(kube_pod_status_phase{job=\"pod-metadata\"} == 1) * on (namespace, pod) group_left(workload) team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\"}",
+          "expr": "(kube_pod_status_phase{job=\"pod-metadata\"} == 1) * on (namespace, pod) group_left(workload) team5:pod_workload:info{namespace=~\"${namespace:regex}\",workload=~\"${workload:regex}\",pod=~\"${pod:regex}\"}",
           "instant": true,
           "range": false,
           "legendFormat": "{{namespace}} / {{pod}} · {{phase}}",
