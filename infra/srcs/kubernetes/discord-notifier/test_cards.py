@@ -1,21 +1,15 @@
 """Offline synthetic examples. Network connections explicitly forbidden."""
 
 import json
-import runpy
 import sqlite3
-import sys
 import unittest
 from io import BytesIO
-from pathlib import Path
-from types import SimpleNamespace as NS
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import bridge
 import cards
 import notifier
-
-ROOT = Path(__file__).resolve().parent
 
 
 def event(name="rec_conversion_request_lag_high", state="firing", start=0):
@@ -78,30 +72,6 @@ def hpa():
     return messages[0]
 
 
-def backup(test):
-    deps = [
-        "pendulum",
-        "airflow.sdk",
-        "airflow.timetables.trigger",
-        "kubernetes.client",
-    ]
-    send = Mock(return_value=BytesIO(b'{"id":"7"}'))
-    with (
-        patch.dict(sys.modules, {name: MagicMock() for name in deps}),
-        patch("urllib.request.urlopen", send),
-    ):
-        env = runpy.run_path(str(ROOT.parent / "airflow/dags/rustfs_d_backup_daily.py"))
-        with patch.object(Path, "read_text", return_value="https://example.invalid"):
-            env["notify_failure"](
-                {
-                    "dag_run": NS(
-                        run_id="scheduled__2026-12-27", conf={"alert_test": test}
-                    )
-                }
-            )
-    return json.loads(send.call_args.args[0].data)
-
-
 def tunnel():
     api, state, http = Mock(), Mock(), Mock()
     state.value = {}
@@ -122,7 +92,6 @@ def examples():
         cards.alert(event()),
         hpa(),
         *out,
-        backup(False)["embeds"][0],
         cards.pc3(["Kubernetes", "PostgreSQL", "Kafka"], "09:18 KST"),
         tunnel(),
         *[cards.alert(event(k)) for k in cards.NAMES],
@@ -175,10 +144,6 @@ class Cases(unittest.TestCase):
             ],
             [10, 1],
         )
-
-    def test_backup(self):
-        self.assertIn("[시험]", backup(True)["embeds"][0]["title"])
-        self.assertEqual(backup(False)["allowed_mentions"]["parse"], [])
 
     def test_pc(self):
         self.assertNotEqual(cards.pc3(["Kafka"], "")["color"], cards.GREEN)

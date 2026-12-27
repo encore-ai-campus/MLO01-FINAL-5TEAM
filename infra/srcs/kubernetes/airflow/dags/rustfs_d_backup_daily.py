@@ -20,16 +20,16 @@ IMAGE = "seonghyeonjo2/final-project:airflow-backup-ssh-v1@sha256:415e7240ed2ed8
 
 def notify_failure(context):
     run = context["dag_run"]
-    test = (run.conf or {}).get("alert_test") is True
-    run_id = str(run.run_id).replace("`", "")[:240]
-    embed = {
-        "title": ("[시험] " if test else "") + "RustFS · 백업 또는 검증 실패",
-        "description": f"DESKTOP-TTAAHQ4 · D드라이브 · `backup_and_verify` 로그 확인\n`{run_id}`",
-        "color": 0x9865EF if test else 0xED4245,
-    }
+    prefix = "[테스트] " if (run.conf or {}).get("alert_test") is True else ""
+    content = (
+        f"{prefix}🔴 **[백업] RustFS → D드라이브 백업·검증 실패**\n"
+        f"대상 · `DESKTOP-TTAAHQ4` / `{DAG_ID}`\n"
+        f"실행 · `{run.run_id}`\n"
+        "확인 · Airflow `backup_and_verify` 로그에서 SSH 종료 코드와 검증 결과를 확인하세요."
+    )
     url = Path("/run/backup-discord/url").read_text().strip()
     request = Request(url + "?wait=true", data=json.dumps({
-        "username": "Airflow 백업", "embeds": [embed], "allowed_mentions": {"parse": []},
+        "username": "Airflow 백업", "content": content, "allowed_mentions": {"parse": []},
     }).encode(), headers={"Content-Type": "application/json", "User-Agent": "team5-airflow/1.0"})
     try:
         with urlopen(request, timeout=15) as response:
