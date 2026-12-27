@@ -23,6 +23,17 @@ data:
           group_wait: 5s
           group_interval: 5m
           repeat_interval: 4h
+        - receiver: discord
+          matchers:
+            - 'alertname="PurchaseQualityDrop"'
+            - 'origin="purchase-monitor"'
+            - 'job="purchase-performance"'
+            - 'scope="shared-test"'
+            - 'test="true"'
+          group_by: [alertname, run_id, model_version, window_start]
+          group_wait: 10s
+          group_interval: 15s
+          repeat_interval: 4h
     receivers:
       - name: discard
       - name: discord

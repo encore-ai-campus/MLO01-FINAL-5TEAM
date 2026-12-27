@@ -8,6 +8,7 @@ resources:
   - alertmanager.yaml
   - ../discord-notifier/embed
   - redis-lag.yaml
+  - purchase
 configMapGenerator:
   - name: obs273-redis-lag
     namespace: default

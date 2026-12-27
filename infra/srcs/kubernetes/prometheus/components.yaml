@@ -65,6 +65,7 @@ data:
     rule_files:
       - /etc/prometheus/workload-rules.yml
       - /etc/prometheus/conversion-request-alerts.yml
+      - /etc/prometheus/purchase-alerts.yml
     alerting:
       alertmanagers:
         - static_configs:
@@ -200,6 +201,13 @@ data:
           - *kafka-01
           - *kafka-02
           - *kafka-03
+      # Historical #242 replay window. Keep this separate from live model scores.
+      - job_name: purchase-performance
+        scrape_interval: 15s
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['purchase-exporter.default.svc:9112']
+            labels: {scope: shared-test}
   conversion-request-alerts.yml: |
     groups:
       - name: rec_conversion_request
@@ -273,6 +281,32 @@ data:
               threshold: '대기 60초 초과 또는 밀림이 있고 3분간 커밋 불변 · 1분 지속'
               summary: '예측 요청 처리 작업의 한 파티션이 멈춰 있습니다.'
               description: '특정 파티션의 가장 오래된 대기 요청이 60초를 넘었거나 소비 밀림이 남은 상태에서 완료 위치가 3분 동안 변하지 않았습니다. 재시도 중인 앞 요청과 파티션 상태를 확인하십시오.'
+  purchase-alerts.yml: |
+    groups:
+      - name: purchase
+        interval: 15s
+        rules:
+          - alert: PurchaseQualityDrop
+            expr: >-
+              ((team5_purchase_average_precision{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} <= 0.09363704354011415)
+              or (team5_purchase_brier{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} >= 0.10724742616266172))
+              and (team5_purchase_scored_visits{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} >= 10)
+              and (team5_purchase_eligible{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_average_precision{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_brier{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_scored_visits{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_eligible{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+            for: 1m
+            labels:
+              scope: shared-test
+              severity: warning
+              origin: purchase-monitor
+              test: "true"
+            annotations:
+              summary: 구매 성능 저하 시험
+              description: >-
+                {{ $labels.run_id }} · {{ $labels.model_version }} · {{ $labels.window_start }} ·
+                AP ≤ 0.093637 또는 Brier ≥ 0.107247, 확정 방문 10 이상, 1분 지속
   workload-rules.yml: |
     groups:
       - name: onprem-monitoring
