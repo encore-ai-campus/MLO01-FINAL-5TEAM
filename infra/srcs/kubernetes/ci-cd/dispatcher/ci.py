@@ -67,7 +67,7 @@ def reuse_receipts(plan, carry):
     return result
 
 
-def prepare(repo, base, head, full=False, carry=None, unpublished=None):
+def prepare(repo, base, head, full=False, carry=None, unpublished=None, *, gitops_root=None):
     from detect_changes import detect, load_rules
     if not re.fullmatch('[a-f0-9]{40}', head) or (base and not re.fullmatch('[a-f0-9]{40}', base)):
         raise ValueError('Use the full checkout and previous successful commit IDs')
@@ -85,7 +85,10 @@ def prepare(repo, base, head, full=False, carry=None, unpublished=None):
             images.setdefault(item['role'], set()).add(target)
         requested = dict(images={role: sorted(names) for role, names in images.items()},
                          manifests=(carry or {}).get('manifests', []))
-    plan = detect(repo, base or None, head, rules, full=full, carry=requested)
+    if gitops_root:
+        checkout_revision(gitops_root)
+    registered = validate_cutover(gitops_root) if gitops_root else None
+    plan = detect(repo, base or None, head, rules, full=full, carry=requested, gitops_apps=registered)
     if unpublished:
         plan['resumed_publications'] = unpublished
     plan['full'] = full
@@ -366,7 +369,7 @@ def main():
             import success
             success.require_mount()
             unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
-        plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished)
+        plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished, gitops_root=args.gitops_root)
         reused = plan.get('reused', {})
         apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
         plan['model_pair'] = model_pair(plan['tags'], apps=apps)

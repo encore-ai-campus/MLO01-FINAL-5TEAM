@@ -8,7 +8,18 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 
 
+import detect_changes
+
+
 class PinnedInputs(unittest.TestCase):
+    def test_optional_feedback_uses_registered_app(self):
+        rules = detect_changes.load_rules()
+        args = (['data-pipeline/data06/feedback.py'], rules)
+        result = detect_changes.plan(*args, present=set(), gitops_apps={'feedback-bronze-1216': 'apps/feedback'})
+        self.assertIn('feedback-bronze-1216', result['cd_candidates']['images']['spark-stream'])
+        with self.assertRaisesRegex(ValueError, 'Unregistered GitOps target'):
+            detect_changes.plan(*args, present={'infra/srcs/kubernetes/feedback/deployment.yaml'}, gitops_apps={})
+
     def test_template_rejects_other_source(self):
         import pinned_inputs
         with self.assertRaises(ValueError):

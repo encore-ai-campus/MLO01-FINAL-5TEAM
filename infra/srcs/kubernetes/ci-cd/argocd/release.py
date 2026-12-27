@@ -92,6 +92,8 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
             or not re.fullmatch('[a-f0-9]{40}', sha) or profile not in ('spark', 'spark-nov-full', 'operator')):
         raise ValueError('invalid candidate schema, commit or Spark profile')
     rules = load_rules()
+    if 'gitops_revision' in candidate:
+        feedback = True
     roles = {v['image']: v for v in rules['pipelines'].values()}
     selected = {}
     if redeploy:
@@ -302,7 +304,7 @@ def main():
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if candidate['commit'] != sha:
         raise ValueError('candidate and CD checkout differ')
-    feedback = subprocess.check_output(
+    feedback = 'gitops_revision' in candidate or subprocess.check_output(
         ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
     plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,
                               streams=os.environ.get('CD_STREAM_ENABLED') == 'true'))

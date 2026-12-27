@@ -67,7 +67,7 @@ def matches(path, patterns):
     return False
 
 
-def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None):
+def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None, gitops_apps=None):
     pipelines = rules["pipelines"]
     checks, builds, manifests = set(), set(), set()
     ignored, unmapped = [], []
@@ -77,6 +77,13 @@ def plan(paths, rules, *, bootstrap=False, full=False, present=None, carry=None)
     missing = {target for spec in pipelines.values()
                for target, file in spec.get("optional_targets", {}).items()
                if K8S + file not in present}
+
+    if gitops_apps is not None:
+        for spec in pipelines.values():
+            for target, file in spec.get("optional_targets", {}).items():
+                if gitops_apps.get(target) != "apps/" + PurePosixPath(file).parent.as_posix():
+                    raise ValueError("Unregistered GitOps target: " + target)
+                missing.discard(target)
 
     def targets(job):
         spec = pipelines[job]
@@ -160,7 +167,7 @@ def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo)
 
 
-def detect(repo, base, head, rules, *, full=False, carry=None):
+def detect(repo, base, head, rules, *, full=False, carry=None, gitops_apps=None):
     def resolve(revision):
         return git(repo, "rev-parse", "--verify", "--end-of-options",
                    revision + "^{commit}").decode("ascii").strip()
@@ -177,10 +184,11 @@ def detect(repo, base, head, rules, *, full=False, carry=None):
     optional = {K8S + file for spec in rules["pipelines"].values()
                 for file in spec.get("optional_targets", {}).values()}
     present = set()
-    if optional:
+    if optional and gitops_apps is None:
         entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", *sorted(optional))
         present = {item.decode("utf-8") for item in entries.split(b"\0") if item}
-    result = plan(paths, rules, bootstrap=previous is None, full=full, present=present, carry=carry)
+    result = plan(paths, rules, bootstrap=previous is None, full=full, present=present, carry=carry,
+                  gitops_apps=gitops_apps)
     if carry and carry["manifests"]:
         entries = git(repo, "ls-tree", "-r", "--name-only", "-z", current, "--", K8S)
         files = [item.decode("utf-8") for item in entries.split(b"\0") if item]
