@@ -26,7 +26,7 @@
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 5
+        "h": 4
       },
       "targets": [
         {
@@ -183,6 +183,515 @@
       "id": 1
     },
     {
+      "id": 10,
+      "type": "stat",
+      "title": "실행 중",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (namespace,pod,node,phase) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=\"Running\"} == 1))) or (0 * count((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 26
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "대기 · 단계 미확인",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 4,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (namespace,pod,node,phase) (((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=~\"Pending|Unknown\"} == 1)) or on(namespace,pod,uid) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) unless on(namespace,pod,uid) (kube_pod_status_phase{job=\"pod-metadata\"} == 1)))) or (0 * count((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              },
+              {
+                "value": 1,
+                "color": "orange"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 26
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "실패 이력",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (namespace,pod,node,phase) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=\"Failed\"} == 1))) or (0 * count((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 26
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "완료 이력",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 4,
+        "w": 6,
+        "h": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (namespace,pod,node,phase) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=\"Succeeded\"} == 1))) or (0 * count((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})))",
+          "format": "time_series",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "text": {
+          "valueSize": 26
+        }
+      }
+    },
+    {
+      "type": "table",
+      "id": 4,
+      "title": "현재 파드  ·  이름을 눌러 상세 보기",
+      "description": "조회 종료 시점에 Kubernetes에 남아 있는 파드 기준입니다. 실행 단계는 Ready 여부와 다릅니다. CPU는 2분 평균 밀리코어입니다. 비어 있는 값은 미수집입니다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (namespace,pod,node,phase) (((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase!~\"Failed|Succeeded\"} == 1)) or on(namespace,pod,uid) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) unless on(namespace,pod,uid) (kube_pod_status_phase{job=\"pod-metadata\"} == 1)))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "1000 * sum by(namespace,pod) (team5:pod_container_cpu:cores) and on(namespace,pod) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) unless on(namespace,pod,uid) (kube_pod_status_phase{job=\"pod-metadata\",phase=~\"Failed|Succeeded\"} == 1))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum by(namespace,pod) (team5:pod_container_memory:bytes) and on(namespace,pod) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) unless on(namespace,pod,uid) (kube_pod_status_phase{job=\"pod-metadata\",phase=~\"Failed|Succeeded\"} == 1))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "Value #A": true,
+              "node": true
+            },
+            "indexByName": {
+              "namespace": 0,
+              "pod": 1,
+              "node": 2,
+              "phase": 3,
+              "Value #B": 4,
+              "Value #C": 5
+            },
+            "renameByName": {
+              "namespace": "네임스페이스",
+              "pod": "파드",
+              "node": "노드",
+              "phase": "단계",
+              "Value #B": "CPU (m)",
+              "Value #C": "메모리"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "미수집",
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "파드"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "파드 상세",
+                    "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__data.fields[\"네임스페이스\"]}&var-pod=${__value.raw}",
+                    "oneClick": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "단계"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Running": {
+                        "text": "실행 중",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "Failed": {
+                        "text": "실패",
+                        "color": "red",
+                        "index": 1
+                      },
+                      "Succeeded": {
+                        "text": "완료",
+                        "color": "blue",
+                        "index": 2
+                      },
+                      "Pending": {
+                        "text": "대기",
+                        "color": "orange",
+                        "index": 3
+                      },
+                      "Unknown": {
+                        "text": "확인 불가",
+                        "color": "gray",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "네임스페이스"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "노드"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "서버 상세",
+                    "url": "/d/team5-infra-vm-detail?from=${__from}&to=${__to}&var-job=onprem-vm&var-host=${__value.raw}",
+                    "oneClick": true
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU (m)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "메모리"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "단계",
+            "desc": false
+          },
+          {
+            "displayName": "네임스페이스",
+            "desc": false
+          },
+          {
+            "displayName": "파드",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
       "type": "timeseries",
       "title": "CPU 사용률",
       "datasource": {
@@ -191,7 +700,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 19,
         "w": 12,
         "h": 6
       },
@@ -251,7 +760,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 5,
+        "y": 19,
         "w": 12,
         "h": 6
       },
@@ -303,244 +812,414 @@
       "id": 3
     },
     {
-      "id": 4,
-      "type": "table",
-      "title": "${host} · Kubernetes 파드  /  이름을 눌러 상세 보기",
-      "description": "선택한 Kubernetes 노드에 배치된 파드입니다. 실행 단계는 Ready 여부와 다릅니다. CPU는 최근 2분 평균 밀리코어, 메모리는 작업 집합입니다. 일반 VM과 AWS는 대상에서 제외하며 미수집 값은 0으로 환산하지 않습니다.",
+      "type": "row",
+      "title": "실패 이력  ·  Failed",
+      "id": 30,
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 25,
         "w": 24,
-        "h": 15
+        "h": 1
       },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
+      "collapsed": true,
+      "panels": [
         {
-          "refId": "A",
-          "expr": "label_replace(max by (namespace,pod,phase) (((max by (namespace,pod,uid) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\"} == 1)) or on(namespace,pod,uid) (max by (namespace,pod,uid) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})), \"phase\", \"1 Running\", \"phase\", \"Running\")",
-          "format": "table",
-          "instant": true,
-          "range": false,
+          "type": "table",
+          "id": 40,
+          "title": "실패한 파드",
+          "description": "조회 종료 시점에 Kubernetes에 남아 있는 파드 기준입니다. 실행 단계는 Ready 여부와 다릅니다. CPU는 2분 평균 밀리코어입니다. 비어 있는 값은 미수집입니다.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
-          }
-        },
-        {
-          "refId": "B",
-          "expr": "1000 * (sum by (namespace,pod) (team5:pod_container_cpu:cores) and on(namespace,pod) (max by (namespace,pod,uid) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}))",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        },
-        {
-          "refId": "C",
-          "expr": "sum by (namespace,pod) (team5:pod_container_memory:bytes) and on(namespace,pod) (max by (namespace,pod,uid) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"})",
-          "format": "table",
-          "instant": true,
-          "range": false,
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        }
-      ],
-      "transformations": [
-        {
-          "id": "merge",
-          "options": {}
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "Value #A": true,
-              "Value": true
-            },
-            "indexByName": {
-              "namespace": 0,
-              "pod": 1,
-              "phase": 2,
-              "Value #B": 3,
-              "Value #C": 4
-            },
-            "renameByName": {
-              "namespace": "네임스페이스",
-              "pod": "파드",
-              "phase": "단계",
-              "Value #B": "CPU",
-              "Value #C": "메모리"
-            }
-          }
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "미수집",
-          "custom": {
-            "align": "auto",
-            "filterable": true,
-            "cellOptions": {
-              "type": "auto"
-            }
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "파드"
-            },
-            "properties": [
-              {
-                "id": "links",
-                "value": [
-                  {
-                    "title": "파드와 컨테이너 상세",
-                    "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__data.fields[\"네임스페이스\"]}&var-pod=${__value.raw}",
-                    "oneClick": true
-                  }
-                ]
-              }
-            ]
           },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "단계"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "Pending": {
-                        "text": "대기",
-                        "color": "orange",
-                        "index": 1
-                      },
-                      "Failed": {
-                        "text": "실패",
-                        "color": "red",
-                        "index": 2
-                      },
-                      "Unknown": {
-                        "text": "확인 불가",
-                        "color": "yellow",
-                        "index": 3
-                      },
-                      "Succeeded": {
-                        "text": "완료",
-                        "color": "blue",
-                        "index": 4
-                      },
-                      "1 Running": {
-                        "text": "실행 중",
-                        "color": "green",
-                        "index": 0
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
+          "gridPos": {
+            "x": 0,
+            "y": 26,
+            "w": 24,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by (namespace,pod,node,phase) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=\"Failed\"} == 1))",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              }
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true,
+                  "Value #A": true,
+                  "node": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "pod": 1,
+                  "node": 2,
+                  "phase": 3
+                },
+                "renameByName": {
+                  "namespace": "네임스페이스",
+                  "pod": "파드",
+                  "node": "노드",
+                  "phase": "단계"
                 }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "custom": {
+                "align": "auto",
+                "filterable": true,
+                "cellOptions": {
+                  "type": "auto"
+                }
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "파드"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "파드 상세",
+                        "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__data.fields[\"네임스페이스\"]}&var-pod=${__value.raw}",
+                        "oneClick": true
+                      }
+                    ]
+                  }
+                ]
               },
               {
-                "id": "custom.width",
-                "value": 115
+                "matcher": {
+                  "id": "byName",
+                  "options": "단계"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "Running": {
+                            "text": "실행 중",
+                            "color": "green",
+                            "index": 0
+                          },
+                          "Failed": {
+                            "text": "실패",
+                            "color": "red",
+                            "index": 1
+                          },
+                          "Succeeded": {
+                            "text": "완료",
+                            "color": "blue",
+                            "index": 2
+                          },
+                          "Pending": {
+                            "text": "대기",
+                            "color": "orange",
+                            "index": 3
+                          },
+                          "Unknown": {
+                            "text": "확인 불가",
+                            "color": "gray",
+                            "index": 4
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 110
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "네임스페이스"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 180
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "노드"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "서버 상세",
+                        "url": "/d/team5-infra-vm-detail?from=${__from}&to=${__to}&var-job=onprem-vm&var-host=${__value.raw}",
+                        "oneClick": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 150
+                  }
+                ]
               }
             ]
           },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "CPU"
-            },
-            "properties": [
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
               {
-                "id": "unit",
-                "value": "short"
+                "displayName": "단계",
+                "desc": false
               },
               {
-                "id": "decimals",
-                "value": 1
+                "displayName": "네임스페이스",
+                "desc": false
               },
               {
-                "id": "custom.width",
-                "value": 130
-              },
-              {
-                "id": "displayName",
-                "value": "CPU (m)"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "메모리"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "bytes"
-              },
-              {
-                "id": "decimals",
-                "value": 1
-              },
-              {
-                "id": "custom.width",
-                "value": 140
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "네임스페이스"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 190
+                "displayName": "파드",
+                "desc": false
               }
             ]
           }
-        ]
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "완료 이력  ·  Succeeded",
+      "id": 31,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 1
       },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "sortBy": [
-          {
-            "displayName": "단계",
-            "desc": false
+      "collapsed": true,
+      "panels": [
+        {
+          "type": "table",
+          "id": 41,
+          "title": "완료된 파드",
+          "description": "조회 종료 시점에 Kubernetes에 남아 있는 파드 기준입니다. 실행 단계는 Ready 여부와 다릅니다. CPU는 2분 평균 밀리코어입니다. 비어 있는 값은 미수집입니다.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          {
-            "displayName": "네임스페이스",
-            "desc": false
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 24,
+            "h": 7
           },
-          {
-            "displayName": "파드",
-            "desc": false
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by (namespace,pod,node,phase) ((max by (namespace,pod,uid,node) (kube_pod_info{job=\"pod-metadata\",node=\"${host}\",node!=\"\"}) and on() up{job=\"${job}\",service=\"kubernetes-nodes\",host=\"${host}\"}) * on(namespace,pod,uid) group_left(phase) max by (namespace,pod,uid,phase) (kube_pod_status_phase{job=\"pod-metadata\",phase=\"Succeeded\"} == 1))",
+              "format": "table",
+              "instant": true,
+              "range": false,
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              }
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "Value": true,
+                  "Value #A": true,
+                  "node": true
+                },
+                "indexByName": {
+                  "namespace": 0,
+                  "pod": 1,
+                  "node": 2,
+                  "phase": 3
+                },
+                "renameByName": {
+                  "namespace": "네임스페이스",
+                  "pod": "파드",
+                  "node": "노드",
+                  "phase": "단계"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "noValue": "미수집",
+              "custom": {
+                "align": "auto",
+                "filterable": true,
+                "cellOptions": {
+                  "type": "auto"
+                }
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "파드"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "파드 상세",
+                        "url": "/d/team5-infra-workloads?from=${__from}&to=${__to}&var-namespace=${__data.fields[\"네임스페이스\"]}&var-pod=${__value.raw}",
+                        "oneClick": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "단계"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "Running": {
+                            "text": "실행 중",
+                            "color": "green",
+                            "index": 0
+                          },
+                          "Failed": {
+                            "text": "실패",
+                            "color": "red",
+                            "index": 1
+                          },
+                          "Succeeded": {
+                            "text": "완료",
+                            "color": "blue",
+                            "index": 2
+                          },
+                          "Pending": {
+                            "text": "대기",
+                            "color": "orange",
+                            "index": 3
+                          },
+                          "Unknown": {
+                            "text": "확인 불가",
+                            "color": "gray",
+                            "index": 4
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 110
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "네임스페이스"
+                },
+                "properties": [
+                  {
+                    "id": "custom.width",
+                    "value": 180
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "노드"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "서버 상세",
+                        "url": "/d/team5-infra-vm-detail?from=${__from}&to=${__to}&var-job=onprem-vm&var-host=${__value.raw}",
+                        "oneClick": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "custom.width",
+                    "value": 150
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
+              {
+                "displayName": "단계",
+                "desc": false
+              },
+              {
+                "displayName": "네임스페이스",
+                "desc": false
+              },
+              {
+                "displayName": "파드",
+                "desc": false
+              }
+            ]
           }
-        ]
-      }
+        }
+      ]
     }
   ],
   "templating": {
