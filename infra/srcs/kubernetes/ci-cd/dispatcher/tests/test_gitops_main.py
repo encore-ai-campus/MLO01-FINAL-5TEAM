@@ -48,6 +48,9 @@ class GitOpsMain(unittest.TestCase):
         mapping.parent.mkdir(parents=True)
         sources = {doc['metadata']['name']: doc['spec']['source']['path']
                    for doc in yaml.safe_load_all((release.HERE / 'gitops-main.yaml').read_bytes())}
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True, exist_ok=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
         mapping.write_text(yaml.safe_dump({'applications': sources}), encoding='utf8')
         main.git(self.repo, 'init', '-b', 'main')
         main.git(self.repo, 'add', '.')
@@ -78,6 +81,24 @@ class GitOpsMain(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Separate .*: replay'):
                     ci.gitops_plan(mixed, self.repo)
 
+    def init_dag_repository(self):
+        mapping = self.repo/'migration/ownership/sources.yaml'
+        mapping.parent.mkdir(parents=True)
+        sources = {doc['metadata']['name']: doc['spec']['source']['path']
+                   for doc in yaml.safe_load_all((release.HERE/'gitops-main.yaml').read_bytes())}
+        for path in sources.values():
+            (self.repo / path).mkdir(parents=True, exist_ok=True)
+            (self.repo / path / 'kustomization.yaml').write_bytes(b'resources: []')
+        mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
+        git = lambda *args: main.git(self.repo, *args)
+        git('init', '-b', 'main')
+        git('add', '.')
+        git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
+        base = git('rev-parse', 'HEAD')
+        git('remote', 'add', 'origin', main.URL)
+        git('update-ref', 'refs/remotes/origin/main', base)
+        return base, git
+
     def test_dag_only(self):
         from test_release import ci
         import dag_bundle
@@ -88,18 +109,7 @@ class GitOpsMain(unittest.TestCase):
             (dest/name).write_bytes(b'# old')
         extra = dest/'common_model_retraining_283_1218.py'
         extra.write_bytes(b'# retained')
-        mapping = self.repo/'migration/ownership/sources.yaml'
-        mapping.parent.mkdir(parents=True)
-        sources = {doc['metadata']['name']: doc['spec']['source']['path']
-                   for doc in yaml.safe_load_all((release.HERE/'gitops-main.yaml').read_bytes())}
-        mapping.write_bytes(yaml.safe_dump(dict(applications=sources)).encode())
-        git = lambda *args: main.git(self.repo, *args)
-        git('init', '-b', 'main')
-        git('add', '.')
-        git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base')
-        base = git('rev-parse', 'HEAD')
-        git('remote', 'add', 'origin', main.URL)
-        git('update-ref', 'refs/remotes/origin/main', base)
+        base, git = self.init_dag_repository()
         for name in dag_bundle.NAMES:
             from test_release import detect_changes
             plan = detect_changes.plan(['infra/srcs/kubernetes/airflow/dags/' + name], detect_changes.load_rules())
@@ -272,7 +282,13 @@ class GitOpsMain(unittest.TestCase):
         self.swap = self.enterContext(patch.object(cd, 'swap', side_effect=cd.release_lock.Busy() if busy else None))
         self.audit = self.enterContext(patch.object(cd, 'audit'))
         self.enterContext(patch.object(cd, 'admission'))
-        self.enterContext(patch.object(cd, 'verify', return_value={'mlflow': self.apps['mlflow']['images']}))
+        # Exercise the real manifest reader without SSH, including revision selection.
+        def manifests(*args):
+            self.assertEqual(args[:-1], ('argocd', 'app', 'manifests', 'mlflow', '--revision'))
+            self.assertIn(args[-1], ('a' * 40, 'b' * 40))
+            return (self.path/'components.yaml').read_text()
+        self.manifests = self.enterContext(patch.object(cd, 'remote', side_effect=manifests))
+        self.verify = self.enterContext(patch.object(cd, 'verify', return_value={'mlflow': self.apps['mlflow']['images']}))
         self.enterContext(patch.object(main.external_refs, 'guard'))
         self.enterContext(patch.object(main, 'git', side_effect=fake_git))
         self.enterContext(patch.object(main, 'authorize'))
@@ -318,6 +334,9 @@ class GitOpsMain(unittest.TestCase):
     def test_confirmed(self):
         self.attempt()
         self.assertEqual(self.calls, ['ls-remote', 'push', 'ls-remote'])
+        self.assertEqual([c.args[-1] for c in self.manifests.call_args_list], ['a' * 40, 'b' * 40])
+        for call in self.verify.call_args_list:
+            self.assertIn('mlflow', call.kwargs['desired'])
         self.assertEqual(self.swap.call_count, 2)
         events = [c.args[1] for c in self.audit.call_args_list]
         self.assertLess(events.index('gitops-published'), events.index('verified'))

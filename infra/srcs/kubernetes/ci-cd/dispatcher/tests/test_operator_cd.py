@@ -189,7 +189,7 @@ class OperatorCD(unittest.TestCase):
     def test_guard_rechecked_before_sync(self):
         (self.root / 'stream-plan').write_text(json.dumps(dict(
             applications={'spark': dict(action='guarded', images={})})))
-        (self.root / 'spark.json').write_text('{}')
+        (self.root / 'spark.json').write_text('{"state": {"configmaps": {}}}')
         with patch.object(cd.policy_checks, 'enforce'), \
                 patch.object(op, 'legacy_guard', side_effect=[None, RuntimeError('cutover')]) as guard:
             cd.hook(self.root, 'start', 'spark', self.root)

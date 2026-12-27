@@ -6,6 +6,7 @@ import tempfile
 import uuid
 
 import config_review
+import configmap_recovery
 import discord_approval
 import gitops_main as main
 import policy_checks
@@ -30,6 +31,14 @@ def authorize(repo, plan, out, token):
                          [plan["proposal"], "refs/heads/config-review"]]), "review refs changed")
 
 
+def require_recovery(apps, proposal, base):
+    for name in apps:
+        config_review.config_mode(name, True)
+        if name in config_review.RECOVERY_REQUIRED:
+            pairs = json.loads(os.getenv("CD_RECOVERY_PAIRS", "{}"))
+            main.require(pairs.get(name) == [proposal, base], "missing rollback compatibility: " + name)
+
+
 def promote(repo, folder, out, token):
     main.require(token and config_review.applying(), "configuration promotion disabled")
     dev = main.git(Path.cwd(), "rev-parse", "HEAD")
@@ -40,11 +49,10 @@ def promote(repo, folder, out, token):
     authorize(repo, plan, out, token)
     base, proposal = plan["gitops_revision"], plan["proposal"]
     apps = plan["applications"]
-    if "cloudflared" in apps:
-        main.require(json.loads(os.getenv("CD_RECOVERY_PAIRS", "{}")).get("cloudflared") == [proposal, base],
-                     "missing tunnel rollback compatibility")
+    require_recovery(apps, proposal, base)
     for app in apps:
         main.check_app(cd, app, base)
+    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(repo, plan, out, token))
     main.require(policy_checks.enforce(cd, plan) == "ALLOW", "configuration policy blocked")
     # Keep the approved tree, but only one parent for exact recovery, even after multiple edits.
     tree = main.git(repo, "rev-parse", proposal + "^{tree}")

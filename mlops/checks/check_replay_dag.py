@@ -132,6 +132,17 @@ def check_daily(dag):
             fixture.doCleanups()
 
 
+def check_dag_registration(conn):
+    errors = conn.execute("select filename,stacktrace from import_error").fetchall()
+    assert not errors, errors
+    rows = conn.execute("select dag_id, is_paused from dag").fetchall()
+    expected = {"common_model_retraining", "performance_decline_retraining",
+                "replay_automation", "rustfs_d_backup_daily"}
+    assert len(rows) == len(expected) and set(dict(rows)) == expected, rows
+    assert dict(rows)["performance_decline_retraining"] == 1, "Performance intake must start paused"
+    print("DAGs", sorted(expected))
+
+
 def check(home):
     dags = home / "dags"
     package_dags(dags)
@@ -162,11 +173,7 @@ def check(home):
     client.set("rec:clock:writer", "test", ex=300)
     conn = sqlite3.connect(db)
     try:
-        errors = conn.execute("select filename,stacktrace from import_error").fetchall()
-        assert not errors, errors
-        ids = {row[0] for row in conn.execute("select dag_id from dag")}
-        assert ids == {"common_model_retraining", "replay_automation", "rustfs_d_backup_daily"}, ids
-        print("DAGs", sorted(ids))
+        check_dag_registration(conn)
         check_training_pods(dags)
         inputs.setUp()
         conn.execute("update dag set is_paused=0 where dag_id='common_model_retraining'")

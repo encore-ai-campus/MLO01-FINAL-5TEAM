@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 
 import yaml
 
@@ -118,49 +119,66 @@ def workload(name, rule):
     return obj['spec']['template']['spec']
 
 
-def check_pod(name, rule, pod, maps, secrets):
-    containers = pod['containers']
-    selected = [c for c in containers if c['name'] == rule['container']]
-    require(len(selected) == 1, f"{name}: expected a single {rule['container']} container")
-    container = selected[0]
-    entries = container.get('env', [])
-    env = {v['name']: v for v in entries}
-    require(len(env) == len(entries), f'{name}: duplicate env')
-    for key, item in env.items():
-        if SENSITIVE.search(key):
-            require('secretKeyRef' in item.get('valueFrom', {}), f'{name}: {key} must come from a Secret')
+class PodInputs(NamedTuple):
+    maps: dict
+    secrets: dict
+    gitops: bool = False
+
+
+def check_map_keys(name, rule, env, inputs):
+    maps = inputs.maps
     for cm, keys in rule.get('config', {}).items():
         for key in keys:
             ref = env.get(key, {}).get('valueFrom', {}).get('configMapKeyRef', {})
+            if inputs.gitops and cm not in maps:
+                require(ref == {'name': cm, 'key': key} or ref == {'name': cm, 'key': key, 'optional': False},
+                        f'{name}: wrong external reference {cm}/{key}')
+                require('value' not in env[key], f'{name}: shadowed reference')
+                continue
             optional = cm == RUN_MAP and key in (OFFSET, RETENTION)
             require(ref.get('name') == cm and ref.get('key') == key and 'value' not in env[key]
                     and ref.get('optional', False) == optional, f'{name}: wrong reference {cm}/{key}')
             if not optional or key in maps[cm]:
                 require(maps[cm].get(key, '').strip(), f'{name}: missing {cm}/{key}')
+
+
+def check_web_inputs(name, env, inputs):
+    maps = inputs.maps
     if name in ('frontend', 'backend'):
         runtime = name + '-runtime'
         mode = 'SCREEN_BEHAVIOR_SCOPE' if name == 'frontend' else 'REC_FALLBACK_LIVE_RUN_ID'
         for key in ('REC_HOME_EXPLORATION_ENABLED', mode):
+            if inputs.gitops and key in env:
+                ref = env[key].get('valueFrom', {}).get('configMapKeyRef', {})
+                require('value' not in env[key] and ref.get('name') == runtime and ref.get('key') == key
+                        and (not ref.get('optional') or key == 'REC_FALLBACK_LIVE_RUN_ID')
+                        and (maps[runtime].get(key, '').strip() or ref.get('optional')),
+                        f'{name}: conflicting runtime binding {key}')
+                continue
             require(key not in env and maps[runtime].get(key, '').strip(),
                     f'{name}: {key} must come only from {runtime} via envFrom')
+
+
+def check_secret_keys(name, rule, env, secrets):
     for key, (secret, field) in rule.get('secretKeys', {}).items():
         ref = env.get(key, {}).get('valueFrom', {}).get('secretKeyRef', {})
         require(ref.get('name') == secret and ref.get('key') == field and not ref.get('optional')
                 and field in secrets[secret] and 'value' not in env[key], f'{name}: wrong Secret for {key}')
-    sources = container.get('envFrom', [])
-    expected = rule.get('secretFrom')
-    if expected:
-        require(any(s.get('secretRef') == {'name': expected} for s in sources),
-                f'{name}: missing Secret {expected}')
-    for cm in rule.get('configFrom', []):
-        require(cm in maps and any(s.get('configMapRef') == {'name': cm} for s in sources),
-                f'{name}: missing ConfigMap {cm}')
+
+
+def check_airflow_inputs(name, pod, inputs, sources):
+    maps = inputs.maps
+    containers = pod['containers']
     if name in ('airflow', 'airflow-task-template'):
         for component in containers + pod.get('initContainers', []):
             direct = {item['name']: item for item in component.get('env', [])}
             require(not {'ML_REQUIRE_CUTOFF_MANIFESTS', 'ML_SHARED_QUALITY_CHECKER_ROOT'} & direct.keys(),
                     'Airflow: explicit env shadows training policy')
-            if name == 'airflow-task-template' and component['name'] == 'base':
+            if inputs.gitops and name == 'airflow-task-template' and component['name'] == 'base':
+                require(direct.get('ML_TRAINING_GIT_COMMIT') == {
+                    'name': 'ML_TRAINING_GIT_COMMIT', 'value': maps['airflow-worker-release']['gitCommit']
+                }, 'Airflow: rendered commit differs from release')
+            elif name == 'airflow-task-template' and component['name'] == 'base':
                 require(direct.get('ML_TRAINING_GIT_COMMIT') == {'name': 'ML_TRAINING_GIT_COMMIT', 'value': ''},
                         'Airflow: use the release commit in the worker template')
             else:
@@ -168,6 +186,10 @@ def check_pod(name, rule, pod, maps, secrets):
     if name == 'airflow':
         for component in containers + pod['initContainers']:
             require(component['envFrom'] == sources, 'airflow: inconsistent service inputs')
+
+
+def check_secret_mounts(name, rule, pod, secrets):
+    containers = pod['containers']
     require({'name': 'team5-dockerhub'} in pod['imagePullSecrets'], f'{name}: registry Secret')
     for secret in rule.get('mounts', []):
         volume, = [v for v in pod['volumes'] if v.get('secret', {}).get('secretName') == secret]
@@ -178,7 +200,35 @@ def check_pod(name, rule, pod, maps, secrets):
                 f'{name}: missing read-only mount for {secret}')
 
 
-def check_app(name, values, pod):
+def check_pod(name, rule, pod, *bindings, gitops=False, **named_sources):
+    inputs = PodInputs(*bindings, gitops=gitops, **named_sources)
+    containers = pod['containers']
+    selected = [c for c in containers if c['name'] == rule['container']]
+    require(len(selected) == 1, f"{name}: expected a single {rule['container']} container")
+    container = selected[0]
+    entries = container.get('env', [])
+    env = {v['name']: v for v in entries}
+    require(len(env) == len(entries), f'{name}: duplicate env')
+    for key, item in env.items():
+        if SENSITIVE.search(key):
+            require('secretKeyRef' in item.get('valueFrom', {}), f'{name}: {key} must come from a Secret')
+    check_map_keys(name, rule, env, inputs)
+    check_web_inputs(name, env, inputs)
+    check_secret_keys(name, rule, env, inputs.secrets)
+    sources = container.get('envFrom', [])
+    expected = rule.get('secretFrom')
+    if expected:
+        require(any(s.get('secretRef') == {'name': expected} for s in sources),
+                f'{name}: missing Secret {expected}')
+    for cm in rule.get('configFrom', []):
+        require(cm in inputs.maps and any(s.get('configMapRef') == {'name': cm} for s in sources),
+                f'{name}: missing ConfigMap {cm}')
+    check_airflow_inputs(name, pod, inputs, sources)
+    check_secret_mounts(name, rule, pod, inputs.secrets)
+
+
+def check_app(name, values, pod, *, root=None):
+    root = root or K8S
     errors = web_policy.mode_errors(name, values)
     require(not errors, f"{name}: invalid web settings ({', '.join(errors)})")
     if name == 'frontend':
@@ -186,7 +236,7 @@ def check_app(name, values, pod):
         return
     require(values['CONVERSION_BUNDLE_REFRESH_SECONDS'].isdecimal()
             and int(values['CONVERSION_BUNDLE_REFRESH_SECONDS']) > 0, 'invalid conversion refresh interval')
-    selector = read(K8S / 'backend/ranking-selection.yaml')
+    selector = read(root / 'backend/ranking-selection.yaml')
     volume, = [v for v in pod['volumes'] if v['name'] == 'ranking-selection']
     mount, = [m for c in pod['containers'] if c['name'] == 'fastapi'
               for m in c['volumeMounts'] if m['name'] == 'ranking-selection']
@@ -194,7 +244,7 @@ def check_app(name, values, pod):
     require(mount.get('readOnly') and values['REC_RANKING_SELECTION_FILE'] ==
             mount['mountPath'] + '/serving-selection.json', 'legacy selection mount')
     require(volume['configMap']['name'] == selector['metadata']['name']
-            and 'ranking-selection.yaml' in read(K8S / 'backend/kustomization.yaml')['resources'],
+            and 'ranking-selection.yaml' in read(root / 'backend/kustomization.yaml')['resources'],
             'legacy selection ConfigMap')
     content = base64.b64decode(selector['binaryData']['serving-selection.json'], validate=True)
     require(hashlib.sha256(content).hexdigest() == expected, 'legacy selection SHA-256 mismatch')

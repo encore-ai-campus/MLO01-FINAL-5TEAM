@@ -78,7 +78,7 @@ def main():
     checks = set(plan['ci']['checks'])
     changed = set(plan['files']) - set(plan['ignored'])
     validate_files(changed | set(plan.get('validate_carried_manifests', ())))
-    if not checks and not plan['ci']['validate_manifests']:
+    if not checks and not plan['ci']['validate_manifests'] and 'gitops_revision' not in plan:
         return
     with tempfile.TemporaryDirectory(prefix='plan-tools-') as tools:
         if args.install_kubectl:
@@ -90,11 +90,16 @@ def main():
             raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
         print(f'kubectl: {client}', flush=True)
         subprocess.run([client, 'version', '--client'], check=True)
-        run_suites(checks)
+        if 'gitops_revision' in plan:
+            python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
+            run_suites(checks, gitops=True)
+        else:
+            run_suites(checks)
 
 
-def run_suites(checks):
-    python(CI / 'config/versions.py')
+def run_suites(checks, *, gitops=False):
+    if not gitops:
+        python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
     if 'replay-policy' in checks:

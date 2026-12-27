@@ -3,12 +3,12 @@
 | 항목 | 내용 |
 | --- | --- |
 | 경로 | [check_dags.py](../../../../../srcs/kubernetes/ci-cd/dispatcher/check_dags.py) |
-| 시그니처 | `check_release_gate(training, trigger)`, `check_replay_routing(dag)`, `check_daily_worker()`, `load_dags()`, `check_performance_intake(training, intake)`, `check_performance_worker(training, intake)`, `check_worker(training)`, `main(role)` |
+| 시그니처 | `check_release_gate(training, trigger, intake)`, `check_replay_routing(dag)`, `check_daily_worker()`, `load_dags()`, `check_performance_intake(training, intake)`, `check_performance_worker(training, intake)`, `check_worker(training)`, `main(role)` |
 | 파라미터 | `role`은 `airflow`, `ml`, `airflow-task` 중 하나다. `training`과 `intake`는 두 학습 관련 DAG다. |
 | 호출 | 디스패처 이미지 스모크 검사가 네트워크 없는 컨테이너에서 실행한다. |
-| 기능 | 탑재된 DAG 등록과 라우팅, 성능 하락 미충족 시 미전달, 학습 요청 및 감사·정책 대조를 확인한다. |
+| 기능 | DAG 4개 등록, 최초 일시정지, 중복 전달 방지, 이미지 교체 중 성능 하락 요청 재예약과 라우팅, 성능 하락 미충족 시 미전달, 학습 요청 및 감사·정책 대조를 확인한다. |
 
-<!-- routing-signature: def check_release_gate(training, trigger) -->
+<!-- routing-signature: def check_release_gate(training, trigger, intake) -->
 <!-- routing-signature: def check_release_gate.switching(path, *args, **kwargs) -->
 <!-- routing-signature: def check_replay_routing(dag) -->
 <!-- routing-signature: def check_daily_worker() -->

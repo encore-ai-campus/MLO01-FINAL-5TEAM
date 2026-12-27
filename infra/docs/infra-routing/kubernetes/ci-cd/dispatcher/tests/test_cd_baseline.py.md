@@ -6,4 +6,4 @@
 | 시그니처 | `class BaselineTest(unittest.TestCase)` · `def BaselineTest.test_changed_plan_or_ci_or_main.changed()` · `def BaselineTest.setUp(self)` · `def BaselineTest.execute(self, mode=..., ref=...)` · `def BaselineTest.test_preview_record_and_recheck(self)` · `def BaselineTest.test_old_source_zero_and_pending(self)` · `def BaselineTest.test_changed_plan_or_ci_or_main(self)` · `def BaselineTest.test_streams_and_unpublished(self)` · `def BaselineTest.test_runtime_image_ids_without_exec(self)` · `def BaselineTest.test_template_and_training(self)` · `def BaselineTest.test_manual_only(self)` |
 | 파라미터 | self, mode, ref |
 | 호출 | b.initialize · b.verify · success.update · success.undeployed |
-| 기능 | 오프라인 임시 볼륨에서 불일치 제외, 빈 결과 차단, 경쟁 변경 및 재실행 보호를 확인한다. |
+| 기능 | 기존 ReplicaSet 소유 관계까지 포함해 파드 내부 명령 없이 이미지 일치를 확인한다. 오프라인 임시 볼륨에서 불일치 제외, 빈 결과 차단, 경쟁 변경 및 재실행 보호를 확인한다. |
