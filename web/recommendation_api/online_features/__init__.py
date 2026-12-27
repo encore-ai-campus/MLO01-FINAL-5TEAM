@@ -256,11 +256,11 @@ async def read_verified_hashes(redis, keys, *, replay_run_id):
         raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
     except RedisError as exc:
         raise OnlineFeatureReadError('Recovery verification lookup failed') from exc
-    fields = {'redis_run_id', 'checked_at', 'replay_run_id'}
-    if not isinstance(marker, dict) or marker.keys() != fields:
-        raise RedisNotReadyError('Recovery marker fields do not match contract 4.1')
+    return _recovery_identity(info, marker, replay_run_id), rows
+
+
+def _validate_checked_at(stamp):
     try:
-        stamp = marker['checked_at']
         if not isinstance(stamp, str) or 'T' not in stamp:
             raise ValueError('Expected an ISO-8601 timestamp')
         checked = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
@@ -268,9 +268,16 @@ async def read_verified_hashes(redis, keys, *, replay_run_id):
             raise ValueError('Expected a UTC timestamp')
     except (ValueError, OverflowError) as exc:
         raise RedisNotReadyError('Recovery timestamp is not valid UTC') from exc
+
+
+def _recovery_identity(info, marker, replay_run_id):
+    fields = {'redis_run_id', 'checked_at', 'replay_run_id'}
+    if not isinstance(marker, dict) or marker.keys() != fields:
+        raise RedisNotReadyError('Recovery marker fields do not match contract 4.1')
+    _validate_checked_at(marker['checked_at'])
     identity = info.get('run_id') if isinstance(info, dict) else None
     if not isinstance(identity, str) or not identity or marker['redis_run_id'] != identity:
         raise RedisNotReadyError('Recovery marker belongs to another Redis process')
     if marker['replay_run_id'] != (replay_run_id if replay_run_id is not None else ''):
         raise RedisNotReadyError('Recovery marker belongs to another replay run')
-    return identity, rows
+    return identity
