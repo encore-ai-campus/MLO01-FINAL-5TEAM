@@ -1,0 +1,39 @@
+# Install separately after admission API / CRD validation. Does not migrate any Application.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: team5-gitops-source
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["argoproj.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["applications"]
+  matchConditions:
+    - name: migrated-team-app
+      expression: >-
+        request.namespace == 'argocd' &&
+        request.name in ['frontend', 'backend', 'replay', 'day-close', 'cloudflared',
+        'cart-worker', 'conversion-request-worker', 'mlflow', 'airflow', 'redis-consumer',
+        'airflow-task-release', 'spark-nov-full', 'delta', 'feedback-bronze-1216'] &&
+        has(oldObject.spec.source) &&
+        oldObject.spec.source.repoURL == 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
+  validations:
+    - expression: >-
+        has(object.spec.source) && !has(object.spec.sources) &&
+        object.spec.source.repoURL == oldObject.spec.source.repoURL &&
+        object.spec.source.path == oldObject.spec.source.path &&
+        (object.spec.source.targetRevision == 'main' ||
+         (object.spec.source.targetRevision == oldObject.spec.source.targetRevision &&
+          object.spec.source.targetRevision.matches('^[0-9a-f]{40}$')))
+      message: "Keep the GitOps repository, application path and reviewed revision or main."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: team5-gitops-source
+spec:
+  policyName: team5-gitops-source
+  validationActions: [Deny]

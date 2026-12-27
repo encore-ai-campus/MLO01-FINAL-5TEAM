@@ -15,7 +15,8 @@ PIPELINES = {'conversion-worker', 'frontend', 'backend', 'ml', 'redis-consumer',
              'spark-decision', 'day-close', 'airflow', 'airflow-task', 'mlflow'}
 CONTROL_FILES = ('infra/srcs/kubernetes/ci-cd/argocd/gitops-main.yaml',
                  'infra/srcs/kubernetes/ci-cd/argocd/release-lock.yaml',
-                 'infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml')
+                 'infra/srcs/kubernetes/ci-cd/argocd/recovery-access.yaml',
+                 'infra/srcs/kubernetes/ci-cd/argocd/gitops-source-guard.yaml')
 
 
 def control_review(root):
