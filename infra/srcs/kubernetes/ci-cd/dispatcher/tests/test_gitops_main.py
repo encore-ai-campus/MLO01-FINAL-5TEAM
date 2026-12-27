@@ -278,7 +278,13 @@ class GitOpsMain(unittest.TestCase):
         self.swap = self.enterContext(patch.object(cd, 'swap', side_effect=cd.release_lock.Busy() if busy else None))
         self.audit = self.enterContext(patch.object(cd, 'audit'))
         self.enterContext(patch.object(cd, 'admission'))
-        self.enterContext(patch.object(cd, 'verify', return_value={'mlflow': self.apps['mlflow']['images']}))
+        # Exercise the real manifest reader without SSH, including revision selection.
+        def manifests(*args):
+            self.assertEqual(args[:-1], ('argocd', 'app', 'manifests', 'mlflow', '--revision'))
+            self.assertIn(args[-1], ('a' * 40, 'b' * 40))
+            return (self.path/'components.yaml').read_text()
+        self.manifests = self.enterContext(patch.object(cd, 'remote', side_effect=manifests))
+        self.verify = self.enterContext(patch.object(cd, 'verify', return_value={'mlflow': self.apps['mlflow']['images']}))
         self.enterContext(patch.object(main.external_refs, 'guard'))
         self.enterContext(patch.object(main, 'git', side_effect=fake_git))
         self.enterContext(patch.object(main, 'authorize'))
@@ -324,6 +330,9 @@ class GitOpsMain(unittest.TestCase):
     def test_confirmed(self):
         self.attempt()
         self.assertEqual(self.calls, ['ls-remote', 'push', 'ls-remote'])
+        self.assertEqual([c.args[-1] for c in self.manifests.call_args_list], ['a' * 40, 'b' * 40])
+        for call in self.verify.call_args_list:
+            self.assertIn('mlflow', call.kwargs['desired'])
         self.assertEqual(self.swap.call_count, 2)
         events = [c.args[1] for c in self.audit.call_args_list]
         self.assertLess(events.index('gitops-published'), events.index('verified'))

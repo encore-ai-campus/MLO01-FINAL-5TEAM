@@ -120,7 +120,7 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         raise ValueError('missing feedback Deployment')
     review = []
     for name in manifests:
-        if name == 'cloudflared' and not (K8S / 'cloudflared/kustomization.yaml').is_file():
+        if name == 'cloudflared' and 'gitops_revision' not in candidate and not (K8S / 'cloudflared/kustomization.yaml').is_file():
             review.append(name)
         elif name in ORDER:
             selected.setdefault(name, {})

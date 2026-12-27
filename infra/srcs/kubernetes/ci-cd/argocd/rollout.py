@@ -128,8 +128,11 @@ def inspect_deploy(name, app, expected, *, desired=None, probe=True, previous=No
     policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
     if policy:
         policy_images(app, images, expected, desired)
-    elif expected:
-        need(all(ref == expected for ref in images.values()), 'unexpected image')
+    else:
+        if desired is not None:
+            need(images == desired, 'unexpected rendered image: ' + name)
+        if expected:
+            need(all(ref == expected for ref in images.values()), 'unexpected image')
     selector = ','.join(k+'='+v for k, v in spec['selector']['matchLabels'].items())
     selected = get('pods', '-l', selector)['items']
     maps = configmap_guard.check(sys.modules[__name__], app, obj, selector, selected, previous)

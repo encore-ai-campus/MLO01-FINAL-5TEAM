@@ -16,6 +16,7 @@ import external_refs
 import operator_cd
 import pending_cd
 import dag_bundle
+import pinned_inputs
 import policy_checks
 import release
 import stream_guard
@@ -34,9 +35,13 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def daily_template():
-    source = (release.K8S/'airflow/task/pod-template.yaml').read_text(encoding='utf8')
-    return dag_bundle.daily_template(source)
+def daily_template(directory):
+    path = directory / pinned_inputs.DAILY
+    require(path.resolve() == path.absolute() and path.is_file(), 'missing daily template')
+    try:
+        return pinned_inputs.daily(path.read_text(encoding='utf8'))
+    except ValueError as exc:
+        raise RuntimeError('daily task template changed') from exc
 
 
 def edit(path, service, target, operations, image):
@@ -56,13 +61,17 @@ def edit(path, service, target, operations, image):
         if daily:
             pattern = re.escape(release.images.REPO) + r':airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}'
             require(all(re.fullmatch(pattern, ref) for ref in (literal[6:], image)), 'invalid task image')
-            source = release.K8S / 'airflow/task'
-            expected = (source/'kustomization.yaml').read_text(encoding='utf8').replace(
-                '=pod-template.yaml', '=pod-template.yaml.txt').replace('__TASK_IMAGE__', literal[6:])
-            pod = path.with_name('pod-template.yaml.txt')
-            require(doc == yaml.safe_load(expected) and pod.resolve() == pod and
-                    yaml.safe_load(pod.read_bytes()) == yaml.safe_load(daily_template()),
-                    'daily task template changed')
+            daily_template(path.parent)
+            selector = {'kind': 'ConfigMap', 'name': 'airflow-task-release'}
+            require(doc['replacements'] == [{
+                'source': dict(selector, fieldPath='data.image'),
+                'targets': [{'select': selector, 'fieldPaths': [
+                    r'data.daily-task\.yaml.spec.containers.[name=base].image']}]
+            }] and set(doc) == {'apiVersion', 'kind', 'configMapGenerator', 'replacements'}
+                and set(gen) == {'files', 'name', 'literals', 'options'}
+                and gen['options'] == {'disableNameSuffixHash': True}
+                and doc['kind'] == 'Kustomization' and doc['apiVersion'] == 'kustomize.config.k8s.io/v1beta1',
+                'daily task template changed')
         changes[literal[6:]] = image
         gen['literals'] = ['image=' + image]
     else:
@@ -200,11 +209,11 @@ def gate(cd, action, image, *owner):
     require(status == ('IDLE' if action == 'begin' else 'READY'), 'ML gate not confirmed')
 
 
-def check_projection(cd, app, state):
+def check_projection(cd, app, state, repo):
     """ConfigMap sync may precede the scheduler volume update."""
     if app != 'airflow-task-release':
         return
-    source = daily_template()
+    source = daily_template(repo / 'apps' / app)
     expected = yaml.safe_load(source.replace('__TASK_IMAGE__', state['template']))
     for attempt in range(37):
         raw = cd.kube('exec', 'deployment/airflow', '-c', 'scheduler', '--',
@@ -328,9 +337,9 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     cd.audit('batch', 'gitops-revert', previous=base, failed=revision, gitops=rollback)
     for app in apps:
         require(check_app(cd, app, rollback, wait=True) == identities[app], 'restored application changed')
-        desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY else None
+        desired = cd.rendered_images(app, rollback) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         state = cd.verify(app, {}, prior[app], desired=desired)
-        check_projection(cd, app, state)
+        check_projection(cd, app, state, repo)
         if apps[app].get('dags'):
             import hashlib
             check_dags(cd, {n: hashlib.sha256(subprocess.check_output(
@@ -363,9 +372,9 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
             require(spec['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 90,
                     'unsafe worker grace period')
         identities[app] = check_app(cd, app, base)
-        desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY else None
+        desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         prior[app] = cd.verify(app, {}, desired=desired)
-        check_projection(cd, app, prior[app])
+        check_projection(cd, app, prior[app], repo)
         cd.audit(app, 'baseline', revision=base, state=prior[app])
     if revision != base:
         for app in sorted(workers):
@@ -416,9 +425,9 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     try:
         for app, item in apps.items():
             require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
-            desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY else None
+            desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
             state = cd.verify(app, item['images'], desired=desired, baseline=prior[app])
-            check_projection(cd, app, state)
+            check_projection(cd, app, state, repo)
             if item.get('dags'):
                 check_dags(cd, item['dags'])
             if app == 'backend':

@@ -25,3 +25,40 @@ class PinnedInputs(unittest.TestCase):
             (root/'default.conf').write_bytes(b'second')
             with self.assertRaises(ValueError):
                 pinned_inputs.read(root, frozen, 'default.conf', 'a'*40)
+
+    def test_config_policy_respects_state_and_rollback(self):
+        import json
+        import os
+        from unittest.mock import patch
+        from test_release import release
+        import config_review
+        import config_release
+        for name in release.ORDER:
+            self.assertEqual(config_review.config_mode(name, False), 'review')
+            if name not in config_review.CONFIG_TARGETS:
+                with self.assertRaises(ValueError):
+                    config_review.config_mode(name, True)
+        with patch.dict(os.environ, CD_RECOVERY_PAIRS='{}'):
+            with self.assertRaises(RuntimeError):
+                config_release.require_recovery(['mlflow'], 'new', 'old')
+            os.environ['CD_RECOVERY_PAIRS'] = json.dumps({'mlflow': ['new', 'old']})
+            config_release.require_recovery(['mlflow'], 'new', 'old')
+            with self.assertRaises(RuntimeError):
+                config_release.require_recovery(['mlflow'], 'other', 'old')
+
+    def test_unreviewed_gitops_candidate_never_uses_deploy_branch(self):
+        from test_release import release
+        import gitops
+        with self.assertRaisesRegex(ValueError, 'GitOps main'):
+            gitops.preview({'gitops_revision': 'a'*40}, 'a'*40)
+
+    def test_mlflow_must_match_rendered_revision(self):
+        from unittest.mock import patch
+        from test_release import release
+        import rollout
+        container = dict(name='mlflow', image='example@sha256:' + 'a'*64)
+        obj = dict(metadata=dict(generation=1),
+                   spec=dict(replicas=1, template=dict(spec=dict(containers=[container]))),
+                   status=dict(observedGeneration=1, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
+        with patch.object(rollout, 'get', return_value=obj), self.assertRaisesRegex(RuntimeError, 'rendered image'):
+            rollout.inspect_deploy('mlflow', 'mlflow', None, desired={'mlflow': 'other'})
