@@ -18,6 +18,7 @@ __all__ = [
     'OnlineFeatureValueError',
     'RedisNotReadyError',
     'check_redis_recovery_ready',
+    'read_verified_hashes',
     'is_redis_timeout',
     'ACTION_CODES',
     'read_current_session',
@@ -236,11 +237,19 @@ async def check_redis_recovery_ready(redis, *, replay_run_id):
     Never cache this marker: an RDB can contain a previous process's approval.
     MULTI/EXEC keeps the marker and INFO on one server execution.
     """
+    identity, _ = await read_verified_hashes(redis, (), replay_run_id=replay_run_id)
+    return identity
+
+
+async def read_verified_hashes(redis, keys, *, replay_run_id):
+    """Read recovery identity and purchase hashes atomically from the same process."""
     redis = _client(redis, replay_run_id)
     try:
         async with redis.pipeline(transaction=True) as pipe:
             pipe.info('server').hgetall('rec:redis:recovered')
-            info, marker = await pipe.execute()
+            for key in keys:
+                pipe.hgetall(key)
+            info, marker, *rows = await pipe.execute()
     except ResponseError as exc:
         if 'WRONGTYPE' in str(exc):
             raise RedisNotReadyError('Recovery marker must be a hash') from exc
@@ -264,4 +273,4 @@ async def check_redis_recovery_ready(redis, *, replay_run_id):
         raise RedisNotReadyError('Recovery marker belongs to another Redis process')
     if marker['replay_run_id'] != (replay_run_id if replay_run_id is not None else ''):
         raise RedisNotReadyError('Recovery marker belongs to another replay run')
-    return identity
+    return identity, rows
