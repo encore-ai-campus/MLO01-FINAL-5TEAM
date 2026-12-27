@@ -34,6 +34,21 @@ data:
           group_wait: 10s
           group_interval: 15s
           repeat_interval: 4h
+        - receiver: discord
+          matchers:
+            - 'origin="data-pipeline"'
+            - 'alertname=~"team5_data_quality|team5_data_input_drift|team5_data_monitoring_unavailable"'
+            - 'severity=~"warning|critical"'
+            - 'run_id!=""'
+            - 'day_utc!=""'
+            - 'delta_table!=""'
+            - 'delta_version!=""'
+            - 'audit_attempt!=""'
+            - 'signal!=""'
+          group_by: [alertname, run_id, day_utc, delta_table, delta_version, audit_attempt, signal, severity, test]
+          group_wait: 5s
+          group_interval: 15s
+          repeat_interval: 4h
     receivers:
       - name: discard
       - name: discord
