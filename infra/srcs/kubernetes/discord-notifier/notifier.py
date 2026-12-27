@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from cards import BLUE, RED, card, payload
 
 SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 WEBHOOK_FILE = Path("/run/secrets/discord/url")
@@ -123,22 +124,18 @@ def webhook_url(value):
 
 def send_outbox(state, endpoint, http):
     pending = state.value["outbox"]
-    # Old versions may have queued normal pod events before a rollout.
-    lifecycle_prefixes = ("```diff\n+ 파드 생성 · ", "```diff\n- 파드 삭제 · ",
-                          "➕ **파드 생성** · ", "➖ **파드 삭제** · ")
-    remaining = [message for message in pending if not message.startswith(lifecycle_prefixes)]
-    if remaining != pending:
-        pending[:] = remaining
+    # Pending messages from the text-only notifier may survive the rollout.
+    prefixes = ("```diff\n+ 파드 생성 · ", "```diff\n- 파드 삭제 · ",
+                "➕ **파드 생성** · ", "➖ **파드 삭제** · ")
+    kept = [m for m in pending if not (isinstance(m, str) and m.startswith(prefixes))]
+    if kept != pending:
+        pending[:] = kept
         state.save()
     while pending:
-        batch = []
-        for message in pending:
-            if len("\n\n".join(batch + [message])) > 1850:
-                break
-            batch.append(message)
-        payload = {"username": "K8s 운영", "content": "\n\n".join(batch), "allowed_mentions": {"parse": []}}
+        batch = [m if isinstance(m, dict) else card("이전 알림", m, BLUE) for m in pending[:10]]
+        body = payload(*batch)
         request = Request(
-            endpoint, data=json.dumps(payload).encode(), method="POST",
+            endpoint, data=json.dumps(body).encode(), method="POST",
             headers={"Content-Type": "application/json", "User-Agent": "team5-kubernetes-notifier"},
         )
         with http.open(request, timeout=10) as response:
@@ -177,22 +174,15 @@ def pod_failures(obj):
 
 def pod_update(obj, previous, kind, add, announce):
     meta = obj["metadata"]
-    labels = meta.get("labels", {})
-    if labels.get("app") == "team5-discord-notifier":
+    if meta.get("labels", {}).get("app") == "team5-discord-notifier":
         return None
     name = meta["name"]
     namespace = meta["namespace"]
-    owner = next(iter(meta.get("ownerReferences", [])), {})
-    workload = labels.get("app.kubernetes.io/name") or labels.get("app") or owner.get("name") or name
-
     seen = list((previous or {}).get("seen", []))
     for key, detail in pod_failures(obj):
         if key not in seen:
             if announce:
-                add(f"🔴 **[{workload}] 파드 오류**\n"
-                    f"상세 · {detail}\n"
-                    f"대상 · `{namespace}/{name}`\n"
-                    f"확인 · `kubectl -n {namespace} describe pod {name}`")
+                add(card("파드 오류", f"`{namespace}/{name}`\n{detail}", RED))
             seen.append(key)
     if kind == "DELETED":
         return None
@@ -210,12 +200,8 @@ def hpa_update(obj, previous, kind, add, announce):
     if announce and previous and scaled_at and scaled_at != previous.get("scaled_at"):
         old = previous.get("desired")
         if desired is not None and desired != old:
-            if old is None:
-                summary, counts = "🔄 **HPA 조정**", f"목표 {desired}개"
-            else:
-                summary = "📈 **HPA 확장**" if desired > old else "📉 **HPA 축소**"
-                counts = f"{old} → {desired}개"
-            add(f"{summary} · `{meta['namespace']}/{target}` · {counts}")
+            counts = f"{desired}개" if old is None else f"{old} → {desired}개"
+            add(card(f"{target} · 파드 수 조정", f"{meta['namespace']} · 목표 파드 {counts}", BLUE))
     return {"desired": desired, "scaled_at": scaled_at}
 
 
@@ -276,7 +262,7 @@ def sync_tunnel(api, state, http):
     except (HTTPError, URLError, TimeoutError):
         return
     title = "쇼핑몰 주소 변경" if previous else "현재 쇼핑몰 주소"
-    state.add(f"🔗 **{title}**\n{address}")
+    state.add(card(title, f"[쇼핑몰 열기]({address})", BLUE))
     state.value["tunnel"] = urls[-1]
     state.save()
 

@@ -7,3 +7,4 @@ configMapGenerator:
     namespace: kube-system
     files:
       - notifier.py
+      - cards.py
