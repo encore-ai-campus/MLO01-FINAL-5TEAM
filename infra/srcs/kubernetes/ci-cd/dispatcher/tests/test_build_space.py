@@ -18,13 +18,14 @@ class DockerStorage:
 
 
 class BuildSpace(unittest.TestCase):
-    def probe(self, phase='start', *, free='30 30', storage=DockerStorage(), failure='none'):
+    def probe(self, phase='start', *, free='30 30', failure='none', **storage):
+        disk = DockerStorage(**storage)
         shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            if storage.marker:
+            if disk.marker:
                 (root / 'marker').touch()
-            (root / 'mounts').write_text(f'1 2 8:1 {storage.mount} /var/lib/docker rw - ext4 /dev/sdc rw\n')
+            (root / 'mounts').write_text(f'1 2 8:1 {disk.mount} /var/lib/docker rw - ext4 /dev/sdc rw\n')
             script = (HERE / 'build-space.sh').read_text(encoding='utf8')
             script = script.replace('/proc/self/mountinfo', 'mounts').replace('$root/.team5-jenkins-build', 'marker')
             stub = r"""
@@ -52,8 +53,7 @@ docker() {
             (root / 'guard').write_text(stub + script, encoding='utf8', newline='\n')
             (root / 'trace').touch()
             result = subprocess.run([shell, 'guard', phase], cwd=root, timeout=12, text=True, capture_output=True,
-                                    env=dict(os.environ, FAIL=failure, CAP=str(storage.capacity * 1024**2),
-                                             DAEMON=storage.daemon,
+                                    env=dict(os.environ, FAIL=failure, CAP=str(disk.capacity * 1024**2), DAEMON=disk.daemon,
                                              DOCKER_HOST='invalid', DOCKER_CONTEXT='invalid',
                                              BUILDKIT_HOST='invalid', BUILDX_BUILDER='invalid'))
             trace = (root / 'trace').read_text().splitlines()
@@ -87,8 +87,7 @@ docker() {
                 self.assertEqual(trace[-1], 'builder prune --all --force')
 
     def test_invalid_environment_never_prunes(self):
-        for case in [dict(storage=DockerStorage(marker=False)), dict(storage=DockerStorage(mount='/')),
-                     dict(storage=DockerStorage(capacity=38)), dict(storage=DockerStorage(daemon='/other')),
+        for case in [dict(marker=False), dict(mount='/'), dict(capacity=38), dict(daemon='/other'),
                      dict(failure='df'), dict(phase='unknown'), dict(free='80')]:
             with self.subTest(case=case):
                 r, trace = self.probe(**case)

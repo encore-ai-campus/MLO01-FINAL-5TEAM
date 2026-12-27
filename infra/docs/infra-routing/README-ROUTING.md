@@ -210,6 +210,7 @@
 | 소스 | 문서 |
 |---|---|
 | [ansible/playbooks/kafka.yml](../../srcs/ansible/playbooks/kafka.yml) | [Kafka 클러스터 배포](ansible/playbooks/kafka.yml.md) |
+| [ansible/playbooks/kafka-clean-retention.yml](../../srcs/ansible/playbooks/kafka-clean-retention.yml) | [정제 토픽 30일 보존](ansible/playbooks/kafka-clean-retention.yml.md) |
 | [ansible/playbooks/redis.yml](../../srcs/ansible/playbooks/redis.yml) | [단일 Redis 배포](ansible/playbooks/redis.yml.md) |
 | [ansible/playbooks/verify-kafka.yml](../../srcs/ansible/playbooks/verify-kafka.yml) | [Kafka 발행·소비 검증](ansible/playbooks/verify-kafka.yml.md) |
 | [ansible/roles/kafka/defaults/main.yml](../../srcs/ansible/roles/kafka/defaults/main.yml) | [Kafka 배포판](ansible/roles/kafka/defaults/main.yml.md) |

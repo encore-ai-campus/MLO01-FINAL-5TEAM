@@ -1,0 +1,50 @@
+---
+- name: Redis 소비용 정제 토픽 30일 보존
+  hosts: kafka
+  gather_facts: false
+  vars_files:
+    - ../roles/kafka/defaults/main.yml
+  vars:
+    retention_ms: 2592000000
+    retention_pattern: '(?m)^\s*retention\.ms=(-?\d+)\b'
+    kafka_config_cli:
+      - timeout
+      - 45s
+      - "{{ kafka_home }}/bin/kafka-configs.sh"
+      - --bootstrap-server
+      - "{{ ansible_host }}:9092"
+      - --entity-type
+      - topics
+      - --entity-name
+      - rec_behavior_clean
+  tasks:
+    - name: 한 브로커에서 토픽 설정 관리
+      run_once: true
+      block:
+        - name: 현재 메시지 보존 기간 조회
+          ansible.builtin.command:
+            argv: "{{ kafka_config_cli + ['--describe', '--all'] }}"
+          register: retention_before
+          check_mode: false
+          changed_when: ansible_check_mode and needs_change
+          failed_when: retention_before.rc != 0 or current_values | length != 1
+
+        - name: 정제 토픽에만 30일 보존 적용
+          ansible.builtin.command:
+            argv: "{{ kafka_config_cli + ['--alter', '--add-config', 'retention.ms=' ~ retention_ms] }}"
+          when: not ansible_check_mode and needs_change
+
+        - name: 변경 후 보존 기간 확인
+          ansible.builtin.command:
+            argv: "{{ kafka_config_cli + ['--describe', '--all'] }}"
+          register: retention_after
+          changed_when: false
+          until: >-
+            retention_after.rc == 0 and
+            retention_after.stdout | regex_findall(retention_pattern) == [retention_ms | string]
+          retries: 3
+          delay: 2
+          when: not ansible_check_mode and needs_change
+      vars:
+        current_values: "{{ retention_before.stdout | regex_findall(retention_pattern) }}"
+        needs_change: "{{ current_values != [retention_ms | string] }}"

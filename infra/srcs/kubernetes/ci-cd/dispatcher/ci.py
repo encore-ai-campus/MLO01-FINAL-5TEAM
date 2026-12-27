@@ -114,9 +114,9 @@ def prepare(repo, base, head, *args, gitops_root=None, **options):
     if set(rules['pipelines']) != PIPELINES:
         raise ValueError('Update CI tests and image checks for the new pipeline list')
     requested = requested_targets(request.carry, request.unpublished)
+    registered = None
     if gitops_root:
-        checkout_revision(gitops_root)
-    registered = validate_cutover(gitops_root) if gitops_root else None
+        _, registered = _validated_gitops_checkout(gitops_root)
     plan = detect(repo, base or None, head, rules, full=request.full, carry=requested, gitops_apps=registered)
     if request.unpublished:
         plan['resumed_publications'] = request.unpublished
@@ -204,9 +204,13 @@ def checkout_revision(checkout):
     return revision
 
 
-def gitops_plan(plan, checkout, carry=None):
+def _validated_gitops_checkout(checkout):
     revision = checkout_revision(checkout)
-    apps = validate_cutover(checkout)
+    return revision, validate_cutover(checkout)
+
+
+def gitops_plan(plan, checkout, carry=None):
+    revision, apps = _validated_gitops_checkout(checkout)
     targets = plan['cd_candidates']
     from detect_changes import K8S, load_rules, matches
     import dag_bundle

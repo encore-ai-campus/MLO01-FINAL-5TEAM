@@ -93,7 +93,7 @@ def prepare_redis():
     os.environ['DATA01_TEST_SIX_MINUTES'] = '1'
 
 
-def run_redis_workers():
+def _run_redis_worker_tests():
     # Each worker registers a process-wide Prometheus histogram and binds port 9110.
     workers = unittest.defaultTestLoader.loadTestsFromName(REDIS_WORKER + '.WorkerRecoveryTests')
     if not workers.countTestCases():
@@ -116,7 +116,7 @@ def main():
         names = groups[sys.argv[1]]
         if sys.argv[1] == 'redis':
             prepare_redis()
-            run_redis_workers()
+            _run_redis_worker_tests()
     else:
         raise SystemExit('Expected offline, spark or redis')
     suite = unittest.TestSuite()

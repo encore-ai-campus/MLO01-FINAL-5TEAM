@@ -65,7 +65,7 @@ def long_job(path, run_id):
     return job
 
 
-def write_review(candidate, path):
+def _write_review(candidate, path):
     output = json.dumps(candidate, indent=2) + '\n'
     if path:
         with path.open('x', encoding='utf-8') as handle:
@@ -94,7 +94,7 @@ def launch(options):
         candidate = extend_daily_policy(current, run_id, options.start_date, options.end_date, revision)
 
     if not options.start:
-        write_review(candidate, options.output)
+        _write_review(candidate, options.output)
         return
 
     # A local snapshot is not proof of live access. Never write RustFS policy here.

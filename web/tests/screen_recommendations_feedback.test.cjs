@@ -70,7 +70,7 @@ async function until(condition) {
 }
 
 function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage = storage(),
-  sessionStorage = storage(), now = Date.now(), scope = {}, historyState = {},
+  sessionStorage = storage(), now = Date.now(), scope = {}, historyState = {}, wallet = null,
   pageUrl = "https://store.example/store/catalog/", navigationType = "navigate", historyBlocked = false } = {}) {
   const timers = new Map();
   let timerId = 0;
@@ -184,7 +184,11 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
       if (id === "popular-shelf" && document.body.dataset.screen === "home") return popularShelf;
       if (id === "recent-shelf" && document.body.dataset.screen === "home") return recentShelf;
       if (id === "coupon-banner") return banner;
+      if (id === "wallet-coupon") return wallet;
       return null;
+    },
+    dispatchEvent(event) {
+      for (const fn of docListeners.get(event.type) || []) fn(event);
     },
     createElement: tag => makeElement(tag),
     querySelector: () => ({ value: "test-csrf" }),
@@ -219,6 +223,7 @@ function setupScreen(fetchImpl, { session = "web-" + randomUUID(), localStorage 
     performance,
     crypto: webcrypto,
     Date: FakeDate,
+    Event,
   });
   for (const script of scripts) vm.runInContext(script, ctx);
 
@@ -393,6 +398,21 @@ test("상세 추천 요청 중 화면을 떠나면 요청을 취소하고 늦은
   assert.deepEqual(calls, ["/api/recommendations/"]);
   assert.equal(app.shelfItems.children.length, 0);
   assert.equal(app.observers.length, 0);
+});
+
+test("장바구니 발급 직후에도 한국 시각으로 쿠폰 기한을 표시한다", async () => {
+  for (const [expires_at, label] of [["2019-11-05T16:02:00Z", "01:02"], ["2019-11-06T00:02:00+09:00", "00:02"]]) {
+    const wallet = { hidden: true, dataset: {} };
+    const app = setupScreen(async url => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "s1", coupon_token: "ctok" });
+      if (url === "/api/screen/coupon/") return jsonReply({ prediction_id: "p1", percent: 10, expires_at });
+      return jsonReply({ status: "unavailable", recommendations: [] });
+    }, { wallet, scope: { screen: "cart" } });
+    await app.open({ pending: false, last_action_position: { run_id: "run1", partition: 0, offset: 5 } });
+    await until(() => !app.banner.hidden);
+    assert.equal(wallet.hidden, false);
+    assert.equal(wallet.textContent, `보유 쿠폰 10% 할인 · 11월 6일 ${label}까지 · 구매 시 자동 적용`);
+  }
 });
 
 test("5개 추천 중 2개 노출(재스크롤 중복 없음)과 1개 클릭이 request_id·impression_id로 연결된다", async () => {
