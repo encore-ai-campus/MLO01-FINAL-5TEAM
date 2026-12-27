@@ -8,6 +8,7 @@ import unittest
 
 OFFLINE = (
     'test_bandit_counts',
+    'test_behavior_stats',
     'test_benchmark_audit',
     'test_bronze_feedback_integration.SelectedTables',
     'test_bronze_feedback_storage',
@@ -26,8 +27,10 @@ OFFLINE = (
     'test_interest_storage',
     'test_kafka_replay',
     'test_kafka_runtime.KafkaRuntimeTests',
+    'test_name_vectors',
     'test_prediction_labels',
     'test_prediction_outcomes',
+    'test_product_attributes',
     'test_publication_batch',
     'test_quality_audit_version',
     'test_quality_limits',

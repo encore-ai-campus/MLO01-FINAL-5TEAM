@@ -1,0 +1,61 @@
+kind,query,target
+category,휴대폰,electronics.smartphone
+category,랩탑,computers.notebook
+category,빨래하는 기계,appliances.kitchen.washer
+category,먼지 빨아들이는 청소기,appliances.environment.vacuum
+category,냉장 보관용 가전,appliances.kitchen.refrigerators
+category,냉방기,appliances.environment.air_conditioner
+category,러닝화,apparel.shoes.keds
+category,컴퓨터 화면,computers.peripherals.monitor
+category,손목에 차는 시계,electronics.clocks
+category,헤드셋,electronics.audio.headphone
+category,사진기,electronics.camera.photo
+category,텔레비전,electronics.video.tv
+category,문서 출력기,computers.peripherals.printer
+category,비 올 때 쓰는 우산,accessories.umbrella
+category,바이시클,sport.bicycle
+category,아기 기저귀,kids.fmcg.diapers
+category,카드랑 지폐 넣는 지갑,accessories.wallet
+category,컴퓨터용 마우스,computers.peripherals.mouse
+category,무선 키보드,computers.peripherals.keyboard
+category,오디오 스피커,electronics.audio.acoustic
+brand,삼성,samsung
+brand,애플,apple
+brand,엘지,lg
+brand,샤오미,xiaomi
+brand,소니,sony
+brand,캐논,canon
+brand,레노버,lenovo
+brand,필립스,philips
+brand,보쉬,bosch
+brand,아수스,asus
+brand,파나소닉,panasonic
+brand,화웨이,huawei
+brand,가민,garmin
+brand,레고,lego
+brand,카시오,casio
+brand,킹스톤,kingston
+brand,에이치피,hp
+brand,제이비엘,jbl
+brand,테팔,tefal
+brand,마키타,makita
+value,소재 진짜 가죽,소재=천연가죽
+value,소재 스텐레스,소재=스테인리스
+value,소재 알루미늄 재질,소재=알루미늄
+value,소재 나무로 만든,소재=나무
+value,계절 한겨울용,계절=겨울
+value,계절 일년 내내,계절=사계절
+value,계절 한여름용,계절=여름
+value,피부 타입 건조한 피부,피부 타입=건성
+value,피부 타입 기름진 피부,피부 타입=지성
+value,피부 타입 예민한 피부,피부 타입=민감성
+value,연결 방식 블루투스로 연결,연결 방식=블루투스
+value,연결 방식 선이 없는,연결 방식=무선
+value,소매 길이 소매 없는,소매 길이=민소매
+value,소매 길이 긴 소매,소매 길이=긴팔
+value,핏 오버핏,핏=오버사이즈
+value,핏 와이드핏,핏=와이드
+value,전원 충전해서 사용,전원=충전식
+value,전원 건전지로 작동,전원=배터리
+value,방수 물에 강한,방수=예
+value,방수 기능 없음,방수=아니오
