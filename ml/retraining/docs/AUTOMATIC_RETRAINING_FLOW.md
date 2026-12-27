@@ -1,40 +1,68 @@
 # 자동 재학습 흐름도
 
-[공용 재학습의 ML 작업](../README.md) · FR-REC-03
+[제출 코드와 시험 명령](../README.md) · FR-REC-03 · FR-REC-04 · FR-PUR-03 · FR-PUR-04 · NFR-20 · NFR-28
 
 공용 Airflow 흐름 `common_model_retraining`은 구매와 추천의 입력을 모두 검사한 뒤 학습을 시작한다. 교체 여부는 모델별로 판정한다. **작업이 성공했더라도 새 모델을 서비스 중이라고 판단하려면 `apply`의 반환값과 API에서 확인한 버전이 모두 필요하다.**
 
-## 입력 생성부터 비교까지
+## 성능 하락 판정과 재학습 요청
 
-공용 흐름으로 요청을 보내는 두 경로가 있다. 두 경로의 작업은 공용 작업 17개에 포함되지 않는다.
-
-- **정기 실행** — `replay_automation`의 `close_day`에서 학습 마감이 됐는지 확인한다. `trigger_training`은 실행할 요청이 있을 때만 공용 흐름을 시작한다.
-- **성능 하락** — `performance_decline_retraining`의 `forward_validated_request`가 [성능 하락 요청](PERFORMANCE_START.md)을 검사해 공용 흐름으로 전달한다.
+**성능 하락으로 시작된 실제 재생 실행 기록은 없다.** 아래 그림은 추천 성능을 판정하는 코드와 공용 재학습으로 이어지는 조건을 보여 준다. 전용 DAG의 접수 응답은 모의했다. 이후 전달과 학습 시작은 소스에서 확인한 경로다.
 
 ```mermaid
 flowchart TD
-    A["마감에 따른 요청"] --> C["공용 요청과 실행 ID 확인"]
-    B["성능 하락 요청"] --> C
-    C --> D["구매 요청 생성"]
+    A["성능 하락 판정과 요청<br/>가상 시험 39건 통과<br/>실제 재생 실행 기록 없음"] --> B{"최근 두 구간 모두<br/>하락 기준 충족?"}
+    B -->|아니요| C["요청 없음"]
+    B -->|예| D["구매·추천 입력 생성과 검사"]
+    D -->|실패| E["제출 전 중단"]
+    D -->|통과 후 제출| F["전용 DAG 접수 · 모의 응답"]
+    F -.-> G["전용 DAG에서<br/>하락 판정·품질 재검사"]
+    G -.->|통과| H["공용 DAG 요청"]
+    H -.-> I["두 모델의 입력 준비 후<br/>모델별 학습 시작"]
+    classDef test fill:#fff2d2,stroke:#a06812,color:#664108
+    classDef code fill:#e3ecfb,stroke:#446597,color:#18375c
+    class A,F test
+    class G,H,I code
+```
+
+[성능 판정](PERFORMANCE_DECLINE.md)은 같은 11월 재생·추천 버전·관계표 버전·순위 방식에서 정답이 확정된 연속 72시간 구간 두 개를 본다. 각 구간은 유효 구매 요청이 500건 이상이고 NDCG@10이 0.3081582 이하여야 한다. [공통 설정](../targets.json)의 기준 0.342398에서 10% 하락한 값이며 경계를 포함한다.
+
+| 12월 28일 로컬 시험 | 결과 |
+|---|---|
+| [판정 22건 통과](../tests/test_performance_decline.py) | 한 구간만 하락하거나 분포만 바뀌면 요청 조건을 충족하지 않는다. 늦게 확정된 정답과 비어 있는 최신 구간도 구별한다. |
+| [요청 준비·전달 17건 통과](../tests/test_performance_start.py) | 공통 설정에서 두 점수가 모두 0.3081582이고 각 500건이면 `sustained_drop`이다. 마지막이 499건이면 `insufficient_requests`다. 하락이 확인돼도 학습 표본 기준 `T-RET-02`에 미달하면 제출 전에 중단한다. 입력 검사 통과와 전용 DAG 전달 시험은 소량 가상 자료용 설정을 썼다. |
+
+그림의 점선은 실제 실행 기록이 필요한 부분이다. [전용 DAG](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py) `performance_decline_retraining`의 `forward_validated_request`는 하락 판정을 다시 확인하고, 조건 미충족 시 전달을 건너뛴다. 품질과 입력 검사까지 통과하면 같은 학습 실행 ID로 공용 DAG를 호출한다. [요청 접수](PERFORMANCE_START.md) 후 실제 시작을 확인하려면 두 DAG의 실행 ID와 요청 본문, 공용 DAG의 모델별 `train` 시작 기록을 대조한다.
+
+## 입력 생성부터 적용까지
+
+정기 경로는 [재생 자동화](../../../infra/srcs/kubernetes/airflow/dags/replay_automation.py) `replay_automation`의 `close_day`에서 마감을 확인한다. `trigger_training`은 [실행할 요청](../../../mlops/replay_training.py)이 있을 때만 공용 DAG를 호출한다. 두 시작 경로 모두 공용 DAG 호출 전에 [마감별 입력 명세와 검사 기록](../cutoff_inputs.py)을 준비한다. 정기·성능 하락 전용 작업은 아래 공용 작업 17개에 포함되지 않는다.
+
+```mermaid
+flowchart TD
+    C["공용 요청과 실행 ID 확인"] --> D["구매 요청 생성"]
     C --> E["공용 품질 검사"]
     C --> F["추천 요청 생성"]
-    D --> G["구매 조건과 입력 검사"]
+    D --> G["구매 조건 검사"]
     E --> G
-    E --> H["추천 조건과 입력 검사"]
+    E --> H["추천 조건 검사"]
     F --> H
-    G --> I["두 입력 모두 준비 완료"]
-    H --> I
-    I --> J["구매 모델 학습"] --> M["구매 성능 비교"]
-    I --> K["추천 관계표 적재"] --> L["추천 모델 학습"] --> N["추천 성능 비교"]
+    G --> P["구매 입력 준비"]
+    H --> Q["추천 입력 준비"]
+    P --> J["구매 모델 학습"]
+    Q --> K["추천 관계표 적재"]
+    P --> K
+    Q --> J
+    J --> M["구매 성능 비교"] --> R["구매 등록 판정"] --> T["구매 적용 판정"]
+    K --> L["추천 모델 학습"] --> N["추천 성능 비교"] --> S["추천 등록 판정"] --> U["추천 적용 판정"]
     classDef shared fill:#e3ecfb,stroke:#446597,color:#18375c
     classDef buy fill:#daf4ef,stroke:#22766b,color:#10483f
     classDef rec fill:#f1eaff,stroke:#7754aa,color:#402666
-    class C,E,I shared
-    class D,G,J,M buy
-    class F,H,K,L,N rec
+    class C,E shared
+    class D,G,P,J,M,R,T buy
+    class F,H,Q,K,L,N,S,U rec
 ```
 
-그림의 두 갈래는 작업 간 의존성을 나타낸다. 공용 흐름은 한 번에 실행 하나, 작업 하나만 허용한다. ‘두 입력 모두 준비 완료’는 두 `prepare` 작업을 기다리는 조건이다. 별도 작업은 생성하지 않는다.
+그림의 두 갈래는 작업 간 선후 관계를 나타낸다. 공용 흐름은 한 번에 실행 하나, 작업 하나만 허용한다. 두 `prepare`를 모두 기다리는 교차 연결은 [모델별 작업 정의](../airflow_tasks.py)의 `require_both_preparations`에서 만든다. 그림은 주요 연결 20개를 보여 준다. 검사 결과와 입력을 이후 작업에 직접 넘기는 연결까지 포함한 전체 목록은 아래 표에 있다.
 
 공용 품질 검사가 실패하거나 어느 한쪽의 입력 준비가 실패하면 두 모델 모두 학습을 시작할 수 없다. 이때 선행 작업 실패로 실행하지 못한 `apply`는 보류 건수에 넣지 않는다.
 
@@ -66,22 +94,40 @@ flowchart TD
 
 ## 공용 작업과 단계 대조
 
-[모델별 작업 정의](../airflow_tasks.py)와 [판정 함수](../steps.py)는 [판정 기준](../targets.json)을 사용한다. 아래 표에서 여러 단계에 나타나는 작업은 한 번만 센다.
+[공용 DAG 정의](../../../mlops/retraining_dag.py)에 있는 작업 17개와 직접 연결 30개를 대조했다. 아래 단계는 공용 DAG 밖에서 시작하거나 한 작업 안에서 여러 결과로 갈린다.
 
-| 단계 | Airflow 작업 ID | 확인할 내용 |
+| 흐름도 단계 | 실제 호출과 확인 지점 |
+|---|---|
+| 성능 하락 판정 | ML의 `performance_gate`가 [성능 보고서](../performance_decline.py)를 판정한다. 전용 DAG의 `forward_validated_request`가 같은 기준을 재검사한다. |
+| 입력 생성 | 정기는 `trigger_training`, 성능 하락은 [요청 준비 함수](../performance_start.py)에서 `prepare_cutoff_request`를 거친다. 공용 DAG는 검증된 요청을 구매·추천으로 나눈다. |
+| 재학습 시작 | 두 모델의 `prepare`가 모두 성공한 뒤 구매는 `train`, 추천은 `relations`를 거쳐 `train`에서 학습한다. |
+| 보류 | 모델별 `compare`, `register`, `apply`에서 최초 `defer`와 사유를 찾는다. |
+| 등록 | 모델별 `register`에서 `candidate`의 등록 기록을 확인한다. |
+| 교체·되돌림 | 모델별 `apply` 안에서 게시와 검사, 필요시 복구를 수행한다. 반환값과 API가 읽은 버전·묶음 체크섬을 확인한다. |
+
+### 공용 작업 전체 목록
+
+| 그림의 단계 | 공용 Airflow 작업 ID | 직접 선행 작업 |
 |---|---|---|
-| 입력 생성 | `request`, `quality`, `model_request`, `model_request__1` | 실행 ID를 대조하고 감사 기록을 읽는다. 구매와 추천은 같은 스냅샷과 학습 마감을 사용한다. |
-| 입력 검사 | `conversion_model.gate`, `rec_model.gate`, `conversion_model.prepare`, `rec_model.prepare` | 모델별 요청과 품질 결과를 대조하고 입력을 검증한 뒤 학습 마감을 기록한다. |
-| 학습 | `conversion_model.train`, `rec_model.relations`, `rec_model.train` | 양쪽 준비가 끝나야 구매 학습과 추천 관계표 적재를 시작할 수 있다. 추천 학습에는 적재한 관계표가 필요하다. |
-| 비교 | `conversion_model.compare`, `rec_model.compare` | 같은 실행의 기존 모델과 후보 모델을 정해진 평가 기간과 기준으로 비교한다. |
-| 보류 | 모델별 `compare`, `register`, `apply` | 최초 보류 단계와 사유를 확인한다. 별도 보류 작업은 없다. |
-| 등록 | `conversion_model.register`, `rec_model.register` | 비교를 통과한 후보의 등록 기록을 확인한다. |
-| 교체 | `conversion_model.apply`, `rec_model.apply` | 교체 전 검사, 게시, 게시 후 검사를 한 실행에서 확인한다. |
-| 되돌림 | 모델별 `apply` | 게시 후 검사 실패 시 이전 버전과 복구 후 API가 읽은 묶음의 체크섬을 대조한다. |
+| 공용 요청과 실행 ID 확인 | `request` | 없음 |
+| 구매 요청 생성 | `model_request` | `request` |
+| 공용 품질 검사 | `quality` | `request` |
+| 추천 요청 생성 | `model_request__1` | `request` |
+| 구매 조건 검사 | `conversion_model.gate` | `model_request`, `quality` |
+| 추천 조건 검사 | `rec_model.gate` | `model_request__1`, `quality` |
+| 구매 입력 준비 | `conversion_model.prepare` | `conversion_model.gate` |
+| 추천 입력 준비 | `rec_model.prepare` | `rec_model.gate` |
+| 구매 모델 학습 | `conversion_model.train` | `conversion_model.gate`, `conversion_model.prepare`, `rec_model.prepare` |
+| 추천 관계표 적재 | `rec_model.relations` | `rec_model.gate`, `rec_model.prepare`, `conversion_model.prepare` |
+| 추천 모델 학습 | `rec_model.train` | `rec_model.gate`, `rec_model.prepare`, `rec_model.relations` |
+| 구매 성능 비교 | `conversion_model.compare` | `conversion_model.gate`, `conversion_model.train` |
+| 추천 성능 비교 | `rec_model.compare` | `rec_model.gate`, `rec_model.train` |
+| 구매 등록 판정 | `conversion_model.register` | `conversion_model.gate`, `conversion_model.compare` |
+| 추천 등록 판정 | `rec_model.register` | `rec_model.gate`, `rec_model.compare` |
+| 구매 적용 판정 | `conversion_model.apply` | `conversion_model.gate`, `conversion_model.register` |
+| 추천 적용 판정 | `rec_model.apply` | `rec_model.gate`, `rec_model.register` |
 
-공용 작업 17개에는 직접 연결이 30개 있다. 그림에는 순서를 중심으로 표시했다. 두 모델의 `gate`는 준비 이후에도 같은 모델의 학습·비교·등록·적용에 검사 결과를 직접 전달한다. 추천은 관계표 적재에도 이 결과를 쓰며 학습에서 준비한 입력과 관계표를 함께 읽는다.
-
-저장소에서 공용 흐름은 `mlops/retraining_dag.py`에 정의한다. 두 시작 경로는 `infra/srcs/kubernetes/airflow/dags/`의 `replay_automation.py`와 `common_model_retraining.py`에서 확인할 수 있다.
+공용 요청에서 두 모델은 같은 스냅샷과 학습 마감을 사용한다. [품질 검사](../../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py)의 `checked_quality`는 감사 기록을 읽고 마감별 요청이면 두 모델의 입력 명세와 검사 기록도 확인한다. 각 `prepare`는 입력 검증 후 마감을 기록한다. [판정 함수](../steps.py)는 같은 실행에서 기존 모델과 후보 모델을 정해진 평가 기간과 기준으로 비교한다.
 
 ## 팀 실행 기록과 추가 확인 항목
 
