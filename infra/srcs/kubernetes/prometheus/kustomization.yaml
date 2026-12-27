@@ -6,6 +6,7 @@ resources:
   - metrics-services.yaml
   - alertmanager-discord.yaml
   - alertmanager.yaml
+  - ../discord-notifier/embed
   - redis-lag.yaml
 configMapGenerator:
   - name: obs273-redis-lag

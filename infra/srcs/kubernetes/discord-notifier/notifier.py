@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from cards import BLUE, RED, card, payload
+from embed.cards import BLUE, RED, card, payload
 
 SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 WEBHOOK_FILE = Path("/run/secrets/discord/url")
@@ -133,7 +133,7 @@ def send_outbox(state, endpoint, http):
         state.save()
     while pending:
         batch = [m if isinstance(m, dict) else card("이전 알림", m, BLUE) for m in pending[:10]]
-        body = payload(*batch)
+        body = {"username": "K8s 운영", **payload(*batch)}
         request = Request(
             endpoint, data=json.dumps(body).encode(), method="POST",
             headers={"Content-Type": "application/json", "User-Agent": "team5-kubernetes-notifier"},

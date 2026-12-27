@@ -4,12 +4,12 @@ import json
 import sqlite3
 import unittest
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
-import bridge
-import cards
 import notifier
+from embed import bridge, cards
 
 
 def event(name="rec_conversion_request_lag_high", state="firing", start=0):
@@ -145,6 +145,25 @@ class Cases(unittest.TestCase):
             [10, 1],
         )
 
+    def test_event_cards_preserve_sender_and_do_not_mention(self):
+        out = []
+        notifier.pod_update(pod(), None, "ADDED", out.append, True)
+        out.extend([hpa(), tunnel()])
+        state, http = Mock(), Mock()
+        state.value = {"outbox": out}
+        http.open.return_value = BytesIO(b'{"id":"431"}')
+        notifier.send_outbox(state, "https://example.invalid", http)
+        http.open.assert_called_once()
+        body = json.loads(http.open.call_args.args[0].data)
+        self.assertEqual(body.get("username"), "K8s 운영")
+        self.assertEqual(body["allowed_mentions"], {"parse": []})
+        self.assertEqual(
+            [c["color"] for c in body["embeds"]], [cards.RED, cards.BLUE, cards.BLUE]
+        )
+        self.assertIn("OOMKilled", body["embeds"][0]["description"])
+        self.assertIn("2 → 3개", body["embeds"][1]["description"])
+        self.assertIn("[쇼핑몰 열기]", body["embeds"][2]["description"])
+
     def test_pc(self):
         self.assertNotEqual(cards.pc3(["Kafka"], "")["color"], cards.GREEN)
 
@@ -224,6 +243,49 @@ class Cases(unittest.TestCase):
             bridge.process(db, item, send)
         self.assertEqual([a.args[0] for a in send.call_args_list], [None, "7", None])
 
+    def test_repeat_after_reopening_state_does_not_post_again(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.db"
+            send = Mock(return_value="7")
+            for e in (
+                event(),
+                event(),
+                event(state="resolved"),
+                event(state="resolved"),
+            ):
+                db = bridge.init(sqlite3.connect(path))
+                bridge.process(db, e, send)
+                db.close()
+            self.assertEqual([c.args[0] for c in send.call_args_list], [None, "7"])
+
+    def test_firing_replay_older_than_current_incident_is_ignored(self):
+        db = bridge.init(sqlite3.connect(":memory:"))
+        send = Mock(return_value="7")
+        bridge.process(db, event(start=5), send)
+        bridge.process(db, event(start=2), send)
+        bridge.process(db, event(state="resolved", start=2), send)
+        self.assertEqual(send.call_count, 1)
+
+    def test_partial_resolution_does_not_close_group(self):
+        db = bridge.init(sqlite3.connect(":memory:"))
+        send = Mock(return_value="7")
+        name = "rec_conversion_request_partition_stalled"
+        e = event(name)
+        second = event(name, start=1)["alerts"][0]
+        second["labels"]["partition"] = "3"
+        e["alerts"].append(second)
+        bridge.process(db, e, send)
+        second["status"] = "resolved"
+        bridge.process(db, e, send)
+        self.assertNotIn("경보 해제", str(send.call_args))
+        e["status"] = e["alerts"][0]["status"] = "resolved"
+        e["alerts"].pop()
+        bridge.process(db, e, send)
+        self.assertIn("경보 해제", str(send.call_args))
+        self.assertEqual([c.args[0] for c in send.call_args_list], [None, "7", "7"])
+
     def test_changed_value_edits_in_place(self):
         db = bridge.init(sqlite3.connect(":memory:"))
         send = Mock(return_value="7")
@@ -257,6 +319,72 @@ class Cases(unittest.TestCase):
             bridge.process(db, event(), send)
         bridge.process(db, event(), send)
         self.assertEqual([a.args[0] for a in send.call_args_list], [None, None])
+
+    def test_new_process_uses_only_confirmed_configmap_ids(self):
+        api = FakeState()
+        send = Mock(return_value="113")
+        for item in [
+            event(),
+            event(),
+            event(state="resolved"),
+            event(state="resolved"),
+        ]:
+            bridge.Receiver(api).handle(item, send)
+        self.assertEqual([c.args[0] for c in send.call_args_list], [None, "113"])
+        self.assertEqual(api.writes, 2)
+        self.assertNotIn("lag_count", str(api.state))
+        self.assertNotIn("webhook", str(api.state))
+
+    def test_configmap_save_error_does_not_repeat_post(self):
+        api = FakeState()
+        recv = bridge.Receiver(api)
+        send = Mock(return_value="114")
+        api.fail = True
+        with self.assertRaises(TimeoutError):
+            recv.handle(event(), send)
+        api.fail = False
+        recv.handle(event(), send)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(api.writes, 1)
+
+    def test_ambiguous_state_write_is_checked_on_retry(self):
+        api = FakeState()
+        recv = bridge.Receiver(api)
+        send = Mock(return_value="115")
+        api.lose_response = True
+        with self.assertRaises(TimeoutError):
+            recv.handle(event(), send)
+        api.lose_response = False
+        recv.handle(event(), send)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(api.writes, 1)
+
+    def test_corrupt_state_stops_delivery(self):
+        api = FakeState()
+        api.state = "bad state"
+        with self.assertRaises(ValueError):
+            bridge.Receiver(api)
+
+
+class FakeState:
+    state = "[]"
+    writes = 0
+    fail = False
+    lose_response = False
+
+    def read(self):
+        return str(self.writes), self.state
+
+    def write(self, version, value):
+        if self.fail:
+            raise TimeoutError
+        if version != str(self.writes):
+            raise RuntimeError("version conflict")
+        self.state = value
+        self.writes += 1
+        if self.lose_response:
+            raise TimeoutError
+        return str(self.writes)
 
 
 if __name__ == "__main__":

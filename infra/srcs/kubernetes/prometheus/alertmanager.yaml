@@ -16,6 +16,7 @@ spec:
         app: obs273-alertmanager
     spec:
       automountServiceAccountToken: false
+      serviceAccountName: obs273-discord
       containers:
       - args:
         - --config.file=/etc/obs273/alertmanager.yml
@@ -53,11 +54,45 @@ spec:
         - mountPath: /etc/obs273
           name: config
           readOnly: true
+        - mountPath: /alertmanager
+          name: data
+      - name: discord-bridge
+        image: python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+        imagePullPolicy: IfNotPresent
+        workingDir: /app
+        command: ["python", "-B", "-u", "-m", "embed.bridge"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 200m
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        readinessProbe:
+          exec:
+            command:
+              - python
+              - -B
+              - -c
+              - "import socket; socket.create_connection(('127.0.0.1',9187),timeout=2).close()"
+          periodSeconds: 10
+          timeoutSeconds: 4
+        volumeMounts:
+        - mountPath: /app/embed
+          name: embed-code
+          readOnly: true
         - mountPath: /run/secrets/discord
           name: discord
           readOnly: true
-        - mountPath: /alertmanager
-          name: data
+        - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          name: state-api
+          readOnly: true
+      dnsPolicy: None
       dnsConfig:
         nameservers:
         - 1.1.1.1
@@ -71,14 +106,32 @@ spec:
       volumes:
       - configMap:
           defaultMode: 420
-          name: obs273-alertmanager
+          name: obs273-alertmanager-embed
         name: config
       - emptyDir: {}
         name: data
+      - name: embed-code
+        configMap:
+          name: obs273-discord-cards
+      - name: state-api
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
       - name: discord
         secret:
           defaultMode: 420
           secretName: team5-discord-webhook
+          items:
+          - key: url
+            path: url
 ---
 apiVersion: v1
 kind: Service
