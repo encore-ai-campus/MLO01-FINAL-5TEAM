@@ -13,3 +13,4 @@ configMapGenerator:
       - dashboards/vms.json
       - dashboards/vm-detail.json
       - dashboards/workloads.json
+      - dashboards/postgres-connections.json

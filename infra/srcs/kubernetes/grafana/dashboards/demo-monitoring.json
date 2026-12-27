@@ -1,0 +1,161 @@
+{
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "description": "위에서 재생 실행 ID와 시연 세션 ID를 지정하세요. 실시간 웹 세션은 재생 실행 ID를 비워 주세요.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "구매 확률"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "행동 시각"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 13,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT occurred_at AS \"행동 시각\",\n       sequence AS \"순서\",\n       CASE event_type WHEN 'view' THEN '조회' WHEN 'cart' THEN '담기'\n                       WHEN 'purchase' THEN '구매' ELSE event_type END AS \"행동\",\n       purchase_probability AS \"구매 확률\",\n       CASE WHEN coupon_eligible THEN '예' ELSE '아니오' END AS \"쿠폰 대상\",\n       CASE WHEN coupon_shown IS TRUE THEN '예' ELSE '아니오' END AS \"쿠폰 응답 포함\"\nFROM conversion.prediction\nWHERE source = 'web'\n  AND replay_run_id IS NOT DISTINCT FROM NULLIF(${replay_run_id:sqlstring}, '')\n  AND NULLIF(${session_id:sqlstring}, '') IS NOT NULL\n  AND (session_id = ${session_id:sqlstring} OR raw_session_id = ${session_id:sqlstring})\nORDER BY sequence, occurred_at, prediction_id",
+          "refId": "A"
+        }
+      ],
+      "title": "세션별 구매 전환 예측 기록",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "사유별 대체 추천 건수를 같은 1분 동안 API에 집계된 전체 추천 응답 수로 나눕니다. 요청이 없는 구간은 비워 둡니다.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "max": 1,
+          "min": 0,
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (reason) (increase(rec_api_recommendation_fallbacks_total{job=\"rec-api\"}[1m]))\n/ on() group_left()\n(sum(increase(rec_api_recommendations_total{job=\"rec-api\"}[1m])) > 0)",
+          "interval": "15s",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "사유별 대체 응답 비율 · 1분",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 41,
+  "tags": [
+    "시연"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "selected": true,
+          "text": "rehearsal-20261209",
+          "value": "rehearsal-20261209"
+        },
+        "label": "재생 실행 ID",
+        "name": "replay_run_id",
+        "query": "rehearsal-20261209",
+        "type": "textbox"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "",
+          "value": ""
+        },
+        "label": "시연 세션 ID",
+        "name": "session_id",
+        "query": "",
+        "type": "textbox"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-2h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "시연 · 구매 전환 예측과 대체 추천",
+  "uid": "team5-demo-monitoring",
+  "version": 4
+}
