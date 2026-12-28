@@ -39,6 +39,42 @@ def frontend():
     return {'catalog': True, 'detail': True, 'css': True}
 
 
+def recommendation_products(result):
+    products = result.get('recommendations')
+    require(isinstance(products, list) and 1 <= len(products) <= 3, 'missing-products')
+    ids = []
+    for product in products:
+        require(re.fullmatch('[1-9][0-9]{0,18}', str(product)) and int(product) < 2**63, 'invalid-product')
+        ids.append(int(product))
+    require(len(ids) == len(set(ids)), 'duplicate-products')
+    return ids
+
+
+def check_recommendations(api, version):
+    # A fresh browser has no action history. Only no_session permits a popularity response.
+    context = dict(source='web', raw_session_id='web-' + str(uuid.uuid4()), limit=3,
+                   replay_status='no_replay', replay_at=datetime.now(timezone.utc).isoformat())
+    home = api('recommendations', dict(context, page='home', pending=False,
+               last_action_position=dict(run_id=None, partition=0, offset=1)))
+    require(home.get('status') == 'fallback' and home.get('is_fallback') is True
+            and home.get('fallback_reason') == 'no_session'
+            and re.fullmatch(r'pop-[0-9]{8}T[0-9]{6}Z-r[1-9][0-9]*', str(home.get('rec_model_version'))),
+            'invalid-new-session-fallback')
+
+    # Detail can serve model neighbors without a session event. Never accept a fallback as proof.
+    for product in recommendation_products(home):
+        detail = api('recommendations/detail', dict(context, page='detail', current_product_id=product))
+        if (detail.get('status') == 'fallback' and detail.get('is_fallback') is True
+                and detail.get('fallback_reason') == 'detail_no_neighbors'):
+            continue
+        require(detail.get('status') == 'ok' and detail.get('is_fallback') is False
+                and detail.get('fallback_reason') is None and detail.get('ranking_mode') == 'item_neighbors'
+                and detail.get('rec_model_version') == version, 'invalid-detail-model')
+        require(product not in recommendation_products(detail), 'detail-returned-current-product')
+        return
+    raise ValueError('no-detail-neighbors')
+
+
 def backend():
     def api(path, data=None):
         return json.loads(request(8000, '/internal/' + path, data, True))
@@ -48,12 +84,7 @@ def backend():
         version = data[model + '_version']
         require(version and re.fullmatch('[a-f0-9]{64}', data['bundle_sha256']), 'invalid-model')
         facts[model] = [version, data['bundle_sha256']]
-    result = api('recommendations', dict(source='web', page='home', pending=False, limit=3,
-                 raw_session_id='web-' + str(uuid.uuid4()), replay_status='no_replay',
-                 replay_at='2019-11-05T12:00:00.000Z',
-                 last_action_position=dict(run_id=None, partition=0, offset=1)))
-    require(result['status'] == 'ok' and result['is_fallback'] is False and result['recommendations']
-            and result['rec_model_version'] == facts['rec_model'][0], 'fallback-or-version')
+    check_recommendations(api, facts['rec_model'][0])
     # The prediction endpoint persists requests. A dedicated test fixture is opt-in.
     fixture = Path('/run/cd-check/conversion.json')
     facts['prediction'] = 'ci-only'
