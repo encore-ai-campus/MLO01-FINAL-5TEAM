@@ -1,15 +1,15 @@
 # 모델별 분류 묶음 채점
 
-319번 최초 비교와 321번 추가 학습 후 비교에 같은 [채점 함수](scoring.py)를 쓴다. 한 번에 여러 모델의 응답을 넣으면 모두 같은 정답과 질문 ID로 채점한다. 이 명령은 모델을 호출하지 않는다.
+최초 비교와 추가 학습 후 비교에 같은 [채점 함수](scoring.py)를 쓴다. 한 번에 여러 모델의 응답을 넣으면 모두 같은 정답과 질문 ID로 채점한다. 이 명령은 모델을 호출하지 않는다.
 
 ## 입력과 실행
 
-1. [요청 생성과 원문 검사](README.md)에 사용한 공용 스키마와 PM 확정 분류표를 준비한다. `CSV`는 `pm-lee/데이터/카테고리_이름_270/category_groups.csv`의 원본 경로다. 정답과 예측 모두 `category_key` 270개를 그대로 쓴다. 별칭과 표시 이름은 허용하지 않는다.
+1. [요청 생성과 원문 검사](README.md)에 사용한 공용 스키마와 PM 확정 분류표를 준비한다. `CSV`는 `category_groups.csv`의 원본 경로다. 정답과 예측 모두 `category_key` 270개를 그대로 쓴다. 별칭과 표시 이름은 허용하지 않는다.
 2. 분류 평가 대상만 아래 ML 입력 형식으로 묶는다. `questions`에는 질문 ID마다 필수 목록 `required`와 추가 허용 목록 `optional`을 넣는다. 필수는 최대 네 개다. 중복 키, 두 목록의 교집합, 미등록 분류는 입력 오류다. 두 목록이 모두 비면 지원 범위 밖 질문이다.
 3. `models`의 각 모델 ID 아래에 질문 ID와 응답을 넣는다. 응답은 `message.content` 원문을 JSON 문자열로 담는다. 응답 객체를 먼저 파싱하면 중복 키 등이 사라질 수 있다. 시간 초과·출력 잘림·거절·기타 요청 실패는 각각 `{"failure":"timeout"}`, `{"failure":"truncated"}`, `{"failure":"refused"}`, `{"failure":"failed"}`로 남긴다.
 4. 작업 사본 루트에서 `python -B -X utf8 -m ml.llm score CSV`로 실행하고 UTF-8 JSON 한 건을 표준 입력으로 보낸다. 별도 공용 형식 경로가 필요하면 `score SCHEMA CSV`를 쓴다. Python에서는 `score_categories(contract, raw)`에 [Interpretation](generation.py)과 입력 전체의 원문 문자열을 준다.
 
-다음은 가상 예시다. 309번 원문과 선정·학습·최종 평가 문항의 분리, 병합 시점은 실제 비교 전에 따로 확인한다.
+다음은 가상 예시다. 확정 원문과 선정·학습·최종 평가 문항의 분리, 병합 시점은 실제 비교 전에 따로 확인한다.
 
 ```json
 {
@@ -45,3 +45,31 @@ ML의 예외 처리 방식은 다음과 같다.
 ## 회귀 시험
 
 일반 단위 시험은 `python -B -m unittest discover -s ml/llm/tests -v`로 실행한다. 원본 연동 시험은 [기존 검수 환경](README.md)에서 `ML_CATEGORY_GROUPS`에 확정 CSV 경로를 지정하고 `python -B -m unittest -v ml.llm.tests.scoring_checks`로 실행한다. [가상 사례](tests/scoring_checks.py)는 270개 키 전수, 부분 적중, 허용·지원 범위 밖 문항, 응답 오류와 동일 질문 비교를 확인한다.
+
+## 조건·이어 가기·비교 채점
+
+[구조 비교 함수](selection.py)는 모델을 호출하지 않는다. 실행 환경은 [원문 검사 안내](README.md)와 같다.
+확정 분류표와 함께 UTF-8 모델 선정 질문 원본, 모델별 응답 묶음을 준비한다.
+질문 파일은 `llm-questions.v1`의 `purpose=model_selection`이며 네 종류가 각 10개다.
+학습 입력과 분리하고 모든 모델이 동일한 질문과 직전 문맥을 사용했는지 먼저 확인한다.
+
+```python
+from pathlib import Path
+from ml.llm.generation import Interpretation
+from ml.llm.selection import score_interpretations
+
+contract = Interpretation(catalog_path="category_groups.csv")
+questions = Path("model_selection.json").read_bytes().decode("utf-8")
+responses = Path("responses.json").read_bytes().decode("utf-8")
+report = score_interpretations(contract, questions, responses)
+```
+
+응답 묶음 최상위는 모델명, 그 아래는 상황형을 제외한 30개 질문 ID다. 값은 원문 문자열 또는
+위 분류 채점과 같은 요청 실패 객체다. 이미 파싱한 응답 객체는 받지 않는다. 상황형 10개는
+앞의 분류 채점으로 따로 계산한다. 문항 누락·중복, 직전 질문 누락, 비교 정답에서 서로 다른
+대상 두 개 미만이나 잘못된 범위·정렬은 입력 오류로 비교를 멈춘다. 응답 자체가 잘못됐거나
+실패했다면 해당 문항은 오답으로 남는다.
+
+- 의도·범위·정렬·분류·참조를 확인한다. 조건은 필드와 속성명으로 묶어 서로 다른 조건의 순서만 무시한다. 같은 조건의 변경 순서, 동작, 연산자, 수치 문자열, 상한, 단위는 유지한다.
+- 분류명·브랜드 값만 달라 별칭 판단이 필요하거나 비교 대상은 같고 나열 순서만 다르면 `pending`으로 남긴다. 미확정 규칙을 임의 적용하지 않는다. 다른 확실한 오류가 있으면 `mismatched`가 우선한다. `compare_by`는 참고 항목이다.
+- 각 모델의 `questions`에는 문항별 상태와 사유, `total`과 `by_kind`에는 전체 및 종류별 `matched`·`mismatched`·`pending` 수와 분모가 남는다. 보류가 한 건이라도 있는 집계의 `accuracy`는 `null`이다. 규칙 확정과 재검수 전에는 해당 점수로 모델 순위를 정하지 않는다.
