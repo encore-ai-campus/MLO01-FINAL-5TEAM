@@ -20,6 +20,7 @@ import dag_bundle
 import pinned_inputs
 import policy_checks
 import release
+import redis_transition
 import stream_guard
 import worker_drain
 
@@ -111,6 +112,7 @@ def update(root, apps):
             require(app == 'airflow', 'unexpected DAG application')
             dag_bundle.promote(release.K8S/'airflow/dags', directory/'dags', item['dags'])
             files.update('apps/airflow/dags/' + n for n in dag_bundle.NAMES)
+        overlay = redis_transition.prepare(directory, item['images'][app]) if app == 'redis-consumer' else None
         for service, image in item['images'].items():
             for target, ops in release.updates(service, image):
                 filename = ('kustomization.yaml' if service in release.TEMPLATES
@@ -119,6 +121,12 @@ def update(root, apps):
                 require(path.resolve() == path and path.is_file(), 'missing or redirected manifest')
                 edit(path, service, target, ops, image)
                 files.add(path.relative_to(root).as_posix())
+        if overlay:
+            require(redis_transition.legacy_patch(overlay), 'Redis transition overlay changed')
+            prefix, marker, _ = overlay.read_text(encoding='utf8').partition('\npatches:\n')
+            require(marker, 'missing Redis transition patch')
+            overlay.write_bytes((prefix + '\n').encode())
+            files.add(overlay.relative_to(root).as_posix())
     return sorted(files)
 
 
@@ -195,7 +203,8 @@ def stream(cd, app, revision, image, before=None):
     desired, = [d for d in docs if d and d['kind'] == 'Deployment' and d['metadata']['name'] == name]
     maps = cd.get('configmap', 'pipeline-config', 'redis-consumer-run', 'nov-full-20261212-run',
                   'delta-storage', '--ignore-not-found')['items']
-    probe = policy_checks.stream_state(cd, app, name, containers[0])
+    expected = image if app == 'redis-consumer' and before is not None else None
+    probe = policy_checks.stream_state(cd, app, name, containers[0], expected_image=expected)
     run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
     stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
                        cd.get('jobs')['items'], probe, run, image, 'before' if before is None else 'after', before)

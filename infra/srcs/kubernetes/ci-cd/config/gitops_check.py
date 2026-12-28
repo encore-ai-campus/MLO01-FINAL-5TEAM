@@ -16,6 +16,7 @@ import ci
 import pinned_inputs as inputs
 import check
 import external_refs
+import redis_transition
 from check import require
 from versions import validate_images
 
@@ -25,6 +26,8 @@ def local_inputs(path):
     require(not any(p.is_symlink() for p in path.rglob('*')), 'Redirected GitOps file')
     for entry in path.rglob('kustomization.yaml'):
         spec = check.read(entry)
+        if 'patches' in spec and entry.parent == path and redis_transition.legacy_patch(entry):
+            spec.pop('patches')
         require(set(spec) <= {'apiVersion', 'kind', 'resources', 'components',
                               'configMapGenerator', 'replacements'}, 'Unreviewed Kustomize field')
         files = list(spec.get('resources', []))
@@ -73,6 +76,8 @@ def inventory(root):
     require(owners.keys() == maps.keys(), 'Unresolved ConfigMaps')
     # Same reference and Secret key contract as CD, without querying external objects.
     external_refs.requirements(rendered, rules)
+    require(pods['redis-consumer']['containers'][0]['image'] == pods['redis-recovery-watcher']['containers'][0]['image'],
+            'Redis consumer and recovery watcher images differ')
     return pods, maps, actual, external
 
 

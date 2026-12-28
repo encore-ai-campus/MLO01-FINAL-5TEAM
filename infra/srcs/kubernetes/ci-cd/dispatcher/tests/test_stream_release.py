@@ -16,6 +16,7 @@ import stream_guard as guard
 import stream_probe as probe
 import policy_checks
 import rollout
+import runtime_code
 
 
 def deployment(name):
@@ -213,22 +214,35 @@ class RedisFleet(unittest.TestCase):
             doc['spec']['replicas'] = 3
             for key in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'):
                 doc['status'][key] = 3
-        self.pods = [dict(metadata={'name': f'rc-{i}'}, spec={'containers': [{}]},
+        self.image = release.images.REPO + ':data06-sha-abcdef0@sha256:' + 'a'*64
+        self.pods = [dict(metadata={'name': f'rc-{i}'},
+                          spec={'containers': [dict(name='redis-consumer', image=self.image)]},
                           status=dict(phase='Running', podIP=f'10.1.0.{i}',
                                       conditions=[dict(type='Ready', status='True')])) for i in range(1, 4)]
         self.state = self.args['probe']
-        self.state.update(positions={'0': 7, '1': 12, '2': 3, '3': 9}, code='same')
+        self.state.update(positions={'0': 7, '1': 12, '2': 3, '3': 9}, code='same', policy_code='policy')
         self.state['owners'] = {'10.1.0.1': ['0', '3'], '10.1.0.2': ['1'], '10.1.0.3': ['2']}
 
-    def read(self, drift=False):
+    def read(self, drift=False, expected_image=None):
         client = Mock(HERE=ARGO)
         client.get.return_value = {'items': self.pods}
-        member = {k: self.state[k] for k in ('env', 'run', 'code')}
+        member = {k: self.state[k] for k in ('env', 'run', 'code', 'policy_code')}
         client.kube.side_effect = [json.dumps(self.state), json.dumps(member),
                                    json.dumps(dict(member, run='wrong') if drift else member)]
-        result = policy_checks.stream_state(client, 'redis-consumer', 'redis-consumer', 'redis-consumer')
+        result = policy_checks.stream_state(client, 'redis-consumer', 'redis-consumer', 'redis-consumer',
+                                            expected_image=expected_image)
         self.assertEqual([c.args[2] for c in client.kube.call_args_list], ['pod/rc-1', 'pod/rc-2', 'pod/rc-3'])
         return result
+
+    def test_promoted_code_pair(self):
+        for key, file in [('code', 'redis_kafka.py'), ('policy_code', 'replay_policy.py')]:
+            self.state[key] = runtime_code.digest((release.ROOT/'data-pipeline/data06'/file).read_bytes())
+        self.assertEqual(self.read(), self.read(expected_image=self.image))
+        for key in ('code', 'policy_code'):
+            with patch.dict(self.state, {key: 'wrong'}), self.assertRaisesRegex(ValueError, 'runtime code'):
+                self.read(expected_image=self.image)
+        with self.assertRaisesRegex(ValueError, 'image'):
+            self.read(expected_image=self.image.replace('abcdef0', 'fedcba0'))
 
     def test_redis_ignores_only_confirmed_evictions(self):
         old = dict(metadata={'name': 'evicted'}, status=dict(phase='Failed', reason='Evicted'))
@@ -310,7 +324,7 @@ class RedisFleet(unittest.TestCase):
         with patch.dict(self.pods[0]['status'], phase='Pending'), self.assertRaises(ValueError):
             self.read()
         self.pods[1]['spec']['containers'][0]['volumeMounts'] = [{'mountPath': '/opt/data06/redis_kafka.py'}]
-        with self.assertRaisesRegex(ValueError, 'runtime code'):
+        with self.assertRaisesRegex(ValueError, 'shadowed'):
             self.read()
 
     def test_broker_state_and_subscription(self):

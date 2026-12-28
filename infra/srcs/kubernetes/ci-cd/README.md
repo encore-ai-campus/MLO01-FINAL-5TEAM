@@ -399,7 +399,7 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 | 대상 | 마운트 파일 | 비교 기준 |
 |---|---|---|
 | frontend / django | replay_clock.py | web/store/replay_clock.py |
-| redis-consumer | redis_kafka.py | data-pipeline/data06/redis_kafka.py |
+| redis-consumer | 기존 redis_kafka.py | 검토된 기존 조합의 CD_REDIS_LEGACY_SHA256 및 고정 해시 |
 | delta-loader / driver | refined.py, delta_memory.py, feature_history.py | data-pipeline/data06의 같은 이름 파일 |
 | redis-recovery-watcher | verify-saved-restart.py | [#211 분할 검증 진입점](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt) |
 | redis-recovery-watcher | partitioned_restart.py | [#211 분할 검증 모듈](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt) |
@@ -420,7 +420,7 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 - CI는 두 사본의 LF 기준 SHA-256을 [WATCHER_DIGESTS](argocd/runtime_code.py)와 비교한다.
   변경할 때는 개발 원본에서 진입점과 모듈을 함께 확보하고, 출처와 변경 내용을 검토한 뒤 사본과 해시를 함께 갱신한다.
   두 사본의 변경만으로는 이미지나 배포 후보를 만들지 않는다.
-- 전환 검사와 CD는 두 파일 및 컨슈머의 `redis_kafka.py`를 **모두** 확인한다. 파일 누락, 잘못된 마운트,
+- 전환 검사와 CD는 감시기 두 파일을 항상 확인하고 기존 이미지에서만 컨슈머 ConfigMap도 검사한다. 파일 누락, 잘못된 마운트,
   해시 차이가 있으면 차단한다. 감시기 두 파일이 일치해도 컨슈머가 다르면 그룹 ID와 소비 위치를 검토하기 전에는
   전환하지 않는다. 운영 ConfigMap을 기준으로 해시를 자동 등록하거나 실행 중인 그룹·체크포인트를 변경하지 않는다.
 
@@ -441,10 +441,21 @@ python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml propos
 ```
 
 3. 비교 성공은 배포 승인이 아니다. 기존 관측값을 CD의 신뢰 기준으로 사용하지 않는다.
-   다음 단계에서 GitOps 외부 참조 목록과 마운트 검사, 복구 시 이전 이미지·마운트 동시 복원 경로를 맞추기 전에는 전환을 보류한다.
+   기존 파일을 별도로 검토한 뒤에만 CD 환경에 `CD_REDIS_LEGACY_SHA256`을 지정한다. 미설정 또는 고정 해시와 불일치하면 중지한다.
    감시기 ConfigMap은 유지한다. 기존 그룹명 `<RUN_ID>-redis-group`, 토픽과 파티션을 유지하고,
    명시적 환경변수와 상속 설정 모두에 `DATA06_REDIS_GROUP_ID`가 없어야 한다.
    배포 전후 소유자 3명과 파티션별 커밋 위치를 대조한다. 입력 변경·오프셋 후퇴·복구 중에는 진행하지 않는다.
+
+#### 최초 이미지 전환과 복구 (#338, 11-77-2)
+
+- 엔코아 검사 코드부터 적용한다. 기존 GitOps의 직접 마운트는 검사할 수 있지만 이 상태에서는 이미지 교체를 거부한다.
+  GitOps에서 기존 마운트를 검토된 한시적 Kustomize 패치로 옮긴 뒤 렌더링 결과가 기존과 같아야 한다.
+- 승인·잠금·복구 조건을 통과한 새 data06 digest로 컨슈머와 감시기 이미지를 함께 갱신한다.
+  최초 변경에서만 패치를 함께 제거한다. 이후에는 컨슈머 코드 ConfigMap을 요구하지 않는다.
+  패치 변경은 `redis_transition.PATCH_SHA`의 검토가 필요하다. 해시는 kustomization.yaml 전체를 LF로 정규화한 값이다.
+- 교체 후 세 파드의 이미지와 `redis_kafka.py` 및 `replay_policy.py`를 CI 체크아웃과 비교한다.
+  실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
+  진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
 
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 

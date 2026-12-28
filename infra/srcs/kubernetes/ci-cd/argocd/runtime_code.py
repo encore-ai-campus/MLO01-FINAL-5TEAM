@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+import os
+import re
+from pathlib import Path, PurePosixPath
 import sys
 from typing import NamedTuple
 
@@ -20,6 +22,9 @@ class Mount(NamedTuple):
 
 
 # Keep source paths in the reviewed application checkout, never in an untrusted manifest.
+REDIS = "redis-consumer"
+LEGACY_IMAGE = "seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c"
+LEGACY_DIGEST = "e8a80e59a22ff7e161ccd9f9c47627426e825301877886ba40bab631519a16eb"
 WATCHER = "redis-recovery-watcher"
 WATCHER_CONFIG = "redis-saved-restart-211-3c0737ca8f39"
 # These are verification inputs from the #211 source snapshot, never executed or deployed.
@@ -49,6 +54,39 @@ def require(ok, reason):
 
 def targets(apps):
     return {dep: spec for dep, spec in MOUNTS.items() if spec.app in apps}
+
+
+def redis_mode(pod):
+    """The old digest must retain its exact mount. New images supply both modules."""
+    c, = pod["containers"]
+    image = c["image"]
+    require(c["name"] == REDIS, "unexpected Redis container")
+    require(not any(e["name"] in ("DATA06_REDIS_GROUP_ID", "PYTHONPATH", "PYTHONHOME") for e in c.get("env", [])),
+            "unexpected Redis override")
+    legacy = image == LEGACY_IMAGE
+    if legacy:
+        check_mount(REDIS, pod)
+    for m in c.get("volumeMounts", []):
+        path = PurePosixPath(m["mountPath"])
+        if legacy and m["mountPath"] == "/opt/data06/redis_kafka.py":
+            continue
+        require(path.is_absolute() and ".." not in path.parts and not any(
+            (PurePosixPath("/opt/data06") / key).is_relative_to(path) for key in ("redis_kafka.py", "replay_policy.py")),
+            "shadowed Redis module")
+    if legacy:
+        return "legacy"
+    require(re.fullmatch(r"seonghyeonjo2/final-project:data06-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}", image)
+            and image.split("@")[1] != LEGACY_IMAGE.split("@")[1] and "-38d0e69@" not in image,
+            "unknown Redis image")
+    require(not any(v.get("configMap", {}).get("name") == MOUNTS[REDIS].config for v in pod.get("volumes", [])),
+            "unexpected legacy Redis volume")
+    return "image"
+
+
+def legacy_digest():
+    # The observed fingerprint identifies the pair but cannot authorize it.
+    require(os.getenv("CD_REDIS_LEGACY_SHA256") == LEGACY_DIGEST, "Redis rollback source needs review")
+    return LEGACY_DIGEST
 
 
 def check_mount(dep, pod):
@@ -85,7 +123,12 @@ def bindings(rendered, rules):
     needed = {}
     for dep, spec in targets(rendered).items():
         doc, = [d for d in rendered[spec.app] if d["kind"] == "Deployment" and d["metadata"]["name"] == dep]
-        check_mount(dep, doc["spec"]["template"]["spec"])
+        pod = doc["spec"]["template"]["spec"]
+        if dep == REDIS:
+            if redis_mode(pod) == "image":
+                continue
+        else:
+            check_mount(dep, pod)
         if dep == WATCHER:
             for key in spec.files:
                 source_digest(spec, key)
@@ -127,8 +170,10 @@ def snapshot(docs):
     return result
 
 
-def verify(apps, hashes):
+def verify(apps, hashes, *, redis=None):
     selected = targets(apps)
+    if redis == "image":
+        selected.pop(REDIS)
     require(isinstance(hashes, dict) and set(hashes) == {m.config for m in selected.values()},
             "missing or unexpected runtime evidence")
     issues = []
@@ -137,7 +182,8 @@ def verify(apps, hashes):
         require(isinstance(values, dict) and values.keys() == spec.files.keys(),
                 spec.config + ": missing or unexpected runtime files")
         for key in spec.files:
-            if values[key] != source_digest(spec, key):
+            expected = legacy_digest() if redis == "legacy" and spec.container == REDIS else source_digest(spec, key)
+            if values[key] != expected:
                 issues.append(key + ": runtime code differs")
     require(not issues, ", ".join(issues))
 
@@ -147,12 +193,19 @@ def live_check(cd, apps):
     selected = targets(apps)
     if not selected:
         return
+    redis = None
     for dep in selected:
         obj = cd.get("deployment", dep)
         require(not obj["metadata"].get("deletionTimestamp"), "runtime deployment is terminating")
-        check_mount(dep, obj["spec"]["template"]["spec"])
+        pod = obj["spec"]["template"]["spec"]
+        if dep == REDIS:
+            redis = redis_mode(pod)
+        else:
+            check_mount(dep, pod)
+    if redis == "image":
+        selected.pop(REDIS)
     hashes = snapshot(cd.get("configmap", s.config) for s in selected.values())
-    verify(apps, hashes)
+    verify(apps, hashes, redis=redis)
 
 
 def unique(pairs):

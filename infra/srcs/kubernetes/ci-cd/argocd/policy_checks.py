@@ -14,6 +14,7 @@ import discord_approval
 import operator_cd
 import release
 import release_lock
+import runtime_code
 import stream_guard
 
 
@@ -209,7 +210,22 @@ def worker(cd, name):
     return dict(single_worker=only_one, **probe(cd, name, name, cd.CHECK[name]))
 
 
-def stream_state(cd, name, deployment, container):
+def redis_pair(spec, current, expected_image):
+    """Consume file evidence separately from the stable group and partition baseline."""
+    pair = current.pop('code'), current.pop('policy_code')
+    mode = runtime_code.redis_mode(spec)
+    image = spec['containers'][0]['image']
+    if mode == 'legacy' and pair[0] != runtime_code.legacy_digest():
+        raise ValueError('Redis legacy runtime code differs')
+    if expected_image:
+        expected = tuple(runtime_code.digest((release.ROOT/'data-pipeline/data06'/key).read_bytes())
+                         for key in ('redis_kafka.py', 'replay_policy.py'))
+        if mode != 'image' or image != expected_image or pair != expected:
+            raise ValueError('Redis image or runtime code differs from CI checkout')
+    return image, pair
+
+
+def stream_state(cd, name, deployment, container, *, expected_image=None):
     if name == 'delta' and os.getenv('CD_GITOPS_ENABLED') == 'true':
         pod = cd.get('deployment', deployment)['spec']['template']['spec']
         driver, = pod['containers']
@@ -233,8 +249,6 @@ def stream_state(cd, name, deployment, container):
     if len(pods) != 3:
         raise ValueError('unexpected Redis pod count')
     hosts = set()
-    source = (release.ROOT/'data-pipeline/data06/redis_kafka.py').read_bytes()
-    code = hashlib.sha256(source.replace(b'\r\n', b'\n')).hexdigest()
     digests = set()
     for index, pod in enumerate(pods):
         meta, status = pod['metadata'], pod['status']
@@ -243,12 +257,7 @@ def stream_state(cd, name, deployment, container):
         hosts.add(status['podIP'])
         current = probe(cd, name, deployment, container, 'member' if index else 'group',
                         script='stream_probe.py', pod=meta['name'])
-        digest = current.pop('code')
-        digests.add(digest)
-        consumer, = pod['spec']['containers']
-        if any(m['mountPath'] == '/opt/data06/redis_kafka.py'
-               for m in consumer.get('volumeMounts', [])) and digest != code:
-            raise ValueError('Redis runtime code differs from CI checkout')
+        digests.add(redis_pair(pod['spec'], current, expected_image))
         if not index:
             state = current
         elif (state['run'], state['env']) != (current['run'], current['env']):

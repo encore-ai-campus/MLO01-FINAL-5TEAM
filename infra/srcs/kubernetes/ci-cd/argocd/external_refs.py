@@ -344,6 +344,12 @@ def guard(cd, repo, apps, base, revision, *, day_image=None):
             return set(raw.splitlines())
 
         warnings = verify(needed, lookup)
+        # During rollback the running image may no longer mount the target's code.
+        legacy = runtime_code.MOUNTS[runtime_code.REDIS].config
+        if ("configmap", legacy, False) in needed:
+            hashes = runtime_code.snapshot([cd.get("configmap", legacy)])
+            require(hashes[legacy]["redis_kafka.py"] == runtime_code.legacy_digest(),
+                    "Redis rollback code differs")
         recheck = partial(runtime_code.live_check, cd, tuple(rendered))
         recheck()
     except Exception as exc:

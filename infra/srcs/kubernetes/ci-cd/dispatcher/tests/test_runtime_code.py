@@ -26,6 +26,8 @@ def deployment(dep):
                   for f in spec.files]
     pod = dict(volumes=[dict(name="files", configMap=config)],
                containers=[dict(name=spec.container, volumeMounts=mounts)])
+    if dep == code.REDIS:
+        pod["containers"][0]["image"] = code.LEGACY_IMAGE
     return dict(kind="Deployment", metadata=dict(name=dep), spec=dict(template=dict(spec=pod)))
 
 
@@ -44,6 +46,31 @@ class RuntimeCode(unittest.TestCase):
         self.docs = {dep: deployment(dep) for dep in code.MOUNTS}
         self.maps = {m.config: config(dep) for dep, m in code.MOUNTS.items()}
         self.rendered = {app: [self.docs[n] for n in code.targets([app])] for app in code.APPS}
+
+    def reviewed_fixture(self):
+        value = code.source_digest(code.MOUNTS[code.REDIS], "redis_kafka.py")
+        self.enterContext(patch.object(code, "LEGACY_DIGEST", value))
+        self.enterContext(patch.dict(code.os.environ, CD_REDIS_LEGACY_SHA256=value))
+
+    def test_legacy_needs_review_and_native_keeps_watcher(self):
+        app = code.REDIS
+        with patch.dict(code.os.environ, CD_REDIS_LEGACY_SHA256=""), self.assertRaisesRegex(ValueError, "review"):
+            code.legacy_digest()
+        pod = self.docs[app]["spec"]["template"]["spec"]
+        pod["volumes"].clear()
+        c = pod["containers"][0]
+        c["volumeMounts"].clear()
+        with self.assertRaises(ValueError):
+            code.redis_mode(pod)
+        c["image"] = code.LEGACY_IMAGE.split("38d0e69")[0] + "abcdef0@sha256:" + "a"*64
+        needed = code.bindings({app: self.rendered[app]}, self.rules)
+        watcher = code.MOUNTS[code.WATCHER].config
+        self.assertEqual(set(needed), {("configmap", watcher, False)})
+        code.verify([app], {watcher: code.WATCHER_DIGESTS}, redis="image")
+        for path in ("/opt/data06", "/opt/data06/replay_policy.py", "/opt/data06/redis_kafka.py"):
+            c["volumeMounts"] = [dict(mountPath=path)]
+            with self.assertRaisesRegex(ValueError, "shadowed"):
+                code.redis_mode(pod)
 
     def test_mapping_and_sources(self):
         refs_required = refs.requirements(self.rendered, self.rules)
@@ -104,6 +131,7 @@ class RuntimeCode(unittest.TestCase):
                     code.verify([spec.app], hashes)
 
     def test_watcher_pair_and_consumer_are_checked_together(self):
+        self.reviewed_fixture()
         app = "redis-consumer"
         docs = self.rendered[app]
         maps = [self.maps[m.config] for m in code.targets([app]).values()]
@@ -138,6 +166,7 @@ class RuntimeCode(unittest.TestCase):
                 code.bindings(self.rendered, self.rules)
 
     def test_watcher_rechecked_after_promotion(self):
+        self.reviewed_fixture()
         client = Mock()
         client.get.side_effect = lambda kind, name: (self.maps if kind == "configmap" else self.docs)[name]
         app = ["redis-consumer"]
@@ -151,6 +180,28 @@ class RuntimeCode(unittest.TestCase):
         del body[key]
         with self.assertRaisesRegex(ValueError, "unexpected runtime file set"):
             code.live_check(client, app)
+
+    def test_rollback_requires_original_code_even_after_unmount(self):
+        self.reviewed_fixture()
+        app = code.REDIS
+        client = Mock()
+        client.remote.return_value = yaml.safe_dump_all(self.rendered[app])
+        client.kube.return_value = "redis_kafka.py\npartitioned_restart.py\nverify-saved-restart.py\n"
+        client.get.side_effect = lambda kind, name: (self.maps if kind == "configmap" else self.docs)[name]
+        pod = self.docs[app]["spec"]["template"]["spec"]
+        pod["volumes"].clear()
+        c = pod["containers"][0]
+        c["volumeMounts"].clear()
+        c["image"] = code.LEGACY_IMAGE.split("38d0e69")[0] + "abcdef0@sha256:" + "a"*64
+        with patch.object(refs.subprocess, "check_output", return_value=yaml.safe_dump(self.rules)):
+            recheck = refs.guard(client, ".", [app], "a"*40, "a"*40)
+            cm = self.maps[code.MOUNTS[app].config]["data"]
+            cm["redis_kafka.py"] += " "
+            with self.assertRaises(RuntimeError):
+                refs.guard(client, ".", [app], "a"*40, "a"*40)
+            self.docs[app] = deployment(app)
+            with self.assertRaisesRegex(ValueError, "runtime code differs"):
+                recheck()
 
     def test_release_and_recheck(self):
         client = Mock()

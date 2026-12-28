@@ -1,4 +1,4 @@
-"""Offline comparison only. Never authorize a deployment or change the old ConfigMap."""
+"""Offline Redis manifest checks. Never authorize a deployment or change the old ConfigMap."""
 import argparse
 from copy import deepcopy
 from pathlib import Path
@@ -6,15 +6,47 @@ import re
 
 import yaml
 
-from runtime_code import MOUNTS, check_mount, require
+from runtime_code import LEGACY_IMAGE as LEGACY, LEGACY_DIGEST as OBSERVED, MOUNTS, check_mount, digest, redis_mode, require
 
 
 APP = 'redis-consumer'
 CONFIG = MOUNTS[APP].config
-LEGACY = ('seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:'
-          '1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c')
-# Observation for identifying the old pair only. Never accepted as a CD source digest.
-OBSERVED = 'e8a80e59a22ff7e161ccd9f9c47627426e825301877886ba40bab631519a16eb'
+# Pin the two local add operations. Never accept arbitrary patches from the deployment repo.
+PATCH_SHA = '43dbfc3769351845e0e1d7a363f4379f216ef8924a890a2d3e1f771d4ff768ff'
+
+
+def legacy_patch(entry):
+    return entry.parent.name == APP and digest(entry.read_bytes()) == PATCH_SHA
+
+
+def prepare(directory, image):
+    """Validate the pair before editing the private clone. Return the legacy overlay to retire."""
+    entry = directory / 'kustomization.yaml'
+    paths = [entry, directory / 'deployment.yaml', directory / 'recovery-watcher.yaml']
+    require(all(p.is_file() and p.resolve() == p.absolute() for p in paths), 'redirected Redis manifest')
+    doc = deployment(paths[1])
+    pod, consumer = validate_consumer(doc)
+    watcher = yaml.safe_load(paths[2].read_bytes())
+    side, = watcher['spec']['template']['spec']['containers']
+    require(side['image'] == consumer['image'], 'Redis watcher image mismatch')
+    spec = yaml.safe_load(entry.read_bytes())
+    patches = spec.pop('patches', None)
+    require(spec == dict(apiVersion='kustomize.config.k8s.io/v1beta1', kind='Kustomization',
+                         resources=['deployment.yaml', 'recovery-watcher.yaml']), 'unexpected Redis resources')
+    candidate = deepcopy(doc)
+    candidate['spec']['template']['spec']['containers'][0]['image'] = image
+    require(redis_mode(candidate['spec']['template']['spec']) == 'image', 'expected native Redis image')
+    if not patches:
+        require('patches' not in yaml.safe_load(entry.read_bytes()) and redis_mode(pod) == 'image',
+                'missing Redis transition overlay')
+        return None
+    require(legacy_patch(entry), 'unreviewed Redis transition overlay')
+    mount, volume = yaml.safe_load(patches[0]['patch'])
+    consumer['volumeMounts'].insert(1, mount['value'])
+    pod['volumes'].insert(1, volume['value'])
+    # Structural comparison only. The CD guard independently checks the actual rollback bytes.
+    check(doc, candidate, image, OBSERVED)
+    return entry
 
 
 def validate_consumer(doc):

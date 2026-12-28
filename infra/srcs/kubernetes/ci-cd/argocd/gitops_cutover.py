@@ -703,13 +703,19 @@ def job_evidence(args, live, rendered):
 def check_runtime_inputs(args, live, rendered):
     if not args.runtime_hashes:
         raise ValueError('External code comparison requires --runtime-hashes')
+    modes = set()
     for docs in (live['items'], rendered):
         index = resources(docs)
         for dep in runtime_code.targets([args.app]):
-            doc = index['Deployment', dep]
-            runtime_code.check_mount(dep, doc['spec']['template']['spec'])
+            pod = index['Deployment', dep]['spec']['template']['spec']
+            if dep == runtime_code.REDIS:
+                modes.add(runtime_code.redis_mode(pod))
+            else:
+                runtime_code.check_mount(dep, pod)
+    if len(modes) > 1:
+        raise ValueError('Redis source mode changed')
     hashes = json.loads(args.runtime_hashes.read_bytes(), object_pairs_hook=release.unique)
-    runtime_code.verify([args.app], hashes)
+    runtime_code.verify([args.app], hashes, redis=next(iter(modes), None))
 
 
 def require_match(args, parser):

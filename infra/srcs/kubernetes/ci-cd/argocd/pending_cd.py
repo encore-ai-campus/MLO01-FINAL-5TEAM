@@ -39,6 +39,8 @@ def settings():
     values = {name: os.getenv(name) for name in SETTINGS}
     if os.getenv('CD_GITOPS_ENABLED') == 'true':
         values['CD_GITOPS_ENABLED'] = 'true'
+        if 'CD_REDIS_LEGACY_SHA256' in os.environ:
+            values['CD_REDIS_LEGACY_SHA256'] = os.environ['CD_REDIS_LEGACY_SHA256']
         if 'CD_JOB_EVIDENCE' in os.environ:
             values['CD_JOB_EVIDENCE'] = os.environ['CD_JOB_EVIDENCE']
     return digest(values)
