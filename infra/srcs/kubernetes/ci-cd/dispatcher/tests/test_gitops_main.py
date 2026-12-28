@@ -229,6 +229,78 @@ class GitOpsMain(unittest.TestCase):
                 main.prepare(client, self.folder, self.plan, 'fake')
             git.assert_not_called()
 
+    def test_recovery_requires_every_selected_application(self):
+        base = 'b' * 40
+        apps = {
+            'frontend': dict(action='sync', images={'frontend': 'web'}),
+            'mlflow': dict(action='sync', images={'mlflow': 'server'}),
+            'airflow': dict(action='sync', images={'airflow-worker-release': 'training'}),
+            'delta': dict(action='hold-stream', images={'delta': 'held'}),
+        }
+        plan = dict(self.plan, applications=apps, gitops_revision=base)
+        candidate = dict(manifests=[], gitops_revision=base)
+        env = dict(CD_RECOVERY_PAIRS=json.dumps({'mlflow': [SHA, base]}))
+        with patch.object(os, 'environ', env), patch.object(main, 'authorize'), \
+                patch.object(main.pending_cd, 'read', return_value=candidate), \
+                patch.object(main, 'git', return_value=base) as git, patch.object(main, 'check_app'), \
+                patch.object(main, 'commit', return_value='c'*40) as commit, \
+                patch.object(main.configmap_recovery, 'preflight') as maps, \
+                patch.object(main.policy_checks, 'enforce', return_value='ALLOW'), \
+                patch.object(main.pending_cd.success, 'require_mount'), \
+                patch.object(main.pending_cd, 'begin') as begin, patch.object(cd, 'apply') as apply, \
+                patch.object(cd, 'audit') as audit:
+            with self.assertRaisesRegex(RuntimeError, 'airflow'):
+                main.prepare(cd, self.folder, plan, 'fake')
+            self.assertEqual([call.args[1] for call in git.call_args_list], ['clone', 'rev-parse'])
+            maps.assert_not_called()
+            begin.assert_not_called()
+            apply.assert_not_called()
+            self.assertEqual(audit.call_args.args[1], 'recovery-blocked')
+            env['CD_RECOVERY_PAIRS'] = json.dumps({'mlflow': [SHA, base], 'airflow': [SHA, base]})
+            main.prepare(cd, self.folder, plan, 'fake')
+            apply.assert_called_once()
+            self.assertEqual(set(commit.call_args.args[1]), {'frontend', 'mlflow', 'airflow'})
+            env.clear()
+            commit.return_value = base
+            main.prepare(cd, self.folder, plan, 'fake')
+            self.assertEqual(apply.call_count, 2)
+
+    def test_dag_only_promotion_requires_airflow_recovery(self):
+        base = 'b'*40
+        dags = {name: 'd'*64 for name in main.dag_bundle.NAMES}
+        apps = {'airflow': dict(action='sync', images={}, dags=dags)}
+        plan = dict(self.plan, applications=apps, gitops_revision=base)
+        candidate = dict(manifests=['airflow'], dags=dags, gitops_revision=base)
+        with patch.dict(os.environ, clear=True), patch.object(main, 'authorize'), \
+                patch.object(main.pending_cd, 'read', return_value=candidate), \
+                patch.object(main, 'git', return_value=base), patch.object(main, 'check_app'), \
+                patch.object(main, 'commit', return_value='c'*40), patch.object(cd, 'audit'), \
+                patch.object(main.configmap_recovery, 'preflight') as maps, \
+                self.assertRaisesRegex(RuntimeError, 'airflow'):
+            main.prepare(cd, self.folder, plan, 'fake')
+        maps.assert_not_called()
+
+    def test_publish_rechecks_compatibility_before_drain(self):
+        base = 'b'*40
+        plan = dict(self.plan, gitops_revision=base)
+        with patch.dict(os.environ, CD_RECOVERY_PAIRS='{}'), \
+                patch.object(main, 'capture_baseline', side_effect=AssertionError('too late')) as capture, \
+                patch.object(main, 'git') as git, self.assertRaisesRegex(RuntimeError, 'mlflow'):
+            main.publish(cd, self.folder, self.repo, 'fake', self.apps, plan, 'c'*40)
+        capture.assert_not_called()
+        git.assert_not_called()
+
+    def test_configuration_uses_proposal_for_recovery(self):
+        base, proposal = 'b'*40, 'c'*40
+        plan = dict(self.plan, gitops_revision=base, proposal=proposal, kind='config-release')
+        with patch.object(main, 'capture_baseline', side_effect=LookupError('baseline')), \
+                patch.dict(os.environ, CD_RECOVERY_PAIRS=json.dumps({'mlflow': [SHA, base]})):
+            with self.assertRaisesRegex(RuntimeError, 'mlflow'):
+                main.publish(cd, self.folder, self.repo, 'fake', self.apps, plan, 'd'*40)
+            os.environ['CD_RECOVERY_PAIRS'] = json.dumps({'mlflow': [proposal, base]})
+            with self.assertRaisesRegex(LookupError, 'baseline'):
+                main.publish(cd, self.folder, self.repo, 'fake', self.apps, plan, 'd'*40)
+
     def test_template_and_sidecars(self):
         plan = release.preview(release.build_plan(receipt('frontend', 'day-close'), feedback=False))
         for name in plan['applications']:
@@ -266,6 +338,8 @@ class GitOpsMain(unittest.TestCase):
             main.check_app(fake, 'mlflow', SHA)
 
     def attempt(self, *, moved=False, failed=False, busy=False, wait=False, noop=False):
+        pair = {} if noop else {'mlflow': [SHA, 'a'*40]}
+        self.enterContext(patch.dict(os.environ, CD_RECOVERY_PAIRS=json.dumps(pair)))
         self.calls = []
         def fake_git(repo, *args, **kwargs):
             self.calls.append(args[0])

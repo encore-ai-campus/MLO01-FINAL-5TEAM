@@ -128,10 +128,12 @@ class PendingCD(unittest.TestCase):
         pending.finish(self.root, final, self.now + 900)
         self.assertFalse(path.exists())
 
-    def staging(self, job='frontend'):
+    def staging(self, job='frontend', *, compatible=True):
         base = 'b' * 40
         self.candidate = dict(receipt(job), gitops_revision=base)
-        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_MANAGE_PENDING='true')
+        if job == 'ml' and compatible:
+            pending.os.environ['CD_RECOVERY_PAIRS'] = json.dumps({'airflow': [SHA, base]})
         self.plan = release.build_plan(self.candidate, feedback=False)
         self.write(self.out, self.candidate)
         self.register()
@@ -171,6 +173,51 @@ class PendingCD(unittest.TestCase):
         self.guard = mock(main.external_refs, 'guard')
         self.gate = mock(main, 'gate')
         cd.audit('batch', 'candidate', revision=SHA, owner=self.folder.name)
+
+    def test_missing_recovery_prevents_apply_and_repeated_approval(self):
+        self.staging('ml', compatible=False)
+        with patch.object(main.configmap_recovery, 'preflight') as maps, \
+                self.assertRaisesRegex(RuntimeError, 'airflow'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        maps.assert_not_called()
+        self.swap.assert_not_called()
+        self.gate.assert_not_called()
+        record = pending.read(self.path_record)
+        self.assertEqual(record['state'], 'review')
+        self.assertEqual(record['candidate'], self.candidate)
+        self.assertNotIn('approval', record)
+        self.assertEqual(pending.take(self.root, self.workspace('timer'), self.now+300), 3)
+        new = self.workspace('approved-again')
+        self.write(new, self.candidate)
+        self.assertEqual(pending.register(self.root, new, self.now+310, 20), 0)
+        self.assertEqual(pending.prepare(self.root, new, self.now+310), 0)
+        self.assertFalse(pending.restore_approval(new, self.now+310))
+
+    def test_recovery_block_cannot_overwrite_an_applying_ticket(self):
+        self.staging('ml', compatible=False)
+        pending.begin(self.root, self.out, self.now, self.plan)
+        before = self.path_record.read_bytes()
+        with self.assertRaises(ValueError):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.assertEqual(self.path_record.read_bytes(), before)
+        self.swap.assert_not_called()
+
+    def test_direct_snapshot_failure_only_reviews_after_unlock(self):
+        self.register()
+        pending.begin(self.root, self.out, self.now, self.plan)
+        path = self.root / pending.PENDING
+        state = []
+        def swap(*args):
+            state.append(pending.read(path)['state'])
+
+        with patch.object(pending.success, 'ROOT', self.root), patch.object(pending.success, 'OUT', self.out), \
+                patch.object(cd, 'REPORT', self.out / 'deployment.jsonl'), patch.object(cd, 'swap', side_effect=swap), \
+                patch.object(cd, 'admission'), patch.object(cd.worker_drain, 'cleanup', return_value=set()), \
+                patch.object(cd.subprocess, 'run', side_effect=cd.subprocess.CalledProcessError(1, 'snapshot')), \
+                self.assertRaises(cd.subprocess.CalledProcessError):
+            cd.apply('candidate', self.path, SHA, self.plan, on_preflight_failure=cd.review_pending)
+        self.assertEqual(state, ['applying', 'applying'])
+        self.assertEqual(pending.read(path)['state'], 'review')
 
     def test_preflight_failure_releases_ticket_for_next_build(self):
         self.staging()

@@ -267,9 +267,12 @@ def prepare(cd, folder, plan, token):
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
+    # Stage only in the disposable clone. No new main revision means no rollback.
+    revision = commit(repo, apps, plan['commit'])
+    if revision != base:
+        cd.check_recovery(plan, apps, base)
     configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(plan))
     require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
-    revision = commit(repo, apps, plan['commit'])
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
     pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
@@ -277,12 +280,8 @@ def prepare(cd, folder, plan, token):
     def locked():
         publish(cd, folder, repo, token, apps, plan, revision)
 
-    def review(reason):
-        pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
-        cd.audit('batch', 'preflight-failed', reason=reason, state='review')
-
     try:
-        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=review)
+        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=cd.review_pending)
     except Recovered:
         # Only after worker cleanup and lock release. Preserve the failed request for review.
         pending_cd.recovered(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
@@ -308,11 +307,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
     cd.admission(folder.name, scopes)
-    allowed = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
+    cd.require_recovery(apps, recovery_source(plan), base)
     for app in apps:
-        if app not in cd.SAFE:
-            source = plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
-            require(allowed.get(app) == [source, base], 'missing recovery compatibility: ' + app)
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
     external_refs.guard(cd, repo, apps, base, base)
@@ -443,8 +439,14 @@ def verify_release(cd, repo, apps, revision, baseline):
         cd.audit(app, 'verified', state=state, gitops=revision)
 
 
+def recovery_source(plan):
+    return plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
+
+
 def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
     base = plan['gitops_revision']
+    if revision != base:
+        cd.require_recovery(apps, recovery_source(plan), base)
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baseline = capture_baseline(cd, repo, apps, base, workers)
     prior, identities = baseline.prior, baseline.identities

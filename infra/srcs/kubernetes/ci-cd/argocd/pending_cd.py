@@ -306,10 +306,22 @@ def active(root, out, now, *, current=True):
     return record
 
 
-def begin(root, out, now, plan):
+def waiting_ticket(root, out, now, plan):
     record = active(root, out, now)
     if record.get('state', 'waiting') != 'waiting' or record['plan_hash'] != digest(plan):
         raise ValueError('Pending CD attempt or rollout plan changed')
+    return record
+
+
+def recovery_blocked(root, out, now, plan):
+    record = waiting_ticket(root, out, now, plan)
+    record.update(state='review', last_reason='recovery-blocked')
+    record.pop('approval', None)
+    atomic_write(root / PENDING, record)
+
+
+def begin(root, out, now, plan):
+    record = waiting_ticket(root, out, now, plan)
     record['state'] = 'applying'
     atomic_write(root / PENDING, record)
 

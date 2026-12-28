@@ -531,6 +531,32 @@ CI와 CD의 GitOps 모드가 다르면 배포 계획을 차단한다.
 기존 GitOps 기준이 없는 후보는 GitOps 전환 후 새 CI 후보로 갱신해야 한다.
 이 절차는 GitOps 설정만 바뀌었을 때 새 배포를 시작하는 트리거는 제공하지 않는다.
 
+## 배포 전 자동 복구 가능 여부 검사 (11-62)
+
+Jenkins CD는 서비스별로 복구할 버전 조합을 사전에 확인한다. Discord 배포 승인과 별도로,
+호환성을 확인한 조합만 Jenkins의 `CD_RECOVERY_PAIRS`에 JSON 객체로 기록한다.
+키는 Argo CD Application 이름이고 값은 아래 순서의 전체 커밋 SHA 두 개다.
+
+| 경로 | 첫 번째 SHA | 두 번째 SHA |
+|---|---|---|
+| GitOps 이미지·DAG | 승인된 개발 커밋 | CI에서 검증한 변경 전 GitOps main |
+| GitOps 설정 | 승인된 config-review 제안 커밋 | 변경 전 GitOps main |
+| 기존 dev 직접 동기화 | 승인된 개발 커밋 | 각 앱의 마지막 Argo CD 배포 이력 |
+
+- `frontend`, `backend`, `cart-worker`, `conversion-request-worker`, `airflow-task-release`,
+  `replay`, `day-close`는 별도 버전 조합 없이 기존 복구 검사를 사용한다.
+  ML 학습 이미지와 DAG는 `airflow`에 포함된다. `airflow-worker-release`는 별도 승인 키가 아니다.
+- GitOps에서는 임시 복제본의 변경을 계산한다. 새 커밋이 필요하면 함께 복구할 앱을 전부 확인한다.
+  배포에서 제외한 앱과 GitOps 변경이 전혀 없는 실행에는 이 조건을 적용하지 않는다.
+  예를 들어 프론트와 ML을 함께 변경할 때 `airflow` 조합이 빠지면 프론트도 배포하지 않는다.
+- 필요한 조합이 누락되거나 순서가 다르거나 JSON이 잘못되면 ConfigMap 복구, 서비스 잠금, 워커 중지 요청,
+  원격 반영 전에 차단한다. 이미지·DAG 후보는 `deployment.jsonl`에 `recovery-blocked`를 남긴다.
+  대기 후보 관리가 켜져 있으면 해당 후보를 `review`에 보존하고 승인을 폐기한다.
+  호환성을 확인한 뒤 올바른 버전 조합으로 다시 등록하고 새로 승인해야 한다.
+- 잠금 후 GitOps 게시 전 또는 직접 배포의 스냅샷 저장 시점과 실제 복구 시점에도 조합을 재확인한다.
+  사전 검사 통과 후에도 체크포인트가 바뀌거나 학습 잠금 또는 원격 이력을 확인할 수 없으면
+  복구가 중단될 수 있다. 작업 상태나 실제 복구 결과를 승인 값만으로 보장하지 않는다.
+
 ## 11-10 API·ML 이미지 재사용 시 호환성 검사
 
 CI 계획에서 builds는 새로 빌드할 이미지 목록이고 leaders는 Jenkins가 실행할 검사 그룹의 대표 목록이다.

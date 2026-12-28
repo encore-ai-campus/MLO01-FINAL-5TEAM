@@ -21,7 +21,6 @@ import discord_approval as approval
 CONFIG_TARGETS = frozenset({
     "frontend", "backend", "cloudflared", "cart-worker", "conversion-request-worker", "mlflow",
 })
-RECOVERY_REQUIRED = frozenset({"cloudflared", "mlflow"})
 
 
 def config_mode(app, promote):
