@@ -186,3 +186,47 @@ kubectl -n default create secret generic airflow-hybrid-ssh \
 관리 PC에서는 Python 3.11 이상으로 `python3 -B "$HYBRID/test_hybrid.py" -v`를 실행해 분기, 전송 손상, 파일 범위, 결과 불일치 처리를 확인할 수 있다.
 
 #432 로컬 검증에서는 GitOps의 `36bd858` 워커 이미지와 소량의 합성 입력을 사용했다. 두 모델 모두 로컬과 모의 SSH 경로에서 후보 파일과 비교 결과를 만들었다. 교체 판정은 모두 보류(`defer`)였다. 모의 원격에서 비교 재시도와 터널 차단 시 오류도 확인했다. 전달용 컨테이너의 메모리 상한을 시험에서만 1Gi로 제한했으며 최대 약 119.4Mi를 기록했다. 운영 입력 전체에 대한 측정값은 아니다. 실제 AWS, 운영 PVC의 재생 입력, 전체 스케줄러와 MLflow 등록·배포는 검증하지 않았다.
+
+## 6. 하이브리드 학습 EC2 모니터링
+
+기존 [Prometheus](../../srcs/kubernetes/prometheus/components.yaml)와 [Grafana AWS 대시보드](../../srcs/kubernetes/grafana/dashboards/aws.json)를 사용한다. 최초 설정에서 `hybrid_monitoring`을 생략하면 모니터링을 설치하지 않는다. `onprem.yml`, `cloud.yml`, Airflow의 실행 위치와 EC2 전원 일정은 그대로 유지된다. 수집 기준은 VM 터널 상태다. 학습 컨테이너 실행 여부와 별개다.
+
+### 6.1. 준비와 설치
+
+1. 컨트롤 플레인에서 `kubectl -n kube-system get pods -l app=prometheus -o wide`로 Prometheus 파드와 노드 주소를 확인한다. 워커에서 실제로 보이는 출발지만 허용한다. 출발지 변환을 쓰면 노드 IP가 보일 수 있다. 파드가 다른 곳으로 옮겨지면 허용 주소도 점검한다.
+2. 3절의 `$SITE`에 아래 두 값을 추가한다. 주소는 예시다. 비어 있는 목록, 공인 주소와 전체 대역은 거부한다. 워커 사설 IP의 TCP 19101로 Prometheus가 접근할 수 있어야 한다. 컨트롤 플레인의 sudo 권한과 `/etc/kubernetes/admin.conf`도 필요하다.
+
+~~~yaml
+hybrid_monitoring: true
+hybrid_prometheus_sources:
+  - "10.244.7.97/32"
+  - "192.168.0.232/32"
+~~~
+
+3. 학습 작업이 끝난 뒤 터널을 중지하고 [기존 설정을 백업](../kubernetes/monitoring.md#설정만-바꿀-때의-검증과-원복)한다. 3절의 계약 검사와 설치 명령을 다시 실행한다. **Airflow 원격 실행을 쓰는 곳은 5.2절의 `LINK` 인자를 유지한다.** 기본 명령으로 변경하면 원격 실행 권한이 회수된다.
+
+~~~text
+Prometheus → 워커의 사설 IP:19101/targets, /metrics
+           → 워커 127.0.0.1:19100 → 기존 SSH 연결 → EC2 127.0.0.1:9100
+~~~
+
+[Node Exporter](../../srcs/ansible/roles/aws_node_exporter/tasks/main.yml)는 학습 EC2의 루프백에만 바인딩한다. 배스천은 기존 TCP 22만 사용한다. [워커 중계 서비스](../../srcs/ansible/roles/hybrid_link/tasks/monitoring.yml)는 부팅 시 시작되지만 터널을 열거나 EC2를 켜지 않는다. [Prometheus 역할](../../srcs/ansible/roles/aws_prometheus/tasks/main.yml)은 기존 ConfigMap에서 소유한 `aws-vm` 구간만 변경한다. 변경 전 구문, 버전과 실제 마운트를 확인한 뒤 HUP로 반영한다. 반영 실패 시 다른 변경이 없을 때만 원래 값을 복구한다. 운영 설정에 다른 관리자의 `aws-vm`이 있으면 중단한다. 공통 ConfigMap을 다시 배포했다면 이 구간도 확인한다.
+
+### 6.2. 확인과 해제
+
+- 4절에서 터널을 시작하고 `--tags verify`를 실행한다. sudo 암호가 필요하면 `-K`를 추가한다. [검증 쿼리](../../srcs/ansible/roles/aws_prometheus/tasks/verify.yml)는 `up`과 CPU·메모리·루트 디스크 지표를 함께 확인한다.
+- Grafana AWS의 `training`에서 연결 상태, CPU와 메모리를 확인한다. CPU는 5분 평균이므로 시작 직후에는 표본이 부족하다. 루트 디스크 사용률은 Grafana Explore에서 아래 쿼리를 사용한다. 애플리케이션 로그는 수집하지 않는다.
+
+~~~promql
+100 * (1 - node_filesystem_avail_bytes{job="aws-vm",host="training",mountpoint="/"}
+         / node_filesystem_size_bytes{job="aws-vm",host="training",mountpoint="/"})
+~~~
+
+- 정상 중지 시 다음 대상 갱신부터 수집 목록에서 빠진다. SSH 서비스가 `failed`이거나 지표 응답에 실패하면 `up=0`으로 남는다. 대상 자체가 보이지 않으면 워커의 `hybrid-training-metrics` 상태, 출발지 허용 목록과 Prometheus 대상 검색 오류를 점검한다.
+- 매번 학습을 끝낼 때는 터널만 중지한다. 모니터링을 완전히 해제하려면 같은 워커에서 터널을 중지하고 `hybrid_monitoring: false`로 다시 적용한다. 이 역할이 설치한 Exporter를 중지·비활성화하고 워커 중계 서비스와 Prometheus 구간을 제거한다. 설치했던 워커에서 값을 생략하면 실수로 설정이 바뀌지 않도록 중단한다. 워커 변경 전에는 기존 워커에서 먼저 해제한다.
+
+### 6.3. 네이티브 클라우드 확장 범위
+
+공통 [수집 설정](../../srcs/ansible/roles/aws_prometheus/templates/aws-vm.yml.j2)은 하이브리드의 대상 검색 URL 또는 여러 서버의 `aws_monitoring_targets` 목록 중 하나를 받는다. 정적 목록은 서버별 `targets`와 `labels`에 `host`, `service`, `environment: cloud`를 사용한다. 향후 [cloud 인벤토리](../../srcs/ansible/playbooks/cloud-inventory.yml)의 11대를 한 번씩 등록할 수 있다. 단일 Redis와 PostgreSQL이 같은 서버인 경우 호스트를 중복 집계하지 않는다.
+
+현재 cloud 플레이북에서는 수집을 켜지 않는다. 클라우드용 Prometheus·Grafana 설치, 각 서버의 사설 수집 경로와 접근 제어, 인벤토리 연동은 네이티브 전환 시 적용한다. 별도 배스천과 서비스별 상세 지표는 이 호스트 목록에 포함되지 않는다.

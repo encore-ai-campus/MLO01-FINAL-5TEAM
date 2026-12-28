@@ -1,0 +1,9 @@
+# main.yml
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [ansible/roles/aws_node_exporter/tasks/main.yml](../../../../../../srcs/ansible/roles/aws_node_exporter/tasks/main.yml) |
+| 시그니처 | `ansible.builtin.stat/Check ownership of the AWS node exporter configuration`, `block/Manage the loopback-only AWS node exporter`, `ansible.builtin.systemd_service/Read the current exporter unit without changing it`, `ansible.builtin.assert/Refuse to take over a pre-existing or modified exporter`, `ansible.builtin.systemd_service/Stop only the managed exporter and retain its loopback restriction`, `block/Enable host metrics for SSH forwarding`, `ansible.builtin.stat/Refuse an unmanaged installation even if its unit is not loaded`, `ansible.builtin.command/Reject any other listener on TCP port 9100`, `ansible.builtin.file/Prepare the exporter unit override directory`, `ansible.builtin.copy/Restrict the exporter to loopback and the dashboard collectors`, `ansible.builtin.apt/Install the Ubuntu exporter without starting its default listener`, `ansible.builtin.systemd_service/Start the managed exporter with the loopback override`, `ansible.builtin.uri/Verify CPU, memory and root filesystem metrics` |
+| 파라미터 | `aws_node_exporter_enabled`, `path`, `checksum_algorithm`, `aws_node_exporter_config`, `when`, `name`, `that`, `fail_msg`, `enabled`, `state`, `loop`, `argv`, `mode`, `dest`, `content`, `install_recommends`, `policy_rc_d`, `cache_valid_time`, `daemon_reload`, `url`, `use_proxy`, `use_netrc`, `follow_redirects`, `return_content` |
+| 호출 | `ss`, `prometheus-node-exporter`, `ansible.builtin.stat`, `block`, `ansible.builtin.systemd_service`, `ansible.builtin.assert`, `ansible.builtin.command`, `ansible.builtin.file`, `ansible.builtin.copy`, `ansible.builtin.apt`, `ansible.builtin.uri` |
+| 기능 | 학습 서버의 기존 설치와 포트 충돌을 확인하고 루프백에서 CPU·메모리·디스크 지표를 제공한다. 해제 시 관리 중인 서비스만 중지한다. |

@@ -33,6 +33,10 @@
   changed_when: false
 
 - name: Require the isolated tunnel policy
+  vars:
+    allowed_ports: >-
+      {{ (['127.0.0.1:22'] if hybrid_dispatch | default(false) | bool else []) +
+         (['127.0.0.1:9100'] if hybrid_monitoring | default(false) | bool else []) }}
   ansible.builtin.assert:
     that:
       - "'maxsessions 0' in hybrid_policy.stdout_lines"
@@ -43,8 +47,8 @@
         ('allowtcpforwarding local' in hybrid_policy.stdout_lines)
         if inventory_hostname == 'hybrid_jump' else
         (('allowtcpforwarding yes' in hybrid_policy.stdout_lines or 'allowtcpforwarding all' in hybrid_policy.stdout_lines)
-         and 'permitopen 127.0.0.1:22' in hybrid_policy.stdout_lines)
-        if hybrid_dispatch | default(false) | bool else
+         and ('permitopen ' ~ allowed_ports | join(' ')) in hybrid_policy.stdout_lines)
+        if allowed_ports else
         ('allowtcpforwarding remote' in hybrid_policy.stdout_lines and 'permitopen none' in hybrid_policy.stdout_lines)
       - >-
         ('permitopen ' ~ hostvars['training'].ansible_host ~ ':22' in hybrid_policy.stdout_lines)

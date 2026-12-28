@@ -13,9 +13,9 @@ Match User hybrid-tunnel
     PermitOpen {{ hostvars['training'].ansible_host }}:22
     PermitListen none
 {% else %}
-{% if hybrid_dispatch | default(false) | bool %}
+{% if hybrid_dispatch | default(false) | bool or hybrid_monitoring | default(false) | bool %}
     AllowTcpForwarding yes
-    PermitOpen 127.0.0.1:22
+    PermitOpen {{ (['127.0.0.1:22'] if hybrid_dispatch | default(false) | bool else []) | union(['127.0.0.1:9100'] if hybrid_monitoring | default(false) | bool else []) | sort | join(' ') }}
 {% else %}
     AllowTcpForwarding remote
     PermitOpen none

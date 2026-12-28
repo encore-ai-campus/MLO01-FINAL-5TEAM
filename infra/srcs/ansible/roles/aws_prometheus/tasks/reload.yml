@@ -1,0 +1,37 @@
+---
+- name: Wait for the exact ConfigMap key to be projected into the running pod
+  ansible.builtin.command:
+    cmd: "{{ aws_prom_exec }} cat /etc/prometheus/prometheus.yml"
+    strip_empty_ends: false
+  register: aws_prom_mounted
+  changed_when: false
+  no_log: true
+  retries: 36
+  delay: 5
+  until: aws_prom_mounted.rc == 0 and aws_prom_mounted.stdout == aws_prom_expected
+
+- name: Validate the mounted configuration including rule files
+  ansible.builtin.command: "{{ aws_prom_exec }} /bin/promtool check config /etc/prometheus/prometheus.yml"
+  changed_when: false
+
+- name: Record the last successful config timestamp
+  ansible.builtin.command: "{{ aws_prom_kubectl }} get --raw {{ aws_prom_api }}/status/runtimeinfo"
+  register: aws_prom_before_reload
+  changed_when: false
+
+- name: Signal only a Prometheus PID 1 without restarting the pod
+  ansible.builtin.command:
+    argv: >-
+      {{ aws_prom_exec.split() + ['sh', '-c', 'test "$(cat /proc/1/comm)" = prometheus && kill -HUP 1'] }}
+  changed_when: true
+
+- name: Require a successful reload with a new timestamp
+  ansible.builtin.command: "{{ aws_prom_kubectl }} get --raw {{ aws_prom_api }}/status/runtimeinfo"
+  register: aws_prom_reloaded
+  changed_when: false
+  retries: 10
+  delay: 2
+  until:
+    - aws_prom_reloaded.rc == 0
+    - (aws_prom_reloaded.stdout | from_json).data.reloadConfigSuccess
+    - (aws_prom_reloaded.stdout | from_json).data.lastConfigTime != (aws_prom_before_reload.stdout | from_json).data.lastConfigTime

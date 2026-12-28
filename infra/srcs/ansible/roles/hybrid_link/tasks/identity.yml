@@ -5,6 +5,12 @@
   changed_when: false
   failed_when: hybrid_active.stdout not in ['inactive', 'failed', 'unknown']
 
+- name: Protect an existing monitoring setup if the site file was omitted
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hybrid-training-metrics.service
+  register: hybrid_metrics_unit
+  failed_when: hybrid_metrics_unit.stat.exists and hybrid_monitoring is not defined
+
 - name: Create the local SSH client account
   ansible.builtin.user:
     name: hybrid-tunnel

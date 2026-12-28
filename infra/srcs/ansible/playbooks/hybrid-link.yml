@@ -30,10 +30,35 @@
         - "{{ hybrid_haproxy_ip }}"
       tags: always
 
-    - name: Accept only an explicit dispatch switch
+    - name: Validate independent dispatch and monitoring switches
       ansible.builtin.assert:
         that:
           - (hybrid_dispatch | default(false) | string | lower) in ['true', 'false']
+          - (hybrid_monitoring | default(false) | string | lower) in ['true', 'false']
+          - >-
+            not (hybrid_monitoring | default(false) | bool) or
+            (hybrid_prometheus_sources | default([]) | type_debug == 'list' and
+             hybrid_prometheus_sources | default([]) | length > 0 and
+             hybrid_prometheus_sources | select('string') | list == hybrid_prometheus_sources)
+      tags: always
+
+    - name: Validate private Prometheus source networks locally before changing hosts
+      ansible.builtin.command:
+        argv: "{{ [ansible_playbook_python, playbook_dir + '/../roles/hybrid_link/files/metrics.py', '--check'] + hybrid_prometheus_sources }}"
+      delegate_to: localhost
+      check_mode: false
+      changed_when: false
+      when: hybrid_monitoring | default(false) | bool
+      tags: always
+
+    - name: Select the existing monitoring control plane only for explicit monitoring changes
+      ansible.builtin.add_host:
+        name: hybrid_monitor_control
+        ansible_host: "{{ control.ansible_host }}"
+        ansible_user: "{{ control.ansible_user }}"
+      vars:
+        control: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children.controlplane.hosts['control-plane'] }}"
+      when: hybrid_monitoring is defined
       tags: always
 
     - name: Validate the opt-in dispatch inputs before contacting any host
@@ -89,6 +114,18 @@
     - ansible.builtin.import_role:
         name: hybrid_link
         tasks_from: identity
+
+- name: Manage loopback metrics only on the hybrid training host
+  hosts: hybrid
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: aws_node_exporter
+      vars:
+        aws_node_exporter_enabled: "{{ hybrid_monitoring | default(false) | bool }}"
+      when: hybrid_monitoring is defined
 
 - name: Permit the VM key to jump and forward only the selected ports
   hosts: hybrid_jump:hybrid
@@ -149,6 +186,23 @@
         name: hybrid_link
         tasks_from: client
 
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: monitoring
+      when: hybrid_monitoring is defined
+
+- name: Register training discovery with the existing Prometheus
+  hosts: hybrid_monitor_control
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    aws_monitoring_enabled: "{{ hybrid_monitoring | default(false) | bool }}"
+    aws_monitoring_sd_url: "http://{{ hostvars['hybrid_vm_peer'].ansible_host }}:19101/targets"
+  tasks:
+    - ansible.builtin.import_role:
+        name: aws_prometheus
+
 - name: Confirm the operator has opened the tunnel on the VM
   hosts: hybrid_vm_peer
   gather_facts: false
@@ -177,4 +231,16 @@
     - ansible.builtin.import_role:
         name: hybrid_link
         tasks_from: verify
+      tags: [never, verify]
+
+- name: Check the training metrics that feed the AWS dashboard
+  hosts: hybrid_monitor_control
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: aws_prometheus
+        tasks_from: verify
+      when: hybrid_monitoring | default(false) | bool
       tags: [never, verify]

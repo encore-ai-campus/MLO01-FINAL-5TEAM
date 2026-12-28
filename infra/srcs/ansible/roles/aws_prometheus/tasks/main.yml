@@ -1,0 +1,87 @@
+---
+- name: Require one explicit discovery source when monitoring is enabled
+  ansible.builtin.assert:
+    that:
+      - (aws_monitoring_sd_url is defined) != (aws_monitoring_targets is defined)
+      - aws_monitoring_sd_url is not defined or aws_monitoring_sd_url is match('^http://[0-9.]+:19101/targets$')
+      - aws_monitoring_targets is not defined or (aws_monitoring_targets is sequence and aws_monitoring_targets | length > 0)
+  when: aws_monitoring_enabled | bool
+
+- name: Read the live configuration and resource version without printing credentials
+  ansible.builtin.command: "{{ aws_prom_kubectl }} get configmap prometheus-config -o json"
+  register: aws_prom_live
+  changed_when: false
+  no_log: true
+
+- name: Reconcile only the owned job and preserve all other bytes
+  vars:
+    current_map: "{{ aws_prom_live.stdout | from_json }}"
+    previous: "{{ current_map.data['prometheus.yml'] }}"
+    marker: '(?ms)^ *# BEGIN Ansible aws-vm\n.*?^ *# END Ansible aws-vm\n'
+    unmanaged: "{{ previous | regex_replace(marker, '') }}"
+    header: "scrape_configs:\n"
+    # The running ConfigMap uses an unindented sequence. The checked-in manifest uses two spaces.
+    job_indent: "{{ unmanaged.split(header, 1)[1] | regex_findall('(?m)^( *)- ') | first | length }}"
+    snippet: "{{ lookup('ansible.builtin.template', 'aws-vm.yml.j2') | indent(job_indent, true) }}"
+    desired: "{{ unmanaged.replace(header, header ~ snippet, 1) if aws_monitoring_enabled | bool else unmanaged }}"
+    patch_cmd: "{{ aws_prom_kubectl }} patch configmap prometheus-config --type=json --patch-file=/dev/stdin -o jsonpath={.metadata.resourceVersion}"
+  block:
+    - name: Refuse conflicting jobs, ambiguous headers or malformed ownership markers
+      ansible.builtin.assert:
+        that:
+          - previous.count(header) == 1 and header in previous.splitlines(true)
+          - previous.count('# BEGIN Ansible aws-vm') == previous.count('# END Ansible aws-vm')
+          - previous.count('# BEGIN Ansible aws-vm') <= 1
+          - "'Ansible aws-vm' not in unmanaged"
+          - "'aws-vm' not in ((unmanaged | from_yaml).scrape_configs | map(attribute='job_name') | list)"
+          - >-
+            ((previous | from_yaml).scrape_configs | rejectattr('job_name', 'equalto', 'aws-vm') | list)
+            == (unmanaged | from_yaml).scrape_configs
+          - >-
+            ((desired | from_yaml).scrape_configs | rejectattr('job_name', 'equalto', 'aws-vm') | list)
+            == (unmanaged | from_yaml).scrape_configs
+        fail_msg: Refusing to overwrite another Prometheus job or an unrecognized configuration.
+      no_log: true
+
+    - name: Validate and install only a changed configuration
+      when: previous != desired
+      block:
+        - name: Validate the candidate in the running Prometheus image before patching
+          ansible.builtin.command:
+            cmd: "{{ aws_prom_kubectl }} exec -i deploy/prometheus -c prometheus -- /bin/promtool check config --syntax-only /dev/stdin"
+            stdin: "{{ desired }}"
+            stdin_add_newline: false
+          changed_when: false
+          no_log: true
+
+        - name: Replace just prometheus.yml if the ConfigMap version still matches
+          ansible.builtin.command:
+            cmd: "{{ patch_cmd }}"
+            stdin: >-
+              {{ [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': current_map.metadata.resourceVersion},
+                  {'op': 'replace', 'path': '/data/prometheus.yml', 'value': desired}] | to_json }}
+          register: aws_prom_patch
+          changed_when: true
+          no_log: true
+
+        - name: Reload the validated configuration or restore the exact previous key
+          block:
+            - ansible.builtin.include_tasks: reload.yml
+              vars:
+                aws_prom_expected: "{{ desired }}"
+          rescue:
+            - name: Restore the previous key only if nobody else modified the ConfigMap
+              ansible.builtin.command:
+                cmd: "{{ patch_cmd }}"
+                stdin: >-
+                  {{ [{'op': 'test', 'path': '/metadata/resourceVersion', 'value': aws_prom_patch.stdout},
+                      {'op': 'replace', 'path': '/data/prometheus.yml', 'value': previous}] | to_json }}
+              changed_when: true
+              no_log: true
+
+            - ansible.builtin.include_tasks: reload.yml
+              vars:
+                aws_prom_expected: "{{ previous }}"
+
+            - ansible.builtin.fail:
+                msg: Prometheus validation or reload failed. The previous prometheus.yml was restored and reloaded.
