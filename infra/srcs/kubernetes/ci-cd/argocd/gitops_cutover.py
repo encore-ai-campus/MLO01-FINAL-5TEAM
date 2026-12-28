@@ -11,6 +11,7 @@ import yaml
 
 import external_refs
 import release
+import runtime_code
 import web_policy
 
 
@@ -565,12 +566,26 @@ def job_evidence(args, live, rendered):
     external_refs.job_snapshot({args.app: rendered}, maps, proof, args.run_id, brokers)
 
 
+def check_runtime_inputs(args, live, rendered):
+    if not args.runtime_hashes:
+        raise ValueError('External code comparison requires --runtime-hashes')
+    for docs in (live['items'], rendered):
+        index = resources(docs)
+        for dep in runtime_code.targets([args.app]):
+            doc = index['Deployment', dep]
+            runtime_code.check_mount(dep, doc['spec']['template']['spec'])
+    hashes = json.loads(args.runtime_hashes.read_bytes(), object_pairs_hook=release.unique)
+    runtime_code.verify([args.app], hashes)
+
+
 def require_match(args, parser):
     if args.app not in CHECKED_APPS or not args.live or not args.rendered:
         parser.error('Supply --app, --live and --rendered for the cutover comparison')
     live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
     rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
     issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.app in runtime_code.APPS:
+        check_runtime_inputs(args, live, rendered)
     if not issues and args.app in external_refs.JOBS:
         job_evidence(args, live, rendered)
     # Only the pinned manual comparison may precede the reviewed DAG volume migration.
@@ -592,6 +607,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
+    parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
     parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')

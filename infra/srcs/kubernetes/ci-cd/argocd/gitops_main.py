@@ -311,7 +311,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     for app in apps:
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
-    external_refs.guard(cd, repo, apps, base, base)
+    recheck_code = external_refs.guard(cd, repo, apps, base, base)
     rollback = revert_commit(repo, base, revision)
     cd.admission(folder.name, scopes)
     for app in apps:
@@ -348,6 +348,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             cd.stream_proof(app, folder)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     require(head.split() == [rollback, 'refs/heads/main'], 'concurrent change during rollback')
+    recheck_code()
     if ml:
         gate(cd, 'finish', prior['airflow']['training'], ml)
     for app in apps:
@@ -453,8 +454,8 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     ml = None
     if revision != base:
         check_release_window(cd, folder, apps, plan, baseline)
-    external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
-                        day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
+    recheck_code = external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
+                                       day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
     if config_guard:
         config_guard()
     else:
@@ -473,6 +474,7 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
         cd.audit('batch', 'gitops-published', gitops=revision)
     try:
         verify_release(cd, repo, apps, revision, baseline)
+        recheck_code()
         if revision != base:
             head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
             require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed before confirmation')

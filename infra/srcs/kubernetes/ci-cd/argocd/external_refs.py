@@ -1,4 +1,5 @@
 """Check GitOps pod references without copying Secret values to the agent."""
+from functools import partial
 import json
 import math
 import os
@@ -8,6 +9,8 @@ import subprocess
 import sys
 
 import yaml
+
+import runtime_code
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = {"daily-task.yaml": "Pod", "pod_template_file.yaml": "Pod", "job.yaml": "Job"}
@@ -97,7 +100,7 @@ def requirements(rendered, rules):
                 logical = name if name in owners else re.sub("-[a-z0-9]{10}$", "", name)
                 require(owners.get(logical) == app and name not in managed, "invalid ConfigMap owner")
                 managed[name] = set(doc.get("data", {})) | set(doc.get("binaryData", {}))
-    needed = {}
+    needed = runtime_code.bindings(rendered, rules)
     for app, docs in rendered.items():
         for doc in docs:
             for pod in pods(doc):
@@ -341,10 +344,13 @@ def guard(cd, repo, apps, base, revision, *, day_image=None):
             return set(raw.splitlines())
 
         warnings = verify(needed, lookup)
+        recheck = partial(runtime_code.live_check, cd, tuple(rendered))
+        recheck()
     except Exception as exc:
         cd.audit("batch", "reference-blocked", reason=str(exc) if type(exc) is ValueError else type(exc).__name__)
         raise RuntimeError("external reference check failed") from None
     cd.audit("batch", "references-checked", revision=revision, count=len(needed), optional=warnings)
+    return recheck
 
 
 def inventory(root):

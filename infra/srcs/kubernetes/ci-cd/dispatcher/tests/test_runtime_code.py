@@ -1,0 +1,153 @@
+"""Offline tests. No API, workload execution or real ConfigMap data."""
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import yaml
+
+from test_release import ARGO
+import external_refs as refs
+import gitops_cutover as cutover
+import runtime_code as code
+
+
+def deployment(dep):
+    spec = code.MOUNTS[dep]
+    config = dict(name=spec.config, defaultMode=420)
+    if dep == code.WATCHER:
+        mounts = [dict(name="files", mountPath=spec.directory, readOnly=True)]
+    else:
+        mounts = [dict(name="files", mountPath=spec.directory + "/" + f, readOnly=True, subPath=f)
+                  for f in spec.files]
+    pod = dict(volumes=[dict(name="files", configMap=config)],
+               containers=[dict(name=spec.container, volumeMounts=mounts)])
+    return dict(kind="Deployment", metadata=dict(name=dep), spec=dict(template=dict(spec=pod)))
+
+
+def config(dep):
+    spec = code.MOUNTS[dep]
+    data = {key: (code.ROOT / rel).read_text(encoding="utf8") if rel else "# offline only"
+            for key, rel in spec.files.items()}
+    return dict(kind="ConfigMap", metadata=dict(name=spec.config), data=data)
+
+
+class RuntimeCode(unittest.TestCase):
+    def setUp(self):
+        self.owners = [m.config for m in code.MOUNTS.values()]
+        self.rules = dict(applications=list(code.APPS), configMaps={},
+                          externalConfigMaps=dict(runtimeMounts=self.owners))
+        self.docs = {dep: deployment(dep) for dep in code.MOUNTS}
+        self.maps = {m.config: config(dep) for dep, m in code.MOUNTS.items()}
+        self.rendered = {app: [self.docs[n] for n in code.targets([app])] for app in code.APPS}
+
+    def test_mapping_and_sources(self):
+        refs_required = refs.requirements(self.rendered, self.rules)
+        self.assertEqual(sum(map(len, refs_required.values())), 7)
+        self.assertEqual(refs_required["configmap", code.MOUNTS[code.WATCHER].config, False],
+                         {"verify-saved-restart.py", "partitioned_restart.py"})
+        self.assertEqual(code.ROOT, ARGO.parents[4])
+        self.assertEqual(code.MOUNTS["frontend"].files["replay_clock.py"], "web/store/replay_clock.py")
+        self.assertEqual(sum(bool(f) for m in code.MOUNTS.values() for f in m.files.values()), 6)
+        self.owners.pop()
+        with self.assertRaises(ValueError):
+            refs.requirements(self.rendered, self.rules)
+
+    def test_bad_mount(self):
+        for name, change in (("optional", {"optional": True}),
+                             ("remap", {"items": [dict(key="other", path="refined.py")]})):
+            doc = deepcopy(self.docs["delta-loader"])
+            doc["spec"]["template"]["spec"]["volumes"][0]["configMap"].update(change)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                code.bindings({"delta": [doc]}, self.rules)
+        for field, value in (("mountPath", "/other"), ("readOnly", False), ("subPath", "other.py")):
+            doc = deepcopy(self.docs["frontend"])
+            doc["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                code.bindings({"frontend": [doc]}, self.rules)
+
+    def test_shadowed_and_shared(self):
+        pod = self.docs["frontend"]["spec"]["template"]["spec"]
+        for mount in ("/app", "/app/store", "/app/store/replay_clock.py"):
+            pod["containers"][0]["volumeMounts"].append(dict(name="unexpected", mountPath=mount))
+            with self.assertRaises(ValueError):
+                code.check_mount("frontend", pod)
+            pod["containers"][0]["volumeMounts"].pop()
+        pod["initContainers"] = [dict(name="copy", volumeMounts=[dict(name="files", mountPath="/tmp")])]
+        with self.assertRaises(ValueError):
+            code.check_mount("frontend", pod)
+
+    def test_strict_content_inventory(self):
+        cm = config(code.WATCHER)
+        for bad in (dict(cm, kind="Secret"), dict(cm, binaryData={"extra": "x"}),
+                    dict(cm, data={}), dict(cm, data=dict(cm["data"], extra="x")),
+                    dict(cm, metadata=dict(cm["metadata"], deletionTimestamp="pending"))):
+            with self.assertRaises(ValueError):
+                code.snapshot([bad])
+        with self.assertRaises(ValueError):
+            code.snapshot([cm, cm])
+        with self.assertRaises(ValueError):
+            json.loads('{"a":{"k":1,"k":2}}', object_pairs_hook=code.unique)
+
+    def test_content_matches_trusted_source_only(self):
+        for dep, spec in code.MOUNTS.items():
+            for key, path in spec.files.items():
+                if not path:
+                    continue
+                objects = [config(n) for n in code.targets([spec.app])]
+                hashes = code.snapshot(objects)
+                self.assertEqual(hashes[spec.config][key], code.digest((code.ROOT/path).read_bytes()))
+                hashes[spec.config][key] = "0"*64
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, key + ": runtime code differs"):
+                    code.verify([spec.app], hashes)
+
+    def test_no_automatic_trust_for_untracked_watcher(self):
+        hashes = code.snapshot(self.maps.values())
+        key = "partitioned_restart.py"
+        cm = code.MOUNTS[code.WATCHER].config
+        with self.assertRaisesRegex(ValueError, "no reviewed source"):
+            code.verify(code.APPS, hashes)
+        with patch.dict(code.REVIEWED, {(cm, key): hashes[cm][key]}):
+            code.verify(code.APPS, hashes)
+            del hashes[cm][key]
+            with self.assertRaises(ValueError):
+                code.verify(code.APPS, hashes)
+
+    def test_release_and_recheck(self):
+        client = Mock()
+        client.remote.return_value = yaml.safe_dump(self.docs["frontend"])
+        cm = self.maps[code.MOUNTS["frontend"].config]
+        client.kube.return_value = "replay_clock.py\n"
+        client.get.side_effect = lambda kind, name: (self.maps if kind == "configmap" else self.docs)[name]
+        key = "replay_clock.py"
+        cm["data"][key] = cm["data"][key].replace("\n", "\r\n")
+        with patch.object(refs.subprocess, "check_output", return_value=yaml.safe_dump(self.rules)):
+            recheck = refs.guard(client, ".", ["frontend"], "a"*40, "b"*40)
+            recheck()
+            cm["data"][key] = "# unexpected file body"
+            with self.assertRaisesRegex(ValueError, "runtime code differs"):
+                recheck()
+            with self.assertRaises(RuntimeError):
+                refs.guard(client, ".", ["frontend"], "a"*40, "a"*40)
+            self.assertNotIn("unexpected file body", str(client.audit.call_args_list))
+
+    def test_cutover_needs_evidence_and_actual_mounts(self):
+        live = dict(items=[deepcopy(self.docs["frontend"])])
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(app="frontend", runtime_hashes=None)
+            with self.assertRaisesRegex(ValueError, "runtime-hashes"):
+                cutover.check_runtime_inputs(args, live, self.rendered["frontend"])
+            args.runtime_hashes = Path(tmp)/"proof.json"
+            args.runtime_hashes.write_text(json.dumps(code.snapshot([config("frontend")])))
+            cutover.check_runtime_inputs(args, live, self.rendered["frontend"])
+            live["items"][0]["spec"]["template"]["spec"]["volumes"].clear()
+            with self.assertRaises(ValueError):
+                cutover.check_runtime_inputs(args, live, self.rendered["frontend"])
+
+    def test_unrelated_app_does_not_read_code(self):
+        client = Mock()
+        code.live_check(client, ["backend", "airflow", "day-close"])
+        self.assertFalse(client.mock_calls)

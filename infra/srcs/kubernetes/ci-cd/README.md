@@ -379,8 +379,39 @@ rendered() {
     kubectl kustomize "$gitops/apps/$path"
 }
 app=frontend
-python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
+python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") \
+  --runtime-hashes "$runtime_hashes"
 ```
+
+### 실행 코드 ConfigMap과 개발 소스 대조 (#338, 11-74)
+
+`frontend`, `redis-consumer`, `delta`는 `compare`, `reconcile`, `enable`에
+해당 앱의 `--runtime-hashes`가 필요하다. 전환 시점에 별도 확인한 공개 ConfigMap JSON을
+표준 입력으로 전달한다. Redis는 컨슈머와 복구 워커의 ConfigMap 두 개를 한 List에 넣는다.
+아래 도구는 클러스터를 조회하지 않는다. 비밀정보와 다른 리소스를 입력하지 않는다.
+
+```bash
+runtime_hashes="$private_dir/$app-hashes.json"
+python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtime_hashes"
+```
+
+| 대상 | 마운트 파일 | 비교 기준 |
+|---|---|---|
+| frontend / django | replay_clock.py | web/store/replay_clock.py |
+| redis-consumer | redis_kafka.py | data-pipeline/data06/redis_kafka.py |
+| delta-loader / driver | refined.py, delta_memory.py, feature_history.py | data-pipeline/data06의 같은 이름 파일 |
+| redis-recovery-watcher | verify-saved-restart.py | infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py |
+| redis-recovery-watcher | partitioned_restart.py | 개발 원본과 독립적으로 검토한 해시 모두 미확보. Redis 전환 보류 |
+
+- 입력은 실제 ConfigMap의 파일 키별 SHA-256으로 변환한다. 줄바꿈만 CRLF에서 LF로 정규화한다.
+  전환 검사는 검토한 개발 체크아웃에서 수행한다. 명시한 파일 집합과 경로가 변경되면 보류한다.
+  런타임에서 얻은 해시를 신뢰 기준으로 복사하지 않는다.
+- CI는 마운트 경로, 파일 키, 읽기 전용 여부와 소유권을 확인한다. CD는 GitOps 반영·복구 전후에
+  대상 Deployment와 ConfigMap을 재조회한다. Redis·Delta의 기존 실행 프로세스 검사도 유지한다.
+  ConfigMap 대조만으로 실행 중인 파드의 파일이나 이미지 내장 코드의 일치까지 입증할 수 없다.
+- 전환 시 Redis 복구 도구 두 파일의 호환성을 함께 검토한다. 승인된 개발 원본을 연결하거나
+  외부 전용 파일의 별도 검토 기준을 등록한 뒤 다시 검사한다. 기존 그룹, 소비 위치와 체크포인트,
+  기존 마운트는 임의로 변경하지 않는다.
 
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 
@@ -436,7 +467,7 @@ done
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
 - Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
 - airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
-- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 ConfigMap·Secret 내용이나 Kafka 처리 상태까지 검증하는 절차는 아니다.
+- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 실행 코드 해시와 별개로 다른 외부 설정, Secret과 Kafka 처리 상태는 별도 확인한다.
 - Spark와 Delta가 0개면 정지 의도로 간주해 차단한다. 체크포인트, 실행 ID, 기존 드라이버, 처리 위치와 재개 승인을 별도로 확인한다. 비교를 통과해도 배포 잠금, 유휴 검사, 데이터 검증을 생략하지 않는다.
 
 ### 웹 설정 이관 확인
@@ -446,7 +477,11 @@ enable은 웹 앱에서 참조 검사까지 통과해야 한다. reconcile은 �
 
 ```bash
 for app in frontend backend; do
-  python -B "$tool" compare --check-refs --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
+  runtime_args=()
+  case "$app" in
+    frontend|redis-consumer|delta) runtime_args=(--runtime-hashes "$private_dir/$app-hashes.json") ;;
+  esac
+  python -B "$tool" compare --check-refs --app "$app" "${runtime_args[@]}" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
 done
 ```
 
@@ -490,7 +525,11 @@ GitOps 커밋을 묶은 `review_sha256`은 검토 대상을 식별한다. 이 �
 실제 차이와 영향을 검토하고 승인받은 해시만 다음 단계에 사용한다. 자동으로 이어 붙이지 않는다.
 
 ```bash
-apps | python -B "$tool" reconcile --app "$app" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256" --live <(live_inputs "$app") --rendered <(rendered "$app")
+runtime_args=()
+case "$app" in
+  frontend|redis-consumer|delta) runtime_args=(--runtime-hashes "$private_dir/$app-hashes.json") ;;
+esac
+apps | python -B "$tool" reconcile --app "$app" "${runtime_args[@]}" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
 
 출력은 UID·resourceVersion 검사를 거쳐 앱 spec을 한 번에 교체하는 JSON 패치다. 기존 dev 원본에서

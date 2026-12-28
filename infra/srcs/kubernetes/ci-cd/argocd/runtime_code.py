@@ -1,0 +1,157 @@
+"""Trusted mapping of external code that shadows image files. No cluster access from this CLI."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+from typing import NamedTuple
+
+
+ROOT = Path(__file__).resolve().parents[5]
+
+
+class Mount(NamedTuple):
+    app: str
+    container: str
+    directory: str
+    config: str
+    files: dict[str, str | None]
+
+
+# Keep source paths in the reviewed application checkout, never in an untrusted manifest.
+WATCHER = "redis-recovery-watcher"
+MOUNTS = {
+    "frontend": Mount("frontend", "django", "/app/store", "screen-live-clock-0756393dad8d",
+                      {"replay_clock.py": "web/store/replay_clock.py"}),
+    "redis-consumer": Mount("redis-consumer", "redis-consumer", "/opt/data06", "nov-full-redis-writes-e8a80e59a2",
+                            {"redis_kafka.py": "data-pipeline/data06/redis_kafka.py"}),
+    "delta-loader": Mount("delta", "driver", "/opt/data06", "nov-full-delta-event-prune-4baecc647ec9",
+                          {name: "data-pipeline/data06/" + name for name in
+                           ("refined.py", "delta_memory.py", "feature_history.py")}),
+    WATCHER: Mount("redis-consumer", "watcher", "/opt/redis-recovery", "redis-saved-restart-211-3c0737ca8f39",
+                     {"verify-saved-restart.py": "infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py",
+                      "partitioned_restart.py": None}),
+}
+APPS = {m.app for m in MOUNTS.values()}
+# External-only files need a reviewed source or a separately reviewed, versioned digest.
+# Never learn a trusted digest from a running ConfigMap or an operator-supplied snapshot.
+REVIEWED: dict[tuple[str, str], str] = {}
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def targets(apps):
+    return {dep: spec for dep, spec in MOUNTS.items() if spec.app in apps}
+
+
+def check_mount(dep, pod):
+    spec = MOUNTS[dep]
+    volumes = [v for v in pod.get("volumes", []) if v.get("configMap", {}).get("name") == spec.config]
+    require(len(volumes) == 1, dep + ": missing or ambiguous runtime ConfigMap")
+    volume = volumes[0]
+    ref = volume["configMap"]
+    require(set(volume) == {"name", "configMap"} and not ref.get("optional", False)
+            and set(ref) <= {"name", "optional", "defaultMode"}, dep + ": redirected runtime volume")
+    paths = [spec.directory] if dep == WATCHER else [spec.directory + "/" + key for key in spec.files]
+    expected = [dict(name=volume["name"], mountPath=p, readOnly=True) for p in paths]
+    if dep != WATCHER:
+        for item in expected:
+            item["subPath"] = item["mountPath"].rsplit("/", 1)[1]
+    container, = [c for c in pod["containers"] if c["name"] == spec.container]
+    mounts = [m for m in container.get("volumeMounts", []) if m["name"] == volume["name"]
+              or any(p == m["mountPath"] or p.startswith(m["mountPath"].rstrip("/") + "/")
+                     or m["mountPath"].startswith(p + "/") for p in paths)]
+    require(len(mounts) == len(expected) and all(m in mounts for m in expected),
+            dep + ": unexpected runtime code mount")
+    others = [c for c in pod["containers"] + pod.get("initContainers", []) if c is not container]
+    require(not any(m["name"] == volume["name"] for c in others for m in c.get("volumeMounts", [])),
+            dep + ": unexpected runtime code consumer")
+
+
+def bindings(rendered, rules):
+    """Validate pinned ConfigMap identities and references without requiring any live evidence."""
+    names = rules["externalConfigMaps"].get("runtimeMounts", [])
+    if not names and not APPS.intersection(rendered):
+        return {}
+    require(set(names) == {m.config for m in MOUNTS.values()} and len(names) == len(MOUNTS),
+            "runtime ConfigMap inventory differs")
+    needed = {}
+    for dep, spec in targets(rendered).items():
+        doc, = [d for d in rendered[spec.app] if d["kind"] == "Deployment" and d["metadata"]["name"] == dep]
+        check_mount(dep, doc["spec"]["template"]["spec"])
+        needed["configmap", spec.config, False] = set(spec.files)
+    return needed
+
+
+def digest(raw):
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def snapshot(docs):
+    """Extract only fingerprints of the expected UTF-8 source files. Never log object contents."""
+    result = {}
+    registry = {item.config: item for item in MOUNTS.values()}
+    for doc in docs:
+        meta = doc["metadata"]
+        name = meta["name"]
+        require(doc["kind"] == "ConfigMap" and meta.get("namespace", "default") == "default"
+                and not meta.get("deletionTimestamp") and name in registry and name not in result,
+                "unexpected runtime ConfigMap")
+        data = doc["data"]
+        require(not doc.get("binaryData") and set(data) == set(registry[name].files),
+                name + ": unexpected runtime file set")
+        require(all(isinstance(v, str) and v.strip() for v in data.values()), name + ": empty runtime file")
+        result[name] = {k: digest(v.encode("utf8")) for k, v in data.items()}
+    return result
+
+
+def verify(apps, hashes):
+    selected = targets(apps)
+    require(isinstance(hashes, dict) and set(hashes) == {m.config for m in selected.values()},
+            "missing or unexpected runtime evidence")
+    issues = []
+    for spec in selected.values():
+        values = hashes[spec.config]
+        require(isinstance(values, dict) and values.keys() == spec.files.keys(),
+                spec.config + ": missing or unexpected runtime files")
+        for key, relative in spec.files.items():
+            expected = digest((ROOT / relative).read_bytes()) if relative else REVIEWED.get((spec.config, key))
+            if not expected:
+                issues.append(key + ": no reviewed source")
+            elif values[key] != expected:
+                issues.append(key + ": runtime code differs")
+    require(not issues, ", ".join(issues))
+
+
+def live_check(cd, apps):
+    """Check the same trusted checkout before and after promotion or restoration."""
+    selected = targets(apps)
+    if not selected:
+        return
+    for dep in selected:
+        obj = cd.get("deployment", dep)
+        require(not obj["metadata"].get("deletionTimestamp"), "runtime deployment is terminating")
+        check_mount(dep, obj["spec"]["template"]["spec"])
+    hashes = snapshot(cd.get("configmap", s.config) for s in selected.values())
+    verify(apps, hashes)
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate runtime evidence key")
+        result[key] = value
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        bundle = json.load(sys.stdin, object_pairs_hook=unique)
+        docs = bundle["items"] if bundle["kind"] == "List" else [bundle]
+        print(json.dumps(snapshot(docs), sort_keys=True))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        sys.exit("Invalid public runtime ConfigMap input")

@@ -9,7 +9,7 @@ import yaml
 from test_release import ARGO
 import external_refs as refs
 
-RULES = {"applications": {"frontend": "apps/frontend"}, "configMaps": {"frontend": ["runtime"]},
+RULES = {"applications": {"example": "apps/example"}, "configMaps": {"example": ["runtime"]},
          "externalConfigMaps": {"pipeline": ["pipeline-config"]}}
 
 
@@ -18,7 +18,7 @@ def pod(**extra):
 
 
 def collect(*docs):
-    return refs.requirements({"frontend": docs}, RULES)
+    return refs.requirements({"example": docs}, RULES)
 
 
 class References(unittest.TestCase):
@@ -76,16 +76,16 @@ class References(unittest.TestCase):
         cd.remote.return_value = yaml.safe_dump(pod(imagePullSecrets=[dict(name="team5-dockerhub")]))
         cd.kube.return_value = ".dockerconfigjson\n"
         with patch.object(refs.subprocess, "check_output", return_value=yaml.safe_dump(RULES)):
-            refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+            refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             self.assertEqual(cd.remote.call_args.args[-1], "b"*40)
             self.assertEqual(cd.kube.call_args.args, ("get", "secret", "team5-dockerhub",
                                                      "--ignore-not-found", "-o", refs.KEYS))
             cd.kube.return_value = "wrong-key\n"
             with self.assertRaises(RuntimeError):
-                refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+                refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             cd.kube.side_effect = RuntimeError("private-error")
             with self.assertRaises(RuntimeError):
-                refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+                refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             self.assertNotIn("private-error", str(cd.audit.call_args_list))
 
     def test_namespace_and_secret_doc(self):

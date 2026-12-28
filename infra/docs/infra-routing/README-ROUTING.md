@@ -8,6 +8,8 @@
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
 | GitOps main 전환 | [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/gitops-main.yaml.md) |
 | GitOps 저장소 연결과 앱별 전환 | [gitops_cutover.py](../../srcs/kubernetes/ci-cd/argocd/gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_cutover.py.md) |
+| 외부 실행 코드와 개발 소스 대조 | [runtime_code.py](../../srcs/kubernetes/ci-cd/argocd/runtime_code.py) | [입력과 동작](kubernetes/ci-cd/argocd/runtime_code.py.md) |
+| 외부 실행 코드 검사 회귀 테스트 | [test_runtime_code.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_runtime_code.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_runtime_code.py.md) |
 | GitOps 전환 검사 | [test_gitops_cutover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py.md) |
 | GitOps 배포 변경안 | [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops.py.md) |
 | GitOps 변경안 회귀 검사 | [test_gitops.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops.py.md) |

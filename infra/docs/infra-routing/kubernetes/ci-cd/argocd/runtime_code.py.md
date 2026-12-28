@@ -1,0 +1,9 @@
+# 외부 실행 코드와 개발 소스 대조
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [runtime_code.py](../../../../../srcs/kubernetes/ci-cd/argocd/runtime_code.py) |
+| 시그니처 | `class Mount(NamedTuple)` · `def require(ok, reason)` · `def targets(apps)` · `def check_mount(dep, pod)` · `def bindings(rendered, rules)` · `def digest(raw)` · `def snapshot(docs)` · `def verify(apps, hashes)` · `def live_check(cd, apps)` · `def unique(pairs)` |
+| 파라미터 | `rendered` · `rules` · `apps` · `dep` · `pod` · `docs` · `hashes` · `cd` · `pairs` · `raw` · `ok` · `reason` |
+| 호출 | `targets` · `check_mount` · `require` · `digest` · `hashlib.sha256` · `cd.get` · `snapshot` · `verify` · `json.load` |
+| 기능 | 프론트·Redis·Delta가 외부 ConfigMap에서 읽는 파일과 마운트를 검사한다. 전환, 배포, 복구 시 CRLF를 LF로 통일한 다음 승인된 소스와 내용 해시를 대조한다. 기준이 없는 파일은 차단하고 표준 입력으로 받은 공개 ConfigMap의 파일 내용은 출력하지 않는다. |
