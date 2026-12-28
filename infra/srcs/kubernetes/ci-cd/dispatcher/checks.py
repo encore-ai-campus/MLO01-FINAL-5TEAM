@@ -97,15 +97,21 @@ def main():
             run_suites(checks)
 
 
+def run_replay_and_decision_checks(checks):
+    if 'replay-policy' in checks:
+        python('-m', 'unittest', 'infra.test.replay_policy_prepare_test')
+    if 'replay-decision-283' in checks:
+        python('-m', 'unittest', 'infra.test.replay_decision_283_test')
+    if 'live-spark-decision' in checks:
+        python('-m', 'unittest', 'infra.test.live_decision_test')
+
+
 def run_suites(checks, *, gitops=False):
     if not gitops:
         python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
         python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
-    if 'replay-policy' in checks:
-        python('-m', 'unittest', 'infra.test.replay_policy_prepare_test')
-    if 'live-spark-decision' in checks:
-        python('-m', 'unittest', 'infra.test.live_decision_test')
+    run_replay_and_decision_checks(checks)
     data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
                             'day-close', 'data-pipeline'}
     if data_checks:

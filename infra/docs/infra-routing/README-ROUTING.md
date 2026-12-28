@@ -459,6 +459,10 @@
 | [kubernetes/overlays/spark-nov-full/.dockerignore](../../srcs/kubernetes/overlays/spark-nov-full/.dockerignore) | [입력과 참조](kubernetes/overlays/spark-nov-full/.dockerignore.md) |
 | [kubernetes/overlays/spark-nov-full/.gitattributes](../../srcs/kubernetes/overlays/spark-nov-full/.gitattributes) | [입력과 참조](kubernetes/overlays/spark-nov-full/.gitattributes.md) |
 | [kubernetes/overlays/spark-nov-full/decision-patch.yaml](../../srcs/kubernetes/overlays/spark-nov-full/decision-patch.yaml) | [입력과 참조](kubernetes/overlays/spark-nov-full/decision-patch.yaml.md) |
+| [kubernetes/overlays/replay-283-1218/decision.yaml](../../srcs/kubernetes/overlays/replay-283-1218/decision.yaml) | [입력과 참조](kubernetes/overlays/replay-283-1218/decision.yaml.md) |
+| [kubernetes/overlays/replay-283-1218/decision-nfs.yaml](../../srcs/kubernetes/overlays/replay-283-1218/decision-nfs.yaml) | [입력과 참조](kubernetes/overlays/replay-283-1218/decision-nfs.yaml.md) |
+| [kubernetes/overlays/replay-283-1218/decision-pins.yaml](../../srcs/kubernetes/overlays/replay-283-1218/decision-pins.yaml) | [입력과 참조](kubernetes/overlays/replay-283-1218/decision-pins.yaml.md) |
+| [kubernetes/overlays/replay-283-1218/kustomization.yaml](../../srcs/kubernetes/overlays/replay-283-1218/kustomization.yaml) | [입력과 참조](kubernetes/overlays/replay-283-1218/kustomization.yaml.md) |
 | [kubernetes/overlays/spark-nov-full/decision.patch](../../srcs/kubernetes/overlays/spark-nov-full/decision.patch) | [입력과 참조](kubernetes/overlays/spark-nov-full/decision.patch.md) |
 | [kubernetes/overlays/spark-nov-full/Dockerfile](../../srcs/kubernetes/overlays/spark-nov-full/Dockerfile) | [입력과 참조](kubernetes/overlays/spark-nov-full/Dockerfile.md) |
 | [kubernetes/overlays/spark-nov-full/executor.yaml](../../srcs/kubernetes/overlays/spark-nov-full/executor.yaml) | [입력과 참조](kubernetes/overlays/spark-nov-full/executor.yaml.md) |
