@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-decision-283
+  namespace: replay-283-1218
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-decision-283
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: spark-decision-283
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --master
+        - local[2]
+        - --driver-memory
+        - 3g
+        - --conf
+        - spark.ui.enabled=false
+        - --conf
+        - spark.sql.streaming.checkpointFileManagerClass=org.apache.spark.sql.execution.streaming.checkpointing.FileSystemBasedCheckpointFileManager
+        - /opt/data06/stream.py
+        - --stage
+        - decision
+        - --continuous
+        - --kafka
+        - $(KAFKA_BOOTSTRAP_SERVERS)
+        - --run-id
+        - $(RUN_ID)
+        - --topic
+        - $(ACTION_TOPIC)
+        - --refined-topic
+        - $(REFINED_TOPIC)
+        - --benchmark-progress
+        - --batch-size
+        - '16000'
+        - --decision-changelog
+        command:
+        - /opt/spark/bin/spark-submit
+        env:
+        - name: PYTHONDONTWRITEBYTECODE
+          value: '1'
+        - name: HADOOP_CONF_DIR
+          value: /etc/hadoop/conf
+        - name: SPARK_LOCAL_IP
+          value: 127.0.0.1
+        - name: DATA06_CHECKPOINT_ROOT
+        envFrom:
+        - configMapRef:
+            name: data-run-283
+        image: seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8
+        imagePullPolicy: IfNotPresent
+        name: decision
+        resources:
+          limits:
+            memory: 5Gi
+          requests:
+            cpu: 1500m
+            memory: 5Gi
+        volumeMounts:
+        - mountPath: /state/split/nov-full-20261212/decision-spark-checkpoint
+          name: checkpoint
+        - mountPath: /state/split/nov-full-20261212/key-order-v1
+          name: order
+        - mountPath: /state/split/nov-full-20261212/decision-spark-checkpoint.location.json
+          name: pins
+          readOnly: true
+          subPath: decision-spark-checkpoint.location.json
+        - mountPath: /state/split/nov-full-20261212/decision-spark-contract.json
+          name: pins
+          readOnly: true
+          subPath: decision-spark-contract.json
+        - mountPath: /etc/hadoop/conf
+          name: hadoop
+          readOnly: true
+        - mountPath: /etc/delta-credentials
+          name: spark-credentials
+          readOnly: true
+      imagePullSecrets:
+      - name: backend-283-image-pull
+      nodeSelector:
+        kubernetes.io/hostname: k8s-02
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: checkpoint
+        persistentVolumeClaim:
+          claimName: decision-283-k02-checkpoint
+      - name: order
+        persistentVolumeClaim:
+          claimName: decision-283-k02-order
+      - configMap:
+          defaultMode: 420
+          name: decision-283-k02-pins
+        name: pins
+      - configMap:
+          defaultMode: 420
+          items:
+          - key: core-site.xml
+            path: core-site.xml
+          name: replay-283-1218-hadoop
+        name: hadoop
+      - name: spark-credentials
+        secret:
+          defaultMode: 420
+          items:
+          - key: rustfs-spark.jceks
+            path: rustfs-spark.jceks
+          secretName: replay-283-1218-rustfs

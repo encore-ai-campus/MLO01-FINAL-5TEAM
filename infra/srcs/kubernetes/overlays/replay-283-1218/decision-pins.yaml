@@ -1,0 +1,13 @@
+apiVersion: v1
+data:
+  decision-spark-checkpoint.location.json: |-
+    {
+      "namespace": "split",
+      "checkpoint": "/state/split/nov-full-20261212/decision-spark-checkpoint"
+    }
+  decision-spark-contract.json: '["replay-283-1218-behavior", "replay-283-1218-refined", 60, "keyed-prior-batch-clock-v8-event-owner", null, false, 10800, "atomic"]'
+immutable: true
+kind: ConfigMap
+metadata:
+  name: decision-283-k02-pins
+  namespace: replay-283-1218
