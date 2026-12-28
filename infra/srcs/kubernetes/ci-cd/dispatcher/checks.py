@@ -148,6 +148,13 @@ def run_replay_and_decision_checks(checks):
         python('-m', 'unittest', 'infra.test.live_decision_test')
 
 
+def install_data_dependencies():
+    python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
+           'duckdb==2.0.0', 'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
+           'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
+           'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
+
+
 def run_suites(checks, *, gitops=False):
     if 'llm-questions' in checks:
         validate_llm_questions()
@@ -159,10 +166,7 @@ def run_suites(checks, *, gitops=False):
     data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
                             'day-close', 'data-pipeline'}
     if data_checks:
-        python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
-               'duckdb==2.0.0', 'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
-               'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
-               'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
+        install_data_dependencies()
         env = test_environment()
         env.update(AWS_EC2_METADATA_DISABLED='true', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
         subprocess.run([sys.executable, '-B', CI / 'dispatcher/data_checks.py', 'offline'],

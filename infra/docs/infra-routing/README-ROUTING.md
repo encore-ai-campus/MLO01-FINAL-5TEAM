@@ -348,6 +348,7 @@
 | [kubernetes/ci-cd/dispatcher/checks.py](../../srcs/kubernetes/ci-cd/dispatcher/checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/checks.py.md) |
 | [kubernetes/ci-cd/dispatcher/ci.py](../../srcs/kubernetes/ci-cd/dispatcher/ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/ci.py.md) |
 | [kubernetes/ci-cd/dispatcher/data_checks.py](../../srcs/kubernetes/ci-cd/dispatcher/data_checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/data_checks.py.md) |
+| [kubernetes/ci-cd/dispatcher/data_gate.py](../../srcs/kubernetes/ci-cd/dispatcher/data_gate.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/data_gate.py.md) |
 | [kubernetes/ci-cd/dispatcher/detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/detect_changes.py.md) |
 | [kubernetes/ci-cd/dispatcher/batch-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/batch-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/batch-agent.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/plan-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/plan-agent.yaml.md) |
@@ -360,6 +361,7 @@
 | [kubernetes/ci-cd/dispatcher/services.yaml](../../srcs/kubernetes/ci-cd/dispatcher/services.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/services.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/smoke.sh](../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/smoke.sh.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_data_gate.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_data_gate.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_data_gate.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_preflight.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_preflight.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_preflight.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py.md) |
