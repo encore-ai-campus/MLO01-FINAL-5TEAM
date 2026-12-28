@@ -401,8 +401,8 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 | frontend / django | replay_clock.py | web/store/replay_clock.py |
 | redis-consumer | redis_kafka.py | data-pipeline/data06/redis_kafka.py |
 | delta-loader / driver | refined.py, delta_memory.py, feature_history.py | data-pipeline/data06의 같은 이름 파일 |
-| redis-recovery-watcher | verify-saved-restart.py | infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py |
-| redis-recovery-watcher | partitioned_restart.py | 개발 원본과 독립적으로 검토한 해시 모두 미확보. Redis 전환 보류 |
+| redis-recovery-watcher | verify-saved-restart.py | [#211 분할 검증 진입점](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt) |
+| redis-recovery-watcher | partitioned_restart.py | [#211 분할 검증 모듈](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt) |
 
 - 입력은 실제 ConfigMap의 파일 키별 SHA-256으로 변환한다. 줄바꿈만 CRLF에서 LF로 정규화한다.
   전환 검사는 검토한 개발 체크아웃에서 수행한다. 명시한 파일 집합과 경로가 변경되면 보류한다.
@@ -410,9 +410,19 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 - CI는 마운트 경로, 파일 키, 읽기 전용 여부와 소유권을 확인한다. CD는 GitOps 반영·복구 전후에
   대상 Deployment와 ConfigMap을 재조회한다. Redis·Delta의 기존 실행 프로세스 검사도 유지한다.
   ConfigMap 대조만으로 실행 중인 파드의 파일이나 이미지 내장 코드의 일치까지 입증할 수 없다.
-- 전환 시 Redis 복구 도구 두 파일의 호환성을 함께 검토한다. 승인된 개발 원본을 연결하거나
-  외부 전용 파일의 별도 검토 기준을 등록한 뒤 다시 검사한다. 기존 그룹, 소비 위치와 체크포인트,
-  기존 마운트는 임의로 변경하지 않는다.
+
+#### Redis 복구 감시기 원본 확인 (#338, 11-77)
+
+- `redis-saved-restart-211-3c0737ca8f39`의 기준은 #211의 2026-12-20 로컬 Git 스냅숏
+  `fc0af2a1a550af0cddf4d91bb0dafea806abf4da`에서 가져온 두 파일이다.
+  기존 `infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py`는 분할 검증 모듈을 사용하지 않는다.
+  배포용 스크립트는 그대로 두고 위 표의 텍스트 사본만 대조에 사용한다. CI/CD에서 이 사본을 실행하거나 배포하지 않는다.
+- CI는 두 사본의 LF 기준 SHA-256을 [WATCHER_DIGESTS](argocd/runtime_code.py)와 비교한다.
+  변경할 때는 개발 원본에서 진입점과 모듈을 함께 확보하고, 출처와 변경 내용을 검토한 뒤 사본과 해시를 함께 갱신한다.
+  두 사본의 변경만으로는 이미지나 배포 후보를 만들지 않는다.
+- 전환 검사와 CD는 두 파일 및 컨슈머의 `redis_kafka.py`를 **모두** 확인한다. 파일 누락, 잘못된 마운트,
+  해시 차이가 있으면 차단한다. 감시기 두 파일이 일치해도 컨슈머가 다르면 그룹 ID와 소비 위치를 검토하기 전에는
+  전환하지 않는다. 운영 ConfigMap을 기준으로 해시를 자동 등록하거나 실행 중인 그룹·체크포인트를 변경하지 않는다.
 
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 

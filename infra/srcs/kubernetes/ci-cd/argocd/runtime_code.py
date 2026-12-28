@@ -16,11 +16,18 @@ class Mount(NamedTuple):
     container: str
     directory: str
     config: str
-    files: dict[str, str | None]
+    files: dict[str, str]
 
 
 # Keep source paths in the reviewed application checkout, never in an untrusted manifest.
 WATCHER = "redis-recovery-watcher"
+WATCHER_CONFIG = "redis-saved-restart-211-3c0737ca8f39"
+# These are verification inputs from the #211 source snapshot, never executed or deployed.
+WATCHER_DIR = "infra/srcs/kubernetes/ci-cd/argocd/runtime-sources/" + WATCHER_CONFIG
+WATCHER_DIGESTS = {
+    "verify-saved-restart.py": "3b74f9db2c41daeabc50b4e90a18c36b5cc93812db8feefb9e14ab6e0968a1b2",
+    "partitioned_restart.py": "ec479184bafb45ef9f9940a4bb1ed3c25f92bcc4bd9a55cce1031e05d141d4bb",
+}
 MOUNTS = {
     "frontend": Mount("frontend", "django", "/app/store", "screen-live-clock-0756393dad8d",
                       {"replay_clock.py": "web/store/replay_clock.py"}),
@@ -29,14 +36,10 @@ MOUNTS = {
     "delta-loader": Mount("delta", "driver", "/opt/data06", "nov-full-delta-event-prune-4baecc647ec9",
                           {name: "data-pipeline/data06/" + name for name in
                            ("refined.py", "delta_memory.py", "feature_history.py")}),
-    WATCHER: Mount("redis-consumer", "watcher", "/opt/redis-recovery", "redis-saved-restart-211-3c0737ca8f39",
-                     {"verify-saved-restart.py": "infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py",
-                      "partitioned_restart.py": None}),
+    WATCHER: Mount("redis-consumer", "watcher", "/opt/redis-recovery", WATCHER_CONFIG,
+                   {key: f"{WATCHER_DIR}/{key}.txt" for key in ("verify-saved-restart.py", "partitioned_restart.py")}),
 }
 APPS = {m.app for m in MOUNTS.values()}
-# External-only files need a reviewed source or a separately reviewed, versioned digest.
-# Never learn a trusted digest from a running ConfigMap or an operator-supplied snapshot.
-REVIEWED: dict[tuple[str, str], str] = {}
 
 
 def require(ok, reason):
@@ -83,12 +86,27 @@ def bindings(rendered, rules):
     for dep, spec in targets(rendered).items():
         doc, = [d for d in rendered[spec.app] if d["kind"] == "Deployment" and d["metadata"]["name"] == dep]
         check_mount(dep, doc["spec"]["template"]["spec"])
+        if dep == WATCHER:
+            for key in spec.files:
+                source_digest(spec, key)
         needed["configmap", spec.config, False] = set(spec.files)
     return needed
 
 
 def digest(raw):
     return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def source_digest(spec, key):
+    """Use only repository files. Neither a live ConfigMap nor supplied evidence can pin a source."""
+    path = ROOT / spec.files[key]
+    require(path.is_file() and path.resolve() == path, key + ": missing or redirected runtime source")
+    raw = path.read_bytes()
+    require(raw.strip(), key + ": empty runtime source")
+    expected = digest(raw)
+    if spec.config == WATCHER_CONFIG:
+        require(expected == WATCHER_DIGESTS.get(key), key + ": missing or changed watcher reference")
+    return expected
 
 
 def snapshot(docs):
@@ -118,11 +136,8 @@ def verify(apps, hashes):
         values = hashes[spec.config]
         require(isinstance(values, dict) and values.keys() == spec.files.keys(),
                 spec.config + ": missing or unexpected runtime files")
-        for key, relative in spec.files.items():
-            expected = digest((ROOT / relative).read_bytes()) if relative else REVIEWED.get((spec.config, key))
-            if not expected:
-                issues.append(key + ": no reviewed source")
-            elif values[key] != expected:
+        for key in spec.files:
+            if values[key] != source_digest(spec, key):
                 issues.append(key + ": runtime code differs")
     require(not issues, ", ".join(issues))
 

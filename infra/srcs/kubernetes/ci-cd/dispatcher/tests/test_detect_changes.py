@@ -55,6 +55,8 @@ class SelectionTests(unittest.TestCase):
         for path, group in (
             (K8S + "ci-cd/argocd/config-review/Jenkinsfile", "argocd"),
             (K8S + "ci-cd/argocd/container-policy.json", "argocd"),
+            (K8S + "ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt", "argocd"),
+            (K8S + "ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt", "argocd"),
             ("infra/srcs/support/stream-release/compose.yaml", "data-pipeline"),
             ("infra/srcs/support/stream-release/verify_resume.py", "data-pipeline"),
         ):

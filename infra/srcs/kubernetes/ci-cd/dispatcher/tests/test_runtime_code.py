@@ -1,4 +1,5 @@
 """Offline tests. No API, workload execution or real ConfigMap data."""
+import ast
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -30,7 +31,7 @@ def deployment(dep):
 
 def config(dep):
     spec = code.MOUNTS[dep]
-    data = {key: (code.ROOT / rel).read_text(encoding="utf8") if rel else "# offline only"
+    data = {key: (code.ROOT / rel).read_text(encoding="utf8")
             for key, rel in spec.files.items()}
     return dict(kind="ConfigMap", metadata=dict(name=spec.config), data=data)
 
@@ -51,7 +52,7 @@ class RuntimeCode(unittest.TestCase):
                          {"verify-saved-restart.py", "partitioned_restart.py"})
         self.assertEqual(code.ROOT, ARGO.parents[4])
         self.assertEqual(code.MOUNTS["frontend"].files["replay_clock.py"], "web/store/replay_clock.py")
-        self.assertEqual(sum(bool(f) for m in code.MOUNTS.values() for f in m.files.values()), 6)
+        self.assertEqual(sum(bool(f) for m in code.MOUNTS.values() for f in m.files.values()), 7)
         self.owners.pop()
         with self.assertRaises(ValueError):
             refs.requirements(self.rendered, self.rules)
@@ -95,8 +96,6 @@ class RuntimeCode(unittest.TestCase):
     def test_content_matches_trusted_source_only(self):
         for dep, spec in code.MOUNTS.items():
             for key, path in spec.files.items():
-                if not path:
-                    continue
                 objects = [config(n) for n in code.targets([spec.app])]
                 hashes = code.snapshot(objects)
                 self.assertEqual(hashes[spec.config][key], code.digest((code.ROOT/path).read_bytes()))
@@ -104,17 +103,54 @@ class RuntimeCode(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaisesRegex(ValueError, key + ": runtime code differs"):
                     code.verify([spec.app], hashes)
 
-    def test_no_automatic_trust_for_untracked_watcher(self):
+    def test_watcher_pair_and_consumer_are_checked_together(self):
+        app = "redis-consumer"
+        docs = self.rendered[app]
+        maps = [self.maps[m.config] for m in code.targets([app]).values()]
+        hashes = code.snapshot(maps)
+        watcher = code.MOUNTS[code.WATCHER]
+        self.assertEqual(hashes[watcher.config], code.WATCHER_DIGESTS)
+        for key in watcher.files:
+            ast.parse(self.maps[watcher.config]["data"][key])
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(app=app, runtime_hashes=Path(tmp)/"proof.json")
+            args.runtime_hashes.write_text(json.dumps(hashes))
+            cutover.check_runtime_inputs(args, {"items": docs}, docs)
+            hashes[code.MOUNTS[app].config]["redis_kafka.py"] = "0"*64
+            args.runtime_hashes.write_text(json.dumps(hashes))
+            with self.assertRaisesRegex(ValueError, "redis_kafka.py: runtime code differs"):
+                cutover.check_runtime_inputs(args, {"items": docs}, docs)
+
+    def test_watcher_reference_cannot_be_learned_from_live_data(self):
+        spec = code.MOUNTS[code.WATCHER]
         hashes = code.snapshot(self.maps.values())
-        key = "partitioned_restart.py"
-        cm = code.MOUNTS[code.WATCHER].config
-        with self.assertRaisesRegex(ValueError, "no reviewed source"):
-            code.verify(code.APPS, hashes)
-        with patch.dict(code.REVIEWED, {(cm, key): hashes[cm][key]}):
-            code.verify(code.APPS, hashes)
-            del hashes[cm][key]
-            with self.assertRaises(ValueError):
+        with patch.dict(code.WATCHER_DIGESTS, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "watcher reference"):
                 code.verify(code.APPS, hashes)
+        with TemporaryDirectory() as tmp, patch.object(code, "ROOT", Path(tmp)):
+            with self.assertRaisesRegex(ValueError, "runtime source"):
+                code.bindings(self.rendered, self.rules)
+            for key, relative in spec.files.items():
+                path = Path(tmp) / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(self.maps[spec.config]["data"][key].encode() + b" ")
+            with self.assertRaisesRegex(ValueError, "watcher reference"):
+                code.bindings(self.rendered, self.rules)
+
+    def test_watcher_rechecked_after_promotion(self):
+        client = Mock()
+        client.get.side_effect = lambda kind, name: (self.maps if kind == "configmap" else self.docs)[name]
+        app = ["redis-consumer"]
+        body = self.maps[code.MOUNTS[code.WATCHER].config]["data"]
+        key = "partitioned_restart.py"
+        body[key] = body[key].replace("\n", "\r\n")
+        code.live_check(client, app)
+        body[key] += " "
+        with self.assertRaisesRegex(ValueError, "partitioned_restart.py: runtime code differs"):
+            code.live_check(client, app)
+        del body[key]
+        with self.assertRaisesRegex(ValueError, "unexpected runtime file set"):
+            code.live_check(client, app)
 
     def test_release_and_recheck(self):
         client = Mock()

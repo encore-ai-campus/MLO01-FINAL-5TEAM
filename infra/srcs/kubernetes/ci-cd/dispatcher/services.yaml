@@ -317,6 +317,8 @@ checks:
     - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
     - infra/srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile
     - infra/srcs/kubernetes/ci-cd/argocd/container-policy.json
+    - infra/srcs/kubernetes/ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt
+    - infra/srcs/kubernetes/ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt
     - infra/srcs/kubernetes/ci-cd/argocd/pending/
     - infra/srcs/kubernetes/ci-cd/argocd/*.sh
     - infra/srcs/kubernetes/ci-cd/argocd/*.py
