@@ -1,0 +1,9 @@
+# main.yml
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [ansible/roles/hybrid_training/tasks/main.yml](../../../../../../srcs/ansible/roles/hybrid_training/tasks/main.yml) |
+| 시그니처 | `ansible.builtin.assert/Require a dedicated Ubuntu training host and paired optional Docker credentials`, `ansible.builtin.apt/Install Ubuntu Docker Engine on the training host`, `ansible.builtin.stat/Check if the engine package supplied the Docker CLI`, `ansible.builtin.apt/Install the separate Ubuntu Docker CLI if needed`, `ansible.builtin.systemd_service/Start Docker and enable it across training host restarts`, `ansible.builtin.command/Check for the exact pinned worker image in the local cache`, `ansible.builtin.command/Pull a missing worker image using existing host credentials`, `block/Pull a missing worker image using short-lived Docker Hub configuration`, `ansible.builtin.tempfile/Allocate a private Docker configuration directory in runtime storage`, `ansible.builtin.copy/Supply Docker Hub credentials only for this pull`, `ansible.builtin.command/Pull the pinned image with the private configuration`, `ansible.builtin.file/Remove the temporary Docker configuration even if the pull failed`, `ansible.builtin.command/Check both model workers offline without starting Airflow or training` |
+| 파라미터 | `hybrid_train_image`, `hybrid_docker_user`, `hybrid_docker_token`, `that`, `fail_msg`, `name`, `state`, `cache_valid_time`, `fail_on_autoremove`, `path`, `when`, `enabled`, `argv`, `prefix`, `dest`, `mode`, `content` |
+| 호출 | `docker`, `ansible.builtin.assert`, `ansible.builtin.apt`, `ansible.builtin.stat`, `ansible.builtin.systemd_service`, `ansible.builtin.command`, `block`, `ansible.builtin.tempfile`, `ansible.builtin.copy`, `ansible.builtin.file` |
+| 기능 | 학습 호스트에 Docker를 설치하고 릴리스 이미지의 두 워커 모듈을 오프라인에서 점검한다. |

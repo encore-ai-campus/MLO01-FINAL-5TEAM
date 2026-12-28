@@ -1,0 +1,26 @@
+Match User hybrid-tunnel
+    AuthenticationMethods publickey
+    AuthorizedKeysFile /etc/ssh/hybrid-training.pub
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    GatewayPorts no
+    MaxSessions 0
+    PermitTTY no
+    PermitTunnel no
+    X11Forwarding no
+{% if inventory_hostname == 'hybrid_jump' %}
+    AllowTcpForwarding local
+    PermitOpen {{ hostvars['training'].ansible_host }}:22
+    PermitListen none
+{% else %}
+{% if hybrid_dispatch | default(false) | bool %}
+    AllowTcpForwarding yes
+    PermitOpen 127.0.0.1:22
+{% else %}
+    AllowTcpForwarding remote
+    PermitOpen none
+{% endif %}
+    PermitListen 127.0.0.1:9000 127.0.0.1:5000 127.0.0.1:5500
+    ClientAliveInterval 15
+    ClientAliveCountMax 3
+{% endif %}

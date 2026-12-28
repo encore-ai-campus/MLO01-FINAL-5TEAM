@@ -1,0 +1,180 @@
+---
+# Prepare a VM-controlled SSH tunnel. Opening it is an explicit operation on the VM.
+- ansible.builtin.import_playbook: hybrid-inventory.yml
+
+- name: Resolve the bastion and one on-premises worker
+  hosts: hybrid
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    workers: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children.workers.hosts }}"
+    jump: "{{ ansible_ssh_common_args.split('@') | last }}"
+  tasks:
+    - name: Require an explicit VM and single IPv4 endpoints
+      ansible.builtin.assert:
+        that:
+          - not ansible_limit | default('')
+          - hybrid_vm in workers
+          - item is string and item is match('^([1-9][0-9]{0,2}[.])((0|[1-9][0-9]{0,2})[.]){2}(0|[1-9][0-9]{0,2})$')
+          - item.split('.') | map('int') | max <= 255
+          - item.split('.')[0] | int < 224 and item.split('.')[0] != '127'
+          - >-
+            item == jump or
+            item is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+          - jump not in [ansible_host, hybrid_mlflow_ip, hybrid_haproxy_ip, hybrid_rustfs_ip]
+      loop:
+        - "{{ jump }}"
+        - "{{ ansible_host }}"
+        - "{{ hybrid_rustfs_ip }}"
+        - "{{ hybrid_mlflow_ip }}"
+        - "{{ hybrid_haproxy_ip }}"
+      tags: always
+
+    - name: Accept only an explicit dispatch switch
+      ansible.builtin.assert:
+        that:
+          - (hybrid_dispatch | default(false) | string | lower) in ['true', 'false']
+      tags: always
+
+    - name: Validate the opt-in dispatch inputs before contacting any host
+      when: hybrid_dispatch | default(false) | bool
+      tags: always
+      block:
+        - name: Require explicit controller paths outside the project for task SSH configuration
+          ansible.builtin.assert:
+            that:
+              - hybrid_dispatch_public_key is defined and hybrid_dispatch_public_key is abs
+              - hybrid_dispatch_client_dir is defined and hybrid_dispatch_client_dir is abs
+              - (hybrid_dispatch_client_dir | realpath) not in ['/', lookup('ansible.builtin.env', 'HOME')]
+              - (hybrid_dispatch_client_dir | realpath | basename) != '.ssh'
+              - not (hybrid_dispatch_client_dir | realpath).startswith((playbook_dir + '/../../../..') | realpath)
+              - hybrid_worker_release is defined and hybrid_worker_release is abs
+            fail_msg: Supply a dedicated private controller directory, an Ed25519 public key and the reviewed GitOps worker release.
+
+        - name: Read the approved training release and the Airflow task public key
+          ansible.builtin.set_fact:
+            hybrid_dispatch_release: "{{ lookup('ansible.builtin.file', hybrid_worker_release) | from_yaml }}"
+            hybrid_task_key: "{{ lookup('ansible.builtin.file', hybrid_dispatch_public_key) | trim }}"
+          no_log: true
+
+        - name: Require the same pinned image contract as hybrid.yml and a single Ed25519 public key
+          ansible.builtin.assert:
+            that:
+              - hybrid_dispatch_release.kind == 'ConfigMap'
+              - hybrid_dispatch_release.metadata.name == 'airflow-worker-release'
+              - hybrid_dispatch_release.data.gitCommit is match('^[0-9a-f]{40}$')
+              - >-
+                hybrid_dispatch_release.data.image is match('^seonghyeonjo2/final-project:ml-train-sha-'
+                ~ hybrid_dispatch_release.data.gitCommit ~ '@sha256:[0-9a-f]{64}$')
+              - hybrid_task_key is match('^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}( [^\r\n]*)?$')
+            fail_msg: Invalid worker-release.yaml or dispatch public key.
+          no_log: true
+
+    - name: Select only the bastion from the verified SSH jump and the requested local worker
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        ansible_host: "{{ item.ip }}"
+        ansible_user: "{{ item.user }}"
+      loop:
+        - {name: hybrid_jump, ip: "{{ jump }}", user: ubuntu}
+        - {name: hybrid_vm_peer, ip: "{{ workers[hybrid_vm].ansible_host }}", user: "{{ workers[hybrid_vm].ansible_user }}"}
+      tags: always
+
+- name: Generate the dedicated SSH identity on the initiating VM
+  hosts: hybrid_vm_peer
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: identity
+
+- name: Permit the VM key to jump and forward only the selected ports
+  hosts: hybrid_jump:hybrid
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: server
+
+- name: Reconcile the optional command-only Airflow path while the tunnel is stopped
+  hosts: hybrid_vm_peer:hybrid
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Revoke any previous Airflow authorization when dispatch is disabled
+      ansible.builtin.file:
+        path: /etc/ssh/hybrid-dispatch.pub
+        state: absent
+      when: not (hybrid_dispatch | default(false) | bool)
+
+    - name: Check for a managed training account when dispatch is disabled
+      ansible.builtin.command:
+        argv: [getent, passwd, hybrid-dispatch]
+      register: disabled_dispatch_account
+      changed_when: false
+      failed_when: disabled_dispatch_account.rc not in [0, 2]
+      when:
+        - inventory_hostname == 'training'
+        - not (hybrid_dispatch | default(false) | bool)
+
+    - name: Remove Docker access from the dedicated disabled dispatch account
+      ansible.builtin.user:
+        name: hybrid-dispatch
+        groups: ''
+        append: false
+        shell: /usr/sbin/nologin
+      when:
+        - inventory_hostname == 'training'
+        - not (hybrid_dispatch | default(false) | bool)
+        - disabled_dispatch_account.rc == 0
+        - disabled_dispatch_account.stdout.split(':')[5] == '/var/lib/hybrid-dispatch'
+
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: dispatch
+      when: hybrid_dispatch | default(false) | bool
+
+- name: Install the manually controlled service on the VM
+  hosts: hybrid_vm_peer
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: client
+
+- name: Confirm the operator has opened the tunnel on the VM
+  hosts: hybrid_vm_peer
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require an active VM tunnel before probing EC2 loopback
+      ansible.builtin.command: systemctl is-active hybrid-training-tunnel.service
+      changed_when: false
+      tags: [never, verify]
+
+    - name: Check the local Airflow jump reaches an SSH server through the open VM link
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 15422
+        search_regex: '^SSH-2[.]0-'
+        timeout: 10
+      when: hybrid_dispatch | default(false) | bool
+      tags: [never, verify]
+
+- name: Check the data path from the training EC2
+  hosts: hybrid
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: verify
+      tags: [never, verify]

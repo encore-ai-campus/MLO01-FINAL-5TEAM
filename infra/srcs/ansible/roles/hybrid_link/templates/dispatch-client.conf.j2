@@ -1,0 +1,27 @@
+# The Airflow task runs ssh -F config hybrid-execute in a private working directory.
+Host hybrid-vm hybrid-execute
+    User hybrid-dispatch
+    IdentityFile id_ed25519
+    IdentitiesOnly yes
+    IdentityAgent none
+    BatchMode yes
+    RequestTTY no
+    HostKeyAlgorithms ssh-ed25519
+    StrictHostKeyChecking yes
+    UserKnownHostsFile known_hosts
+    GlobalKnownHostsFile /dev/null
+    UpdateHostKeys no
+    ForwardAgent no
+    ConnectTimeout 10
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+
+Host hybrid-vm
+    HostName {{ hostvars['hybrid_vm_peer'].ansible_host }}
+    HostKeyAlias hybrid-vm
+
+Host hybrid-execute
+    ProxyJump hybrid-vm
+    HostName 127.0.0.1
+    Port 15422
+    HostKeyAlias hybrid-execute

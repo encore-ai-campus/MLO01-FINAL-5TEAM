@@ -1,0 +1,37 @@
+---
+- name: Leave a running job alone during reconfiguration
+  ansible.builtin.command: systemctl is-active hybrid-training-tunnel.service
+  register: hybrid_active
+  changed_when: false
+  failed_when: hybrid_active.stdout not in ['inactive', 'failed', 'unknown']
+
+- name: Create the local SSH client account
+  ansible.builtin.user:
+    name: hybrid-tunnel
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/hybrid-tunnel
+    create_home: true
+
+- name: Keep the VM key directory private
+  ansible.builtin.file:
+    path: /var/lib/hybrid-tunnel
+    state: directory
+    owner: hybrid-tunnel
+    mode: '0700'
+
+- name: Generate a dedicated private key on the VM only
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, '', -C, hybrid-training, -f, /var/lib/hybrid-tunnel/id_ed25519]
+    creates: /var/lib/hybrid-tunnel/id_ed25519
+
+- name: Give only the client account access to the private key
+  ansible.builtin.file:
+    path: /var/lib/hybrid-tunnel/id_ed25519
+    owner: hybrid-tunnel
+    mode: '0600'
+
+- name: Read only the public half of the VM identity
+  ansible.builtin.command: ssh-keygen -y -f /var/lib/hybrid-tunnel/id_ed25519
+  register: hybrid_vm_key
+  changed_when: false

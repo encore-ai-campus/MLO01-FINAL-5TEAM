@@ -1,0 +1,117 @@
+"""Offline check in the pinned Airflow control image. Inputs are two kustomize outputs."""
+from copy import deepcopy
+import os
+from pathlib import Path
+import runpy
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from uuid import uuid4
+
+import yaml
+
+
+def documents(path):
+    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(Path(path).read_bytes()) if d}
+
+
+def check(base, candidate, work, *, preserve_trial_279):
+    configs = {name: obj["data"] for (kind, name), obj in candidate.items() if kind == "ConfigMap"}
+    for key, obj in base.items():
+        if key not in {("Deployment", "airflow"), ("ConfigMap", "airflow-managed-dags")}:
+            assert candidate[key] == obj, key
+    original = base["ConfigMap", "airflow-managed-dags"]["data"]
+    dags = configs["airflow-managed-dags"]
+    assert set(dags) == set(original)
+    assert dags["rustfs_d_backup_daily.py"] == original["rustfs_d_backup_daily.py"]
+    control = deepcopy(candidate["Deployment", "airflow"]["spec"]["template"]["spec"])
+    if preserve_trial_279:
+        # Remove only the exact external trial wiring before comparing to the GitOps base.
+        volumes = control["volumes"]
+        dags_volume, = [v for v in volumes if v["name"] == "dags"]
+        dags_volume["projected"]["sources"].remove({"configMap": {"name": "trial-279-dag-source"}})
+        volumes.remove({"name": "trial-279-templates", "configMap": {"name": "trial-279-templates"}})
+        scheduler, = [c for c in control["containers"] if c["name"] == "scheduler"]
+        scheduler["volumeMounts"].remove({"name": "trial-279-templates",
+                                         "mountPath": "/opt/ml279/templates", "readOnly": True})
+        key = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
+        scheduler["env"].remove({"name": key, "value": "True"})
+        scheduler["env"].remove({"name": key + "_NAMESPACE_LIST", "value": "default,ml-trial-279"})
+    policy, = [v for v in control["volumes"] if v["name"] == "hybrid-policy"]
+    control["volumes"].remove(policy)
+    root = work / "config"
+    root.mkdir()
+    name = "airflow_local_settings.py"
+    (root / name).write_text(configs[policy["configMap"]["name"]][name])
+    for c in control["containers"]:
+        if c["name"] in ("api", "scheduler"):
+            mount, = [v for v in c["volumeMounts"] if v["name"] == "hybrid-policy"]
+            assert mount["subPath"] == name and mount["readOnly"]
+            assert mount["mountPath"] == "/home/ubuntu/airflow/config/" + name
+            c["volumeMounts"].remove(mount)
+    assert control == base["Deployment", "airflow"]["spec"]["template"]["spec"]
+    os.environ.update(configs["airflow-config"])
+    os.environ.update(AIRFLOW_HOME=str(work), AIRFLOW__CORE__LOAD_EXAMPLES="false",
+                      AIRFLOW__CORE__EXECUTOR="KubernetesExecutor")
+    from airflow import settings
+    from airflow.models.taskinstance import TaskInstance
+    from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator
+    assert not settings.task_instance_mutation_hook.is_noop
+    for filename, content in dags.items():
+        (work / filename).write_text(content)
+    dag = runpy.run_path(str(work / "common_model_retraining.py"))["common_model_retraining"]
+    assert dag.dag_id == "common_model_retraining" and dag.max_active_runs == dag.max_active_tasks == 1
+    template = yaml.safe_load(configs["airflow-executor"]["pod_template_file.yaml"])
+    standard = template["spec"]["containers"][0]["resources"]
+    assert standard == {"requests": {"cpu": "1500m", "memory": "7Gi"}, "limits": {"memory": "10Gi"}}
+    selected = {"rec_model.train", "rec_model.compare", "conversion_model.train", "conversion_model.compare"}
+    assert selected <= set(dag.task_ids)
+    for mode in ("hybrid", "local", None):
+        lightweight = set()
+        run = SimpleNamespace(conf={"training_location": mode} if mode else {})
+        for op in dag.tasks:
+            before = deepcopy(op.executor_config)
+            ti = TaskInstance(op, dag_version_id=uuid4(), run_id="offline")
+            settings.task_instance_mutation_hook(ti, dag_run=run)
+            ti.refresh_from_task(op, dag_run=run)
+            settings.task_instance_mutation_hook(ti, dag_run=run)
+            assert op.executor_config == before
+            remote = mode == "hybrid" and op.task_id in selected
+            if not remote:
+                assert ti.executor_config == before
+            pod = PodGenerator.construct_pod(
+                dag_id=dag.dag_id, task_id=op.task_id, pod_id="offline", try_number=1, kube_image="",
+                date=None, args=["test"], pod_override_object=ti.executor_config.get("pod_override"),
+                base_worker_pod=PodGenerator.deserialize_model_dict(deepcopy(template)),
+                namespace="default", scheduler_job_id="1", run_id="offline")
+            c = pod.spec.containers[0]
+            assert c.image == configs["airflow-worker-release"]["image"]
+            assert c.resources.limits == standard["limits"]
+            assert c.resources.requests == {"cpu": "1500m", "memory": "1Gi" if remote else "7Gi"}
+            mounts = {m.name: m.mount_path for m in c.volume_mounts if m.name.startswith("hybrid-")}
+            if remote:
+                lightweight.add(op.task_id)
+                assert mounts == {"hybrid-ssh": "/run/hybrid-ssh", "hybrid-code": "/run/airflow-hybrid"}
+                v = {x.name: x for x in pod.spec.volumes}
+                assert v["hybrid-ssh"].secret.secret_name == "airflow-hybrid-ssh"
+                files = v["hybrid-code"].config_map
+                assert {i.path for i in files.items} == set(configs[files.name])
+            else:
+                assert not mounts
+        assert lightweight == (selected if mode == "hybrid" else set())
+        print(mode or "default", len(dag.tasks), "tasks, 1Gi:", sorted(lightweight))
+    for dag_id in ("common_model_retraining_283_1218", "common_model_retraining_trial_279",
+                   "saved_recommendation_review_trial_279", "replay_automation_283_1218",
+                   "performance_decline_retraining", "replay_automation"):
+        ti = SimpleNamespace(dag_id=dag_id, task_id="rec_model.train", executor_config={})
+        settings.task_instance_mutation_hook(ti, dag_run=SimpleNamespace(conf={"training_location": "hybrid"}))
+        assert not ti.executor_config
+    print("Existing DAGs and base template preserved")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Verification requires Python assertions")
+    with TemporaryDirectory() as folder:
+        check(documents(sys.argv[1]), documents(sys.argv[2]), Path(folder),
+              preserve_trial_279=sys.argv[3:] == ["--preserve-trial-279"])

@@ -1,0 +1,22 @@
+Match User hybrid-dispatch
+    AuthenticationMethods publickey
+    AuthorizedKeysFile /etc/ssh/hybrid-dispatch.pub
+    PermitTTY no
+    PermitTunnel no
+    PermitUserRC no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    X11Forwarding no
+    GatewayPorts no
+    PermitListen none
+{% if inventory_hostname == 'hybrid_vm_peer' %}
+    MaxSessions 0
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:15422
+{% else %}
+    MaxSessions 1
+    DisableForwarding yes
+    AllowTcpForwarding no
+    PermitOpen none
+    ForceCommand /usr/local/lib/hybrid-training/execute.py
+{% endif %}

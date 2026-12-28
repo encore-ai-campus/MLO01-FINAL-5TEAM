@@ -1,5 +1,7 @@
 # On-Premises VM 12대 배포
 
+AWS 전용 인벤토리와 독립 Envoy 배포는 [#432 AWS 배포 절차](cloud.md)를 따른다.
+
 [VM 12대](../vm/README.md)를 준비한 뒤 관리 WSL의 `infra/srcs/ansible/`에서 실행합니다. 실제 주소, 게스트 호스트명, SSH 계정, 기대 사양은 [인벤토리](../../srcs/ansible/inventories/onprem/hosts.yml)에 있습니다. `onprem`에는 컨트롤 플레인 1대, 워커 4대, PostgreSQL 3대, Kafka 3대, Redis 1대가 등록되어 있습니다. `hybrid`와 `cloud`는 인벤토리 디렉터리만 준비되어 있습니다.
 
 ## 접속 설정과 사전 점검

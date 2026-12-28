@@ -1,0 +1,25 @@
+# External trial resources stay under their existing ownership. Reject a reordered base.
+- op: test
+  path: /spec/template/spec/volumes/1/name
+  value: dags
+- op: test
+  path: /spec/template/spec/containers/1/name
+  value: scheduler
+- op: add
+  path: /spec/template/spec/volumes/1/projected/sources/-
+  value:
+    configMap: {name: trial-279-dag-source}
+- op: add
+  path: /spec/template/spec/volumes/-
+  value:
+    name: trial-279-templates
+    configMap: {name: trial-279-templates}
+- op: add
+  path: /spec/template/spec/containers/1/volumeMounts/-
+  value: {name: trial-279-templates, mountPath: /opt/ml279/templates, readOnly: true}
+- op: add
+  path: /spec/template/spec/containers/1/env/-
+  value: {name: AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE, value: "True"}
+- op: add
+  path: /spec/template/spec/containers/1/env/-
+  value: {name: AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE_NAMESPACE_LIST, value: "default,ml-trial-279"}

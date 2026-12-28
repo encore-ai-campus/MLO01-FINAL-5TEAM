@@ -9,6 +9,31 @@
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
 | 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/tasks/dispatch.yml](../../srcs/ansible/roles/hybrid_link/tasks/dispatch.yml) | [dispatch.yml 안내](ansible/roles/hybrid_link/tasks/dispatch.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/templates/dispatch-client.conf.j2](../../srcs/ansible/roles/hybrid_link/templates/dispatch-client.conf.j2) | [dispatch-client.conf.j2 안내](ansible/roles/hybrid_link/templates/dispatch-client.conf.j2.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/templates/dispatch-sshd.conf.j2](../../srcs/ansible/roles/hybrid_link/templates/dispatch-sshd.conf.j2) | [dispatch-sshd.conf.j2 안내](ansible/roles/hybrid_link/templates/dispatch-sshd.conf.j2.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/airflow_local_settings.py](../../srcs/ansible/roles/hybrid_link/files/airflow/airflow_local_settings.py) | [airflow_local_settings.py 안내](ansible/roles/hybrid_link/files/airflow/airflow_local_settings.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/dispatch.py](../../srcs/ansible/roles/hybrid_link/files/airflow/dispatch.py) | [dispatch.py 안내](ansible/roles/hybrid_link/files/airflow/dispatch.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/execute.py](../../srcs/ansible/roles/hybrid_link/files/airflow/execute.py) | [execute.py 안내](ansible/roles/hybrid_link/files/airflow/execute.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/inputs.py](../../srcs/ansible/roles/hybrid_link/files/airflow/inputs.py) | [inputs.py 안내](ansible/roles/hybrid_link/files/airflow/inputs.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/kustomization.yaml](../../srcs/ansible/roles/hybrid_link/files/airflow/kustomization.yaml) | [kustomization.yaml 안내](ansible/roles/hybrid_link/files/airflow/kustomization.yaml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/render.py](../../srcs/ansible/roles/hybrid_link/files/airflow/render.py) | [render.py 안내](ansible/roles/hybrid_link/files/airflow/render.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/routing.py](../../srcs/ansible/roles/hybrid_link/files/airflow/routing.py) | [routing.py 안내](ansible/roles/hybrid_link/files/airflow/routing.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/test_hybrid.py](../../srcs/ansible/roles/hybrid_link/files/airflow/test_hybrid.py) | [test_hybrid.py 안내](ansible/roles/hybrid_link/files/airflow/test_hybrid.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/transfer.py](../../srcs/ansible/roles/hybrid_link/files/airflow/transfer.py) | [transfer.py 안내](ansible/roles/hybrid_link/files/airflow/transfer.py.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/trial-279.yaml](../../srcs/ansible/roles/hybrid_link/files/airflow/trial-279.yaml) | [trial-279.yaml 안내](ansible/roles/hybrid_link/files/airflow/trial-279.yaml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/files/airflow/verify_pods.py](../../srcs/ansible/roles/hybrid_link/files/airflow/verify_pods.py) | [verify_pods.py 안내](ansible/roles/hybrid_link/files/airflow/verify_pods.py.md) |
+| 하이브리드 #432 | [ansible/playbooks/hybrid-inventory.yml](../../srcs/ansible/playbooks/hybrid-inventory.yml) | [hybrid-inventory.yml 안내](ansible/playbooks/hybrid-inventory.yml.md) |
+| 하이브리드 #432 | [ansible/playbooks/hybrid-link.yml](../../srcs/ansible/playbooks/hybrid-link.yml) | [hybrid-link.yml 안내](ansible/playbooks/hybrid-link.yml.md) |
+| 하이브리드 #432 | [ansible/playbooks/hybrid.yml](../../srcs/ansible/playbooks/hybrid.yml) | [hybrid.yml 안내](ansible/playbooks/hybrid.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/tasks/client.yml](../../srcs/ansible/roles/hybrid_link/tasks/client.yml) | [client.yml 안내](ansible/roles/hybrid_link/tasks/client.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/tasks/identity.yml](../../srcs/ansible/roles/hybrid_link/tasks/identity.yml) | [identity.yml 안내](ansible/roles/hybrid_link/tasks/identity.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/tasks/server.yml](../../srcs/ansible/roles/hybrid_link/tasks/server.yml) | [server.yml 안내](ansible/roles/hybrid_link/tasks/server.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/tasks/verify.yml](../../srcs/ansible/roles/hybrid_link/tasks/verify.yml) | [verify.yml 안내](ansible/roles/hybrid_link/tasks/verify.yml.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/templates/client.conf.j2](../../srcs/ansible/roles/hybrid_link/templates/client.conf.j2) | [client.conf.j2 안내](ansible/roles/hybrid_link/templates/client.conf.j2.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/templates/forwarding.conf.j2](../../srcs/ansible/roles/hybrid_link/templates/forwarding.conf.j2) | [forwarding.conf.j2 안내](ansible/roles/hybrid_link/templates/forwarding.conf.j2.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_link/templates/hybrid-training-tunnel.service.j2](../../srcs/ansible/roles/hybrid_link/templates/hybrid-training-tunnel.service.j2) | [hybrid-training-tunnel.service.j2 안내](ansible/roles/hybrid_link/templates/hybrid-training-tunnel.service.j2.md) |
+| 하이브리드 #432 | [ansible/roles/hybrid_training/tasks/main.yml](../../srcs/ansible/roles/hybrid_training/tasks/main.yml) | [main.yml 안내](ansible/roles/hybrid_training/tasks/main.yml.md) |
 | AWS #432 | [cloud-frontend.yml](../../srcs/ansible/playbooks/cloud-frontend.yml) | [cloud-frontend.yml 안내](ansible/playbooks/cloud-frontend.yml.md) |
 | AWS #432 | [cloud-inventory.yml](../../srcs/ansible/playbooks/cloud-inventory.yml) | [cloud-inventory.yml 안내](ansible/playbooks/cloud-inventory.yml.md) |
 | AWS #432 | [cloud.yml](../../srcs/ansible/playbooks/cloud.yml) | [cloud.yml 안내](ansible/playbooks/cloud.yml.md) |

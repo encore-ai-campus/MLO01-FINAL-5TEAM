@@ -6,6 +6,8 @@ On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에
 
 하이브리드에서도 쇼핑몰 요청은 Cloudflare Tunnel을 거쳐 내부 웹·추론 파드가 처리합니다. 재학습 기간에만 AWS의 학습 EC2와 배스천을 기동하는 설계입니다. 전체 AWS는 문서 커밋 `1640938`의 구성도 기준으로 ALB와 EC2 12대를 사용하도록 설계했습니다. [환경별 인프라 아키텍처 원본](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/codex/hybrid-training-only/docs/인프라_아키텍처.md)
 
+하이브리드 학습 시 [학습 EC2 준비, VM의 SSH 터널과 Airflow 실행 위치 설정](docs/ansible/hybrid.md)을 따릅니다. 기본 실행 위치는 VM입니다.
+
 ## 배포와 운영
 
 1. **서버 준비** — VM 생성 후 Ansible로 데이터 서비스와 Kubernetes를 구성하고 노드 5대의 Ready 상태를 확인합니다. [VM 준비](docs/vm/README.md) · [On-Premises 배포](docs/ansible/onprem.md)

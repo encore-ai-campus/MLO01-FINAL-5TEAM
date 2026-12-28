@@ -11,6 +11,8 @@ Airflow 3.4.0에서 `common_model_retraining`을 실행합니다. DAG는 `dev` �
 
 서버 요청량은 이전 VM 측정에 맞춘 초깃값입니다. 이번 서버의 세 프로세스가 함께 뜨는 시점의 피크는 배포 후 확인합니다. 태스크 공통 템플릿은 추천·구매 전환 중 큰 쪽의 시험 요청량인 7 GiB를 사용합니다. [측정 근거](../architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md) · [태스크 파드 템플릿과 권한](../../srcs/kubernetes/airflow/executor.yaml)
 
+하이브리드 학습은 [#432의 Airflow 실행 위치 설정과 검증](../ansible/hybrid.md#5-airflow에서-학습과-비교만-보내기)을 참고합니다. 현재 GitOps 릴리스에 적용하는 절차입니다. 아래 VM 설치 예시와 릴리스가 다릅니다.
+
 하이브리드 설계에서는 내부 Airflow가 필요할 때 AWS 학습 EC2와 배스천을 기동하고, 결과를 내부 MLflow·RustFS에 기록한 뒤 두 인스턴스를 중지합니다. 이 문서의 매니페스트는 On-Premises KubernetesExecutor 구성이며, EC2 기동·중지 작업은 현재 DAG에 포함되어 있지 않습니다. [환경별 설계 안내](../../README.md)
 
 ## 이미지와 저장소 준비
