@@ -74,7 +74,26 @@ def _group(changes):
     return groups
 
 
-def _check_changes(expected, actual):
+def _value_change(left, right, policy):
+    field = left["field"]
+    if field not in ("category", "brand") or dict(left, value=right["value"]) != right:
+        return "conditions"
+    if policy is None:
+        return "alias"
+    if left["value"] is None or right["value"] is None:
+        return "conditions"
+    names = policy["aliases"][field]
+    value = right["value"]
+    if value in names[left["value"]]:
+        return None
+    if value in names or any(value in variants for variants in names.values()):
+        return "conditions"
+    if value in policy.get("rejected", {}).get(field, []):
+        return "conditions"
+    return "alias"
+
+
+def _check_changes(expected, actual, policy):
     wanted, got = _group(expected), _group(actual)
     if wanted.keys() != got.keys():
         return "conditions"
@@ -85,36 +104,38 @@ def _check_changes(expected, actual):
         for left, right in zip(entries, got[key], strict=True):
             if left == right:
                 continue
-            if key[0] not in ("category", "brand") or dict(left, value=right["value"]) != right:
+            result = _value_change(left, right, policy)
+            if result == "conditions":
                 return "conditions"
-            unresolved = True
+            unresolved |= result == "alias"
     return "alias" if unresolved else None
 
 
-def _compare(label, actual):
+def _compare(label, actual, policy=None, order=None):
     for field in ("intent", "scope", "sort", "categories"):
         if label[field] != actual[field]:
             return "mismatched", field
-    changes = _check_changes(label["changes"], actual["changes"])
+    changes = _check_changes(label["changes"], actual["changes"], policy)
     if changes == "conditions":
         return "mismatched", changes
     wanted, got = _refs(label["references"]), _refs(actual["references"])
     if wanted != got:
-        if label["intent"] != "compare" or Counter(wanted) != Counter(got):
+        if label["intent"] != "compare" or Counter(wanted) != Counter(got) or order == "ordered":
             return "mismatched", "references"
-        return "pending", "reference_order"
+        if order != "any":
+            return "pending", "reference_order"
     if changes:
         return "pending", changes
     return "matched", None
 
 
-def _judge(contract, label, output):
+def _judge(contract, label, output, policy=None, order=None):
     if isinstance(output, str):
         try:
             actual = contract.validate(output)
         except OutputError as exc:
             return "mismatched", exc.reason
-        return _compare(label, actual)
+        return _compare(label, actual, policy, order)
     if isinstance(output, dict) and output.keys() == {"failure"}:
         if output["failure"] in ("timeout", "truncated", "refused", "failed"):
             return "mismatched", output["failure"]
@@ -128,13 +149,14 @@ def _summary(statuses):
                 total=n, accuracy=None if counts["pending"] else counts["matched"] / n)
 
 
-def _score(contract, labels, responses):
+def _score(contract, labels, responses, policy=None):
     if not isinstance(responses, dict) or labels.keys() != responses.keys():
         raise ValueError("expected the same thirty response IDs for every model")
     details = {}
     groups = defaultdict(list)
     for qid, label in labels.items():
-        status, reason = _judge(contract, label, responses[qid])
+        order = policy["comparison_order"].get(qid) if policy else None
+        status, reason = _judge(contract, label, responses[qid], policy, order)
         kind = label["intent"]
         details[qid] = dict(kind=kind, status=status, reason=reason)
         groups[kind].append(status)
