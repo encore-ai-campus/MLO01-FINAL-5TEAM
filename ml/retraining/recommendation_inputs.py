@@ -211,14 +211,14 @@ class FrozenRecommendationInputs:
         from reco.core import FEATURES
         from ml.rec_model.price_policy import PRICE_POLICY
         from ml.retraining.cutoff_inputs import MODE
-        from ml.retraining.recommendation_stages import checked_fit_timing, validate_training_time
+        from ml.retraining.recommendation_stages import checked_stream_timing, validate_training_time
         from ml.retraining.steps import development_window
         rows = self.requests()
         selected = self._selected_input(context, rows)
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
-        training, validation, split = self._fit_queries(context, rows, preflight=context.get("input_mode") == MODE)
-        timing = checked_fit_timing(training, validation, instant(split), instant(context["cutoff_utc"]),
-                                    FEATURES, PRICE_POLICY, set(self.sample_users(context)))
+        queries = self._stream_fit_queries(context, rows, preflight=context.get("input_mode") == MODE)
+        window = instant(self.spec["validation_start_utc"]), instant(context["cutoff_utc"])
+        timing = checked_stream_timing(queries, window, (FEATURES, PRICE_POLICY, set(self.sample_users(context))))
         validate_training_time(selected, timing)
         self.verify_inputs(context)
         return selected
@@ -405,26 +405,41 @@ class FrozenRecommendationInputs:
             raise ValueError("Selected training input changed")
         return self._fit_queries(context, rows, preflight=preflight)
 
-    def _fit_queries(self, context, rows, *, preflight):
+    def _fit_replay(self, context, rows, preflight):
         from ml.retraining.request_replay import RequestReplay
         events = self.history(context)
-        partitions = {"training": [], "validation": []}
         if preflight:
             self._check_comparison(context, events, rows)
-        rows = [row for row in rows if row["split"] in partitions]
-        replay = RequestReplay(events, self.spec["publication"]["policy"])
+        rows = [row for row in rows if row["split"] in ("training", "validation")]
+        return rows, events, RequestReplay(events, self.spec["publication"]["policy"])
+
+    def _stream_fit_queries(self, context, rows, *, preflight):
+        """Keep export positions for tie breaking without buffering candidate matrices."""
+        rows, events, replay = self._fit_replay(context, rows, preflight)
+        for index in self._replay_order(rows, events):
+            row = rows[index]
+            yield row["split"], index, self.query(row, events, row["retriever_version"], context, replay=replay)
+        self.verify_inputs(context)
+
+    def _fit_queries(self, context, rows, *, preflight):
+        rows, events, replay = self._fit_replay(context, rows, preflight)
+        partitions = {"training": [], "validation": []}
         queries = self.ordered_queries(rows, events, context, replay)
         for row, query in zip(rows, queries):
             partitions[row["split"]].append(query)
         self.verify_inputs(context)
         return partitions["training"], partitions["validation"], self.spec["validation_start_utc"]
 
+    @staticmethod
+    def _replay_order(rows, events):
+        for row in rows:
+            events.prefix(row["visible_event_count"])
+        return sorted(range(len(rows)), key=lambda i: rows[i]["visible_event_count"])
+
     def ordered_queries(self, rows, events, context, replay, *, versions=None):
         """Replay each global event once; preserve export order for fitting/evaluation."""
         output = [None] * len(rows)
-        for row in rows:
-            events.prefix(row["visible_event_count"])
-        for index in sorted(range(len(rows)), key=lambda i: rows[i]["visible_event_count"]):
+        for index in self._replay_order(rows, events):
             row = rows[index]
             if versions is None:
                 output[index] = self.query(row, events, row["retriever_version"], context, replay=replay)

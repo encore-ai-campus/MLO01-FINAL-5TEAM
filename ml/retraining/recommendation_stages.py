@@ -175,27 +175,56 @@ def checked_fit_timing(training, validation, split, cutoff, names, policy, users
     """Apply identical window and rankable-action checks in prepare and train."""
     if not training or not validation or not split < cutoff:
         raise ValueError("Need distinct training and early-stopping windows")
-    seen, timing = set(), {}
-    for stage, rows, start, end in (("training", training, float("-inf"), split),
-                                    ("validation", validation, split, cutoff)):
-        last_request = last_event = last_event_request_id = None
-        for q in rows:
-            checked_query(q, names, policy, users)
-            if q["request_id"] in seen or not start <= q["as_of"] <= q["truth_final_at"] < end:
-                raise ValueError("Duplicate request or unavailable training truth at window boundary")
-            seen.add(q["request_id"])
-            if input_hash is not None:
-                update_query_digest(input_hash, q)
-            event = rankable_event_time(q)
-            if event is not None:
-                if input_hash is not None:
-                    input_hash.update(event.isoformat().encode() + b"\n")
-                if last_event is None or event > last_event:
-                    last_event = event
-                    last_event_request_id = q["request_id"]
-                last_request = q["as_of"] if last_request is None else max(last_request, q["as_of"])
-        if last_event is None:
+    queries = ((stage, index, q) for stage, rows in (("training", training), ("validation", validation))
+               for index, q in enumerate(rows))
+    return _checked_timing(queries, (split, cutoff), (names, policy, users), input_hash)
+
+
+def _checked_fit_event(q, bounds, schema, seen, input_hash):
+    checked_query(q, *schema)
+    start, end = bounds
+    if q["request_id"] in seen or not start <= q["as_of"] <= q["truth_final_at"] < end:
+        raise ValueError("Duplicate request or unavailable training truth at window boundary")
+    seen.add(q["request_id"])
+    if input_hash is not None:
+        update_query_digest(input_hash, q)
+    event = rankable_event_time(q)
+    if event is not None and input_hash is not None:
+        input_hash.update(event.isoformat().encode() + b"\n")
+    return event
+
+
+def checked_stream_timing(queries, window, schema):
+    """Check replay-order rows without computing a fit digest in the wrong order."""
+    return _checked_timing(queries, window, schema, None)
+
+
+def _checked_timing(queries, window, schema, input_hash):
+    split, cutoff = window
+    if not split < cutoff:
+        raise ValueError("Need distinct training and early-stopping windows")
+    bounds = {"training": (float("-inf"), split), "validation": (split, cutoff)}
+    seen, present = set(), set()
+    latest, requests = {}, {}
+    for stage, index, q in queries:
+        if stage not in bounds:
+            raise ValueError("Expected a training or validation query")
+        present.add(stage)
+        event = _checked_fit_event(q, bounds[stage], schema, seen, input_hash)
+        if event is not None:
+            # The first row in the export wins equal timestamps, regardless of replay order.
+            if stage not in latest or (event, -index) > latest[stage][:2]:
+                latest[stage] = event, -index, q["request_id"]
+            requests[stage] = max(requests.get(stage, q["as_of"]), q["as_of"])
+        del q
+    if present != bounds.keys():
+        raise ValueError("Need distinct training and early-stopping windows")
+    timing = {}
+    for stage in bounds:
+        if stage not in latest:
             raise ValueError(f"No rankable groups in {stage}")
+        last_event, _, last_event_request_id = latest[stage]
+        last_request = requests[stage]
         timing[stage] = {
             "last_fitted_request_time_utc": datetime.fromtimestamp(last_request, timezone.utc).isoformat(),
             "last_raw_session_event_for_rankable_groups_utc": last_event.isoformat(),
