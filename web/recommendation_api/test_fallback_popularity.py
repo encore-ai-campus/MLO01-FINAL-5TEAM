@@ -328,6 +328,42 @@ class DayCloseTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.refresh._refresh(*self.refresh.context))
         self.assertEqual(self.version(), self.base)
 
+    async def wait_for_version(self, version):
+        async with asyncio.timeout(1):
+            while self.version() != version:
+                await asyncio.sleep(0.005)
+
+    async def test_preloads_two_boundaries_without_requests(self):
+        first, _ = self.publish(2)
+        second, _ = self.publish(3)
+        self.refresh.interval = 0.01
+        self.store.hmget.return_value = ["replaying", "run-a", "2019-11-02T00:00:00Z"]
+        self.refresh.start()
+        try:
+            for day, version in [(2, first), (3, second)]:
+                when = f"2019-11-{day:02}T00:00:00Z"
+                self.store.hmget.return_value = ["waiting_daily_batch", "run-a", when]
+                await self.wait_for_version(version)
+                self.assertEqual(self.read.call_count, 2 * (day - 1))
+                self.assertEqual(self.cache.recommend("first", replay_run_id="run-a",
+                                                      replay_at=when)["recommendations"], [str(day)])
+        finally:
+            await self.refresh.close()
+
+    async def test_preload_waits_for_late_publication_without_a_home_visit(self):
+        self.store.hmget.return_value = ["replaying", "run-a", "2019-11-02T00:00:01Z"]
+        self.store.get.return_value = None
+        self.refresh.interval = 0.01
+        self.refresh.start()
+        try:
+            await asyncio.sleep(0.05)
+            self.assertEqual(self.version(), self.base)
+            self.read.assert_not_called()
+            version, _ = self.publish(2)
+            await self.wait_for_version(version)
+        finally:
+            await self.refresh.close()
+
     async def test_daemon_retries_after_redis_error_and_rejects_invalid_run_before_read(self):
         version, _ = self.publish(2)
         self.store.get.side_effect = [TimeoutError(), self.store.get.return_value]

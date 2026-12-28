@@ -175,6 +175,7 @@ class FallbackRefresh:
         self.wake = asyncio.Event()
         self.closing = False
         self.task = None
+        self.next_poll = 0.0
 
     def observe(self, run_id, replay_at, mode):
         if mode == 'retained':
@@ -207,6 +208,8 @@ class FallbackRefresh:
 
     def start(self):
         if self.read_object:
+            if self.day_close_store is not None:
+                self.wake.set()
             self.task = asyncio.create_task(self._watch())
 
     async def _refresh(self, run_id, replay_at, live):
@@ -222,20 +225,50 @@ class FallbackRefresh:
             self.fallback.refresh, self.read_object, run_id, replay_at, live=live, manifest_json=manifest,
         )
 
+    async def _active_clock(self):
+        if self.day_close_store is None:
+            return None
+        fields = await self.day_close_store.hmget(
+            'rec:clock:current', 'status', 'replay_run_id', 'replay_time_utc',
+        )
+        if not isinstance(fields, (list, tuple)) or len(fields) != 3:
+            return None
+        status, run_id, at = fields
+        if status not in ('replaying', 'waiting_daily_batch', 'operator_paused'):
+            return None
+        if not valid_publisher_run(run_id):
+            return None
+        return run_id, utc_time(at), False
+
+    async def _poll(self, requested):
+        # DB 0 is authoritative even before the first HTTP request. Retry a
+        # missing day on the next clock tick, including after the replay resumes.
+        active = await self._active_clock()
+        context = active or self.context
+        if context is None:
+            return
+        if active:
+            run_id, at, _ = active
+            snapshot = self.fallback.snapshot_for(run_id, at)
+            if snapshot.run != run_id or utc_time(snapshot.cutoff).date() != at.date():
+                requested = True
+        if requested or monotonic() >= self.next_poll:
+            await self._refresh(*context)
+            self.next_poll = monotonic() + self.interval
+
     async def _watch(self):
+        tick = min(1.0, self.interval) if self.day_close_store is not None else self.interval
         while True:
             try:
-                await asyncio.wait_for(self.wake.wait(), timeout=self.interval)
+                await asyncio.wait_for(self.wake.wait(), timeout=tick)
             except TimeoutError:
                 pass
+            requested = self.wake.is_set()
             self.wake.clear()
             if self.closing:
                 return
-            if self.context is None:
-                continue
-            run_id, replay_at, live = self.context
             try:
-                await self._refresh(run_id, replay_at, live)
+                await self._poll(requested)
             except Exception as exc:
                 # A refresh failure leaves the most recent verified snapshot/base eligible.
                 logger.warning('fallback_refresh_failed error=%s', type(exc).__name__)
