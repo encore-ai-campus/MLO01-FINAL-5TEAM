@@ -20,15 +20,14 @@ def lookup(root, product_id, request_at):
     with duckdb.connect(config={"threads": 2}) as db:
         db.execute("SET TimeZone='UTC'")
         args = [str(folder / "stats.parquet"), product_id, meta["version"], meta["cutoff_utc"]]
-        result = db.execute("""
-            SELECT * FROM read_parquet(?) WHERE product_id=? AND source_version=?
+        # Serialize timestamps in UTC inside DuckDB, including in minimal clients without pytz.
+        row = db.execute("""
+            SELECT to_json(s) FROM read_parquet(?) AS s WHERE product_id=? AND source_version=?
             AND cutoff_utc=CAST(? AS TIMESTAMPTZ)
-        """, args)
-        columns = [c[0] for c in result.description]
-        row = result.fetchone()
+        """, args).fetchone()
         if row is None:
             return None
-        data = dict(zip(columns, row, strict=True))
+        data = json.loads(row[0])
         data["co_purchases"] = db.execute("""
             SELECT CASE WHEN product_id=? THEN other_id ELSE product_id END AS peer, sessions
             FROM read_parquet(?) WHERE (product_id=? OR other_id=?) AND source_version=?
