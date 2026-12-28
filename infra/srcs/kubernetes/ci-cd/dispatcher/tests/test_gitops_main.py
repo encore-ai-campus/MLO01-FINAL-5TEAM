@@ -100,6 +100,8 @@ class GitOpsMain(unittest.TestCase):
         return base, git
 
     def test_dag_only(self):
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow'}))
         from test_release import ci
         import dag_bundle
         dest = self.repo/'apps/airflow/dags'
@@ -195,6 +197,8 @@ class GitOpsMain(unittest.TestCase):
             git.assert_not_called()
 
     def test_ci_baseline(self):
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'mlflow'}))
         client = Mock()
         candidate = receipt('mlflow')
         with patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')):
@@ -230,6 +234,8 @@ class GitOpsMain(unittest.TestCase):
             git.assert_not_called()
 
     def test_recovery_requires_every_selected_application(self):
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow', 'mlflow'}))
         base = 'b' * 40
         apps = {
             'frontend': dict(action='sync', images={'frontend': 'web'}),
@@ -266,6 +272,8 @@ class GitOpsMain(unittest.TestCase):
             self.assertEqual(apply.call_count, 2)
 
     def test_dag_only_promotion_requires_airflow_recovery(self):
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow'}))
         base = 'b'*40
         dags = {name: 'd'*64 for name in main.dag_bundle.NAMES}
         apps = {'airflow': dict(action='sync', images={}, dags=dags)}

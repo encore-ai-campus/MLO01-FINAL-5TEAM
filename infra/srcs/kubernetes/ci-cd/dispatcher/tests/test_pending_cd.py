@@ -61,6 +61,90 @@ class PendingCD(unittest.TestCase):
         (out / 'plan.json').write_bytes((self.out / 'plan.json').read_bytes())
         return out
 
+    def test_cutover_filters_only_cd_not_publication_or_checks(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        published = pending.success.published(candidate)
+        self.assertIn('cart-worker', published)
+        self.assertIn('airflow-worker-release', published)
+        self.assertTrue(pending.eligible(candidate))
+        plan = release.preview(release.build_plan(candidate, feedback=True, profile='spark-nov-full'))
+        selected, excluded = main.deployment_policy.targets(plan)
+        self.assertEqual(set(selected), {'frontend', 'backend'})
+        self.assertEqual(excluded['cart-worker'], 'hold-cutover')
+        self.assertEqual(excluded['airflow'], 'hold-cutover')
+        self.assertEqual(excluded['feedback-bronze-1216'], 'hold-stream')
+        self.assertEqual(pending.discord_approval.approval_fields(plan)[1], 'backend, frontend')
+        deployed = pending.success.deployed(candidate, plan, evidence(plan))
+        self.assertEqual(set(deployed), {'frontend', 'backend'})
+        self.assertEqual(pending.success.published(candidate), published)
+        plan['applications']['cart-worker']['action'] = 'sync'
+        with self.assertRaisesRegex(ValueError, 'handover'):
+            main.deployment_policy.targets(plan)
+        candidate['images']['web']['targets'] = ['frontend']
+        with self.assertRaisesRegex(ValueError, 'targets differ'):
+            release.build_plan(candidate, feedback=True)
+
+    def test_cutover_only_stream_with_handover_can_be_guarded(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        candidate = dict(receipt('spark', feedback=True), gitops_revision='b'*40)
+        self.assertFalse(pending.eligible(candidate))
+        pending.os.environ['CD_STREAM_ENABLED'] = 'true'
+        self.assertTrue(pending.eligible(candidate))
+        plan = release.build_plan(candidate, feedback=True, streams=True, profile='spark-nov-full')
+        selected, _ = main.deployment_policy.targets(plan)
+        self.assertEqual(set(selected), {'feedback-bronze-1216'})
+        self.assertEqual(plan['applications']['feedback-bronze-1216']['action'], 'guarded')
+        self.assertEqual(pending.intents(candidate), ({'spark-stream': {'feedback-bronze-1216'}}, set()))
+        self.assertFalse(pending.eligible(dict(receipt('redis-consumer'), gitops_revision='b'*40)))
+
+    def test_cutover_skips_unconverted_and_keeps_waiting(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        candidate = dict(receipt('ml', 'mlflow'), gitops_revision='b'*40)
+        self.write(self.out, candidate)
+        path = self.root / pending.PENDING
+        self.assertFalse(pending.eligible(candidate))
+        self.assertEqual(pending.register(self.root, self.out, self.now, 19), 3)
+        self.assertFalse(path.exists())
+        pending.atomic_write(path, pending.make_record(json.dumps(candidate), 18, self.now))
+        before = path.read_bytes()
+        self.assertEqual(pending.take(self.root, self.workspace('timer'), self.now+1), 3)
+        self.assertEqual(pending.register(self.root, self.out, self.now+1, 19), 3)
+        self.assertEqual(path.read_bytes(), before)
+        self.remote.assert_not_called()
+
+    def test_cutover_rebuild_filters_old_scope_and_invalidates_approval(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        candidate = dict(receipt('frontend', 'ml'), gitops_revision='b'*40)
+        policy = main.deployment_policy
+        with patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'cart-worker', 'airflow'}):
+            record = pending.make_record(json.dumps(candidate), 17, self.now)
+            record.update(required=pending.union(record, candidate), approval={'old': True})
+        path = self.root / pending.PENDING
+        pending.atomic_write(path, record)
+        timer = self.workspace('timer')
+        self.assertEqual(pending.take(self.root, timer, self.now+1), 0)
+        self.assertNotIn('approval', pending.read(path))
+        self.remote.return_value = 'e'*40
+        self.assertEqual(pending.take(self.root, timer, self.now+2), 4)
+        payload = pending.read(timer / pending.REBUILD)
+        self.assertEqual(payload['images'], {'web': ['frontend']})
+        self.assertEqual(payload['published'], {})
+        self.assertEqual(pending.read(path)['candidate'], candidate)
+
+    def test_ci_checks_scope_after_storing_full_receipt(self):
+        script = (ARGO.parent / 'dispatcher/Jenkinsfile').read_text(encoding='utf8')
+        check = script.index('pending_cd.py eligible')
+        self.assertLess(script.index('success.py ci\''), check)
+        self.assertLess(check, script.index("build job: 'team5-cd'"))
+        args = ['pending_cd.py', 'eligible']
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_APPLY_ENABLED='false')
+        with patch.object(pending.success, 'OUT', self.out), patch('sys.argv', args):
+            for job, expected in [('frontend', 0), ('backend', 0), ('ml', 3), ('day-close', 3)]:
+                self.write(self.out, dict(receipt(job), gitops_revision='b'*40))
+                self.assertEqual(pending.main(), expected)
+        self.assertFalse((self.root / pending.PENDING).exists())
+
     def test_gitops_revalidation(self):
         pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
         self.candidate['gitops_revision'] = 'bad'
@@ -132,6 +216,9 @@ class PendingCD(unittest.TestCase):
         base = 'b' * 40
         self.candidate = dict(receipt(job), gitops_revision=base)
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_MANAGE_PENDING='true')
+        if job == 'ml':
+            policy = main.deployment_policy
+            self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow'}))
         if job == 'ml' and compatible:
             pending.os.environ['CD_RECOVERY_PAIRS'] = json.dumps({'airflow': [SHA, base]})
         self.plan = release.build_plan(self.candidate, feedback=False)
@@ -509,6 +596,8 @@ class PendingCD(unittest.TestCase):
         self.enterContext(patch.object(pending, 'CI_ROOT', ci_root))
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_DISCORD_APPROVAL_ENABLED='true',
                                   CD_SPARK_PROFILE='spark-nov-full')
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow'}))
         hashes = ledger.dag_bundle.hashes(release.K8S / 'airflow/dags')
         candidate = dict(self.candidate, images={}, dags=hashes, checks=['airflow'],
                          manifests=['airflow'], gitops_revision='b'*40)
@@ -560,6 +649,11 @@ class PendingCD(unittest.TestCase):
         pending.success.update(self.root, 'cd', 11, {'frontend': rows['frontend']})
         before = (ci_root / 'success.json').read_bytes()
         deployed = (self.root / 'success.json').read_bytes()
+        held = self.workspace('before-cutover')
+        self.assertEqual(pending.take(self.root, held, self.now), 3)
+        self.assertFalse((held / pending.REBUILD).exists())
+        policy = main.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'cart-worker'}))
         first = self.workspace('timer')
         self.assertEqual(pending.take(self.root, first, self.now), 4)
         carry = ci.read_carry(first / pending.REBUILD)

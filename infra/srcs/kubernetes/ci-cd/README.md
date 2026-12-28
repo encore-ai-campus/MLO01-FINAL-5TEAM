@@ -111,6 +111,21 @@ CI와 재빌드 잡에는 두 자격 증명을 연결하지 않는다. SSH 계�
 python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 ```
 
+### GitOps 전환 중 자동 배포 범위
+
+`CD_GITOPS_ENABLED=true`이면 [배포 정책](argocd/deployment_policy.py)의 `CUTOVER_APPS`로 대상 앱을 제한한다. 앱 정의 파일이 존재해도 전환 목록에 없으면 자동 배포하지 않는다. CI는 모든 변경 대상의 검사, 게시, 후보 원본과 성공 기록을 유지한다.
+
+| 서비스 | 배포 조건 |
+|---|---|
+| frontend, backend | 승인, 잠금, 복구와 운영 상태 검사를 통과한 이미지 |
+| cloudflared | 별도 설정 변경 잡의 승인 및 터널·복구 조건 충족 |
+| feedback-bronze-1216 | `CD_STREAM_ENABLED=true`와 스트리밍 보호 조건 충족 시에만 이미지 반영 |
+| 나머지 앱 | 전환 전까지 CI 기록만 유지. 설정 변경은 읽기 전용 검토 가능 |
+
+예를 들어 `web` 이미지는 `frontend`와 `cart-worker` 모두에 대해 CI 성공을 기록한다. CD는 전체 후보의 소비자 목록과 digest를 검증하고, 미전환 워커에 `hold-cutover`를 표시한다. 승인 요청, 잠금, GitOps 쓰기 및 CD 성공 기록에는 프론트만 들어간다. 허용 대상이 전혀 없으면 CI는 CD를 호출하지 않는다.
+
+서비스를 추가할 때는 GitOps main 전환, 실제 앱의 동기화와 복구 근거를 확인하고 목록을 갱신한다. 범위 변경 시 기존 승인 재사용을 막고 이전 대기 후보와 CI 기록을 다시 판정한다. 자동 배포 플래그와 서비스별 보호 조건은 별도로 유지한다.
+
 ### 서비스별 마지막 성공 버전
 
 [성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 이미지 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각을 남긴다.
@@ -715,7 +730,7 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 
 - GitOps, CD 적용, 예약 재검사, Discord 승인 기능이 활성화되고 CD_SPARK_PROFILE이
   spark-nov-full인 경우 기존 약 5분 주기 CD 검사에서 동작한다. 기존 후보가 있으면 그 처리만 수행한다.
-  거절·복구 검토·적용 중인 기록은 별도 수집으로 우회하지 않는다.
+  거절·복구 검토·적용 중인 기록은 별도 수집으로 우회하지 않는다. 전환을 마친 앱에 속한 대상만 재검사한다.
 - 서비스별 CI 성공 digest가 CD와 같으면 제외한다. CD 기록이 없거나 다른 digest의 CD 기록보다
   CI 기록이 나중이면 수집한다. 운영 기준 인수 때 pending으로 확인한 정확한 CI 기록은 이 시간 비교에서 제외한다. 두 잡의 빌드 번호는 비교하지 않는다. 이후의 복구·설정 동기화를
   덮어쓰지 않도록 CD 시각이 같거나 더 늦으면 제외한다. 두 에이전트의 시계가 동기화돼 있어야 한다.
@@ -736,7 +751,7 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - CI는 GitOps 후보의 Airflow 검사와 체크아웃 해시를 확인하고 CD 전달 전에 기록한다.
   CD는 승인된 계획과 일치하는 dag-projection, verified, release-complete 증거가 필요하다.
   대기 또는 실패한 배포는 DAG 성공 기록을 갱신하지 않는다.
-- 11-11과 동일한 조건에서 CI에만 기록이 있거나, 두 해시 묶음이 다르고 CI가 더 최신이면
+- Airflow 전환 후 11-11과 동일한 조건에서 CI에만 기록이 있거나, 두 해시 묶음이 다르고 CI가 더 최신이면
   이미지가 없어도 manifests에 airflow를 넣는다. 이전 파일을 복사하지 않고 최신 dev에서
   다시 검사한 뒤 새 승인을 받는다. 기존 대기·거절 기록 및 15분 재요청 제한은 유지한다.
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
@@ -911,7 +926,7 @@ CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Disc
 검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
 team5-gitops-main-write, argocd-deploy-ssh, argocd-deploy-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
 
-frontend, backend, cart-worker, conversion-request-worker, cloudflared, mlflow의 설정 변경을 지원한다. 고정 이름 ConfigMap 내용 변경은
+현재 frontend, backend, cloudflared만 설정을 반영한다. cart-worker, conversion-request-worker, mlflow는 전환 후 지원한다. 고정 이름 ConfigMap 내용 변경은
 재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.
 Cloudflare와 MLflow는 `CD_RECOVERY_PAIRS`의 해당 서비스 키에 `[제안 SHA, 기존 main SHA]`가 필요하다.
 Cloudflare 이중화 조건을 충족하지 못하면 제안 SHA 기준 `CD_TUNNEL_WINDOW`도 필요하다. 나머지 서비스는 설정만으로 배포하지 않는다.

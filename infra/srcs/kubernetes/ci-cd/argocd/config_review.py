@@ -13,6 +13,7 @@ import tempfile
 
 import yaml
 
+import deployment_policy
 import discord_approval as approval
 
 
@@ -28,6 +29,8 @@ def config_mode(app, promote):
         return "review"
     if app not in CONFIG_TARGETS:
         raise ValueError("service requires separate state protection")
+    if app not in deployment_policy.CUTOVER_APPS:
+        raise ValueError("GitOps handover incomplete: " + app)
     return "sync"
 
 

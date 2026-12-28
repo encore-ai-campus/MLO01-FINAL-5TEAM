@@ -388,6 +388,20 @@ pipeline {
                                     }
                                     archiveArtifacts artifacts: '.ci-results/ci-success.json', fingerprint: true
                                     if (env.CD_TRIGGER_ENABLED == 'true') {
+                                        if (env.CD_GITOPS_ENABLED == 'true') {
+                                            int eligible
+                                            container('python') {
+                                                eligible = sh(returnStatus: true, script:
+                                                    'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py eligible')
+                                            }
+                                            if (eligible == 3) {
+                                                candidateState = 'CI 기록 보존 · 자동 배포 대상 없음'
+                                                return
+                                            }
+                                            if (eligible != 0) {
+                                                error('GitOps 자동 배포 범위 확인 실패')
+                                            }
+                                        }
                                         // The CD job validates its own checkout and owns all deployment credentials.
                                         lastStep = 'CD 요청'
                                         build job: 'team5-cd', wait: false, parameters: [
