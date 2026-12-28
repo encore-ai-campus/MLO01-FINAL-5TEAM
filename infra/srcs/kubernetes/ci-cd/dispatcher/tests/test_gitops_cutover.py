@@ -329,7 +329,8 @@ class Cutover(unittest.TestCase):
             image = 'local@sha256:' + 'a'*64
             pod = dict(containers=[dict(image=image)])
             doc = dict(kind='Pod', spec=pod) if task else dict(kind='Job', spec=dict(template=dict(spec=pod)))
-            data = {'image': image, field: yaml.safe_dump(doc)}
+            data = {'image': image, field: yaml.safe_dump(doc)} if task else yaml.safe_load(subprocess.check_output(
+                ['kubectl', 'kustomize', str(release.K8S / name)]))['data']
             desired = [dict(kind='ConfigMap', metadata=dict(name=cm), data=data)]
             live = dict(kind='List', items=[])
             self.assertEqual(cutover.compare(name, live, desired), [name + '.missing-template'])
@@ -339,6 +340,51 @@ class Cutover(unittest.TestCase):
             self.assertEqual(cutover.compare(name, live, desired), [name + '.template-content'])
             data['image'] = 'mutable'
             self.assertEqual(cutover.compare(name, live, desired), [name + '.template-image'])
+
+    def test_identical_invalid_job_templates_cannot_pass(self):
+        for app in ('replay', 'day-close'):
+            doc = yaml.safe_load(subprocess.check_output(['kubectl', 'kustomize', str(release.K8S / app)]))
+            data = doc['data']
+            job = yaml.safe_load(data['job.yaml'])
+            pod = job['spec']['template']['spec']
+            if app == 'replay':
+                pod['containers'][0]['env'][0]['valueFrom']['configMapKeyRef']['optional'] = True
+            else:
+                pod['containers'][0].pop('envFrom')
+            data['job.yaml'] = yaml.safe_dump(job)
+            self.assertEqual(cutover.compare(app, dict(kind='List', items=[doc]), [doc]),
+                             [app + '.template-inputs'])
+
+    def test_replay_comparison_needs_matching_run_evidence(self):
+        rendered = subprocess.check_output(['kubectl', 'kustomize', str(release.K8S / 'replay')])
+        run = dict(RUN_ID='offline-1', ACTION_TOPIC='actions', REFINED_TOPIC='refined', DATA06_REPLAY_SPEED='1')
+        live, pod = self.comparison('redis-consumer', 'redis-consumer')
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='nov-full-20261212-run', key=k))) for k in run]
+        pod['containers'][0]['env'] = [dict(name='KAFKA_BOOTSTRAP_SERVERS', value='a:9092'), *env]
+        maps = {'redis-consumer-run': run, 'nov-full-20261212-run': run,
+                'airflow-training': {'REPLAY_RUN_ID': 'offline-1'},
+                'pipeline-config': {'KAFKA_BOOTSTRAP_SERVERS': 'a:9092'}}
+        live['items'].append(yaml.safe_load(rendered))
+        live['items'].extend(dict(kind='ConfigMap', metadata=dict(name=k), data=v) for k, v in maps.items())
+        proof = dict(delta_state_phase='Bound', replay_run_id='offline-1',
+                     workload_path='releases/offline-1/workload.parquet',
+                     secret_keys={'team5-dockerhub': ['.dockerconfigjson']})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = cutover.argparse.Namespace(app='replay', action='compare', run_id='offline-1',
+                                              rendered=root/'template', live=root/'live',
+                                              check_refs=False, job_evidence=None)
+            args.rendered.write_bytes(rendered)
+            args.live.write_text(json.dumps(live))
+            with self.assertRaisesRegex(ValueError, 'job-evidence'):
+                cutover.require_match(args, None)
+            args.job_evidence = root/'evidence'
+            args.job_evidence.write_text(json.dumps(proof))
+            cutover.require_match(args, None)
+            maps['airflow-training'].clear()
+            args.live.write_text(json.dumps(live))
+            with self.assertRaisesRegex(ValueError, 'settings differ'):
+                cutover.require_match(args, None)
 
     def test_cli_cannot_skip_comparison(self):
         for action in ('reconcile', 'enable'):

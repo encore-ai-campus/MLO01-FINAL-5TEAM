@@ -9,6 +9,7 @@ import sys
 
 import yaml
 
+import external_refs
 import release
 import web_policy
 
@@ -193,6 +194,11 @@ def template_issues(name, before, after):
     if (not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', image) or not pod['containers']
             or any(c.get('image') != image for c in pod.get('initContainers', []) + pod['containers'])):
         return [name + '.template-image']
+    if not task:
+        try:
+            external_refs.job_template(name, desired)
+        except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
+            return [name + '.template-inputs']
     if key not in before:
         return [name + '.missing-template']
     if before[key]['metadata'].get('deletionTimestamp'):
@@ -544,11 +550,29 @@ def diagnose_images(args, parser):
     return
 
 
+def job_evidence(args, live, rendered):
+    if not args.job_evidence or not args.run_id:
+        raise ValueError('Job comparison requires --job-evidence and --run-id')
+    if len(rendered) != 1 or rendered[0].get('apiVersion') != 'v1':
+        raise ValueError('Expected one Job template ConfigMap only')
+    proof = json.loads(args.job_evidence.read_bytes(), object_pairs_hook=release.unique)
+    index = resources(live['items'])
+    maps = {n: doc.get('data', {}) for (kind, n), doc in index.items()
+            if kind == 'ConfigMap' and not doc['metadata'].get('deletionTimestamp')}
+    brokers = None
+    if args.app == 'replay':
+        brokers = external_refs.consumer_brokers(index['Deployment', 'redis-consumer'], maps)
+    external_refs.job_snapshot({args.app: rendered}, maps, proof, args.run_id, brokers)
+
+
 def require_match(args, parser):
     if args.app not in CHECKED_APPS or not args.live or not args.rendered:
         parser.error('Supply --app, --live and --rendered for the cutover comparison')
-    issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
-                     check_refs=args.check_refs or args.action == 'enable')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.app in external_refs.JOBS:
+        job_evidence(args, live, rendered)
     # Only the pinned manual comparison may precede the reviewed DAG volume migration.
     blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
     if blocked:
@@ -570,6 +594,8 @@ def main():
     parser.add_argument('--app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
+    parser.add_argument('--run-id', help='Approved replay ID for Job templates')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
     parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
     parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')

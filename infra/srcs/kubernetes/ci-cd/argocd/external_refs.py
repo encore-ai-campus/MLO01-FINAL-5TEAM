@@ -73,7 +73,16 @@ def references(pod):
                 yield field.lower(), name, keys, ref.get("optional", False)
 
 
+def check_templates(rendered):
+    for app in rendered.keys() & JOBS:
+        doc, = rendered[app]
+        require(doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == app + "-template",
+                "unexpected Job template")
+        job_template(app, doc["data"])
+
+
 def requirements(rendered, rules):
+    check_templates(rendered)
     secrets = yaml.safe_load((HERE.parent/"config/contracts.yaml").read_bytes())["secrets"]
     external = [n for group in rules["externalConfigMaps"].values() for n in group]
     owners = {n: app for app, group in rules["configMaps"].items() for n in group}
@@ -122,25 +131,113 @@ def verify(needed, lookup):
     return warnings
 
 
-def job_inputs(cd, rendered, needed, day_image):
-    """Validate next-run resources without executing anything from the GitOps checkout."""
-    jobs = rendered.keys() & {"replay", "day-close"}
-    if not jobs:
-        return
-    from policy_checks import runtime_fields
-    from release import unique
+JOBS = {"replay", "day-close"}
+RUN_MAPS = ("redis-consumer-run", "nov-full-20261212-run")
+RUN_FIELDS = ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED")
+BROKERS = "KAFKA_BOOTSTRAP_SERVERS"
+BATCH_FIELDS = ("RUN_ID", "UTC_DAY", "COMPLETION_FILE", "OCTOBER_PARQUET", "ATTEMPT", "REVISION")
+BATCH_CODE = {"run.py", "boundary_coverage.py", "boundary_evidence.py",
+              "boundary_publish.py", "online_commit.py", "daily_interest.py"}
 
-    run_id = os.environ.get("CD_STREAM_RUN_ID", "")
-    evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
-    require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", run_id)
-            and evidence.get("replay_run_id") == run_id, "missing or stale Job evidence")
-    keys = ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED")
-    run = runtime_fields(cd, "redis-consumer-run", keys)
-    require(run == runtime_fields(cd, "nov-full-20261212-run", keys)
-            and run.get("RUN_ID") == run_id
-            and runtime_fields(cd, "airflow-training", ("REPLAY_RUN_ID",)).get("REPLAY_RUN_ID") == run_id,
+
+def replay_bindings(producer):
+    refs = {k: "redis-consumer-run" for k in ("RUN_ID", "ACTION_TOPIC", "DATA06_REPLAY_SPEED")}
+    refs[BROKERS] = "pipeline-config"
+    expected = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name=v, key=k))) for k, v in refs.items()]
+    env = producer.get("env", [])
+    require(not producer.get("envFrom") and len(env) == len(expected) and all(e in env for e in expected),
+            "unexpected replay input source")
+    mount, = [m for m in producer["volumeMounts"] if m["name"] == "source"]
+    require(mount == dict(name="source", mountPath="/input/events.parquet", readOnly=True,
+                          subPathExpr="releases/$(RUN_ID)/workload.parquet"), "wrong replay workload mount")
+    args = producer["args"]
+    for flag, value in (("--kafka-bootstrap", "$(KAFKA_BOOTSTRAP_SERVERS)"), ("--kafka-topic", "$(ACTION_TOPIC)")):
+        require(args.count(flag) == 1 and args[args.index(flag)+1:args.index(flag)+2] == [value]
+                and not any(arg.startswith(flag + "=") for arg in args), "unexpected Kafka argument")
+
+
+def batch_bindings(template, stages):
+    annotations = template["metadata"]["annotations"]
+    fields = {"DATA06_SILVER_DELTA_URI": dict(configMapKeyRef=dict(name="delta-storage", key="DATA06_SILVER_DELTA_URI"))}
+    for key in BATCH_FIELDS:
+        name = "day-close.team5.io/" + key.lower().replace("_", "-")
+        require(annotations.get(name) == ("1" if key in ("ATTEMPT", "REVISION") else ""),
+                "day-close inputs must be assigned by the launcher")
+        fields[key] = dict(fieldRef=dict(fieldPath=f"metadata.annotations['{name}']"))
+    for stage in stages:
+        env = [item for item in stage["env"] if item["name"] in fields]
+        require(len(env) == len(fields) and all(dict(name=k, valueFrom=v) in env for k, v in fields.items()),
+                "unexpected day-close input source")
+        publisher = stage["name"] == "publish"
+        sources = [dict(secretRef=dict(name="fallback-publisher"))] if publisher else []
+        require(stage.get("envFrom", []) == sources, "unexpected day-close publisher reference")
+    volumes = {v["name"]: v for v in template["spec"]["volumes"]}
+    require(volumes["hadoop"].get("configMap") == dict(name="delta-storage", items=[
+        dict(key="core-site.xml", path="core-site.xml")]), "unexpected day-close storage")
+    require(volumes["spark-credentials"].get("secret") == dict(secretName="delta-rustfs-credentials", items=[
+        dict(key="rustfs-spark.jceks", path="rustfs-spark.jceks")]), "unexpected day-close credential reference")
+
+
+def job_template(app, data):
+    """Check the references actually used by the Job, independently of resource availability."""
+    require(set(data) == {"image", "job.yaml"}, "unexpected Job template data")
+    job = yaml.safe_load(data["job.yaml"])
+    template = job["spec"]["template"]
+    pod = template["spec"]
+    replay = app == "replay"
+    init, final = ([], "producer") if replay else (["quality", "rank"], "publish")
+    require(job["kind"] == "Job" and job["apiVersion"] == "batch/v1" and job["spec"]["backoffLimit"] == 0
+            and pod["restartPolicy"] == "Never"
+            and [c["name"] for c in pod.get("initContainers", [])] == init
+            and [c["name"] for c in pod["containers"]] == [final], "unexpected Job stages")
+    stages = pod.get("initContainers", []) + pod["containers"]
+    role = "data06-sha-[a-f0-9]{7}" if replay else "daily-batch-(?:sha-[0-9a-f]{7}|v[0-9]+)"
+    require(re.fullmatch("seonghyeonjo2/final-project:" + role + "@sha256:[0-9a-f]{64}", data["image"])
+            and all(c["image"] == data["image"] for c in stages), "unexpected Job image")
+    name = "source" if replay else "state"
+    volume, = [v for v in pod["volumes"] if v["name"] == name]
+    claim = volume["persistentVolumeClaim"]
+    require(claim["claimName"] == "delta-state" and claim.get("readOnly", False) is replay, "wrong Job claim")
+    require(pod["imagePullSecrets"] == [dict(name="team5-dockerhub")], "wrong Job pull secret")
+    if replay:
+        replay_bindings(stages[0])
+    else:
+        batch_bindings(template, stages)
+
+
+def broker_set(value):
+    require(isinstance(value, str), "missing Kafka brokers")
+    hosts = [item.strip() for item in value.split(",")]
+    for host in hosts:
+        match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9_.-]*|\[[0-9a-fA-F:]+\]):([0-9]{1,5})", host)
+        require(match and 0 < int(match[2]) <= 65535, "invalid Kafka broker")
+    return set(hosts)
+
+
+def consumer_brokers(deployment, maps):
+    require(not deployment.get("metadata", {}).get("deletionTimestamp"), "consumer is being deleted")
+    consumer, = [c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "redis-consumer"]
+    for key in RUN_FIELDS:
+        item, = [e for e in consumer["env"] if e["name"] == key]
+        require(any(item == dict(name=key, valueFrom=dict(configMapKeyRef=dict(name=source, key=key)))
+                    for source in RUN_MAPS), "unexpected consumer run reference")
+    entry, = [e for e in consumer["env"] if e["name"] == BROKERS]
+    if entry == dict(name=BROKERS, valueFrom=dict(configMapKeyRef=dict(name="pipeline-config", key=BROKERS))):
+        return maps["pipeline-config"][BROKERS]
+    require(set(entry) == {"name", "value"}, "unexpected consumer Kafka reference")
+    return entry["value"]
+
+
+def run_settings(maps, run_id, evidence):
+    # Use the same run namespace as the fallback publication policy.
+    require(isinstance(run_id, str) and re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", run_id)
+            and run_id not in {"base", "current"} and evidence.get("replay_run_id") == run_id,
+            "missing or stale Job evidence")
+    run, active = [maps.get(name, {}) for name in RUN_MAPS]
+    require(run.get("RUN_ID") == run_id and maps.get("airflow-training", {}).get("REPLAY_RUN_ID") == run_id
+            and all(run.get(k) == active.get(k) and isinstance(run.get(k), str) for k in RUN_FIELDS),
             "replay settings differ")
-    topics = {run.get(k, "") for k in ("ACTION_TOPIC", "REFINED_TOPIC")}
+    topics = {run[k] for k in ("ACTION_TOPIC", "REFINED_TOPIC")}
     require(len(topics) == 2 and all(t not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]{1,249}", t)
                                      for t in topics), "invalid replay topics")
     try:
@@ -148,59 +245,80 @@ def job_inputs(cd, rendered, needed, day_image):
     except (TypeError, ValueError):
         raise ValueError("invalid replay speed") from None
     require(math.isfinite(speed) and 0 < speed < 18, "unsafe replay speed")
+
+
+def batch_dependencies(needed, evidence, image):
+    require(evidence.get("release_template") is True, "unconfirmed day-close launcher")
+    redis = evidence.get("online_redis_secret", "")
+    require(isinstance(redis, str) and re.fullmatch("[a-z0-9][a-z0-9.-]*", redis), "invalid online Redis reference")
+    needed.setdefault(("secret", redis, False), set()).add("REDIS_URL")
+    needed.setdefault(("configmap", "delta-storage", False), set()).update(
+        {"DATA06_SILVER_DELTA_URI", "core-site.xml"})
+    needed.setdefault(("secret", "delta-rustfs-credentials", False), set()).add("rustfs-spark.jceks")
+    needed.setdefault(("secret", "fallback-publisher", False), set()).update({"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"})
+    require(re.fullmatch(r"seonghyeonjo2/final-project:daily-batch-(sha-[0-9a-f]{7}|v[0-9]+)@sha256:[0-9a-f]{64}",
+                         image), "invalid day-close image")
+    if ":daily-batch-v" in image:
+        needed.setdefault(("configmap", "day-batch-redis-14e677942425", False), set()).update(BATCH_CODE)
+
+
+def job_images(rendered, day_image=None):
+    # Promotion sees previous main. Recovery and cutover check the actual target image.
+    images = {app: rendered[app][0]["data"]["image"] for app in rendered.keys() & JOBS}
+    if "day-close" in images and day_image is not None:
+        images["day-close"] = day_image
+    return images
+
+
+def job_dependencies(images, maps, evidence, run_id, brokers):
+    run_settings(maps, run_id, evidence)
+    needed = {("secret", "team5-dockerhub", False): {".dockerconfigjson"}}
+    if "replay" in images:
+        value = maps.get("pipeline-config", {}).get(BROKERS)
+        require(broker_set(value) == broker_set(brokers), "replay and consumer brokers differ")
+        require(evidence.get("workload_path") == f"releases/{run_id}/workload.parquet", "unconfirmed replay input")
+    if "day-close" in images:
+        batch_dependencies(needed, evidence, images["day-close"])
+    return needed
+
+
+def job_snapshot(rendered, maps, evidence, run_id, brokers):
+    """Offline cutover uses names of keys only. Never accept a Secret object."""
+    require(isinstance(evidence, dict) and set(evidence) <= {"replay_run_id", "release_template", "workload_path",
+            "online_redis_secret", "delta_state_phase", "configmaps", "secret_keys"}, "unexpected Job evidence")
+    require(evidence.get("delta_state_phase") == "Bound", "delta-state not bound")
+    needed = job_dependencies(job_images(rendered), maps, evidence, run_id, brokers)
+
+    def lookup(kind, name):
+        section = "secret_keys" if kind == "secret" else "configmaps"
+        keys = evidence.get(section, {}).get(name, [])
+        require(type(keys) is list and all(isinstance(k, str) for k in keys), "expected key names only")
+        return set(keys)
+
+    verify(needed, lookup)
+
+
+def job_inputs(cd, rendered, needed, day_image):
+    """Validate next-run resources without executing anything from the GitOps checkout."""
+    jobs = rendered.keys() & JOBS
+    if not jobs:
+        return
+    from policy_checks import runtime_fields
+    from release import unique
+
+    run_id = os.environ.get("CD_STREAM_RUN_ID", "")
+    evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
+    maps = {name: runtime_fields(cd, name, RUN_FIELDS) for name in RUN_MAPS}
+    maps["airflow-training"] = runtime_fields(cd, "airflow-training", ("REPLAY_RUN_ID",))
+    brokers = None
+    if "replay" in jobs:
+        maps["pipeline-config"] = runtime_fields(cd, "pipeline-config", (BROKERS,))
+        brokers = consumer_brokers(cd.get("deployment", "redis-consumer"), maps)
     require(cd.kube("get", "pvc", "delta-state", "-o", "jsonpath={.status.phase}").strip() == "Bound",
             "delta-state not bound")
-    for app in jobs:
-        doc, = rendered[app]
-        require(doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == app + "-template",
-                "unexpected Job template")
-        job = yaml.safe_load(doc["data"]["job.yaml"])
-        pod, = pods(doc)
-        init, final = ([], "producer") if app == "replay" else (["quality", "rank"], "publish")
-        require(job["apiVersion"] == "batch/v1" and job["spec"]["backoffLimit"] == 0
-                and pod["restartPolicy"] == "Never"
-                and [c["name"] for c in pod.get("initContainers", [])] == init
-                and [c["name"] for c in pod["containers"]] == [final], "unexpected Job stages")
-        volumes = {v["name"]: v for v in pod["volumes"]}
-        name = "source" if app == "replay" else "state"
-        claim = volumes[name]["persistentVolumeClaim"]
-        require(claim["claimName"] == "delta-state", "wrong Job claim")
-        stages = pod.get("initContainers", []) + pod["containers"]
-        require(all(c["image"] == doc["data"]["image"] for c in stages), "inconsistent Job images")
-        needed["secret", "team5-dockerhub", False] = {".dockerconfigjson"}
-        if app == "replay":
-            producer, = stages
-            for key in ("RUN_ID", "ACTION_TOPIC", "DATA06_REPLAY_SPEED", "KAFKA_BOOTSTRAP_SERVERS"):
-                source = "pipeline-config" if key == "KAFKA_BOOTSTRAP_SERVERS" else "redis-consumer-run"
-                field, = [v for v in producer["env"] if v["name"] == key]
-                ref = field["valueFrom"]["configMapKeyRef"]
-                require(ref["name"] == source and ref["key"] == key and not ref.get("optional"),
-                        "unexpected replay input source")
-            mount, = [m for m in producer["volumeMounts"] if m["name"] == name]
-            require(mount["mountPath"] == "/input/events.parquet" and claim.get("readOnly") is True and mount.get("readOnly") is True
-                    and mount.get("subPathExpr") == "releases/$(RUN_ID)/workload.parquet"
-                    and evidence.get("workload_path") == f"releases/{run_id}/workload.parquet",
-                    "unconfirmed replay input")
-            require(runtime_fields(cd, "pipeline-config", ("KAFKA_BOOTSTRAP_SERVERS",))
-                    .get("KAFKA_BOOTSTRAP_SERVERS", "").strip(), "missing replay brokers")
-            continue
-
-        require(evidence.get("release_template") is True, "unconfirmed day-close launcher")
-        redis = evidence.get("online_redis_secret", "")
-        require(re.fullmatch("[a-z0-9][a-z0-9.-]*", redis), "invalid online Redis reference")
-        needed.setdefault(("secret", redis, False), set()).add("REDIS_URL")
-        needed.setdefault(("configmap", "delta-storage", False), set()).update(
-            {"DATA06_SILVER_DELTA_URI", "core-site.xml"})
-        needed["secret", "delta-rustfs-credentials", False] = {"rustfs-spark.jceks"}
-        needed["secret", "fallback-publisher", False] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
-        # Promotion renders the previous main. Recovery renders the actual restoration target.
-        image = doc["data"]["image"] if day_image is None else day_image
-        require(re.fullmatch(r"seonghyeonjo2/final-project:daily-batch-(sha-[0-9a-f]{7}|v[0-9]+)@sha256:[0-9a-f]{64}",
-                             image), "invalid day-close image")
-        if ":daily-batch-v" in image:
-            needed["configmap", "day-batch-redis-14e677942425", False] = {
-                "run.py", "boundary_coverage.py", "boundary_evidence.py",
-                "boundary_publish.py", "online_commit.py", "daily_interest.py"}
+    images = job_images(rendered, day_image)
+    for key, keys in job_dependencies(images, maps, evidence, run_id, brokers).items():
+        needed.setdefault(key, set()).update(keys)
 
 
 def guard(cd, repo, apps, base, revision, *, day_image=None):

@@ -325,10 +325,27 @@ live_inputs() {
     redis-consumer) targets=(redis-consumer redis-recovery-watcher) ;;
     spark-nov-full) targets=(spark-decision) ;;
     delta) targets=(delta-loader) ;;
-    airflow-task-release|replay|day-close)
-      ref="$app"
-      [ "$app" = airflow-task-release ] || ref="$app-template"
-      kubectl -n default get configmap "$ref" -o json | jq -s '{kind:"List",items:.}'
+    airflow-task-release)
+      kubectl -n default get configmap "$app" -o json | jq -s '{kind:"List",items:.}'
+      return ;;
+    replay|day-close)
+      local -a maps=(redis-consumer-run nov-full-20261212-run airflow-training)
+      [ "$app" != replay ] || maps+=(pipeline-config)
+      {
+        kubectl -n default get configmap "$app-template" -o json |
+          jq '{kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),data}'
+        kubectl -n default get configmap "${maps[@]}" -o json |
+          jq '.items[] | {kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),
+            data:(.data|with_entries(select(.key as $k |
+              ["RUN_ID","ACTION_TOPIC","REFINED_TOPIC","DATA06_REPLAY_SPEED","REPLAY_RUN_ID","KAFKA_BOOTSTRAP_SERVERS"] | index($k))))}'
+        if [ "$app" = replay ]; then
+          kubectl -n default get deployment redis-consumer -o json |
+            jq '{kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),
+              spec:{template:{spec:{containers:[.spec.template.spec.containers[] | select(.name=="redis-consumer") |
+              {name,env:[.env[]|select(.name as $k |
+                ["RUN_ID","ACTION_TOPIC","REFINED_TOPIC","DATA06_REPLAY_SPEED","KAFKA_BOOTSTRAP_SERVERS"] | index($k))]}]}}}}'
+        fi
+      } | jq -s '{kind:"List",items:.}'
       return ;;
   esac
   if [ "$app" = redis-consumer ]; then
@@ -364,6 +381,29 @@ rendered() {
 app=frontend
 python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
+
+### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
+
+`replay`와 `day-close`는 `compare`, `reconcile`, `enable`에 모두
+`--run-id "$approved_run_id" --job-evidence "$evidence_json"`을 추가한다. 위 함수로 읽은
+자료를 별도 보관할 때는 승인된 공개 필드만 사용한다. 전환 비교에서는 다음처럼 로컬 파일만 읽을 수 있다.
+
+```bash
+python -B "$tool" compare --app "$app" --live "$public_list" --rendered "$rendered_template" \
+  --run-id "$approved_run_id" --job-evidence "$evidence_json"
+```
+
+- 실행 ID는 별도 승인한 값으로 지정한다. 과거 실행 기록에서 임의로 고르지 않는다.
+  두 재생 ConfigMap의 RUN_ID와 airflow-training.REPLAY_RUN_ID, 증빙의 replay_run_id를 대조한다.
+  base, current, 끝이 하이픈인 값은 거부한다. 허용 문자는 소문자 영문과 숫자, 중간 하이픈이며 최대 63자다.
+- 로컬 증빙은 GitOps docs/job-templates.md의 외부 리소스 목록과 같은 JSON 객체다.
+  공통으로 replay_run_id, delta_state_phase, secret_keys의 team5-dockerhub 키 목록이 필요하다.
+  재생기는 workload_path와 컨슈머의 Kafka 주소·설정 참조를 확인한다.
+  일 배치는 release_template, online_redis_secret, configmaps와 secret_keys의 필수 키 목록을 대조한다.
+  실행 ID는 Job 생성 시 주입한다. 기존 ID를 템플릿에 고정하지 않는다.
+- Secret 원문과 전체 리소스 덤프는 증빙에 넣지 않는다. 로컬 파일 검사는 실제 파일 존재,
+  권한, 실행기 동작을 보장하지 않는다. 전환 시 누락된 템플릿은 별도 최초 등록 승인이 필요하다.
+  Jenkins CD는 기존 CD_JOB_EVIDENCE와 별개로 대상 환경에서 PVC 상태와 필수 키 이름을 직접 확인한다.
 
 ### 장바구니 워커와 MLflow 실행 이미지 대조
 
@@ -822,7 +862,9 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
   delta-state PVC의 Bound 상태도 확인한다.
 - CD_JOB_EVIDENCE는 CD 관리자가 확인한 공개 항목만 담은 JSON 객체다. 공통 replay_run_id에
   승인한 ID를 넣는다. 재생기는 실제로 확인한 workload_path가 releases/<실행 ID>/workload.parquet와
-  같아야 한다. pipeline-config의 Kafka 주소와 읽기 전용 마운트, 실행 환경변수 참조를 검사한다.
+  같아야 한다. pipeline-config의 Kafka 주소와 redis-consumer의 주소 집합이 일치해야 한다.
+  직접 지정한 주소 또는 같은 pipeline-config의 필수 키 참조만 사용한다. 실행 설정 네 항목은
+  대조를 마친 두 재생 ConfigMap 중 하나를 참조해야 한다. 읽기 전용 마운트도 확인한다.
 - 일 배치는 실제 제어 서버의 최종 명령에 --release-template이 한 번 있는 경우에만
   release_template을 JSON 불리언 true로 기록한다. online_redis_secret에는 해당 실행 계획의
   Redis Secret 이름만 넣는다. CD는 REDIS_URL 등 필요한 키 이름만 확인한다. 기존 v 태그로
