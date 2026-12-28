@@ -42,7 +42,7 @@ GitOps 모드에서 Jenkins는 `services.yaml`의 `gitops_separate_review`에 �
 [검사 도구](operator_ci.py)는 공통 spark-stream 빌드, Operator 설정 또는 전용 테스트, Spark Argo CD 앱 변경 시 [Operator 검사](../../../../test/spark_operator_test.py)를 실행한다. 명세만 바뀌면 이미지를 다시 빌드하지 않는다. [로컬 검증 절차](../../spark-operator/README.md)에 따라 SPARK_HELM_RENDER와 ARGO_APPLICATION_CRD를 제공하면 스키마까지 검사한다. 두 입력이 준비되지 않으면 스키마 검사는 건너뛴다.
 
 1. 계획 단계에서 행동 판정과 Delta의 이름, 단계, 실행 파일, 이미지 고정, 개별 이미지 재정의 여부와 정지 상태를 검사한다. 공통 이미지 빌드 대상이면 기존 이미지와 원본 명세 해시를 보관한다.
-2. 빌드한 이미지에서 네트워크를 차단하고 두 단계와 필수 옵션 지원 여부를 확인한다. 게시 후에는 spark.digest와 candidate.json의 동일 커밋·태그·digest를 대조한다.
+2. 신규 빌드는 네트워크를 차단한 상태에서 두 단계와 필수 옵션을 검사하고 게시 후 `spark.digest`를 읽는다. 같은 커밋의 게시 이미지를 재사용할 때는 `plan.json`의 `reused.spark`에서 `spark-stream` 이미지 주소를 검증해 digest를 얻는다. 이때 `spark.digest`를 새로 만들지 않는다. 두 기록이 동시에 존재하거나 필요한 기록이 없으면 수집을 중단한다. 어느 경우든 검증한 커밋·태그·digest가 `candidate.json`과 일치해야 한다.
 3. Jenkins가 `.ci-results/spark-operator-release.json`을 별도 보관한다. spark-decision과 spark-delta의 검토용 변경안은 이름, 정지 상태와 기존 이미지를 확인한 뒤 /spec/image만 교체하도록 구성한다. 11월 전용 spark-decision 이미지는 사용하지 않는다.
 
 이 산출물은 CD 잡에 전달하지 않는다. 기존 Deployment의 배포 정책과 SparkApplication의 suspend 설정은 유지한다. 자동 전환과 복구는 별도 작업이다.
