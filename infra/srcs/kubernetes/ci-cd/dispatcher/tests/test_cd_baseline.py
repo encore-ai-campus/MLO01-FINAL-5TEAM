@@ -98,7 +98,8 @@ class BaselineTest(unittest.TestCase):
                    selector=dict(matchLabels=dict(app='backend'))), status=dict(observedGeneration=1,
                    updatedReplicas=2, availableReplicas=2, readyReplicas=2))
         status = dict(name='fastapi', ready=True, imageID=IMAGE)
-        ready = dict(metadata={}, spec=pod, status=dict(containerStatuses=[status]))
+        ready = dict(metadata={}, spec=pod, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')], containerStatuses=[status]))
         owner = dict(controller=True, kind='Deployment', uid=obj['metadata']['uid'])
         rs = dict(metadata=dict(name='backend-rs', ownerReferences=[owner]), spec=obj['spec'])
         inventory = [obj, dict(items=[ready, ready]), dict(items=[rs])]

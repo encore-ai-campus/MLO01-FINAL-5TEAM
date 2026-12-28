@@ -149,8 +149,9 @@ def inspect_deploy(name, app, expected, **options):
     selector = configmap_guard.pod_selector(obj)
     selected = get('pods', '-l', selector)['items']
     maps = configmap_guard.check(sys.modules[__name__], app, obj, selected, inspection.previous)
-    pods = [p for p in selected if not p['metadata'].get('deletionTimestamp')]
+    pods = [p for p in release.non_evicted_pods(selected) if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
+    need(all(release.pod_ready(p) for p in pods), 'pod not ready')
     facts = []
     for p in pods:
         need({c['name']: c['image'] for c in containers(p['spec'])} == images, 'mixed pod images')

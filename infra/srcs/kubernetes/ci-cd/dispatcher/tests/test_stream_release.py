@@ -182,6 +182,19 @@ class RedisFleet(unittest.TestCase):
         self.assertEqual([c.args[2] for c in client.kube.call_args_list], ['pod/rc-1', 'pod/rc-2', 'pod/rc-3'])
         return result
 
+    def test_redis_ignores_only_confirmed_evictions(self):
+        old = dict(metadata={'name': 'evicted'}, status=dict(phase='Failed', reason='Evicted'))
+        self.pods.insert(0, old)
+        self.assertTrue(self.read()['group_verified'])
+        for phase, reason in [('Failed', 'Error'), ('Pending', 'Evicted'), ('Unknown', '')]:
+            old['status'].update(phase=phase, reason=reason)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, 'Redis pod count'):
+                self.read()
+        old['status'].update(phase='Failed', reason='Evicted')
+        self.pods.pop()
+        with self.assertRaisesRegex(ValueError, 'Redis pod count'):
+            self.read()
+
     def test_redis_only_three_ready_writers(self):
         self.args['probe'] = self.read()
         guard.check(**self.args)

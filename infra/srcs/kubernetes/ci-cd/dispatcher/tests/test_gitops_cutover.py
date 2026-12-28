@@ -259,6 +259,17 @@ class Cutover(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cutover.runtime_images(name, live, desired)
 
+    def test_evictions_count_as_neither_active_nor_terminating(self):
+        for name in ('cart-worker', 'mlflow'):
+            live, desired = self.runtime_fixture(name)
+            old = dict(kind='Pod', metadata=dict(uid='evicted'), status=dict(phase='Failed', reason='Evicted'))
+            live['items'].extend([old, dict(kind='Pod', metadata=dict(uid='ending', deletionTimestamp='now'))])
+            result = cutover.runtime_images(name, live, desired)
+            self.assertEqual(result, dict(runtime_match=True, declaration_match=False, active=1, terminating=1))
+            old['status']['reason'] = 'Error'
+            with self.assertRaisesRegex(ValueError, 'ambiguous active Pod set'):
+                cutover.runtime_images(name, live, desired)
+
     def test_runtime_image_evidence(self):
         for case in ('not-ready', 'foreign', 'incomplete', 'missing-id'):
             live, desired = self.runtime_fixture('mlflow')

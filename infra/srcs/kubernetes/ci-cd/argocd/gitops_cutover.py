@@ -209,9 +209,7 @@ def controller_uid(item, kind):
 
 def active_digest(pod, container, owners):
     status = pod['status']
-    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
-    if (controller_uid(pod, 'ReplicaSet') not in owners or status.get('phase') != 'Running'
-            or ready != ['True']):
+    if controller_uid(pod, 'ReplicaSet') not in owners or not release.pod_ready(pod):
         raise ValueError('Unexpected or unready Pod')
     entry, = [c for c in status['containerStatuses'] if c['name'] == container]
     match = re.fullmatch(r'(?:[^@\s]+@)?(sha256:[a-f0-9]{64})', entry.get('imageID', ''))
@@ -234,7 +232,7 @@ def runtime_images(name, live, rendered):
         raise ValueError('Deployment is terminating')
     owners = {i['metadata']['uid'] for i in items if i['kind'] == 'ReplicaSet'
               and controller_uid(i, 'Deployment') == dep['metadata']['uid'] and not i['metadata'].get('deletionTimestamp')}
-    pods = [i for i in items if i['kind'] == 'Pod']
+    pods = release.non_evicted_pods(i for i in items if i['kind'] == 'Pod')
     active = [p for p in pods if not p['metadata'].get('deletionTimestamp')]
     count = dep['spec'].get('replicas', 1)
     if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:

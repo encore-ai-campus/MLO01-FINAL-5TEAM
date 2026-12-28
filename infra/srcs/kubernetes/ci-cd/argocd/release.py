@@ -205,6 +205,23 @@ def patches(name, item, app):
     return images.release_patch(app, name, item['path'], entries)
 
 
+def non_evicted_pods(pods):
+    """Exclude only confirmed eviction history, keeping other failures visible."""
+    remaining = []
+    for pod in pods:
+        status = pod.get('status', {})
+        if status.get('phase') == 'Failed' and status.get('reason') == 'Evicted':
+            continue
+        remaining.append(pod)
+    return remaining
+
+
+def pod_ready(pod):
+    status = pod.get('status', {})
+    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
+    return status.get('phase') == 'Running' and ready == ['True']
+
+
 def application_file(name):
     return HERE / ('pending' if name in PENDING else 'apps') / (name + '.yaml')
 

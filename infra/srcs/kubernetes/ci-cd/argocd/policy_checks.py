@@ -229,7 +229,7 @@ def stream_state(cd, name, deployment, container):
             return state
     if stream_guard.writers(name) == 1:
         return probe(cd, name, deployment, container, script='stream_probe.py')
-    pods = cd.get('pods', '-l', 'app=redis-consumer')['items']
+    pods = release.non_evicted_pods(cd.get('pods', '-l', 'app=redis-consumer')['items'])
     if len(pods) != 3:
         raise ValueError('unexpected Redis pod count')
     hosts = set()
@@ -238,8 +238,7 @@ def stream_state(cd, name, deployment, container):
     digests = set()
     for index, pod in enumerate(pods):
         meta, status = pod['metadata'], pod['status']
-        if (meta.get('deletionTimestamp') or status['phase'] != 'Running'
-                or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in status['conditions'])):
+        if meta.get('deletionTimestamp') or not release.pod_ready(pod):
             raise ValueError('Redis pod not ready')
         hosts.add(status['podIP'])
         current = probe(cd, name, deployment, container, 'member' if index else 'group',

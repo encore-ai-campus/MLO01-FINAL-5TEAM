@@ -5,6 +5,7 @@ from time import monotonic, sleep
 import uuid
 
 import policy_checks
+import release
 
 WORKERS = {'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
 WAIT_SECONDS = 60
@@ -67,8 +68,11 @@ def identity(pod, container):
 def current(cd, app):
     deployment = cd.get('deployment', app)
     check_spec(deployment['spec'])
-    pod, = cd.get('pods', '-l', 'app=' + app)['items']
+    pods = release.non_evicted_pods(cd.get('pods', '-l', 'app=' + app)['items'])
+    cd.need(len(pods) == 1, 'worker pod count')
+    pod, = pods
     cd.need(not pod['metadata'].get('deletionTimestamp'), 'worker pod is terminating')
+    cd.need(release.pod_ready(pod), 'worker pod not ready')
     parent, = [ref for ref in pod['metadata']['ownerReferences']
                if ref['kind'] == 'ReplicaSet' and ref.get('controller')]
     replica_set = cd.get('replicaset', parent['name'])
@@ -131,6 +135,7 @@ def cleanup(cd, folder, unsafe_workers):
             continue
         try:
             pods = cd.get('pods', '--field-selector', 'metadata.name=' + before['name'])['items']
+            pods = release.non_evicted_pods(pods)
             if not pods or pods[0]['metadata']['uid'] != before['uid']:
                 continue
             pod, = pods

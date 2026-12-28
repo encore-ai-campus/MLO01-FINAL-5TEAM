@@ -66,7 +66,8 @@ class ConfigMapRetention(unittest.TestCase):
                                   template=dict(spec=self.spec)),
                         status=dict(observedGeneration=2, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
         self.pods = [dict(metadata=dict(name='pod'), spec=self.spec, status=dict(
-            phase='Running', containerStatuses=[dict(name='worker', ready=True, imageID=image)]))]
+            phase='Running', conditions=[dict(type='Ready', status='True')],
+            containerStatuses=[dict(name='worker', ready=True, imageID=image)]))]
         self.old = dict(containers=[dict(name='old', env=[dict(name='FLAG', valueFrom={
             'configMapKeyRef': {'name': 'old-runtime', 'key': 'flag'}})])])
         self.sets = [replica_set(self.spec), replica_set(self.old, count=0, name='old')]
@@ -91,6 +92,23 @@ class ConfigMapRetention(unittest.TestCase):
         if len(names) == 1 and maps:
             return json.dumps(maps[0])
         return json.dumps(dict(kind='List', items=maps))
+
+    def test_evicted_history_does_not_change_rollout_or_rollback_evidence(self):
+        baseline = cd.verify('demo', {})
+        self.pods.insert(0, dict(metadata={'name': 'old'}, spec=self.old,
+                                 status=dict(phase='Failed', reason='Evicted')))
+        self.assertEqual(cd.verify('demo', {}, baseline), baseline)
+        self.pods.pop()
+        with self.assertRaisesRegex(RuntimeError, 'pod count'):
+            cd.inspect_deploy('demo', 'demo', None)
+
+    def test_rollout_rejects_unready_or_non_running_pod_with_stale_container_status(self):
+        status = self.pods[0]['status']
+        for phase, ready in [('Pending', 'True'), ('Unknown', 'True'), ('Failed', 'True'),
+                             ('Running', 'False')]:
+            with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, 'pod not ready'):
+                status.update(phase=phase, conditions=[dict(type='Ready', status=ready)])
+                cd.inspect_deploy('demo', 'demo', None)
 
     def test_rollback_matches_original_settings_not_history_count(self):
         state = cd.verify('demo', {})
@@ -217,7 +235,8 @@ class Release(unittest.TestCase):
         deploy = dict(metadata=dict(generation=1, name='demo', uid='owner'), status=status,
                       spec=dict(replicas=1, selector=dict(matchLabels={'app': 'demo'}), template=dict(spec=pod)))
         runtime = dict(name='worker', ready=True, imageID='repo@'+digest)
-        pods = {'items': [dict(metadata={}, spec=pod, status=dict(containerStatuses=[runtime]))]}
+        pods = {'items': [dict(metadata={}, spec=pod, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')], containerStatuses=[runtime]))]}
         with patch.object(cd, 'get', side_effect=[deploy, pods, dict(items=[replica_set(pod)])] * 2):
             cd.inspect_deploy('demo', 'demo', 'repo@'+digest)
             runtime['imageID'] = 'repo@sha256:' + 'b'*64
@@ -246,6 +265,7 @@ class Release(unittest.TestCase):
                       spec=dict(replicas=2, selector=dict(matchLabels={'app': 'frontend'}),
                                 template=dict(spec=spec)))
         pods = {'items': [dict(metadata={'name': str(n)}, spec=spec, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')],
             containerStatuses=statuses, initContainerStatuses=[init_status])) for n in range(2)]}
 
         def inspect(*, desired=True):

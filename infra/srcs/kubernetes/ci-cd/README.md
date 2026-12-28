@@ -381,7 +381,10 @@ done
 ```
 
 `runtime_match`는 소유 관계와 Ready 상태를 확인한 파드의 imageID digest를 GitOps와 비교한 결과다.
-`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
+`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다.
+파드의 `status.phase=Failed`와 `status.reason=Evicted`가 모두 확인되면 과거 퇴거 기록으로 보고 실행·종료 수에 포함하지 않는다.
+배포·복구 검사, 워커 교체, Redis 컨슈머 검사에서도 같은 기준을 사용한다. 퇴거 기록만 남았거나 대체 파드가 `Running` 및 `Ready=True` 조건을 충족하지 못하면 검사를 통과할 수 없다.
+종료 중인 파드의 ConfigMap 참조는 계속 보호한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
 실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
 이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
 
