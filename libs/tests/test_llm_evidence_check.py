@@ -82,7 +82,9 @@ class ReasonTest(unittest.TestCase):
         product = {**LIGHT, "facts": [
             fact("e1", "attribute", "무게", ("1.2", "kg"), ["가벼운", "무게 {값}{단위}"])]}
         for text in ("가벼운 제품이라 추천해요", "가벼운 상품이라서 추천드려요", "가벼운 상품이라 골랐어요",
-                     "가벼운 모델이니 추천해요", "무게 {값}{단위}라서 추천해요"):
+                     "가벼운 모델이니 추천해요", "무게 {값}{단위}라서 추천해요",
+                     "가벼운 상품들이라 추천해 드리겠습니다", "가벼운 제품이니까 소개해 드려요",
+                     "가벼운 제품이므로 추천합니다", "가벼운 모델이어서 골랐습니다"):
             with self.subTest(text=text):
                 self.assertIsNone(self.check(text, product=product))
 
@@ -93,7 +95,10 @@ class ReasonTest(unittest.TestCase):
                              ("가벼운 제품이라 인기예요", ec.EXPRESSION_NOT_ALLOWED),
                              ("가벼운 제품이라 저렴해요", ec.REASON_MISMATCH),
                              ("가벼운 제품이 아니라 추천해요", ec.EXPRESSION_NOT_ALLOWED),
-                             ("가벼운 제품만 추천해요", ec.EXPRESSION_NOT_ALLOWED)):
+                             ("가벼운 제품만 추천해요", ec.EXPRESSION_NOT_ALLOWED),
+                             ("추천 상품이라 가벼운 제품이에요", ec.EXPRESSION_NOT_ALLOWED),
+                             ("가벼운 제품이므로.", ec.EXPRESSION_NOT_ALLOWED),
+                             ("가벼운 제품이라", ec.EXPRESSION_NOT_ALLOWED)):
             with self.subTest(text=text):
                 self.assertEqual(self.check(text, product=product), failed)
 
@@ -123,6 +128,15 @@ class ConditionTest(unittest.TestCase):
             change("brand", "삼성"), change("price", None, "lower_than_reference")])
         self.assertIsNone(ec.check_intro("기준 상품보다 저렴한 삼성 상품을 골랐어요.", conditions))
         for text in ("삼성보다 저렴한 상품을 골랐어요.", "삼성보다 더 싼 상품이에요."):
+            with self.subTest(text=text):
+                self.assertEqual(ec.check_intro(text, conditions), ec.EXPRESSION_NOT_ALLOWED)
+
+    def test_intro_that_makes_one_condition_the_cause_of_another_fails(self):
+        conditions = ec.describe_conditions([
+            change("category", "노트북"), change("brand", "삼성"), change("brand", "LG", "neq"),
+            change("price", None, "lower_than_reference")])
+        self.assertIsNone(ec.check_intro("더 저렴한 삼성 노트북이라 골랐어요.", conditions))
+        for text in ("삼성이라 더 싼 상품이에요.", "노트북이라 더 저렴한 상품을 추천해요.", "삼성이라 LG 제외예요."):
             with self.subTest(text=text):
                 self.assertEqual(ec.check_intro(text, conditions), ec.EXPRESSION_NOT_ALLOWED)
 

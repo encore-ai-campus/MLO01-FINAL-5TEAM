@@ -51,6 +51,18 @@ class ReasonTextTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(rc.check_reason_text(kind, text), rc.OUTSIDE_REASON)
 
+    def test_reason_that_leads_to_a_recommendation_passes(self):
+        for kind, text in (("low_price", "이 종류에서 저렴한 편이라 추천해요"),
+                           ("viewed_brand", "자주 보신 {브랜드}라서 추천해 드려요")):
+            with self.subTest(text=text):
+                self.assertIsNone(rc.check_reason_text(kind, text))
+
+    def test_cause_that_is_not_in_the_input_fails(self):
+        for kind, text in (("low_price", "삼성이라 저렴해요"), ("price_drop", "삼성이라 최근 가격이 내렸어요"),
+                           ("low_price", "저렴한 편이므로.")):
+            with self.subTest(text=text):
+                self.assertEqual(rc.check_reason_text(kind, text, names=["삼성"]), rc.UNKNOWN_WORD)
+
     def test_sentence_without_the_reason_fails(self):
         self.assertEqual(rc.check_reason_text("low_price", "추천 상품이에요"), rc.OUTSIDE_REASON)
 
