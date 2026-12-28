@@ -322,9 +322,14 @@ OUTPUT = 'ML_RETRAINING_OUTPUT_ROOT'
 COMMIT = 'ML_TRAINING_GIT_COMMIT'
 INPUTS = (('ML_RECOMMENDATION_INPUT_MANIFEST', 'ML_RECOMMENDATION_INPUT_SHA256'),
           ('ML_CONVERSION_RUN_SPEC', 'ML_CONVERSION_SPEC_SHA256'))
-RUNTIME = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS',
-           'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
+REPLAY_FIELDS = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS')
+RUNTIME = (*REPLAY_FIELDS, 'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
            *(field for pair in INPUTS for field in pair))
+
+
+MULTI_NAMESPACE = 'AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE'
+TRIAL_KEYS = (MULTI_NAMESPACE, MULTI_NAMESPACE + '_NAMESPACE_LIST')
+EXECUTOR_KEYS = ('AIRFLOW__CORE__EXECUTOR', 'AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE')
 
 
 def runtime_valid(data):
@@ -334,7 +339,8 @@ def runtime_valid(data):
     from mlops.replay_clock import ReplaySchedule
 
     if (not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values())
-            or {OUTPUT, COMMIT}.intersection(data)
+            or {OUTPUT, COMMIT, *EXECUTOR_KEYS}.intersection(data)
+            or any(key.startswith(MULTI_NAMESPACE) for key in data)
             or data.get('ML_REQUIRE_CUTOFF_MANIFESTS') != '1'
             or not data.get('MLFLOW_EXPERIMENT_ID', '').strip()):
         return False
@@ -343,10 +349,11 @@ def runtime_valid(data):
             if not data.get(path, '').strip() or not re.fullmatch('[0-9a-f]{64}', data.get(digest, '')):
                 return False
     try:
-        ReplaySchedule.from_env(data)
+        run = ReplaySchedule.from_env(data).run
     except (ValueError, OverflowError):
         return False
-    return True
+    # Job names must start and end with an alphanumeric character. Publication reserves two aliases.
+    return run not in ('base', 'current') and not run.startswith('-') and not run.endswith('-')
 
 
 def runtime_fields(cd, name, keys):
@@ -362,9 +369,9 @@ def runtime_fields(cd, name, keys):
 
 
 def airflow_runtime(cd):
-    config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME))
-    data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT))
-    facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME).intersection(config),
+    config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME, *TRIAL_KEYS))
+    data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT, *EXECUTOR_KEYS, *TRIAL_KEYS))
+    facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME + TRIAL_KEYS).intersection(config),
                  output_ok=config.get(OUTPUT) == '/opt/airflow/shared/retraining',
                  env_current=False)
     if not facts['runtime_ok'] or not facts['output_ok']:

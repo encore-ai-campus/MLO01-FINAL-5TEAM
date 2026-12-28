@@ -363,7 +363,8 @@ live_inputs() {
   {
     printf '%s\n' "$dep"
     if [ "$app" = airflow ]; then
-      refs="$refs airflow-training airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
+      refs="$refs airflow-config airflow-control-config airflow-training airflow-executor airflow-worker-release"
+      refs="$refs airflow-dag airflow-managed-dags airflow-task-release"
     fi
     for ref in $(printf '%s\n' $refs | sort -u); do
       kubectl -n default get configmap "$ref" --ignore-not-found -o json
@@ -465,6 +466,9 @@ done
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
 - #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
+- 11-72부터 `airflow-training`의 `REPLAY_RUN_ID`, `REPLAY_FIRST_CUTOFF_UTC`, `REPLAY_INTERVAL_HOURS`를 Jenkins CD와 같은 ReplaySchedule 기준으로 검사한다. 재생기와 일 배치가 함께 쓰는 실행 ID에는 `base`, `current`, 양끝에 하이픈이 있는 값을 허용하지 않는다. `airflow-training`이 실행기 종류나 템플릿 경로를 덮어쓰면 차단한다. 실제 재생에서 정한 세 값과 마감 명세 필수 설정, 실험 ID를 외부에서 준비한다. `airflow.missing.*`은 키 누락, `airflow.invalid-training`은 실행 설정 오류, `airflow.runtime-override`는 관리 원본과 겹치는 설정을 뜻한다. 값은 로그에 기록하지 않는다.
+- `airflow-task-release`를 별도 앱으로 먼저 대조한다. 등록되지 않았거나 `daily-task.yaml`의 재생 키가 외부 ConfigMap과 직접 연결되지 않으면 Airflow 전환을 중단한다. 스케줄러가 읽는 학습용 `pod_template_file.yaml`과 일 배치용 `daily-task.yaml`을 서로 대체하지 않는다.
+- 수동 `reconcile`에서도 학습 이미지 digest와 전체 커밋, 출력 루트, 실행기 환경변수와 PVC를 대조한다. 스케줄러와 실행기에서 기존 `airflow-dag` 전체를 `/opt/team-dags`에 마운트한 경우에만 검토한 DAG 투영으로 변경할 수 있다. 다른 원본, 일부 파일 마운트, 손상된 투영은 `reconcile`도 차단한다. `airflow.executor-content`가 남으면 별도 검토를 거친다. 실제 실행 유휴 상태와 프로세스의 환경변수 반영 여부는 별도 CD 검사로 확인한다.
 - Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
 - airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
 - 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 실행 코드 해시와 별개로 다른 외부 설정, Secret과 Kafka 처리 상태는 별도 확인한다.
