@@ -24,6 +24,49 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["review_required"], result["unmapped"])
         return result
 
+    def test_llm_questions_check_only(self):
+        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json")
+        for path in files:
+            result = self.select(path)
+            self.assertEqual(result["ci"]["checks"], ["llm-questions"])
+            self.assertFalse(result["ci"]["builds"])
+            self.assertFalse(any(result["cd_candidates"].values()))
+        mixed = self.select(*files, "web/store/views.py")
+        self.assertEqual(mixed["ci"]["builds"], {"frontend": "web"})
+        self.assertIn("llm-questions", mixed["ci"]["checks"])
+        unknown = detector.plan(["verification/llm-questions/new.json"], RULES)
+        self.assertTrue(unknown["review_required"])
+        self.assertFalse(any(unknown["cd_candidates"].values()))
+
+    def test_llm_questions_validate_pair(self):
+        import checks
+
+        with patch.object(checks, "python"), patch.object(
+            checks, "validate_llm_questions", wraps=checks.validate_llm_questions
+        ) as validate:
+            checks.run_suites({"llm-questions"}, gitops=True)
+            validate.assert_called_once_with()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            script = folder / "check.py"
+            script.write_text("raise RuntimeError('must not run')", encoding="utf8")
+            with self.assertRaises(FileNotFoundError):
+                checks.validate_llm_questions(folder)
+            data = folder / "model_selection.json"
+            source = Path("verification/llm-questions/model_selection.json")
+            rows = json.loads(source.read_text(encoding="utf8"))["questions"]
+            follow = next(row for row in rows if row["kind"] == "follow_up")
+            for broken in ([], rows + rows[:1], [dict(rows[0], human_checked=False)],
+                           [dict(rows[0], kind="bad")], [dict(follow, previous_question="")]):
+                data.write_text(json.dumps({"questions": broken}), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    checks.validate_llm_questions(folder)
+            data.write_bytes(source.read_bytes())
+            checks.validate_llm_questions(folder)
+            script.write_text("if :", encoding="utf8")
+            with self.assertRaises(SyntaxError):
+                checks.validate_llm_questions(folder)
+
     def test_replay_policy_checks(self):
         import checks
 

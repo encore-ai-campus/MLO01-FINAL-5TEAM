@@ -69,6 +69,28 @@ def validate_files(paths):
             subprocess.run(['bash', '-n', '--', path], check=True)
 
 
+def validate_llm_questions(folder=Path('verification/llm-questions')):
+    """Check both inputs offline. Scoring needs the separately supplied category catalog."""
+    script, dataset = folder / 'check.py', folder / 'model_selection.json'
+    for path in (script, dataset):
+        if not path.is_file() or path.is_symlink():
+            raise FileNotFoundError(f'Expected regular file: {path}')
+    validate_files([script])
+    rows = json.loads(dataset.read_text(encoding='utf8'))['questions']
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('Expected a non-empty LLM question list')
+    for key in ('id', 'question'):
+        values = [row[key].strip() for row in rows]
+        if not all(values) or len(set(values)) != len(rows):
+            raise ValueError(f'Empty or duplicate LLM question {key}')
+    for row in rows:
+        if row['human_checked'] is not True or row['kind'] != row['expected']['intent']:
+            raise ValueError(f"Unchecked or mismatched LLM question: {row['id']}")
+        if row['kind'] in ('follow_up', 'compare') and not row.get('previous_question'):
+            raise ValueError(f"Missing previous question: {row['id']}")
+    print(f'LLM question files: {len(rows)} rows checked offline, catalog scoring excluded')
+
+
 def validate_monitoring(client, changed, separate=None):
     """Render affected configurations locally. Never execute notification scripts."""
     directories = {Path(path).parent for path in changed}
@@ -127,6 +149,8 @@ def run_replay_and_decision_checks(checks):
 
 
 def run_suites(checks, *, gitops=False):
+    if 'llm-questions' in checks:
+        validate_llm_questions()
     if not gitops:
         python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
