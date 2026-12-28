@@ -78,6 +78,25 @@ class ReasonTest(unittest.TestCase):
     def test_sentence_without_any_allowed_expression_fails(self):
         self.assertEqual(self.check("추천 상품이에요.", "e1"), ec.EXPRESSION_NOT_ALLOWED)
 
+    def test_common_ways_to_recommend_pass(self):
+        product = {**LIGHT, "facts": [
+            fact("e1", "attribute", "무게", ("1.2", "kg"), ["가벼운", "무게 {값}{단위}"])]}
+        for text in ("가벼운 제품이라 추천해요", "가벼운 상품이라서 추천드려요", "가벼운 상품이라 골랐어요",
+                     "가벼운 모델이니 추천해요", "무게 {값}{단위}라서 추천해요"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.check(text, product=product))
+
+    def test_recommending_with_an_unsupported_claim_fails(self):
+        product = {**LIGHT, "facts": [
+            fact("e1", "attribute", "무게", ("1.2", "kg"), ["가벼운", "무게 {값}{단위}"])]}
+        for text, failed in (("가벼운 제품이라 최고예요", ec.EXPRESSION_NOT_ALLOWED),
+                             ("가벼운 제품이라 인기예요", ec.EXPRESSION_NOT_ALLOWED),
+                             ("가벼운 제품이라 저렴해요", ec.REASON_MISMATCH),
+                             ("가벼운 제품이 아니라 추천해요", ec.EXPRESSION_NOT_ALLOWED),
+                             ("가벼운 제품만 추천해요", ec.EXPRESSION_NOT_ALLOWED)):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(text, product=product), failed)
+
     def test_blank_for_the_number_passes(self):
         self.assertIsNone(self.check("{값}{단위}로 가벼운 상품이에요."))
 
@@ -113,7 +132,9 @@ class ConditionTest(unittest.TestCase):
                 self.assertEqual(ec.check_intro(text, CONDITIONS), ec.EXPRESSION_NOT_ALLOWED)
 
     def test_common_polite_endings_pass(self):
-        for text in ("가벼운 노트북을 골랐습니다.", "가벼운 노트북 상품들을 모았어요", "노트북을 추천드립니다!"):
+        for text in ("가벼운 노트북을 골랐습니다.", "가벼운 노트북 상품들을 모았어요", "노트북을 추천드립니다!",
+                     "조건에 맞는 노트북들을 추천해 드려요.", "노트북을 추천해 드릴게요.",
+                     "찾으시는 조건에 맞는 노트북을 소개해요."):
             with self.subTest(text=text):
                 self.assertIsNone(ec.check_intro(text, CONDITIONS))
 
