@@ -2,6 +2,27 @@
 
 [자동 재학습 흐름도와 실행 기록](docs/AUTOMATIC_RETRAINING_FLOW.md)에서 공용 Airflow 작업 순서와 모델별 보류·유지·교체·되돌림 판정을 확인할 수 있다.
 
+## 12월 31일 제출용 코드와 실행 방법
+
+저장소 루트에서 다음 순서로 317번의 시작 조건과 공용 작업을 확인한다. **성능 하락 경로는 가상 자료로 시험했다. 이 경로에서 재생 중 학습을 시작한 실행 기록은 없다.**
+
+| 확인 대상 | 코드 위치와 진입점 |
+|---|---|
+| 정기 요청과 입력 생성 | [재생 자동화](../../infra/srcs/kubernetes/airflow/dags/replay_automation.py)의 `close_day`와 `trigger_training` → [마감 선택](../../mlops/replay_training.py)의 `next_training` → [두 모델 입력 준비](cutoff_inputs.py)의 `prepare_cutoff_request` |
+| 추천 성능 하락 | [판정 기준](targets.json)의 `T-DRIFT-01` → [성능 판정](performance_decline.py)의 `review_performance`. [시작 요청](performance_start.py)의 `prepare_decline_request`가 판정과 입력 검사를 맡는다. `submit_decline_request`를 호출해야 [전용 DAG](../../infra/srcs/kubernetes/airflow/dags/common_model_retraining.py)로 전달한다. |
+| 공용 재학습과 교체 | [공용 DAG](../../mlops/retraining_dag.py)의 `shared_dag` → [모델별 작업](airflow_tasks.py)의 `add_model_tasks`. [판정 함수](steps.py)와 `PublishingWorker`가 담당하는 비교·게시·복구를 흐름도의 작업 ID와 대조한다. |
+
+ML 시험 의존성이 설치된 Python 환경에서 `data-pipeline`을 모듈 검색 경로에 추가한다. PowerShell에서는 첫 줄을 `$env:PYTHONPATH = "data-pipeline" + [IO.Path]::PathSeparator + $env:PYTHONPATH`로 바꾼다.
+
+```sh
+export PYTHONPATH="data-pipeline${PYTHONPATH:+:$PYTHONPATH}"
+python -B -X utf8 -m unittest -v ml.retraining.tests.test_performance_decline ml.retraining.tests.test_performance_start
+```
+
+2026년 12월 28일 로컬 검수에서 [성능 판정](tests/test_performance_decline.py) 22건과 [요청 준비·전달](tests/test_performance_start.py) 17건이 모두 통과했다. 출력의 `Ran 39 tests`와 `OK`를 확인한다. 이 명령은 HTTP 응답을 모의하며 실제 Airflow 실행이나 학습·등록·게시를 하지 않는다. 판정별 시험 결과와 공용 작업 17개의 직접 선행 관계는 [흐름도와 대조표](docs/AUTOMATIC_RETRAINING_FLOW.md)에 정리했다.
+
+## 공용 재학습 연결
+
 저장 모델의 평가가 별도 코드로 완료된 뒤 기존 등록 경로를 이어갈 때는 [저장 추천 평가 결과의 등록 연결](docs/SAVED_RECOMMENDATION_REGISTRATION.md)을 따른다. 원 학습·평가·등록 실행의 코드 증빙을 구분하며 학습·평가를 다시 실행하지 않는다.
 
 두 모델의 교체 기준안과 유지·탈락 대조 검수는 [모델 교체 판정안](MODEL_REPLACEMENT_CRITERIA.md)을 따른다. 미확정 기준은 실행 설정에 적용하지 않으며, 실제 팀 리허설 결과와 구분한다.
