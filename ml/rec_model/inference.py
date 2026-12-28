@@ -77,28 +77,61 @@ def request_team_candidates(state, event, neighbors, weights, *, prior_interest:
     return supplement_team_prior_interest(state, clock, rows, weights, baseline, limit, prior_interest)
 
 
-def _home_exploration_item(items, counts):
-    """Map the optional slot-10 draw back to the model's original product ID."""
-    ordered_ids = tuple(map(str, items))
+def _home_exploration_item(items, counts, pool, state, inputs):
+    """Map slot 10 back to a ranked ID or a separately evidenced new product."""
+    if len(items) < 10 or counts is None or (pool is None and len(items) == 10):
+        return None, None
     try:
         from .exploration import home_exploration_item
 
-        selected = home_exploration_item(ordered_ids, counts, slot=10)
+        extras = {}
+        options = {}
+        if pool is not None:
+            from .candidates.new_products import additions
+
+            extras = additions(pool, state, inputs, items, include_display=True)
+            options['prior_strength'] = pool.prior_strength
+        candidates = [*items, *extras]
+        ordered_ids = tuple(map(str, candidates))
+        selected = home_exploration_item(ordered_ids, counts, slot=10, **options)
+        if type(selected) is str and selected in ordered_ids[9:]:
+            product = candidates[ordered_ids.index(selected, 9)]
+            return product, extras.get(product)
     except Exception:
         # An unavailable optional rule must preserve the personalized ranking.
         import logging
 
         logging.getLogger(__name__).warning('home_exploration_rule_unavailable')
-        return None
-    if type(selected) is str and selected in ordered_ids[9:]:
-        return items[ordered_ids.index(selected, 9)]
-    return None
+    return None, None
+
+
+def _supplement_item(product, supplement):
+    anchor, display = supplement
+    item = {'item_id': product, 'rank': 10,
+            'reason': '최근 관심 상품과 비슷한 신상품',
+            'personalization_sources': ['product_metadata'],
+            'related_product_ids': [anchor], 'is_exploration': True}
+    if display is not None:
+        item.update(category=display.category, brand=display.brand, price=display.price)
+    return item
 
 
 def _has_personal_source(query, product):
     sources = query['sources'][product]
     return ('session_interest' in sources or 'prior_visit_interest' in sources
             or any(row['contribution'] > 0 for row in query['evidence'][product]))
+
+
+def _display_item(query, item, rank, personalized):
+    evidence = sorted({row['item_id'] for row in query['evidence'][item]
+                       if row['contribution'] > 0})
+    sources = set(query['sources'][item]) & {'session_interest', 'prior_visit_interest'}
+    if evidence:
+        sources.add('cf')
+    personal = sorted(sources)
+    return {'item_id': item, 'rank': rank,
+            'reason': item_reason(personal if personalized else query['sources'][item]),
+            'personalization_sources': personal, 'related_product_ids': evidence}
 
 
 def rank_team_request(state, event, relations, *, mode='rules', rec_model_version, ranker_version=None,
@@ -122,6 +155,7 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
     if mode == 'hybrid' and (booster is None or not isinstance(ranker_version, str) or not ranker_version.strip()):
         raise ValueError('Hybrid ranking requires a loaded, versioned ranker')
     validate_serving_limits(state.c)
+    pool = request_inputs.pop('home_new_products', None)
     query = request_team_candidates(state, event, relations, tuple(state.c['request_weights']), **request_inputs)
     if mode == 'hybrid':
         hybrid_replay.attach_context(state, event, query)
@@ -141,37 +175,24 @@ def rank_team_request(state, event, relations, *, mode='rules', rec_model_versio
             # Local comparison only. Do not expose hidden candidates in the API response.
             inspect_display_order(tuple(personal))
     limit = state.c['recommendation_limit']
-    explored = None
-    if personalized_only and limit == 10 and len(items) > 10 and home_exploration_counts is not None:
-        explored = _home_exploration_item(items, home_exploration_counts)
+    explored = supplement = None
+    if personalized_only and limit == 10:
+        explored, supplement = _home_exploration_item(items, home_exploration_counts, pool, state, request_inputs)
     items = items[:limit]
-    if explored is not None:
+    if explored is not None and supplement is None:
         items[9] = explored
     # Materialize sorted explanations only for the displayed products.
-    evidence = {
-        product: sorted({row['item_id'] for row in query['evidence'][product]
-                         if row['contribution'] > 0})
-        for product in items
-    }
-    personalization_sources = {}
-    for product in items:
-        sources = set(query['sources'][product]) & {'session_interest', 'prior_visit_interest'}
-        if evidence[product]:
-            sources.add('cf')
-        personalization_sources[product] = sorted(sources)
     result = {
         'rec_model_version': rec_model_version, 'retriever_version': relations.version,
         'ranker_version': ranker_version if mode == 'hybrid' else None,
         'ranking_mode': ranking_mode,
         'candidate_count': len(query['items']), 'feature_count': query['features'].shape[1],
         'recommendation_basis': 'personalized' if personalized_only else 'ranked',
-        'items': [{'item_id': item, 'rank': rank,
-                   'reason': item_reason(personalization_sources[item] if personalized_only
-                                         else query['sources'][item]),
-                   'personalization_sources': personalization_sources[item],
-                   'related_product_ids': evidence[item]}
+        'items': [_display_item(query, item, rank, personalized_only)
                   for rank, item in enumerate(items, 1)],
     }
-    if explored is not None:
+    if supplement is not None:
+        result['items'][9] = _supplement_item(explored, supplement)
+    elif explored is not None:
         result['items'][9]['is_exploration'] = True
     return result
