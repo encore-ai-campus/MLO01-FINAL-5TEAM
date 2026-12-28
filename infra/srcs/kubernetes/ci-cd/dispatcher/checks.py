@@ -69,6 +69,15 @@ def validate_files(paths):
             subprocess.run(['bash', '-n', '--', path], check=True)
 
 
+def validate_monitoring(client, changed):
+    """Render each affected local ConfigMap once, without running its alert scripts."""
+    directories = {Path(path).parent for path in changed}
+    for name in ('data-alerts', 'purchase'):
+        directory = CI.parent / 'prometheus' / name
+        if directory in directories:
+            subprocess.run([client, 'kustomize', directory], check=True, stdout=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--install-kubectl', action='store_true',
@@ -90,6 +99,8 @@ def main():
             raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
         print(f'kubectl: {client}', flush=True)
         subprocess.run([client, 'version', '--client'], check=True)
+        if 'monitoring' in checks:
+            validate_monitoring(client, changed)
         if 'gitops_revision' in plan:
             python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
             run_suites(checks, gitops=True)

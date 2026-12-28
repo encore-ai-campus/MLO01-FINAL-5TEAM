@@ -167,6 +167,36 @@ class SelectionTests(unittest.TestCase):
         manifest = self.select(K8S + "prometheus/components.yaml")
         self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
 
+    def test_prometheus_alerts_and_purchase_are_check_only(self):
+        files = {
+            "data-alerts": ("components.yaml", "kustomization.yaml", "dispatch.py", "submit.py",
+                            "alert_policy.py", "drift_monitor.py", "quality_summary.py",
+                            "alert-policy.local.json", "local-limits.json", "required_event_checks.txt"),
+            "purchase": ("components.yaml", "kustomization.yaml", "exporter.py"),
+        }
+        for folder, names in files.items():
+            for name in names:
+                with self.subTest(folder=folder, name=name):
+                    result = self.select(K8S + f"prometheus/{folder}/{name}")
+                    self.assertEqual(result["ci"]["checks"], ["monitoring"])
+                    self.assertFalse(result["ci"]["builds"])
+                    self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_monitoring_input_does_not_expand_or_block_web_release(self):
+        web = "web/store/cart.py"
+        result = self.select(web, K8S + "prometheus/data-alerts/dispatch.py",
+                             K8S + "prometheus/purchase/components.yaml")
+        self.assertEqual(result["ci"]["checks"], ["frontend", "monitoring"])
+        self.assertEqual(result["ci"]["builds"], {"frontend": "web"})
+        self.assertEqual(result["cd_candidates"], self.select(web)["cd_candidates"])
+
+    def test_unknown_prometheus_input_still_blocks_release(self):
+        unknown = K8S + "prometheus/purchase/unreviewed.py"
+        result = detector.plan(["web/store/cart.py", unknown], RULES)
+        self.assertEqual(result["unmapped"], [unknown])
+        self.assertTrue(result["review_required"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+
     def test_config_change_does_not_rebuild_service_images(self):
         code = self.select(K8S + 'ci-cd/config/check.py', K8S + 'ci-cd/config/contracts.yaml',
                            K8S + 'ci-cd/argocd/airflow_release.py')

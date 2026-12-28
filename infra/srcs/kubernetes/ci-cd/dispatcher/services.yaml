@@ -299,5 +299,19 @@ checks:
     - web/monitoring/
     - infra/srcs/kubernetes/prometheus/redis_lag.py
     - infra/test/redis_lag_test.py
+    # 독립 모니터링 구성은 CI에서만 검사한다. 새 파일은 검토 후 개별 등록한다.
+    - infra/srcs/kubernetes/prometheus/data-alerts/components.yaml
+    - infra/srcs/kubernetes/prometheus/data-alerts/kustomization.yaml
+    - infra/srcs/kubernetes/prometheus/data-alerts/alert-policy.local.json
+    - infra/srcs/kubernetes/prometheus/data-alerts/alert_policy.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/dispatch.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/drift_monitor.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/local-limits.json
+    - infra/srcs/kubernetes/prometheus/data-alerts/quality_summary.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/required_event_checks.txt
+    - infra/srcs/kubernetes/prometheus/data-alerts/submit.py
+    - infra/srcs/kubernetes/prometheus/purchase/components.yaml
+    - infra/srcs/kubernetes/prometheus/purchase/kustomization.yaml
+    - infra/srcs/kubernetes/prometheus/purchase/exporter.py
   ansible: [infra/srcs/ansible/]
   infrastructure: [infra/srcs/terraform/, infra/srcs/vm/, infra/srcs/support/nextcloud/, infra/srcs/support/rustfs/]

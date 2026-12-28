@@ -19,8 +19,7 @@ py=.venv-storefront/bin/python
     store.test_recommendations.ReplayClockSnapshotTests \
     store.test_backend_repairs.RepairBoundariesTests \
     store.test_screen_events.ScreenViewTests store.test_screen_feedback.ScreenFeedbackTests \
-    store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests \
-    store.test_screen_reflection
+    store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests
 
 case "${CI_REDIS_POD_UID:-}" in
     ''|*[!a-f0-9-]*) echo 'Expected a disposable Redis pod UID' >&2; exit 1 ;;
@@ -48,7 +47,7 @@ for attempt in range(30):
 PY
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests \
-    store.test_accounts store.test_catalog_cache \
+    store.test_accounts store.test_catalog_cache store.test_screen_reflection \
     store.test_backend_repairs.CatalogCacheRepairTests store.test_backend_repairs.CartDatabaseRepairTests \
     store.test_product_display.ProductDisplayDatabaseTests store.test_product_display.DetailRecommendationProxyTests \
     store.test_purchase_policy.PurchasePostgresIdempotencyTests store.test_projection_lock.ProjectionLockTests \

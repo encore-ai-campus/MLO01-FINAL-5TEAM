@@ -68,6 +68,29 @@ class PlanTools(unittest.TestCase):
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
 
+    def test_coupon_tests_run_once_after_postgres_is_ready(self):
+        script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
+        before, database = script.split('export POSTGRES_PORT=5432')
+        suite = 'store.test_screen_reflection'
+        self.assertEqual(before.count(suite), 0)
+        self.assertEqual(database.split().count(suite), 1)
+        self.assertLess(database.index('psycopg.connect('), database.index('manage.py test'))
+        self.assertLess(database.index('manage.py test'), database.index(suite))
+
+    def test_monitoring_renders_only_changed_configmap_inputs(self):
+        prefix = 'infra/srcs/kubernetes/prometheus/'
+        paths = [prefix + 'data-alerts/' + name for name in ('local-limits.json', 'dispatch.py')]
+        plan = detect_changes.plan(paths, detect_changes.load_rules())
+        with patch.object(sys, 'argv', ['checks.py']), patch('checks.validate_files'), \
+                patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value='kubectl'), \
+                patch('checks.subprocess.run') as run, patch('checks.run_suites'):
+            checks.main()
+        renders = [call for call in run.call_args_list if 'kustomize' in call.args[0]]
+        self.assertEqual(len(renders), 1)
+        self.assertEqual(Path(renders[0].args[0][-1]), Path(prefix + 'data-alerts'))
+        self.assertTrue(renders[0].kwargs['check'])
+
     def test_web_api_disposable_redis_is_pod_local(self):
         for service, agent, suites in (
             ('frontend', 'web-agent.yaml', ('PurchaseRetryRepairTests', 'RestoreAtomicRedisTests',
