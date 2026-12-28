@@ -75,8 +75,8 @@ class LiveDecisionTest(unittest.TestCase):
         config = next(v for v in self.pod["volumes"] if v["name"] == "resources")
         self.assertEqual(config["configMap"]["name"], self.config["metadata"]["name"])
         executor = yaml.safe_load(self.config["data"]["decision-executor.yaml"])["spec"]
-        self.assertEqual(self.config["metadata"]["name"], "live-decision-resources-216-k04-v1")
-        for pod, node in ((self.pod, "k8s-02"), (executor, "k8s-04")):
+        self.assertEqual(self.config["metadata"]["name"], "live-decision-resources-216-k03-v1")
+        for pod, node in ((self.pod, "k8s-02"), (executor, "k8s-03")):
             self.assertEqual(pod["nodeSelector"]["kubernetes.io/hostname"], node)
             manager = next(v for v in pod["volumes"] if v["name"] == "live-manager")
             self.assertEqual(manager["configMap"]["name"], "live-cp-81e6d0ad1c")

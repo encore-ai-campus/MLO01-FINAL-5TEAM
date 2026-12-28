@@ -15,6 +15,7 @@ Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, De
 | 항목 | 실시간 판정 설정 |
 |---|---|
 | 입력 | `--live-action-clock`, 트리거 100ms, 최대 1,000건, 상태 파티션 2개 |
+| 배치 | 드라이버 `k8s-02`, 실행기 `k8s-03`. 변경 불가 ConfigMap `live-decision-resources-216-k03-v1`을 참조합니다. |
 | CPU 요청 | 드라이버 1코어, 실행기 1개에 2코어 |
 | Spark | wholeStage 비활성화, factoryMode `NO_CODEGEN`, locality.wait 0s |
 | RustFS | S3A keepalive 활성화, 연결 시작 제한 2s, idle 180s, TTL 900s |
