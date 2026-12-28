@@ -404,13 +404,46 @@ test("HTTPS 공용 잠금에서 다른 탭은 송신 중 채번하고 ACK 삭제
   first.close(); second.close();
 });
 
+test("다른 탭의 로그인 직후 홈 초기화 전 재시도도 원래 로그인 범위로만 보낸다", async () => {
+  const headers = [];
+  const app = sharedBrowser((_event, attempt, _url, _tab, options) => {
+    headers.push([options.headers["X-CSRFToken"], options.headers["X-Login-Scope"]]);
+    return attempt === 1 ? failedResponse(503) : failedResponse(403, { code: "login_scope_mismatch" });
+  });
+  const tab = app.page({ screen: "detail", dataset: { authState: "auth", loginScope: "first" } });
+  let csrf = "first-csrf";
+  Object.defineProperty(tab.document, "cookie", {
+    get: () => "web_session_id=" + app.session.slice(4) + "; local_cart_csrf=" + csrf,
+  });
+  await until(() => app.calls.length === 1 && [...tab.timers.values()].some(t => t.delay === 1000));
+  csrf = "second-csrf";
+  tab.runTimers(1000);
+  await until(() => !tab.window.Deskroom.queueScopeCurrent());
+  assert.deepEqual(headers, [["first-csrf", "first"], ["second-csrf", "first"]]);
+  assert.deepEqual(app.calls[0].body, app.calls[1].body);
+  const fresh = app.page({ screen: "home", dataset: { authState: "auth", loginScope: "second" } });
+  await fresh.window.Deskroom.queueScopeReady;
+  tab.runTimers(1000);
+  await setImmediate();
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.state()?.pending?.length ?? 0, 0);
+  tab.close();
+  fresh.close();
+});
+
 test("실행·로그아웃 정리와 로그인·시계 장애 보존을 ACK·추천 캐시까지 구분한다", async t => {
   const cases = [
-    { name: "로그아웃", beforeAuth: "auth", authState: "anon", reset: true },
+    { name: "비로그인 전환 시 처리 허용 여부 불명", beforeAuth: "auth", authState: "anon", reset: true },
+    { name: "계정 사용 중지", beforeAuth: "auth", authState: "anon", analysisDisabled: "true", reset: true },
+    { name: "만료와 재생 실행 변경", beforeAuth: "auth", authState: "anon", analysisDisabled: "false",
+      replayRunId: "new-run", reset: true },
     { name: "다른 재생 실행", replayRunId: "new-run", reset: true },
     { name: "재생 종료", replayStatus: "no_replay", replayRunId: "", reset: true },
     { name: "일 배치 중 실행 변경", replayStatus: "waiting_daily_batch", replayRunId: "new-run", reset: true },
-    { name: "비로그인에서 로그인", authState: "auth" },
+    { name: "비로그인에서 로그인", authState: "auth", loginScope: "first" },
+    { name: "같은 로그인 유지", beforeAuth: "auth", beforeScope: "first", authState: "auth", loginScope: "first" },
+    { name: "로그인 세션 교체", beforeAuth: "auth", beforeScope: "first", authState: "auth",
+      loginScope: "second", analysisDisabled: "false", reset: true, resume: true },
     { name: "시계 조회 장애", replayStatus: "clock_unavailable", replayRunId: "" },
     { name: "시계 속성 누락", replayStatus: "", replayRunId: "" },
     { name: "같은 실행 일시정지", replayStatus: "operator_paused" },
@@ -421,7 +454,7 @@ test("실행·로그아웃 정리와 로그인·시계 장애 보존을 ACK·추
       const app = sharedBrowser(() => new Promise(() => {}));
       const generation = randomUUID();
       app.localStorage.setItem("deskroom.scope.v1", JSON.stringify({ session: app.session,
-        auth_state: scenario.beforeAuth ?? "anon", replay_status: "replaying", replay_run_id: "test-run", generation,
+        auth_state: scenario.beforeAuth ?? "anon", login_scope: scenario.beforeScope, replay_status: "replaying", replay_run_id: "test-run", generation,
         scope_observed_at: "2026-12-07T09:00:00.000000Z" }));
       const body = { event_id: "web:" + randomUUID(), sequence: 2, product_id: "1003461", raw_session_id: app.session };
       const lastAck = ack({ ...body, sequence: 1, event_id: "web:" + randomUUID() }, 10);
@@ -434,13 +467,17 @@ test("실행·로그아웃 정리와 로그인·시계 장애 보존을 ACK·추
         tabStorage.setItem(prefix + app.session, JSON.stringify({ scope_generation: generation, pending: [] }));
       }
       tabStorage.setItem("deskroom.cart.requests.v1", JSON.stringify({ pending: { [randomUUID()]: "1003461" }, scope_generation: generation }));
-      const dataset = Object.fromEntries(["authState", "replayStatus", "replayRunId"]
+      const dataset = Object.fromEntries(["authState", "loginScope", "analysisDisabled", "replayStatus", "replayRunId"]
         .filter(name => scenario[name] !== undefined).map(name => [name, scenario[name]]));
       const tab = app.page({ dataset, sessionStorage: tabStorage });
       await tab.window.Deskroom.queueScopeReady;
       await setImmediate();
       if (scenario.reset) {
-        assert.equal(app.state(), null);
+        if (scenario.resume) {
+          assert.deepEqual(app.state().pending, []);
+          assert.deepEqual(app.state().lastAck, lastAck);
+          assert.equal(app.scope().login_scope, scenario.loginScope);
+        } else assert.equal(app.state(), null);
         assert.equal(app.calls.length, 0);
         assert.notEqual(app.scope().generation, generation);
         for (const prefix of related) {
@@ -1194,7 +1231,7 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
       body: { dataset: { screen: "home", session, context: "ctx", viewUrl: "/api/behavior/view/",
         reflectionUrl: "/api/screen/reflection/", couponUrl: "/api/screen/coupon/",
         pollIntervalMs: "300", pollTimeoutMs: "10000", replayStatus: "replaying", replayRunId: "test-run",
-        authState: "anon", scopeObservedAt: "2026-12-07T09:00:00.000100Z" } },
+        authState: "anon", analysisDisabled: "false", scopeObservedAt: "2026-12-07T09:00:00.000100Z" } },
       getElementById: id => ({ "recommendation-shelf": shelf, "popular-shelf": popularShelf, "coupon-banner": banner }[id] ?? null),
       createElement: makeEl, querySelector: () => ({ value: "test-csrf" }), addEventListener() {}, removeEventListener() {},
     };
@@ -1238,6 +1275,55 @@ test("행동 거절·만료 뒤에도 다음 화면은 10초 타임아웃 없이
     return { banner, shelf, shelfItems, popularShelf, popularItems, timers, measurements,
       close: () => windowObj.Deskroom.screenRecommendations.close() };
   }
+
+  await t.test("로그인 세션 만료 후 새로고침은 같은 방문의 확인 위치만 이어서 개인화 추천을 요청한다", async () => {
+    const app = sharedBrowser(event => ack(event, 45));
+    const detail = app.page({ screen: "detail", dataset: { authState: "auth" } });
+    await until(() => app.state()?.lastAck?.sequence === 1);
+    const old = app.scope().generation;
+    const key = "deskroom.recommendations.v3." + app.session;
+    app.localStorage.setItem(key, JSON.stringify({ scope_generation: old, cards: ["previous"] }));
+    const state = app.state();
+    state.pending = [{ queuedAt: Date.now(), body: { sequence: ++state.sequence } }];
+    app.localStorage.setItem(app.key, JSON.stringify(state));
+    detail.close();
+    const calls = [];
+    const home = await openHomeWithStorage(app.localStorage, calls);
+    await until(() => calls.some(call => call.url === "/api/screen/reflection/"));
+    const reflection = calls.find(call => call.url === "/api/screen/reflection/");
+    assert.deepEqual(JSON.parse(reflection.headers["X-Action-Checkpoint"]), {
+      pending: false, last_action_position: { run_id: "test-run", partition: 0, offset: 45 },
+    });
+    await until(() => home.shelfItems.children.length === 1);
+    const personal = calls.find(call => call.url === "/api/recommendations/" && !call.headers["X-Recommendation-Purpose"]);
+    assert.ok(personal);
+    assert.notEqual(personal.headers["X-Recommendation-Mode"], "popular");
+    assert.notEqual(app.scope().generation, old);
+    assert.deepEqual(app.state().pending, []);
+    const refreshed = JSON.parse(app.localStorage.getItem(key));
+    assert.equal(refreshed.meta.request_id, "r1");
+    assert.deepEqual(refreshed.cards.map(card => card.id), ["1001"]);
+    home.close();
+  });
+
+  await t.test("만료 전 늦게 확인된 행동의 위치와 순번은 섞지 않는다", async () => {
+    const app = sharedBrowser(() => new Promise(() => {}));
+    const generation = randomUUID();
+    app.localStorage.setItem("deskroom.scope.v1", JSON.stringify({ session: app.session, auth_state: "auth",
+      replay_status: "replaying", replay_run_id: "test-run", generation, scope_observed_at: "2026-12-07T09:00:00.000000Z" }));
+    const last = ack({ sequence: 2, event_id: "web:" + randomUUID() }, 44);
+    const late = ack({ sequence: 1, event_id: "web:" + randomUUID() }, 45);
+    app.localStorage.setItem(app.key, JSON.stringify({ scope_generation: generation, sequence: 2,
+      pending: [], lastAck: last, recentAcks: [last, late] }));
+    const calls = [];
+    const home = await openHomeWithStorage(app.localStorage, calls);
+    await until(() => calls.some(call => call.url === "/api/screen/reflection/"));
+    const reflection = calls.find(call => call.url === "/api/screen/reflection/");
+    assert.equal(JSON.parse(reflection.headers["X-Action-Checkpoint"]).last_action_position.offset, 45);
+    assert.deepEqual(app.state().lastAck, last);
+    assert.deepEqual(app.state().recentAcks, [late]);
+    home.close();
+  });
 
   for (const cause of ["rejected-after-ack", "expired-after-ack"]) await t.test(cause, async () => {
     const app = sharedBrowser((body, attempt) => {
@@ -1767,4 +1853,32 @@ test("CSRF 갱신 중 세션이 바뀌면 옛 행동을 재전송하지 않는�
     assert.equal(app.state().pending.length, 1);
     assert.equal(app.state().rejected, 0);
   } finally { tab.close(); }
+});
+
+test("분석 제외 계정은 상세 조회·담기 행동을 보내지 않고 장바구니만 저장한다", async () => {
+  const app = sharedBrowser(body => ({event_id: body.event_id, replayed: false, cart: {revision: 1}}));
+  const page = app.page({screen: "detail", dataset: {
+    authState: "auth", analysisDisabled: "true", cartBehaviorUrl: "/api/behavior/cart/",
+  }});
+  try {
+    const saved = await page.behavior.addCart({event_id: randomUUID(), product_id: "1003461"}, true);
+    assert.equal(saved.cart.revision, 1);
+    assert.equal((await page.behavior.queueState()).pending, 0);
+    assert.deepEqual(app.calls.map(row => row.url), ["/api/cart/add/"]);
+  } finally {
+    page.close();
+  }
+});
+
+test("로그인 상태를 확인할 수 없는 화면은 이전 로그인 대기열을 초기화하지 않는다", async () => {
+  const app = sharedBrowser(ack);
+  const signedIn = app.page({dataset: {authState: "auth"}});
+  await signedIn.window.Deskroom.queueScopeReady;
+  const before = app.scope();
+  signedIn.close();
+  const outage = app.page({dataset: {authState: undefined, analysisDisabled: "true"}});
+  await outage.window.Deskroom.queueScopeReady;
+  assert.equal(app.scope().generation, before.generation);
+  assert.equal(app.scope().auth_state, "auth");
+  outage.close();
 });

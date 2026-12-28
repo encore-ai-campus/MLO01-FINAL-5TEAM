@@ -18,6 +18,7 @@ from ml.conversion_model.tests.test_october_training import fixture
 from ml.retraining.conversion_trial import execute, snapshot_hashes
 from ml.retraining.steps import load_targets
 from ml.retraining.tests.test_steps import quality, request
+from ml.tests.cli_workspace import cli_workspace
 
 
 @unittest.skipUnless(pa, "Team truth preflight runs in the Parquet worker")
@@ -115,7 +116,9 @@ class ConversionTruthInputTest(unittest.TestCase):
         completed = subprocess.run(
             [sys.executable, "-B", "-m", "ml.retraining.conversion_trial", "--spec", str(spec_path),
              "--snapshot", str(self.folder), "--samples", str(self.samples), "--team-labels", str(self.labels),
-             "--confirmations", str(self.times), "--check-inputs"], capture_output=True, text=True, check=True)
+             "--confirmations", str(self.times), "--check-inputs"],
+            capture_output=True, text=True, **cli_workspace(spec_path.parent))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(json.loads(completed.stdout), self.check())
 
     def test_changed_confirmation_or_wrong_replay_cannot_use_the_frozen_export(self):

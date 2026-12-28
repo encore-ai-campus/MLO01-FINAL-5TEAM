@@ -13,9 +13,11 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET
 from redis.exceptions import RedisError
 
+from .accounts import realtime_allowed
 from .catalog_history import (
     CatalogClockUnavailable, cards_for_product_ids, catalog_categories, catalog_page, catalog_time, history_order_columns,
 )
+from . import coupon_wallet
 from .recommendations import recommendation_screen_token
 from .product_display import (
     active_department, category_departments, category_display, category_icon, category_title, product_display_names,
@@ -94,6 +96,10 @@ def base_context(request, screen, product=None, *, departments=()):
         "replay_run_id": clock.run_id if clock is not None else None,
         "scope_observed_at": getattr(clock, "scope_observed_at", None),
         "auth_state": "auth" if user is not None and user.is_authenticated else "anon",
+        # Separate browser queues across logins without exposing the cookie or account ID.
+        "login_scope": getattr(user, "login_scope", ""),
+        "analysis_disabled": not realtime_allowed(request),
+        "login_unavailable": getattr(user, "is_unavailable", False),
         "purchase_timeout_ms": settings.PURCHASE_TIMEOUT_MS,
     }
 
@@ -235,7 +241,16 @@ def detail(request, at, product_id):
 
 @screen_view("cart")
 def cart(request, at):
-    return render(request, "store_cart.html", store_context(request, "cart", at))
+    context = store_context(request, "cart", at)
+    clock = getattr(request, "_store_replay_clock", None)
+    if clock and "at" not in request.GET and not context.get("cart_unavailable"):
+        owner = coupon_wallet.owner_key(request, context["raw_session_id"])
+        grant = coupon_wallet.active(owner, clock.run_id, clock.at)
+        if grant:
+            context["wallet_coupon"] = grant
+            reduction = coupon_wallet.discount(context["cart_total"], grant.percent)
+            context["shipping"]["final_total"] = round(context["shipping"]["final_total"] - float(reduction), 6)
+    return render(request, "store_cart.html", context)
 
 
 @require_GET
@@ -276,4 +291,9 @@ def complete(request, checkout_id):
         departments = []
     context = base_context(request, "complete", departments=departments)
     context["receipt"] = receipt
+    if receipt["items"]:
+        ids = [int(item["product_id"]) for item in receipt["items"]]
+        context["recommendation_context"] = recommendation_screen_token(
+            request, guest, "detail", {"id": str(ids[0]), "receipt_ids": ids},
+        )
     return render(request, "store_complete.html", context)

@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+
+# Keep hashed revisions while old pods and ReplicaSets can still refer to them.
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+
+configMapGenerator:
+  - name: cloudflared-envoy
+    files:
+      - config/envoy.yaml

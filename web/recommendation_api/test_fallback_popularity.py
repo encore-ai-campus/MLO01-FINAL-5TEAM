@@ -1,9 +1,12 @@
 """Regression coverage for the memory-only recommendation fallback (stdlib only)."""
+import asyncio
 import json
 import unittest
 from hashlib import sha256
+from unittest.mock import AsyncMock, Mock
 
 from fallback_popularity import FallbackPopularity
+from serving_tasks import FallbackRefresh
 
 
 def row(product, rank, category="phones"):
@@ -186,3 +189,158 @@ class FallbackPopularityTests(unittest.TestCase):
         other = self.cache.recommend("other", category_key="other", limit=5)
         self.assertTrue(other["items"])
         self.assertIsNone(other["items"][0]["category_code"])
+
+
+class DayCloseTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cache = FallbackPopularity.from_image()
+        self.base = self.version()
+        self.objects = {}
+        self.manifest = {"replay_run_id": "run-a", "versions": [], "days": {}}
+        self.store = AsyncMock()
+        self.read = Mock(side_effect=self.objects.__getitem__)
+        self.refresh = FallbackRefresh(self.cache, self.read, day_close_store=self.store)
+
+    def version(self):
+        return self.cache.recommend("r")["rec_model_version"]
+
+    def publish(self, day, revision=1):
+        run = self.manifest["replay_run_id"]
+        cutoff = f"2019-11-{day:02}T00:00:00Z"
+        version = f"pop-201911{day:02}T000000Z-r{revision}"
+        key = f"fallback/{run}/{version}/popular.json"
+        raw = json.dumps(dict(format_version=2, window_days=7, replay_run_id=run, list_version=version,
+                              generated_at=cutoff, data_cutoff_at=cutoff, publish_request_id="daily",
+                              overall=[row(day, 1)], by_category={})).encode()
+        digest = sha256(raw).hexdigest()
+        self.objects[key] = raw
+        self.objects[key + ".sha256"] = digest.encode()
+        self.manifest["versions"].append(dict(data_cutoff_at=cutoff, list_version=version, sha256=digest, key=key))
+        self.manifest["days"][f"2019-11-{day-1:02}"] = {"fallback_sha256": digest}
+        self.store.get.return_value = json.dumps(self.manifest)
+        return version, key
+
+    async def test_day_close_reads_only_selected_list_and_checksum_from_object_storage(self):
+        self.publish(2)
+        selected, key = self.publish(3, 10)
+        future, _ = self.publish(4)
+        self.refresh.observe("run-a", "2019-11-03T00:00:00Z", "replay")
+        self.assertTrue(await self.refresh._refresh(*self.refresh.context))
+        self.store.get.assert_awaited_once_with("rec:day-close:run-a:manifest")
+        self.assertEqual(self.version(), selected)
+        self.assertTrue(await self.refresh._refresh(*self.refresh.context))
+        self.assertEqual([args.args[0] for args in self.read.call_args_list], [key + ".sha256", key])
+        self.refresh.observe(None, None, "live")
+        self.assertTrue(await self.refresh._refresh(*self.refresh.context))
+        self.assertEqual(self.version(), future)
+
+    async def test_day_close_requires_receipt_and_unique_cutoff_before_reading_objects(self):
+        args = ("run-a", "2019-11-03T00:00:00Z", False)
+        first, _ = self.publish(2)
+        self.assertTrue(await self.refresh._refresh(*args))
+        self.read.reset_mock()
+        latest, _ = self.publish(3)
+        valid = self.store.get.return_value
+        missing = json.loads(valid)
+        del missing["days"]
+        repeated = json.loads(valid)
+        repeated["versions"].append(repeated["versions"][-1])
+        self.publish(3, 2)  # The highest revision matches the receipt but the cutoff is ambiguous.
+        for defect, broken in (("missing days", missing), ("missing receipt", {**missing, "days": {}}),
+                               ("duplicate entry", repeated), ("duplicate cutoff", self.manifest)):
+            with self.subTest(defect=defect):
+                self.store.get.return_value = json.dumps(broken)
+                self.assertFalse(await self.refresh._refresh(*args))
+                self.assertEqual(self.version(), first)
+                self.read.assert_not_called()
+        self.store.get.return_value = valid
+        self.assertTrue(await self.refresh._refresh(*args))
+        self.assertEqual(self.version(), latest)
+
+    async def test_live_publisher_is_checked_before_poll_and_after_late_replay_refresh(self):
+        refresh = FallbackRefresh(self.cache, self.read, live_publisher="run-b", day_close_store=self.store)
+        replay_at = "2019-11-03T00:00:00Z"
+        refresh.observe("run-a", replay_at, "replay")
+        first, _ = self.publish(2)
+        self.assertTrue(await refresh._refresh(*refresh.context))
+        self.assertEqual(self.version(), first)
+        late, _ = self.publish(3)
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def delayed_get(key):
+            started.set()
+            await finish.wait()
+            return self.store.get.return_value
+
+        self.store.get.side_effect = delayed_get
+        pending = asyncio.create_task(refresh._refresh(*refresh.context))
+        await asyncio.wait_for(started.wait(), 2)
+        try:
+            refresh.observe(None, None, "live")
+            self.assertEqual(self.version(), self.base)
+        finally:
+            finish.set()
+            await pending
+        self.assertEqual(self.cache.snapshot_for("run-a", replay_at).version, late)
+        self.assertEqual(self.version(), self.base)
+        self.store.get.side_effect = None
+        self.store.get.return_value = None
+        self.assertFalse(await refresh._refresh(*refresh.context))
+        self.store.get.assert_awaited_with("rec:day-close:run-b:manifest")
+        self.assertEqual(self.version(), self.base)
+        self.manifest = {"replay_run_id": "run-b", "versions": [], "days": {}}
+        live, _ = self.publish(4)
+        self.assertTrue(await refresh._refresh(*refresh.context))
+        self.assertEqual(self.version(), live)
+        self.store.get.return_value = None
+        self.assertFalse(await refresh._refresh(*refresh.context))
+        self.assertEqual(self.version(), live)
+
+    async def test_failed_day_close_does_not_adopt_stale_s3_manifest_or_overwrite_good_list(self):
+        stale, _ = self.publish(2)
+        old = self.store.get.return_value
+        self.objects["fallback/run-a/manifest.json"] = old.encode()
+        args = ("run-a", "2019-11-05T00:00:00Z", False)
+        self.store.get.return_value = None
+        self.assertFalse(await self.refresh._refresh(*args))
+        self.assertEqual(self.version(), self.base)
+        good, _ = self.publish(3)
+        self.assertTrue(await self.refresh._refresh(*args))
+        self.assertNotEqual(good, stale)
+        self.read.reset_mock()
+        self.publish(4)
+        self.manifest["days"]["2019-11-03"]["fallback_sha256"] = "0" * 64
+        for broken in (None, "invalid", old, json.dumps(self.manifest),
+                       json.dumps({**self.manifest, "replay_run_id": "other"})):
+            self.store.get.return_value = broken
+            self.assertFalse(await self.refresh._refresh(*args))
+            self.assertEqual(self.version(), good)
+        self.read.assert_not_called()
+
+    async def test_no_replay_after_run_change_cannot_reuse_another_runs_publication(self):
+        version, _ = self.publish(2)
+        self.assertTrue(await self.refresh._refresh("run-a", "2019-11-02T12:00:00Z", False))
+        self.assertEqual(self.version(), version)
+        self.store.get.return_value = None
+        self.refresh.observe("run-b", "2019-11-02T12:00:00Z", "replay")
+        self.assertFalse(await self.refresh._refresh(*self.refresh.context))
+        self.refresh.observe(None, None, "live")
+        self.assertFalse(await self.refresh._refresh(*self.refresh.context))
+        self.assertEqual(self.version(), self.base)
+
+    async def test_daemon_retries_after_redis_error_and_rejects_invalid_run_before_read(self):
+        version, _ = self.publish(2)
+        self.store.get.side_effect = [TimeoutError(), self.store.get.return_value]
+        self.refresh.interval = 0.02
+        self.refresh.observe("bad:key", "2019-11-03T00:00:00Z", "replay")
+        self.assertIsNone(self.refresh.context)
+        self.refresh.observe("run-a", "2019-11-03T00:00:00Z", "replay")
+        with self.assertLogs("uvicorn.error", level="WARNING") as logs:
+            self.refresh.start()
+            try:
+                async with asyncio.timeout(3):
+                    while self.version() != version:
+                        await asyncio.sleep(0.005)
+            finally:
+                await self.refresh.close()
+        self.assertIn("TimeoutError", logs.output[0])

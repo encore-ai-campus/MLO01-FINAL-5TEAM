@@ -64,6 +64,12 @@ data:
       scrape_interval: 15s
     rule_files:
       - /etc/prometheus/workload-rules.yml
+      - /etc/prometheus/conversion-request-alerts.yml
+      - /etc/prometheus/purchase-alerts.yml
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ['obs273-alertmanager.kube-system.svc:9093']
     scrape_configs:
       - job_name: onprem-vm
         params:
@@ -79,19 +85,26 @@ data:
             labels: {service: kubernetes-nodes, host: k8s-03}
           - targets: ['192.168.0.232:9100']
             labels: {service: kubernetes-nodes, host: k8s-04}
-          - targets: ['192.168.0.233:9100']
+          - &redis
+            targets: ['192.168.0.233:9100']
             labels: {service: redis, host: redis}
-          - targets: ['192.168.0.234:9100']
+          - &postgresql-01
+            targets: ['192.168.0.234:9100']
             labels: {service: postgresql, host: postgresql-01}
-          - targets: ['192.168.0.235:9100']
+          - &postgresql-02
+            targets: ['192.168.0.235:9100']
             labels: {service: postgresql, host: postgresql-02}
-          - targets: ['192.168.0.236:9100']
+          - &postgresql-03
+            targets: ['192.168.0.236:9100']
             labels: {service: postgresql, host: postgresql-03}
-          - targets: ['192.168.0.237:9100']
+          - &kafka-01
+            targets: ['192.168.0.237:9100']
             labels: {service: kafka, host: kafka-01}
-          - targets: ['192.168.0.238:9100']
+          - &kafka-02
+            targets: ['192.168.0.238:9100']
             labels: {service: kafka, host: kafka-02}
-          - targets: ['192.168.0.239:9100']
+          - &kafka-03
+            targets: ['192.168.0.239:9100']
             labels: {service: kafka, host: kafka-03}
         metric_relabel_configs:
           - source_labels: [__name__]
@@ -140,6 +153,160 @@ data:
           - source_labels: [__name__, memtype]
             regex: 'namedprocess_namegroup_(cpu_seconds_total|num_procs);|namedprocess_namegroup_memory_bytes;resident'
             action: keep
+      - job_name: rec-api
+        dns_sd_configs:
+          - names: [obs225-api.default.svc.cluster.local]
+            type: A
+            port: 8000
+            refresh_interval: 15s
+        relabel_configs:
+          - target_label: workload
+            replacement: backend
+      - job_name: rec-conversion-worker
+        dns_sd_configs:
+          - names: [obs225-worker.default.svc.cluster.local]
+            type: A
+            port: 9108
+            refresh_interval: 15s
+        relabel_configs:
+          - target_label: workload
+            replacement: conversion-request-worker
+      - job_name: rec-redis-apply
+        dns_sd_configs:
+          - names: [obs225-redis.default.svc.cluster.local]
+            type: A
+            port: 9110
+            refresh_interval: 15s
+        relabel_configs:
+          - target_label: workload
+            replacement: redis-consumer
+      - job_name: rec-redis-lag
+        static_configs:
+          - targets: ['obs273-redis-lag.default.svc:9111']
+      - job_name: obs273-alertmanager
+        static_configs:
+          - targets: ['obs273-alertmanager.kube-system.svc:9093']
+      - job_name: onprem-storage-services
+        params:
+          collect[]: [textfile]
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: 'team5_vm_service_(restarts_since_boot|automatic_restarts|restart_.*)|team5_pg_(client_connections|max_connections|in_recovery|sample_success|sample_timestamp_seconds)'
+            action: keep
+        static_configs:
+          - *redis
+          - *postgresql-01
+          - *postgresql-02
+          - *postgresql-03
+          - *kafka-01
+          - *kafka-02
+          - *kafka-03
+      # Historical #242 replay window. Keep this separate from live model scores.
+      - job_name: purchase-performance
+        scrape_interval: 15s
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['purchase-exporter.default.svc:9112']
+            labels: {scope: shared-test}
+  conversion-request-alerts.yml: |
+    groups:
+      - name: rec_conversion_request
+        rules:
+          - alert: rec_conversion_request_failed
+            expr: >-
+              max_over_time(rec_conversion_request_last_failure_timestamp_seconds[5m]) > 0
+              and (time() - max_over_time(rec_conversion_request_last_failure_timestamp_seconds[5m])) < 300
+            labels:
+              severity: warning
+              issue: '198'
+            annotations:
+              measurement: >-
+                마지막 형식 오류 {{ ($value | toTime).UTC.Format "01-02 15:04:05" }} UTC
+              threshold: '최근 5분 내 오류 1건 이상'
+              summary: '필수 식별 값 또는 요청 형식 오류가 발생했습니다.'
+              description: '최근 5분 이내 실패 요청 토픽에 저장된 요청이 있습니다. 해당 처리 작업의 실패 사유를 확인하십시오.'
+          - alert: rec_conversion_input_conflict
+            expr: >-
+              max_over_time(rec_conversion_request_last_input_conflict_timestamp_seconds[5m]) > 0
+              and (time() - max_over_time(rec_conversion_request_last_input_conflict_timestamp_seconds[5m])) < 300
+            labels:
+              severity: warning
+              issue: '198'
+            annotations:
+              measurement: >-
+                마지막 입력 충돌 {{ ($value | toTime).UTC.Format "01-02 15:04:05" }} UTC
+              threshold: '최근 5분 내 충돌 1건 이상'
+              summary: '같은 예측 요청의 내용이 서로 다릅니다.'
+              description: '최근 5분간 같은 예측 요청의 내용 충돌이 발생했습니다. 저장된 예측을 유지합니다. 입력 생성 경로를 확인하십시오.'
+          - alert: rec_conversion_request_lag_high
+            expr: sum(rec_conversion_request_lag) > 100
+            for: 2m
+            labels:
+              severity: warning
+              issue: '225'
+            annotations:
+              measurement: >-
+                {{ printf "%.0f" $value }}건 대기{{ if not (query "min(rec_conversion_request_lag_available) == 1") }} (측정 불완전){{ end }}
+              threshold: '100건 초과 · 2분 지속'
+              summary: '예측 요청 처리 작업의 소비 밀림이 누적되고 있습니다.'
+              description: '전체 파티션의 소비 밀림 합계가 2분 이상 100건을 넘었습니다. 예측 요청 처리 작업과 구매 전환 예측 API의 처리 속도를 확인하십시오.'
+          - alert: rec_conversion_request_lag_unavailable
+            expr: min(rec_conversion_request_lag_available) == 0
+            for: 2m
+            labels:
+              severity: warning
+              issue: '225'
+            annotations:
+              measurement: >-
+                수집 가능 최솟값 {{ printf "%.0f" $value }}{{ with query "count(count by (partition) (rec_conversion_request_lag_available == 0))" }} · {{ printf "%.0f" (first . | value) }}개 파티션 측정 불가{{ end }}
+              threshold: '측정 불가(0) 파티션 1개 이상 · 2분 지속'
+              summary: '예측 요청 처리 작업의 소비 밀림을 측정할 수 없습니다.'
+              description: '최소 한 개 파티션의 Kafka 끝 위치 조회가 2분 이상 실패했습니다. 브로커 연결 상태와 예측 요청 처리 작업 로그를 확인하십시오.'
+          - alert: rec_conversion_request_partition_stalled
+            expr: >-
+              (rec_conversion_request_oldest_pending_seconds > 60)
+              or (rec_conversion_request_lag > 0 and changes(rec_conversion_request_committed_offset[3m]) == 0)
+            for: 1m
+            labels:
+              severity: warning
+              issue: '225'
+            annotations:
+              measurement: >-
+                {{- $sel := printf "job=%q,instance=%q,partition=%q" $labels.job $labels.instance $labels.partition -}}
+                {{- with query (printf "rec_conversion_request_oldest_pending_seconds{%s} > 60" $sel) -}}
+                최장 대기 {{ printf "%.2f" (first . | value) }}초
+                {{- else with query (printf "rec_conversion_request_lag{%s} > 0 and changes(rec_conversion_request_committed_offset{%s}[3m]) == 0" $sel $sel) -}}
+                밀림 {{ printf "%.0f" (first . | value) }}건 · 3분간 커밋 변경 0회
+                {{- else -}}측정값 미확인{{- end -}}
+              threshold: '대기 60초 초과 또는 밀림이 있고 3분간 커밋 불변 · 1분 지속'
+              summary: '예측 요청 처리 작업의 한 파티션이 멈춰 있습니다.'
+              description: '특정 파티션의 가장 오래된 대기 요청이 60초를 넘었거나 소비 밀림이 남은 상태에서 완료 위치가 3분 동안 변하지 않았습니다. 재시도 중인 앞 요청과 파티션 상태를 확인하십시오.'
+  purchase-alerts.yml: |
+    groups:
+      - name: purchase
+        interval: 15s
+        rules:
+          - alert: PurchaseQualityDrop
+            expr: >-
+              ((team5_purchase_average_precision{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} <= 0.09363704354011415)
+              or (team5_purchase_brier{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} >= 0.10724742616266172))
+              and (team5_purchase_scored_visits{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} >= 10)
+              and (team5_purchase_eligible{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""} == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_average_precision{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_brier{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_scored_visits{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+              and on (run_id, model_version, window_start) (count by (run_id, model_version, window_start) (team5_purchase_eligible{job="purchase-performance",scope="shared-test",test="true",window_start!="",run_id!="",model_version!=""}) == 1)
+            for: 1m
+            labels:
+              scope: shared-test
+              severity: warning
+              origin: purchase-monitor
+              test: "true"
+            annotations:
+              summary: 구매 성능 저하 시험
+              description: >-
+                {{ $labels.run_id }} · {{ $labels.model_version }} · {{ $labels.window_start }} ·
+                AP ≤ 0.093637 또는 Brier ≥ 0.107247, 확정 방문 10 이상, 1분 지속
   workload-rules.yml: |
     groups:
       - name: onprem-monitoring

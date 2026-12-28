@@ -13,6 +13,7 @@ from ml.conversion_model.models.lightgbm.preprocessor import transform
 from ml.conversion_model.models.logistic.model import LogisticModel
 from ml.conversion_model.storage import digest, read_json, write_json
 from ml.conversion_model.workflows.train_october import DEFAULT_CONFIG, october_periods, train_october
+from ml.tests.cli_workspace import cli_workspace
 
 
 def fixture(folder):
@@ -91,7 +92,7 @@ class OctoberTrainingTest(unittest.TestCase):
         run = subprocess.run(
             [sys.executable, '-B', '-m', 'ml.conversion_model.workflows.train_october',
              '--sample', str(self.sample), '--snapshot', str(self.snapshot), '--out', str(output)],
-            cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True,
+            capture_output=True, text=True, **cli_workspace(self.directory),
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         report = read_json(output / 'report.json')

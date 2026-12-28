@@ -1,0 +1,8 @@
+{
+  "category_id_null_rate": {"max": 0.01, "severity": "warning"},
+  "category_code_null_rate": {"max": 0.40, "severity": "warning"},
+  "brand_null_rate": {"max": 0.30, "severity": "warning"},
+  "price_null_rate": {"max": 0.01, "severity": "warning"},
+  "zero_price_rate": {"max": 0.01, "severity": "warning"},
+  "session_p99_seconds": {"max": 3600, "severity": "warning"}
+}

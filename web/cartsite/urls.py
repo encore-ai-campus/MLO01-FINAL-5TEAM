@@ -3,7 +3,7 @@ from django.urls import path
 from django.views.generic import RedirectView
 from django.views.static import serve
 
-from store import storefront, views
+from store import accounts, storefront, views
 from store.recommendations import recommendations
 from store.screen_events import record_behavior
 from store.screen_feedback import record_feedback
@@ -11,6 +11,8 @@ from store.screen_reflection import coupon, reflection
 
 
 urlpatterns = [
+    path("store/login/", accounts.login, name="store-login"),
+    path("store/logout/", accounts.logout, name="store-logout"),
     path("store/home/", storefront.home, name="store-home"),
     path("store/", storefront.catalog, name="store-catalog"),
     path("store/products/<slug:product_id>/", storefront.detail, name="store-product"),

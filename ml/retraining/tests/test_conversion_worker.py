@@ -112,6 +112,125 @@ class ConversionWorkerTest(unittest.TestCase):
         self.assertEqual(check['usable_rows'], {'training':321,'validation':64,'evaluation':1})
         self.assertFalse((root/'candidate').exists())
 
+    def split_evaluation(self):
+        self.enterContext(patch.dict(os.environ, ML_RETRAINING_OUTPUT_ROOT=str(self.root),
+                                     ML_CONVERSION_RUN_SPEC='', ML_RECOMMENDATION_INPUT_MANIFEST=''))
+        monthly = self.root / 'monthly'
+        shutil.copytree(self.snapshot, monthly)
+        replay = self.request['replay_run_id']
+        cutoff = self.request['cutoff_utc']
+        meta = {**read_json(self.snapshot / 'snapshot.json'), 'source': 'replay', 'replay_run_id': replay,
+                'sample': trial.load_samples(self.samples)[200].identity()}
+        write_json(monthly / 'snapshot.json', {**meta, 'snapshot_id': 'month'})
+        write_json(self.snapshot / 'snapshot.json', {**meta, 'complete_before_utc': cutoff})
+        write_json(monthly / 'audit.json', {**quality(), 'run_id': replay, 'snapshot_id': 'month'})
+
+        def pin_file(path):
+            return {'path': str(path), 'sha256': digest(path)}
+
+        def lines(path):
+            return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+        def write(path, rows):
+            path.write_bytes(b''.join(json.dumps(row).encode() + b'\n' for row in rows))
+
+        for name, key in [('observations', 'event_time_utc'), ('visits', 'ended_at_utc'),
+                          ('truth', 'confirmed_at_utc')]:
+            path = self.snapshot / (name + '.jsonl')
+            write(path, [row for row in lines(path) if trial.utc(row[key]) < trial.utc(cutoff)])
+        ids = {row['prediction_id'] for row in lines(self.snapshot / 'truth.jsonl')}
+        for path, reader, writer in [
+            (self.labels, lambda f: pq.read_table(f).to_pylist(),
+             lambda f, rows: pq.write_table(pa.Table.from_pylist(rows), f)),
+            (self.confirmations, lines, write),
+        ]:
+            rows = reader(path)
+            writer(monthly / path.name, [{**row, 'snapshot_id': 'month'} for row in rows])
+            writer(path, [row for row in rows if row['prediction_id'] in ids])
+        self.spec['export_sha256'] = trial.snapshot_hashes(self.snapshot)
+        self.spec['evaluation_snapshot'] = {
+            'snapshot': str(monthly), 'snapshot_id': 'month', 'export_sha256': trial.snapshot_hashes(monthly),
+            'quality_audit': pin_file(monthly / 'audit.json'), 'team_labels': pin_file(monthly / self.labels.name),
+            'confirmations': pin_file(monthly / self.confirmations.name)}
+        write_json(self.spec_path, self.spec)
+        self.worker = self.make_worker()
+        return monthly
+
+    def test_separate_evaluation_compares_using_monthly_actions_only(self):
+        self.split_evaluation()
+        _, prepared, selected, _ = self.worker.prepared(self.context)
+        self.assertEqual(selected['evaluation_snapshot']['snapshot_id'], 'month')
+        self.assertEqual(selected['snapshot_id'], self.request['snapshot_id'])
+        self.assertEqual(trial.input_summary(prepared)['usable_rows'], {'training':321,'validation':64,'evaluation':1})
+        prediction = prepared.evaluation[0]['event_id']
+        self.assertNotIn(prediction, prepared.source.observations)
+        self.assertIn(prediction, prepared.comparison_source.observations)
+        self.fit.assert_not_called()
+        candidate = self.trained()
+        self.assertEqual(self.worker.compare(self.context, candidate)['decision']['model_versions']['candidate'], candidate)
+
+    def test_cutoff_excludes_boundary_observation_action_visit_and_truth(self):
+        self.split_evaluation()
+        source = trial.TeamSnapshot.load(self.snapshot)
+        cutoff = trial.utc(self.request['cutoff_utc'])
+        for records, key in [(source.observations, 'event_time_utc'), (source.truth, 'confirmed_at_utc'),
+                             (source.visits, 'ended_at_utc'), (source.visits, 'first_purchase_at_utc')]:
+            with self.subTest(key=key), patch.dict(next(iter(records.values())), {key: cutoff.isoformat()}):
+                with self.assertRaisesRegex(ValueError, 'at or after cutoff'):
+                    trial._check_cutoff_source(source, cutoff, self.request['replay_run_id'])
+        row = next(iter(source.observations.values()))
+        with patch.dict(row['actions'][0], event_time_utc=cutoff.isoformat()):
+            with self.assertRaisesRegex(ValueError, 'Action after'):
+                trial._check_cutoff_source(source, cutoff, self.request['replay_run_id'])
+        self.fit.assert_not_called()
+
+    def test_monthly_evaluation_rejects_wrong_identity_and_audit(self):
+        monthly = self.split_evaluation()
+        def prepare():
+            return trial.prepare(self.spec, self.snapshot, self.samples, self.targets,
+                                 team_labels=self.labels, confirmations=self.confirmations)
+
+        ref = self.spec['evaluation_snapshot']
+        meta = read_json(monthly / 'snapshot.json')
+        for key, value in [('replay_run_id','wrong'), ('delta_versions',{'silver_behavior':0}), ('sample',{})]:
+            with self.subTest(key=key):
+                write_json(monthly / 'snapshot.json', {**meta, key:value})
+                ref['export_sha256'] = trial.snapshot_hashes(monthly)
+                with self.assertRaisesRegex(ValueError, 'Evaluation snapshot identity'):
+                    prepare()
+        write_json(monthly / 'snapshot.json', meta)
+        ref['export_sha256'] = trial.snapshot_hashes(monthly)
+        audit = monthly / 'audit.json'
+        write_json(audit, {**read_json(audit), 'downstream_allowed':False})
+        ref['quality_audit']['sha256'] = digest(audit)
+        with self.assertRaisesRegex(ValueError, 'Quality audit'):
+            prepare()
+        with patch.dict(self.spec, evaluation_snapshot=None), self.assertRaisesRegex(ValueError, 'Incomplete'):
+            prepare()
+        with patch.dict(self.spec, evaluation_period_utc=self.spec['training']['training_period_utc']):
+            with self.assertRaisesRegex(ValueError, 'pinned evaluation period'):
+                prepare()
+        with patch.dict(self.spec, export_sha256=trial.snapshot_hashes(monthly)):
+            with self.assertRaisesRegex(ValueError, 'pinned snapshot'):
+                prepare()
+        self.fit.assert_not_called()
+
+    def test_monthly_input_rechecked_after_prepare(self):
+        monthly = self.split_evaluation()
+        _, prepared, _, _ = self.worker.prepared(self.context)
+        with patch.dict(prepared.spec['evaluation_snapshot'], snapshot_id='new'):
+            with self.assertRaisesRegex(ValueError, 'Evaluation reference changed'):
+                trial.verify_inputs(prepared)
+        for name in ['truth.jsonl', 'audit.json', self.confirmations.name, self.labels.name]:
+            with self.subTest(name=name):
+                path = monthly / name
+                original = path.read_bytes()
+                path.write_bytes(original + b' ')
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    trial.verify_inputs(prepared)
+                path.write_bytes(original)
+        self.fit.assert_not_called()
+
     def test_train_and_compare_are_separate_and_retry_reuses_saved_files(self):
         with patch.object(trial, 'compare', wraps=trial.compare) as comparison:
             candidate = self.trained()

@@ -210,8 +210,27 @@ class ServiceValidation:
                     and registration.get("retriever_version") != pointer.get("settings", {}).get("retriever_version")):
                 raise ValueError("Service check refers to another recommendation relation")
             self.last_result["stage"] = "input_definition"
-            if (feature(pointer, context["model"]) != runtime["live_feature_version"]
-                    or feature(current, context["model"]) != runtime["live_feature_version"]):
+            live = runtime["live_feature_version"]
+            proposed = feature(pointer, context["model"])
+            if feature(current, context["model"]) != live:
+                raise ValueError("Current pointer differs from the measured input")
+            if proposed != live:
+                from ml.retraining import feature_trial
+                if context["model"] == "rec_model" and feature_trial.isolated_run(context["run_id"]):
+                    spec = feature_trial.definition()
+                    if (live != spec["base"] or proposed != spec["version"]
+                            or publisher.registered != "rec_recommendation_test_279"
+                            or pointer["settings"] != registration["settings"]
+                            or pointer["mlflow_model"] != publisher.registered):
+                        raise ValueError("Unexpected feature trial identity")
+                    if (_current_pointer(publisher) != current or self._metadata() != meta
+                            or self.runtime(context) != runtime):
+                        raise ValueError("Trial baseline changed during verification")
+                    self.last_result.update(reason="feature_definition_mismatch",
+                        current_version=context["current_version"], live_feature_version=live,
+                        candidate_feature_version=proposed, bundle_sha256=pointer["bundle_sha256"])
+                    print("ML_SERVICE_CHECK " + json.dumps(self.last_result, sort_keys=True))
+                    return False
                 raise ValueError("Candidate input definition differs from the deployed input")
             self.last_result["stage"] = "bundle_loading"
             publisher.check_bundle(pointer)

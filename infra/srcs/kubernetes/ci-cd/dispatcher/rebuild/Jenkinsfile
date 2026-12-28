@@ -1,0 +1,87 @@
+// Manual, independent of team5-ci and its Poll SCM baseline.
+def buildPod
+def targetJob
+def revision
+def localTag
+
+pipeline {
+    agent none
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 120, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+    parameters {
+        string(name: 'SERVICE', defaultValue: '', description: 'One CI deployment target, e.g. frontend')
+    }
+    stages {
+        stage('마지막 CI 성공 소스 선택') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/dispatcher/rebuild/agent.yaml'
+                }
+            }
+            steps {
+                script {
+                    def causes = currentBuild.getBuildCauses()
+                    if (causes.size() != 1 || !causes[0]._class?.endsWith('UserIdCause') ||
+                        causes[0].userId != 'admin') {
+                        error('Manual admin build required.')
+                    }
+                    def scmInfo = checkout scm
+                    if (scmInfo.GIT_BRANCH != 'origin/dev' ||
+                        scmInfo.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                        error('Only the team dev checkout may select a source.')
+                    }
+                    container('python') {
+                        sh '''
+                            set -eu
+                            dir=infra/srcs/kubernetes/ci-cd/dispatcher
+                            python3 -m venv /tmp/rebuild-venv
+                            . /tmp/rebuild-venv/bin/activate
+                            python3 -m pip install -q -r "$dir/requirements.txt"
+                            python3 -B "$dir/recovery.py" rebuild "$SERVICE"
+                        '''
+                    }
+                    targetJob = readFile('.ci-results/job').trim()
+                    revision = readFile('.ci-results/revision').trim()
+                    localTag = readFile('.ci-results/tag').trim()
+                    def kind = targetJob == 'frontend' ? 'frontend/web-browser-agent' :
+                        targetJob == 'backend' ? 'backend/api-build-agent' : 'ml/ml-build-agent'
+                    buildPod = readFile("infra/srcs/kubernetes/ci-cd/${kind}.yaml")
+                    stash name: 'pinned', includes: '.ci-results/rebuild.tar'
+                    archiveArtifacts artifacts: '.ci-results/rebuild.json', fingerprint: true
+                }
+            }
+        }
+        stage('격리 재빌드 및 이미지 검사') {
+            steps {
+                script {
+                    podTemplate(cloud: 'onprem', yaml: buildPod) {
+                        node(POD_LABEL) {
+                            unstash 'pinned'
+                            sh 'tar -xf .ci-results/rebuild.tar'
+                            container('docker') {
+                                withEnv(["TARGET=${targetJob}", "IMAGE=${localTag}", "CI_REVISION=${revision}"]) {
+                                    def cmd = 'sh infra/srcs/kubernetes/ci-cd/dispatcher/build-image.sh "$TARGET" "$CI_REVISION" "$IMAGE"'
+                                    if (targetJob == 'spark-decision') {
+                                        withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                            usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                            sh cmd
+                                        }
+                                    } else {
+                                        sh cmd
+                                    }
+                                    sh 'docker image inspect --format "{{.Id}}" "$IMAGE" > .ci-results/local-image-id'
+                                    archiveArtifacts artifacts: '.ci-results/local-image-id', fingerprint: true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

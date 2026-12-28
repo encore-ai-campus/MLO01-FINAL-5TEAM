@@ -8,6 +8,7 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ml.retraining import feature_trial
 from ml.retraining.steps import development_window, population_digest, recommendation_window, training_commit, utc, validate_training_input
 
 
@@ -274,6 +275,11 @@ class RecommendationStages:
                        training_input_sha256=input_hash.hexdigest(), selection_sha256=digest_json(selected),
                        seed=self.seed, threads=self.threads, layout=self.layout,
                        code_version=commit, input_timing=timing, train_cutoff_time_utc=training_end)
+        if feature_trial.isolated_run(context["run_id"]):
+            del reconstructed
+            binding["feature_trial"] = feature_trial.definition()
+            training, binding["trial_training"] = feature_trial.training_arm(training, names)
+            validation, binding["trial_validation"] = feature_trial.training_arm(validation, names)
         if candidate.exists():
             return verified_candidate(candidate, names, binding)[0]
         with TemporaryDirectory(dir=self.directory) as tmp:
@@ -312,6 +318,9 @@ class RecommendationStages:
                                                                   "code_version": input_commit(context)})
         if candidate != expected:
             raise ValueError("Comparison requested a different candidate")
+        isolated = feature_trial.isolated_run(context["run_id"])
+        if receipt.get("feature_trial") != (feature_trial.definition() if isolated else None):
+            raise ValueError("Candidate feature definition differs from this worker")
         if "input_timing" not in receipt:
             raise ValueError("Candidate lacks verified raw training event evidence")
         current = self.provider.current_bundle(context)
@@ -326,6 +335,7 @@ class RecommendationStages:
         destination = self.directory / "evaluation"
         reuse = destination.exists()
         input_hash = sha256()
+        trial_hash = sha256() if isolated else None
         with TemporaryDirectory(dir=self.directory) as tmp:
             staged = Path(tmp) / "evaluation"
             staged.mkdir()
@@ -349,10 +359,14 @@ class RecommendationStages:
                     if current["ready_at"] >= base["as_of"]:
                         raise ValueError("Current bundle was not ready before the request")
                     count += 1
+                    scored_trial = trial
+                    if isolated:
+                        scored_trial = feature_trial.transformed(trial, names)
+                        update_query_digest(trial_hash, scored_trial, extra=True)
                     if reuse:
                         continue
                     for key, q, ranker in (("old_rules", base, None), ("new_rules", trial, None),
-                                           ("old_bundle", base, old), ("new_bundle", trial, new)):
+                                           ("old_bundle", base, old), ("new_bundle", scored_trial, new)):
                         scores = rules(q) if ranker is None else hybrid(ranker, q)
                         line = {"request_id": q["request_id"], "user": q["user"], "candidate_ids": q["items"],
                                 "ranked_ids": order(q, "ranker", scores, k=COMPARISON_RECOMMENDATION_LIMIT),
@@ -362,6 +376,8 @@ class RecommendationStages:
                 self.provider.verify_inputs(context)
             binding = {"candidate": candidate, "current": {k: v for k, v in current.items() if k != "ranker_path"},
                        "period": period, "inputs": input_hash.hexdigest(), "repeats": self.repeats, "seed": self.seed}
+            if isolated:
+                binding["trial_features_sha256"] = trial_hash.hexdigest()
             output_names = [path.name for path in files.values()] + ["report.json"]
             if reuse:
                 verification = json.loads((destination / "verification.json").read_bytes())

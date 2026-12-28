@@ -30,6 +30,8 @@ class BackendFeedback(unittest.TestCase):
 
     def test_replay_predictions(self):
         from feedback import write_feedback
+        from feedback_storage import feedback_table
+        from unittest.mock import patch
         def frame(*records):
             return self.spark.createDataFrame([(0, i, json.dumps(d)) for i, d in enumerate(records)],
                                               "partition int, offset long, value string")
@@ -45,7 +47,10 @@ class BackendFeedback(unittest.TestCase):
         web = dict(v2, source="web", raw_session_id="browser", replay_run_id=None,
                    log_id="pw", prediction_id="pw")
         with tempfile.TemporaryDirectory() as folder:
-            target = str(Path(folder) / "feedback")
+            with patch.dict("os.environ", {"DATA06_FEEDBACK_TABLE_NAME": "bronze_feedback",
+                                           "DATA06_FEEDBACK_DELTA_URI": ""}):
+                target = str(feedback_table(Path(folder) / "test", "feedback_raw"))
+                self.assertEqual(Path(target).name, "bronze_feedback")
             mixed = frame(v1, v2, v2, web)
             write_feedback(mixed, target)
             write_feedback(mixed, target)
@@ -57,8 +62,18 @@ class BackendFeedback(unittest.TestCase):
                     write_feedback(frame(web, dict(v2, **change)), target)
             actual = self.spark.read.format("delta").load(target).select("log_id").collect()
             self.assertCountEqual([r.log_id for r in actual], ["p1", "p2", "pw"])
+            restored = self.spark.read.format("delta").load(target)
+            self.assertCountEqual(
+                [(r.log_id, r.schema_version, r.raw_session_id) for r in
+                 restored.select("log_id", "schema_version", "raw_session_id").collect()],
+                [("p1", "1", None), ("p2", "2", None), ("pw", "2", "browser")])
 
     def test_withdrawal_in_actual_feedback_tables(self):
+        for table in ("feedback_raw", "bronze_feedback"):
+            with self.subTest(table=table):
+                self._check_withdrawal(table)
+
+    def _check_withdrawal(self, table_name):
         from types import SimpleNamespace
         from unittest.mock import patch
         import feedback
@@ -79,9 +94,11 @@ class BackendFeedback(unittest.TestCase):
                     patch.object(feedback, "run_query", side_effect=lambda frame, cp, fn, a: fn(frame, 0)):
                 feedback.ingest(spark, args, root)
 
-        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"DATA06_FEEDBACK_DELTA_URI": ""}):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                "os.environ", {"DATA06_FEEDBACK_DELTA_URI": "", "DATA06_FEEDBACK_TABLE_NAME": table_name}):
             root = Path(folder) / "test"
             raw, logs = (str(feedback_table(root, n)) for n in ("feedback_raw", "logs"))
+            self.assertEqual(Path(raw).name, table_name)
             read = lambda table: spark.read.format("delta").load(table)
             modern = dict(schema_version="2", source="web", user_id="web-5", log_type="impression",
                           log_id="web", raw_session_id="browser", occurred_at=at,
@@ -106,8 +123,11 @@ class BackendFeedback(unittest.TestCase):
                 for _ in range(2):
                     purge_confirmed_withdrawals(spark, table, ["web-5"], excluded)
                 self.assertCountEqual([r.log_id for r in read(table).select("log_id").collect()], expected)
+            if table_name == "feedback_raw":
+                with self.assertRaisesRegex(ValueError, "Unsupported target"):
+                    purge_confirmed_withdrawals(spark, str(root / "bronze_feedback"), ["web-5"], excluded)
             with self.assertRaisesRegex(ValueError, "Unsupported target"):
-                purge_confirmed_withdrawals(spark, str(root / "bronze_feedback"), ["web-5"], excluded)
+                purge_confirmed_withdrawals(spark, str(root / "unrelated"), ["web-5"], excluded)
 
 
 if __name__ == "__main__":

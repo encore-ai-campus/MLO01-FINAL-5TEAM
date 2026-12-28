@@ -21,7 +21,7 @@ FEEDBACK = {
     'source': 'string', 'replay_run_id': 'string', 'event_time_utc': 'timestamp',
     'replay_time_utc': 'timestamp', 'produced_at_utc': 'timestamp', 'user_id': 'string',
     'raw_session_id': 'string', 'impression_id': 'string', 'prediction_id': 'string',
-    'product_id': 'string', 'position': 'int', 'rec_model_version': 'string', 'is_fallback': 'boolean',
+    'product_id': 'string', 'position': 'int', 'rec_model_version': 'string', 'is_fallback': 'boolean', 'is_exploration': 'boolean',
     'feature_revision': 'string', 'feature_as_of_utc': 'timestamp', 'session_id': 'string',
     'feature_read_at': 'timestamp', 'interest_day_revisions': 'variant', 'interest7d_as_of_at': 'timestamp',
     'conversion_model_version': 'string', 'event_id': 'string', 'sequence': 'bigint',
@@ -62,7 +62,9 @@ def _parsed(frame, types, aliases):
                    'produced_at_utc': 'produced_at', 'input_time_utc': 'input_occurred_at',
                    'feature_as_of_utc': 'feature_as_of_at', 'coupon_shown_at_utc': 'coupon_shown_at'}
         if name in renamed:
-            return F.when(F.get_json_object('value', '$.schema_version') == '2',
+            version = F.get_json_object('value', '$.schema_version')
+            renamed_wire = version.isin('2', '3') if types is FEEDBACK else version == '2'
+            return F.when(renamed_wire,
                           F.get_json_object('value', '$.' + renamed[name])).otherwise(result)
         return result
 
@@ -104,6 +106,12 @@ def feedback_rows(frame):
                                         'coupon_shown_at_utc': ('coupon_shown_at',),
                                         'feature_as_of_utc': ('feature_as_of_at', 'feature_as_of'),
                                         'purchase_probability': ('prediction_probability',)})
+    # A legacy message cannot turn an ordinary recommendation into exploration.
+    marker = F.try_parse_json(F.col('value'))
+    flag = F.try_variant_get(marker, '$.is_exploration', 'variant')
+    columns['is_exploration'] = F.when(
+        (columns['schema_version'] == '3') & (F.schema_of_variant(flag) == 'BOOLEAN'),
+        columns['is_exploration'])
     return frame.select(*(col.alias(name) for name, col in columns.items()),
                         F.col('partition').alias('feedback_partition'), F.col('offset').alias('feedback_offset'),
                         F.current_timestamp().alias('ingested_at_utc'))

@@ -1,0 +1,435 @@
+{
+  "uid": "team5-rec-244-snapshot",
+  "title": "추천 성능 · 11월 재생 및 데모 고정 집계",
+  "description": "Plane MLO01T5R-244 · DATA03-244-20261217.zip. 재생은 nov-full-20261212의 rec-2026.12.03-1 규칙순 재구성, 클릭률은 rehearsal-20261209의 실제 노출 기준입니다. 파일에 담긴 집계값만 사용하며 자동 갱신되지 않습니다.",
+  "tags": [
+    "team5",
+    "추천",
+    "고정 집계",
+    "MLO01T5R-244"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "timezone": "utc",
+  "timepicker": {
+    "hidden": true
+  },
+  "refresh": "",
+  "time": {
+    "from": "2019-11-01T00:00:00Z",
+    "to": "2019-11-21T00:00:00Z"
+  },
+  "links": [
+    {
+      "title": "운영 현황",
+      "url": "/d/team5-infra-overview",
+      "type": "link",
+      "keepTime": false,
+      "targetBlank": false,
+      "includeVars": false
+    },
+    {
+      "title": "시연 기록",
+      "url": "/d/team5-demo-monitoring",
+      "type": "link",
+      "keepTime": false,
+      "targetBlank": false,
+      "includeVars": false
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "이후 조회 적중률 · 공개 시각 확인",
+      "description": "관심 배치 공개 시각이 확인된 재구성 요청입니다. 같은 세션에서 이후 조회한 상품이 추천 상위 10개에 있으면 한 번 적중으로 셉니다. 이후 조회가 없는 요청도 포함합니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "rawSql": "SELECT 100.0::float8 * SUM(hits) / NULLIF(SUM(total), 0) AS \"비율\"\nFROM (VALUES\n  (2166, 9931),\n  (2475, 10870),\n  (2306, 10764),\n  (615, 3732),\n  (1835, 9689),\n  (1337, 7162),\n  (1716, 8583),\n  (1824, 8506)\n) AS snapshot(hits, total)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "displayName": "적중 14,274 / 요청 69,237",
+          "noValue": "데이터 없음",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#6EAAFF"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "wideLayout": false,
+        "text": {
+          "titleSize": 15,
+          "valueSize": 38
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "이후 조회 적중률 · 미확인 (조건부)",
+      "description": "11월 4·5·10·14일 마감분의 공개 시각을 확인할 수 없어, 요청 전 공개가 확인된 최신 배치를 사용한 결과입니다. 공개 시각 확인 집단과 기간 구성이 다릅니다.",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "rawSql": "SELECT 100.0::float8 * SUM(hits) / NULLIF(SUM(total), 0) AS \"비율\"\nFROM (VALUES\n  (1328, 7347),\n  (1296, 7598),\n  (455, 2757),\n  (1011, 4836),\n  (1105, 6192),\n  (714, 3566),\n  (854, 4128),\n  (1239, 4802),\n  (2693, 8556),\n  (3064, 11128),\n  (8975, 31956),\n  (3187, 14807),\n  (2717, 12853),\n  (819, 4091)\n) AS snapshot(hits, total)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "displayName": "적중 29,457 / 요청 124,617",
+          "noValue": "데이터 없음",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#FFC568"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "wideLayout": false,
+        "text": {
+          "titleSize": 15,
+          "valueSize": 38
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "데모 화면 클릭률",
+      "description": "실제 웹 데모에서 클릭된 고유 노출을 전체 고유 노출로 나눕니다. 유효 클릭 로그 28건에서 반복 클릭을 제외했습니다. 개인화와 인기 목록을 모두 포함합니다.",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "rawSql": "SELECT 100.0::float8 * SUM(hits) / NULLIF(SUM(total), 0) AS \"비율\"\nFROM (VALUES\n  (10, 140),\n  (9, 259),\n  (7, 290)\n) AS snapshot(hits, total)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "displayName": "클릭된 노출 26 / 고유 노출 689",
+          "noValue": "데이터 없음",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#54D6AE"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        },
+        "orientation": "vertical",
+        "justifyMode": "center",
+        "wideLayout": false,
+        "text": {
+          "titleSize": 15,
+          "valueSize": 38
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "일별 이후 조회 적중률 · 2019년 11월 1~20일 (UTC)",
+      "description": "요청 시각을 기준으로 집계했습니다. 해당 집단의 요청이 없는 날짜는 비워 둡니다. 6일과 20일에는 두 집단이 모두 있습니다.",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 14,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "rawSql": "SELECT LPAD(d::text, 2, '0') AS \"11월\",\n       100.0::float8 * SUM(hits) FILTER (WHERE cohort = 0) / NULLIF(SUM(total) FILTER (WHERE cohort = 0), 0) AS \"공개 시각 확인\",\n       100.0::float8 * SUM(hits) FILTER (WHERE cohort = 1) / NULLIF(SUM(total) FILTER (WHERE cohort = 1), 0) AS \"미확인 · 조건부\"\nFROM (VALUES\n  (1, 0, 2166, 9931),\n  (2, 0, 2475, 10870),\n  (3, 0, 2306, 10764),\n  (4, 1, 1328, 7347),\n  (5, 1, 1296, 7598),\n  (6, 0, 615, 3732),\n  (6, 1, 455, 2757),\n  (7, 0, 1835, 9689),\n  (8, 0, 1337, 7162),\n  (9, 0, 1716, 8583),\n  (10, 1, 1011, 4836),\n  (11, 1, 1105, 6192),\n  (12, 1, 714, 3566),\n  (13, 1, 854, 4128),\n  (14, 1, 1239, 4802),\n  (15, 1, 2693, 8556),\n  (16, 1, 3064, 11128),\n  (17, 1, 8975, 31956),\n  (18, 1, 3187, 14807),\n  (19, 1, 2717, 12853),\n  (20, 0, 1824, 8506),\n  (20, 1, 819, 4091)\n) AS snapshot(d, cohort, hits, total)\nGROUP BY d ORDER BY d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "decimals": 2,
+          "noValue": "해당 요청 없음",
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0,
+            "axisPlacement": "left",
+            "axisSoftMax": 35
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "공개 시각 확인"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6EAAFF"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "미확인 · 조건부"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FFC568"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "vertical",
+        "xField": "11월",
+        "showValue": "never",
+        "stacking": "none",
+        "groupWidth": 0.9,
+        "barWidth": 0.96,
+        "barRadius": 0.12,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "데모 클릭률 · 추천 유형별",
+      "description": "rehearsal-20261209 · feedback_raw Delta v67. 각 유형의 관측 구간이 달라 우열을 판단할 수 없습니다.",
+      "gridPos": {
+        "x": 14,
+        "y": 6,
+        "w": 10,
+        "h": 6
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "team5-conversion-readonly"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "team5-conversion-readonly"
+          },
+          "rawSql": "SELECT CASE WHEN fallback = 1 THEN '인기 목록' ELSE '개인화' END AS \"추천 유형\",\n       SUM(clicks) AS \"클릭된 노출\", SUM(impressions) AS \"고유 노출\",\n       100.0::float8 * SUM(clicks) / NULLIF(SUM(impressions), 0) AS \"클릭률\"\nFROM (VALUES\n  (1, 10, 140),\n  (1, 9, 259),\n  (0, 7, 290)\n) AS demo(fallback, clicks, impressions)\nGROUP BY fallback ORDER BY fallback"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "noValue": "자료 없음"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "클릭률"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#54D6AE"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false,
+          "reducer": []
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 14,
+        "y": 12,
+        "w": 10,
+        "h": 3
+      },
+      "transparent": true,
+      "options": {
+        "mode": "markdown",
+        "content": "**실제 웹 데모**  ·  11월 1일 00시와 01시 일부(UTC)만 관측했습니다. 같은 노출의 반복 클릭은 한 번으로 셉니다."
+      }
+    },
+    {
+      "id": 7,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 3
+      },
+      "transparent": true,
+      "options": {
+        "mode": "markdown",
+        "content": "**집계 기준**  ·  #244 공식 2% 표본의 요청 193,854건에서 추천 상위 10개를 재구성했습니다. 두 집단의 집계 기간이 달라 적중률을 직접 비교하거나 합산하지 않습니다."
+      }
+    }
+  ]
+}

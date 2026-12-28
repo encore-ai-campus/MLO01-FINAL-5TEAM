@@ -1,0 +1,208 @@
+# 변경 파일로 CI와 배포 후보 구분하기
+
+[CI 종료 알림 설정과 확인 방법](../../../../docs/kubernetes/ci-notice.md)
+
+저장소 루트에서 Python 가상환경을 활성화하고 실행한다. 로컬 검사에는 Git과
+`kubectl kustomize`를 지원하는 클라이언트가 필요하다. 클러스터 접속 정보는 필요하지 않다.
+
+```sh
+kubectl version --client
+python -m pip install -r infra/srcs/kubernetes/ci-cd/dispatcher/requirements.txt
+python infra/srcs/kubernetes/ci-cd/dispatcher/detect_changes.py --base 7d2b841 --head ee6accd
+python -m unittest discover -s infra/srcs/kubernetes/ci-cd/dispatcher/tests -v
+```
+
+예시는 웹 이미지 한 개와 프론트·장바구니 워커 두 배포 후보를 출력한다.
+스크립트는 로컬 Git 커밋 두 개의 최종 차이로 JSON 계획만 출력한다.
+Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않는다.
+
+- `--base`는 직전 CI 성공 커밋, `--head`는 이번에 검사할 커밋이다. 호출자가 SHA를 보관한다. 실패 시 기준을 전진시키지 않는다. 두 커밋 모두 로컬에 있어야 한다.
+- `ci.checks`는 검사 이름, `ci.builds`는 파이프라인별 이미지 이름, `ci.validate_manifests`는 배포 파일 검사 대상이다. 이름은 논리적 분류이며 실제 Jenkins 잡의 존재를 보장하지 않는다.
+- `cd_candidates.images`는 이미지별 사용처, `cd_candidates.manifests`는 설정 변경 후보이다. 승인 여부와 운영 배포 시점은 별도로 결정한다. 진행 중인 재생이나 학습 작업을 자동으로 다시 시작하지 않는다.
+- 첫 실행에서 기준을 생략하거나 `unmapped` 경로가 있으면 전체 이미지 검사를 계획하고 `review_required`를 켜며 배포 후보를 비운다. 잘못된 커밋은 종료 코드 2로 실패한다.
+- Git 밖에서 바뀐 ConfigMap, Secret, Argo CD 패치, 실제 파드 이미지는 감지할 수 없다. 배포 직전 별도로 대조해야 한다. 비밀 값은 이 파일이나 JSON에 넣지 않는다.
+
+[서비스별 이미지 빌드](../build/README.md)에서 같은 변경 감지 규칙을 사용한다.
+공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
+탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
+
+## Spark Operator 이미지 검토
+
+[검사 도구](operator_ci.py)는 공통 spark-stream 빌드, Operator 설정 또는 전용 테스트, Spark Argo CD 앱 변경 시 [Operator 검사](../../../../test/spark_operator_test.py)를 실행한다. 명세만 바뀌면 이미지를 다시 빌드하지 않는다. [로컬 검증 절차](../../spark-operator/README.md)에 따라 SPARK_HELM_RENDER와 ARGO_APPLICATION_CRD를 제공하면 스키마까지 검사한다. 두 입력이 준비되지 않으면 스키마 검사는 건너뛴다.
+
+1. 계획 단계에서 행동 판정과 Delta의 이름, 단계, 실행 파일, 이미지 고정, 개별 이미지 재정의 여부와 정지 상태를 검사한다. 공통 이미지 빌드 대상이면 기존 이미지와 원본 명세 해시를 보관한다.
+2. 빌드한 이미지에서 네트워크를 차단하고 두 단계와 필수 옵션 지원 여부를 확인한다. 게시 후에는 spark.digest와 candidate.json의 동일 커밋·태그·digest를 대조한다.
+3. Jenkins가 `.ci-results/spark-operator-release.json`을 별도 보관한다. spark-decision과 spark-delta의 검토용 변경안은 이름, 정지 상태와 기존 이미지를 확인한 뒤 /spec/image만 교체하도록 구성한다. 11월 전용 spark-decision 이미지는 사용하지 않는다.
+
+이 산출물은 CD 잡에 전달하지 않는다. 기존 Deployment의 배포 정책과 SparkApplication의 suspend 설정은 유지한다. 자동 전환과 복구는 별도 작업이다.
+
+## 피드백 적재 서비스 (#343)
+
+`feedback-bronze-1216`의 `feedback` 컨테이너는 Spark와 Delta가 쓰는 `spark-stream` 이미지를 공유한다.
+[선택 규칙](services.yaml)은 빌드할 커밋에 `infra/srcs/kubernetes/feedback/deployment.yaml`이 포함됐는지 확인한다.
+로컬의 미추적 파일과 다른 워크트리의 파일은 판단에 사용하지 않는다.
+
+| Git 커밋의 상태 | 검사 및 배포 후보 |
+| --- | --- |
+| 배포 파일이 없음 | 기존 `spark`, `delta`만 이미지 후보에 포함 |
+| 피드백 YAML만 추가·수정 | Spark 검사와 Deployment·컨테이너·이미지 검증, 피드백 매니페스트만 후보로 기록 |
+| 배포 파일이 있고 Spark 이미지를 빌드 | 일반·전체 빌드 모두 같은 digest의 사용처에 `feedback-bronze-1216` 추가 |
+
+CI는 입력 데이터를 적재하지 않는다. [CD 계획](../argocd/release.py)에 피드백 Deployment와 컨테이너 이미지 패치가 포함된다.
+피드백 이미지는 [스트리밍 배포 보호](../README.md#스트리밍-배포-보호)를 활성화한 경우에만 교체한다. 기존 피드백 실행 ID, 체크포인트와 쿼리 ID를 유지한다.
+
+## 학습 워커와 일 배치 제어, Airflow 본체
+
+| 변경 예시 | 새로 빌드할 이미지 |
+| --- | --- |
+| 추천 순위 학습, 구매 전환 학습, 학습 전용 의존성 | `ml-train` |
+| 추천 추론 `inference.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
+| `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py` | `ml-train`, `airflow-control` |
+| `mlops/replay_daily.py`, `Dockerfile.task` | `airflow-task` |
+| `mlops/replay_clock.py` | `airflow-task`, `ml-train` |
+| 공통 Airflow 런타임, `ml/retraining/steps.py`, `ml/retraining/targets.json` | `airflow-task`, `ml-train`, `airflow-control` |
+| `Dockerfile.control` 또는 그 전용 `.dockerignore` | `airflow-control` |
+| `airflow/dags/`의 ConfigMap 원본 | 이미지 빌드 없이 배포 설정 검사 |
+
+추천·구매 전환 코드가 바뀌면 백엔드 호환성 검사도 실행한다. 학습 전용 변경의 이미지 배포 후보는
+`airflow-worker-release` 하나다. 본체는 DAG를 읽을 때 학습 워커의 생성 경로만 저장한다.
+워커가 태스크에서 처음으로 학습 기능을 호출할 때 실제 구현을 불러온다.
+[이미지별 DAG 검사](check_dags.py)는 로컬 DAG를 읽기 전용으로 연결해 본체의 Kubernetes 실행 설정과
+워커의 두 모델 학습 호출을 확인한다. 실제 학습과 모델 게시는 실행하지 않는다.
+
+## 일 배치 제어 이미지
+
+`replay_automation.close_day`는 `airflow-task`로 날짜 경계를 확인하고 일 배치 요청, 품질 결과 확인, 재생 재개를 처리한다.
+실제 배치 Job은 `daily-batch`로 실행한다. 모델별 입력 검사가 필요한 `trigger_training`과 재학습 태스크는 기존 `ml-train`을 쓴다.
+
+1. CI가 `airflow-task`를 검사하고 게시하면 [결과 수집기](ci.py)가 커밋과 게시 digest를 대조해
+   `.ci-results/airflow-task-release.json`을 만든다. 이 파일은 `default` 네임스페이스의 `airflow-task-release` ConfigMap이다.
+   [파드 템플릿](../../airflow/task/pod-template.yaml)은 이미지 자리표시자가 포함된 입력이므로 직접 적용하지 않는다.
+2. 최초 전환 시 실행 중인 작업이 끝난 뒤 ConfigMap을 먼저 준비한다. 스케줄러에 볼륨을 연결하고
+   `/opt/airflow/executor/daily-task.yaml`의 이미지가 배포 후보의 digest와 일치하는지 확인한 뒤 새 DAG를 활성화한다.
+   일 배치 템플릿이 없으면 스케줄러는 기동할 수 있으나 `close_day`를 실행할 수 없다.
+3. 템플릿만 바뀌면 배포 설정 후보만 기록한다. 이때는 기존에 검증한 이미지 digest로 템플릿을 다시 만들어야 한다.
+   이미지가 없는 후보는 CD 계획에 `needs-task-image`로 남는다. 새 이미지가 있으면 CD가 같은 커밋의 템플릿과 digest로 ConfigMap을 동기화한다.
+
+## 통합 Jenkins CI
+
+[통합 Jenkinsfile](Jenkinsfile)은 한 번 체크아웃한 커밋의 Git 아카이브를 각 에이전트에 전달한다. 실행 중 다른 커밋이 들어와도 테스트와 빌드에는 같은 소스가 사용된다. Jenkins에서 실행할 때는 전체 Git 이력이 필요하다.
+
+공통 검사 단계는 [checks.py](checks.py)에 `--install-kubectl`을 전달한다. 검사 대상 또는
+검증할 매니페스트가 있으면 Python 컨테이너의 `curl`로 Kubernetes 공식 배포 경로에서
+Linux용 `kubectl v1.36.1`을 받는다. 에이전트에서 `dl.k8s.io`와 HTTPS 리디렉션 대상에
+접속할 수 있어야 한다. 버전을 바꿀 때는 amd64와 arm64 각각의 공식 SHA-256도 함께 갱신한다.
+
+임시 폴더에 받은 파일의 해시를 검증한 뒤 실행 권한을 주고, 공통 검사에서만 해당 경로를
+우선 사용한다. 경로와 `kubectl version --client` 결과를 로그에 남긴다. 다운로드나 검증에
+실패하면 빌드 전에 중단한다. 로컬에서 설치 옵션을 생략하면 기존 PATH에서 클라이언트를 찾는다.
+
+Argo CD 설정 검토용 Jenkinsfile과 컨테이너 정책 파일은 `argocd` 검사로 분류한다.
+스트리밍 복구 시험용 `stream-release/compose.yaml`과 `verify_resume.py`는
+`data-pipeline` 검사로 분류한다. 이 네 파일만 변경되면 이미지 빌드나 배포 후보를 생성하지 않는다.
+CI에서 스트리밍 시험 환경을 기동하지 않는다. 미분류 경로가 있으면 기존대로 게시를 차단한다.
+
+1. `GIT_PREVIOUS_SUCCESSFUL_COMMIT`부터 `GIT_COMMIT`까지 비교해 `.ci-results/plan.json`을 보관한다. 실패한 커밋 이후에 다른 변경이 들어와도 직전 성공 이후의 전체 차이를 검사한다.
+2. 변경 파일의 구문, 이미지 버전과 서비스 설정, 변경 감지 및 빌드 규칙을 확인한다. 관련 서비스의 소스 테스트를 먼저 실행하고 실패하면 빌드를 중단한다. 대기 대상이 없으면 문서 변경은 검사와 빌드를 생략하고 설정이나 테스트 변경은 선택된 검사만 실행한다.
+3. 한 실행의 모든 그룹을 같은 임시 Docker 데몬에서 순차 빌드한다. 그룹마다 소스 디렉터리를 분리하고 이미지 ID를 저장한다. [실행 검사](smoke.sh)는 네트워크를 차단한 컨테이너에서 실제 이미지 ID와 전체 Git 커밋 라벨을 확인한다. 브라우저와 HTTP 검사는 기존 격리 시험 환경을 사용한다.
+4. 전체 빌드·실행·호환성 검사가 통과하면 [게시 스크립트](publish.sh)의 --check-only로 모든 신규 태그의 ID와 커밋 라벨을 재확인한다. 그 후에만 게시 자격을 연결하고 각 이미지를 순차 게시한다. Docker Hub에서 다시 받은 이미지 ID가 일치하면 서비스별 digest를 보관한다.
+5. 모든 대상이 성공해야 [결과 수집기](ci.py)가 `.ci-results/candidate.json`에 커밋, 검사 목록, 이미지별 태그와 digest, 사용처 및 변경된 배포 설정 대상을 기록한다. 설정만 변경되면 이미지 목록은 비어 있다. CI는 SSH 접속, Argo CD 동기화, 재생이나 학습 재시작을 실행하지 않는다.
+
+| 대상 | 주요 확인 항목 |
+| --- | --- |
+| frontend | Django 상품·오류와 PostgreSQL 조회, 이미지 빌드 시 Node 테스트와 브라우저 시나리오 |
+| backend | 추천·구매 전환·쿠폰, 임시 PostgreSQL, 빌드 이미지 HTTP 응답 |
+| conversion-worker | 워커 소스 또는 Dockerfile.worker 변경 시 재할당·종료 대기·실패 토픽·커밋 시험 후 전용 이미지 빌드. 워커 테스트만 바뀌면 시험만 수행 |
+| ml | 추천·전환 모델, 재학습 요청과 DAG 구성, 두 모델의 학습 태스크 호출 검사 |
+| redis-consumer | 소비 지연 모의 테스트, Redis·재생기 의존성, Parquet 읽기·쓰기 |
+| spark | 체크포인트·경로·메모리, 피드백 저장소 및 적재 명령, 로컬 Delta 쓰기와 재조회 |
+| spark-decision | 11월 재현 이미지의 패치 체크섬, 판정 모듈 로드 |
+| day-close | 품질 집계, Soda·Delta와 마감 실행기 로드 |
+| airflow | 재학습 요청과 DAG 구성, KubernetesExecutor, 학습 소스 제외 확인 |
+| airflow-task | 모의 Redis로 일 배치·재개 검사, 전용 파드 선택, 재학습 시각 판정, 학습 코드 제외 확인 |
+| mlflow | MLflow·PostgreSQL 드라이버·객체 저장소 클라이언트 로드 |
+
+공통 검사 중 Docker CLI나 kubectl이 필요한 단위 테스트는 해당 도구가 설치된 환경에서만 실행된다. Ansible·Terraform 등의 변경에는 파일 구문과 공통 검사만 적용한다. 서버 연결과 실제 인프라 변경은 수행하지 않는다.
+
+### API와 학습 모델 호환성
+
+통합 잡은 `backend` 또는 `ml`을 빌드할 때 [호환성 검사](../backend/check-model-compatibility.sh)를 한 번 실행한다.
+비교할 두 이미지 주소는 `.ci-results/plan.json`의 `model_pair`에 남는다.
+
+| 빌드 대상 | 검사할 API | 검사할 학습 이미지 |
+| --- | --- | --- |
+| backend, ml | 새 API | 새 학습 이미지 |
+| backend | 새 API | [학습 워커 설정](../../airflow/worker-release.yaml)의 `image` |
+| ml | [백엔드 배포 설정](../../backend/deployment.yaml)의 `fastapi` | 새 학습 이미지 |
+
+두 이미지가 모두 바뀌면 같은 에이전트에서 차례로 빌드하고 호환성 검사를 통과해야 둘 중 첫 번째 이미지 게시를 시작한다.
+한쪽만 바뀌면 같은 Git 커밋의 배포 설정에서 상대 이미지의 digest를 읽고 [읽기 전용 계정으로 가져온다](pull-model-base.sh).
+비교용 이미지는 다시 빌드하거나 배포 후보에 넣지 않는다. Git과 실제 배포 버전이 다르면 결과는 Git에 기록된 조합에만 해당한다.
+
+1. 학습 이미지가 [합성 데이터로 작은 모델 두 개를 학습](../backend/make_model_case.py)하고 추천 순위 판정 파일과 보정된 구매 전환 모델을 만든다.
+2. API 이미지가 [실제 모델 로더](../backend/verify_model_case.py)로 묶음을 읽는다. 추천 입력 버전·순위 판정 해시·점수, 구매 전환 피처·보정 확률·쿠폰 판정을 대조한다.
+3. 통합 잡은 `--http`로 [모델 HTTP 검사](../backend/check-model-http.sh)를 실행한다. 두 세대의 합성 모델을 사용하며, 이미지 조회·모델 생성·결과 비교 중 하나라도 실패하면 해당 이미지 게시와 배포 후보 생성을 중단한다.
+
+[HTTP 검사 코드](../backend/check-model-http.py)는 API 이미지의 기본 기동 명령을 사용하고 워커 수를 1로 고정한다.
+임시 PostgreSQL 18과 Redis 8.2, API가 외부 통신이 차단된 네트워크의 루프백만 공유한다.
+PostgreSQL에는 실제 구매 전환 테이블과 [시험용 상품·관계 데이터](../backend/model-http.sql)를 넣는다.
+S3 객체 조회는 로컬 HTTP 서버로 재현하며 API의 모델 로더와 해시 검사를 그대로 거친다.
+
+| 순서 | 통과 기준 |
+| --- | --- |
+| 첫 모델 로드 | 두 버전 조회 API의 모델 버전과 SHA-256이 합성 모델과 일치한다. 홈 추천이 HTTP 200, `is_fallback=false`로 상품 2·3·4를 반환한다. |
+| 잘못된 순위 판정 파일 게시 | 외부 체크섬은 유효하지만 모델 해시가 다른 파일을 거부한 로그가 남는다. 재조회 후에도 기존 버전과 추천 순서가 유지된다. |
+| 정상 모델 교체 | 같은 API 프로세스에서 두 모델의 새 버전과 SHA-256을 읽는다. 같은 요청에 상품 3·4·5가 나온다. |
+| 구매 전환 | 각 버전의 시험 요청 4건에서 보정 확률과 쿠폰 대상 여부를 대조한다. 예측 ID·버전·묶음 해시·확률이 PostgreSQL에 저장된 값과 일치한다. `source=test`라 Kafka로 발행하지 않는다. |
+
+상품 번호는 시험용 카탈로그에만 적용한다. 모델 저장소가 없을 때의 [대체 추천·인증 검사](../backend/check-image-http.py)는 기존 API 빌드에서 별도로 실행한다.
+
+로컬에 API와 학습 이미지가 있으면 저장소 루트에서 아래와 같이 실행한다. 예시 태그를 각 로컬 이미지 이름으로 바꾼다.
+PostgreSQL과 Redis는 스크립트에 고정된 digest가 없으면 Docker가 해당 공개 이미지를 내려받는다.
+`--http`를 생략하면 첫 모델의 로더와 예측 결과만 빠르게 비교한다.
+
+```sh
+sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci local-ml:ci --http
+```
+
+### 11-12 전체 검사와 게시 경계
+
+- 여러 그룹은 [배치 에이전트](batch-agent.yaml) 하나에서 실행한다. 단일 그룹은 기존 전용 에이전트를 유지한다.
+  Docker 데이터는 [전용 로컬 PV·PVC](build-storage.yaml)에 유지하며 이미지 tar를 Jenkins 컨트롤러로 전송하지 않는다.
+- 전환 전에 k8s-04의 별도 60GB 디스크를 /mnt/jenkins-build에 영구 마운트한다. 재부팅 후에도 별도 장치의 UUID와 마운트가 일치하고 포맷 후 가용 공간이 50Gi 이상인지 확인한다.
+  마운트를 확인한 뒤에만 디스크 안에 docker-data 디렉터리와 빈 파일 docker-data/.team5-jenkins-build를 준비한다. 루트 파일시스템에 대체 경로를 만들지 않는다.
+- 관리자가 ci-cd 네임스페이스의 team5-jenkins-build PVC와 동명 PV가 Bound인지 확인한 뒤 에이전트를 전환한다.
+  PVC가 없으면 파드가 시작되지 않으며, 표식 파일이 없으면 Docker 시작을 거부한다. PV 노드 제약으로 k8s-04에만 배치된다.
+- 50Gi는 바인딩 기준이며 파일시스템 사용 상한이 아니다. Docker 컨테이너의 임시 저장소 요청 12Gi와 제한 36Gi는 그대로 두며 PVC 사용량과 별도로 관리한다.
+  Retain 정책으로 캐시가 남는다. ReadWriteOnce는 같은 노드의 복수 파드를 허용하므로 team5-ci 전용으로 사용하고 기존 파드 종료 전에는 다른 데몬이 열지 않도록 한다.
+  Docker 데이터는 성공 기록으로 사용하지 않고 매 실행마다 이미지 ID를 검증한다.
+- [일괄 빌드 공간 검사](build-space.sh)는 표식 파일, /docker-data 하위 경로의 마운트, 50Gi 이상인 파일시스템과 로컬 Docker 루트를 확인한다.
+  에이전트의 Unix 소켓만 사용하며 원격 Docker 및 빌더 환경변수를 해제한다. 확인 실패 시 캐시 정리와 빌드를 중단한다.
+- 첫 빌드 전에 24시간이 지난 미사용 빌드 캐시를 정리한다. 첫 이미지에 24GiB, 이후 각 이미지에 10GiB의 여유 공간을 요구한다.
+  이 값은 초기 운영 기준이며 빌드 최대 사용량을 보장하지 않는다. 기준 미달 시 사용하지 않는 빌드 캐시 전체를 한 번 정리하고 다시 측정한다.
+  정리 오류 또는 공간 부족이 지속되면 게시 전에 실패한다. 이미지 태그, 컨테이너, 볼륨과 워커의 containerd 저장소는 정리하지 않는다.
+  이전 빌드의 태그가 누적되어 공간이 부족하면 별도 검토가 필요하다. 로그의 availableKiB와 requiredKiB로 확인한다.
+- publish.sh의 필수 인자는 이미지 태그, 전체 커밋, 검사한 로컬 이미지 ID 순이다.
+  선택 인자 --check-only는 로그인 전에 종료한다. 게시 시에도 같은 ID를 다시 확인한다.
+  재사용 이미지는 기존 digest로 호환성을 검사하며 새로 게시하지 않는다.
+- 신규 대상의 영수증이 모두 모인 뒤에만 CI 성공 기록과 배포 후보를 처리한다. Docker Hub의 다중 태그 쓰기는 원자적이지 않다.
+
+### 게시 조건과 재시도
+
+- 첫 실행은 성공 기준이 없으므로 11종을 모두 검사·빌드하고 게시를 보류한다. 기준 커밋을 찾지 못하면 이력을 복구한 뒤 재시도한다. 분류되지 않은 경로가 있으면 전체 검사·빌드 후 실패로 종료하며 규칙 보완 전까지 게시를 차단한다.
+- 비공개 베이스 이미지의 읽기 권한은 팀 저장소의 `origin/dev` 잡에만 연결한다. 다른 브랜치에서 `spark-decision` 빌드 또는 API·ML 비교용 비공개 이미지 조회가 필요하면 자격 증명을 요청하기 전에 중단한다. 같은 `origin/dev` 잡에서 `CI_PUBLISH_ENABLED=true`를 설정해야 게시한다.
+- 같은 태그에 다른 이미지 ID가 있거나 인증과 조회에 실패하면 덮어쓰지 않고 중단한다. 태그 경쟁을 방지하려면 동일한 저장소에 쓰는 잡을 하나만 둔다. 전체 검사 실패 시에는 아무 이미지도 게시하지 않는다. 게시 단계에서 뒤쪽 이미지 전송이나 조회가 실패하면 앞서 게시한 이미지는 남지만 묶음 배포 후보는 생성되지 않는다. 재빌드 결과가 다르면 충돌 원인을 확인하고 새 커밋으로 게시한다.
+- `CD_TRIGGER_ENABLED=true`일 때 후보를 보관한 뒤 [별도 CD 잡](../README.md#서비스별-cd)에 전달한다. CD는 체크아웃과 후보의 커밋을 대조한다. 후보 파일만으로 승인 여부나 실제 배포 완료를 판단하지 않는다.
+
+### 게시 중단 기간의 이미지 재검사 (#379-3)
+
+- Jenkins의 직전 검사 성공 커밋은 계속 변경 파일 비교에 사용한다. 게시를 끈 신뢰된 dev 일반 실행에서 신규 이미지 검사를 모두 통과하면 [성공 기록 처리기](success.py)의 `ci-defer`가 기존 `team5-ci-success` PVC의 `success.json`에 `unpublished`를 병합한다. 서비스별 역할·커밋·빌드 번호만 기록하며 성공 digest와 CD 기록은 유지한다. 보관 파일은 `ci-unpublished.json`이다. 이 경로에서는 배포 후보를 만들지 않는다.
+- 게시를 다시 켠 후 첫 일반 CI가 [계획 전용 파드](plan-ledger-agent.yaml)에서 PVC를 읽기 전용으로 조회한다. 새 변경과 CD 재검사 요청에 미게시 서비스를 합쳐 최신 dev 기준으로 검사하고 다시 빌드한다. 이전 커밋이나 같은 역할의 재사용 digest로 대체하지 않는다. 대기 내역은 `plan.json`의 `resumed_publications`에 남긴다. 플래그 변경 자체는 잡을 시작하지 않으므로 새 커밋이 없으면 일반 CI를 한 번 실행한다.
+- 게시 결과 전체를 확인하고 성공 기록을 교체할 때 해당 서비스의 대기 항목을 함께 지운다. 검사·게시·기록 실패 시 기존 대기는 남는다. 미분류 경로, 사라진 선택 대상, 손상된 기록과 PVC 연결 실패는 게시 허가로 처리하지 않는다. 기존 성공 파일에 `unpublished`가 없으면 빈 목록으로 읽는다. 최초 게시나 이 기능 도입 전의 누락분은 비교 기준을 확보한 후 `FULL_REBUILD`로 확인한다.
+- 대상은 서비스 이미지다. DAG와 설정 파일은 기존 별도 검토 절차를 따른다. [Argo CD 설정 검토](../README.md#argo-cd-자체-설정-검토-379-2)와 Discord 승인·배포 잠금은 그대로 적용한다.
+
+## Redis와 Delta 실행 코드 대조
+
+redis-consumer와 spark 빌드에서는 네트워크를 차단한 이미지의 /opt/data06 파일을 체크아웃과 비교한다. redis_kafka.py, refined.py, delta_memory.py, feature_history.py의 CRLF만 LF로 정규화한다. 누락·빈 파일·내용 차이가 있으면 게시를 중단한다.
+
+GitOps에서는 기존 Redis 3개 멤버의 코드 검사와 함께 Delta 드라이버의 마운트 파일 3개를 CI 소스 SHA-256과 대조한다. Delta 처리 옵션 8개도 실행 환경과 비교한다. 불일치 시 기존 마운트를 제거하거나 체크포인트를 다시 만들지 않는다. 운영 조회 없이 두 저장소를 연결해 시험할 때는 GitOps의 validation/streams/test_streams.py를 사용한다.

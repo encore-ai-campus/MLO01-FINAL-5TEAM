@@ -1,0 +1,104 @@
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: spark-decision-operator
+  namespace: default
+spec:
+  # Keep suspended until the previous writer has stopped.
+  suspend: true
+  type: Python
+  mode: cluster
+  sparkVersion: "4.2.0"
+  image: seonghyeonjo2/final-project:spark-stream-sha-38d0e69@sha256:d1ac1ad1593233ff98f5f6bcf374966c84374a7a6201fa3aaff854e369098000
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: [team5-dockerhub]
+  mainApplicationFile: local:///opt/data06/stream.py
+  arguments:
+    - --stage
+    - decision
+    - --continuous
+    - --run-id
+    - $(RUN_ID)
+    - --kafka
+    - $(KAFKA_BOOTSTRAP_SERVERS)
+    - --topic
+    - $(ACTION_TOPIC)
+    - --refined-topic
+    - $(REFINED_TOPIC)
+  restartPolicy:
+    type: OnFailure
+    onFailureRetries: 3
+    onFailureRetryInterval: 30
+    onSubmissionFailureRetries: 3
+    onSubmissionFailureRetryInterval: 30
+  sparkConf:
+    spark.dynamicAllocation.enabled: "false"
+    spark.kubernetes.driver.ownPersistentVolumeClaim: "false"
+  volumes:
+    - name: state
+      persistentVolumeClaim:
+        claimName: delta-state
+    - name: hadoop-conf
+      configMap:
+        name: delta-storage
+        items:
+          - {key: core-site.xml, path: core-site.xml}
+    - name: rustfs-credentials
+      secret:
+        secretName: delta-rustfs-credentials
+        items:
+          - {key: rustfs-spark.jceks, path: rustfs-spark.jceks}
+  driver:
+    serviceAccount: team5-spark-driver
+    terminationGracePeriodSeconds: 60
+    cores: 2
+    coreRequest: 1500m
+    memory: 2g
+    memoryOverhead: 1g
+    volumeMounts: &mounts
+      - {name: state, mountPath: /state}
+      - {name: hadoop-conf, mountPath: /opt/hadoop/conf, readOnly: true}
+      - {name: rustfs-credentials, mountPath: /etc/delta-credentials, readOnly: true}
+    env:
+      - name: HADOOP_CONF_DIR
+        value: /opt/hadoop/conf
+      - name: KAFKA_BOOTSTRAP_SERVERS
+        value: "192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092"
+      - name: RUN_ID
+        valueFrom:
+          configMapKeyRef: {name: redis-consumer-run, key: RUN_ID}
+      - name: ACTION_TOPIC
+        valueFrom:
+          configMapKeyRef: {name: redis-consumer-run, key: ACTION_TOPIC}
+      - name: REFINED_TOPIC
+        valueFrom:
+          configMapKeyRef: {name: redis-consumer-run, key: REFINED_TOPIC}
+      - name: DATA06_REPLAY_SPEED
+        valueFrom:
+          configMapKeyRef: {name: redis-consumer-run, key: DATA06_REPLAY_SPEED}
+      - name: DATA06_CHECKPOINT_ROOT
+        value: s3a://team5-shop-test/checkpoints/data08-crossvm
+  executor:
+    instances: 2
+    cores: 2
+    coreRequest: 2000m
+    memory: 3g
+    memoryOverhead: 2g
+    volumeMounts: *mounts
+    env:
+      - name: HADOOP_CONF_DIR
+        value: /opt/hadoop/conf
+    labels:
+      app: spark-decision-executor
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels: {app: spark-decision-executor}
+            topologyKey: kubernetes.io/hostname
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+                - {key: kubernetes.io/hostname, operator: In, values: [k8s-04]}

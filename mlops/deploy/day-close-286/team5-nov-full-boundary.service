@@ -1,0 +1,14 @@
+[Unit]
+Description=Own November replay boundary
+StartLimitIntervalSec=0
+ConditionPathExists=!/home/control-plane/pipeline-releases/replay-resilience-20261211-286/long-replay/repair-20261212/run-completed.json
+[Service]
+Type=simple
+WorkingDirectory=/home/control-plane/pipeline-releases/replay-resilience-20261211-286/long-replay/repair-20261212
+ExecStart=/usr/bin/python3 -u /home/control-plane/pipeline-releases/replay-resilience-20261211-286/long-replay/repair-20261212/service.py boundary
+Restart=always
+RestartSec=15
+KillMode=control-group
+TimeoutStopSec=40
+[Install]
+WantedBy=default.target

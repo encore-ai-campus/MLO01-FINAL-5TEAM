@@ -1,0 +1,7 @@
+**
+!requirements.txt
+!*.py
+!online_features/
+!online_features/*.py
+!fallback_base.json
+!fallback_base.json.sha256

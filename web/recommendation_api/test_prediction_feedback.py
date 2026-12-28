@@ -96,7 +96,7 @@ class PredictionFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 fields = cp.request_fields(body, event)
 
                 cursor = AsyncMock()
-                cursor.fetchone = AsyncMock(side_effect=[None, {"prediction_id": uuid4()}])
+                cursor.fetchone = AsyncMock(side_effect=[None, {"prediction_id": uuid4()}, (None,)])
                 cursor.execute = AsyncMock()
 
                 @asynccontextmanager

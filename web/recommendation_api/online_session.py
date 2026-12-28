@@ -125,6 +125,24 @@ def _position(current, payload, run):
     return position
 
 
+def _request_events(payload, user, raw_events):
+    events = parse_session_events(raw_events)
+    if payload.get('source', 'web') == 'web':
+        # Login can expire or change without rotating the browser session.
+        # Keep browser actions, never the account history of another login.
+        for event in events:
+            if event['user_id'] != user:
+                event['user_id'] = None
+    return events
+
+
+def _interest_day_keys(user, at):
+    if user is None:
+        return {}
+    days = (at.date() - timedelta(days=1), at.date())
+    return {day.isoformat(): f'rec:feat:user:{user}:interest_day:{day.isoformat()}' for day in days}
+
+
 async def _read_consistent(store, payload, key, user, run, at, definition):
     current = await read_current_session(store, key, replay_run_id=run)
     if not current or not current['session_id']:
@@ -139,38 +157,31 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
     watch_keys = [current_key, session_key, events_key]
     if raw_session_arg is not None:
         watch_keys.append(f'rec:feat:browser:{raw_session_arg}:purchased')
-    async with store.pipeline(transaction=True) as guard:
-        # The official reader owns its MULTI/EXEC. Fence the browser/session
-        # records so every extra consistency check refers to the same revision.
-        await guard.watch(*watch_keys)
-        features = await read_session_features(
-            store, sid, user, definition, at.isoformat(),
-            replay_run_id=run, raw_session_id=raw_session_arg,
-        )
-        events = parse_session_events(features['current_events'])
-        effective_user = events[-1]['user_id'] if events else user
-        if effective_user != user:
+    # Watch both days and the session in a single round trip. If the last
+    # accepted action has a different owner, discard the entire first read
+    # and its watches before reading the new owner's snapshot.
+    request_user = user
+    for attempt in range(2):
+        day_keys = _interest_day_keys(user, at)
+        async with store.pipeline(transaction=True) as guard:
+            await guard.watch(*watch_keys, *day_keys.values())
             features = await read_session_features(
-                store, sid, effective_user, definition, at.isoformat(),
+                store, sid, user, definition, at.isoformat(),
                 replay_run_id=run, raw_session_id=raw_session_arg,
             )
-            events = parse_session_events(features['current_events'])
-            if events and events[-1]['user_id'] != effective_user:
-                raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
-        day_keys = {}
-        if effective_user is not None:
-            days = (at.date() - timedelta(days=1), at.date())
-            day_keys = {
-                day.isoformat(): f'rec:feat:user:{effective_user}:interest_day:{day.isoformat()}'
-                for day in days
-            }
-            await guard.watch(*day_keys.values())
-        guard.multi()
-        guard.hmget(current_key, 'session_id', 'processed_position', 'last_accepted_at')
-        selected_days = (features['today_interest'] or {}).get('revisions', {})
-        for day in selected_days:
-            guard.hget(day_keys[day], f"pos:{pos['run_id']}:{pos['partition']}")
-        last, *day_offsets = await guard.execute()
+            events = _request_events(payload, request_user, features['current_events'])
+            if events and events[-1]['user_id'] != user:
+                if attempt:
+                    raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
+                user = events[-1]['user_id']
+                continue
+            guard.multi()
+            guard.hmget(current_key, 'session_id', 'processed_position', 'last_accepted_at')
+            selected_days = (features['today_interest'] or {}).get('revisions', {})
+            for day in selected_days:
+                guard.hget(day_keys[day], f"pos:{pos['run_id']}:{pos['partition']}")
+            last, *day_offsets = await guard.execute()
+            break
     stamp = f"{pos['run_id']}:{pos['partition']}:{pos['offset']}"
     if last != [sid, stamp, current['last_accepted_at']]:
         raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED)
@@ -180,7 +191,7 @@ async def _read_consistent(store, payload, key, user, run, at, definition):
     if not events:
         logger.warning('online_session_empty_events session_id=%s raw_session_id=%s', sid, key)
         raise PersonalizationSkipped(FallbackReason.EMPTY_SESSION_EVENTS)
-    return current, features, None
+    return current, features, events
 
 
 def _current_events(state, session, current, at, ack, raw_events=None):
@@ -259,10 +270,12 @@ def _user_purchases(history, position, ack):
     return sorted(_product_id(item) for item in history['items'])
 
 
-def _build_snapshot(payload, current, result, history, user, run, at):
+def _build_snapshot(payload, current, result, history, user, run, at, *, events=None):
     session = result['session']
     ack = payload.get('last_action_position') or current['processed_position']
-    events = _current_events(history, session, current, at, ack, raw_events=parse_session_events(result['current_events']))
+    if events is None:
+        events = _request_events(payload, user, result['current_events'])
+    events = _current_events(history, session, current, at, ack, raw_events=events)
     anchor = events[-1]
     effective_user = anchor.get('user_id') or None
     if payload.get('source') == 'replay' and effective_user != user:
@@ -326,11 +339,12 @@ async def read_session_inputs(request, payload, bundle):
             identity = await check_redis_recovery_ready(store, replay_run_id=run)
             for attempt in range(2):
                 try:
-                    rows = await _read_consistent(store, payload, key, user, run, at, definition)
+                    current, features, events = await _read_consistent(store, payload, key, user, run, at, definition)
                     # A reconnect during the reads must not approve a mixed snapshot.
                     if await check_redis_recovery_ready(store, replay_run_id=run) != identity:
                         raise RedisNotReadyError('Redis restarted during the session read')
-                    return {**_build_snapshot(payload, *rows, user, run, at), 'redis_run_id': identity}
+                    snapshot = _build_snapshot(payload, current, features, None, user, run, at, events=events)
+                    return {**snapshot, 'redis_run_id': identity}
                 except WatchError:
                     if attempt:
                         raise PersonalizationSkipped(FallbackReason.SESSION_CHANGED) from None

@@ -69,7 +69,7 @@ class PairedSelectionTests(SelectionFixture, unittest.TestCase):
             prepare_ranking_assets(components, version=self.version)
 
 
-class PairedRefreshTests(SelectionFixture, unittest.IsolatedAsyncioTestCase):
+class PairedRefreshFixture(SelectionFixture):
     async def asyncSetUp(self):
         self.prepare_fixture()
         self.objects = {}
@@ -113,6 +113,8 @@ class PairedRefreshTests(SelectionFixture, unittest.IsolatedAsyncioTestCase):
         self.objects['current.json'] = pointer
         return pointer
 
+
+class PairedRefreshTests(PairedRefreshFixture, unittest.IsolatedAsyncioTestCase):
     async def test_rules_to_hybrid_switch_keeps_inflight_request_on_original_pair(self):
         old_pointer = self.publish('rec-A', 'keep_rules')
         async with self.registry.serving(60):

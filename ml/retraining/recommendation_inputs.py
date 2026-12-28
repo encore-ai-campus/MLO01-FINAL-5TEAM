@@ -7,6 +7,7 @@ Each request references its exact visible event prefix and provided purchase tru
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 from types import MappingProxyType
 
@@ -14,13 +15,50 @@ from ml.retraining.recommendation_stages import file_sha
 from ml.retraining.steps import utc, validate_training_input
 
 
-def instant(value):
+def _timestamp(value):
     if isinstance(value, datetime):
         value = value.isoformat()
-    seconds = utc(value).timestamp()
+    # fromisoformat silently truncates fractions longer than six digits.
+    if not isinstance(value, str) or re.search(r"[.,]\d{7}", value):
+        raise ValueError("Expected a UTC time with at most microsecond precision")
+    return utc(value).timestamp()
+
+
+def instant(value):
+    seconds = _timestamp(value)
     if not seconds.is_integer():
         raise ValueError("Recommendation Event requires integral UTC seconds; do not truncate timestamps")
     return int(seconds)
+
+
+def interest_batches(rows):
+    """Keep the seed boundary only when the export explicitly identifies it."""
+    from ml.rec_model.price_inputs.team_training import InterestBatch
+    from ml.retraining.request_replay import SeedInterestBatch
+
+    if not isinstance(rows, list):
+        raise ValueError("Expected a list of interest batches")
+    batches = []
+    cutoffs = set()
+    seed = None
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Expected an interest batch record")
+        cutoff = instant(row.get("cutoff_utc"))
+        published = _timestamp(row.get("available_at_utc"))
+        if cutoff in cutoffs or cutoff % 86400 or published < cutoff:
+            raise ValueError("Invalid or duplicate daily interest cutoff")
+        cutoffs.add(cutoff)
+        initial = row.get("seed_input", False)
+        if type(initial) is not bool or (initial and seed is not None):
+            raise ValueError("Expected at most one explicit interest seed")
+        if initial:
+            seed = cutoff
+        batch = SeedInterestBatch if initial else InterestBatch
+        batches.append(batch(cutoff, int(published) if published.is_integer() else published))
+    if seed is not None and seed != min(cutoffs):
+        raise ValueError("Initial interest must precede daily interest")
+    return batches
 
 
 def identifier(value, field):
@@ -218,12 +256,15 @@ class FrozenRecommendationInputs:
         return [(event, event.session) for event in events]
 
     def requests(self):
-        rows = list(self.records(self.spec["requests"]))
+        return list(self._request_rows())
+
+    def _request_rows(self):
+        """Validate every split in export order, even after the last evaluation request."""
         seen = set()
         required = {"request_id", "event_id", "user_id", "session_id", "split", "visible_event_count",
                     "read_at_utc", "truth_final_at_utc", "eligible_purchase_ids",
                     "last_raw_session_event_utc", "browser_purchase_ids", "retriever_version"}
-        for row in rows:
+        for row in self.records(self.spec["requests"]):
             if missing := required.difference(row):
                 raise ValueError(f"Missing ML request evidence: {sorted(missing)}")
             if (not isinstance(row["request_id"], str) or not row["request_id"] or row["request_id"] in seen
@@ -235,7 +276,7 @@ class FrozenRecommendationInputs:
                 for item in row[key]:
                     identifier(item, "product_id")
             seen.add(row["request_id"])
-        return rows
+            yield row
 
     def relation(self, version, context):
         from ml.rec_model.relation_provenance import read_generation_report, relation_times
@@ -246,7 +287,7 @@ class FrozenRecommendationInputs:
         known = self.spec["relations"].get(version)
         if known is not None:
             neighbors = self.read_json(known["neighbors"])
-            ready = instant(known["ready_at_utc"])
+            ready = instant(known.get("ready_at_utc"))
             boundary = instant(known["data_cutoff_utc"])
         else:
             root = self.output_root / context["run_id"] / "rec_model" / "relations"
@@ -274,7 +315,6 @@ class FrozenRecommendationInputs:
     def query(self, row, events, relation, context, *, replay=None):
         from reco.core import FEATURES
         from ml.rec_model.price_policy import PRICE_POLICY
-        from ml.rec_model.price_inputs.team_training import InterestBatch
         from ml.retraining.request_replay import EventHistory, RequestReplay
         history = events if isinstance(events, EventHistory) else EventHistory(events)
         count = row["visible_event_count"]
@@ -286,8 +326,7 @@ class FrozenRecommendationInputs:
         neighbors, ready = self.relation(relation, context)
         if ready >= clock:
             raise ValueError("Relation was not available before the request")
-        batches = [InterestBatch(instant(b["cutoff_utc"]), instant(b["available_at_utc"]))
-                   for b in self.spec["interest_batches"]]
+        batches = interest_batches(self.spec.get("interest_batches"))
         purchased = [identifier(p, "product_id") for p in row["browser_purchase_ids"]]
         replay = replay or RequestReplay(history, policy)
         prior, query = replay.prepare(prefix, row["event_id"], neighbors,
@@ -422,12 +461,16 @@ class FrozenRecommendationInputs:
         from ml.retraining.request_replay import RequestReplay
         events = self.history(context)
         replay = RequestReplay(events, self.spec["publication"]["policy"])
-        rows = [row for row in self.requests() if row["split"] == "evaluation"]
         # Keep export order, but retain only the current pair of candidate matrices.
         # RequestReplay resets safely if a supplied prefix moves backwards.
-        for row in rows:
-            yield tuple(self.query(row, events, version, context, replay=replay)
-                        for version in (previous, proposed))
+        for row in self._request_rows():
+            if row["split"] != "evaluation":
+                continue
+            with replay.evaluation_pair():
+                pair = tuple(self.query(row, events, version, context, replay=replay)
+                             for version in (previous, proposed))
+            yield pair
+            del pair
         self.verify_inputs(context)
 
     def serving_evidence(self, context):

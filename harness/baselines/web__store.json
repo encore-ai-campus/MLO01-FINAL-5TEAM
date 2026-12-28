@@ -1,0 +1,187 @@
+{
+ "catalog_history.py|C901|cards_for_product_ids": [
+  13
+ ],
+ "catalog_history.py|C901|catalog_page": [
+  14
+ ],
+ "catalog_history.py|PLR0912|cards_for_product_ids": [
+  13
+ ],
+ "catalog_history.py|PLR0912|catalog_page": [
+  14
+ ],
+ "catalog_history.py|PLR0912|history_order_columns": [
+  9
+ ],
+ "catalog_history.py|PLR0913|make_card": [
+  8
+ ],
+ "catalog_history.py|PLR0915|catalog_page": [
+  61
+ ],
+ "catalog_history.py|PLR1702|cards_for_product_ids": [
+  4,
+  4
+ ],
+ "management/commands/run_cart_worker.py|C901|run_worker": [
+  12
+ ],
+ "management/commands/run_cart_worker.py|PLR0912|run_worker": [
+  11
+ ],
+ "management/commands/run_cart_worker.py|PLR1702|run_worker": [
+  4
+ ],
+ "projection.py|PLR0912|restore_projection": [
+  10
+ ],
+ "purchase.py|C901|_prepare": [
+  13
+ ],
+ "purchase.py|C901|_publish_batches": [
+  14
+ ],
+ "purchase.py|C901|publish_purchase": [
+  19
+ ],
+ "purchase.py|C901|valid_purchase": [
+  12
+ ],
+ "purchase.py|PLR0912|_apply_purchase": [
+  10
+ ],
+ "purchase.py|PLR0912|_prepare": [
+  13
+ ],
+ "purchase.py|PLR0912|_publish_batches": [
+  14
+ ],
+ "purchase.py|PLR0912|publish_purchase": [
+  19
+ ],
+ "purchase.py|PLR0912|valid_purchase": [
+  11
+ ],
+ "purchase.py|PLR0913|_apply_purchase": [
+  7
+ ],
+ "purchase.py|PLR0913|_prepare": [
+  9
+ ],
+ "purchase.py|PLR0913|_publish_batches": [
+  9
+ ],
+ "purchase.py|PLR0913|apply_purchase": [
+  7
+ ],
+ "purchase.py|PLR0913|prepare": [
+  9
+ ],
+ "purchase.py|PLR0913|publish_purchase": [
+  7
+ ],
+ "purchase.py|PLR0913|reject_purchase": [
+  9
+ ],
+ "purchase.py|PLR0915|publish_purchase": [
+  69
+ ],
+ "purchase.py|PLR1702|_apply_purchase": [
+  5
+ ],
+ "purchase.py|PLR1702|_publish_batches": [
+  4,
+  4,
+  4
+ ],
+ "purchase.py|PLR1702|publish_purchase": [
+  5,
+  4
+ ],
+ "recommendations.py|C901|recommendations": [
+  24
+ ],
+ "recommendations.py|PLR0912|internal_request": [
+  10
+ ],
+ "recommendations.py|PLR0912|recommendations": [
+  23
+ ],
+ "recommendations.py|PLR0912|screen_inputs": [
+  9
+ ],
+ "recommendations.py|PLR0915|recommendations": [
+  71
+ ],
+ "recommendations.py|PLR1702|recommendations": [
+  5,
+  4,
+  4,
+  4
+ ],
+ "replay_clock.py|C901|_read_current_clock": [
+  11
+ ],
+ "replay_clock.py|PLR0912|_read_current_clock": [
+  10
+ ],
+ "screen_events.py|C901|publish_one": [
+  14
+ ],
+ "screen_events.py|C901|record_behavior": [
+  15
+ ],
+ "screen_events.py|PLR0912|publish_one": [
+  14
+ ],
+ "screen_events.py|PLR0912|record_behavior": [
+  15
+ ],
+ "screen_events.py|PLR0913|publish_in_worker": [
+  8
+ ],
+ "screen_events.py|PLR0913|publish_one": [
+  8
+ ],
+ "screen_feedback.py|PLR0912|record_feedback": [
+  9
+ ],
+ "screen_feedback.py|PLR0913|_publish_in_worker": [
+  7
+ ],
+ "test_backend_repairs.py|PLR1702|PurchaseRetryRepairTests.test_existing_action_kind_product_and_quantity_must_all_match": [
+  4
+ ],
+ "test_purchase_policy.py|C901|_StatefulPurchaseRedis.eval": [
+  16
+ ],
+ "test_purchase_policy.py|PLR0912|PurchasePolicyTests.redis_eval": [
+  9
+ ],
+ "test_purchase_policy.py|PLR0912|_StatefulPurchaseRedis.eval": [
+  15
+ ],
+ "test_recommendations.py|PLR1702|RecommendationProxyTests.test_configured_clock_sends_replay_context_to_the_api": [
+  5
+ ],
+ "test_screen_feedback.py|PLR1702|ScreenFeedbackTests.test_skipped_non_home_and_fallback_never_mark_cards": [
+  4
+ ],
+ "views.py|C901|_mutate_cart": [
+  21
+ ],
+ "views.py|PLR0912|_cart_snapshot": [
+  9
+ ],
+ "views.py|PLR0912|_mutate_cart": [
+  23
+ ],
+ "views.py|PLR0915|_mutate_cart": [
+  61
+ ],
+ "views.py|PLR1702|_mutate_cart": [
+  5,
+  4
+ ]
+}

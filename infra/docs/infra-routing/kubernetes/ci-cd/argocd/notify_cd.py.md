@@ -1,0 +1,9 @@
+# Discord 배포 결과 알림
+
+| 항목 | 내용 |
+|---|---|
+| 경로 | [notify_cd.py](../../../../../srcs/kubernetes/ci-cd/argocd/notify_cd.py) |
+| 시그니처 | `def metadata(path)` · `def audit_rows(path)` · `def payload(env, plan, approval, events, incomplete)` · `def payload.field(label, value)` · `def main()` |
+| 파라미터 | `path` · `env` · `plan` · `approval` · `events` · `incomplete` · `label` · `value` |
+| 호출 | `Path` · `main` · `sys.exit` · `isinstance` · `json.loads` · `path.read_bytes` · `ValueError` · `path.exists` · `row.get` · `rows.append` · `RESULTS.get` · `STEPS.get` · `approval.get` · `field` · `manual.add` · `plan.get` · `re.fullmatch` · `reasons.add` · `restored.add` · `set` · `sorted` · `started.add` · `suspended.add` · `verified.add` · `fields.append` · `audit_rows` · `metadata` · `payload` · `send` · `str` · `sys.path.insert` |
+| 기능 | 배포 계획과 로그에서 서비스 검증, 이전 버전 복구, 수동 확인 대상을 모아서 전송한다. |

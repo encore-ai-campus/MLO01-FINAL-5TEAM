@@ -1,0 +1,129 @@
+---
+- name: Configure On-Premises kubelet heartbeats
+  hosts: 'controlplane:workers:&onprem'
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  serial: 1
+  vars:
+    kubelet_config: /var/lib/kubelet/config.yaml
+    heartbeat_settings:
+      nodeLeaseDurationSeconds: 20
+      nodeStatusUpdateFrequency: 5s
+    admin_kubeconfig: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Require the full cluster for this rollout
+      ansible.builtin.assert:
+        that:
+          - (groups['controlplane'] + groups['workers']) | difference(ansible_play_hosts_all) | length == 0
+
+    - name: Read the existing kubelet configuration
+      ansible.builtin.slurp:
+        src: "{{ kubelet_config }}"
+      register: kubelet_file
+
+    - name: Configure the Lease duration and node status update interval
+      vars:
+        current: "{{ kubelet_file.content | b64decode | from_yaml }}"
+      ansible.builtin.copy:
+        content: "{{ current | combine(heartbeat_settings) | to_nice_yaml(indent=2) }}"
+        dest: "{{ kubelet_config }}"
+        backup: true
+      when: current | combine(heartbeat_settings) != current
+      register: kubelet_config_change
+
+    - name: Ensure the local kubelet drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/kubelet.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Set the kubelet HTTP/2 timeouts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet.service.d/20-http2-timeout.conf
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+        content: |
+          [Service]
+          Environment="HTTP2_READ_IDLE_TIMEOUT_SECONDS=5"
+          Environment="HTTP2_PING_TIMEOUT_SECONDS=3"
+      register: kubelet_http2_change
+
+    - name: Restart kubelet when its settings changed
+      ansible.builtin.systemd_service:
+        name: kubelet
+        daemon_reload: true
+        state: restarted
+      when: kubelet_config_change.changed or kubelet_http2_change.changed
+
+    - name: Verify the effective kubelet heartbeat settings
+      delegate_to: "{{ groups['controlplane'] | first }}"
+      ansible.builtin.command:
+        argv: [kubectl, "--kubeconfig={{ admin_kubeconfig }}", --request-timeout=5s, get, --raw, "/api/v1/nodes/{{ k8s_node_name }}/proxy/configz"]
+      register: kubelet_effective
+      changed_when: false
+      until:
+        - kubelet_effective.rc == 0
+        - (kubelet_effective.stdout | from_json).kubeletconfig.nodeLeaseDurationSeconds == 20
+        - (kubelet_effective.stdout | from_json).kubeletconfig.nodeStatusUpdateFrequency == '5s'
+      retries: 30
+      delay: 2
+      when: not ansible_check_mode
+
+    - name: Wait for this node to report Ready
+      delegate_to: "{{ groups['controlplane'] | first }}"
+      ansible.builtin.command:
+        argv: [kubectl, "--kubeconfig={{ admin_kubeconfig }}", wait, --for=condition=Ready, --timeout=120s, "node/{{ k8s_node_name }}"]
+      changed_when: false
+
+- name: Configure On-Premises controller manager node monitoring
+  hosts: 'controlplane:&onprem'
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    controller_path: /etc/kubernetes/manifests/kube-controller-manager.yaml
+    monitor_flags: ['--node-monitor-grace-period=35s', '--node-monitor-period=2s']
+    monitor_flag_pattern: '^--node-monitor-(grace-period|period)='
+  tasks:
+    - name: Read the controller manager static Pod manifest
+      ansible.builtin.slurp:
+        src: "{{ controller_path }}"
+      register: controller_file
+
+    - name: Keep the first rollback copy outside the static Pod directory
+      ansible.builtin.copy:
+        src: "{{ controller_path }}"
+        dest: /etc/kubernetes/kube-controller-manager.before-node-monitor.yaml
+        remote_src: true
+        force: false
+        mode: '0600'
+
+    - name: Set the node grace period and monitor interval
+      vars:
+        current: "{{ controller_file.content | b64decode | from_yaml }}"
+        controller: "{{ current.spec.containers | first }}"
+        commands: "{{ (controller.command | reject('match', monitor_flag_pattern) | list) + monitor_flags }}"
+        containers: "{{ [controller | combine({'command': commands})] + current.spec.containers[1:] }}"
+      ansible.builtin.copy:
+        content: "{{ current | combine({'spec': {'containers': containers}}, recursive=true) | to_nice_yaml(indent=2) }}"
+        dest: "{{ controller_path }}"
+        mode: '0600'
+      when: (controller.command | select('match', monitor_flag_pattern) | sort) != (monitor_flags | sort)
+
+    - name: Wait for the controller manager to report Ready with both flags
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, --request-timeout=5s, -n, kube-system, get, pod, "kube-controller-manager-{{ k8s_node_name }}", -o, json]
+      register: controller_effective
+      changed_when: false
+      until:
+        - controller_effective.rc == 0
+        - monitor_flags | difference((controller_effective.stdout | from_json).spec.containers[0].command) | length == 0
+        - (controller_effective.stdout | from_json).status.conditions | default([]) | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length == 1
+      retries: 45
+      delay: 2
+      when: not ansible_check_mode

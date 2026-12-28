@@ -1,0 +1,7 @@
+# Keep replay-specific state and captured output out of the source snapshot.
+*.json
+!batch-template.json
+*.jsonl
+*.gz
+*.lock
+*.tmp

@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conversion-request-worker
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: conversion-request-worker
+  template:
+    metadata:
+      labels:
+        app: conversion-request-worker
+    spec:
+      terminationGracePeriodSeconds: 90
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: worker
+          image: seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-u", "/app/conversion_request_worker.py"]
+          args: ["--metrics-host", "0.0.0.0"]
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: KAFKA_BOOTSTRAP_SERVERS}
+            - name: CONVERSION_API_URL
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_API_URL}
+            - name: CONVERSION_WORKER_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_TOPIC}
+            - name: CONVERSION_WORKER_FAILED_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_FAILED_TOPIC}
+            - name: CONVERSION_WORKER_GROUP_ID
+              valueFrom:
+                configMapKeyRef: {name: pipeline-config, key: CONVERSION_WORKER_GROUP_ID}
+          ports:
+            - name: metrics
+              containerPort: 9108
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: recommendation-token
+              mountPath: /run/secrets
+              readOnly: true
+      volumes:
+        - name: recommendation-token
+          secret:
+            secretName: recommendation-token
+            items:
+              - key: recommendation_token
+                path: recommendation_token

@@ -7,10 +7,12 @@ from django.db import migrations, models
 from django.utils import timezone
 
 
+# Resolve the original unqualified store_* tables with the same search path as
+# 0001–0003. Older installations used public, new deployments can pre-create web.
 # A canonical positive decimal slug already denotes a shared catalog ID. Other
 # samples get stable local-only numbers disjoint from shared IDs and from each other.
 SET_PRODUCT_IDS = """
-UPDATE public.store_product
+UPDATE store_product
    SET catalog_id = CASE
        WHEN id ~ '^[1-9][0-9]{0,18}$'
         AND (length(id) < 19 OR id COLLATE "C" <= '9223372036854775807') THEN id::bigint
@@ -24,13 +26,13 @@ UPDATE public.store_product
 COPY_CARTS = """
 WITH ineligible AS (
     SELECT l.cart_id
-      FROM public.store_cartline AS l
-      JOIN public.store_product AS p ON p.id = l.product_id
+      FROM store_cartline AS l
+      JOIN store_product AS p ON p.id = l.product_id
      WHERE p.catalog_id < 0 OR l.quantity NOT BETWEEN 1 AND 99
     UNION ALL
     SELECT a.cart_id
-      FROM public.store_cartaction AS a
-      LEFT JOIN public.store_product AS p ON p.id = a.product_id
+      FROM store_cartaction AS a
+      LEFT JOIN store_product AS p ON p.id = a.product_id
      WHERE p.catalog_id < 0
         OR a.status NOT IN ('pending', 'applied') OR a.eligible_at IS NULL
         OR a.action_type NOT IN ('add', 'update', 'remove', 'clear')
@@ -40,16 +42,16 @@ WITH ineligible AS (
         OR (a.action_type IN ('remove', 'clear') AND a.target_quantity IS DISTINCT FROM 0)
 )
 INSERT INTO web.cart (cart_id, revision, updated_at)
-SELECT c.id, c.revision, COALESCE((SELECT max(a.created_at) FROM public.store_cartaction a
+SELECT c.id, c.revision, COALESCE((SELECT max(a.created_at) FROM store_cartaction a
                                   WHERE a.cart_id = c.id), CURRENT_TIMESTAMP)
-  FROM public.store_cart c
+  FROM store_cart c
  WHERE NOT EXISTS (SELECT 1 FROM ineligible WHERE cart_id = c.id);
 
 INSERT INTO web.cart_line (id, cart_id, product_id, quantity)
 SELECT l.id, l.cart_id, p.catalog_id, l.quantity
-  FROM public.store_cartline l
+  FROM store_cartline l
   JOIN web.cart c ON c.cart_id = l.cart_id
-  JOIN public.store_product p ON p.id = l.product_id;
+  JOIN store_product p ON p.id = l.product_id;
 
 INSERT INTO web.cart_action (id, cart_id, event_id, action_type, product_id,
                              quantity_delta, target_quantity, created_at,
@@ -57,9 +59,9 @@ INSERT INTO web.cart_action (id, cart_id, event_id, action_type, product_id,
 SELECT a.id, a.cart_id, a.event_id, a.action_type, p.catalog_id,
        a.delta, a.target_quantity, a.created_at, a.status,
        a.eligible_at, a.applied_at, a.confirmed_at
-  FROM public.store_cartaction a
+  FROM store_cartaction a
   JOIN web.cart c ON c.cart_id = a.cart_id
-  LEFT JOIN public.store_product p ON p.id = a.product_id;
+  LEFT JOIN store_product p ON p.id = a.product_id;
 """
 
 
@@ -67,8 +69,8 @@ def preserve_sequences(apps, schema_editor):
     # 0003 starts IDs at zero. Keep the old high-water mark even when the
     # newest rows were deleted or excluded from the active cart schema.
     with schema_editor.connection.cursor() as cursor:
-        for old_table, new_table in (("public.store_cartline", "web.cart_line"),
-                                     ("public.store_cartaction", "web.cart_action")):
+        for old_table, new_table in (("store_cartline", "web.cart_line"),
+                                     ("store_cartaction", "web.cart_action")):
             cursor.execute("SELECT pg_get_serial_sequence(%s, 'id'), pg_get_serial_sequence(%s, 'id')",
                            [old_table, new_table])
             old_sequence, new_sequence = cursor.fetchone()
@@ -85,15 +87,15 @@ def preserve_sequences(apps, schema_editor):
 ARCHIVE_LEGACY = """
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM public.store_cart) OR
-       EXISTS (SELECT 1 FROM public.store_cartline) OR
-       EXISTS (SELECT 1 FROM public.store_cartaction) THEN
+    IF EXISTS (SELECT 1 FROM store_cart) OR
+       EXISTS (SELECT 1 FROM store_cartline) OR
+       EXISTS (SELECT 1 FROM store_cartaction) THEN
         CREATE SCHEMA web_cart_legacy_0003;
-        ALTER TABLE public.store_cart SET SCHEMA web_cart_legacy_0003;
-        ALTER TABLE public.store_cartline SET SCHEMA web_cart_legacy_0003;
-        ALTER TABLE public.store_cartaction SET SCHEMA web_cart_legacy_0003;
+        ALTER TABLE store_cart SET SCHEMA web_cart_legacy_0003;
+        ALTER TABLE store_cartline SET SCHEMA web_cart_legacy_0003;
+        ALTER TABLE store_cartaction SET SCHEMA web_cart_legacy_0003;
     ELSE
-        DROP TABLE public.store_cartaction, public.store_cartline, public.store_cart;
+        DROP TABLE store_cartaction, store_cartline, store_cart;
     END IF;
 END $$;
 """
@@ -104,9 +106,16 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.RunSQL("""
-            LOCK TABLE public.store_cart, public.store_cartaction, public.store_cartline,
-                       public.store_product IN ACCESS EXCLUSIVE MODE;
-            CREATE SCHEMA IF NOT EXISTS web;
+            LOCK TABLE store_cart, store_cartaction, store_cartline,
+                       store_product IN ACCESS EXCLUSIVE MODE;
+            -- An empty install may already have a web schema owned by rec_web.
+            -- The owner does not need CREATE on the database or on public.
+            DO $bootstrap$
+            BEGIN
+                IF to_regnamespace('web') IS NULL THEN
+                    CREATE SCHEMA web;
+                END IF;
+            END $bootstrap$;
         """),
         migrations.AddField(
             model_name="product", name="catalog_id", field=models.BigIntegerField(null=True),

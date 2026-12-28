@@ -1,0 +1,21 @@
+# kubeflow/spark-operator 2.6.1
+hook:
+  upgradeCrd: false
+spark:
+  jobNamespaces: [default]
+  serviceAccount:
+    create: true
+    name: team5-spark-driver
+  rbac:
+    create: true
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+webhook:
+  enable: true
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}

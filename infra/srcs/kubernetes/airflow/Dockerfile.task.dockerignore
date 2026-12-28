@@ -1,0 +1,15 @@
+**
+!mlops/
+!ml/
+!ml/retraining/
+!data-pipeline/
+!data-pipeline/reco/
+!data-pipeline/data06/
+!mlops/replay_clock.py
+!mlops/replay_daily.py
+!ml/retraining/steps.py
+!ml/retraining/targets.json
+!data-pipeline/reco/__init__.py
+!data-pipeline/reco/replay_redis.py
+!data-pipeline/reco/replay_resume.py
+!data-pipeline/data06/redis_connection.py

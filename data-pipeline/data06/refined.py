@@ -26,7 +26,7 @@ from redis_connection import connect_redis
 from redis_contract import parse_time, user_key, utc_string
 from user_state_storage import dump_user_state, load_user_state
 from recent_actions import ACTION_TYPES, ConversionRequests, actions_from_history, apply_list_event, session_keys, session_events, serving_requests
-from replay_policy import DEFAULT_RETENTION_SECONDS, validate_replay_speed
+from replay_policy import DEFAULT_RETENTION_SECONDS, kafka_read_options, validate_replay_speed
 from checkpoint_paths import selected_checkpoint
 
 
@@ -55,12 +55,12 @@ def configured_start_offsets(topics, starting_offsets):
     return json.dumps(result, sort_keys=True)
 
 
-def kafka_stream(spark, args, topics, starting_offsets='earliest', *, max_offsets=None):
+def kafka_stream(spark, args, topics, starting_offsets='earliest', *, max_offsets=None, live_decision=False):
     return (spark.readStream.format('kafka')
             .option('kafka.bootstrap.servers', args.kafka).option('subscribe', topics)
             .option('startingOffsets', configured_start_offsets(topics, starting_offsets)).option('maxOffsetsPerTrigger',
                 args.batch_size if max_offsets is None else max_offsets)
-            .option('kafka.isolation.level', 'read_committed').load()
+            .options(**kafka_read_options(live_decision=live_decision)).load()
             .select('topic', 'partition', 'offset', F.unix_millis('timestamp').alias('broker_ms'),
                     F.col('key').cast('string').alias('key'), F.col('value').cast('string').alias('value')))
 
@@ -267,7 +267,7 @@ def rejection_reason(event, event_ms, key, run_id=None, *, wire_fields=None, liv
 
 
 def decision_input(spark, args, include_web=False):
-    raw = kafka_stream(spark, args, args.topic)
+    raw = kafka_stream(spark, args, args.topic, live_decision=getattr(args, 'live_action_clock', False))
     return parsed_actions(raw, include_web=include_web)
 
 

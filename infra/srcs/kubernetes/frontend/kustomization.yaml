@@ -6,3 +6,23 @@ resources:
   - service.yaml
   - hpa.yaml
   - nginx-config.yaml
+  - pdb.yaml
+  - service-headless.yaml
+
+# Exploration follows the active replay clock in auto mode.
+# Keep hashed revisions while old pods and ReplicaSets can still refer to them.
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+
+configMapGenerator:
+  - name: frontend-runtime
+    literals:
+      - REC_HOME_EXPLORATION_ENABLED=1
+      - RECOMMENDATION_API_HOST=127.0.0.1:8081
+      - DATA06_INTEREST_STORAGE_FORMAT=compressed
+      - SCREEN_BEHAVIOR_SCOPE=auto
+  - name: frontend-envoy
+    files:
+      - config/envoy.yaml

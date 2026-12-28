@@ -386,7 +386,7 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         seen_sql = []
         publish1 = AsyncMock()
         cursor1 = AsyncMock()
-        cursor1.fetchone = AsyncMock(side_effect=[None, {"prediction_id": "row-inserted"}])
+        cursor1.fetchone = AsyncMock(side_effect=[None, {"prediction_id": "row-inserted"}, (None,)])
 
         async def exec1(sql, params=None):
             seen_sql.append((sql, params))
@@ -442,9 +442,10 @@ class ScreenStateAndPredictionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(message["coupon_shown_at"])
         self.assertEqual(message["input_event_id"], event_id)
         self.assertEqual(message["input_occurred_at"], body["input_occurred_at"])
-        self.assertEqual(len(seen_sql), 4)
-        self.assertIn("SET published_at", seen_sql[3][0])
+        self.assertEqual(len(seen_sql), 5)
+        self.assertIn("FOR UPDATE", seen_sql[3][0])
         self.assertEqual(seen_sql[3][1], (inserted_id,))
+        self.assertEqual(seen_sql[4], (cp._PUBLISHED, (inserted_id,)))
 
         # Case 2: duplicate retransmission reuses original row; differing inputs increment conversion_conflicts_total
         previous_row = {

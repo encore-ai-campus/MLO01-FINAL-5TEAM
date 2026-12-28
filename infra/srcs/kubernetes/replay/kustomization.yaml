@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Release metadata only. This directory must never create a Pod or start a Job.
+configMapGenerator:
+  - name: replay-template
+    options:
+      disableNameSuffixHash: true
+    literals:
+      - image=seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
+    files:
+      - job.yaml=job.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: replay-template
+      fieldPath: data.image
+    targets:
+      - select:
+          kind: ConfigMap
+          name: replay-template
+        fieldPaths:
+          - 'data.job\.yaml.spec.template.spec.containers.[name=producer].image'

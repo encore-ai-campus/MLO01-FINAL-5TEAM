@@ -6,10 +6,16 @@
   <h1 class="page-heading">구매가 완료되었습니다</h1>
   <p>결제 없이 진행된 구매입니다.</p>
 </header>
+{% if receipt.total %}
+<section aria-label="주문 금액">
+  <p>상품 합계 ${{ receipt.subtotal }} · 쿠폰 할인 −${{ receipt.discount }}</p>
+  <strong>주문 합계 ${{ receipt.total }}</strong>
+</section>
+{% endif %}
 <ul class="receipt-items" aria-label="구매한 상품">
   {% for item in receipt.items %}
   <li>
-    <span class="category-thumbnail"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+    <span class="category-thumbnail" data-product-id="{{ item.product_id }}" data-brand="{{ item.brand|default:'' }}"><img class="category-icon" src="{% static item.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
     <div class="receipt-item-info">
       <strong>{% firstof item.label item.brand_display item.brand '상품' %}</strong>
       <span class="product-meta">{{ item.category_display }}</span>
@@ -22,4 +28,7 @@
   <a href="{% url 'store-home' %}">홈으로</a>
   <a href="{% url 'store-home' %}" data-continue-catalog>계속 둘러보기</a>
 </nav>
+{% if recommendation_context %}
+  {% include "_store_recommendation_shelf.html" %}
+{% endif %}
 {% endblock %}

@@ -1,12 +1,14 @@
 """화면 행동을 브라우저 세션 값으로 발행하고 Kafka가 확인한 위치를 반환한다."""
 import json
+import logging
+from contextvars import Context, ContextVar
 import os
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from threading import BoundedSemaphore, Lock
-from time import monotonic
+from time import monotonic, perf_counter
 from uuid import UUID, uuid4
 
 from django.db import DatabaseError, InterfaceError, close_old_connections, connection, transaction
@@ -18,8 +20,10 @@ from kafka.errors import KafkaError
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .catalog_history import cards_for_product_ids
+from .failure_log import Failure
 from .models import CartAction
 from .projection import redis_client
+from .accounts import account_unavailable, realtime_allowed, analysis_user_id
 from .replay_clock import ReplayClockUnavailable, read_clock
 from .views import api_error, cart_db_unavailable, guest_id
 
@@ -71,6 +75,62 @@ return ARGV[2]
 
 class ScreenUnavailable(Exception):
     pass
+
+
+class BehaviorDeadline(ScreenUnavailable):
+    pass
+
+
+_log = logging.getLogger(__name__)
+_progress = ContextVar("behavior_progress", default=None)
+
+
+def _stage(name):
+    trace = _progress.get()
+    if trace is not None:
+        trace["stage"] = name
+
+
+def _failure_reason(error, stage):
+    if isinstance(error, (BehaviorDeadline, FutureTimeout)):
+        return "deadline"
+    if isinstance(error, RedisError) or isinstance(error.__cause__, RedisError):
+        return "redis"
+    if isinstance(error, KafkaError):
+        return "kafka"
+    if isinstance(error, (DatabaseError, InterfaceError)):
+        return "database"
+    if isinstance(error, ReplayClockUnavailable):
+        return "clock"
+    return {"admission": "capacity", "redis_pin": "busy", "redis_ack": "ack_missing"}.get(stage, "unavailable")
+
+
+def record_purchase_failure(error, payload, acknowledged):
+    trace = _progress.get()
+    if trace is not None:
+        _record_failure(error, "purchase", payload, trace, acknowledged)
+
+
+def _record_failure(error, kind, payload, trace, acknowledged=None):
+    if trace.get("logged"):
+        return
+    trace["logged"] = True
+    stage = trace["stage"]
+    if kind == "purchase":
+        Failure(kind, 503, payload["checkout_id"], trace["started"]).log(_log, stage, error,
+                reason=_failure_reason(error, stage), checkout_id=payload["checkout_id"],
+                acknowledged=acknowledged, total=len(payload["items"]))
+        return
+    _log.warning(
+        "behavior_failed status=503 kind=%s stage=%s reason=%s error=%s event_id=%s elapsed_ms=%d",
+        kind, stage, _failure_reason(error, stage), type(error).__name__,
+        payload.get("event_id", "-"), round((monotonic() - trace["start"]) * 1000),
+    )
+
+
+def _run_with_trace(trace, *args):
+    _progress.set(trace)
+    return publish_in_worker(*args)
 
 
 def valid_uuid4(value):
@@ -143,7 +203,7 @@ def behavior_message(user_id, payload, clock, card, kind):
 def remaining_seconds(deadline):
     seconds = deadline - monotonic()
     if seconds <= 0:
-        raise ScreenUnavailable
+        raise BehaviorDeadline
     return seconds
 
 
@@ -173,12 +233,14 @@ def purchase_eval(store, script, args, deadline):
 def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
     # Keep the original namespace so a queued view and a new action cannot reuse an ID.
     key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
+    _stage("redis_read")
     wire, ack = store.hmget(key, "wire", "ack")
     if wire is None:
         wire = proposed_wire
         if wire is None:
             pid = payload["product_id"]
             with bounded_reads(deadline):
+                _stage("catalog")
                 card = cards_for_product_ids(clock.at, [pid]).get(pid)
             if card is None:
                 return api_error("해당 시점의 상품이 없습니다.", 404)
@@ -195,9 +257,12 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
             return api_error("다른 행동에 사용한 이벤트 ID입니다.", 409)
         if ack:
             return JsonResponse(json.loads(ack))
+        if message["user_id"] is not None and message["user_id"] != user_id:
+            return api_error("다른 로그인 세션에서 시작한 행동입니다.", 409)
         if clock.run_id != message["replay_run_id"]:
             return api_error("행동을 기록할 재생 실행이 변경되었습니다.", 409)
         remaining_seconds(deadline)
+        _stage("redis_pin")
         if kind == "purchase":
             pinned, result = purchase_eval(store, PIN_MESSAGE, (1, key, wire, owner), deadline)
         else:
@@ -208,16 +273,20 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
             break
         # 경합 중 먼저 고정된 본문과 수신 확인을 같은 검증 순서로 다시 읽는다.
         wire, ack = pinned, result
+    _stage("kafka_connect")
     producer = behavior_producer()
     remaining_seconds(deadline)
+    _stage("kafka_send")
     delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
     # HTTP가 먼저 종료돼도 이미 전송한 레코드의 실제 ACK는 저장할 수 있다.
+    _stage("kafka_ack")
     record = delivery.get(timeout=DELIVERY_SECONDS)
     receipt = {
         "event_id": message["event_id"], "sequence": message["sequence"], "replay_run_id": clock.run_id,
         "topic": record.topic, "partition": record.partition, "offset": record.offset,
     }
     args = (1, key, owner, json.dumps(receipt))
+    _stage("redis_ack")
     acknowledged = (purchase_eval(store, SAVE_ACK, args, deadline) if kind == "purchase"
                     else store.eval(SAVE_ACK, *args))
     if not acknowledged:
@@ -229,9 +298,11 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
     try:
         if kind == "purchase":
             from .purchase import publish_purchase
+            _stage("purchase")
             return publish_purchase(payload, user_id, guest, clock, topic, store, deadline)
         if kind == "cart":
             with bounded_reads(deadline):
+                _stage("cart_lookup")
                 committed = CartAction.objects.filter(
                     cart_id=guest, event_id=payload["event_id"][4:],
                     action_type="add", product_id=int(payload["product_id"]),
@@ -241,6 +312,7 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
         response = publish_one(payload, user_id, clock, topic, store, deadline, kind)
         if response.status_code == 200:
             from .purchase import PURCHASE_SECONDS, purchase_marker
+            _stage("redis_expire")
             store.expire(purchase_marker(payload["raw_session_id"], clock.run_id), PURCHASE_SECONDS)
         return response
     finally:
@@ -249,18 +321,28 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
 
 
 def admit_behavior(request, payload, kind, guest):
+    _stage("admission")
     if not _slots.acquire(blocking=False):
         raise ScreenUnavailable
     job = None
     try:
         deadline = monotonic() + RESPONSE_SECONDS
+        _stage("redis_connect")
         store = redis_client()
+        _stage("clock")
         clock = read_clock(request, client=store)
         topic = clock.behavior_topic
-        user = getattr(request, "user", None)
-        user_id = f"web-{user.pk}" if user is not None and user.is_authenticated else None
+        if not realtime_allowed(request):
+            topic = None
+        _stage("identity")
+        user_id = analysis_user_id(request)
+        if kind == "purchase":
+            from .coupon_wallet import owner_key
+            payload = {**payload, "_owner": owner_key(request, payload["raw_session_id"])}
         remaining_seconds(deadline)
-        job = _workers.submit(publish_in_worker, kind, payload, user_id, guest, clock, topic, store, deadline)
+        _stage("worker_queue")
+        job = _workers.submit(Context().run, _run_with_trace, _progress.get(), kind, payload,
+                              user_id, guest, clock, topic, store, deadline)
         # 응답이 끝나도 실제 작업이 끝날 때까지 자리를 점유한다. 대기 작업이 쌓이지 않는다.
         job.add_done_callback(lambda _: _slots.release())
         return job.result(timeout=remaining_seconds(deadline))
@@ -299,11 +381,22 @@ def record_behavior(request, kind="view"):
     guest = guest_id(request) if kind != "view" else None
     if kind != "view" and guest is None:
         return api_error("상점 화면에서 손님 세션을 확인해 주세요.", 403)
+    return _dispatch_behavior(request, payload, kind, guest)
+
+
+def _dispatch_behavior(request, payload, kind, guest):
+    trace = {"start": monotonic(), "started": perf_counter(), "stage": "account"}
+    token = _progress.set(trace)
     try:
+        if account_unavailable(request):
+            raise ScreenUnavailable
+        if kind != "purchase" and not realtime_allowed(request):
+            return api_error("유효한 로그인 세션을 확인할 수 없습니다.", 409)
         return admit_behavior(request, payload, kind, guest)
     except (ScreenUnavailable, ReplayClockUnavailable, FutureTimeout, RedisError, KafkaError, DatabaseError, InterfaceError) as error:
         if isinstance(error, (DatabaseError, InterfaceError)) and not cart_db_unavailable(error):
             raise
+        _record_failure(error, kind, payload, trace)
         if kind == "purchase":
             from .purchase import purchase_unavailable
             # Admission/deadline failures cannot safely inspect the still-running job's progress.
@@ -311,3 +404,5 @@ def record_behavior(request, kind="view"):
         response = api_error("행동 전송을 확인하지 못했습니다. 같은 이벤트 ID로 다시 시도해 주세요.", 503)
         response["Retry-After"] = "1"
         return response
+    finally:
+        _progress.reset(token)

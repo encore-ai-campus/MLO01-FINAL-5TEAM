@@ -12,6 +12,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from ml.retraining.cutoff_inputs import validate_publication
+from ml.retraining import feature_trial
 from ml.retraining.recommendation_stages import (
     COMPARISON_RECOMMENDATION_LIMIT, RecommendationStages, digest_json, file_sha, verified_candidate, write_json,
 )
@@ -162,6 +163,9 @@ class RecommendationWorker:
         sample_ids(self.inputs, context, selected["sample_user_list_sha256"])
         publication = self.inputs.publication(context)
         validate_publication("rec_model", publication, context["current_version"])
+        if feature_trial.isolated_run(context["run_id"]):
+            if publication["feature_version"] != feature_trial.definition()["version"]:
+                raise ValueError("Trial manifest must bind the actual candidate feature calculation")
         comparison_policy(publication)
         pin(root / "publication.json", publication)
         return pin(root / "selection.json", selected)
@@ -231,6 +235,9 @@ class RecommendationWorker:
         publication = json.loads((root / "publication.json").read_bytes())
         relation = json.loads((root / "relation.json").read_bytes())
         evidence = registration_evidence(root, context, identity, training, relation)
+        if feature_trial.isolated_run(context["run_id"]):
+            if publication["feature_version"] != training["feature_trial"]["version"]:
+                raise ValueError("Trial publication differs from the fitted feature definition")
         policy_bytes = (json.dumps(publication["policy"], ensure_ascii=False, indent=2) + "\n").encode()
         from hashlib import sha256
         model_report = {"features": names, "price_policy": price_policy,
@@ -250,6 +257,8 @@ class RecommendationWorker:
                    "model_sha256": training["ranker_sha256"], "metrics": metrics}
         if actual_source.get("input_format") is not None:
             receipt.update(input_format=actual_source["input_format"], quality_receipt=actual_source["quality_receipt"])
+        if "feature_trial" in training:
+            receipt["feature_trial"] = training["feature_trial"]
         saved_evaluation = self.evaluation_evidence(context, candidate)
         if saved_evaluation is not None:
             model_report["training_input"]["saved_evaluation"] = saved_evaluation
@@ -315,13 +324,23 @@ class RecommendationWorker:
     def serving_validation_passed(self, context, candidate):
         from ml.retraining.service_validation import local_evidence
         with local_evidence():
-            root, _ = self.identity(context, candidate)
+            root, identity = self.identity(context, candidate)
             publication = json.loads((root / "publication.json").read_bytes())
-            if publication["feature_version"] != self.inputs.live_feature_version(context):
+            isolated = feature_trial.isolated_run(context["run_id"])
+            if not isolated and publication["feature_version"] != self.inputs.live_feature_version(context):
                 return False
             result = json.loads((root / "registration-result.json").read_bytes())
         if not isinstance(result, dict) or result.get("rec_model_version") != candidate:
             raise ValueError("Serving validation refers to a different registered candidate")
+        if isolated:
+            from ml.retraining.service_validation import CheckedRecommendationInputs
+            if not isinstance(self.inputs, CheckedRecommendationInputs):
+                raise ValueError("Feature trial requires the online validation adapter")
+            with local_evidence():
+                feature_trial.verify_registration(context, root, identity, result, publication)
+                relation = json.loads((root / "relation.json").read_bytes())
+            return self.inputs.serving_validation_passed(context, candidate,
+                {**result, "retriever_version": relation["retriever_version"]}) is True
         # Use the service pointer, not the offline comparison bundle or the
         # proposed feature definition, as evidence of what is currently active.
         # Infra skips this first-publication check when resuming its own already

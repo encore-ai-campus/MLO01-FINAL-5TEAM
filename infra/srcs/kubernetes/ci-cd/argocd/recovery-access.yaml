@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: team5-cm-recovery
+  namespace: ci-cd
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: team5-cm-recovery
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["team5-release-lock"]
+    verbs: ["patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["frontend", "backend", "cloudflared"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: team5-cm-recovery
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: recovery-account
+      expression: "request.userInfo.username == 'system:serviceaccount:ci-cd:team5-cm-recovery'"
+  validations:
+    - expression: >-
+        request.namespace == 'default' &&
+        (request.operation == 'CREATE'
+          ? (object.metadata.name.matches('^(frontend-runtime|frontend-envoy|backend-runtime|cloudflared-envoy)-[a-z0-9]{10}$') ||
+             object.metadata.name.matches('^rec-ranking-selection-[0-9a-f]{12}$')) &&
+            has(object.metadata.annotations) &&
+            object.metadata.annotations['argocd.argoproj.io/sync-options'] == 'Prune=false' &&
+            object.metadata.annotations['argocd.argoproj.io/compare-options'] == 'IgnoreExtraneous'
+          : object.metadata.name == 'team5-release-lock' &&
+            object.data.owner == 'scoped-v1' &&
+            object.data.size() == oldObject.data.size() &&
+            oldObject.data.all(k, k in object.data &&
+              (k in ['frontend','backend','tunnel'] || object.data[k] == oldObject.data[k])))
+      message: "Only protected web ConfigMaps and web release lock slots are allowed"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: team5-cm-recovery
+spec:
+  policyName: team5-cm-recovery
+  validationActions: [Deny]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: team5-cm-recovery
+  namespace: default
+subjects:
+  - kind: ServiceAccount
+    name: team5-cm-recovery
+    namespace: ci-cd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: team5-cm-recovery

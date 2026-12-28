@@ -41,7 +41,7 @@
       <ul id="store-cart-items" class="cart-items" aria-label="담은 상품"{% if not cart_lines %} hidden{% endif %}>
         {% for line in cart_lines %}
         <li class="cart-item">
-          <span class="category-thumbnail"><img class="category-icon" src="{% static line.product.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
+          <span class="category-thumbnail" data-product-id="{{ line.product.id }}" data-category="{{ line.product.category_display }}" data-brand="{{ line.product.brand|default:'' }}"><img class="category-icon" src="{% static line.product.category_icon|default:default_category_icon %}" alt="" width="40" height="40" decoding="async" loading="lazy"></span>
           <div class="cart-item-info">
             <div class="cart-item-top">
               <div>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 620" font-family="'Malgun Gothic','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+  </defs>
+  <rect width="1280" height="620" fill="#ffffff"/>
+  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">CI/CD 흐름: dev 병합부터 노트북 클러스터 배포까지</text>
+  <text x="40" y="72" font-size="15" fill="#475569">코드 한 번 병합 → 자동 시험·이미지 등록 → 담당자 승인 한 번 → Argo CD가 배포 설정 저장소대로 배포</text>
+
+  <!-- lanes -->
+  <rect x="30" y="100" width="1220" height="150" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="46" y="124" font-size="15" font-weight="700" fill="#1d4ed8">CI · Jenkins(시험과 이미지)</text>
+  <rect x="30" y="265" width="1220" height="150" rx="10" fill="#fefce8" stroke="#fde68a"/>
+  <text x="46" y="289" font-size="15" font-weight="700" fill="#a16207">승인 · Discord</text>
+  <rect x="30" y="430" width="1220" height="160" rx="10" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <text x="46" y="454" font-size="15" font-weight="700" fill="#15803d">CD · 배포 설정 저장소와 Argo CD</text>
+
+  <g font-size="15" fill="#0f172a" text-anchor="middle">
+    <!-- CI row -->
+    <rect x="60" y="140" width="170" height="80" rx="8" fill="#fff" stroke="#3b82f6" stroke-width="2"/>
+    <text x="145" y="173" font-weight="700">① dev 병합</text><text x="145" y="197" font-size="13" fill="#475569">팀 GitHub 저장소</text>
+    <rect x="290" y="140" width="190" height="80" rx="8" fill="#fff" stroke="#3b82f6" stroke-width="2"/>
+    <text x="385" y="173" font-weight="700">② 시험</text><text x="385" y="197" font-size="13" fill="#475569">단위·형식 시험, 검사</text>
+    <rect x="540" y="140" width="210" height="80" rx="8" fill="#fff" stroke="#3b82f6" stroke-width="2"/>
+    <text x="645" y="173" font-weight="700">③ 이미지 빌드·등록</text><text x="645" y="197" font-size="13" fill="#475569">Docker Hub, 커밋별 태그</text>
+    <rect x="810" y="140" width="210" height="80" rx="8" fill="#fff" stroke="#3b82f6" stroke-width="2"/>
+    <text x="915" y="173" font-weight="700">④ 배포 후보 등록</text><text x="915" y="197" font-size="13" fill="#475569">CI 성공 기록과 이미지</text>
+
+    <!-- approval -->
+    <rect x="810" y="305" width="210" height="80" rx="8" fill="#fff" stroke="#ca8a04" stroke-width="2"/>
+    <text x="915" y="338" font-weight="700">⑤ 승인 요청</text><text x="915" y="362" font-size="13" fill="#475569">승인자: 인프라 담당, PM</text>
+    <rect x="1070" y="305" width="160" height="80" rx="8" fill="#fff" stroke="#dc2626" stroke-width="2"/>
+    <text x="1150" y="338" font-weight="700" fill="#b91c1c">거절·만료</text><text x="1150" y="362" font-size="13" fill="#475569">배포하지 않고 중단</text>
+
+    <!-- CD row -->
+    <rect x="810" y="475" width="210" height="80" rx="8" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+    <text x="915" y="508" font-weight="700">⑥ 배포 설정 갱신</text><text x="915" y="532" font-size="13" fill="#475569">GitOps 저장소의 이미지 태그</text>
+    <rect x="540" y="475" width="210" height="80" rx="8" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+    <text x="645" y="508" font-weight="700">⑦ Argo CD 동기화</text><text x="645" y="532" font-size="13" fill="#475569">노트북 클러스터에 배포</text>
+    <rect x="290" y="475" width="190" height="80" rx="8" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+    <text x="385" y="508" font-weight="700">⑧ 배포 뒤 확인</text><text x="385" y="532" font-size="13" fill="#475569">파드 이미지·상태 확인</text>
+    <rect x="60" y="475" width="170" height="80" rx="8" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+    <text x="145" y="508" font-weight="700">⑨ 결과 알림</text><text x="145" y="532" font-size="13" fill="#475569">Discord</text>
+  </g>
+
+  <g stroke="#475569" stroke-width="2" fill="none" marker-end="url(#a)">
+    <line x1="230" y1="180" x2="286" y2="180"/>
+    <line x1="480" y1="180" x2="536" y2="180"/>
+    <line x1="750" y1="180" x2="806" y2="180"/>
+    <line x1="915" y1="220" x2="915" y2="301"/>
+    <line x1="915" y1="385" x2="915" y2="471"/>
+    <line x1="810" y1="515" x2="754" y2="515"/>
+    <line x1="540" y1="515" x2="484" y2="515"/>
+    <line x1="290" y1="515" x2="234" y2="515"/>
+  </g>
+  <g stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#r)" stroke-dasharray="6 4">
+    <line x1="1020" y1="345" x2="1066" y2="345"/>
+    <path d="M385,220 L385,250 L1150,250 L1150,301"/>
+    <path d="M385,555 L385,580 L645,580 L645,559"/>
+  </g>
+  <g font-size="13" fill="#b91c1c">
+    <text x="760" y="244">시험 실패: 배포하지 않음</text>
+    <text x="440" y="598">확인 실패: 이전 버전으로 되돌림</text>
+  </g>
+  <text x="925" y="432" font-size="13" fill="#15803d">승인되면</text>
+</svg>

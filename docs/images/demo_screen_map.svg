@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 830" width="1180" height="830" font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" fill="#1F2937">
+<defs><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2563EB"/></marker><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#EA580C"/></marker><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#059669"/></marker></defs>
+<rect width="1180" height="830" fill="#FFFFFF"/>
+<rect x="475" y="320" width="230" height="150" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="2.6"/>
+<circle cx="505" cy="350" r="19" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+<g transform="translate(493,338)" stroke="#D97706" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 L12 4 L21 11.5" fill="none"/><path d="M6 10 V20 H18 V10" fill="none"/><path d="M10 20 V14 H14 V20" fill="none"/></g>
+<text x="535" y="356" font-weight="700" font-size="16">홈</text>
+<text x="491" y="390" font-size="12.5" fill="#1F2937" font-weight="400">처음: 인기 상품 추천</text>
+<text x="491" y="410" font-size="12.5" fill="#2563EB" font-weight="700">흐름 1 뒤: 본 상품 관련 추천</text>
+<text x="491" y="430" font-size="12.5" fill="#EA580C" font-weight="700">흐름 2 뒤: 담은 상품도 반영</text>
+<text x="491" y="450" font-size="12.5" fill="#059669" font-weight="700">흐름 3 뒤: 산 상품은 빠짐</text>
+<rect x="90" y="100" width="230" height="104" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.6"/>
+<circle cx="120" cy="130" r="19" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<g transform="translate(108,118)" stroke="#334155" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1" fill="none"/><rect x="13" y="4" width="7" height="7" rx="1" fill="none"/><rect x="4" y="13" width="7" height="7" rx="1" fill="none"/><rect x="13" y="13" width="7" height="7" rx="1" fill="none"/></g>
+<text x="150" y="136" font-weight="700" font-size="16">상품 목록</text>
+<text x="106" y="170" font-size="12.5" fill="#1F2937" font-weight="400">스마트폰 상품을 봄</text>
+<rect x="820" y="100" width="230" height="104" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.6"/>
+<circle cx="850" cy="130" r="19" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<g transform="translate(838,118)" stroke="#334155" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2" fill="none"/><rect x="8" y="6" width="8" height="7" rx="1" fill="none"/><path d="M8 16 H16 M8 18.5 H13" fill="none"/></g>
+<text x="880" y="136" font-weight="700" font-size="16">상품 상세</text>
+<text x="836" y="170" font-size="12.5" fill="#1F2937" font-weight="400">다른 고객이 함께 본 상품 추천</text>
+<text x="836" y="190" font-size="12.5" fill="#475569" font-weight="400">담으면 같은 화면에 알림</text>
+<rect x="820" y="620" width="230" height="104" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.6"/>
+<circle cx="850" cy="650" r="19" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<g transform="translate(838,638)" stroke="#334155" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4 H5.5 L8 15.5 H18.5 L20.5 7.5 H6.4" fill="none"/><circle cx="9.5" cy="19" r="1.6" fill="none"/><circle cx="17" cy="19" r="1.6" fill="none"/></g>
+<text x="880" y="656" font-weight="700" font-size="16">장바구니</text>
+<text x="836" y="690" font-size="12.5" fill="#1F2937" font-weight="400">담은 상품을 한 번에 봄</text>
+<rect x="90" y="620" width="230" height="104" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.6"/>
+<circle cx="120" cy="650" r="19" fill="#FFFFFF" stroke="#334155" stroke-width="1.4"/>
+<g transform="translate(108,638)" stroke="#334155" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" fill="none"/><path d="M7.5 12.5 L10.5 15.5 L16.5 9" fill="none"/></g>
+<text x="150" y="656" font-weight="700" font-size="16">구매 완료</text>
+<text x="106" y="690" font-size="12.5" fill="#1F2937" font-weight="400">구매가 끝났음을 확인</text>
+<path d="M505,320 L300,208" fill="none" stroke="#2563EB" stroke-width="2.6" marker-end="url(#m1)"/>
+<circle cx="194.60000000000002" cy="245" r="11" fill="#2563EB"/>
+<text x="194.60000000000002" y="250" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">①</text>
+<text x="211.60000000000002" y="250" font-size="13" font-weight="700" fill="#2563EB">'스마트폰' 누름</text>
+<path d="M324,152 L816,152" fill="none" stroke="#2563EB" stroke-width="2.6" marker-end="url(#m1)"/>
+<circle cx="459.9" cy="133" r="11" fill="#2563EB"/>
+<text x="459.9" y="138" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">②</text>
+<text x="476.9" y="138" font-size="13" font-weight="700" fill="#2563EB">상품 카드 누름 (스마트폰 1)</text>
+<path d="M880,100 C880,20 990,20 990,96" fill="none" stroke="#2563EB" stroke-width="2.6" marker-end="url(#m1)"/>
+<circle cx="638.8" cy="37" r="11" fill="#2563EB"/>
+<text x="638.8" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">③</text>
+<text x="655.8" y="42" font-size="13" font-weight="700" fill="#2563EB">'함께 본 상품' 카드 누름</text>
+<text x="655.8" y="59" font-size="13" font-weight="700" fill="#2563EB">(스마트폰 2, 3 · 두 번)</text>
+<path d="M840,208 L695,316" fill="none" stroke="#2563EB" stroke-width="2.6" marker-end="url(#m1)"/>
+<circle cx="566" cy="253" r="11" fill="#2563EB"/>
+<text x="566" y="258" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">④</text>
+<text x="583" y="258" font-size="13" font-weight="700" fill="#2563EB">위쪽의 쇼핑몰</text>
+<text x="583" y="275" font-size="13" font-weight="700" fill="#2563EB">이름 누름</text>
+<path d="M709,344 L890,208" fill="none" stroke="#EA580C" stroke-width="2.6" marker-end="url(#m2)"/>
+<circle cx="796" cy="375" r="11" fill="#EA580C"/>
+<text x="796" y="380" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">①</text>
+<text x="813" y="380" font-size="13" font-weight="700" fill="#EA580C">바뀐 추천의</text>
+<text x="813" y="397" font-size="13" font-weight="700" fill="#EA580C">카드 누름</text>
+<path d="M1050,140 C1110,140 1110,185 1054,185" fill="none" stroke="#EA580C" stroke-width="2.6" marker-end="url(#m2)"/>
+<circle cx="1016" cy="231" r="11" fill="#EA580C"/>
+<text x="1016" y="236" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">②</text>
+<text x="1033" y="236" font-size="13" font-weight="700" fill="#EA580C">'장바구니</text>
+<text x="1033" y="253" font-size="13" font-weight="700" fill="#EA580C">담기' 누름</text>
+<circle cx="1016" cy="281" r="11" fill="#EA580C"/>
+<text x="1016" y="286" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">③</text>
+<text x="1033" y="286" font-size="13" font-weight="700" fill="#EA580C">'함께 본 상품'</text>
+<text x="1033" y="303" font-size="13" font-weight="700" fill="#EA580C">카드 누름</text>
+<text x="1033" y="320" font-size="13" font-weight="700" fill="#EA580C">(다른 상품 하나 더)</text>
+<path d="M950,208 L950,616" fill="none" stroke="#EA580C" stroke-width="2.6" marker-end="url(#m2)"/>
+<circle cx="973" cy="447.0" r="11" fill="#EA580C"/>
+<text x="973" y="452.0" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">④</text>
+<text x="990" y="452.0" font-size="13" font-weight="700" fill="#EA580C">위쪽 메뉴의</text>
+<text x="990" y="469.0" font-size="13" font-weight="700" fill="#EA580C">'장바구니' 누름</text>
+<text x="990" y="486.0" font-size="13" font-weight="700" fill="#EA580C">(쿠폰 띠가 뜸)</text>
+<path d="M880,620 L709,446" fill="none" stroke="#EA580C" stroke-width="2.6" marker-end="url(#m2)"/>
+<circle cx="826" cy="477" r="11" fill="#EA580C"/>
+<text x="826" y="482" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">⑤</text>
+<text x="843" y="482" font-size="13" font-weight="700" fill="#EA580C">위쪽의 쇼핑몰</text>
+<text x="843" y="499" font-size="13" font-weight="700" fill="#EA580C">이름 누름</text>
+<path d="M675,474 L830,616" fill="none" stroke="#059669" stroke-width="2.6" marker-end="url(#m3)"/>
+<circle cx="656" cy="560" r="11" fill="#059669"/>
+<text x="656" y="565" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">①</text>
+<text x="673" y="565" font-size="13" font-weight="700" fill="#059669">위쪽 메뉴의</text>
+<text x="673" y="582" font-size="13" font-weight="700" fill="#059669">'장바구니' 누름</text>
+<path d="M816,680 L324,680" fill="none" stroke="#059669" stroke-width="2.6" marker-end="url(#m3)"/>
+<circle cx="510.3" cy="705" r="11" fill="#059669"/>
+<text x="510.3" y="710" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">②</text>
+<text x="527.3" y="710" font-size="13" font-weight="700" fill="#059669">'구매하기' 누름</text>
+<path d="M280,616 L505,474" fill="none" stroke="#059669" stroke-width="2.6" marker-end="url(#m3)"/>
+<circle cx="317.2" cy="535" r="11" fill="#059669"/>
+<text x="317.2" y="540" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">③</text>
+<text x="334.2" y="540" font-size="13" font-weight="700" fill="#059669">'홈으로' 누름</text>
+<path d="M40,790 L84,790" stroke="#2563EB" stroke-width="2.6" marker-end="url(#m1)"/>
+<text x="94" y="795" font-size="13" font-weight="700" fill="#2563EB">흐름 1 조회</text>
+<path d="M215,790 L259,790" stroke="#EA580C" stroke-width="2.6" marker-end="url(#m2)"/>
+<text x="269" y="795" font-size="13" font-weight="700" fill="#EA580C">흐름 2 장바구니</text>
+<path d="M390,790 L434,790" stroke="#059669" stroke-width="2.6" marker-end="url(#m3)"/>
+<text x="444" y="795" font-size="13" font-weight="700" fill="#059669">흐름 3 구매</text>
+<text x="575" y="795" font-size="13" fill="#475569">번호는 흐름 안의 순서. 흐름마다 끝에 홈에서 추천이 바뀐 것을 본다</text>
+<text x="1140" y="818" text-anchor="end" font-size="12.5" fill="#475569">상품 상세의 '바로 구매'로도 구매 완료에 간다. 브라우저 뒤로 가기로 앞 화면에 돌아갈 수 있다</text>
+</svg>

@@ -186,7 +186,7 @@ class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
                 session_row, ["1004856"], [json.dumps(event)],
                 bought_row, recent_interest, [None] * 4, None, user_batch, (None, None, None), day_curr,
             ])
-            pipes = [guard_pipe, read_pipe, second_read_pipe]
+            pipes = [_FakeAsyncPipeline([]), read_pipe, guard_pipe, second_read_pipe]
         else:
             pipes = [guard_pipe, read_pipe]
 
@@ -232,6 +232,25 @@ class ReplayOnlineSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["today_interest"]["revisions"], {"2019-11-05": {"run_id": "run-rpl", "revision": 3}})
         self.assertIsInstance(snapshot["raw_session_id"], str)
         self.assertEqual(snapshot["raw_session_id"], "")
+
+    async def test_watches_days_before_feature_read_and_parses_each_snapshot_once(self):
+        request, payload, _, guard, _ = self._replay_store()
+        watch = AsyncMock(wraps=guard.watch)
+        guard.watch = watch
+        read = online_session.read_session_features
+
+        async def checked(*args, **kwargs):
+            watch.assert_awaited_once()
+            self.assertIn('rec:feat:user:512345949:interest_day:2019-11-04', guard.watched)
+            self.assertIn('rec:feat:user:512345949:interest_day:2019-11-05', guard.watched)
+            return await read(*args, **kwargs)
+
+        with patch.object(online_session, 'read_session_features', checked), patch.object(
+            online_session, 'parse_session_events', wraps=online_session.parse_session_events
+        ) as parse:
+            await online_session.read_session_inputs(request, payload, None)
+        watch.assert_awaited_once()
+        parse.assert_called_once()
 
     async def test_replay_omitted_last_action_position_uses_processed_position(self):
         request, payload, _, _, _ = self._replay_store(ack_offset=None)

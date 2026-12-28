@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HARNESS_HOME/harness/session_sync.py\" 2>/dev/null || python \"$HARNESS_HOME/harness/session_sync.py\"",
+            "commandWindows": "python \"%HARNESS_HOME%\\harness\\session_sync.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HARNESS_HOME/harness/edit_hook.py\"",
+            "commandWindows": "python \"%HARNESS_HOME%\\harness\\edit_hook.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

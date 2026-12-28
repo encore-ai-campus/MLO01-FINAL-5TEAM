@@ -213,9 +213,14 @@ def _state(policy, snapshot, read_at):
     from ml.rec_model.price_policy import PriceState
 
     state = PriceState(policy)
+    # Products in a single catalog read often share a publication timestamp.
+    previous = object()
     for product, row in snapshot["catalog"].items():
-        if _seconds(row["as_of"]) > read_at:
-            raise ValueError("Catalog observation follows the feature read")
+        observed = row["as_of"]
+        if observed is not previous and not (type(observed) is str and observed == previous):
+            if _seconds(observed) > read_at:
+                raise ValueError("Catalog observation follows the feature read")
+            previous = observed
         price = None if row["price"] is None else float(row["price"])
         if price is not None and not math.isfinite(price):
             raise ValueError("Invalid catalog price")
@@ -305,6 +310,7 @@ def rank_recommendations(bundle, snapshot, rows):
             rec_model_version=bundle.version.rec_model_version,
             ranker_version=bundle.version.ranker_version, booster=predictor,
             personalized_only=bool(snapshot.get('screen_related_only')),
+            home_exploration_counts=snapshot.get('exploration_counts') if snapshot['page'] == 'home' else None,
             current_events=events, prior_interest=aggregate, feature_read_at=read_at,
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
         )

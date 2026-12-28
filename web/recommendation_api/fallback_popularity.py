@@ -10,7 +10,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
@@ -21,6 +21,10 @@ from request_bundle import BundleUnavailable
 logger = logging.getLogger("uvicorn.error")
 BASE_CUTOFF = "2019-11-01T00:00:00Z"
 PRODUCT_ID = re.compile(r"(?:0|[1-9][0-9]*)")
+
+
+def valid_publisher_run(run):
+    return isinstance(run, str) and re.fullmatch(r"[A-Za-z0-9_-]+", run) is not None
 
 
 def utc_time(value):
@@ -136,6 +140,7 @@ def _category_rows(snapshot, category_key):
 class FallbackPopularity:
     def __init__(self, base):
         self._base = self._current = base
+        self.live_run_id = None
 
     @classmethod
     def from_image(cls):
@@ -150,7 +155,9 @@ class FallbackPopularity:
     def snapshot_for(self, run, replay_at):
         current = self._current
         if run is None and replay_at is None:
-            return current
+            # An in-flight replay poll can finish after the switch to live.
+            live_run_id = self.live_run_id
+            return current if live_run_id is None or current.run == live_run_id else self._base
         if run is None or run != current.run or replay_at is None:
             return self._base
         try:
@@ -158,28 +165,48 @@ class FallbackPopularity:
         except (ValueError, TypeError):
             return self._base
 
-    def refresh(self, read_object, replay_run_id, replay_at=None, *, live=False):
+    def retain_eligible(self, run, replay_at, *, live):
+        if not live:
+            self._current = self.snapshot_for(run, replay_at)
+        elif self._current.run != run:
+            self._current = self._base
+
+    def refresh(self, read_object, replay_run_id, replay_at=None, *, live=False, manifest_json=None):
         """Called by a single background poller. In live mode the run identifies the publisher.
 
         When the clock cannot be read, the caller skips the poll to retain its
         last good state. An explicit replay requires a valid as-of timestamp.
         """
-        if not isinstance(replay_run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", replay_run_id):
+        if not valid_publisher_run(replay_run_id):
             return False
-        if not live:
-            self._current = self.snapshot_for(replay_run_id, replay_at)
+        self.retain_eligible(replay_run_id, replay_at, live=live)
         try:
             as_of = None if live else utc_time(replay_at)
             root = f"fallback/{replay_run_id}"
-            manifest = json.loads(read_object(root + "/manifest.json"))
+            # Only standalone object-store publishers still keep a manifest in the bucket.
+            manifest = json.loads(read_object(root + "/manifest.json") if manifest_json is None else manifest_json)
             if manifest["replay_run_id"] != replay_run_id or not isinstance(manifest["versions"], list):
                 raise ValueError("Invalid popularity manifest")
+            if manifest_json is not None and not isinstance(manifest["days"], dict):
+                raise ValueError("Invalid day-close receipts")
+            seen_cutoffs = set()
             selected = best_order = None
             for entry in manifest["versions"]:
                 cutoff = published_time(entry, "data_cutoff")
                 order = version_order(entry["list_version"], cutoff)
+                if manifest_json is not None:
+                    # Redis commits one release per day. Only S3 permits multiple revisions.
+                    if cutoff in seen_cutoffs:
+                        raise ValueError("Duplicate day-close cutoff")
+                    seen_cutoffs.add(cutoff)
                 if (as_of is None or order[0] <= as_of) and (best_order is None or order > best_order):
                     selected, best_order = entry, order
+            current = self._current
+            if manifest_json is not None and current.run == replay_run_id and (
+                selected is None or best_order < version_order(current.version, current.cutoff)
+            ):
+                # A stale Redis snapshot must not roll back a still-eligible publication.
+                raise ValueError("Day-close manifest precedes the current publication")
             if selected is None:
                 self._current = self._base
                 return True
@@ -189,7 +216,11 @@ class FallbackPopularity:
             checksum = selected["sha256"]
             if selected["key"] != key or not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
                 raise ValueError("Invalid popularity object identity")
-            current = self._current
+            if "days" in manifest:
+                # The release for a UTC day closes at midnight on the following day.
+                day = (best_order[0].date() - timedelta(days=1)).isoformat()
+                if manifest["days"][day]["fallback_sha256"] != checksum:
+                    raise ValueError("Day-close receipt and popularity manifest disagree")
             if (current.run, current.version) == (replay_run_id, version):
                 if current.digest != checksum:
                     raise ValueError("A published popularity version changed")
@@ -197,6 +228,8 @@ class FallbackPopularity:
             if read_object(key + ".sha256").decode("ascii").strip() != checksum:
                 raise ValueError("Popularity manifest and checksum file disagree")
             self._current = PopularitySnapshot.load(read_object(key), checksum, replay_run_id, version, cutoff)
+            logger.info("fallback_publication_loaded replay_run_id=%s list_version=%s data_cutoff_at=%s",
+                        replay_run_id, version, cutoff)
             return True
         except (BundleUnavailable, OSError, ValueError, TypeError, KeyError, OverflowError) as error:
             logger.warning("fallback_refresh_failed error=%s", type(error).__name__)

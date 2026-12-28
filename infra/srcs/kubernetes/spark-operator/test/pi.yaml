@@ -1,0 +1,22 @@
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: team5-spark-pi
+  namespace: default
+spec:
+  type: Python
+  mode: cluster
+  sparkVersion: "4.2.0"
+  image: spark:4.2.0-scala2.13-java21-python3-ubuntu
+  mainApplicationFile: local:///opt/spark/examples/src/main/python/pi.py
+  arguments: ["2"]
+  restartPolicy:
+    type: Never
+  driver:
+    serviceAccount: team5-spark-driver
+    cores: 1
+    memory: 1g
+  executor:
+    instances: 1
+    cores: 1
+    memory: 1g

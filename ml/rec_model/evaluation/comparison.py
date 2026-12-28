@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from collections.abc import Mapping, Set
 from hashlib import sha256
 from pathlib import Path
 
@@ -59,20 +60,89 @@ def product_ids(row, key, limit=None):
     return values
 
 
+def displayed_scores(truth, ranked):
+    """Score only the visible order. A serving log need not expose its full candidates."""
+    hits = len(set(ranked) & truth)
+    dcg = sum(1 / np.log2(i + 2) for i, item in enumerate(ranked) if item in truth)
+    ideal = sum(1 / np.log2(i + 2) for i in range(min(10, len(truth))))
+    return {'recall': hits / len(truth) if truth else 0., 'hit': int(hits > 0),
+            'ndcg': float(dcg / ideal) if ideal else 0.}
+
+
 def score_ranked_row(row):
     truth = frozenset(product_ids(row, 'eligible_purchase_ids'))
     candidates = product_ids(row, 'candidate_ids', 100)
     ranked = product_ids(row, 'ranked_ids', 10)
-    hits = len(set(ranked) & truth)
-    dcg = sum(1 / np.log2(i + 2) for i, item in enumerate(ranked) if item in truth)
-    ideal = sum(1 / np.log2(i + 2) for i in range(min(10, len(truth))))
     return {
         'request_id': row['request_id'], 'user': row['user'],
         'has_truth': bool(truth), 'eligible_purchase_ids': truth,
         'candidate_recall': len(set(candidates) & truth) / len(truth) if truth else 0.,
-        'recall': hits / len(truth) if truth else 0.,
-        'hit': int(hits > 0), 'ndcg': float(dcg / ideal) if ideal else 0.,
+        **displayed_scores(truth, ranked),
     }
+
+
+def compare_display_prices(requests):
+    """Compare one screen at a time using its complete pre-limit order and pinned catalog."""
+    from ml.rec_model.inference import priced_items
+
+    seen, identity, valid = set(), None, 0
+    totals = {key: {'recall_at_10': 0., 'ndcg_at_10': 0.} for key in ('before', 'after')}
+    coverage = {'full': 0, 'partial': 0, 'empty': 0, 'refilled': 0}
+    for request, ordered, catalog in requests:
+        key = request['request_id']
+        if not isinstance(key, str) or not key.strip() or key in seen:
+            raise ValueError('Missing or duplicate recommendation request')
+        seen.add(key)
+        version = tuple(request[k] for k in ('rec_model_version', 'retriever_version', 'ranking_mode'))
+        if not all(isinstance(v, str) and v.strip() for v in version) or identity not in (None, version):
+            raise ValueError('Expected a single pinned recommendation model, relation and ranking mode')
+        identity = version
+        if isinstance(ordered, (str, bytes, Mapping, Set)):
+            raise ValueError('Expected the complete ordered product sequence')
+        ordered = product_ids({'candidate_ids': list(ordered)}, 'candidate_ids', 100)
+        truth = product_ids(request, 'eligible_purchase_ids')
+        if any(isinstance(pid, str) and not pid.strip() for ids in (ordered, truth) for pid in ids):
+            raise ValueError('Blank product ID in display comparison')
+        if any(len(set(map(str, ids))) != len(ids) for ids in (ordered, truth)):
+            raise ValueError('Duplicate product after normalizing product IDs')
+        ordered = list(map(str, ordered))
+        if 'candidate_ids' in request:
+            expected = product_ids(request, 'candidate_ids', 100)
+            if len(expected) != len(ordered) or set(map(str, expected)) != set(ordered):
+                raise ValueError('Incomplete or mismatched pre-price candidate set')
+        if 'ranked_ids' in request and list(map(str, product_ids(request, 'ranked_ids', 10))) != ordered[:10]:
+            raise ValueError('Pre-price ranking differs from the recorded top ten')
+        at = request['feature_read_at']
+        if type(at) is not int or not isinstance(catalog, Mapping):
+            raise ValueError('Expected a catalog and integer replay read time')
+        prices = {str(pid): item for pid, item in catalog.items()}
+        if len(prices) != len(catalog):
+            raise ValueError('Duplicate product after normalizing catalog IDs')
+        for pid in ordered:
+            item = prices.get(pid)
+            if not isinstance(item, Mapping) or 'price' not in item:
+                raise ValueError('Missing catalog or price evidence for a candidate')
+            if type(item.get('as_of')) is not int or item['as_of'] > at:
+                raise ValueError('Expected a catalog observed by the replay read time')
+            price = item['price']
+            if price is not None and price != '' and (type(price) not in (int, float)
+                                                       or not math.isfinite(price) or price < 0):
+                raise ValueError('Invalid price evidence')
+        filtered = priced_items(ordered, prices)
+        coverage['full' if len(filtered) >= 10 else 'partial' if filtered else 'empty'] += 1
+        coverage['refilled'] += bool(set(filtered[:10]) - set(ordered[:10]))
+        row = {**request, 'candidate_ids': ordered, 'eligible_purchase_ids': list(map(str, truth))}
+        for side, items in (('before', ordered), ('after', filtered)):
+            score = score_ranked_row({**row, 'ranked_ids': items[:10]})
+            totals[side]['recall_at_10'] += score['recall']
+            totals[side]['ndcg_at_10'] += score['ndcg']
+        valid += bool(truth)
+    if not seen:
+        raise ValueError('Missing recommendation requests')
+    return {'requests': len(seen), 'with_truth': valid, 'after_coverage': coverage,
+            'rec_model_version': identity[0], 'retriever_version': identity[1], 'ranking_mode': identity[2],
+            **{side: {key: value / valid if valid else None for key, value in metrics.items()}
+               for side, metrics in totals.items()}}
 
 
 def read_results(path, metric, input_format, ranking=None):

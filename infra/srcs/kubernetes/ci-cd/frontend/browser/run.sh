@@ -11,6 +11,9 @@ mkdir "$STOREFRONT_BROWSER_OUTPUT/results"
 chmod 777 "$STOREFRONT_BROWSER_OUTPUT/results"
 project="storefront-ci-$(date +%s)-$$"
 configuration="$ci_dir/browser/compose.yaml"
+revision=${STOREFRONT_COMMIT:-$(git -C "$root" rev-parse HEAD)}
+export CI_IMAGE_REPO="$project"
+export STOREFRONT_TEST_IMAGE="$project:web-sha-$(printf '%.7s' "$revision")"
 
 compose() {
     docker compose --project-name "$project" --file "$configuration" "$@"
@@ -31,6 +34,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if [ "${CD_GITOPS_ENABLED:-false}" = true ] || [ -n "${CI_NGINX_SHA256:-}" ]; then
+    input="$root/.ci-results/inputs/default.conf"
+    test -f "$input" && test ! -L "$input" || exit 1
+    test -n "${CI_NGINX_SHA256:-}" && test "$(sha256sum "$input" | cut -d ' ' -f1)" = "$CI_NGINX_SHA256" || exit 1
+    cp "$input" "$STOREFRONT_BROWSER_OUTPUT/default.conf"
+else
 awk '
     { sub(/\r$/, "") }
     /^  default[.]conf: \|$/ { printing = 1; next }
@@ -38,6 +47,7 @@ awk '
     printing && /^$/ { print; next }
     printing { exit }
 ' "$root/infra/srcs/kubernetes/frontend/nginx-config.yaml" > "$STOREFRONT_BROWSER_OUTPUT/default.conf"
+fi
 test -s "$STOREFRONT_BROWSER_OUTPUT/default.conf"
 
 for attempt in $(seq 1 45); do
@@ -55,7 +65,8 @@ docker run --rm \
     node:24-bookworm-slim \
     sh -ec 'node --test tests/*.test.cjs'
 
-compose build web browser
+sh "$ci_dir/../build/build.sh" build "$revision" frontend
+compose build browser
 compose up -d --wait --wait-timeout 75 db redis
 compose run --rm --no-deps --user 0 web sh -ec \
     'python manage.py migrate --noinput && cp -R /app/static/. /browser-static/'
@@ -70,6 +81,6 @@ else
 fi
 
 if [ -n "${STOREFRONT_PUBLISH_IMAGE:-}" ]; then
-    tested_image=$(compose config --images web)
+    tested_image=$(docker inspect --format '{{.Image}}' "$(compose ps -q web)")
     docker tag "$tested_image" "$STOREFRONT_PUBLISH_IMAGE"
 fi

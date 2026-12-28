@@ -23,8 +23,8 @@ services:
       retries: 30
 
   web:
-    build:
-      context: ../../../../../../web
+    image: ${STOREFRONT_TEST_IMAGE:?}
+    pull_policy: never
     environment:
       <<: *database
       POSTGRES_HOST: db
@@ -35,7 +35,7 @@ services:
       - static:/browser-static
 
   nginx:
-    image: nginx:stable-alpine
+    image: nginx:stable-alpine@sha256:e34b30a4e3653605a212b827a52133b54fb40b187547e5899ecd5f0cbe5f9e90
     network_mode: service:web
     volumes:
       - ${STOREFRONT_BROWSER_OUTPUT:?}/default.conf:/etc/nginx/conf.d/default.conf:ro

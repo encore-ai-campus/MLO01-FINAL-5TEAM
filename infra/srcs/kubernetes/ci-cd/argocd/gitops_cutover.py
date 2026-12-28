@@ -1,0 +1,609 @@
+"""Offline cutover planner. Never run kubectl, connect to Argo CD or handle tokens."""
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+import yaml
+
+import release
+import web_policy
+
+
+def repository():
+    """Render only a generator. The operator supplies read-token outside both repositories."""
+    return {
+        'apiVersion': 'kustomize.config.k8s.io/v1beta1', 'kind': 'Kustomization',
+        'namespace': 'argocd',
+        'generatorOptions': {'disableNameSuffixHash': True,
+                             'labels': {'argocd.argoproj.io/secret-type': 'repository'}},
+        'secretGenerator': [{
+            'name': 'team5-gitops-read',
+            'literals': ['type=git', 'project=default', 'url=' + release.GITOPS_URL,
+                         'username=x-access-token'],
+            'files': ['password=read-token'],
+        }],
+    }
+
+
+def registrations():
+    release.gitops_preview({'applications': {}})
+    return {app['metadata']['name']: app for app in
+            yaml.safe_load_all((release.HERE / 'gitops-main.yaml').read_bytes())}
+
+
+def inventory(snapshot):
+    if snapshot.get('kind') not in ('List', 'ApplicationList') or snapshot['metadata'].get('continue'):
+        raise ValueError('Expected the complete Application list in argocd')
+    apps = {}
+    for app in snapshot['items']:
+        meta = app['metadata']
+        if (app['kind'] != 'Application' or app['apiVersion'] != 'argoproj.io/v1alpha1'
+                or meta['namespace'] != 'argocd' or meta['name'] in apps):
+            raise ValueError('Invalid or duplicate Application')
+        apps[meta['name']] = app
+    return apps
+
+
+def blockers(current, target):
+    if current is None:
+        return []
+    meta, spec, status = current['metadata'], current['spec'], current.get('status', {})
+    source, policy = spec.get('source', {}), spec.get('syncPolicy', {})
+    expected = target['spec']
+    reasons = []
+    if (meta.get('ownerReferences') or meta.get('deletionTimestamp') or not meta.get('uid')
+            or not meta.get('resourceVersion') or current.get('operation')
+            or status.get('operationState', {}).get('phase') in ('Running', 'Terminating')):
+        reasons.append('managed-or-busy')
+    if (spec.get('project') != expected['project'] or spec.get('destination') != expected['destination']
+            or spec.get('sources')):
+        reasons.append('ownership')
+    if 'automated' in policy and spec != expected:
+        reasons.append('automation')
+    if (spec.get('ignoreDifferences') or policy.get('syncOptions', []) not in ([], ['FailOnSharedResource=true'])
+            or set(policy) - {'automated', 'syncOptions'}):
+        reasons.append('custom-policy')
+    if source != expected['source']:
+        legacy = yaml.safe_load(release.application_file(meta['name']).read_bytes())['spec']['source']
+        if source != legacy:
+            reasons.append('overrides-or-unknown-source')
+    if (status.get('sync', {}).get('status') != 'Synced' or status.get('health', {}).get('status') != 'Healthy'
+            or status.get('conditions')):
+        reasons.append('not-clean')
+    return reasons
+
+
+def conflicts(name, apps, target):
+    reasons = blockers(apps.get(name), target)
+    if name == 'spark-nov-full' and {'spark', 'spark-decision'} & apps.keys():
+        reasons.append('spark-ownership')
+    return reasons
+
+
+def transition(action, current, target, patch, revision, reviewed):
+    """Move only a reviewed legacy spec to a pinned, manual comparison."""
+    name = target['metadata']['name']
+    if name not in ('frontend', 'backend', 'feedback-bronze-1216', 'airflow'):
+        raise ValueError('Unexpected migration target')
+    legacy = yaml.safe_load(release.application_file(name).read_bytes())['spec']['source']
+    spec, status = current['spec'], current['status']
+    source = dict(spec['source'])
+    overrides = source.pop('kustomize', {})
+    policy = spec.get('syncPolicy', {})
+    allowed = {'frontend': {'images'}, 'backend': {'images', 'patches'},
+               'feedback-bronze-1216': {'patches'}, 'airflow': {'patches'}}
+    if (source != legacy or not overrides or set(overrides) != allowed[name]
+            or set(spec) - {'project', 'source', 'destination', 'syncPolicy', 'ignoreDifferences'}
+            or set(blockers(current, target)) & {'ownership', 'managed-or-busy'}
+            or status.get('health', {}).get('status') != 'Healthy' or status.get('conditions')
+            or status.get('sync', {}).get('status') not in ('Synced', 'OutOfSync')):
+        raise ValueError('Unrecognized or unsafe legacy Application')
+    if action == 'pause':
+        if name != 'backend' or set(policy) != {'automated'} or spec.get('ignoreDifferences'):
+            raise ValueError('Only the legacy backend may pause automation')
+        return patch + [{'op': 'remove', 'path': '/spec/syncPolicy/automated'}]
+    if policy and not (name == 'airflow' and policy == {'syncOptions': ['RespectIgnoreDifferences=true']}):
+        raise ValueError('Pause automation and review custom sync options first')
+    ignored = spec.get('ignoreDifferences', [])
+    if ignored and (name != 'airflow' or any(
+            r.get('kind') != 'ConfigMap' or r.get('name') not in ('airflow-config', 'airflow-training')
+            or r.get('namespace') != 'default' for r in ignored)):
+        raise ValueError('Unknown ignore rules')
+    if not re.fullmatch('[0-9a-f]{40}', revision or ''):
+        raise ValueError('Full GitOps revision required')
+    # Bind the reviewed dev baseline, overrides, resource differences and destination.
+    evidence = [current['metadata']['uid'], spec, status['sync'], status.get('resources', []), target, revision]
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    if action == 'review':
+        return dict(app=name, revision=revision, review_sha256=digest,
+                    overrides=sorted(overrides), ignored_maps=[r['name'] for r in ignored])
+    if action != 'reconcile' or reviewed != digest:
+        raise ValueError('Review the exact legacy settings and GitOps revision first')
+    manual = deepcopy(target['spec'])
+    manual['source']['targetRevision'] = revision
+    del manual['syncPolicy']['automated']
+    return patch + [{'op': 'replace', 'path': '/spec', 'value': manual}]
+
+
+def operation(action, target, apps, repo, revision=None, reviewed=None):
+    """Return a create-only Application or a resourceVersion-guarded JSON patch."""
+    if (repo.get('repo') != release.GITOPS_URL or repo.get('type') != 'git'
+            or repo.get('project') != 'default' or repo.get('insecure')
+            or repo.get('connectionState', {}).get('status') != 'Successful'):
+        raise ValueError('Verify the private GitOps repository connection in project default')
+    name = target['metadata']['name']
+    release.gitops_source(target, name)
+    current = apps.get(name)
+    manual = deepcopy(target)
+    del manual['spec']['syncPolicy']['automated']
+    reasons = conflicts(name, apps, target)
+    if action == 'stage' and current is None and not reasons:
+        return manual
+    if not current:
+        raise ValueError(', '.join(reasons) or 'Stage the Application first')
+    patch = [{'op': 'test', 'path': '/metadata/' + key, 'value': current['metadata'][key]}
+             for key in ('uid', 'resourceVersion')]
+    if action in ('pause', 'review', 'reconcile'):
+        return transition(action, current, target, patch, revision, reviewed)
+    if action == 'stage' and revision and re.fullmatch('[a-f0-9]{40}', revision):
+        pinned = deepcopy(manual['spec'])
+        pinned['source']['targetRevision'] = revision
+        sync = current['status']['sync']
+        if (current['spec'] == pinned and not conflicts(name, apps, dict(target, spec=pinned))
+                and sync.get('revision') == revision and sync.get('comparedTo', {}).get('source') == pinned['source']):
+            return patch + [{'op': 'replace', 'path': '/spec/source/targetRevision', 'value': 'main'}]
+    if reasons:
+        raise ValueError(name + ': ' + ', '.join(reasons))
+    if action == 'stage':
+        if current['spec']['source'] == manual['spec']['source']:
+            raise ValueError('Already using GitOps main')
+        return patch + [{'op': 'add', 'path': '/spec/' + key, 'value': manual['spec'][key]}
+                        for key in ('source', 'syncPolicy')]
+    sync = current['status']['sync']
+    if (action != 'enable' or not re.fullmatch('[a-f0-9]{40}', revision or '')
+            or sync.get('revision') != revision or current['spec'] != manual['spec']
+            or sync.get('comparedTo', {}).get('source') != manual['spec']['source']):
+        raise ValueError('Manual GitOps comparison must match the reviewed main commit')
+    return patch + [{'op': 'add', 'path': '/spec/syncPolicy/automated',
+                     'value': target['spec']['syncPolicy']['automated']}]
+
+
+LIVE_APPS = {'frontend': 'django', 'backend': 'fastapi', 'cloudflared': 'cloudflared',
+             'airflow': 'scheduler', 'feedback-bronze-1216': 'feedback'}
+
+
+WORKER_APPS = {'cart-worker', 'conversion-request-worker', 'mlflow', 'redis-consumer', 'spark-nov-full', 'delta'}
+CHECKED_APPS = set(LIVE_APPS) | WORKER_APPS | set(release.TEMPLATES)
+
+
+def template_issues(name, before, after):
+    key = ('ConfigMap', release.TEMPLATES[name])
+    field = 'daily-task.yaml' if name == 'airflow-task-release' else 'job.yaml'
+    desired = after[key]['data']
+    doc = yaml.safe_load(desired[field])
+    task = field == 'daily-task.yaml'
+    if doc['kind'] != ('Pod' if task else 'Job'):
+        raise ValueError('Unexpected template kind')
+    pod = doc['spec'] if task else doc['spec']['template']['spec']
+    image = desired['image']
+    if (not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', image) or not pod['containers']
+            or any(c.get('image') != image for c in pod.get('initContainers', []) + pod['containers'])):
+        return [name + '.template-image']
+    if key not in before:
+        return [name + '.missing-template']
+    if before[key]['metadata'].get('deletionTimestamp'):
+        return [name + '.deleting-template']
+    return [] if before[key].get('data') == desired else [name + '.template-content']
+
+
+def controller_uid(item, kind):
+    refs = [r for r in item['metadata'].get('ownerReferences', []) if r.get('controller')]
+    if len(refs) != 1 or refs[0]['kind'] != kind:
+        raise ValueError('Expected one controlling owner')
+    return refs[0]['uid']
+
+
+def active_digest(pod, container, owners):
+    status = pod['status']
+    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
+    if (controller_uid(pod, 'ReplicaSet') not in owners or status.get('phase') != 'Running'
+            or ready != ['True']):
+        raise ValueError('Unexpected or unready Pod')
+    entry, = [c for c in status['containerStatuses'] if c['name'] == container]
+    match = re.fullmatch(r'(?:[^@\s]+@)?(sha256:[a-f0-9]{64})', entry.get('imageID', ''))
+    if not entry.get('ready') or not match:
+        raise ValueError('Missing ready container digest')
+    return match[1]
+
+
+def runtime_images(name, live, rendered):
+    # Separate evidence about running containers from the immutable deployment gate.
+    if name not in ('cart-worker', 'mlflow') or live.get('kind') != 'List' or live.get('metadata', {}).get('continue'):
+        raise ValueError('Expected a complete cart-worker or mlflow inventory')
+    items = live['items']
+    if any(i['metadata'].get('namespace', 'default') != 'default' for i in items):
+        raise ValueError('Unexpected namespace')
+    key = ('Deployment', name)
+    dep = resources(items)[key]
+    target = resources(rendered)[key]
+    if dep['metadata'].get('deletionTimestamp'):
+        raise ValueError('Deployment is terminating')
+    owners = {i['metadata']['uid'] for i in items if i['kind'] == 'ReplicaSet'
+              and controller_uid(i, 'Deployment') == dep['metadata']['uid'] and not i['metadata'].get('deletionTimestamp')}
+    pods = [i for i in items if i['kind'] == 'Pod']
+    active = [p for p in pods if not p['metadata'].get('deletionTimestamp')]
+    count = dep['spec'].get('replicas', 1)
+    if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:
+        raise ValueError('Incomplete or ambiguous active Pod set')
+    refs = [next((c['image'] for c in obj['spec']['template']['spec']['containers'] if c['name'] == name), '')
+            for obj in (dep, target)]
+    digest = re.fullmatch(r'[^@\s]+@(sha256:[a-f0-9]{64})', refs[1])
+    if not digest or not refs[0]:
+        raise ValueError('Expected container and pinned GitOps image')
+    actual = {active_digest(p, name, owners) for p in active}
+    return dict(active=len(active), terminating=len(pods) - len(active), runtime_match=actual == {digest[1]},
+                declaration_match=refs[0] == refs[1])
+
+
+def replica_issues(dep, live, desired, issues):
+    count = live['spec'].get('replicas', 1)
+    status = live.get('status', {})
+    if not count or count != desired['spec'].get('replicas', 1):
+        issues.add(dep + '.replicas')
+    if (not count or not live['metadata'].get('generation') or any(status.get(k) != count for k in ('readyReplicas', 'availableReplicas', 'updatedReplicas'))
+            or status.get('observedGeneration') != live['metadata'].get('generation')
+            or live['metadata'].get('deletionTimestamp')):
+        issues.add(dep + '.not-ready')
+
+
+def normalize_volumes(volumes):
+    for vol in volumes:
+        for kind in ('configMap', 'secret', 'projected'):
+            if vol.get(kind, {}).get('defaultMode') == 420:
+                del vol[kind]['defaultMode']
+
+
+def pod_spec_issues(dep, old, new, issues):
+    for field in ('volumes', 'serviceAccountName', 'nodeSelector'):
+        a, b = [deepcopy(p.get(field)) for p in (old, new)]
+        if field == 'volumes':
+            normalize_volumes((a or []) + (b or []))
+        if a != b:
+            issues.add(dep + '.' + field)
+
+
+def worker_container_issues(dep, x, y, issues):
+    label = dep + '.' + y['name']
+    if x.get('image') != y['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', y['image']):
+        issues.add(label + '.image')
+    for field in ('command', 'args', 'env', 'envFrom', 'volumeMounts', 'resources'):
+        default = {} if field == 'resources' else []
+        if x.get(field, default) != y.get(field, default):
+            issues.add(label + '.' + field)
+
+
+def workload_issues(name, before, after):
+    issues = set()
+    for dep, required in release.WORKLOADS[name]:
+        key = ('Deployment', dep)
+        if key not in before or key not in after:
+            issues.add(dep + '.missing-deployment')
+            continue
+        live, desired = before[key], after[key]
+        replica_issues(dep, live, desired, issues)
+        old, new = [d['spec']['template']['spec'] for d in (live, desired)]
+        pod_spec_issues(dep, old, new, issues)
+        for section in ('initContainers', 'containers'):
+            a, b = old.get(section, []), new.get(section, [])
+            if ([c['name'] for c in a] != [c['name'] for c in b]
+                    or (section == 'containers' and not set(required) <= {c['name'] for c in b})):
+                issues.add(dep + '.' + section)
+                continue
+            for x, y in zip(a, b):
+                worker_container_issues(dep, x, y, issues)
+    return sorted(issues)
+
+
+def resources(docs):
+    index = {}
+    for doc in docs:
+        if not doc:
+            continue
+        kind = doc['kind']
+        if kind == 'Secret':
+            raise ValueError('Never supply Secrets')
+        if kind not in ('Deployment', 'ConfigMap'):
+            continue
+        meta = doc['metadata']
+        key = kind, meta['name']
+        if key in index or meta.get('namespace', 'default') != 'default':
+            raise ValueError('Duplicate or foreign resource')
+        index[key] = doc
+    return index
+
+
+def environment(container, maps):
+    """Compare declared inputs, including explicit overrides. Never read Secret contents."""
+    values, secrets, explicit = {}, [], set()
+    for src in container.get('envFrom', []):
+        if 'secretRef' in src:
+            secrets.append(src)
+        else:
+            data = maps[src['configMapRef']['name']]
+            values.update({src.get('prefix', '') + key: v for key, v in data.items()})
+    for entry in container.get('env', []):
+        key = entry['name']
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', key) or key in explicit:
+            raise ValueError('Invalid or duplicate environment key')
+        explicit.add(key)
+        ref = entry.get('valueFrom', {}).get('configMapKeyRef')
+        values[key] = maps[ref['name']][ref['key']] if ref else entry.get('value', entry.get('valueFrom'))
+    return values, secrets
+
+
+def web_references(container):
+    """ConfigMap sources only. Normalize omitted API defaults and preserve import order."""
+    imports = [(s.get('prefix', ''), s['configMapRef']['name'], s['configMapRef'].get('optional', False))
+               for s in container.get('envFrom', []) if 'configMapRef' in s]
+    refs = {}
+    for entry in container.get('env', []):
+        ref = entry.get('valueFrom', {}).get('configMapKeyRef')
+        if ref:
+            refs[entry['name']] = (ref['name'], ref['key'], ref.get('optional', False))
+    return imports, refs
+
+
+EXTERNAL_DAGS = {'.airflowignore', 'training-worker-283.yaml',
+                 'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'}
+
+
+def trial_inputs(pod):
+    names = set()
+    for volume in pod.get('volumes', []):
+        names.add(volume['name'])
+        inputs = [volume] + volume.get('projected', {}).get('sources', [])
+        names.update(item.get('configMap', {}).get('name') for item in inputs)
+    for c in pod.get('containers', []) + pod.get('initContainers', []):
+        names.update(m['name'] for m in c.get('volumeMounts', []))
+        for entry in c.get('env', []):
+            if entry['name'].startswith('AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE'):
+                names.add('trial-279-namespaces')
+    return {'airflow.' + key for key in names if key and key.startswith('trial-279-')}
+
+
+def dag_mount(container):
+    mounts = [m for m in container.get('volumeMounts', []) if m['name'] == 'dags']
+    if len(mounts) != 1:
+        return False
+    m = mounts[0]
+    return m['mountPath'] == '/opt/team-dags' and 'subPath' not in m and 'subPathExpr' not in m
+
+
+def projected_dags(pod, expected):
+    consumers = [c for c in pod['containers'] if c['name'] in ('api', 'scheduler', 'dag-processor', 'base')]
+    if not consumers or not all(dag_mount(c) for c in consumers):
+        return False
+    volumes = [v for v in pod.get('volumes', []) if v['name'] == 'dags']
+    if len(volumes) != 1:
+        return False
+    sources = volumes[0].get('projected', {}).get('sources', [])
+    remaining = dict(expected)
+    for source in sources:
+        ref = source.get('configMap', {})
+        keys = remaining.pop(ref.get('name'), None)
+        if not keys or ref.get('optional') or set(source) != {'configMap'}:
+            return False
+        files = [(item['key'], item['path']) for item in ref.get('items', [])]
+        if sorted(files) != sorted((key, key) for key in keys):
+            return False
+    return not remaining
+
+
+def airflow_issues(old, new, current, desired):
+    sys.path.insert(0, str(release.HERE.parent / 'dispatcher'))
+    try:
+        import dag_bundle
+    finally:
+        sys.path.pop(0)
+    code = dag_bundle.bundle(release.K8S / 'airflow/dags')
+    expected = {'airflow-dag': EXTERNAL_DAGS, 'airflow-managed-dags': set(code)}
+    issues = trial_inputs(old) | trial_inputs(new)
+    if desired['airflow-managed-dags'] != {key: data.decode() for key, data in code.items()}:
+        issues.add('airflow.source-drift')
+    if not projected_dags(new, expected):
+        issues.add('airflow.invalid-scheduler-target')
+    executor = yaml.safe_load(desired['airflow-executor']['pod_template_file.yaml'])['spec']
+    issues.update(trial_inputs(executor))
+    if not projected_dags(executor, expected):
+        issues.add('airflow.invalid-executor-target')
+    previous = current.get('airflow-executor', {}).get('pod_template_file.yaml')
+    if previous:
+        issues.update(trial_inputs(yaml.safe_load(previous)['spec']))
+    issues.update(airflow_runtime(current, desired))
+    issues.update(airflow_content(old, current, desired, code, expected))
+    return issues
+
+
+def airflow_runtime(current, desired):
+    issues = set()
+    if desired['airflow-config']['ML_RETRAINING_OUTPUT_ROOT'] != '/opt/airflow/shared/retraining':
+        issues.add('airflow.output-root')
+    worker = desired['airflow-worker-release']
+    if not worker.get('image') or not worker.get('gitCommit') or current['airflow-worker-release'] != worker:
+        issues.add('airflow.worker-release')
+    for key in EXTERNAL_DAGS:
+        if not current['airflow-dag'].get(key, '').strip():
+            issues.add('airflow.missing.' + key)
+    return issues
+
+
+def airflow_content(old, current, desired, code, expected):
+    issues = set()
+    active = current.get('airflow-managed-dags', {})
+    if not projected_dags(old, expected):
+        issues.add('airflow.projection.dags')
+        active = current['airflow-dag']
+    for filename in code:
+        if not active.get(filename) or active[filename] != desired['airflow-managed-dags'].get(filename):
+            issues.add('airflow.dag-content.' + filename)
+    for key in ('airflow-executor', 'airflow-managed-dags'):
+        if not desired[key]:
+            raise ValueError('Empty Airflow projection')
+        if current.get(key) != desired[key]:
+            issues.add('airflow.projection.' + key)
+    return issues
+
+
+def reference_issues(key, a, b, issues):
+    old_imports, old_refs = web_references(a)
+    new_imports, new_refs = web_references(b)
+    if old_imports != new_imports:
+        issues.add(key + '.configMapRef')
+    for field in old_refs.keys() | new_refs.keys():
+        if old_refs.get(field) != new_refs.get(field):
+            issues.add(key + '.configMapKeyRef.' + field)
+
+
+def compare_env_fields(key, x, y, issues):
+    for field in x.keys() | y.keys():
+        if field not in x or field not in y or x[field] != y[field]:
+            issues.add(key + '.env.' + field)
+
+
+def container_issues(name, key, containers, maps, check_refs):
+    a, b = containers
+    current, desired = maps
+    issues = set()
+    if a['image'] != b['image'] or not re.search(r'@sha256:[a-f0-9]{64}$', b['image']):
+        issues.add(key + '.image')
+    x, secrets = environment(a, current)
+    y, expected = environment(b, desired)
+    if check_refs and name in ('frontend', 'backend'):
+        reference_issues(key, a, b, issues)
+    if secrets != expected:
+        issues.add(key + '.secret-references')
+    compare_env_fields(key, x, y, issues)
+    if key == 'fastapi' and not y.get('REC_FALLBACK_LIVE_RUN_ID'):
+        issues.add('fastapi.fallback-run-id')
+    if (name, key) in (('frontend', 'django'), ('backend', 'fastapi')):
+        issues.update(key + '.' + error for error in web_policy.mode_errors(name, y))
+    if name == 'feedback-bronze-1216':
+        for field in ('command', 'args', 'volumeMounts'):
+            if a.get(field) != b.get(field):
+                issues.add(key + '.' + field)
+    return issues
+
+
+def compare(name, live, rendered, *, check_refs=False):
+    """Report keys only. No writes, cluster calls or raw configuration in the output."""
+    if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
+        raise ValueError('Expected one complete live resource list')
+    before, after = resources(live['items']), resources(rendered)
+    if name in release.TEMPLATES:
+        return template_issues(name, before, after)
+    if name in WORKER_APPS:
+        return workload_issues(name, before, after)
+    maps = [{k: v.get('data', {}) for (kind, k), v in group.items() if kind == 'ConfigMap'}
+            for group in (before, after)]
+    current, desired = maps
+    if name == 'airflow':
+        if any(key.startswith('trial-279-') for key in desired):
+            raise ValueError('External trial settings must remain unmanaged')
+        for external in ('airflow-training', 'airflow-dag'):
+            if external in desired:
+                raise ValueError('External Airflow settings must remain unmanaged')
+            desired[external] = current[external]
+    old, new = [group['Deployment', name]['spec']['template']['spec'] for group in (before, after)]
+    issues = set()
+    claims = [{v['name']: v['persistentVolumeClaim'] for v in pod.get('volumes', [])
+               if 'persistentVolumeClaim' in v} for pod in (old, new)]
+    if claims[0] != claims[1]:
+        issues.add('persistent-volume')
+    for section in ('initContainers', 'containers'):
+        left, right = [{c['name']: c for c in pod.get(section, [])} for pod in (old, new)]
+        if len(left) != len(old.get(section, [])) or len(right) != len(new.get(section, [])):
+            raise ValueError('Duplicate container')
+        if left.keys() != right.keys() or (section == 'containers' and LIVE_APPS[name] not in right):
+            issues.add('container-set')
+        for key in left.keys() & right.keys():
+            issues.update(container_issues(name, key, (left[key], right[key]), maps, check_refs))
+    if name == 'airflow':
+        issues.update(airflow_issues(old, new, current, desired))
+    return sorted(issues)
+
+
+def diagnose_images(args, parser):
+    if not args.live or not args.rendered:
+        parser.error('Supply --app, --live and --rendered for image diagnosis')
+    result = runtime_images(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()))
+    print(json.dumps(result, sort_keys=True))
+    if not result['runtime_match'] or not result['declaration_match']:
+        raise ValueError('Review runtime image or deployment declaration')
+    return
+
+
+def require_match(args, parser):
+    if args.app not in CHECKED_APPS or not args.live or not args.rendered:
+        parser.error('Supply --app, --live and --rendered for the cutover comparison')
+    issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
+                     check_refs=args.check_refs or args.action == 'enable')
+    # Only the pinned manual comparison may precede the reviewed DAG volume migration.
+    blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
+    if blocked:
+        raise ValueError('Review runtime differences: ' + ', '.join(blocked))
+
+
+def audit_targets(targets, apps):
+    for name, target in targets.items():
+        state = 'missing' if name not in apps else 'manual-review'
+        if name in apps and apps[name]['spec'] == target['spec']:
+            state = 'gitops-configured'
+        print(name, ','.join(conflicts(name, apps, target)) or state)
+    return
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('--app')
+    parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
+    parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
+    parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
+    parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')
+    parser.add_argument('--check-refs', action='store_true', help='Also compare web ConfigMap references')
+    args = parser.parse_args()
+    if args.check_refs and (args.action != 'compare' or args.app not in ('frontend', 'backend')):
+        parser.error('--check-refs is only for frontend or backend compare')
+    if args.action == 'runtime-images':
+        return diagnose_images(args, parser)
+    if args.action == 'repository':
+        print(yaml.safe_dump(repository(), sort_keys=False), end='')
+        return
+    targets = registrations()
+    if args.action in ('compare', 'reconcile', 'enable'):
+        require_match(args, parser)
+        if args.action == 'compare':
+            print(args.app, 'matched checked settings')
+            return
+    apps = inventory(json.load(sys.stdin))
+    if args.action == 'audit':
+        return audit_targets(targets, apps)
+    if args.app not in targets or not args.repo:
+        parser.error('Specify one registered --app and its --repo status file')
+    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, KeyError, TypeError, IndexError, AttributeError, json.JSONDecodeError, yaml.YAMLError):
+        sys.exit('Invalid cutover input')
+    except ValueError as error:
+        sys.exit(str(error))

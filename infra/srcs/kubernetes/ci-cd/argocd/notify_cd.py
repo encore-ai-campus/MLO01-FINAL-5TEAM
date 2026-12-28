@@ -1,0 +1,141 @@
+"""Summarize verified deployment and recovery events for a single CD run."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+OUT = Path(".ci-results")
+RESULTS = {
+    "SUCCESS": ("배포 성공", 0x36B37E),
+    "FAILURE": ("배포 실패", 0xD83C3E),
+    "ABORTED": ("배포 중단", 0x87909F),
+    "UNSTABLE": ("배포 확인 필요", 0xF0AB00),
+}
+STEPS = {
+    "plan": "배포 계획",
+    "approval": "Discord 승인",
+    "recheck": "승인한 계획 재검증",
+    "preflight": "배포 사전 점검",
+    "rollout": "Argo CD 동기화 및 서비스 검증",
+    "record": "배포 성공 기록 저장",
+}
+REASONS = {
+    "training busy": "재학습 진행 중",
+    "protected job active": "보호 대상 작업 실행 중",
+    "Airflow task active": "Airflow 태스크 실행 중",
+    "runtime digest mismatch": "실행 중인 이미지 digest 불일치",
+    "unplanned model change": "예상과 다른 모델 버전",
+    "lock lost": "배포 잠금 소유권 변경",
+    "no approved backwards compatibility": "이전 버전과의 호환성 확인 필요",
+    "stream progressed or changed; manual compatibility review required": "스트리밍 상태가 변경되어 수동 복구 검토 필요",
+    "CalledProcessError": "동기화 또는 서비스 검사 명령 실패",
+}
+
+
+def metadata(path):
+    try:
+        value = json.loads(path.read_bytes())
+        return value if isinstance(value, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def audit_rows(path):
+    rows = []
+    incomplete = False
+    if not path.exists():
+        return rows, incomplete
+    for line in path.read_bytes().splitlines():
+        try:
+            row = json.loads(line)
+            if not isinstance(row, dict) or not isinstance(row.get("event"), str):
+                raise ValueError("Invalid audit entry")
+            rows.append(row)
+        except ValueError:
+            incomplete = True
+    return rows, incomplete
+
+
+def payload(env, plan, approval, events, incomplete):
+    verified = set()
+    suspended = set()
+    started = set()
+    restored = set()
+    manual = set()
+    reasons = set()
+    names = set(plan.get("applications", {})) | set(plan.get("suspended_operator") or {})
+    for row in events:
+        event, app = row["event"], row.get("app")
+        if event in ("failed", "error", "manual-recovery"):
+            reason = row.get("reason")
+            if isinstance(reason, str) and reason in REASONS:
+                reasons.add(REASONS[reason])
+        if not isinstance(app, str) or app not in names or not re.fullmatch("[a-z0-9-]{1,63}", app):
+            continue
+        if event in ("started", "staging-suspended"):
+            started.add(app)
+        elif event == "verified":
+            verified.add(app)
+        elif event == "verified-suspended":
+            suspended.add(app)
+        elif event == "restored":
+            restored.add(app)
+        elif event == "manual-recovery":
+            manual.add(app)
+
+    kinds = {row["event"] for row in events}
+    result = env["CD_NOTICE_RESULT"]
+    rollout_ok = env["CD_NOTICE_ROLLOUT_OK"] == "true"
+    status, color = RESULTS.get(result, ("배포 확인 필요", 0xF0AB00))
+    if result == "SUCCESS":
+        if rollout_ok and not incomplete and "nothing-to-deploy" in kinds:
+            status, color = "배포 대상 없음", 0x87909F
+        elif not rollout_ok or incomplete or not (verified or suspended) or kinds & {"failed", "error", "lock-retained", "manual-recovery"}:
+            status, color = "배포 확인 필요", 0xF0AB00
+    elif not started and not incomplete and approval.get("decision") in ("reject", "expired"):
+        status, color = ("배포 거절" if approval["decision"] == "reject" else "배포 승인 만료"), 0x87909F
+
+    fields = []
+
+    def field(label, value):
+        if value:
+            fields.append({"name": label, "value": value[:1024]})
+
+    if re.fullmatch("[0-9a-f]{40}", plan.get("commit") or ""):
+        field("Git 커밋", plan["commit"])
+    field("마지막 단계", STEPS.get(env["CD_NOTICE_STEP"], "배포 결과 확인"))
+    unresolved = manual | (started - restored if not rollout_ok else set())
+    field("서비스 검증 통과", ", ".join(sorted(verified - restored - unresolved)))
+    field("Spark 중지 상태에서 변경 확인", ", ".join(sorted(suspended - restored - unresolved)))
+    field("이전 버전 복구 확인", ", ".join(sorted(restored - manual)))
+    field("수동 확인 대상", ", ".join(sorted(unresolved)))
+    if rollout_ok and result != "SUCCESS":
+        field("동기화 결과", "서비스 동기화는 끝났습니다. 이후 단계를 확인하세요.")
+    if "lock-retained" in kinds:
+        field("배포 잠금", "복구 확인 전까지 유지됩니다.")
+    if incomplete:
+        field("검증 기록", "일부 로그를 읽지 못했습니다. Jenkins 배포 로그를 확인하세요.")
+    field("실패·복구 사유", "\n".join(sorted(reasons)))
+    build = env["BUILD_NUMBER"]
+    if not re.fullmatch("[0-9]{1,12}", build):
+        raise ValueError("Invalid build number")
+    card = {"title": f"{status} · dev · CD #{build}", "color": color, "fields": fields}
+    return {"allowed_mentions": {"parse": []}, "embeds": [card]}
+
+
+def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dispatcher"))
+    from notify_ci import send
+
+    plan = metadata(OUT / "plan.json")
+    approval = metadata(OUT / "discord-approval.json")
+    events, incomplete = audit_rows(OUT / "deployment.jsonl")
+    send(os.environ["CD_DISCORD_WEBHOOK"], payload(os.environ, plan, approval, events, incomplete))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit("CD notification failed. Check credential, summary and Discord availability.")

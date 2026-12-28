@@ -120,14 +120,15 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
             await conn.execute(DDL)
 
-    async def application(self, dsn=None):
+    async def application(self, dsn=None, *, min_connections=1):
         app = FastAPI()
         app.include_router(predictions.router)
         app.include_router(screen_state.router)
         # Use the production lifespan's pool configuration, without a Kafka process.
         with patch.dict(os.environ, {"CONVERSION_DATABASE_DSN": dsn or self.dsn,
                                     "KAFKA_BOOTSTRAP_SERVERS": "", "CONVERSION_MODEL_DIR": "",
-                                    "CONVERSION_DB_POOL_MIN": "1", "CONVERSION_DB_POOL_MAX": "2"}):
+                                    "CONVERSION_DB_POOL_MIN": str(min_connections),
+                                    "CONVERSION_DB_POOL_MAX": str(max(2, min_connections))}):
             resources = conversion_resources(app)
             await resources.__aenter__()
         self.addAsyncCleanup(resources.__aexit__, None, None, None)
@@ -251,6 +252,32 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
                 scorer.predict.assert_called_once()
                 self.assertEqual(app.state.publish_feedback.await_count, 1)
 
+    async def test_recovery_skips_live_delivery_then_retries_same_id_on_failure(self):
+        app, body = await self.application(), event_body()
+        live = app.state.publish_feedback
+        recovery = AsyncMock()
+
+        async def fail_during_send(*args):
+            # The prediction is durable, but this sender has not received ACK.
+            stored = await self.rows(body)
+            self.assertEqual(len(stored), 1)
+            self.assertIsNone(stored[0][2])
+            await predictions.recover_feedback(app.state.conversion_pool, recovery, min_age_seconds=0)
+            recovery.assert_not_awaited()
+            raise OSError("simulated failed delivery")
+
+        live.side_effect = fail_during_send
+        status, _ = await http_post(app, "/internal/conversion-predictions", body)
+        self.assertEqual(status, 503)
+        self.assertIsNone((await self.rows(body))[0][2])
+        await predictions.recover_feedback(app.state.conversion_pool, recovery, min_age_seconds=0)
+        recovery.assert_awaited_once_with(*live.await_args.args)
+        status, result = await http_post(app, "/internal/conversion-predictions", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['prediction_id'], recovery.await_args.args[2]['log_id'])
+        self.assertIsNotNone((await self.rows(body))[0][2])
+        live.assert_awaited_once()
+
     async def test_published_marker_retries_without_republishing_feedback(self):
         app, body = await self.application(), event_body()
         original, states = psycopg.AsyncCursor.execute, []
@@ -260,9 +287,11 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
             nonlocal attempts
             if query == predictions._PUBLISHED:
                 attempts += 1
-                if attempts <= 2:
-                    await original(cursor, "BEGIN READ ONLY")
             try:
+                if query == predictions._PUBLISHED and attempts <= 2:
+                    # The delivery transaction already holds a row lock here.
+                    # Raise the server's read-only SQLSTATE at the marker write.
+                    await original(cursor, "DO $$ BEGIN RAISE SQLSTATE '25006'; END $$")
                 return await original(cursor, query, *args, **kwargs)
             except psycopg.Error as error:
                 states.append(error.sqlstate)
@@ -278,8 +307,8 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(stored), 1)
         self.assertIsNotNone(stored[0][2])
 
-    async def coupon(self):
-        app, body = await self.application(), event_body()
+    async def coupon(self, *, min_connections=1):
+        app, body = await self.application(min_connections=min_connections), event_body()
         result = await predictions.save(request(app), fields(body), body["inputs"])
         query = {"raw_session_id": body["raw_session_id"], "pending": False,
                  "last_action_position": {"run_id": None, "partition": 0, "offset": 1},
@@ -291,15 +320,16 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         return app, body, result, query, state
 
     async def test_coupon_read_only_retry_and_only_one_http_claim(self):
-        app, body, prediction, query, state = await self.coupon()
+        # Warm one session per attempt before starting the HTTP deadline. Two
+        # read-only sessions must be discarded even if pool refill is slow.
+        app, body, prediction, query, state = await self.coupon(min_connections=3)
         original = psycopg.AsyncConnection.execute
-        attempts = 0
+        sessions = []
 
         async def read_only(conn, sql, *args, **kwargs):
-            nonlocal attempts
             if "SET coupon_shown = TRUE" in sql:
-                attempts += 1
-                if attempts <= 2:
+                sessions.append(conn)
+                if len(sessions) <= 2:
                     await original(conn, "SET TRANSACTION READ ONLY")
             return await original(conn, sql, *args, **kwargs)
 
@@ -310,7 +340,9 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, repeated_status), (200, 200))
         self.assertEqual(result["prediction_id"], prediction["prediction_id"])
         self.assertIsNone(repeated["prediction_id"])
-        self.assertEqual(attempts, 3)
+        self.assertEqual(len(sessions), 3)
+        self.assertEqual(len({id(conn) for conn in sessions}), 3)
+        self.assertTrue(all(conn.closed for conn in sessions[:2]))
         # Every attempt rechecks after acquiring the DB; successful claims also recheck before commit.
         self.assertEqual(check_state.await_count, 10)
         stored = await self.rows(body)

@@ -211,6 +211,11 @@ _PENDING = _LOOKUP.split('    WHERE source =', 1)[0].replace(
     ORDER BY created_at, prediction_id
     LIMIT 1 FOR UPDATE SKIP LOCKED
 """
+_LOCK_FEEDBACK = """
+    SELECT published_at FROM conversion.prediction
+    WHERE prediction_id = %s
+    FOR UPDATE
+"""
 _PUBLISHED = """
     UPDATE conversion.prediction SET published_at = clock_timestamp()
     WHERE prediction_id = %s AND published_at IS NULL
@@ -402,19 +407,36 @@ async def save(request, fields, raw_inputs, *, deadline=None):
 
     feedback_row = await retry_database(save_once, deadline=deadline)
     if feedback_row['source'] != 'test' and feedback_row['published_at'] is None:
-        publish = getattr(state, 'publish_feedback', None)
-        if publish is None:
-            raise HTTPException(503, 'Prediction feedback publisher unavailable')
-        async with asyncio.timeout_at(deadline):
-            await publish('rec_feedback', feedback_key(feedback_row), feedback_message(feedback_row))
-
-        async def mark_published():
-            async with database_connection(state.conversion_pool) as conn, conn.cursor() as cur:
-                await cur.execute(_PUBLISHED, (feedback_row['prediction_id'],))
-
-        # Retrying the marker does not publish Kafka feedback again.
-        await retry_database(mark_published, deadline=deadline)
+        await _publish_pending(state, feedback_row, deadline)
     return {key: feedback_row[key] for key in RESPONSE}
+
+
+async def _publish_pending(state, row, deadline):
+    # Prediction storage is already committed. Serialize only the delivery of
+    # this ID, including across API processes and the SKIP LOCKED recovery scan.
+    params = (row['prediction_id'],)
+    acknowledged = False
+
+    async def deliver():
+        nonlocal acknowledged
+        async with database_connection(state.conversion_pool) as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute(_LOCK_FEEDBACK, params)
+            current = await cur.fetchone()
+            if current is None:
+                raise HTTPException(503, 'Prediction unavailable for feedback')
+            if current[0] is not None:
+                return
+            if not acknowledged:
+                publish = getattr(state, 'publish_feedback', None)
+                if publish is None:
+                    raise HTTPException(503, 'Prediction feedback publisher unavailable')
+                await publish('rec_feedback', feedback_key(row), feedback_message(row))
+                # Retry a failed marker write without another send in this request.
+                # A crash before commit still requires downstream log_id deduplication.
+                acknowledged = True
+            await cur.execute(_PUBLISHED, params)
+
+    await retry_database(deliver, deadline=deadline)
 
 
 async def _save_prediction(request, fields, raw_inputs, request_model):

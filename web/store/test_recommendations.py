@@ -42,6 +42,29 @@ class RecommendationProxyTests(SimpleTestCase):
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual(client.close.call_count, 2)
 
+    def test_only_enabled_home_requests_opt_in_to_internal_draw(self):
+        from . import recommendations as proxy
+
+        path = "/internal/recommendations"
+        home = dict(page="home", raw_session_id="web-demo", replay_status="replaying", replay_run_id="demo")
+        for flag, route, changes, expected in (
+            ("0", path, {}, None), ("1", path, {}, "1"),
+            ("1", path, {"replay_status": "operator_paused"}, "1"),
+            ("1", path, {"replay_status": "no_replay"}, None),
+            ("1", path, {"popular_only": True}, None),
+            ("1", path, {"page": "list"}, None),
+            ("1", "/internal/screen/reflection", {}, None),
+        ):
+            with self.subTest(flag=flag, route=route, changes=changes), patch.dict(
+                os.environ, REC_HOME_EXPLORATION_ENABLED=flag
+            ):
+                self.reply(200, {"request_id": "a"})
+                context = {**home, **changes}
+                proxy.internal_request(route, "a", context, timeout=1)
+                sent = self.client_socket.request.call_args.kwargs
+                self.assertEqual(sent["headers"].get("X-Home-Exploration"), expected)
+                self.assertEqual(json.loads(sent["body"]), context)
+
     def test_stale_socket_is_discarded_and_post_is_not_replayed(self):
         from . import recommendations as proxy
 
@@ -72,6 +95,25 @@ class RecommendationProxyTests(SimpleTestCase):
         upstream = io.BytesIO(json.dumps(payload).encode())
         upstream.status = status
         self.client_socket.getresponse.return_value = upstream
+
+    def test_internal_failures_share_safe_fields(self):
+        from .recommendations import internal_request, UpstreamRejected
+        self.reply(503, {"detail": "sensitive-body"})
+        with self.assertLogs("store.recommendations", "WARNING") as logs:
+            response = self.client.get("/api/recommendations/")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("status=502 kind=recommendation stage=recommendation_api", logs.output[0])
+        self.assertIn("request_id=" + response.json()["request_id"], logs.output[0])
+        self.reply(503, {"detail": "sensitive-body"})
+        with self.assertLogs("store.recommendations", "WARNING") as coupon_logs:
+            with self.assertRaises(UpstreamRejected):
+                internal_request("/internal/screen/coupon", "test-id", {"raw_session_id": "secret-id"}, timeout=1)
+        self.assertIn("status=200 kind=coupon stage=coupon_api", coupon_logs.output[0])
+        for line in logs.output + coupon_logs.output:
+            for field in ("upstream_status=503", "error=UpstreamRejected", "elapsed_ms=", "service=store"):
+                self.assertIn(field, line)
+            for secret in ("sensitive-body", "secret-id", "unit-token"):
+                self.assertNotIn(secret, line)
 
     def test_success_forwards_token_and_returns_correlated_response(self):
         request_id = UUID("c1000000-0000-4000-8000-000000000001")
@@ -329,6 +371,32 @@ class ReplayClockSnapshotTests(SimpleTestCase):
                 self.assertEqual(clock.observed_at, self.observed_at)
                 self.assertEqual(clock.scope_observed_at, "2026-12-07T09:00:00.123456Z")
                 store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_uses_redis_time_even_during_background_replay(self):
+        for status in ("replaying", "operator_paused", "waiting_daily_batch", "no_replay"):
+            with self.subTest(status=status):
+                store = Mock()
+                store.eval.return_value = [self.stamp, ["status", status, *self.fields[2:]]]
+                request = SimpleNamespace()
+                clock = read_clock(request, client=store)
+                self.assertEqual(clock, ReplayClock("no_replay", None, self.observed_at, self.observed_at))
+                self.assertEqual(clock.behavior_topic, "rec_behavior_live")
+                self.assertEqual(clock.feedback_topic, "rec_feedback")
+                self.assertIs(read_clock(request, client=store), clock)
+                store.eval.assert_called_once_with(READ_CLOCK, 1, CURRENT_CLOCK_KEY)
+
+    @patch.dict(os.environ, SCREEN_BEHAVIOR_SCOPE="live")
+    def test_live_scope_requires_a_valid_redis_observation(self):
+        store = Mock()
+        store.eval.side_effect = RedisTimeoutError()
+        with self.assertRaises(ReplayClockUnavailable) as error:
+            read_clock(SimpleNamespace(), client=store)
+        self.assertEqual(error.exception.failure_reason, "redis_timeout")
+        store.eval.side_effect = None
+        store.eval.return_value = [["0", "1000000"], self.fields]
+        with self.assertRaises(ReplayClockUnavailable):
+            read_clock(SimpleNamespace(), client=store)
 
     def test_malformed_snapshots_fail_closed_and_cache_the_failure(self):
         snapshots = (

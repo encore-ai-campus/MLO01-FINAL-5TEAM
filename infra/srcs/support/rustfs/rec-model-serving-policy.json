@@ -40,6 +40,18 @@
         "arn:aws:s3:::team5-shop-test/fallback/base/*",
         "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261210/*"
       ]
+    },
+    {
+      "Sid": "ReadApprovedRunPopularity",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261211b/manifest.json",
+        "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261211b/pop-20191102T000000Z-r1/popular.json",
+        "arn:aws:s3:::team5-shop-test/fallback/rehearsal-20261211b/pop-20191102T000000Z-r1/popular.json.sha256"
+      ]
     }
   ]
 }

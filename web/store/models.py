@@ -1,11 +1,55 @@
+import logging
 import uuid
 
+from django.conf import settings
 from django.contrib.postgres.functions import TransactionNow
-from django.db import models
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 
 CART_QUANTITY_LIMIT = 99
+
+
+class UserPrivacy(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE,
+                                related_name="privacy")
+    is_analytics_consented = models.BooleanField(default=False, db_default=False)
+    consented_at = models.DateTimeField(null=True)
+    is_test_account = models.BooleanField(default=False, db_default=False)
+    deletion_requested_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "user_privacy"
+
+
+class DeletedUser(models.Model):
+    account_id = models.IntegerField(primary_key=True)
+    deleted_at = models.DateTimeField(db_default=TransactionNow())
+
+    class Meta:
+        db_table = "deleted_user"
+
+
+@receiver(post_delete, sender=settings.AUTH_USER_MODEL)
+def log_account_deletion(sender, instance, using, **kwargs):
+    # The database records the ID before DELETE. Log only committed deletions.
+    account_id = instance.pk
+    transaction.on_commit(
+        lambda: logging.getLogger(__name__).info("account_deleted account_id=%s", account_id),
+        using=using,
+    )
+
+
+class LoginSession(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE,
+                                related_name="login_session")
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "login_session"
 
 
 class Product(models.Model):
@@ -81,4 +125,40 @@ class CartAction(models.Model):
             models.CheckConstraint(
                 condition=models.Q(delivery_status__in=["pending", "applied"]), name="cart_action_delivery_state",
             ),
+        ]
+
+
+class CouponGrant(models.Model):
+    owner = models.CharField(max_length=96)
+    run = models.CharField(max_length=260)
+    session_id = models.TextField()
+    prediction_id = models.TextField(unique=True)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    percent = models.PositiveSmallIntegerField()
+
+    class Meta:
+        db_table = '"web"."coupon_grant"'
+        constraints = [
+            models.UniqueConstraint(fields=["run", "session_id"], name="one_grant_per_session"),
+            models.CheckConstraint(condition=models.Q(percent__gt=0, percent__lte=100), name="valid_coupon_percent"),
+        ]
+        indexes = [models.Index(fields=["owner", "run", "expires_at"], name="coupon_by_owner")]
+
+
+class CheckoutAmount(models.Model):
+    cart_id = models.UUIDField()
+    checkout_id = models.UUIDField()
+    coupon = models.OneToOneField(CouponGrant, null=True, on_delete=models.PROTECT, related_name="order")
+    purchased_at = models.DateTimeField()
+    subtotal = models.DecimalField(max_digits=24, decimal_places=6)
+    discount = models.DecimalField(max_digits=24, decimal_places=6)
+    total = models.DecimalField(max_digits=24, decimal_places=6)
+
+    class Meta:
+        db_table = '"web"."checkout_amount"'
+        constraints = [
+            models.UniqueConstraint(fields=["cart_id", "checkout_id"], name="unique_cart_checkout"),
+            models.CheckConstraint(condition=models.Q(total=models.F("subtotal") - models.F("discount"),
+                                                       total__gte=0, discount__gte=0), name="valid_checkout_total"),
         ]

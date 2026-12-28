@@ -5,6 +5,7 @@ Never set it to a shared or production Redis instance.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from threading import Barrier, Event
 from time import monotonic
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 import json
 import os
+import tempfile
 
 from django.db import InterfaceError, connection
 from django.http import JsonResponse
@@ -42,13 +44,16 @@ class RepairBoundariesTests(SimpleTestCase):
         close.assert_called_once()
         with patch.object(views, "cart_snapshot", side_effect=InterfaceError("closed cursor")):
             self.assertEqual(self.client.get("/api/cart/").status_code, 503)
-        from .management.commands.run_cart_worker import Command
-        with patch("store.management.commands.run_cart_worker.run_db_retry",
-                   side_effect=[InterfaceError("closed cursor"), KeyboardInterrupt]) as run, \
-                patch("store.management.commands.run_cart_worker.time.sleep"):
+        from .management.commands.run_cart_worker import run_worker
+        stop = Mock()
+        stop.is_set.return_value = False
+        with tempfile.TemporaryDirectory() as drain_dir, \
+                patch("store.management.commands.run_cart_worker.run_db_retry",
+                      side_effect=[InterfaceError("closed cursor"), KeyboardInterrupt]) as run:
             with self.assertRaises(KeyboardInterrupt):
-                Command().handle(restore=False, once=False)
+                run_worker(stop, Path(drain_dir), Mock(), Mock())
         self.assertEqual(run.call_count, 2)
+        stop.wait.assert_called_once_with(1)
 
     @override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"))
     def test_trusted_https_proxy_accepts_csrf_but_cross_origin_does_not(self):
@@ -87,7 +92,12 @@ class RepairBoundariesTests(SimpleTestCase):
         from . import screen_reflection
         fields = {"raw_session_id": "web-" + str(uuid4()), "pending": False, "last_action_position": None}
         request = RequestFactory().post("/api/screen/coupon/", HTTP_X_RECOMMENDATION_CONTEXT="fixture")
-        with patch.object(screen_reflection, "_page", return_value=fields), \
+        def grant(owner, run, sid, at, claim):
+            return SimpleNamespace(prediction_id=claim())
+
+        with patch.object(screen_reflection, "read_clock", return_value=SimpleNamespace(at=datetime.now(timezone.utc))), \
+                patch.object(screen_reflection.coupon_wallet, "issue", side_effect=grant), \
+                patch.object(screen_reflection, "_page", return_value=fields), \
                 patch.object(screen_reflection, "_clock_and_query", return_value={**fields, "replay_run_id": "run"}), \
                 patch.object(screen_reflection, "_marker_clear", return_value=True), \
                 patch.object(screen_reflection.signing, "loads", return_value=["run", "writer", "session"]), \
@@ -430,8 +440,20 @@ class PurchaseRetryRepairTests(TransactionTestCase):
             if json.loads(kwargs["value"])["sequence"] == 2:
                 return SimpleNamespace(get=Mock(side_effect=KafkaTimeoutError("uncertain second ACK")))
             return delivery
-        with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
-            first = self.publish()
+        trace = {"stage": "purchase", "started": screen_events.perf_counter()}
+        token = screen_events._progress.set(trace)
+        try:
+            with patch.object(screen_events, "behavior_producer", return_value=SimpleNamespace(send=fail_second)):
+                with self.assertLogs("store.screen_events", level="WARNING") as logs:
+                    first = self.publish()
+        finally:
+            screen_events._progress.reset(token)
+        line, = logs.output
+        for field in ("status=503 kind=purchase stage=kafka_ack reason=kafka error=KafkaTimeoutError",
+                      "checkout_id=" + self.payload["checkout_id"], "acknowledged=1 total=2"):
+            self.assertIn(field, line)
+        self.assertNotIn(self.payload["raw_session_id"], line)
+        self.assertNotIn("uncertain second ACK", line)
         self.assertEqual(first.status_code, 503)
         self.assertEqual(json.loads(first.content)["acknowledged"], 1)
         self.assertEqual(CartLine.objects.filter(cart=self.cart).count(), 2)

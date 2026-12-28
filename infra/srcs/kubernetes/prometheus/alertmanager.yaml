@@ -1,0 +1,148 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: obs273-alertmanager
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app: obs273-alertmanager
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: obs273-alertmanager
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: obs273-discord
+      containers:
+      - args:
+        - --config.file=/etc/obs273/alertmanager.yml
+        - --storage.path=/alertmanager
+        - --cluster.listen-address=
+        image: prom/alertmanager:v0.32.1@sha256:51a825c2a40acc3e338fdd00d622e01ec090f72be2b3ea46be0839cd47a4d286
+        imagePullPolicy: IfNotPresent
+        name: obs273-alertmanager
+        ports:
+        - containerPort: 9093
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /-/ready
+            port: 9093
+            scheme: HTTP
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - mountPath: /etc/obs273
+          name: config
+          readOnly: true
+        - mountPath: /alertmanager
+          name: data
+      - name: discord-bridge
+        image: python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+        imagePullPolicy: IfNotPresent
+        workingDir: /app
+        command: ["python", "-B", "-u", "-m", "embed.bridge"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 200m
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        readinessProbe:
+          exec:
+            command:
+              - python
+              - -B
+              - -c
+              - "import socket; socket.create_connection(('127.0.0.1',9187),timeout=2).close()"
+          periodSeconds: 10
+          timeoutSeconds: 4
+        volumeMounts:
+        - mountPath: /app/embed
+          name: embed-code
+          readOnly: true
+        - mountPath: /run/secrets/discord
+          name: discord
+          readOnly: true
+        - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          name: state-api
+          readOnly: true
+      dnsPolicy: None
+      dnsConfig:
+        nameservers:
+        - 1.1.1.1
+        - 8.8.8.8
+      securityContext:
+        fsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: obs273-alertmanager-embed
+        name: config
+      - emptyDir: {}
+        name: data
+      - name: embed-code
+        configMap:
+          name: obs273-discord-cards
+      - name: state-api
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+      - name: discord
+        secret:
+          defaultMode: 420
+          secretName: team5-discord-webhook
+          items:
+          - key: url
+            path: url
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: obs273-alertmanager
+  namespace: kube-system
+spec:
+  ports:
+  - name: http
+    port: 9093
+    protocol: TCP
+    targetPort: 9093
+  selector:
+    app: obs273-alertmanager

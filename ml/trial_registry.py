@@ -18,7 +18,14 @@ from ml.conversion_model.models.logistic.bundle_registry import (
 )
 
 VERSIONS = {'conversion_model': 'conversion', 'rec_model': 'rec'}
+FEATURE_TRIAL_PREFIX = 'ml279-trial-'
+FEATURE_TRIAL_RUN = os.environ.get('ML_FEATURE_TRIAL_RUN_ID')
 REGISTRY_NAMES = {'conversion_model': 'rec_conversion', 'rec_model': 'rec_recommendation'}
+if FEATURE_TRIAL_RUN is not None:
+    # The publisher imports both maps. Never retarget them from DAG input or during a task.
+    if not re.fullmatch(FEATURE_TRIAL_PREFIX + r'[A-Za-z0-9][A-Za-z0-9_-]*', FEATURE_TRIAL_RUN):
+        raise ValueError('Invalid isolated feature trial run ID')
+    REGISTRY_NAMES = {key: name + '_test_279' for key, name in REGISTRY_NAMES.items()}
 MODEL_KEYS = {registered: key for key, registered in REGISTRY_NAMES.items()}
 REQUIRED_TAGS = ('deploy_version', 'feature_version', 'dataset_version', 'train_cutoff_at', 'code_version')
 
@@ -344,6 +351,16 @@ def register_trial(s3, bucket, trial_id, client, experiment_id, name, folder, re
     """Publish a verified trial pointer and candidate under the selected registry ownership policy."""
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', trial_id):
         raise ValueError('Invalid trial ID')
+    if (FEATURE_TRIAL_RUN is not None or trial_id.startswith(FEATURE_TRIAL_PREFIX)
+            or 'ML_FEATURE_TRIAL_RUN_ID' in os.environ or 'feature_trial' in receipt):
+        from ml.retraining.feature_trial import isolated_run
+        if not isolated_run(trial_id) or not shared or bucket != os.environ['MODEL_BUCKET']:
+            raise ValueError('Feature trial requires the isolated shared worker')
+        if MODEL_KEYS.get(name, name) == 'rec_model':
+            from ml.retraining.feature_trial import definition
+            expected = definition()
+            if receipt.get('feature_trial') != expected or receipt.get('feature_version') != expected['version']:
+                raise ValueError('Missing fitted trial feature definition')
     if experiment_id is None and (not isinstance(experiment_name, str) or not experiment_name.strip()):
         raise ValueError('An experiment ID or name is required')
     name = MODEL_KEYS.get(name, name)

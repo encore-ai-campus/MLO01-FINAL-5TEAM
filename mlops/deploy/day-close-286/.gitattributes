@@ -1,0 +1,4 @@
+*.py text eol=lf
+*.service text eol=lf
+batch-template.json text eol=lf
+SHA256SUMS text eol=lf

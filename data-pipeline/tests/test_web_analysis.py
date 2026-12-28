@@ -38,11 +38,16 @@ class WebAnalysis(unittest.TestCase):
             actual.write.format('delta').save(silver)
             read = lambda path: spark.read.format('delta').load(path)
             excluded = snapshot(ids)
+            # One separate authenticated web account per exclusion case.
+            from web_analysis import eligible_web
+            permitted = eligible_web(actual.where("judge_result = 'passed'"), excluded)
+            self.assertEqual([r.user_id for r in permitted.select("user_id").collect()], ["web-1"])
             rebuild(spark, silver, 0, output, excluded)
             self.assertEqual([(r.events, r.users) for r in read(output).collect()], [(1, 1)])
             self.assertEqual(read(silver).count(), 12)
             with self.assertRaises(ValueError):
                 rebuild(spark, silver, 0, output, snapshot([None]))
+            self.assertEqual([(r.events, r.users) for r in read(output).collect()], [(1, 1)])
             with self.assertRaises(ValueError):
                 purge_confirmed_withdrawals(spark, silver, ['web-1'], excluded)
             for _ in range(2):

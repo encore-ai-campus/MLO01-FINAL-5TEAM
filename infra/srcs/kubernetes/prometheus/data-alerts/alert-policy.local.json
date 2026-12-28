@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "quality_limits_file": "local-limits.json",
+  "required_checks_file": "required_event_checks.txt",
+  "drift_features": ["price", "brand", "category", "event_type", "event_hour_utc"],
+  "drift_numeric_features": ["price"],
+  "drift": {
+    "min_rows": 1000,
+    "smoothing_count": 0.5,
+    "psi": {"warning": 0.10, "critical": 0.25},
+    "js_bits": {"warning": 0.05, "critical": 0.10},
+    "missing_rate_increase": {"warning": 0.05, "critical": 0.10},
+    "unseen_rate": {"warning": 0.05, "critical": 0.20}
+  },
+  "delivery": {"mode": "disabled", "warning_destination": null, "critical_destination": null},
+  "approval": {
+    "quality": "existing_pm_limits_unchanged",
+    "drift": "local_experimental_not_team_approved",
+    "delivery": "pending_infrastructure_channel_agreement"
+  }
+}

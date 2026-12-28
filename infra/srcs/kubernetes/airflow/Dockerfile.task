@@ -1,0 +1,15 @@
+# The close_day task parses only replay_automation.py. No training packages or workers.
+FROM airflow_runtime
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir 'apache-airflow==3.4.0' boto3==1.44.13 redis==7.4.1 kubernetes==37.0.3 \
+    && pip check
+WORKDIR /opt/mlo
+ENV PYTHONPATH=/opt/mlo:/opt/mlo/data-pipeline
+COPY mlops/replay_clock.py mlops/replay_daily.py mlops/
+COPY ml/retraining/steps.py ml/retraining/targets.json ml/retraining/
+COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_redis.py data-pipeline/reco/replay_resume.py data-pipeline/reco/
+COPY data-pipeline/data06/redis_connection.py data-pipeline/data06/
+USER ubuntu
+RUN ssh -V && python -B -c 'from mlops.replay_daily import poll_daily; from mlops.replay_clock import due_now; from reco.replay_redis import clock_client'

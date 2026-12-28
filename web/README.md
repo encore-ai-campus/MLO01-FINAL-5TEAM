@@ -35,7 +35,11 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 
 변경 요청은 같은 브라우저 세션의 CSRF 토큰을 `X-CSRFToken` 헤더에 전달. 장바구니 요청은 동작에 따라 JSON 본문에 `product_id`, `quantity`, `event_id`(UUID)를 담는다.
 
-상세 조회에는 브라우저가 발급한 `event_id`(`web:<UUID>`)·`sequence`·`product_id`·`raw_session_id`를 보낸다. Django는 분석용 쿠키 `web_session_id`와 세션 값을 대조한다. 실행 환경의 `KAFKA_BOOTSTRAP_SERVERS`에는 Django에서 접속 가능한 브로커 주소를, `REDIS_URL`에는 재생 상태 해시 `rec:clock:current`가 있는 DB 0 주소를 지정한다. 재생 중·운영자 일시정지에는 `rec_behavior`, 재생이 없을 때는 `rec_behavior_live`를 사용한다. 두 토픽은 브로커에 미리 준비한다.
+상세 조회에는 브라우저가 발급한 `event_id`(`web:<UUID>`)·`sequence`·`product_id`·`raw_session_id`를 보낸다. Django는 분석용 쿠키 `web_session_id`와 세션 값을 대조한다. 실행 환경의 `KAFKA_BOOTSTRAP_SERVERS`에는 Django에서 접속 가능한 브로커 주소를, `REDIS_URL`에는 재생 상태 해시 `rec:clock:current`가 있는 DB 0 주소를 지정한다. 두 토픽을 브로커에 미리 준비하고 Django의 `SCREEN_BEHAVIOR_SCOPE`로 화면 동작을 선택한다.
+
+- `auto`(기본값)는 재생 중·운영자 일시정지에는 `rec_behavior`, 재생이 없을 때는 `rec_behavior_live`를 사용한다. 일 배치 대기 중에는 새 행동을 차단한다.
+- `live`는 백그라운드 재생과 일 배치 상태와 무관하게 Redis 관측 시각으로 상품을 조회한다. 행동은 재생 실행 ID 없이 `rec_behavior_live`에 발행하고 노출·클릭은 기존 `rec_feedback`을 사용한다.
+- 지정한 값이 잘못됐거나 Redis 관측에 실패하면 새 행동을 발행하지 않는다.
 
 #224 구매 안내와 대기 한도는 PM 확정 기준이며, 문구는 `static/cart_common.js`의 `purchasePolicy`에서 관리한다. Django 환경변수 `PURCHASE_TIMEOUT_MS`(기본 `12000`, 양의 정수) → `data-purchase-timeout-ms`로 앞 행동 대기를 포함한 전체 구매 대기 한도를 전달한다. 시간 초과는 구매 취소가 아니며 같은 구매·이벤트 ID를 유지한다. 일부 상품 전송 후 503은 `code=purchase_partial`, `acknowledged`, `total`, `checkout_id`를 반환한다. 진행률을 조회하지 못했거나 전체 전송 뒤 DB 확정 여부를 모르면 `purchase_unknown`이며, 확인하지 못한 ACK 개수는 `null`이다. 행동·피드백 재전송은 영구 거절(`400·404·409·415·422`)을 `rejected`에 집계하고 제거한다. 유효한 분석 쿠키와 요청의 세션 값이 다른 조회·담기·피드백은 발행 작업에 들어가기 전에 `403`, `code=session_mismatch`와 해당 `event_id` 또는 `log_id`를 반환한다. 브라우저는 상태·코드·요청 ID가 모두 일치할 때만 그 항목을 즉시 `rejected`에 한 번 집계하고 다음 항목을 보낸다. 거절된 노출의 종속 클릭도 별도 한 건으로 집계하며 만료·상한 초과 수에는 더하지 않는다. 일반 `401·403`과 구매의 세션 거절은 원문을 대기열에 보존한다. CSRF 검증 실패는 `403 code=csrf_rejected`를 반환하며, 브라우저는 행동별 `csrfRefreshAttempted`를 저장한 뒤 GET `/api/screen/csrf/`에 `X-Web-Session`을 보내 보안 토큰 갱신을 한 번 시도한다. 이 주소는 현재 분석 쿠키와 헤더가 일치할 때 CSRF 쿠키만 발급한다. 갱신 후 같은 이벤트 ID·순번·구매 번호·본문으로 재전송하며 최초 `queuedAt`을 유지한다. 갱신 실패·지속 거절이면 기존 백오프 재시도를 유지하고 최초 등록 후 10분에 `dropped_expired`로 집계한다. 세션·실행 변경 시 옛 행동의 재전송을 중단한다. 구매의 이전 부분 전송·결과 미확인 상태를 세션 거절만으로 실패로 확정하지 않는다. 재생 실행 변경·로그아웃은 대기열과 반영 위치·추천 캐시·미확인 장바구니 요청을 정리하고, 비로그인→로그인·일시적인 시계 조회 실패·동일 실행·인증의 동시 탭 초기화는 유지한다.
 
@@ -61,6 +65,10 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 - 인증한 추천·상세 추천 요청은 본문을 읽기 전부터 응답을 보낼 때까지 같은 한도를 쓴다. 여유가 없으면 Redis·DB·모델·인기 목록을 거치지 않고 내부 API가 HTTP 503과 `Retry-After: 1`, 요청 ID 헤더를 보낸다. 화면 서버의 기존 내부 오류 변환은 502다. 구매 전환 예측·쿠폰·지표 조회에는 이 상한을 적용하지 않는다.
 - `REC_MAX_PERSONALIZED_INFLIGHT`(기본 5)는 프로세스마다 개인화와 상세 추천이 함께 사용하는 조회·계산 상한이다. 초과 시 홈은 메모리의 인기 목록으로 대체한다. 상세는 구매 제외를 확인할 수 없으므로 기존 규칙대로 `unavailable`과 빈 목록을 준다. 기존의 명시적 0은 개인화 제한만 해제한다. 전체 상한의 몫은 양수이고 개인화 상한보다 커야 한다.
 - `REC_RANK_CONCURRENCY`는 이 중 한 프로세스에서 동시에 실행할 순위 계산 수다. 로컬 Compose는 2 vCPU 시험을 기준으로 1건을 사용한다. 별도 설정 없이 이미지 단독으로 실행하면 기존 4건이다.
+- 홈 탐색은 기본으로 꺼져 있다. 격리 시험에서만 Django와 추천 API에 함께 `REC_HOME_EXPLORATION_ENABLED=1`을 설정한다. 공용 발행 전에는 수신 측의 형식 3 처리와 집계 기준을 먼저 확인한다.
+- 홈 개인화 후보가 11개 이상일 때 1~9위는 유지하고 10위부터 마지막 후보까지 톰슨 샘플링으로 한 개를 고른다. 기존 10위가 다시 뽑힌 경우도 포함해 실제 추첨한 카드의 노출과 클릭에만 `schema_version="3"`, `is_exploration=true`를 보낸다. 형식 3의 노출 메시지는 `impression_id=null`이며 클릭 메시지의 `impression_id`에 원래 노출의 `log_id`를 넣는다. 두 메시지 모두 노출 당시의 추천 모델 버전을 사용한다. 일반 카드와 추첨을 건너뛴 경우에는 기존 형식 2를 유지한다.
+- 로컬 집계는 재생용 Redis DB 0의 `rec:bandit:exploration:{실행ID}:{모델버전}`에서 읽는다. `run`·`model`이 일치하고 `slot=10`, `cutoff`가 재생 시각 기준 최근 120초 이내인 자료만 쓴다. `items`는 문자열 상품 ID별 [노출 수, 클릭한 노출 수]다. 1배속 시연에서 두 갱신 주기를 허용한 값이다. 실행·모델·Redis 인스턴스·재생 시각이 같은 집계 한 건을 프로세스별로 최대 1초 재사용한다. 조회 중이거나 10ms·64KiB 한도를 넘거나 키가 없거나 집계 형식이 잘못되면 `None`으로 처리해 원래 순위를 유지한다.
+- 유효한 집계에 `items={}`가 명시되면 최초 추첨을 위해 선택 함수에 빈 딕셔너리를 그대로 전달한다. 입력 피처나 집계 키가 없을 때 임의로 빈 집계를 만들지 않는다. 최초 추첨에는 빈 집계를 처리하는 ML 선택 함수(PR #331)가 필요하다.
 - `REC_REQUEST_TIMEOUT_S`는 API가 요청 처리를 시작한 때부터 센다. 시간이 지나면 기존 대체 처리로 전환하고, 전송에서 대기가 계속되면 자리를 반환한다. 이미 시작한 모델 계산은 실제 종료까지 개인화 자리를 유지한다. 서버 도착 전 대기나 네트워크 왕복 시간은 별도로 측정한다.
 - 부하 시험에서는 일반 추천 요청만 보내고 같은 구간에 보낸 전체 건수로 대체·거절 건수를 각각 나눈다. `rec_api_recommendation_rejections_total`은 본문 확인 전에 거절된 모든 추천 경로를 세므로 홈의 독립 인기 요청도 포함할 수 있다. 기존 성공·대체 지표에서는 거절을 제외한다.
 
@@ -80,7 +88,7 @@ HTTPS 프록시 뒤에서는 브라우저의 원래 요청 방식이 Django까�
 
 뒤로가기에서는 홈 인기 카드와 상품 목록의 직전 인기 카드를 먼저 복원한다. 브라우저 문서 복원과 HTML 재요청을 모두 지원하며, 같은 주소·상품 시각·세션·재생 실행·인증 상태·대기열 세대의 기록만 사용한다. 기록은 실제 응답 수신부터 최대 10분 유효하고 뒤로가기만으로 수명을 늘리지 않는다. 홈 인기의 최신 요청은 매번 독립적으로 실행하며 실패하면 해당 줄을 숨긴다. 같은 카드 응답이면 노드를 유지해 한 방문에서 노출을 중복 기록하지 않는다. 복원된 카드는 새 방문의 노출·클릭에 연결한다. 개인화·최근 본 상품·쿠폰은 확인 전 복원하지 않으며, 상세는 구매 제외를 다시 확인하도록 반영 폴링 없이 즉시 재조회한다.
 
-원본 가격이 0 또는 빈 값인 상품은 상품 목록·상품 수·카테고리 메뉴와 홈 인기 줄에서 제외한다. 음수·비유한 가격도 정상 가격으로 표시하지 않는다. 인기 노출의 `position`은 제외 후 실제 카드 순서인 1부터 매긴다. 개인화 추천과 상세의 함께 본 상품은 이 가격 제외 대상이 아니다. 이번 세션에서 구매한 상품이 인기 줄에 남을 수 있으므로 구매 제외는 추천 줄에서 확인한다.
+원본 가격이 0 또는 빈 값인 상품은 상품 목록·상품 수·카테고리 메뉴와 홈 인기 줄에서 제외한다. 음수·비유한 가격도 정상 가격으로 표시하지 않는다. 인기 노출의 `position`은 제외 후 실제 카드 순서인 1부터 매긴다. 개인화 추천과 상세의 ‘다른 고객이 함께 본 상품’은 재생 시각 기준으로 유한한 양수 가격이 있는 후보만 남기고 기존 순서대로 최대 10개를 반환한다. 이번 세션에서 구매한 상품이 인기 줄에 남을 수 있으므로 구매 제외는 추천 줄에서 확인한다.
 
 홈의 독립 인기 줄은 `X-Recommendation-Purpose: home_popular`와 `X-Recommendation-Mode: popular`로 요청한다. 화면 서버는 서명된 홈 화면 문맥을 확인한 뒤 내부 요청의 `request_purpose=home_popular`로 전달한다. API도 홈·인기 모드·웹 출처를 검증하며, 시계 시간 초과나 조기 대체 응답을 포함해 이 용도의 요청은 `rec_api_recommendations_total`과 `rec_api_recommendation_fallbacks_total` 양쪽에서 제외한다. 다른 일반 대체 요청은 계속 집계한다. 노출·클릭 로그의 `is_fallback=true` 의미는 바꾸지 않는다.
 
@@ -118,13 +126,22 @@ histogram_quantile(0.95,
 - 기존 운영 모델처럼 선택 파일이 없는 과거 묶음만 `REC_LEGACY_SELECTION_MODEL_VERSION`에 명시한 배포 버전에서 호환한다. 이 경우에만 기존 `REC_RANKING_SELECTION_FILE`과 `REC_RANKING_SELECTION_SHA256`, 읽기 전용 마운트가 필요하며 모델·정책·상품 관계 테이블 해시 검사는 유지한다. 다른 새 버전은 같은 모델 바이트를 써도 이 경로를 사용할 수 없다. 구형 모델이 복구 대상인 동안 그 파일·ConfigMap·환경값을 보존한다. 새 묶음이 있으면 이 환경값은 사용하지 않는다.
 - 최초 반영 순서는 ① 구형 운영 모델의 선택 파일·해시와 `REC_LEGACY_SELECTION_MODEL_VERSION`을 유지한 채 새 API 배포 및 기존 모델 정상 추천 확인 ② 같은 코드의 재학습 이미지 빌드·배포 확인 ③ 재학습 1회 실행이다. 선택 파일을 새 모델용으로 미리 바꾸지 않는다. 실행 ID·새 버전·판정·교체 직후 정상 추천 응답을 남기며, 보류·기존 유지·복구로 끝나면 새 모델 교체 증빙으로 세지 않는다. 게시 후 확인은 API 갱신을 제한 시간 동안 기다린 뒤 실패하면 기존 공통 복구 절차를 따른다.
 - 추천 API의 `REC_FEATURE_REDIS_URL`은 DE가 반영한 Redis 주소다. Sentinel이면 `REC_FEATURE_SENTINELS`에 쉼표로 구분한 호스트·포트, `REC_FEATURE_MASTER_NAME`에 마스터 이름을 설정한다. 인증을 사용하는 Sentinel 구성은 컨테이너에 `REC_FEATURE_SENTINEL_PASSWORD`, `REC_FEATURE_REDIS_USER`, `REC_FEATURE_REDIS_PASSWORD`를 필요한 범위에서 제공한다. 재생은 DB 0, 재생 없음은 DB 1을 쓴다. `REC_FEATURE_DEFINITION_VERSION`은 DE 일 배치 정의 버전이며 기본값은 `1`이다. 모델 묶음의 피처 스키마 버전은 해당 묶음에서 읽는다. 재생 없이 시작하는 환경에서는 `REC_FALLBACK_LIVE_RUN_ID`에 실시간 인기 목록을 게시하는 실행 ID를 지정한다. 상품 배치와 게시된 전체 인기 목록의 기준 시각이 다르면 대체 추천을 사용한다.
-- 웹 추천 API는 같은 체크아웃의 [DE 공통 읽기 패키지](../data-pipeline/data06/online_features/)를 직접 호출한다. 관심 상품의 기존 JSON 목록과 `zlib-json-v1` 압축 저장을 공통 구현으로 읽고, 웹에는 모델 입력 변환과 복구 확인만 둔다. 손상된 압축 값은 `invalid_session_features` 대체 추천으로 처리한다. 이미지는 공통 읽기 소스를 추가 컨텍스트에서 가져오며, 직접 Python으로 실행할 때는 저장소 루트·`data-pipeline`·`data-pipeline/data06`을 `PYTHONPATH`에 넣고 `web/recommendation_api`에서 시작한다. 웹 패키지보다 `data06` 경로를 앞세우지 않는다. 입력 코드 해시는 Python 3.13 이상에서도 빈 AST 목록을 명시하여 Python 3.12와 같은 형식을 유지한다. 실제 3.12·3.13·3.14에서 같은 11개 입력 소스가 같은 해시를 내는지 검증한다. 기존 팀 모델 소스는 Dockerfile의 `87246a59`를 유지하고, `serving_selection.py`는 PR #223의 고정 커밋 `e7307529`에서 가져온다. API와 인자가 일치해야 하는 `inference.py`는 `recommendation_model` 추가 컨텍스트로 같은 체크아웃에서 가져온다. 별도 이미지 빌드 작업도 두 추가 컨텍스트를 전달해야 하며, 소스 마운트 없이 빌드 이미지에 새 추론 코드가 들어갔는지 확인한다. `rec:feat:*` 키, 명시적인 `replay_run_id`, 브라우저 세션·구매 이력을 함께 사용한다.
+- 웹 추천 API는 같은 체크아웃의 [DE 공통 읽기 패키지](../data-pipeline/data06/online_features/)를 직접 호출한다. 관심 상품의 기존 JSON 목록과 `zlib-json-v1` 압축 저장을 공통 구현으로 읽고, 웹에는 모델 입력 변환과 복구 확인만 둔다. 손상된 압축 값은 `invalid_session_features` 대체 추천으로 처리한다. 이미지는 공통 읽기 소스를 추가 컨텍스트에서 가져오며, 직접 Python으로 실행할 때는 저장소 루트·`data-pipeline`·`data-pipeline/data06`을 `PYTHONPATH`에 넣고 `web/recommendation_api`에서 시작한다. 웹 패키지보다 `data06` 경로를 앞세우지 않는다. 입력 코드 해시는 Python 3.13 이상에서도 빈 AST 목록을 명시하여 Python 3.12와 같은 형식을 유지한다. 실제 3.12·3.13·3.14에서 같은 11개 입력 소스가 같은 해시를 내는지 검증한다. Dockerfile의 `team_model` 단계에서 복사하는 소스는 고정 커밋 `87246a59`를 사용한다. 추천 API와 호출 규격을 맞추기 위해 `serving_selection.py`, `inference.py`, `exploration.py` 세 파일은 모두 API와 같은 체크아웃의 `ml/rec_model/`에서 가져온다. 수동 빌드에서도 이 폴더를 `recommendation_model` 추가 컨텍스트로 지정하고 세 파일이 모두 있는지 확인한다. 별도 이미지 빌드 작업도 두 추가 컨텍스트를 전달해야 하며, 소스 마운트 없이 빌드 이미지에 새 추론 코드가 들어갔는지 확인한다. `rec:feat:*` 키, 명시적인 `replay_run_id`, 브라우저 세션·구매 이력을 함께 사용한다.
 - 웹은 확인한 브라우저 세션과 마지막 행동의 Kafka 위치, 요청의 기준 시각을 전달한다. API는 그 위치까지 반영된 세션에서 조회·담기·구매 순서와 회원·브라우저의 최근 30일 구매 상품을 읽는다. 같은 모델 묶음의 관계표와 18개 피처로 순위를 계산하고, 행동이 대기 중이거나 리비전을 확인할 수 없으면 대체 추천을 반환한다.
 - DE dev `ad0e6962`는 v1·v2 행동을 수용한다. 배포된 DE 버전에서 웹이 보낸 조회·담기·구매가 같은 Redis에 반영되는지는 팀 환경에서 확인한다. [DE 정제 입력](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/ad0e6962ee071695dcdaeb407ed184aeba5dc7a2/data-pipeline/data06/refined.py)
 
 ### 구매 전환 예측과 다음 화면 (#183)
 
 Plane MLO01T5R-226의 네 확률 경계·세션당 1회 표시 검증 결과와 재현 절차는 [쿠폰 화면 완료 검증](COUPON_ACCEPTANCE.md)에 기록한다.
+
+#### 보유 쿠폰 조회와 구매 금액
+
+- 기존 화면 반영 확인과 서명 검사를 통과한 `POST /api/screen/coupon/`만 새 쿠폰을 안내한다. 기존 예측 API의 세션별 예약과 표시 기록을 유지한다. 새로 안내할 때만 `prediction_id`를 돌려준다. 장바구니에서 새로 발급하면 `percent`와 ISO 8601 `expires_at`도 돌려준다.
+- 장바구니 GET은 서버가 인증한 계정 또는 비로그인 브라우저 쿠키와 현재 재생 실행으로 보유 쿠폰을 읽는다. 세션이 바뀌거나 구매 확률이 바뀌어도 유효한 쿠폰을 유지한다. 자동 로그인 만료 시 다른 계정의 쿠폰은 보여주지 않는다. 계정과 브라우저의 이력을 합치지 않는다.
+- 발급 시각 이상, 만료 시각 미만에만 유효하다. 서버 재생 시각을 쓰고 실제 시각 모드에서는 서버 UTC를 쓴다. 로컬 기본값은 `STORE_COUPON_PERCENT=10`, `STORE_COUPON_HOURS=24`이며 발급 시 조건을 고정한다. 만료와 구매 시 장바구니를 다시 열면 사용 가능한 쿠폰에서 빠진다.
+- 구매 예약 시점의 상품과 시각으로 계산한다. 상품 합계에 할인율을 한 번 적용하고 센트 단위로 반올림한다. 주문 번호와 장바구니로 재시도를 식별하고 구매 행동과 할인 주문을 같은 웹 DB 트랜잭션에 저장한다. 할인은 서버에서 계산하며 원본 행동 가격을 변경하지 않는다.
+- 신규 웹 DB 마이그레이션 `0009_coupon_wallet`으로 두 표를 생성한다. `web.coupon_grant.prediction_id`로 예측의 예약·표시 기록과 연결하고 `web.checkout_amount.coupon_id`로 사용 주문을 연결한다. `store.coupon_wallet.summary(run)`은 발급 세션별 발급 수, 사용 주문 수, 사용 주문 합계를 반환한다. 예측 DB와 웹 DB가 분리돼 있으면 예측 ID로 내보낸 뒤 대조한다.
+
 
 - #205 행동·노출·클릭 전송 실패는 `503`과 `Retry-After: 1`을 유지한다. 브라우저는 단일 탭/세션에서 최대 200건·10분 동안 원래 ID로 재전송하며 `Deskroom.behavior.queueState()`와 `Deskroom.screenRecommendations.feedbackState()`로 `dropped_overflow`, `dropped_expired`, 합계 `dropped`, `rejected`를 조회한다. 노출·클릭은 `deskroom.feedback.v1.<session>` 키로 세션 저장소에 먼저 저장하고 노출 ACK 뒤 클릭을 보낸다. 저장소가 금지되거나 가득 차면 현재 페이지의 메모리 재시도만 가능하다. 멀티탭 리더 승계 등은 #224 범위다.
 - 피드백 서버는 동일 `log_id`의 원본과 ACK를 `rec:feedback:delivery:<session>:<log_id>`에 10분 보관해 HTTP 응답 유실 뒤 재전송을 중복 발행하지 않는다. Kafka 기록 직후 Redis ACK 보관까지 실패하는 경계에는 물리 중복 가능성이 남으므로 하류의 `log_id` 중복 제거는 계속 필요하다.
@@ -229,3 +246,37 @@ python conversion_request_worker.py --bootstrap-servers <Kafka 접속 주소> --
 정적 SVG 73개는 [Tabler Icons](https://github.com/tabler/tabler-icons/tree/ee6275cfcf4b3b656d5615ec1f0916053fe626a5), 커밋 `ee6275cfcf4b3b656d5615ec1f0916053fe626a5`에서 선별했다. MIT License, Copyright (c) 2020–2026 Paweł Kuna. 라이선스 원문은 `static/category-icons/LICENSE`에 포함한다. 외부 CDN·브랜드 로고·실제 상품 사진을 사용하지 않는다.
 
 상품 상세 추천은 서명된 현재 상품 ID로 `/internal/recommendations/detail`을 호출한다. 조회 행동의 세션 반영 확인을 기다리지 않고 현재 운영 버전의 상품 관계 테이블 이웃을 읽는다. 구매 확인 값과 브라우저·사용자 구매 이력을 검사하며, 이웃이 없는 경우에만 대체 추천을 허용한다. 의존 서비스 오류 또는 구매 이력 미확인 시에는 빈 목록과 이용 불가 상태를 반환하고, 구매 제외를 완화하지 않는다.
+
+#### 구매 완료 화면의 연관 상품 요청
+
+영수증이 있는 `/store/complete/<checkout_id>/` 화면에서 `GET /api/recommendations/`를 호출한다. 구매 위치가 아직 반영되지 않아 `action_not_applied`와 빈 목록이 오면 같은 서명으로 다시 조회한다. 화면의 반영 확인 간격과 제한 시간(기본 300ms·10초)을 적용한다. 화면을 떠나거나 다른 결과를 받으면 재시도를 멈춘다. 상품 상세와 같은 `X-Recommendation-Context`와 `X-Action-Checkpoint` 헤더를 사용한다. 화면 서버는 영수증 첫 상품을 기준 상품(`current_product_id`)으로, 주문에 포함된 모든 상품을 제외 목록(`excluded_ids`)으로 서명한다. 다른 브라우저에서는 이 서명을 쓸 수 없다.
+
+화면 서버는 `/internal/recommendations/detail`로 요청을 전달한다. 실시간 조회에서는 최근 30일 구매 기록도 제외 목록에 합친다. Redis 반영 전에도 주문에 든 상품은 추천 ID와 카드에서 제외한다. 대체 인기 목록에도 같은 제외 규칙을 적용하고 인기 목록임을 표시한다. 표시할 상품이 없으면 추천 칸을 숨긴다. 추천 조회에 실패해도 영수증은 그대로 볼 수 있다.
+
+### 홈 개인 추천 표시 시간 측정 (NFR-02)
+
+Playwright와 Chrome이 있는 시험 PC에서 웹 루트 주소, 방문 수, 서로 다른 상품 ID 3개, 결과 파일을 지정한다.
+실제 서비스에서는 조회와 피드백이 기록되므로 합의한 시험 시간에 실행한다.
+
+~~~sh
+node monitoring/home_visit.cjs "$STORE_ORIGIN" 30 1004741,1004739,1005160 visits.json
+~~~
+
+방문마다 새 브라우저 컨텍스트를 사용한다. 세 번째 조회의 발행 확인 응답을 받으면 Redis 반영을 기다리지 않고 /store/home/으로 이동한다.
+기본은 배포된 스크립트다. 배포 전 확인 시 HOME_PROBE_LOCAL_JS=1을 지정하면 시험 브라우저에서만 화면 측정 스크립트를 로컬 파일로 바꾼다.
+이 경우 결과의 local_js가 true이며 배포본 검증과 구분한다.
+
+- rec.home.entry, reflection, response, visible은 같은 visit_id를 쓴다. 일반 탐색의 UTC 시각은 time_origin_ms + 각 ms이다.
+- 세 번째 event_id와 위치, 반영 상태 applied, 개인 추천 응답과 화면 카드의 request_id를 대조한다. 인기 칸은 제외한다.
+- 시간 초과, 미표시, 이전 목록, 대체 추천, 위치 불일치 등은 실패로 남긴다. 실패는 모든 유한 시간 뒤에 놓고 전체 방문 수의 95%를 올림한 순위로 판정한다.
+- p95가 실패 구간에 있으면 p95_ms는 null이며 목표 미달이다. failures는 실패 방문 수, over_target은 2500ms를 넘겨 표시된 방문까지 포함한다. complete가 false면 최종 결과로 사용하지 않는다.
+
+### 전용 시험에서 예열 후 요청 받기
+
+공용 토픽에 가짜 행동을 넣지 않도록 전용 Kafka(6파티션)와 Redis DB 1을 같은 시험 파드에만 둔다. 외부 브로커를 광고하는 Kafka 또는 공용 Redis를 연결하지 않는다. 기본 WSGI와 공용 배포는 그대로 유지한다.
+
+- 전용 클라이언트에서 redis와 confluent-kafka를 설치한 뒤 web 디렉터리에서 `python monitoring/warm_home.py --isolated-sidecars DRIVER_HOST`를 실행한다. Spark UI는 4040 포트로 접근 가능해야 한다.
+- 웹은 `gunicorn monitoring.ready_wsgi:application`으로 실행하고 클라이언트와 /ready 디렉터리를 공유한다. 웹은 읽기 전용으로 마운트한다. 준비 상태 검사는 같은 파일의 갱신 시각이 2초 이내인지 확인한다.
+- 6개 파티션을 순회하며 최소 18개 행동을 보내고, 마지막 4개가 각각 1.5초 미만에 Redis로 반영된 뒤에만 요청을 허용한다. 기동 중에는 503과 Retry-After를 반환한다. 기동과 재예열 시간은 방문 지연과 별도 기록한다.
+- 전용 드라이버 파드는 restartPolicy Always와 영속 체크포인트를 사용한다. 자동 복구 시험은 같은 파드에서 프로세스가 종료된 경우에 한한다. 포트 확인만으로 판정 정체나 노드 장애를 감지할 수 없다.
+- 동일 노출·클릭 ID의 발행이 진행 중이면 먼저 시작된 발행의 영수증을 최대 250ms 기다린다. 대기 중에는 재전송하지 않는다. 확인하지 못하면 503과 Retry-After를 유지한다.

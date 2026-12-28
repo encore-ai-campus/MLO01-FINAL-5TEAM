@@ -9,7 +9,7 @@ import math
 from threading import Event
 from time import monotonic, perf_counter_ns
 
-from fallback_popularity import utc_time
+from fallback_popularity import utc_time, valid_publisher_run
 
 
 logger = logging.getLogger('uvicorn.error')
@@ -163,9 +163,10 @@ class RankExecutor:
 class FallbackRefresh:
     """Refresh the active replay outside requests. Readers always apply their own replay cutoff."""
 
-    def __init__(self, fallback, read_object, interval=60.0, live_publisher=None):
+    def __init__(self, fallback, read_object, interval=60.0, live_publisher=None, *, day_close_store=None):
         self.fallback = fallback
         self.read_object = read_object
+        self.day_close_store = day_close_store
         self.interval = interval
         self.context = None
         self.live_publisher = live_publisher
@@ -182,7 +183,9 @@ class FallbackRefresh:
         live = mode == 'live'
         if live:
             run_id = self.live_publisher or self.last_replay
-        if not self.read_object or not run_id or not (live or mode == 'replay'):
+            # Bind live reads immediately, before any Redis or object-store await.
+            self.fallback.live_run_id = run_id
+        if not self.read_object or not valid_publisher_run(run_id) or not (live or mode == 'replay'):
             return
         if not live:
             try:
@@ -206,6 +209,19 @@ class FallbackRefresh:
         if self.read_object:
             self.task = asyncio.create_task(self._watch())
 
+    async def _refresh(self, run_id, replay_at, live):
+        manifest = None
+        if self.day_close_store is not None:
+            # The atomic day-close publication is in replay DB 0, including when
+            # live screens use the last replay. Never fall through to a stale S3 manifest.
+            self.fallback.retain_eligible(run_id, replay_at, live=live)
+            manifest = await self.day_close_store.get(f'rec:day-close:{run_id}:manifest')
+            if manifest is None:
+                return False  # No day has been published yet, or Redis is recovering.
+        return await asyncio.to_thread(
+            self.fallback.refresh, self.read_object, run_id, replay_at, live=live, manifest_json=manifest,
+        )
+
     async def _watch(self):
         while True:
             try:
@@ -219,7 +235,7 @@ class FallbackRefresh:
                 continue
             run_id, replay_at, live = self.context
             try:
-                await asyncio.to_thread(self.fallback.refresh, self.read_object, run_id, replay_at, live=live)
+                await self._refresh(run_id, replay_at, live)
             except Exception as exc:
                 # A refresh failure leaves the most recent verified snapshot/base eligible.
                 logger.warning('fallback_refresh_failed error=%s', type(exc).__name__)

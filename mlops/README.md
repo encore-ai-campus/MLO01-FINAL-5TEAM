@@ -19,7 +19,7 @@ PostgreSQL 연결은 앞선 시험에서 `tracking_probe=1.0`과 실행 상태 `
 
 ## 파일 구성
 
-추천·구매 전환 모델의 공통 DAG는 [Airflow 파드 실행 안내](deploy/airflow/README.md)에서 확인할 수 있다.
+추천·구매 전환 모델의 [공용 Airflow 실행 안내](deploy/airflow/README.md)와 [재생 일 배치·자동 재학습 설정](deploy/airflow/replay.md)을 참고한다. 아래 주소와 Compose 명령은 VM에 설치한 MLflow 기준이다. Kubernetes의 Airflow에서는 `airflow-training`의 `MLFLOW_TRACKING_URI`를 확인한다.
 
 ```text
 mlops/

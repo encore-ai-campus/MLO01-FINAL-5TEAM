@@ -73,6 +73,11 @@ def measure_stage(request, stage):
     started = perf_counter()
     try:
         yield
+    except BaseException as exc:
+        # A deadline can cancel the task inside a stage before becoming TimeoutError.
+        request.state.failure_stage = stage
+        request.state.failure_error = type(exc).__name__
+        raise
     finally:
         timings = getattr(request.state, 'stage_seconds', None)
         if timings is None:

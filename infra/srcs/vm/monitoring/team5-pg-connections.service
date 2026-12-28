@@ -1,0 +1,15 @@
+[Unit]
+Description=Sample local PostgreSQL client connections for Node Exporter
+After=patroni.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/team5-pg-connections
+RuntimeDirectory=team5-storage-restarts
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=10s

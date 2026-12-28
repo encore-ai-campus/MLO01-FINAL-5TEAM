@@ -1,0 +1,8 @@
+{
+ "features/purchase_sequence.py|C901|sequence_inputs": [
+  15
+ ],
+ "features/purchase_sequence.py|PLR0912|sequence_inputs": [
+  14
+ ]
+}
