@@ -5,6 +5,31 @@ from importlib.util import find_spec
 
 @unittest.skipUnless(find_spec("duckdb"), "duckdb required")
 class BehaviorTest(unittest.TestCase):
+    def test_lookup_strict_cutoff_and_reverse_pair(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from data08.read_behavior import lookup
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for day in (8, 9):
+                folder = root / str(day)
+                folder.mkdir()
+                cutoff = datetime(2019, 11, day, 1, tzinfo=timezone.utc)
+                meta = {"version": str(day), "cutoff_utc": cutoff.isoformat()}
+                (folder / "summary.json").write_text(json.dumps(meta), encoding="utf-8")
+                for table in ("stats", "pairs"):
+                    self.c.execute(
+                        f"COPY (SELECT ? AS source_version, ? AS cutoff_utc, * FROM {table}) "
+                        "TO ? (FORMAT PARQUET)", [str(day), cutoff, str(folder / (table + ".parquet"))])
+            self.assertIsNone(lookup(root, 2, cutoff.replace(day=8)))
+            result = lookup(root, 2, cutoff)
+            self.assertEqual(result["source_version"], "8")
+            self.assertEqual(result["co_purchases"], [(1, 1)])
+            self.assertEqual(lookup(root, 2, cutoff.replace(second=1))["source_version"], "9")
+            self.assertIsNone(lookup(root, 999, cutoff))
+
     def setUp(self):
         import duckdb
         from data08.behavior import aggregate

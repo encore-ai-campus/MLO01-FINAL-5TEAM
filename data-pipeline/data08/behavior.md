@@ -13,3 +13,14 @@ python data08/behavior.py 2019-Nov.parquet --cutoff 2019-11-08T00:00:00Z --minim
 - 가격은 양수인 최초·최종 관측값과 시각을 보관한다. 변화량은 마지막에서 처음을 뺀 값이다. 유효 관측이 두 건 미만이면 NULL이다.
 - sales_rank는 고유 구매자 수, view_rank는 조회 횟수 내림차순이다. 동점은 상품 ID 오름차순이며 실적이 없는 순위는 NULL이다. 집계 범위의 원본 전체가 기준이다.
 - summary.json과 두 Parquet 파일을 한 판으로 보관한다. snapshot_for에 같은 실행의 공개된 폴더와 요청 시각을 넘긴다. 마감 시각이 요청보다 엄격히 앞선 최신 판만 선택한다. 없으면 None이다. 실제 공개 시각 관리는 게시 측에서 한다.
+
+## 12/28 조회 방법
+
+전달 ZIP에서 behavior/nov2019/verified-08 및 verified-09에 summary.json, stats.parquet, pairs.parquet를 보관한다. 원본 재생별로 폴더를 나눈다. 같은 실행의 공개 가능한 판만 배치한다. 공용 DB에는 상품 속성과 이름 벡터를 적재했고 행동 이력은 이 파일에서 읽는다.
+Python 3.12, DuckDB 2.0.0에서 ZIP을 푼 위치를 기준으로 실행한다.
+
+~~~sh
+python data08/read_behavior.py behavior/nov2019 1005115 2019-11-09T00:00:01Z
+~~~
+
+코드에서 read_behavior.lookup(root, product_id, request_at)을 호출할 수 있다. root는 Path, 요청 시각은 시간대가 있는 datetime이다. 마감 시각과 같으면 직전 판을 사용한다. 미래 판을 참조하지 않는다. 이전 판이나 해당 상품이 없으면 null이다. 동시 구매는 세션 수 내림차순과 상품 ID 오름차순으로 최대 10개를 반환한다. 마감 때의 원본 재구성 결과이며 실제 서비스 공개 시각은 별도 관리한다.
