@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "대화형 추천 설명 응답",
+  "description": "LLM이 상품마다 이유 하나와 그 근거를 고르고 전체 안내 한 문장을 쓴 응답이다. 화면에는 libs/llm/evidence_check.py의 검사를 지난 문장만 보인다.",
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": "explanation.v1"},
+    "intro": {"type": "string", "pattern": "\\S", "description": "목록 맨 앞의 전체 안내 한 문장. 적용한 조건만 말한다. 숫자는 조건에 있는 표현을 그대로 옮길 때만 쓴다(예: 500 이하)."},
+    "reasons": {
+      "type": "array",
+      "maxItems": 12,
+      "description": "상품마다 하나씩 쓴다.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "product_id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "근거 목록에 있는 상품 ID"},
+          "evidence_id": {"type": "string", "pattern": "\\S", "description": "그 상품의 facts에 있는 근거 ID"},
+          "text": {"type": "string", "pattern": "\\S", "description": "그 근거의 allowed_expressions 가운데 하나를 그대로 넣은 문장. {값}, {단위}, {이름}은 채우지 않고 둔다."}
+        },
+        "required": ["product_id", "evidence_id", "text"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "intro", "reasons"],
+  "additionalProperties": false
+}

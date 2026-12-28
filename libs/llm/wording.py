@@ -1,0 +1,44 @@
+"""LLM 문장에서 허용한 말을 지우고 남은 말을 찾는 공용 계산.
+
+허용한 말과 조사, 뜻을 더하지 않는 연결 말만 통과시킨다. 처음 보는 말은 모두 남은 말로 돌려준다.
+"""
+import re
+import unicodedata
+
+# 붙어도 사실을 바꾸지 않는 조사와 끝말. 수를 키우는 "만"과 뜻을 뒤집는 "안"은 넣지 않는다.
+_ENDINGS = ("은|는|이|가|을|를|의|에|에서|로|으로|와|과|도|이고|이며|인|"
+            "들|들은|들을|들이|들이에요|들입니다|이에요|예요|이예요|입니다|이랍니다")
+_NOUNS = "편|상품|제품|모델|추천|조건|요청|결과|목록"
+_LINKS = ("조건에|맞는|맞춰|맞게|요청하신|찾으시는|찾으신|말씀하신|원하신|이|그|중|중에|중에서|안에서|"
+          "골랐어요|골랐습니다|골라봤어요|골라봤습니다|골라|봤어요|찾았어요|찾았습니다|찾아봤어요|모았어요|모았습니다|모아봤어요|보여드려요|보여드립니다|보여|드려요|드렸어요|드립니다|드릴게요|"
+          "추천해요|추천드려요|추천드립니다|추천합니다|비교했어요|비교해|비교해봤어요|있어요|있는")
+_PLAIN = re.compile(rf"(?:{_LINKS}|(?:{_NOUNS})?(?:{_ENDINGS})?)")
+_SPLIT = re.compile(r"[\s.,!~]+")
+
+
+def normalize(text):
+    return unicodedata.normalize("NFC", text).strip()
+
+
+def _pattern(phrase):
+    body = r"\s*".join(re.escape(part) for part in normalize(phrase).split())
+    before = r"(?<![\d.,])" if phrase[0].isdigit() else ""
+    after = r"(?![.,]?\d)" if phrase[-1].isdigit() else ""
+    return before + body + after
+
+
+def find_phrases(phrases):
+    """긴 말부터 찾는 정규식. 찾을 말이 없으면 아무것도 맞지 않는다."""
+    ordered = sorted({normalize(p) for p in phrases if p and p.strip()}, key=len, reverse=True)
+    return re.compile("|".join(map(_pattern, ordered)) or r"(?!)")
+
+
+def leftover(text, phrases):
+    """허용한 말, 조사, 연결 말을 지운 뒤 남은 말의 목록."""
+    rest = find_phrases(phrases).sub(" ", normalize(text))
+    return [word for word in _SPLIT.split(rest) if word and not _PLAIN.fullmatch(word)]
+
+
+def has_number(words):
+    """1, ②, 三, ½처럼 수를 나타내는 글자가 있는지 본다. 한글로 쓴 수는 남은 말로 떨어진다."""
+    return any(ch.isnumeric() for word in words for ch in word)
