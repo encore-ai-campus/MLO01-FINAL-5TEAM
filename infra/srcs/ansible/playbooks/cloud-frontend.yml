@@ -1,0 +1,116 @@
+---
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Deploy the AWS frontend and its independent Envoy ingress
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    ns: "{{ cloud_namespace | default('default') }}"
+    kube: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, -n, "{{ ns }}"]
+    envoy_dir: "{{ playbook_dir }}/../roles/cloud_frontend/files/frontend-envoy"
+    expected_nodeport:
+      app: frontend-envoy
+    expected_frontend:
+      app: frontend
+  tasks:
+    - name: Check namespace and require an explicit reviewed frontend artifact
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ns | length <= 63 and ns is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+          - cloud_frontend_file is defined and cloud_frontend_file is abs
+        fail_msg: Supply an absolute cloud_frontend_file path from the reviewed Terraform render.
+      tags: always
+
+    - name: Read only the rendered frontend manifest on the controller
+      ansible.builtin.set_fact:
+        frontend_docs: "{{ lookup('ansible.builtin.file', cloud_frontend_file) | from_yaml_all | list }}"
+      tags: always
+
+    - name: Check the rendered Service pair before applying any resource
+      ansible.builtin.assert:
+        that:
+          - frontend_docs | map(attribute='metadata.namespace', default=ns) | unique | list == [ns]
+          - frontend_docs | map(attribute='kind') | difference(['ConfigMap','Service','Deployment','HorizontalPodAutoscaler','PodDisruptionBudget']) | length == 0
+          - frontend_docs | selectattr('kind','equalto','Deployment') | map(attribute='metadata.name') | list == ['frontend']
+          - entry.type == 'NodePort' and entry.externalTrafficPolicy == 'Local'
+          - entry.selector == expected_nodeport
+          - entry.ports[0].nodePort == 30080 and entry.ports[0].targetPort == 8080
+          - entry.ports[0].protocol | default('TCP') == 'TCP'
+          - upstream.clusterIP == 'None' and upstream.selector == expected_frontend
+          - upstream.ports[0].port == 8080 and upstream.ports[0].targetPort == 8080
+        fail_msg: Check the cloud namespace and the frontend-nodeport and frontend-headless contract.
+      vars:
+        services: "{{ frontend_docs | selectattr('kind','equalto','Service') | list }}"
+        entry: "{{ (services | selectattr('metadata.name','equalto','frontend-nodeport') | first).spec }}"
+        upstream: "{{ (services | selectattr('metadata.name','equalto','frontend-headless') | first).spec }}"
+      tags: always
+
+    - name: Render the standalone Envoy on the Ansible controller
+      ansible.builtin.command:
+        argv: [kubectl, kustomize, "{{ envoy_dir }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: envoy_render
+
+    - name: Apply the frontend and Envoy in one namespace
+      ansible.builtin.command:
+        argv: "{{ kube + ['apply', '-f', '-'] }}"
+        stdin: "{{ item }}"
+      loop:
+        - "{{ lookup('ansible.builtin.file', cloud_frontend_file) }}"
+        - "{{ envoy_render.stdout }}"
+      loop_control:
+        index_var: manifest_index
+        label: "{{ ['frontend', 'frontend-envoy'][manifest_index] }}"
+      register: applied
+      changed_when: "' created' in applied.stdout or ' configured' in applied.stdout"
+
+    - name: Wait for the frontend and the independent Envoy rollout
+      ansible.builtin.command:
+        argv: "{{ kube + ['rollout', 'status', 'deployment/' + item, '--timeout=300s'] }}"
+      loop: [frontend, frontend-envoy]
+      changed_when: false
+      tags: verify
+
+    - name: Discover ready local endpoints for the NodePort
+      ansible.builtin.command:
+        argv: "{{ kube + ['get', 'endpointslices', '-l', 'kubernetes.io/service-name=frontend-nodeport', '-o', 'json'] }}"
+      register: slices
+      changed_when: false
+      until: >-
+        ((slices.stdout | from_json)['items'] | map(attribute='endpoints') | flatten
+        | selectattr('conditions.ready','equalto',true) | map(attribute='nodeName') | unique | length) >= 2
+      retries: 20
+      delay: 3
+      tags: verify
+
+    - name: Only delegate to known worker inventory hosts
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((slices.stdout | from_json)['items'] | map(attribute='endpoints') | flatten
+            | selectattr('conditions.ready','equalto',true) | map(attribute='nodeName')
+            | difference(groups.workers) | length) == 0
+      tags: verify
+
+    - name: Check the NLB health path on each worker with a ready Envoy
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[item].ansible_host }}:30080/static/storefront.css"
+        status_code: 200
+        follow_redirects: none
+        use_proxy: false
+        timeout: 4
+      delegate_to: "{{ item }}"
+      become: false
+      loop: >-
+        {{ (slices.stdout | from_json)['items'] | map(attribute='endpoints') | flatten
+        | selectattr('conditions.ready','equalto',true) | map(attribute='nodeName') | unique | list }}
+      register: health
+      retries: 6
+      delay: 3
+      until: health.status | default(0) == 200
+      tags: verify

@@ -9,6 +9,13 @@
 | VM 접속·사양 점검 | [preflight.yml](../../srcs/ansible/playbooks/preflight.yml) | [점검 항목과 허용 오차](ansible/playbooks/preflight.yml.md) |
 | 쇼핑몰 시연용 Quick Tunnel | [deployment.yaml](../../srcs/kubernetes/cloudflared/deployment.yaml) | [연결 대상과 임시 주소](kubernetes/cloudflared/deployment.yaml.md) |
 | 쇼핑몰 프론트 Service | [service.yaml](../../srcs/kubernetes/frontend/service.yaml) | [파드 선택 라벨과 포트](kubernetes/frontend/service.yaml.md) |
+| AWS #432 | [cloud-frontend.yml](../../srcs/ansible/playbooks/cloud-frontend.yml) | [cloud-frontend.yml 안내](ansible/playbooks/cloud-frontend.yml.md) |
+| AWS #432 | [cloud-inventory.yml](../../srcs/ansible/playbooks/cloud-inventory.yml) | [cloud-inventory.yml 안내](ansible/playbooks/cloud-inventory.yml.md) |
+| AWS #432 | [cloud.yml](../../srcs/ansible/playbooks/cloud.yml) | [cloud.yml 안내](ansible/playbooks/cloud.yml.md) |
+| AWS #432 | [deployment.yaml](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/deployment.yaml) | [deployment.yaml 안내](ansible/roles/cloud_frontend/files/frontend-envoy/deployment.yaml.md) |
+| AWS #432 | [envoy.yaml](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/envoy.yaml) | [envoy.yaml 안내](ansible/roles/cloud_frontend/files/frontend-envoy/envoy.yaml.md) |
+| AWS #432 | [kustomization.yaml](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/kustomization.yaml) | [kustomization.yaml 안내](ansible/roles/cloud_frontend/files/frontend-envoy/kustomization.yaml.md) |
+| AWS #432 | [test_proxy.py](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/test_proxy.py) | [test_proxy.py 안내](ansible/roles/cloud_frontend/files/frontend-envoy/test_proxy.py.md) |
 | 장바구니 워커 | [deployment.yaml](../../srcs/kubernetes/cart-worker/deployment.yaml) | [실행 명령과 자원](kubernetes/cart-worker/deployment.yaml.md) |
 | FastAPI 백엔드 Service | [service.yaml](../../srcs/kubernetes/backend/service.yaml) | [Django 연결 주소와 파드 선택 라벨](kubernetes/backend/service.yaml.md) |
 | FastAPI 백엔드 Deployment | [deployment.yaml](../../srcs/kubernetes/backend/deployment.yaml) | [자원·인증·모델 경로](kubernetes/backend/deployment.yaml.md) |

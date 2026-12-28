@@ -1,0 +1,25 @@
+---
+- name: Validate the complete Terraform cloud inventory before contacting EC2
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require the dedicated cloud inventory and its service groups
+      ansible.builtin.assert:
+        that:
+          - groups.all | sort == groups.get('cloud', []) | sort
+          - ansible_play_hosts_all | sort == groups.all | sort
+          - groups.get('controlplane', []) | length == 1
+          - groups.get('workers', []) | length == 4
+          - groups.get('postgresql', []) | length == 3
+          - groups.get('kafka', []) | length == 3
+          - groups.get('redis_servers', []) == ['postgresql-01']
+          - "'postgresql-01' in groups.postgresql"
+          - groups.get('etcd', []) | sort == groups.postgresql | sort
+          - groups.get('haproxy', []) | sort == groups.postgresql | sort
+          - groups.all | length == 11
+          - groups.all | sort == (groups.controlplane + groups.workers + groups.postgresql + groups.kafka) | sort
+          - groups.all | map('extract', hostvars, 'ansible_host') | unique | length == 11
+        fail_msg: Use only the complete cloud hosts.generated.json from Terraform without --limit.
+      run_once: true
+      tags: always
