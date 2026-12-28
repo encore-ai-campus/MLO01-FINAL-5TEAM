@@ -2,6 +2,14 @@ import unittest
 
 
 class NameVectorTests(unittest.TestCase):
+    def test_numeric_keys_keep_original_vocabulary_and_order(self):
+        from data08.name_vectors import names
+        old = names([], [], [], [("소재", "면")])
+        new = names([], [], [], [("소재", "면")], [("무게",), ("무게",), ("용량",)])
+        self.assertEqual(new[:len(old)], old)
+        self.assertEqual([r[:2] for r in new[len(old):]],
+                         [("value", "numeric:무게"), ("value", "numeric:용량")])
+
     def test_keys_remain_distinct(self):
         from data08.name_vectors import names
         rows = names([("얼굴",)], [("x", "얼굴")], [("  ",), ("Abc",), (r"\N",)], [("소재", "면"), ("겉감", "면")])

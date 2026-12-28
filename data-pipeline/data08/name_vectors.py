@@ -7,13 +7,22 @@ import json
 import time
 
 
-def names(categories, labels, brands, values):
+def numeric_names(attributes):
+    descriptors = {
+        "무게": "무게 중량 경량 가볍다 무겁다",
+        "용량": "용량 대용량 수용량 크다 작다",
+        "화면 크기": "화면 크기 디스플레이 인치 대화면",
+    }
+    return {("value", "numeric:" + a, descriptors.get(a, a)) for a, in attributes}
+
+
+def names(categories, labels, brands, values, numeric=()):
     mapping = dict(labels)
     keys = set(mapping) | {key for key, in categories}
     rows = {("category", key, mapping.get(key, key)) for key in keys}
     rows.update(("brand", b.strip(), b.strip()) for b, in brands if b and b.strip() not in ("", r"\N"))
     rows.update(("value", f"{a}={v}", f"{a} {v}") for a, v in values if v)
-    return sorted(rows)
+    return sorted(rows) + sorted(numeric_names(numeric))
 
 
 def vocabulary(args):
@@ -29,6 +38,8 @@ def vocabulary(args):
             read("SELECT DISTINCT brand FROM read_csv_auto(?, all_varchar=true)", args.history),
             read("""SELECT DISTINCT attribute,value FROM read_parquet(?)
                     WHERE type IN ('enum','bool')""", args.input / "product_attributes.parquet"),
+            read("""SELECT DISTINCT attribute FROM read_parquet(?)
+                    WHERE type IN ('number','range')""", args.input / "product_attributes.parquet"),
         )
 
 
@@ -78,8 +89,12 @@ def benchmark(model, rows, questions, folder):
     engine.encode(["예열"], True)
     start = time.perf_counter()
     vectors = []
-    for i in range(0, len(rows), 32):
-        vectors.append(engine.encode([t for _, _, t in rows[i:i+32]]))
+    # Keep int8 batch composition stable for the original vocabulary.
+    split = next((i for i, (k, key, _) in enumerate(rows)
+                  if k == "value" and key.startswith("numeric:")), len(rows))
+    for group in (rows[:split], rows[split:]):
+        for i in range(0, len(group), 32):
+            vectors.append(engine.encode([t for _, _, t in group[i:i+32]]))
     matrix = np.vstack(vectors)
     build = time.perf_counter() - start
     pools = {k: np.array(indices(rows, k)) for k, _, _ in questions}
@@ -119,6 +134,8 @@ def main():
     rows = vocabulary(args)
     with Path(__file__).with_name("link_questions.csv").open(encoding="utf-8") as f:
         questions = list(csv.reader(f))[1:]
+    with Path(__file__).with_name("link_natural.csv").open(encoding="utf-8") as f:
+        questions.extend(csv.reader(f))
     targets = {(k, v) for k, v, _ in rows}
     missing = [(k,t) for k, _, t in questions if (k,t) not in targets]
     if missing:
