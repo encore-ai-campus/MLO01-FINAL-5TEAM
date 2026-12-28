@@ -131,6 +131,12 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 3. CI 게시 이력, main 렌더링 결과 및 Synced / Healthy 앱의 Deployment와 파드 imageID가 일치해야 한다. 학습·Job 템플릿은 다음 실행용 ConfigMap 기준이다. 스트리밍, 미게시 변경, DAG, 불일치 및 조회 불가 대상은 기록하지 않는다. 누락된 이미지에는 기존 재검사 정책을 적용한다.
 4. 검토한 보고서의 `sha256` 값을 같은 파라미터로 직접 입력하면 다시 조회한다. 결과가 같을 때만 CD PVC에 최초 기록을 작성한다. 이후 일반 배포가 해당 서비스 기록을 갱신한다. `baseline`에는 GitOps 커밋, CI 빌드 번호와 앱 UID를 보존하며 최상위 서비스 빌드 번호는 CD 잡 기준이다. 초기화 경로는 동기화, 파드 내부 명령, Discord 발송, Git 쓰기를 하지 않는다.
 
+#### 프론트·백엔드 운영 이미지 인수
+
+두 서비스의 운영 이미지가 최근 CI 게시본과 다르면 기존 1단계 조건에서 관리자만 `BASELINE_CD=web-preview`를 실행한다. 두 앱이 모두 보호된 GitOps main에서 `Synced / Healthy`이고, 렌더링한 이미지가 Deployment 및 모든 활성 파드의 컨테이너·초기화 컨테이너와 일치해야 한다. 이미지 태그의 짧은 커밋을 유일한 전체 커밋으로 확인하고 dev 이력과 대조한다. 확인할 수 없는 이미지, 미게시 상태, 분기된 이력 또는 같은 커밋의 다른 digest가 있으면 둘 다 기록하지 않는다.
+
+`cd-baseline.json`의 두 이미지와 `baseline.compared_ci`를 검토한 뒤 동일한 잡의 `BASELINE_CD`에 보고서의 `approval` 값(`web-<sha256>`)을 넣는다. dev, GitOps main, CI 기록 또는 앱 식별자가 바뀌면 새로 미리 본다. 성공 시 기존 CD 성공 볼륨에 두 건만 최초 기록하고 CI 볼륨은 읽기만 한다. `baseline.source=gitops-live`는 확인 시점의 운영 기준이다. `compared_ci.build`는 비교한 CI 기록이며 해당 이미지를 게시했다는 증빙으로 쓰지 않는다. `relation=pending`이면 인수 시점보다 이른 CI 기록도 새 미배포 후보로 유지한다. `older`는 운영 이미지보다 앞선 CI 기록이고 `identical`은 동일한 이미지다. 다른 서비스의 미배포 후보는 그대로 남으므로 실제 배포 활성화 전에 허용 범위를 확인한다.
+
 ### 성공 버전 수동 선택
 
 두 작업 모두 `*/dev` 전체 이력을 체크아웃하고 [서비스 목록](dispatcher/services.yaml)의 배포 대상 하나를 입력한다. 예를 들어 장바구니는 `cart-worker`, 학습 파드는 `airflow-worker-release`를 쓴다. Jenkins의 `admin`이 직접 실행한다. 성공 기록이 없거나 해당 커밋이 현재 dev 이력에 없으면 중단한다.
@@ -711,7 +717,7 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
   spark-nov-full인 경우 기존 약 5분 주기 CD 검사에서 동작한다. 기존 후보가 있으면 그 처리만 수행한다.
   거절·복구 검토·적용 중인 기록은 별도 수집으로 우회하지 않는다.
 - 서비스별 CI 성공 digest가 CD와 같으면 제외한다. CD 기록이 없거나 다른 digest의 CD 기록보다
-  CI 기록이 나중이면 수집한다. 두 잡의 빌드 번호는 비교하지 않는다. 이후의 복구·설정 동기화를
+  CI 기록이 나중이면 수집한다. 운영 기준 인수 때 pending으로 확인한 정확한 CI 기록은 이 시간 비교에서 제외한다. 두 잡의 빌드 번호는 비교하지 않는다. 이후의 복구·설정 동기화를
   덮어쓰지 않도록 CD 시각이 같거나 더 늦으면 제외한다. 두 에이전트의 시계가 동기화돼 있어야 한다.
 - 기존 spark 프로필은 제외한다. 스트리밍 비활성 시 보호 대상도 제외한다. 설정 변경만으로는 이미지 요청을 만들지 않는다.
 - 누락된 서비스 목록을 pending-rebuild.json으로 작성해 기존 CD_CARRY_JSON 경로로 team5-ci에 전달한다.

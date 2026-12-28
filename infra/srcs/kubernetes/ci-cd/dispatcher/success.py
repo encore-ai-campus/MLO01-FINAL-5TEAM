@@ -229,6 +229,22 @@ def update(root, phase, build, changes, dags=None, *, deferred=None, initial_onl
         return data
 
 
+def already_accounted(entry, previous):
+    if previous['digest'] == entry['digest']:
+        return True
+    # An inventory observes an existing deployment. Its timestamp cannot supersede
+    # the exact newer CI publication identified when adopting the live image.
+    baseline = previous.get('baseline', {})
+    compared = baseline.get('compared_ci', {})
+    if (baseline.get('source') == 'gitops-live' and compared.get('relation') == 'pending'
+            and all(compared[key] == entry[key] for key in ('commit', 'digest', 'build'))):
+        return False
+    times = [datetime.fromisoformat(row['time']) for row in (entry, previous)]
+    require(all(value.utcoffset() is not None for value in times), 'Expected timezone-aware receipts')
+    # A more recent restoration or configuration sync must not be undone.
+    return times[0] <= times[1]
+
+
 def undeployed(ci_root, cd_root, head, excluded):
     # Build numbers belong to separate jobs. Compare content first, then UTC receipt times.
     ci = read(ci_root / 'success.json', 'ci')
@@ -249,14 +265,8 @@ def undeployed(ci_root, cd_root, head, excluded):
         if name in excluded:
             continue
         previous = deployed.get(name)
-        if previous:
-            if previous['digest'] == entry['digest']:
-                continue
-            times = [datetime.fromisoformat(row['time']) for row in (entry, previous)]
-            require(all(value.utcoffset() is not None for value in times), 'Expected timezone-aware receipts')
-            # A more recent restoration or configuration sync must not be undone.
-            if times[0] <= times[1]:
-                continue
+        if previous and already_accounted(entry, previous):
+            continue
         images.setdefault(role, []).append(name)
         if entry['commit'] == head:
             require(published_refs.setdefault(role, entry['image']) == entry['image'],
