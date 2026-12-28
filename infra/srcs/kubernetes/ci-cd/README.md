@@ -424,6 +424,28 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
   해시 차이가 있으면 차단한다. 감시기 두 파일이 일치해도 컨슈머가 다르면 그룹 ID와 소비 위치를 검토하기 전에는
   전환하지 않는다. 운영 ConfigMap을 기준으로 해시를 자동 등록하거나 실행 중인 그룹·체크포인트를 변경하지 않는다.
 
+### Redis 컨슈머 이미지 전환 비교 (#338, 11-77-1)
+
+기존 `38d0e69` 이미지와 `nov-full-redis-writes-e8a80e59a2` 마운트는 함께 확인한다.
+기존 이미지의 `replay_policy.py`에는 새 `redis_kafka.py`가 사용하는 `redis_group_id`가 없다.
+ConfigMap만 새 코드로 교체하면 이 의존성이 누락된다. 반대로 이미지 태그만 변경하면 기존 마운트가 새 코드를 덮는다.
+
+1. [이미지 검사](dispatcher/smoke.sh)는 두 파일을 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
+2. 기존 및 제안 GitOps 설정에서 각각 `apps/redis-consumer`를 렌더링한다. 제안은 컨슈머의 이미지와 코드 마운트·볼륨만 변경한다.
+   다음 비교는 두 렌더링 결과 중 `redis-consumer` Deployment만 검사한다. 해시는 기존 마운트의 LF 기준 관측값이며
+   이미지 주소는 CI에서 검증한 태그와 digest를 사용한다.
+
+```sh
+python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml proposed.yaml \
+  --image "$ci_data06_image" --mounted-sha256 "$mounted_redis_kafka_sha256"
+```
+
+3. 비교 성공은 배포 승인이 아니다. 기존 관측값을 CD의 신뢰 기준으로 사용하지 않는다.
+   다음 단계에서 GitOps 외부 참조 목록과 마운트 검사, 복구 시 이전 이미지·마운트 동시 복원 경로를 맞추기 전에는 전환을 보류한다.
+   감시기 ConfigMap은 유지한다. 기존 그룹명 `<RUN_ID>-redis-group`, 토픽과 파티션을 유지하고,
+   명시적 환경변수와 상속 설정 모두에 `DATA06_REDIS_GROUP_ID`가 없어야 한다.
+   배포 전후 소유자 3명과 파티션별 커밋 위치를 대조한다. 입력 변경·오프셋 후퇴·복구 중에는 진행하지 않는다.
+
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 
 `replay`와 `day-close`는 `compare`, `reconcile`, `enable`에 모두

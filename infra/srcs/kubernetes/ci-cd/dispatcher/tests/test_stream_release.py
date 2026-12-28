@@ -156,6 +156,54 @@ class Guard(unittest.TestCase):
         client.commit.assert_not_called()
         self.assertFalse(library.Consumer.call_args.args[0]['enable.auto.commit'])
 
+class RedisTransition(unittest.TestCase):
+    def setUp(self):
+        import redis_transition as transition
+        self.check = transition.check
+        self.image = 'seonghyeonjo2/final-project:data06-sha-1234567@sha256:' + '1'*64
+        self.old = deployment('redis-consumer')
+        self.old['spec']['replicas'] = 3
+        p = self.old['spec']['template']['spec']
+        c = p['containers'][0]
+        c['image'] = transition.LEGACY
+        c['envFrom'] = [{'configMapRef': {'name': 'redis-consumer-run'}}]
+        self.new = deepcopy(self.old)
+        self.c = self.new['spec']['template']['spec']['containers'][0]
+        self.c['image'] = self.image
+        p.setdefault('volumes', []).append(dict(name='code', configMap=dict(name=transition.CONFIG)))
+        c.setdefault('volumeMounts', []).append(dict(name='code', mountPath='/opt/data06/redis_kafka.py',
+                                                    subPath='redis_kafka.py', readOnly=True))
+        self.inputs = dict(old=self.old, candidate=self.new, image=self.image, mounted=transition.OBSERVED)
+
+    def test_transition_only_removes_code(self):
+        previous = deepcopy(self.old)
+        self.check(**self.inputs)
+        self.assertEqual(previous, self.old)
+        self.c['volumeMounts'].append(dict(name='extra', mountPath='/opt/data06'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+    def test_detect_drift(self):
+        for key, value in [('mounted', '0'*64), ('image', 'mutable'), ('candidate', self.old)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(**dict(self.inputs, **{key: value}))
+        self.c['env'].append(dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+    def test_reject_legacy_image_and_group_change(self):
+        import redis_transition as transition
+        self.c['image'] = transition.LEGACY
+        with self.assertRaises(ValueError):
+            self.check(**dict(self.inputs, image=transition.LEGACY))
+        self.c['image'] = self.image
+        for doc in (self.old, self.new):
+            doc['spec']['template']['spec']['containers'][0]['env'].append(
+                dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+
 class RedisFleet(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true',
@@ -283,6 +331,20 @@ class RedisFleet(unittest.TestCase):
             group.state.name = 'PREPARING_REBALANCING'
             with self.assertRaises(ValueError):
                 probe.assignments('g', 'events')
+
+    def test_group_override_and_offset_rewind_blocked(self):
+        self.args['probe'] = self.read()
+        before = deepcopy(self.args['probe'])
+        self.args['probe']['positions']['0'] -= 1
+        with self.assertRaisesRegex(ValueError, 'regressed'):
+            guard.check(**self.args, before=before)
+        self.args['probe'] = self.read()
+        for doc in (self.args['desired'], self.args['live']):
+            doc['spec']['template']['spec']['containers'][0]['env'].append(
+                dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        self.args['probe']['env']['DATA06_REDIS_GROUP_ID'] = probe.fingerprint('trial')
+        with self.assertRaisesRegex(ValueError, 'group override'):
+            guard.check(**self.args)
 
     def test_helper_and_env_source_are_scoped(self):
         self.args['probe'] = self.read()

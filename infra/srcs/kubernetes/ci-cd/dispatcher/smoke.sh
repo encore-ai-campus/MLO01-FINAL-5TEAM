@@ -15,7 +15,7 @@ run_python() {
 }
 # Verify the exact files that legacy streaming and day-close ConfigMaps can shadow.
 case "$target" in
-    redis-consumer) files=data06/redis_kafka.py ;;
+    redis-consumer) files='data06/redis_kafka.py data06/replay_policy.py' ;;
     spark) files='data06/refined.py data06/delta_memory.py data06/feature_history.py' ;;
     day-close) files='data06/online_features/daily_interest.py data09/run.py data09/boundary_coverage.py data09/boundary_evidence.py data09/boundary_publish.py data09/online_commit.py' ;;
     *) files='' ;;
@@ -39,6 +39,17 @@ case "$target" in
         ;;
     redis-consumer)
         run_python /opt/data06/verify_image_runtime.py
+        run_python -c '
+import os, sys
+from types import SimpleNamespace
+sys.path.insert(0, "/opt/data06")
+from redis_kafka import group_id
+args = SimpleNamespace(run_id="ci")
+if "DATA06_REDIS_GROUP_ID" in os.environ:
+    sys.exit("Unexpected Redis group override")
+if group_id(args, None) != "ci-redis-group" or group_id(args, {"generation":"2"}) != "ci-redis-group-2":
+    sys.exit("Redis group ID changed")
+'
         sh "$(dirname "$0")/redis-tests.sh" "$id"
         ;;
     spark)

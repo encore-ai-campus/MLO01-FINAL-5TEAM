@@ -31,6 +31,7 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| Redis 이미지 전환 비교 | [redis_transition.py](../../srcs/kubernetes/ci-cd/argocd/redis_transition.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_transition.py.md) |
 | ConfigMap 복구 전용 SSH 명령 제한 | [recovery_ssh.py](../../srcs/kubernetes/ci-cd/argocd/recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/argocd/recovery_ssh.py.md) |
 | 복구 SSH와 권한 회귀 검사 | [test_recovery_ssh.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py.md) |
 | ConfigMap 복구 전용 접근 권한 | [recovery-access.yaml](../../srcs/kubernetes/ci-cd/argocd/recovery-access.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/recovery-access.yaml.md) |

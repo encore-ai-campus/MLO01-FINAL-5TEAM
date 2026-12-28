@@ -71,6 +71,8 @@ def signature(pod, app=None):
     init = pod.get('initContainers', [])
     sources = c.get('envFrom', [])
     if writers(app) == 3:
+        require(not any(e['name'] == 'DATA06_REDIS_GROUP_ID' for e in c.get('env', [])),
+                'unexpected Redis group override')
         require(c['name'] == 'redis-consumer' and sources in ([], [{'configMapRef': {'name': 'redis-consumer-run'}}]),
                 'unexpected Redis environment source')
         if init:
