@@ -102,9 +102,10 @@ class HybridTests(unittest.TestCase):
             transfer.identity("rec_model.apply", [])
         with self.assertRaises(ValueError):
             transfer.identity("conversion_model.train", [self.context, {}, None])
+        request = {"task": "rec_model.compare", "args": [self.context, "v1"], "commit": "a"}
         with self.assertRaises(ValueError):
-            dispatch.restore(self.base, self.base, "rec_model.compare", [self.context, "v1"],
-                             {"task": "rec_model.compare", "run": "other", "commit": "a"}, "a")
+            dispatch.restore(self.base, self.base, request,
+                             {"task": "rec_model.compare", "run": "other", "commit": "a"})
         self.assertFalse((self.prepared / "comparison.json").exists())
 
 

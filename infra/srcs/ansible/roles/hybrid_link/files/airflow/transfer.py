@@ -33,6 +33,16 @@ def digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _chunks(stream, size, error):
+    """Read exactly one file without consuming the next file in the stream."""
+    while size:
+        chunk = stream.read(min(size, 1024 * 1024))
+        if not chunk:
+            raise ValueError(error)
+        yield chunk
+        size -= len(chunk)
+
+
 def send(stream, info, base, paths):
     files = {}
     for path in paths:
@@ -45,12 +55,8 @@ def send(stream, info, base, paths):
     stream.write(header)
     for name, (size, _) in files.items():
         with (base / name).open("rb") as source:
-            while size:
-                chunk = source.read(min(size, 1024 * 1024))
-                if not chunk:
-                    raise ValueError("Input changed during upload")
+            for chunk in _chunks(source, size, "Input changed during upload"):
                 stream.write(chunk)
-                size -= len(chunk)
     stream.flush()
 
 
@@ -74,13 +80,9 @@ def receive(stream, empty):
         dest.parent.mkdir(parents=True, exist_ok=True)
         check = hashlib.sha256()
         with dest.open("xb") as handle:
-            while size:
-                chunk = stream.read(min(size, 1024 * 1024))
-                if not chunk:
-                    raise ValueError("Truncated hybrid transfer")
+            for chunk in _chunks(stream, size, "Truncated hybrid transfer"):
                 handle.write(chunk)
                 check.update(chunk)
-                size -= len(chunk)
         if check.hexdigest() != expected:
             raise ValueError("Hybrid transfer checksum mismatch")
     if stream.read(1):

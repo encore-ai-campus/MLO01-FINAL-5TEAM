@@ -11,8 +11,7 @@ def replace_once(text: str, before: str, after: str) -> str:
     return text.replace(before, after, 1)
 
 
-def render(source: Path, destination: Path, *, preserve_trial_279: bool = False) -> None:
-    source = source.resolve(strict=True)
+def _validate_paths(source: Path, destination: Path) -> None:
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
     if (source / "base").exists() or (source / "airflow_local_settings.py").exists():
@@ -20,6 +19,10 @@ def render(source: Path, destination: Path, *, preserve_trial_279: bool = False)
     if destination.resolve().is_relative_to(source):
         raise ValueError("Stage outside the GitOps source tree")
 
+
+def render(source: Path, destination: Path, *, preserve_trial_279: bool = False) -> None:
+    source = source.resolve(strict=True)
+    _validate_paths(source, destination)
     here = Path(__file__).parent
     dag = "dags/common_model_retraining.py"
     replay = "dags/replay_automation.py"
