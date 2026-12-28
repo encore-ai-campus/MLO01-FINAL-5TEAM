@@ -1,0 +1,75 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: replay-283-1218-decision-283-k02-checkpoint
+spec:
+  accessModes:
+  - ReadWriteMany
+  capacity:
+    storage: 1Gi
+  claimRef:
+    namespace: replay-283-1218
+    name: decision-283-k02-checkpoint
+  mountOptions:
+  - nfsvers=4.1
+  - hard
+  - proto=tcp
+  nfs:
+    path: /var/lib/team5/replay-283-1218/work/split/spark-pvc-283/nov-full-20261212/decision-spark-checkpoint
+    server: ${DECISION_283_NFS_SERVER}
+  persistentVolumeReclaimPolicy: Retain
+  volumeMode: Filesystem
+  storageClassName: ''
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: replay-283-1218-decision-283-k02-order
+spec:
+  accessModes:
+  - ReadWriteMany
+  capacity:
+    storage: 128Mi
+  claimRef:
+    namespace: replay-283-1218
+    name: decision-283-k02-order
+  mountOptions:
+  - nfsvers=4.1
+  - hard
+  - proto=tcp
+  nfs:
+    path: /var/lib/team5/replay-283-1218/work/split/spark-pvc-283/nov-full-20261212/key-order-v1
+    server: ${DECISION_283_NFS_SERVER}
+  persistentVolumeReclaimPolicy: Retain
+  volumeMode: Filesystem
+  storageClassName: ''
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: decision-283-k02-checkpoint
+  namespace: replay-283-1218
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: ''
+  volumeMode: Filesystem
+  volumeName: replay-283-1218-decision-283-k02-checkpoint
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: decision-283-k02-order
+  namespace: replay-283-1218
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 128Mi
+  storageClassName: ''
+  volumeMode: Filesystem
+  volumeName: replay-283-1218-decision-283-k02-order

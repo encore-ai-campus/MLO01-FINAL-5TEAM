@@ -271,6 +271,9 @@ checks:
     - infra/test/replay_policy_prepare_test.py
     - infra/srcs/kubernetes/replay/start.py
     - infra/srcs/support/rustfs/fallback_read_policy.py
+  replay-decision-283:
+    - infra/srcs/kubernetes/overlays/replay-283-1218/
+    - infra/test/replay_decision_283_test.py
   live-spark-decision:
     - infra/srcs/kubernetes/live-spark-decision/
     - infra/srcs/support/rustfs/fallback_read_policy.py

@@ -8,6 +8,8 @@ Kafka 토픽과 공유 저장소를 준비한 뒤 Spark 판정, Redis 반영, De
 
 새 재생을 준비할 때 [추천 API의 실행별 대체 인기 목록 읽기 권한](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)을 승인된 실행 ID와 UTC 시작일·종료일로 일괄 생성합니다. 기간 안의 기본 판본은 매일 권한을 바꿀 필요가 없습니다. 기간 연장이나 수정 판본은 해당 날짜만 추가 검토합니다.
 
+[시험 재생 #283의 독립 배치와 NFS 복구](replay-283-1218.md)
+
 ## 실시간 웹 행동 판정
 
 [Plane #216](https://explore-york-mask-involve.trycloudflare.com/team3/projects/81e08c8d-b01a-47e4-a7ab-8d97691bfccd/issues/4e5d131a-d881-4fd9-ad21-ddf02694dec3)의 `W4-216-infra-review-1219.zip`을 기준으로 [실시간 전용 원본](../../srcs/kubernetes/live-spark-decision/decision.yaml)을 관리합니다. 기존 `default/live-spark-decision` 한 개를 교체하는 구성입니다. 재생용 `spark-decision`, nov-full 오버레이, SparkApplication과 배포 경로가 다릅니다. CI는 이 경로를 검사만 하며 자동 배포하지 않습니다.
