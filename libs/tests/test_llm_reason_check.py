@@ -32,6 +32,32 @@ class ReasonTextTest(unittest.TestCase):
         got = rc.check_reason_text("price_drop", "최근 가격이 30만 내렸어요", numbers=["30"])
         self.assertEqual(got, rc.UNKNOWN_WORD)
 
+    def test_dropped_amount_passes(self):
+        for text in ("가격이 10원 내렸어요", "최근 가격이 10원 내려갔어요", "전보다 10원이 내렸어요", "가격이 10원도 내렸어요", "최근 가격이 내려갔어요"):
+            with self.subTest(text=text):
+                self.assertIsNone(rc.check_reason_text("price_drop", text, numbers=["10원"]))
+
+    def test_dropped_percentage_is_checked_the_same_way(self):
+        self.assertIsNone(rc.check_reason_text("price_drop", "가격이 10%가 내려갔어요", numbers=["10%"]))
+        self.assertEqual(rc.check_reason_text("price_drop", "가격이 10%로 내려갔어요", numbers=["10%"]), rc.MISUSED_NUMBER)
+
+    def test_numbers_that_can_be_read_only_once_are_still_checked(self):
+        got = rc.check_reason_text("price_drop", "가격이 10원으로 내려갔어요", numbers=iter(["10원"]))
+        self.assertEqual(got, rc.MISUSED_NUMBER)
+
+    def test_dropped_amount_written_as_a_price_fails(self):
+        for text in ("가격이 10원으로 내려갔어요", "가격이 10원에서 내려갔어요", "가격이 10원에 내렸어요",
+                     "가격이 10원이고 최근 내렸어요", "10원 상품이고 가격이 내렸어요", "가격이 내렸어요 10원"):
+            with self.subTest(text=text):
+                self.assertEqual(rc.check_reason_text("price_drop", text, numbers=["10원"]), rc.MISUSED_NUMBER)
+
+    def test_repeated_number_fails(self):
+        for kind, text, number in (("price_drop", "가격이 10원10원 내렸어요", "10원"),
+                                   ("price_drop", "가격이 10원 10원 내렸어요", "10원"),
+                                   ("view_to_purchase", "본 사람 중 12%12%가 보고 샀어요", "12%")):
+            with self.subTest(text=text):
+                self.assertEqual(rc.check_reason_text(kind, text, numbers=[number]), rc.MISUSED_NUMBER)
+
     def test_each_reason_kind_has_a_passing_sentence(self):
         for kind, text in {
             "viewed_brand": "자주 보신 {브랜드} 상품이에요",

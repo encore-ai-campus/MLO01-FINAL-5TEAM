@@ -19,6 +19,9 @@ _LINKS = ("조건에|맞는|맞춰|맞게|요청하신|찾으시는|찾으신|�
 _PLAIN = re.compile(rf"(?:{_LINKS}|(?:{_NOUNS})?(?:{_ENDINGS})?)")
 _REASON = re.compile(rf"(?:{_NOUNS})?들?(?:{_BECAUSE})")
 _RECOMMEND = re.compile(r"추천(?:해|드|합)|소개|골랐|골라")
+# 가격 변화의 숫자 바로 뒤에 와야 하는 말. "10원으로 내려갔어요"는 바뀐 뒤 가격이 10원이라는 뜻이 된다.
+CHANGE = "내려|내렸|내린|올라|올랐|오른"
+_CHANGED = re.compile(rf"\s*(?:이|가|을|를|은|는|도|만큼)?\s*(?:{CHANGE})")
 _REMOVED = "\0"  # 허용한 말을 지운 자리
 _SPLIT = re.compile(r"[\s.,!~]+")
 
@@ -46,6 +49,18 @@ def leftover(text, phrases):
     words = [word for word in _SPLIT.split(rest) if word]
     return [word for word, after in zip(words, [*words[1:], ""])
             if word != _REMOVED and not _is_plain(word, after)]
+
+
+def is_change_amount(text, numbers):
+    """가격 변화 문장의 숫자가 모두 변화한 금액으로 쓰였는지 본다. 숫자가 없으면 참이다."""
+    text = normalize(text)
+    return all(_CHANGED.match(text, found.end()) for found in find_phrases(numbers).finditer(text))
+
+
+def is_repeated(text, numbers):
+    """같은 숫자가 한 문장에 두 번 이상 나오는지 본다."""
+    found = find_phrases(numbers).findall(normalize(text))
+    return len(found) > len(set(found))
 
 
 def _is_plain(word, after):

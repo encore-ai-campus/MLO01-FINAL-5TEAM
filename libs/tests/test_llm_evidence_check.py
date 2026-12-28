@@ -105,6 +105,45 @@ class ReasonTest(unittest.TestCase):
     def test_blank_for_the_number_passes(self):
         self.assertIsNone(self.check("{값}{단위}로 가벼운 상품이에요."))
 
+    def price_change(self, text, *expressions):
+        facts = [fact("e1", "price_change", "가격 변화", ("10", "원"), list(expressions))]
+        return self.check(text, product={**LIGHT, "facts": facts})
+
+    def test_price_change_amount_passes(self):
+        for text in ("가격이 {값}{단위} 내려갔어요", "가격이 {값} {단위} 내려갔어요", "가격이 내려갔어요"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.price_change(text, "가격이", "{값} {단위}", "내려갔어요"))
+
+    def test_price_change_amount_written_as_a_price_fails(self):
+        for text in ("가격이 {값}{단위}으로 내려갔어요", "가격이 {값}{단위}에서 내려갔어요",
+                     "가격이 {값}{단위}이고 내려갔어요", "{값}{단위} 상품이고 가격이 내려갔어요"):
+            for expressions in (("가격이", "{값}{단위}", "내려갔어요"), ("가격이 {값}{단위}", "{값}{단위}", "가격이", "내려갔어요")):
+                with self.subTest(text=text, expressions=expressions):
+                    self.assertEqual(self.price_change(text, *expressions), ec.MISUSED_NUMBER)
+
+    def test_price_change_wording_given_by_the_server_passes(self):
+        self.assertIsNone(self.price_change("가격이 {값}{단위}만큼 내려갔어요", "가격이 {값}{단위}만큼 내려갔어요"))
+
+    def test_price_change_with_the_unit_written_out_is_checked(self):
+        for text, failed in (("가격이 {값}원 내려갔어요", None), ("가격이 {값}원 올랐어요", None),
+                             ("가격이 {값}원만큼 내려갔어요", None),
+                             ("가격이 {값}원으로 내려갔어요", ec.MISUSED_NUMBER),
+                             ("가격이 {값}원으로 올랐어요", ec.MISUSED_NUMBER),
+                             ("{값}원 상품이고 가격이 내려갔어요", ec.MISUSED_NUMBER)):
+            with self.subTest(text=text):
+                got = self.price_change(text, "가격이", "{값}원", "{값}원 상품", "만큼", "내려갔어요", "올랐어요")
+                self.assertEqual(got, failed)
+
+    def test_value_repeated_with_and_without_the_unit_fails(self):
+        for text in ("{값}{값}{단위}로 가벼워요", "{값}{단위} {값} 가벼워요"):
+            with self.subTest(text=text):
+                product = {**LIGHT, "facts": [fact("e1", "attribute", "무게", ("1.2", "kg"), ["{값}", "{값}{단위}", "가벼워요"])]}
+                self.assertEqual(self.check(text, product=product), ec.MISUSED_NUMBER)
+
+    def test_repeated_blank_fails(self):
+        self.assertEqual(self.price_change("가격이 {값}{단위}{값}{단위} 내려갔어요", "가격이", "{값}{단위}", "내려갔어요"),
+                         ec.MISUSED_NUMBER)
+
     def test_number_written_by_llm_fails(self):
         for text in ("1.2kg로 가벼워요.", "③ 가벼워요.", "가벼워요 1001"):
             with self.subTest(text=text):

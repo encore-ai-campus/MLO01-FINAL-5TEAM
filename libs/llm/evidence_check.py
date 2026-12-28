@@ -11,13 +11,14 @@
 """
 import re
 
-from libs.llm.wording import find_phrases, has_number, leftover, normalize
+from libs.llm.wording import CHANGE, find_phrases, has_number, is_change_amount, leftover, normalize
 
 UNKNOWN_PRODUCT = "unknown_product"  # 보여 주지 않은 상품 번호
 DUPLICATE_PRODUCT = "duplicate_product"  # 같은 상품의 두 번째 이유
 MISSING = "missing"  # 이유나 안내가 없음
 EVIDENCE_NOT_IN_PRODUCT = "evidence_not_in_product"  # 그 상품의 근거가 아닌 근거 ID
 DIRECT_NUMBER = "direct_number"  # LLM이 직접 쓴 숫자
+MISUSED_NUMBER = "misused_number"  # 값을 되풀이했거나, 가격 변화액을 가격처럼 씀
 REASON_MISMATCH = "reason_mismatch"  # 고른 근거로는 할 수 없는 주장
 EXPRESSION_NOT_ALLOWED = "expression_not_allowed"  # 허용 표현 밖의 말
 NO_PRODUCTS = "no_products"  # 보여 줄 상품이 없음
@@ -30,6 +31,7 @@ _CLAIMS = re.compile(
     r"저렴|비싸|비싼|싸|싼|많이\s*(?:사|산|구매|팔|본|보)|팔린|팔려|판매|조회|"
     r"함께|같이|내려|내렸|내린|올라|올랐|할인|자주|관심")
 _SENTENCE = re.compile(r"[가-힣](?:요|다)[.!~\s]*$")
+_WHOLE = re.compile(rf"\{{값\}}.*(?:{CHANGE})")
 _BOUNDS = {"lt": "미만", "lte": "이하", "gt": "초과", "gte": "이상"}
 _REFERENCE = {
     "lower_than_reference": ("기준 상품보다 저렴한", "기준 상품보다 싼", "더 저렴한", "더 싼"),
@@ -66,7 +68,7 @@ def check_reason(product, reason):
         return REASON_MISMATCH
     if words or not find_phrases(allowed).search(normalize(text)):
         return EXPRESSION_NOT_ALLOWED
-    return None
+    return MISUSED_NUMBER if _misuses_value(text, fact) else None
 
 
 def check_intro(text, conditions):
@@ -137,6 +139,20 @@ def _intro(text, products, conditions):
 def _claims_other(text, allowed, others):
     rest = find_phrases(allowed).sub(" ", normalize(text))
     return bool(_CLAIMS.search(rest) or find_phrases(others).search(rest))
+
+
+def _misuses_value(text, fact):
+    """값을 되풀이했거나, 가격 변화액이 바뀐 가격으로 읽히는지 본다."""
+    text = normalize(text)
+    if text.count("{값}") > 1:
+        return True
+    if fact["kind"] != "price_change":
+        return False
+    # "{값}{단위}만큼 내려갔어요"처럼 변화까지 서버가 한 표현으로 준 말은 그대로 믿는다.
+    given = [e for e in fact["allowed_expressions"] if "{값}" in e]
+    rest = find_phrases([e for e in given if _WHOLE.search(e)]).sub(" ", text)
+    amounts = [e[e.index("{값}"):] for e in given if not _WHOLE.search(e)]  # "{값}원"처럼 단위를 바로 쓴 표현도 있다
+    return not is_change_amount(rest, amounts)
 
 
 def _find_fact(product, evidence_id):
