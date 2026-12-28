@@ -35,7 +35,9 @@ pipelines:
       - web/recommendation_api/
       - data-pipeline/data06/online_features/
       - data-pipeline/data06/redis_connection.py
+      # Local recommendation_model COPY inputs in web/recommendation_api/Dockerfile.
       - ml/rec_model/inference.py
+      - ml/rec_model/exploration.py
       - ml/rec_model/serving_selection.py
     # team_model은 별도 커밋에 고정되어 있다. 현재 소스와의 호환성만 검사한다.
     checks:
@@ -60,7 +62,8 @@ pipelines:
       - web/recommendation_api/test_conversion_request_worker.py
 
   ml:
-    exclude: [libs/ruff.toml, ml/ruff.toml, scripts/ruff.toml]
+    # ml-base copies mlops/*.py except the daily control module (Dockerfile.dockerignore).
+    exclude: [libs/ruff.toml, ml/ruff.toml, scripts/ruff.toml, mlops/replay_daily.py]
     image: ml-train
     targets: [airflow-worker-release]
     sources:
@@ -74,11 +77,7 @@ pipelines:
       - data-pipeline/config*.json
       - mlops/deploy/airflow/Dockerfile
       - mlops/deploy/airflow/Dockerfile.dockerignore
-      - mlops/model_versions.py
-      - mlops/quality_publication.py
-      - mlops/replay_clock.py
-      - mlops/replay_training.py
-      - mlops/version_api.py
+      - mlops/*.py
     # Keep this list aligned with the explicit COPY inputs of Dockerfile.control.
     shared: &airflow_shared
       - infra/srcs/support/compatibility/

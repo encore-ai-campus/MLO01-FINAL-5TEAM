@@ -67,6 +67,33 @@ class BuildSelectionTests(unittest.TestCase):
         self.assertIn("pull_policy: never", compose)
         self.assertIn("STOREFRONT_TEST_IMAGE", compose)
 
+    def test_local_named_context_copies_select_consumers(self):
+        # Only local Bake contexts. team_model is a pinned Git stage, not a checkout input.
+        api = builder.ROOT / "web/recommendation_api/Dockerfile"
+        for dockerfile, context, root, job in (
+            (api, "recommendation_model", "ml/rec_model", "backend"),
+            (api, "feature_reader", "data-pipeline/data06", "backend"),
+            (K8S / "day-close/Dockerfile", "team-dev", ".", "day-close"),
+        ):
+            self.assert_context_inputs(dockerfile, context, root, job)
+
+    def assert_context_inputs(self, dockerfile, context, root, job):
+        lines = dockerfile.read_text(encoding="utf8").splitlines()
+        sources = [src for line in lines if line.startswith(f"COPY --from={context} ")
+                   for src in line.split()[2:-1]]
+        self.assertTrue(sources, context)
+        for src in sources:
+            path = builder.ROOT / root / src.lstrip("/")
+            self.assertTrue(path.exists(), src)
+            for item in sorted(path.rglob("*.py")) if path.is_dir() else [path]:
+                rel = item.relative_to(builder.ROOT).as_posix()
+                if item.name.startswith("test_") or "tests" in item.relative_to(builder.ROOT).parts:
+                    continue
+                with self.subTest(job=job, path=rel):
+                    result = selection(rel)
+                    self.assertFalse(result["review_required"])
+                    self.assertIn(job, result["ci"]["builds"])
+
     def test_control_copy_inputs_and_change_rules_are_in_sync(self):
         root = K8S / "airflow"
         content = (root / "Dockerfile.control").read_text(encoding="utf8")

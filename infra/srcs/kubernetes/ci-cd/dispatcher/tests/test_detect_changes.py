@@ -100,13 +100,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["cd_candidates"]["images"], {"api": ["backend"]})
 
     def test_model_build_context_and_pinned_inputs(self):
-        for file in ("inference.py", "serving_selection.py"):
+        for file in ("inference.py", "serving_selection.py", "exploration.py"):
             with self.subTest(file=file):
                 result = self.select("ml/rec_model/" + file)
                 self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
+                self.assertEqual(result["cd_candidates"]["images"],
+                                 {"api": ["backend"], "ml-train": ["airflow-worker-release"]})
         result = self.select("ml/rec_model/price_policy.py", "ml/conversion_model/storage.py")
         self.assertIn("backend", result["ci"]["checks"])
         self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+
+    def test_new_training_module_and_daily_task_stay_separate(self):
+        result = self.select("mlops/new_training_input.py")
+        self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+        self.assertEqual(result["cd_candidates"]["images"], {"ml-train": ["airflow-worker-release"]})
+        self.assertEqual(self.select("mlops/replay_daily.py")["ci"]["builds"], {"airflow-task": "airflow-task"})
+        self.assertFalse(self.select("mlops/test_training_input.py")["ci"]["builds"])
+        self.assertTrue(detector.plan(["mlops/unregistered/module.py"], RULES)["review_required"])
 
     def test_training_changes_only_release_the_task_image(self):
         for path in ("ml/rec_model/ranking_training.py", "ml/rec_model/handoff_training.py",

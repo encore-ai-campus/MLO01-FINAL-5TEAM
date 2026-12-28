@@ -67,13 +67,16 @@ CI는 입력 데이터를 적재하지 않는다. [CD 계획](../argocd/release.
 | 변경 예시 | 새로 빌드할 이미지 |
 | --- | --- |
 | 추천 순위 학습, 구매 전환 학습, 학습 전용 의존성 | `ml-train` |
-| 추천 추론 `inference.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
+| 추천 추론 `inference.py`, 홈 추천 탐색 `exploration.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
 | `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py` | `ml-train`, `airflow-control` |
 | `mlops/replay_daily.py`, `Dockerfile.task` | `airflow-task` |
 | `mlops/replay_clock.py` | `airflow-task`, `ml-train` |
 | 공통 Airflow 런타임, `ml/retraining/steps.py`, `ml/retraining/targets.json` | `airflow-task`, `ml-train`, `airflow-control` |
 | `Dockerfile.control` 또는 그 전용 `.dockerignore` | `airflow-control` |
 | `airflow/dags/`의 ConfigMap 원본 | 이미지 빌드 없이 배포 설정 검사 |
+
+학습 이미지의 `COPY mlops/*.py`에 맞춰 `mlops` 바로 아래에 새 Python 모듈을 추가해도 `ml-train`을 선택한다.
+빌드에서 제외한 `mlops/replay_daily.py`는 `airflow-task`만 빌드하고 `mlops/test_*.py`는 검사만 한다.
 
 추천·구매 전환 코드가 바뀌면 백엔드 호환성 검사도 실행한다. 학습 전용 변경의 이미지 배포 후보는
 `airflow-worker-release` 하나다. 본체는 DAG를 읽을 때 학습 워커의 생성 경로만 저장한다.
