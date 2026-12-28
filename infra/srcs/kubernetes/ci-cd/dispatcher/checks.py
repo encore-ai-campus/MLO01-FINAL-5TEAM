@@ -69,13 +69,21 @@ def validate_files(paths):
             subprocess.run(['bash', '-n', '--', path], check=True)
 
 
-def validate_monitoring(client, changed):
-    """Render each affected local ConfigMap once, without running its alert scripts."""
+def validate_monitoring(client, changed, separate=None):
+    """Render affected configurations locally. Never execute notification scripts."""
     directories = {Path(path).parent for path in changed}
-    for name in ('data-alerts', 'purchase'):
-        directory = CI.parent / 'prometheus' / name
-        if directory in directories:
-            subprocess.run([client, 'kustomize', directory], check=True, stdout=subprocess.DEVNULL)
+    renders = {CI.parent / 'prometheus' / name for name in ('data-alerts', 'purchase')}
+    renders.intersection_update(directories)
+    for files in (separate or {}).values():
+        for path in files:
+            source = Path(path).relative_to(CI.parent)
+            if source.parts[0] in ('grafana', 'prometheus', 'discord-notifier'):
+                renders.add(CI.parent / source.parts[0])
+            # Prometheus imports the embed generator. The notifier also packages cards.py.
+            if source.parts[:2] == ('discord-notifier', 'embed'):
+                renders.add(CI.parent / 'prometheus')
+    for directory in sorted(renders):
+        subprocess.run([client, 'kustomize', directory], check=True, stdout=subprocess.DEVNULL)
 
 
 def main():
@@ -99,8 +107,9 @@ def main():
             raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
         print(f'kubectl: {client}', flush=True)
         subprocess.run([client, 'version', '--client'], check=True)
-        if 'monitoring' in checks:
-            validate_monitoring(client, changed)
+        separate = plan.get('gitops_separate_review')
+        if 'monitoring' in checks or separate:
+            validate_monitoring(client, changed, separate)
         if 'gitops_revision' in plan:
             python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
             run_suites(checks, gitops=True)

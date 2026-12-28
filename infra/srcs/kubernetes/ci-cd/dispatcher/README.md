@@ -22,6 +22,17 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 - 첫 실행에서 기준을 생략하거나 `unmapped` 경로가 있으면 전체 이미지 검사를 계획하고 `review_required`를 켜며 배포 후보를 비운다. 잘못된 커밋은 종료 코드 2로 실패한다.
 - Git 밖에서 바뀐 ConfigMap, Secret, Argo CD 패치, 실제 파드 이미지는 감지할 수 없다. 배포 직전 별도로 대조해야 한다. 비밀 값은 이 파일이나 JSON에 넣지 않는다.
 
+### 모니터링·Discord 알림 변경과 서비스 이미지 배포
+
+GitOps 모드에서 Jenkins는 `services.yaml`의 `gitops_separate_review`에 등록된 파일을
+`.ci-results/plan.json`에 그룹별로 기록한다. 이 목록은 별도 검토용이며 `candidate.json`에는 전달하지 않는다.
+
+- 웹 코드와 알림 설정을 함께 바꾸면 두 변경을 검사한다. 검사에 통과하면 웹 이미지만 기존 게시·승인·잠금 절차를 따른다.
+- 이 설정만 바꾸고 별도로 재개할 작업이나 전체 빌드 요청이 없으면 이미지 빌드와 배포 후보 생성은 생략한다.
+- Grafana·Prometheus·Discord 알림 구성은 로컬에서 렌더링한다. 알림 카드 공용 파일은 Prometheus와 알림 서비스 양쪽을 검사한다. 단독 YAML은 구문을 검사하고 알림 프로그램은 실행하지 않는다.
+- 새 파일은 정확한 경로를 검토 후 등록한다. 등록 파일이 사라지거나 렌더링이 실패하면 빌드 전에 멈춘다. 미등록 설정, 기존 대기 후보, Argo CD 설정과 Airflow DAG의 보호 절차는 유지한다.
+- `prometheus/redis_lag.py`는 Redis 컨슈머 이미지 입력으로 계속 빌드한다. Jenkins의 Discord 배포 승인·거절 로직은 기존 절차를 따른다.
+
 [서비스별 이미지 빌드](../build/README.md)에서 같은 변경 감지 규칙을 사용한다.
 공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
 탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
