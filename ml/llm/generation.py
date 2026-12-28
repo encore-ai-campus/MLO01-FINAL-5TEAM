@@ -10,7 +10,9 @@ from pathlib import Path
 from .projection import project
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "libs/llm/interpretation.schema.json"
+# Pin the Git blob and its exact Windows checkout separately. Never rewrite input bytes.
 SCHEMA_SHA256 = "468e1a3be506364bbd99d719ddc7ebe8f6deb9d75b3d2437cedc9ad55c2b0a12"
+SCHEMA_CRLF_SHA256 = "568d995c4dbb22dd8fcb71e175af8f4fa89d04c3839304252a584d9b9eb7a891"
 CATALOG_SHA256 = "d29092ae8571b8791ab0237287ab42263a21beb703d4225a450c17f7b71ffc7e"
 
 
@@ -23,8 +25,10 @@ class OutputError(ValueError):
         self.path = path
 
 
-def _read(path, expected, kind):
+def _read(path, expected, kind, *, crlf_sha256=None):
     data = Path(path).read_bytes()
+    if crlf_sha256 is not None and b"\r\n" in data:
+        expected = crlf_sha256
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"{kind}_sha256 mismatch")
     return data
@@ -87,7 +91,8 @@ class Interpretation:
     def __init__(self, schema_path=DEFAULT_SCHEMA_PATH, catalog_path=None):
         if catalog_path is None:
             raise ValueError("catalog_path required")
-        spec = json.loads(_read(schema_path, SCHEMA_SHA256, "schema"))
+        raw = _read(schema_path, SCHEMA_SHA256, "schema", crlf_sha256=SCHEMA_CRLF_SHA256)
+        spec = json.loads(raw)
         keys = _categories(catalog_path)
         from jsonschema import Draft202012Validator
 
