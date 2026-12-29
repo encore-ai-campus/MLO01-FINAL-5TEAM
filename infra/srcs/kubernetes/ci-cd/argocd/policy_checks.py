@@ -11,6 +11,7 @@ import yaml
 
 import deployment_policy as policy
 import discord_approval
+import job_guard
 import operator_cd
 import release
 import release_lock
@@ -312,10 +313,8 @@ def streaming(cd, name):
 
 def lock_activity(cd, scope):
     if scope in ('pipeline', 'redis'):
-        jobs = cd.get('jobs')['items']
-        if not isinstance(jobs, list):
-            raise ValueError('invalid job list')
-        return {scope + '_idle': not stream_guard.active(jobs, scope)}
+        jobs = job_guard.blocking(cd.get('jobs'), scope, get=cd.get)
+        return {scope + '_idle': not jobs}
     if scope != 'airflow':
         return {}
     tasks = cd.get('pods', '-l', 'app=airflow-task')['items']

@@ -29,13 +29,28 @@ spec:
     resourceRules:
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
-        operations: ["CREATE"]
+        operations: ["CREATE", "UPDATE"]
         resources: ["jobs"]
   matchConditions:
-    - name: protected-start
-      expression: >-
+    # Literal blocks preserve the reviewed CEL strings through Kustomize.
+    # Keep status updates, suspension and unrelated edits available during a release.
+    # Check the prior name prefix and app labels to prevent reclassification while locked.
+    - name: start-or-resume
+      expression: |-
         request.namespace == 'default' &&
+        (request.operation == 'CREATE' ||
+         (has(oldObject.spec.suspend) && oldObject.spec.suspend &&
+          (!has(object.spec.suspend) || !object.spec.suspend ||
+           oldObject.metadata.?generateName.orValue('') != object.metadata.?generateName.orValue('') ||
+           oldObject.metadata.?labels[?'app'].orValue('') != object.metadata.?labels[?'app'].orValue('') ||
+           oldObject.spec.template.?metadata.?labels[?'app'].orValue('') !=
+             object.spec.template.?metadata.?labels[?'app'].orValue(''))))
+    - name: protected-start
+      expression: |-
         ([has(object.metadata.name) ? object.metadata.name : '',
+          oldObject != null ? oldObject.metadata.?generateName.orValue('') : '',
+          oldObject != null ? oldObject.metadata.?labels[?'app'].orValue('') : '',
+          oldObject != null ? oldObject.spec.template.?metadata.?labels[?'app'].orValue('') : '',
           has(object.metadata.generateName) ? object.metadata.generateName : '',
           has(object.metadata.labels) && 'app' in object.metadata.labels ? object.metadata.labels.app : '',
           has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) &&
@@ -73,13 +88,28 @@ spec:
     resourceRules:
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
-        operations: ["CREATE"]
+        operations: ["CREATE", "UPDATE"]
         resources: ["jobs"]
   matchConditions:
-    - name: protected-start
-      expression: >-
+    # Literal blocks preserve the reviewed CEL strings through Kustomize.
+    # Keep status updates, suspension and unrelated edits available during a release.
+    # Check the prior name prefix and app labels to prevent reclassification while locked.
+    - name: start-or-resume
+      expression: |-
         request.namespace == 'default' &&
+        (request.operation == 'CREATE' ||
+         (has(oldObject.spec.suspend) && oldObject.spec.suspend &&
+          (!has(object.spec.suspend) || !object.spec.suspend ||
+           oldObject.metadata.?generateName.orValue('') != object.metadata.?generateName.orValue('') ||
+           oldObject.metadata.?labels[?'app'].orValue('') != object.metadata.?labels[?'app'].orValue('') ||
+           oldObject.spec.template.?metadata.?labels[?'app'].orValue('') !=
+             object.spec.template.?metadata.?labels[?'app'].orValue(''))))
+    - name: protected-start
+      expression: |-
         ([has(object.metadata.name) ? object.metadata.name : '',
+          oldObject != null ? oldObject.metadata.?generateName.orValue('') : '',
+          oldObject != null ? oldObject.metadata.?labels[?'app'].orValue('') : '',
+          oldObject != null ? oldObject.spec.template.?metadata.?labels[?'app'].orValue('') : '',
           has(object.metadata.generateName) ? object.metadata.generateName : '',
           has(object.metadata.labels) && 'app' in object.metadata.labels ? object.metadata.labels.app : '',
           has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) &&

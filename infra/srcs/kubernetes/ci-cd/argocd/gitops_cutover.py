@@ -884,7 +884,9 @@ def review_redis(args, parser):
     manual_app(app, args.revision, args.app)
     if proof['before']['application_uid'] != app['metadata']['uid']:
         raise ValueError('Unexpected Redis Application identity')
-    redis_handover.preflight(current, proof['before'], jobs, lock)
+    guard = (json.loads(args.redis_resume_guard.read_bytes(), object_pairs_hook=release.unique)
+             if args.redis_resume_guard else None)
+    redis_handover.preflight(current, proof['before'], jobs, lock, guard)
     if args.action == 'redis-preflight':
         print('Redis offline checks passed. No sync requested.')
         return
@@ -928,6 +930,7 @@ def main():
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
     parser.add_argument('--redis-inputs', type=Path, help='Fingerprint output of redis_handover.py')
     parser.add_argument('--redis-jobs', type=Path, help='Complete default Job inventory')
+    parser.add_argument('--redis-resume-guard', type=Path, help='Current Job policies, bindings and Pods')
     parser.add_argument('--redis-lock', type=Path, help='Current scoped release lock')
     parser.add_argument('--redis-evidence', type=Path, help='Redis runtime and partition evidence')
     parser.add_argument('--mlflow-evidence', type=Path, help='MLflow readback and recovery evidence')

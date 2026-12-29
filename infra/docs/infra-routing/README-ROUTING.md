@@ -9,6 +9,7 @@
 | 워커 최초 교체 회귀 검사 | [test_worker_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py.md) |
 | MLflow 최초 인수와 복구 기준 검사 | [mlflow_handover.py](../../srcs/kubernetes/ci-cd/argocd/mlflow_handover.py) | [입력과 동작](kubernetes/ci-cd/argocd/mlflow_handover.py.md) |
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
+| 중지된 Job 배포 판단 회귀 검사 | [test_job_guard.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_job_guard.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_job_guard.py.md) |
 | Redis 최초 인수 회귀 검사 | [test_redis_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_redis_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_redis_handover.py.md) |
 | MLflow 동기화·복구 회귀 검사 | [test_mlflow_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_mlflow_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_mlflow_handover.py.md) |
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
@@ -37,6 +38,7 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| 중지된 Job의 재개 차단 확인 | [job_guard.py](../../srcs/kubernetes/ci-cd/argocd/job_guard.py) | [입력과 동작](kubernetes/ci-cd/argocd/job_guard.py.md) |
 | Redis 최초 인수와 파일 대조 | [redis_handover.py](../../srcs/kubernetes/ci-cd/argocd/redis_handover.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_handover.py.md) |
 | Redis 이미지 전환 비교 | [redis_transition.py](../../srcs/kubernetes/ci-cd/argocd/redis_transition.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_transition.py.md) |
 | ConfigMap 복구 전용 SSH 명령 제한 | [recovery_ssh.py](../../srcs/kubernetes/ci-cd/argocd/recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/argocd/recovery_ssh.py.md) |
@@ -57,7 +59,7 @@
 | Cloudflare 터널 Argo CD 앱 | [cloudflared.yaml](../../srcs/kubernetes/ci-cd/argocd/apps/cloudflared.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/apps/cloudflared.yaml.md) |
 | Jenkins 배포 단계 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/Jenkinsfile.md) |
 | Argo CD 동기화 | [deploy-image.sh](../../srcs/kubernetes/ci-cd/argocd/deploy-image.sh) | [입력과 동작](kubernetes/ci-cd/argocd/deploy-image.sh.md) |
-| 배포 중 작업 생성 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |
+| 배포 중 작업 생성·재개 제한 | [release-lock.yaml](../../srcs/kubernetes/ci-cd/argocd/release-lock.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/release-lock.yaml.md) |
 | 서비스별 배포 허용·대기·차단 | [deployment_policy.py](../../srcs/kubernetes/ci-cd/argocd/deployment_policy.py) | [입력과 동작](kubernetes/ci-cd/argocd/deployment_policy.py.md) |
 | 배포 직전 작업 상태 확인 | [policy_checks.py](../../srcs/kubernetes/ci-cd/argocd/policy_checks.py) | [입력과 동작](kubernetes/ci-cd/argocd/policy_checks.py.md) |
 | 서비스 작업 상태 읽기 | [activity_probe.py](../../srcs/kubernetes/ci-cd/argocd/activity_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/activity_probe.py.md) |

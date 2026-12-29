@@ -14,6 +14,7 @@ import configmap_recovery
 import deployment_policy
 import discord_approval
 import external_refs
+import job_guard
 import operator_cd
 import pending_cd
 import dag_bundle
@@ -209,8 +210,11 @@ def stream(cd, app, revision, image, before=None):
         redis_handover.running(cd, policy_checks.probe, expected)
     probe = policy_checks.stream_state(cd, app, name, containers[0], expected_image=expected)
     run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
+    jobs = job_guard.blocking(cd.get('jobs'), get=cd.get)
+    if jobs and before is None:
+        raise policy_checks.Deferred('protected Job before stream promotion')
     stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
-                       cd.get('jobs')['items'], probe, run, image, 'before' if before is None else 'after', before)
+                       jobs, probe, run, image, 'before' if before is None else 'after', before)
     return probe
 
 

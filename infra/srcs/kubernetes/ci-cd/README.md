@@ -505,6 +505,23 @@ GitOps CD는 Kafka가 보고한 각 멤버의 접속 IP를 Ready 컨슈머의 `s
   실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
   진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
 
+#### 중지된 Job의 배포 대기 기준 (#338, 11-106)
+
+재생·일 마감은 `pipeline`, Redis 복구는 `redis` 잠금으로 보호한다. 실행 인자에 `replay`가 있는 작업도 기존처럼 검사한다. 중지 기간이나 과거 실행 ID만으로 제외하지 않는다.
+
+| 관측된 상태 | 배포 판단 |
+|---|---|
+| 완료·실패한 Job 또는 해당 잠금 범위 밖인 Job | 기존처럼 대기 대상에서 제외 |
+| 중지 요청만 있거나 활성·준비·종료 중인 파드가 있음 | 변경 전에는 대기 후 재검사, 교체 후에는 검증 실패 |
+| 중지가 확인되고 연결된 작업 파드가 모두 종료됐으며 재개 차단 정책이 확인됨 | 이 Job으로 인한 대기만 해제 |
+| 생성만 제한하는 기존 정책, 감사 전용 바인딩, 정책 갱신 중 | 계속 대기 |
+| 조회 실패 또는 불완전한 목록 | 배포 중단 후 조회 권한과 증빙을 점검 |
+
+- `spec.suspend=true`와 컨트롤러의 `Suspended=True`가 모두 필요하다. Job UID와 이름을 파드의 소유자 참조 및 Job 라벨과 대조한다. 종료 중이거나 상태를 알 수 없는 관련 파드가 있으면 진행하지 않는다.
+- [배포 잠금 정책](argocd/release-lock.yaml)에서 두 Job 정책은 생성과 중지 해제, 보호 대상을 바꾸는 이름 접두사와 앱 라벨 변경을 제한한다. 해당 슬롯이 비면 정상 재개할 수 있다. Airflow 파드 생성 정책과 실행 중인 작업의 중지·상태 보고는 유지한다.
+- Jenkins는 해당 정책·바인딩을 이름으로 조회하고 승인된 정의, 정책 세대 및 형식 검사 결과와 대조한다. 일시 중지 예외에는 해당 객체의 조회와 기본 네임스페이스 파드 목록 읽기가 필요하다. Job 변경 권한은 필요하지 않다. 잠금 전, 잠금 획득 후, 스트리밍 교체 전후마다 다시 판단한다. 기존 잠금 소유자와 생성 거부 검사도 유지한다.
+- 실제 전환 때는 두 Job 정책과 바인딩을 별도로 검토한다. 사용 중인 `team5-release-lock` ConfigMap을 초기값으로 덮어쓰지 않는다. 코드 병합만으로 클러스터 정책이 바뀌지 않는다. 제어 파일 변경에 따른 `CD_ARGOCD_REVIEWED_SHA256` 검토도 필요하다. Job의 재개나 삭제는 배포기가 수행하지 않는다.
+
 #### Redis 최초 인수와 실행 파일 보존 (#338, 11-103)
 
 첫 동기화 범위는 기존 두 Deployment의 인수다. `38d0e69`와 코드 마운트, 컨슈머 3개와 감시기 1개, 초기화 이미지, `delta-state` PVC를 유지한다. 컨슈머 코드를 이미지로 옮기는 승격은 이 단계와 분리한다. 운영에서 수집하는 원본은 보호된 환경에서만 다루고 명령 출력, 파드 정보, 실행 ID, 잠금 소유자와 오프셋을 Git 또는 채팅에 올리지 않는다.
@@ -539,20 +556,33 @@ redis_review redis-baseline
 | `files` | 파드 UID별 파일명과 LF 정규화 SHA-256. 각 컨슈머는 stream.py, redis_kafka.py, replay_policy.py, 감시기는 verify-saved-restart.py, partitioned_restart.py, redis_recovery_ready.py를 확인한다. `stream_probe.py`의 files 모드는 파일을 읽기만 한다. 기대 해시를 관측값으로 복사하지 않는다. |
 | `group`, `topic`, `group_stable` | 실제 Kafka 그룹과 토픽 이름의 UTF-8 SHA-256, STABLE 확인. 기존 실행 ID와 `-redis-group`을 결합한 그룹 및 명시한 REFINED_TOPIC과 대조한다. |
 | `partition_count`, `owners`, `positions` | 브로커의 전체 파티션 수, 컨슈머 파드 UID별 파티션 번호 문자열 배열, 파티션 번호 문자열별 정수 커밋 위치. 진행 중인 재할당·누락·중복 및 최초 인수 중 담당 파드나 커밋 위치 변경을 허용하지 않는다. |
-| `admission_verified`, `caught_up`, `replay_idle`, `recovery_idle`, `tasks_idle`, `training_idle` | 실행 차단 정책, 지연 해소, 재생·복구 Job과 Airflow·학습 유휴를 확인한 불리언. CREATE 잠금만으로는 중지된 Job의 재개가 차단되지 않아 관련 Job이 중지 상태여도 전환을 보류한다. |
+| `admission_verified`, `caught_up`, `replay_idle`, `recovery_idle`, `tasks_idle`, `training_idle` | 실행 차단 정책, 지연 해소, 재생·복구 Job과 Airflow·학습 유휴를 확인한 불리언. 중지된 관련 Job은 아래 재개 차단 증빙을 함께 확인한다. |
 | `image_available`, `state_verified` | 기존 digest 재기동 가능성과 Redis 상태·복구 원본 보존을 확인한 불리언 |
 
 기존 관리 절차에서 독립적으로 검토한 `CD_REDIS_LEGACY_SHA256`과 `CD_STREAM_RUN_ID`가 필요하다. 확인되지 않은 실제 값은 등록하지 않는다. 증빙 파일은 위 필드를 직접 검토한 결과다. 작업 종료, 재시작, 잠금 변경 또는 근거 만료 시 다시 수집한다.
 
+관련 Job이 중지된 경우에만 `--redis-resume-guard`에 두 목록을 전달한다. 목록은 별도 파일로 저장하지 않는다. 보호 대상이 없을 때는 이 인자를 생략할 수 있다. 재개 차단 증빙은 실행 ID, 기존 잠금 및 소비 위치 검사를 대체하지 않는다.
+
 ```bash
+# 관련 Job이 중지 상태인 경우에만 아래 읽기 전용 증빙을 같은 잠금 구간에서 수집한다.
+redis_resume_guard() {
+  jq -es 'if length != 2 then error("Incomplete resume evidence") else
+    {policies: .[0], pods: (.[1] | .items |= map({kind, metadata: (.metadata |
+      {namespace, ownerReferences, labels, deletionTimestamp}), status: {phase: .status.phase}}))} end' \
+    <(kubectl get validatingadmissionpolicy/team5-release-lock \
+        validatingadmissionpolicybinding/team5-release-lock \
+        validatingadmissionpolicy/team5-release-lock-redis \
+        validatingadmissionpolicybinding/team5-release-lock-redis -o json) \
+    <(kubectl -n default get pods -o json)
+}
 redis_guard() {
   apps | redis_review "$1" --redis-jobs <(kubectl -n default get jobs -o json) \
     --redis-lock <(kubectl -n default get configmap team5-release-lock -o json) \
     --redis-evidence "$proof" "${@:2}"
 }
-redis_guard redis-preflight
+redis_guard redis-preflight --redis-resume-guard <(redis_resume_guard)
 # 별도 승인한 최초 수동 동기화 이후, after 증빙까지 확보했을 때만 패치를 검토한다.
-redis_guard enable --repo <(repo_status)
+redis_guard enable --repo <(repo_status) --redis-resume-guard <(redis_resume_guard)
 ```
 
 `enable`은 동일한 두 시점의 기록과 검토한 main의 성공 이력, Synced / Healthy, 자동 동기화 OFF를 확인하고 검토용 패치만 출력한다. 최초 인수 중 실패하면 기존 실행본과 외부 ConfigMap을 보존하고 수동 검토한다. Kafka 오프셋 초기화, 그룹 변경과 Redis 데이터 복원은 수행하지 않는다.

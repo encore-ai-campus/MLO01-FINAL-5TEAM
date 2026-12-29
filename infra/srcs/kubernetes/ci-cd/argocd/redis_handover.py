@@ -5,11 +5,11 @@ import os
 import re
 import sys
 
+import job_guard
 import redis_transition
 import release
 import release_lock
 import runtime_code as code
-import stream_guard
 from runtime_code import require
 from stream_probe import fingerprint
 
@@ -260,7 +260,7 @@ def check_proof(snapshot, proof):
     validate_offsets(proof, snapshot)
 
 
-def preflight(snapshot, proof, jobs, lock):
+def preflight(snapshot, proof, jobs, lock, resume_guard=None):
     code.legacy_digest()
     require(fingerprint(os.environ.get('CD_STREAM_RUN_ID', '')) == snapshot['inputs']['run'],
             'missing or unreviewed Redis run')
@@ -272,10 +272,10 @@ def preflight(snapshot, proof, jobs, lock):
     for job in jobs['items']:
         require(job['kind'] == 'Job' and job['metadata'].get('namespace', 'default') == 'default',
                 'unexpected Job inventory')
-        if stream_guard.active([job]):
-            if job['spec'].get('suspend'):
-                raise ValueError('protected Job suspended; resume is not excluded')
-            raise ValueError('protected Job active')
+    blocked = job_guard.blocking(jobs, evidence=resume_guard)
+    if any(job['spec'].get('suspend') for job in blocked):
+        raise ValueError('protected Job suspended; drain or resume protection unverified')
+    require(not blocked, 'protected Job active')
 
 
 def activation(snapshot, evidence, app):
