@@ -114,6 +114,11 @@
 | 하이브리드 #432 | [ansible/roles/hybrid_training/tasks/main.yml](../../srcs/ansible/roles/hybrid_training/tasks/main.yml) | [main.yml 안내](ansible/roles/hybrid_training/tasks/main.yml.md) |
 | AWS #432 | [cloud-frontend.yml](../../srcs/ansible/playbooks/cloud-frontend.yml) | [cloud-frontend.yml 안내](ansible/playbooks/cloud-frontend.yml.md) |
 | AWS #432 | [cloud-inventory.yml](../../srcs/ansible/playbooks/cloud-inventory.yml) | [cloud-inventory.yml 안내](ansible/playbooks/cloud-inventory.yml.md) |
+| AWS #432 | [ansible/playbooks/cloud-postgresql-apps.yml](../../srcs/ansible/playbooks/cloud-postgresql-apps.yml) | [cloud-postgresql-apps.yml 안내](ansible/playbooks/cloud-postgresql-apps.yml.md) |
+| AWS #432 | [ansible/roles/cloud_postgresql_apps/files/bootstrap.py](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py) | [bootstrap.py 안내](ansible/roles/cloud_postgresql_apps/files/bootstrap.py.md) |
+| AWS #432 | [ansible/roles/cloud_postgresql_apps/tasks/main.yml](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_postgresql_apps/tasks/main.yml.md) |
+| AWS #432 | [ansible/roles/cloud_postgresql_apps/tasks/package.yml](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml) | [package.yml 안내](ansible/roles/cloud_postgresql_apps/tasks/package.yml.md) |
+| AWS #432 | [ansible/roles/cloud_postgresql_apps/vars/main.yml](../../srcs/ansible/roles/cloud_postgresql_apps/vars/main.yml) | [main.yml 안내](ansible/roles/cloud_postgresql_apps/vars/main.yml.md) |
 | AWS #432 | [ansible/playbooks/cloud-monitoring.yml](../../srcs/ansible/playbooks/cloud-monitoring.yml) | [cloud-monitoring.yml 안내](ansible/playbooks/cloud-monitoring.yml.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/render.py](../../srcs/ansible/roles/cloud_monitoring/files/render.py) | [render.py 안내](ansible/roles/cloud_monitoring/files/render.py.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/test_render.py](../../srcs/ansible/roles/cloud_monitoring/files/test_render.py) | [test_render.py 안내](ansible/roles/cloud_monitoring/files/test_render.py.md) |

@@ -1,0 +1,66 @@
+---
+- name: Reject mixed, incomplete or non-Terraform inputs before connecting
+  ansible.builtin.assert:
+    that:
+      - not ansible_limit | default('')
+      - not groups.get('onprem') and not groups.get('hybrid') and not groups.get('training')
+      - inventory_hostname in groups.cloud and expected_hostname == inventory_hostname
+      - ansible_user == 'ubuntu' and ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+      - ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z')
+      - ansible_host.split('.') | map('int') | max <= 255
+      - not ansible_check_mode
+      - app_ddl | length == 4 and 'catalog.name_embedding' in app_ddl[3]
+    fail_msg: Use the full cloud inventory and --tags contract for offline validation.
+  tags: always
+
+- name: Check Vault inputs for the seven login accounts
+  ansible.builtin.assert:
+    that:
+      - cloud_db_passwords is defined and cloud_db_passwords is mapping
+      - cloud_db_passwords.keys() | sort == app_logins | sort
+      - cloud_db_passwords.values() | select('string') | map('trim') | reject('equalto', '') | list | length == app_logins | length
+  no_log: true
+  when: "'verify' not in ansible_run_tags and 'preflight' not in ansible_run_tags"
+  tags: always
+
+- name: Check the three members and reject unmanaged databases or accounts
+  ansible.builtin.command:
+    argv: "{{ app_runner + ['inspect'] }}"
+    expand_argument_vars: false
+  register: app_member
+  changed_when: false
+  tags: [preflight, verify]
+
+- name: Require one primary and two streaming standbys from the same cluster
+  vars:
+    members: "{{ groups.postgresql | map('extract', hostvars, 'app_member') | map(attribute='stdout') | map('from_json') | list }}"
+  ansible.builtin.assert:
+    that:
+      - members | map(attribute='cluster') | unique | length == 1
+      - members | selectattr('primary') | list | length == 1
+      - members | selectattr('primary') | map(attribute='streaming') | list == [2]
+  tags: [preflight, verify]
+
+- ansible.builtin.import_tasks: package.yml
+
+- name: Create only missing managed resources on the current primary
+  ansible.builtin.command:
+    argv: "{{ app_runner + ['apply', (app_member.stdout | from_json).cluster] }}"
+    expand_argument_vars: false
+    stdin: "{{ {'passwords': cloud_db_passwords, 'ddl': app_ddl} | to_json }}"
+  no_log: true
+  register: app_created
+  changed_when: app_created.stdout == 'created'
+  when: (app_member.stdout | from_json).primary
+
+- name: Wait for replicated database owners, grants and vector execution on every member
+  ansible.builtin.command:
+    argv: "{{ app_runner + ['verify', (app_member.stdout | from_json).cluster] }}"
+    expand_argument_vars: false
+  register: app_verified
+  until: app_verified.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  tags: verify

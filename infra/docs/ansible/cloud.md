@@ -1,6 +1,6 @@
 # #432 AWS 서버 구축, 프론트 진입 경로와 서버 모니터링
 
-[VM 배포](onprem.md)는 기존 명령을 유지한다. 아래는 #430의 cloud 환경 전용이다. 1절의 DB·Kafka·단일 Redis·Kubernetes 기반이 준비되면 2절의 프론트와 4절의 모니터링을 독립적으로 설치할 수 있다. 앱 DB·Secret 발급, 백엔드와 데이터 파이프라인 배포는 포함하지 않는다.
+[VM 배포](onprem.md)는 기존 명령을 유지한다. 아래는 #430의 cloud 환경 전용이다. 1절의 기반 구축 후 5절의 PostgreSQL 앱 DB 준비와 4절의 모니터링을 독립적으로 실행한다. 2절의 프론트는 앱 DB와 백엔드 준비 후 배포한다. Kubernetes Secret 발급, 백엔드와 데이터 파이프라인 배포는 별도다.
 
 ## 1. 서버 준비
 
@@ -91,3 +91,35 @@ ansible-playbook "${MON[@]}" --tags verify
 Grafana와 Prometheus는 ClusterIP로만 노출한다. 클러스터에 접근 가능한 관리 PC에서 해당 cloud 컨텍스트를 확인한 뒤 `kubectl -n kube-system port-forward svc/grafana 3000:3000`을 실행하고 로컬 3000번 포트로 접속한다. AWS 카드에서 서버를 선택해 CPU·메모리·루트 디스크를 확인한다. CPU의 5분 평균은 기동 직후 표본이 부족할 수 있다.
 
 관리 PC에서 `python3 -B roles/cloud_monitoring/files/test_render.py`로 렌더링과 비정상 입력을 검사할 수 있다. 실제 AWS에서의 최종 확인은 위의 설치와 검증 명령으로 진행한다.
+
+## 5. 클라우드 PostgreSQL 앱 DB와 pgvector
+
+신규 AWS 환경에서 `cloud.yml`로 PostgreSQL 18과 Patroni를 구성한 뒤 [cloud-postgresql-apps.yml](../../srcs/ansible/playbooks/cloud-postgresql-apps.yml)을 별도로 실행한다. 기존 VM과 하이브리드의 실행 경로에는 연결하지 않았다. 운영 데이터, 시험 DB와 시험 계정은 이관하지 않는다.
+
+| DB | 소유자 | 준비 범위 |
+|---|---|---|
+| `team5_shop` | `team5_shop` (로그인 불가) | `public.vector` 0.8.7, rec·catalog·conversion 기본 테이블, rec_web 소유의 web 스키마 |
+| `airflow` | `airflow_svc` | 메타데이터용 빈 DB |
+| `mlflow` | `mlflow` | 모델 추적용 빈 DB |
+
+[권한 설계](../../../docs/DB_설계.md)와 VM 카탈로그에 맞춰 로그인 계정 7개를 분리한다. `rec_api`는 추천·상품 이력 조회와 전환 예측 기록, `rec_writer`는 추천 관계 적재, `rec_catalog_writer`는 상품 이력·검색 데이터 적재, `rec_web`은 웹 스키마 관리, `rec_pipeline_reader`는 전환 예측 조회에 사용한다. 나머지 두 계정은 위의 메타데이터 DB 소유자다. `rec_relation_loader`와 `rec_relation_reader`는 로그인 불가 역할이다. `trial279`, `mlflow279`, `t279_*`는 생성·수정 대상에서 제외한다.
+
+### 5.1. 실행
+
+1. 1절의 `INV`와 `ANSIBLE_CONFIG`를 설정한다. Git 외부의 Ansible Vault 암호화 파일에 `cloud_db_passwords` 매핑을 만든다. 키는 위의 로그인 계정 7개만 사용한다. 앱에 전달할 자격 증명과 일치시킨다. 기존 계정의 비밀번호는 재실행해도 변경되지 않는다.
+2. 아래 순서로 입력, 서버 상태, 적용 결과를 확인한다. `--limit`으로 일부 노드만 실행하지 않는다.
+
+~~~bash
+: "${VAULT:?앱 계정용 Ansible Vault 파일 경로 필요}"
+DB=(-i "$INV" playbooks/cloud-postgresql-apps.yml)
+ansible-playbook "${DB[@]}" --tags contract -e "@$VAULT" --ask-vault-pass
+ansible-playbook "${DB[@]}" --tags preflight
+ansible-playbook "${DB[@]}" -e "@$VAULT" --ask-vault-pass
+ansible-playbook "${DB[@]}" --tags verify
+~~~
+
+- `contract`는 관리 PC에서만 인벤토리·SQL 경로·입력 키를 검사한다. `preflight`는 각 DB의 로컬 소켓으로 클러스터 식별자와 주 서버 1대·복제본 2대의 스트리밍 상태를 확인하고 패키지 설치 계획을 점검한다.
+- [패키지 준비](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml)는 VM과 동일한 `postgresql-18-pgvector=0.8.7-1.pgdg24.04+1`을 사용한다. 이 빌드가 없거나 추가 설치·업그레이드·제거가 필요하면 중단한다. 서버 설정과 재시작은 다루지 않는다.
+- [초기화 코드](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py)는 Patroni의 Python과 psycopg2로 주 서버를 다시 확인하고 실행한다. 비밀번호는 표준 입력으로만 전달한다. 기존 DB나 역할에 이 도구의 관리 표시가 없으면 중단한다. DB 생성은 트랜잭션 밖에서 실행되므로 중단된 경우 소유자와 관리 표시를 확인한다. 기존 DB를 자동 삭제하거나 인수하지 않는다.
+- [추천](../../../ml/rec_model/sql/postgres.sql), [상품 이력](../../../data-pipeline/data08/catalog.sql), [구매 전환](../../../web/recommendation_api/sql/conversion_predictions.sql), [상품 검색](../../../data-pipeline/data08/init_product_search.sql) SQL을 최초 한 번 적용한다. 검색 테이블 두 개는 적재 계정에 조회·삽입만 허용한다. `verify`는 DB 3대에서 계정·소유자, 주요 권한과 벡터 연산을 확인한다.
+- Django·Airflow·MLflow 마이그레이션, 상품명·장바구니 등 추가 테이블과 제외 뷰의 권한, 데이터 적재, 앱에서의 실제 로그인은 해당 서비스 배포 단계에서 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.

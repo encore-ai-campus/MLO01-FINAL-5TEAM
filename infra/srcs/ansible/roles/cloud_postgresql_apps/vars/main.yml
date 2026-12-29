@@ -1,0 +1,19 @@
+---
+app_logins: [airflow_svc, mlflow, rec_api, rec_web, rec_writer, rec_catalog_writer, rec_pipeline_reader]
+app_vector_package: postgresql-18-pgvector
+app_vector_version: 0.8.7-1.pgdg24.04+1
+app_sql_root: "{{ playbook_dir }}/../../../.."
+app_ddl:
+  - "{{ lookup('ansible.builtin.file', app_sql_root + '/ml/rec_model/sql/postgres.sql') }}"
+  - "{{ lookup('ansible.builtin.file', app_sql_root + '/data-pipeline/data08/catalog.sql') }}"
+  - "{{ lookup('ansible.builtin.file', app_sql_root + '/web/recommendation_api/sql/conversion_predictions.sql') }}"
+  - "{{ lookup('ansible.builtin.file', app_sql_root + '/data-pipeline/data08/init_product_search.sql') }}"
+app_runner:
+  - /usr/sbin/runuser
+  - -u
+  - postgres
+  - --
+  - /opt/patroni-runtime/bin/python
+  - -I
+  - -c
+  - "{{ lookup('ansible.builtin.file', role_path + '/files/bootstrap.py') }}"

@@ -1,0 +1,46 @@
+---
+- name: Check the installed extension package on every member
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', "{{ app_vector_package }}"]
+    expand_argument_vars: false
+  register: app_vector
+  changed_when: false
+  failed_when: >-
+    app_vector.rc not in [0, 1] or
+    (app_vector.rc == 0 and app_vector.stdout != 'installed ' ~ app_vector_version) or
+    ('verify' in ansible_run_tags and app_vector.rc != 0)
+  tags: [preflight, verify]
+
+- name: Refuse dependency changes, server upgrades and removals before installing
+  ansible.builtin.command:
+    argv: [apt-get, --simulate, --no-install-recommends, --no-remove, install, "{{ app_vector_package }}={{ app_vector_version }}"]
+  environment:
+    LC_ALL: C
+  register: app_plan
+  changed_when: false
+  failed_when: >-
+    app_plan.rc != 0 or
+    app_plan.stdout_lines | select('match', '^(Inst|Remv) ') | list | length != 1 or
+    'Inst ' ~ app_vector_package ~ ' (' ~ app_vector_version ~ ' ' not in app_plan.stdout
+  when: app_vector.rc == 1
+  tags: preflight
+
+- name: Install only the pinned vector package without restarting PostgreSQL
+  ansible.builtin.apt:
+    name: "{{ app_vector_package }}={{ app_vector_version }}"
+    state: present
+    install_recommends: false
+    fail_on_autoremove: true
+    policy_rc_d: 101
+    auto_install_module_deps: false
+  environment:
+    NEEDRESTART_MODE: l
+  when: app_vector.rc == 1
+
+- name: Require vector support on all nodes before enabling the database extension
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, postgres, --, /usr/lib/postgresql/18/bin/psql, -XAt, -d, postgres, -c, "SELECT default_version FROM pg_available_extensions WHERE name='vector'"]
+  register: app_available
+  changed_when: false
+  failed_when: "app_available.rc != 0 or app_available.stdout != '0.8.7'"
+  tags: verify
