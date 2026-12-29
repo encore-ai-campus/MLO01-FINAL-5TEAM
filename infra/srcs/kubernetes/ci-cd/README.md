@@ -374,7 +374,13 @@ live_inputs() {
       return ;;
   esac
   if [ "$app" = redis-consumer ]; then
-    kubectl -n default get deployment "${targets[@]}" -o json
+    jq -es 'if length != 4 or (.[0:3] | any(.metadata.continue // "" | length > 0))
+            then error("Incomplete Redis inventory")
+            else {kind:"List",items:[.[0].items[],.[1].items[],.[2].items[],.[3]]} end' \
+      <(kubectl -n default get deployment "${targets[@]}" -o json) \
+      <(kubectl -n default get rs,pod -l 'app in (redis-consumer,redis-recovery-watcher)' -o json) \
+      <(kubectl -n default get hpa -o json) \
+      <(kubectl -n default get pvc delta-state -o json)
     return
   fi
   dep=$(kubectl -n default get deployment "${targets[@]}" -o json) || return 1
@@ -466,7 +472,7 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 기존 이미지의 `replay_policy.py`에는 새 `redis_kafka.py`가 사용하는 `redis_group_id`가 없다.
 ConfigMap만 새 코드로 교체하면 이 의존성이 누락된다. 반대로 이미지 태그만 변경하면 기존 마운트가 새 코드를 덮는다.
 
-1. [이미지 검사](dispatcher/smoke.sh)는 두 파일을 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
+1. [이미지 검사](dispatcher/smoke.sh)는 두 모듈과 stream.py, redis_recovery_ready.py를 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
 2. 기존 및 제안 GitOps 설정에서 각각 `apps/redis-consumer`를 렌더링한다. 제안은 컨슈머의 이미지와 코드 마운트·볼륨만 변경한다.
    다음 비교는 두 렌더링 결과 중 `redis-consumer` Deployment만 검사한다. 해시는 기존 마운트의 LF 기준 관측값이며
    이미지 주소는 CI에서 검증한 태그와 digest를 사용한다.
@@ -493,6 +499,62 @@ python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml propos
 - 교체 후 세 파드의 이미지와 `redis_kafka.py` 및 `replay_policy.py`를 CI 체크아웃과 비교한다.
   실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
   진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
+
+#### Redis 최초 인수와 실행 파일 보존 (#338, 11-103)
+
+첫 동기화 범위는 기존 두 Deployment의 인수다. `38d0e69`와 코드 마운트, 컨슈머 3개와 감시기 1개, 초기화 이미지, `delta-state` PVC를 유지한다. 컨슈머 코드를 이미지로 옮기는 승격은 이 단계와 분리한다. 운영에서 수집하는 원본은 보호된 환경에서만 다루고 명령 출력, 파드 정보, 실행 ID, 잠금 소유자와 오프셋을 Git 또는 채팅에 올리지 않는다.
+
+**1. 검토용 기준 수집**
+
+검토한 main의 전체 SHA와 위의 Bash 함수를 사용한다. 입력 파일은 읽기 권한을 제한한 임시 경로를 사용한다. 다음 예시는 조회와 로컬 비교만 수행한다. `redis_handover.py`는 공개 ConfigMap 네 개를 받아 키 값 원문 대신 UID와 해시를 출력한다. 실행 환경에서는 `envFrom`보다 명시적 설정의 우선순위가 높으므로 실행 ID를 두 ConfigMap 사이에 복사하지 않는다.
+
+```bash
+redis_inputs() {
+  kubectl -n default get configmap redis-consumer-run nov-full-20261212-run \
+    nov-full-redis-writes-e8a80e59a2 redis-saved-restart-211-3c0737ca8f39 -o json |
+    python -B "$(dirname "$tool")/redis_handover.py"
+}
+redis_review() {
+  python -B "$tool" "$1" --app redis-consumer --revision "$reviewed_sha" \
+    --live <(live_inputs redis-consumer) --rendered <(rendered redis-consumer) \
+    --redis-inputs <(redis_inputs) "${@:2}"
+}
+redis_review redis-baseline
+```
+
+기존 `compare`도 두 Deployment와 외부 파일 해시를 확인한다. `redis-baseline`은 두 불변 코드 ConfigMap, 실행 설정, 컨테이너·초기화 이미지 digest, Ready 상태와 소유 Deployment·ReplicaSet, 복구 감시기의 읽기 전용 볼륨 및 PVC를 함께 확인한다. `mode=review-only`는 승인·배포 성공 기록이 아니다. 대상 SHA나 파드가 바뀌면 기준을 다시 수집한다.
+
+**2. 최초 동기화 전후 증빙**
+
+동일 작업이 잠금을 확보한 상태에서 별도 수집한 `$proof` JSON을 검토한다. 전환 전 `before`, 전환 후 `after` 객체에 각각 다음 필드를 기록한다. 실제 관측 결과가 없으면 진행하지 않는다. `redis-preflight`는 Job 목록, 잠금 소유권 및 전달받은 증빙을 대조한다. 이 명령은 잠금이나 승인 획득, Kafka 조회와 배포를 직접 실행하지 않는다.
+
+| 필드 | 확인 방법 |
+|---|---|
+| `snapshot`, `application_uid`, `owner` | 그 시점의 `redis-baseline` 원문, Argo CD 앱 UID, pipeline·redis·airflow 잠금의 동일 작업 소유자 |
+| `files` | 파드 UID별 파일명과 LF 정규화 SHA-256. 각 컨슈머는 stream.py, redis_kafka.py, replay_policy.py, 감시기는 verify-saved-restart.py, partitioned_restart.py, redis_recovery_ready.py를 확인한다. `stream_probe.py`의 files 모드는 파일을 읽기만 한다. 기대 해시를 관측값으로 복사하지 않는다. |
+| `group`, `topic`, `group_stable` | 실제 Kafka 그룹과 토픽 이름의 UTF-8 SHA-256, STABLE 확인. 기존 실행 ID와 `-redis-group`을 결합한 그룹 및 명시한 REFINED_TOPIC과 대조한다. |
+| `partition_count`, `owners`, `positions` | 브로커의 전체 파티션 수, 컨슈머 파드 UID별 파티션 번호 문자열 배열, 파티션 번호 문자열별 정수 커밋 위치. 진행 중인 재할당·누락·중복 및 최초 인수 중 담당 파드나 커밋 위치 변경을 허용하지 않는다. |
+| `admission_verified`, `caught_up`, `replay_idle`, `recovery_idle`, `tasks_idle`, `training_idle` | 실행 차단 정책, 지연 해소, 재생·복구 Job과 Airflow·학습 유휴를 확인한 불리언. CREATE 잠금만으로는 중지된 Job의 재개가 차단되지 않아 관련 Job이 중지 상태여도 전환을 보류한다. |
+| `image_available`, `state_verified` | 기존 digest 재기동 가능성과 Redis 상태·복구 원본 보존을 확인한 불리언 |
+
+기존 관리 절차에서 독립적으로 검토한 `CD_REDIS_LEGACY_SHA256`과 `CD_STREAM_RUN_ID`가 필요하다. 확인되지 않은 실제 값은 등록하지 않는다. 증빙 파일은 위 필드를 직접 검토한 결과다. 작업 종료, 재시작, 잠금 변경 또는 근거 만료 시 다시 수집한다.
+
+```bash
+redis_guard() {
+  apps | redis_review "$1" --redis-jobs <(kubectl -n default get jobs -o json) \
+    --redis-lock <(kubectl -n default get configmap team5-release-lock -o json) \
+    --redis-evidence "$proof" "${@:2}"
+}
+redis_guard redis-preflight
+# 별도 승인한 최초 수동 동기화 이후, after 증빙까지 확보했을 때만 패치를 검토한다.
+redis_guard enable --repo <(repo_status)
+```
+
+`enable`은 동일한 두 시점의 기록과 검토한 main의 성공 이력, Synced / Healthy, 자동 동기화 OFF를 확인하고 검토용 패치만 출력한다. 최초 인수 중 실패하면 기존 실행본과 외부 ConfigMap을 보존하고 수동 검토한다. Kafka 오프셋 초기화, 그룹 변경과 Redis 데이터 복원은 수행하지 않는다.
+
+**3. 이후 새 이미지 승격**
+
+`CD_STREAM_ENABLED`와 실제 적용, Discord 승인, 기존 잠금과 `CD_RECOVERY_PAIRS` 조건은 그대로 적용한다. 이전 GitOps 기준으로 만든 후보는 현재 main에서 재검증한다. data06의 공용 대상 replay도 함께 검토한다. 컨슈머의 기존 코드 마운트만 제거하고 감시기 파일과 PVC는 유지한다. Jenkins는 CI에서 이미지 내 네 파일을 대조하고 GitOps 교체 전후와 복구 후에는 실행 중인 두 역할의 파일을 확인한다. 기존 이미지의 진입 파일과 정책은 `38d0e69` 소스 기준이고 redis_kafka.py는 운영 승인 해시가 필요하다. 호환성이 입증되지 않거나 그룹·소비 위치가 달라지면 기존 자동 복구 차단 정책을 유지한다.
 
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 

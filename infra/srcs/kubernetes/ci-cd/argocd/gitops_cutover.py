@@ -12,6 +12,7 @@ import yaml
 import external_refs
 import mlflow_handover
 import policy_checks
+import redis_handover
 import release
 import runtime_code
 import web_policy
@@ -828,8 +829,8 @@ def mlflow_proof(args):
     return json.loads(args.mlflow_evidence.read_bytes(), object_pairs_hook=release.unique)
 
 
-def manual_mlflow(app, revision):
-    target = registrations()['mlflow']
+def manual_app(app, revision, name):
+    target = registrations()[name]
     manual = deepcopy(target['spec'])
     del manual['syncPolicy']['automated']
     status = app['status']
@@ -840,18 +841,59 @@ def manual_mlflow(app, revision):
             or status.get('health', {}).get('status') != 'Healthy' or status.get('conditions')
             or set(blockers(app, target)) - {'not-clean'}
             or status.get('operationState', {}).get('phase') not in (None, 'Succeeded')):
-        raise ValueError('Review the manual MLflow Application and exact main revision')
+        raise ValueError('Review the manual Application and exact main revision')
 
 
 def review_mlflow(args, parser):
     current = inspect_mlflow(args, parser)
     if args.action == 'mlflow-preflight':
         apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
-        manual_mlflow(apps['mlflow'], current['revision'])
+        manual_app(apps['mlflow'], current['revision'], 'mlflow')
         mlflow_handover.proof_for(current, mlflow_proof(args)['before'])
         print('MLflow offline checks passed; no sync requested')
         return
     print(json.dumps(current, sort_keys=True))
+
+
+def redis_snapshot(args, parser):
+    if args.app != 'redis-consumer' or not all((args.live, args.rendered, args.redis_inputs)):
+        parser.error('Supply --app redis-consumer, --live, --rendered, --redis-inputs and --revision')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    issues = compare(args.app, live, rendered)
+    if issues:
+        raise ValueError('Review Redis baseline differences: ' + ', '.join(issues))
+    inputs = json.loads(args.redis_inputs.read_bytes(), object_pairs_hook=release.unique)
+    return redis_handover.snapshot(live['items'], rendered, inputs, args.revision)
+
+
+def review_redis(args, parser):
+    current = redis_snapshot(args, parser)
+    if args.action == 'redis-baseline':
+        print(json.dumps(current, sort_keys=True))
+        return
+    if not all((args.redis_jobs, args.redis_lock, args.redis_evidence)):
+        parser.error('Supply --redis-jobs, --redis-lock, --redis-evidence')
+    jobs, lock, proof = [json.loads(p.read_bytes(), object_pairs_hook=release.unique)
+                         for p in (args.redis_jobs, args.redis_lock, args.redis_evidence)]
+    if (lock['kind'] != 'ConfigMap' or lock['metadata']['name'] != redis_handover.release_lock.NAME
+            or lock['metadata']['namespace'] != 'default' or lock['metadata'].get('deletionTimestamp')):
+        raise ValueError('Invalid Redis release lock')
+    apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+    app = apps[args.app]
+    manual_app(app, args.revision, args.app)
+    if proof['before']['application_uid'] != app['metadata']['uid']:
+        raise ValueError('Unexpected Redis Application identity')
+    redis_handover.preflight(current, proof['before'], jobs, lock)
+    if args.action == 'redis-preflight':
+        print('Redis offline checks passed. No sync requested.')
+        return
+    if not args.repo:
+        parser.error('Supply the GitOps --repo status')
+    redis_handover.activation(current, proof, app)
+    result = operation('enable', registrations()[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
+    print(json.dumps(result, indent=2))
 
 
 def plan_operation(args, parser):
@@ -877,11 +919,17 @@ def plan_operation(args, parser):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'mlflow-baseline', 'mlflow-preflight', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images',
+                                           'mlflow-baseline', 'mlflow-preflight', 'redis-baseline',
+                                           'redis-preflight', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
     parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--redis-inputs', type=Path, help='Fingerprint output of redis_handover.py')
+    parser.add_argument('--redis-jobs', type=Path, help='Complete default Job inventory')
+    parser.add_argument('--redis-lock', type=Path, help='Current scoped release lock')
+    parser.add_argument('--redis-evidence', type=Path, help='Redis runtime and partition evidence')
     parser.add_argument('--mlflow-evidence', type=Path, help='MLflow readback and recovery evidence')
     parser.add_argument('--worker-evidence', type=Path, help='Worker identity and activity for activation')
     parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
@@ -900,6 +948,8 @@ def main():
         return
     if args.action in ('mlflow-baseline', 'mlflow-preflight'):
         return review_mlflow(args, parser)
+    if args.action in ('redis-baseline', 'redis-preflight') or (args.action == 'enable' and args.app == 'redis-consumer'):
+        return review_redis(args, parser)
     return plan_operation(args, parser)
 
 

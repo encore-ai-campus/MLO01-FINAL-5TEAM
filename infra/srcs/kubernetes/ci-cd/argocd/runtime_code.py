@@ -71,7 +71,7 @@ def redis_mode(pod):
         if legacy and m["mountPath"] == "/opt/data06/redis_kafka.py":
             continue
         require(path.is_absolute() and ".." not in path.parts and not any(
-            (PurePosixPath("/opt/data06") / key).is_relative_to(path) for key in ("redis_kafka.py", "replay_policy.py")),
+            (PurePosixPath("/opt/data06") / key).is_relative_to(path) for key in ("redis_kafka.py", "replay_policy.py", "stream.py")),
             "shadowed Redis module")
     if legacy:
         return "legacy"
@@ -108,6 +108,12 @@ def check_mount(dep, pod):
                      or m["mountPath"].startswith(p + "/") for p in paths)]
     require(len(mounts) == len(expected) and all(m in mounts for m in expected),
             dep + ": unexpected runtime code mount")
+    if dep == WATCHER:
+        recovery = PurePosixPath("/opt/data06/redis_recovery_ready.py")
+        for m in container["volumeMounts"]:
+            path = PurePosixPath(m["mountPath"])
+            require(path.is_absolute() and ".." not in path.parts and not recovery.is_relative_to(path)
+                    and not path.is_relative_to(recovery), "shadowed Redis recovery module")
     others = [c for c in pod["containers"] + pod.get("initContainers", []) if c is not container]
     require(not any(m["name"] == volume["name"] for c in others for m in c.get("volumeMounts", [])),
             dep + ": unexpected runtime code consumer")

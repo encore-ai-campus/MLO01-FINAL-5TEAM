@@ -89,7 +89,27 @@ def assignments(group, topic):
     return owners
 
 
+def redis_files(name):
+    """Read only the known files in one running container. Do not import the target code."""
+    if name == 'redis-consumer':
+        files = ('/opt/data06/stream.py', '/opt/data06/redis_kafka.py', '/opt/data06/replay_policy.py')
+    elif name == 'redis-recovery-watcher':
+        files = ('/opt/redis-recovery/verify-saved-restart.py', '/opt/redis-recovery/partitioned_restart.py',
+                 '/opt/data06/redis_recovery_ready.py')
+    else:
+        raise ValueError('unexpected Redis role')
+    return {Path(f).name: hashlib.sha256(Path(f).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+            for f in files}
+
+
 def main(app, mode=None):
+    if mode == 'files':
+        print(json.dumps(redis_files(app)))
+        return
+    print(json.dumps(stream_state(app, mode)))
+
+
+def stream_state(app, mode):
     run = app if app == 'feedback-bronze-1216' else os.environ['RUN_ID']
     if not re.fullmatch('[a-zA-Z0-9_][a-zA-Z0-9_.-]*', run):
         raise ValueError('invalid run')
@@ -121,7 +141,7 @@ def main(app, mode=None):
                                 'DATA06_DELTA_CACHE_RELEASE_BATCHES', 'DATA06_DELTA_EVENT_ID_PRUNING',
                                 'DATA06_DELTA_HISTORY_MAX_ROWS', 'DATA06_DELTA_RECENT_HISTORY_FILTER',
                                 'DATA06_DELTA_SCHEDULER_METRICS', 'DATA06_DELTA_STATIC_HISTORY_FILTER')}
-    print(json.dumps(result))
+    return result
 
 
 if __name__ == '__main__':
