@@ -14,7 +14,7 @@ ROOT = Path('/opt/data06')
 MODULES = (
     'delta_paths', 'checkpoint_paths', 'delta_contract', 'stream', 'refined',
     'spark_decision', 'feedback', 'feedback_storage', 'recover_redis', 'bootstrap_redis',
-    'redis_kafka', 'redis_recovery_ready', 'session_feature_tables', 'migrate_session_feature',
+    'redis_kafka', 'live_recovery', 'redis_recovery_ready', 'session_feature_tables', 'migrate_session_feature',
     'reco.replay_parquet', 'reco.replay_status', 'reco.replay_boundaries',
     'reco.replay_resume', 'reco.replay_control', 'libs.features.redis_purchase_inputs',
 )
@@ -51,6 +51,22 @@ exec "$IMAGE_TEST_PYTHON" "$@"
                 'bounded_window': True, 'actual_producer_started': False}
 
 
+def check_entrypoints():
+    expected = {
+        'stream': ('spark_session',),
+        'refined': ('main', 'decision_worker', 'spark_decision_worker'),
+        'spark_decision': ('decisions',),
+        'redis_kafka': ('consume',),
+        'live_recovery': ('restore_state', 'ordered_records'),
+    }
+    for name, functions in expected.items():
+        module = importlib.import_module(name)
+        for function in functions:
+            if not callable(getattr(module, function, None)):
+                raise RuntimeError(f'Missing image entry point: {name}.{function}')
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--spark-delta', action='store_true')
@@ -60,6 +76,7 @@ def main():
     for module in MODULES:
         imported = importlib.import_module(module)
         result['imports'].append(module)
+    result['entrypoints'] = check_entrypoints()
     for name, expected in EXPECTED.items():
         actual = importlib.metadata.version(name)
         assert actual == expected, (name, actual, expected)
