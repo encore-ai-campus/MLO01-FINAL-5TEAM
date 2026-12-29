@@ -8,7 +8,7 @@
 |---|---|---|
 | network | 서울 A의 Public·Private /24 각 하나, IGW, NAT Gateway 1개, EIP, S3 Gateway Endpoint, SSH 보안 그룹 | 다른 컴퓨팅 환경을 먼저 정리한다. |
 | bastion | 공인 IPv4를 쓰는 관리자용 t3a.micro 1대 | SSH 경유만 중단된다. 재생성 시 주소가 바뀐다. |
-| cloud | 아래 서비스용 11대, CloudFront, 단일 AZ Internal NLB, 워커 대상 그룹, 선택형 데이터 버킷 참조 | 서비스와 EC2 루트 디스크가 삭제된다. 별도 S3는 유지한다. |
+| cloud | 아래 서비스용 11대, CloudFront, 단일 AZ Internal NLB, 워커 대상 그룹, 선택형 데이터 버킷 참조 | 기본 종료 시 EBS와 별도 S3를 유지한다. |
 | oidc | 전용 CloudFront, OAC 및 [공개 경로](oidc.md) | 상시 유지 |
 | identity | IAM OIDC Provider와 [서비스별 IAM](identity.md) | 시험 종료 후에도 유지 |
 | hybrid | 재학습 m5a.xlarge 1대, 선택적으로 기존 TGW 대상 경로 | 공통 네트워크를 유지한다. 선택한 경로는 공용 Private 라우팅 테이블에 적용되므로 다른 서비스가 이에 의존하지 않도록 한다. |
@@ -27,7 +27,7 @@
 | kafka-01~03 | 3 | m5a.large | 50 GiB |
 | bastion | 1 | t3a.micro | 30 GiB |
 
-[비용 산식 18행](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=831384156&range=A6:F27)의 565 GiB는 프라이빗 루트 530 + 배스천 30 + Prometheus PVC 5다. 워커 4대의 30 → 50 GiB 증설분 80 GiB가 포함됐다. 데이터 서버도 OS 포함 각각 50 GiB이며 별도 데이터 디스크는 없다. 암호화된 루트 gp3는 인스턴스 종료 시 삭제된다. PVC는 [클라우드용 StorageClass](../../srcs/kubernetes/overlays/cloud/prometheus-storage.yaml)를 통해 첫 소비자 배치 시 생성된다. [준비·삭제 절차](README.md)를 따른다.
+[비용 산식 18행](https://docs.google.com/spreadsheets/d/1qHicv-M3oH7cJn0Tev_z8NAXzktu6CqA21uHO8P8sVY/edit#gid=831384156&range=A6:F27)의 565 GiB는 프라이빗 루트 530 + 배스천 30 + Prometheus PVC 5다. Grafana PVC 1 GiB를 추가하면 총 566 GiB다. 워커 4대의 30 → 50 GiB 증설분 80 GiB가 포함됐다. 데이터 서버도 OS 포함 각각 50 GiB이며 별도 데이터 디스크는 없다. 암호화된 루트 gp3는 기본 종료 후에도 남는다. PVC는 [클라우드용 StorageClass](../../srcs/kubernetes/overlays/cloud/prometheus-storage.yaml)를 통해 첫 소비자 배치 시 생성된다. [준비·삭제 절차](README.md)를 따른다.
 
 PG01은 Redis 동거 호스트이며 Patroni 승격으로 주 서버가 바뀔 수 있다. PG01은 16 GiB, 복제본은 각 2 GiB에 Standard 크레딧을 사용한다. 배포 전 백업·승격 중 메모리와 CPU 크레딧을 점검한다. `TF_VAR_sizes`로 [크기 맵 전체](../../srcs/terraform/environments/cloud/inputs.tf)를 교체하면 견적도 수정한다.
 
@@ -55,7 +55,7 @@ PG01은 Redis 동거 호스트이며 Patroni 승격으로 주 서버가 바뀔 �
 
 | 가정 | 70시간 (낮음~높음) | 105시간 (낮음~높음) |
 |---|---:|---:|
-| **기본 · EBS 포함 시험 시간만 유지** | $133.81~161.31 | $199.92~233.18 |
+| **견적 기준 · EBS까지 시험 직후 별도 삭제** | $133.81~161.31 | $199.92~233.18 |
 | 기본에서 배스천과 그 루트 제외 | $132.24~159.73 | $197.56~230.81 |
 | 비교 · EBS만 한 달 유지 | $185.06~212.55 | $248.45~281.70 |
 | 비교 · EC2만 중지하고 EBS·NAT·EIP·NLB 730시간 유지 | $247.86~275.35 | $307.91~341.17 |

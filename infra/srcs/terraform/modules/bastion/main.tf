@@ -23,7 +23,7 @@ resource "aws_instance" "this" {
     volume_type           = "gp3"
     volume_size           = var.root_gib
     encrypted             = true
-    delete_on_termination = true
+    delete_on_termination = false
   }
   metadata_options {
     http_endpoint = "enabled"
