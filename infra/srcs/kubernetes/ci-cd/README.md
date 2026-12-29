@@ -113,18 +113,20 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 
 ### GitOps 전환 중 자동 배포 범위
 
-`CD_GITOPS_ENABLED=true`이면 [배포 정책](argocd/deployment_policy.py)의 `CUTOVER_APPS`로 대상 앱을 제한한다. 앱 정의 파일이 존재해도 전환 목록에 없으면 자동 배포하지 않는다. CI는 모든 변경 대상의 검사, 게시, 후보 원본과 성공 기록을 유지한다.
+`CD_GITOPS_ENABLED=true`일 때 Jenkins CI와 CD에 동일한 `CD_GITOPS_IMAGE_APPS`를 설정한다. 쉼표로 구분한 **전체 허용 목록**으로 기본 목록을 대체한다. 예를 들어 `frontend,backend,cart-worker`는 세 앱만 선택한다. 미지정 시 기본 목록은 frontend, backend, feedback-bronze-1216이다. 빈 값, 중복, 미등록 이름, 와일드카드는 오류로 처리한다. CI 검사·게시 기록은 유지한다.
 
-| 서비스 | 배포 조건 |
+| 허용할 수 있는 앱 이름 | 배포 조건 |
 |---|---|
-| frontend, backend | 승인, 잠금, 복구와 운영 상태 검사를 통과한 이미지 |
-| cloudflared | 별도 설정 변경 잡의 승인 및 터널·복구 조건 충족 |
-| feedback-bronze-1216 | `CD_STREAM_ENABLED=true`와 스트리밍 보호 조건 충족 시에만 이미지 반영 |
-| 나머지 앱 | 전환 전까지 CI 기록만 유지. 설정 변경은 읽기 전용 검토 가능 |
+| frontend, backend | 롤링 교체, 가용 파드, 설정 충돌과 여유 자원 검사 |
+| cart-worker, conversion-request-worker | 단일 파드, Recreate, 종료 유예와 처리 완료 응답 확인 |
+| airflow | 공용 본체·승인된 DAG·ML 학습 이미지(airflow-worker-release)를 함께 보호. 실행 및 재학습 상태 확인 |
+| airflow-task-release, replay, day-close | 다음 실행 템플릿만 변경. 기존 작업·입력 및 외부 설정 검사 |
+| mlflow | 실험 기록 작업이 끝날 때까지 대기 |
+| redis-consumer, spark-nov-full, delta, feedback-bronze-1216 | 별도 CD_STREAM_ENABLED=true 및 서비스별 실행·체크포인트 보호 조건 필수. 정지된 드라이버는 자동 기동하지 않는다. |
 
-예를 들어 `web` 이미지는 `frontend`와 `cart-worker` 모두에 대해 CI 성공을 기록한다. CD는 전체 후보의 소비자 목록과 digest를 검증하고, 미전환 워커에 `hold-cutover`를 표시한다. 승인 요청, 잠금, GitOps 쓰기 및 CD 성공 기록에는 프론트만 들어간다. 허용 대상이 전혀 없으면 CI는 CD를 호출하지 않는다.
+Cloudflare와 Spark Operator는 이미지 자동 배포에서 제외한다. 기존 별도 승인 설정 변경 잡의 범위는 확대하지 않는다. `CD_BACKEND_ONLY_REVISION`을 지정하면 허용 목록에 backend가 있어야 하며 해당 커밋의 backend만 선택한다. ML 학습 이미지 별칭은 직접 등록하지 않는다. `airflow`를 허용하면 공용 학습 이미지도 대상이 된다.
 
-서비스를 추가할 때는 GitOps main 전환, 실제 앱의 동기화와 복구 근거를 확인하고 목록을 갱신한다. 범위 변경 시 기존 승인 재사용을 막고 이전 대기 후보와 CI 기록을 다시 판정한다. 자동 배포 플래그와 서비스별 보호 조건은 별도로 유지한다.
+대상 추가 전 GitOps main 전환, 실제 앱 동기화, 최초 성공 기록과 복구 근거를 확인한다. CI·CD의 허용 목록, 백엔드 전용 커밋, 스트리밍 활성화 여부는 `dispatcher/preflight.py`에서 대조한다. 유효 대상이 바뀌면 대기 후보의 기존 승인을 재사용하지 않는다. 승인·잠금·실행 상태·복구 사전 검사는 그대로 유지한다. 공유 이미지의 소비자 중 제외된 앱은 승인 요청과 CD 성공 기록에 넣지 않는다.
 
 ### 서비스별 마지막 성공 버전
 
@@ -147,6 +149,8 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 4. 검토한 보고서의 `sha256` 값을 같은 파라미터로 직접 입력하면 다시 조회한다. 결과가 같을 때만 CD PVC에 최초 기록을 작성한다. 이후 일반 배포가 해당 서비스 기록을 갱신한다. `baseline`에는 GitOps 커밋, CI 빌드 번호와 앱 UID를 보존하며 최상위 서비스 빌드 번호는 CD 잡 기준이다. 초기화 경로는 동기화, 파드 내부 명령, Discord 발송, Git 쓰기를 하지 않는다.
 
 #### 프론트·백엔드 운영 이미지 인수
+
+첫 자동 배포를 백엔드로 한정할 때는 Jenkins에서 CI와 CD에 같은 `CD_BACKEND_ONLY_REVISION`을 지정한다. 값은 검토한 최신 dev의 40자리 커밋 SHA다. GitOps 이미지 배포에만 적용되며 해당 커밋의 API 이미지 전체가 대상이다. 다른 서비스는 CI 게시 기록을 유지한다. 새 dev 커밋이 들어오면 범위를 다시 검토한다. 제한을 해제하면 미배포 프론트도 재검사될 수 있으므로 대기 후보와 최초 등록 내역을 먼저 확인한다. 기존 승인과 복구 검사는 그대로 적용한다.
 
 두 서비스의 운영 이미지가 최근 CI 게시본과 다르면 기존 1단계 조건에서 관리자만 `BASELINE_CD=web-preview`를 실행한다. 두 앱이 모두 보호된 GitOps main에서 `Synced / Healthy`이고, 렌더링한 이미지가 Deployment 및 모든 활성 파드의 컨테이너·초기화 컨테이너와 일치해야 한다. 이미지 태그의 짧은 커밋을 유일한 전체 커밋으로 확인하고 dev 이력과 대조한다. 확인할 수 없는 이미지, 미게시 상태, 분기된 이력 또는 같은 커밋의 다른 digest가 있으면 둘 다 기록하지 않는다.
 

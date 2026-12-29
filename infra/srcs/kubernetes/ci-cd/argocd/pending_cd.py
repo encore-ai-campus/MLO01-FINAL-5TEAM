@@ -41,6 +41,8 @@ def settings():
     if os.getenv('CD_GITOPS_ENABLED') == 'true':
         values['CD_GITOPS_ENABLED'] = 'true'
         values['cutover_targets'] = sorted(allowed_targets())
+        if pin := deployment_policy.backend_revision():
+            values['backend_revision'] = pin
         if 'CD_REDIS_LEGACY_SHA256' in os.environ:
             values['CD_REDIS_LEGACY_SHA256'] = os.environ['CD_REDIS_LEGACY_SHA256']
         if 'CD_JOB_EVIDENCE' in os.environ:
@@ -121,7 +123,8 @@ def intents(candidate):
 def eligible(candidate):
     if ('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true'):
         raise ValueError('CI and CD GitOps modes differ')
-    return any(intents(candidate))
+    pin = deployment_policy.backend_revision()
+    return (not pin or pin == candidate['commit']) and any(intents(candidate))
 
 
 def required(record):
@@ -163,7 +166,7 @@ def make_record(candidate_text, source_build, now):
 
 def request_rebuild(path, out, record, head, now):
     images, manifests = required(record)
-    if not images and not manifests:
+    if (not images and not manifests) or deployment_policy.backend_revision() not in (None, head):
         return 3
     payload = request(images, manifests, head)
     for seed in (record['candidate'], record.get('seed')):
@@ -195,6 +198,9 @@ def collect_missing(root, out, now):
     mounts = Path('/proc/self/mountinfo').read_text().splitlines()
     if not any(line.split()[4] == str(CI_ROOT) and 'ro' in line.split()[5].split(',') for line in mounts):
         raise ValueError('Missing read-only CI success volume')
+    pin = deployment_policy.backend_revision()
+    if pin and pin != revision():
+        return 3
     allowed = allowed_targets()
     excluded = deployment_policy.RULES.keys() - allowed
     payload = success.undeployed(CI_ROOT, root, revision(), excluded)
@@ -216,6 +222,11 @@ def collect_missing(root, out, now):
     return 4
 
 
+def outside_backend_revision(candidate):
+    pin = deployment_policy.backend_revision()
+    return pin is not None and (not eligible(candidate) or revision() != pin)
+
+
 def take(root, out, now):
     path = root / PENDING
     if not path.exists():
@@ -227,8 +238,8 @@ def take(root, out, now):
             return request_rebuild(path, out, record, dev(), now)
         print('Pending CD needs review before another attempt.')
         return 3
-    if not any(required(record)):
-        print('Pending CD retained until service handover.')
+    if not any(required(record)) or outside_backend_revision(candidate):
+        print('Pending CD retained outside current release scope.')
         return 3
     head = dev()
     if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')

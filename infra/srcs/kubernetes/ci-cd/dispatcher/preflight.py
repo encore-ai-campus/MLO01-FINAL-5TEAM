@@ -80,6 +80,23 @@ def check_approval_settings(job, env, identities, digest, problems):
         problems.append(job + '.CD_ARGOCD_REVIEWED_SHA256')
 
 
+def check_image_scope(data, problems):
+    scopes = []
+    for job in ('ci', 'cd'):
+        env = data.get(job, {})
+        try:
+            apps = release.deployment_policy.configured_apps(env.get('CD_GITOPS_IMAGE_APPS'))
+        except ValueError:
+            problems.append(job + '.CD_GITOPS_IMAGE_APPS')
+            continue
+        pin = env.get('CD_BACKEND_ONLY_REVISION')
+        if pin is not None and ('backend' not in apps or not re.fullmatch('[a-f0-9]{40}', str(pin))):
+            problems.append(job + '.CD_BACKEND_ONLY_REVISION')
+        scopes.append((apps, pin, env.get('CD_STREAM_ENABLED') == 'true'))
+    if len(scopes) == 2 and scopes[0] != scopes[1]:
+        problems.append('ci.cd.image_scope')
+
+
 def missing(data, digest, config=False):
     problems = []
     identities = set()
@@ -93,6 +110,7 @@ def missing(data, digest, config=False):
         problems.extend(missing_credentials(job, env))
         if job != 'ci':
             check_approval_settings(job, env, identities, digest, problems)
+    check_image_scope(data, problems)
     for check in ('ci_pvc', 'cd_pvc', 'argo_sources', 'source_guard', 'restricted_ssh', 'recovery_rbac'):
         if data.get(check) is not True:
             problems.append(check)
