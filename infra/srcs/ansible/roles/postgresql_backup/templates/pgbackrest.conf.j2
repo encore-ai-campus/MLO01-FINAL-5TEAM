@@ -2,9 +2,9 @@
 repo1-type=s3
 repo1-path=/postgresql
 {% if cloud_pg_validated | default(false) %}
-repo1-s3-endpoint=s3.ap-northeast-2.amazonaws.com
-repo1-s3-region=ap-northeast-2
-repo1-s3-bucket=team5-shop-cloud-pgbackrest
+repo1-s3-endpoint=s3.{{ cloud_pgbackrest_region }}.amazonaws.com
+repo1-s3-region={{ cloud_pgbackrest_region }}
+repo1-s3-bucket={{ cloud_pgbackrest_bucket }}
 repo1-s3-uri-style=host
 repo1-s3-key-type=auto
 repo1-retention-full=2

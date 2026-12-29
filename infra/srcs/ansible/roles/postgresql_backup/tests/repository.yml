@@ -1,0 +1,56 @@
+---
+# Run from infra/srcs/ansible with ansible-playbook -i localhost, roles/postgresql_backup/tests/repository.yml
+- name: Check the VM template and prepare three local PostgreSQL test hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Render the VM branch without any cloud inventory
+      vars:
+        postgresql_data_dir: /tmp/test-postgresql
+        postgresql_port: 5432
+        backup_s3_endpoint: https://storage.example.test:9443
+        backup_s3_bucket: example-vm
+        backup_s3_access_key: "{{ inventory_hostname }}"
+        backup_s3_secret_key: "{{ inventory_hostname }}"
+        config: "{{ lookup('ansible.builtin.template', playbook_dir + '/../templates/pgbackrest.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - "'repo1-s3-bucket=example-vm' in config"
+          - "'repo1-s3-endpoint=storage.example.test' in config"
+          - "'repo1-storage-port=9443' in config"
+          - "'repo1-s3-uri-style=path' in config"
+          - "'repo1-s3-key-type=auto' not in config"
+
+    - name: Use a different bucket from the deployed environment to catch fixed template values
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: [cloud, postgresql]
+        ansible_connection: local
+        cloud_pgbackrest_bucket: example-pgbackrest
+        cloud_pgbackrest_region: ap-northeast-2
+      loop: [postgresql-01, postgresql-02, postgresql-03]
+      changed_when: false
+
+- name: Check the cloud contract and rendered repository on every potential primary
+  hosts: postgresql
+  gather_facts: false
+  vars:
+    cloud_pg_validated: true
+    postgresql_backup_enabled: true
+    postgresql_data_dir: /tmp/test-postgresql
+    postgresql_port: 5432
+  tasks:
+    - ansible.builtin.import_tasks: ../tasks/cloud-contract.yml
+
+    - name: Require the selected bucket, regional endpoint and EC2 authentication
+      vars:
+        config: "{{ lookup('ansible.builtin.template', playbook_dir + '/../templates/pgbackrest.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - "'repo1-s3-bucket=example-pgbackrest' in config.splitlines()"
+          - "'repo1-s3-region=ap-northeast-2' in config.splitlines()"
+          - "'repo1-s3-endpoint=s3.ap-northeast-2.amazonaws.com' in config.splitlines()"
+          - "'repo1-s3-key-type=auto' in config"
+          - "'repo1-s3-key=' not in config and 'repo1-s3-key-secret=' not in config"
+          - "'repo1-retention-full=2' in config"
