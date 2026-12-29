@@ -34,7 +34,12 @@ spec:
         - name: published
           mountPath: /var/lib/team5-published
           readOnly: true
-      image: python:3.12-bookworm
+      # OpenSSH requires a passwd entry for the shared Jenkins UID.
+      image: mcr.microsoft.com/devcontainers/python:3.12-bookworm@sha256:810cf704128b9d4fa64dc14576335655340871e7a2c046bb08f7952549cb92c5
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
       command: ["cat"]
       tty: true
       workingDir: /home/jenkins/agent
