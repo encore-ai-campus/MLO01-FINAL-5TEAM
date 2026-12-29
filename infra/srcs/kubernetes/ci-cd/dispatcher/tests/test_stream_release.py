@@ -316,6 +316,60 @@ class RedisFleet(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read()
 
+    def node_owners(self):
+        for i, pod in enumerate(self.pods, 1):
+            pod['status']['hostIP'] = f'192.0.2.{i}'
+        # Reproduce the observed 2+2+2 assignment using documentation addresses.
+        self.state['positions'] = {str(i): i + 1 for i in range(6)}
+        self.state['owners'] = {'192.0.2.3': ['2', '5'], '192.0.2.1': ['0', '3'], '192.0.2.2': ['1', '4']}
+
+    def test_redis_node_addresses_verify_all_six_partitions(self):
+        self.node_owners()
+        result = self.read()
+        self.assertTrue(result['group_verified'])
+        self.assertEqual(result['positions'], self.state['positions'])
+        self.assertNotIn('owners', result)
+
+    def test_redis_each_address_can_identify_one_pod(self):
+        self.node_owners()
+        owners = self.state['owners']
+        owners[self.pods[0]['status']['podIP']] = owners.pop('192.0.2.1')
+        self.assertTrue(self.read()['group_verified'])
+
+    def test_redis_shared_node_needs_distinct_pod_addresses(self):
+        self.node_owners()
+        self.pods[1]['status']['hostIP'] = '192.0.2.1'
+        owners = self.state['owners']
+        owners[self.pods[1]['status']['podIP']] = owners.pop('192.0.2.2')
+        with self.assertRaises(ValueError):
+            self.read()
+        owners[self.pods[0]['status']['podIP']] = owners.pop('192.0.2.1')
+        self.assertTrue(self.read()['group_verified'])
+
+    def test_redis_cannot_count_one_pod_twice(self):
+        self.node_owners()
+        owners = self.state['owners']
+        owners[self.pods[0]['status']['podIP']] = owners.pop('192.0.2.2')
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_redis_node_match_rejects_unrelated_address(self):
+        self.node_owners()
+        with patch.dict(self.pods[1]['status'], hostIP='192.0.2.99'), self.assertRaises(ValueError):
+            self.read()
+
+    def test_redis_node_match_still_checks_assignments(self):
+        self.node_owners()
+        for bad in ([], ['0'], ['1', '5'], ['2', '5', '6']):
+            with patch.dict(self.state['owners'], {'192.0.2.3': bad}), self.assertRaises(ValueError):
+                self.read()
+
+    def test_redis_node_match_requires_three_distinct_pod_ips(self):
+        self.node_owners()
+        for bad in ('', self.pods[1]['status']['podIP']):
+            with patch.dict(self.pods[0]['status'], podIP=bad), self.assertRaises(ValueError):
+                self.read()
+
     def test_unsafe_members(self):
         with self.assertRaisesRegex(ValueError, 'drift'):
             self.read(drift=True)
