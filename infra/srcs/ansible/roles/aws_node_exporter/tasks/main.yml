@@ -1,18 +1,35 @@
 ---
+- name: Require an isolated AWS inventory and an inventory-derived listener
+  ansible.builtin.assert:
+    that:
+      - aws_node_exporter_endpoint is undefined and aws_node_exporter_config is undefined
+      - not groups.get('onprem')
+      - >-
+        (inventory_hostname in groups.get('hybrid', []) and not groups.get('cloud')) or
+        (inventory_hostname in groups.get('cloud', []) and not groups.get('hybrid'))
+      - >-
+        not groups.get('cloud') or
+        (ansible_host is string and
+         ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])') and
+         ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z') and
+         ansible_host.split('.') | map('int') | max <= 255)
+    fail_msg: Use a dedicated hybrid or private cloud inventory without exporter address overrides.
+
 - name: Check ownership of the AWS node exporter configuration
   ansible.builtin.stat:
     path: /etc/systemd/system/prometheus-node-exporter.service.d/90-aws-node-exporter.conf
     checksum_algorithm: sha256
   register: aws_node_exporter_dropin
 
-- name: Manage the loopback-only AWS node exporter
+- name: Manage the AWS node exporter on the selected host interface
   when: (aws_node_exporter_enabled | default(false) | bool) or aws_node_exporter_dropin.stat.exists
   vars:
+    aws_node_exporter_endpoint: "{{ ansible_host if inventory_hostname in groups.get('cloud', []) else '127.0.0.1' }}:9100"
     aws_node_exporter_config: |
       # Managed by Ansible role aws_node_exporter
       [Service]
       ExecStart=
-      ExecStart=/usr/bin/prometheus-node-exporter --web.listen-address=127.0.0.1:9100 --collector.disable-defaults --collector.cpu --collector.meminfo --collector.filesystem
+      ExecStart=/usr/bin/prometheus-node-exporter --web.listen-address={{ aws_node_exporter_endpoint }} --collector.disable-defaults --collector.cpu --collector.meminfo --collector.filesystem
   block:
     - name: Read the current exporter unit without changing it
       ansible.builtin.systemd_service:
@@ -32,7 +49,7 @@
              ['/lib/systemd/system/prometheus-node-exporter.service', '/usr/lib/systemd/system/prometheus-node-exporter.service'])
         fail_msg: The existing node exporter is not managed by this role or its configuration has changed.
 
-    - name: Stop only the managed exporter and retain its loopback restriction
+    - name: Stop only the managed exporter and retain its listener restriction
       ansible.builtin.systemd_service:
         name: prometheus-node-exporter.service
         enabled: false
@@ -41,7 +58,7 @@
         - not (aws_node_exporter_enabled | default(false) | bool)
         - aws_node_exporter_unit.status.LoadState != 'not-found'
 
-    - name: Enable host metrics for SSH forwarding
+    - name: Enable host metrics
       when: aws_node_exporter_enabled | default(false) | bool
       block:
         - name: Refuse an unmanaged installation even if its unit is not loaded
@@ -65,7 +82,7 @@
             aws_node_exporter_socket.rc != 0 or
             (aws_node_exporter_socket.stdout != '' and
              (aws_node_exporter_socket.stdout_lines | length != 1 or
-              '127.0.0.1:9100 ' not in aws_node_exporter_socket.stdout or
+              aws_node_exporter_endpoint not in aws_node_exporter_socket.stdout.split() or
               'pid=' ~ aws_node_exporter_unit.status.MainPID ~ ',' not in aws_node_exporter_socket.stdout))
 
         # Install the restriction before apt so even an interrupted run is safe on reboot.
@@ -75,7 +92,7 @@
             state: directory
             mode: "0755"
 
-        - name: Restrict the exporter to loopback and the dashboard collectors
+        - name: Restrict the exporter to the selected interface and dashboard collectors
           ansible.builtin.copy:
             dest: /etc/systemd/system/prometheus-node-exporter.service.d/90-aws-node-exporter.conf
             content: "{{ aws_node_exporter_config }}"
@@ -92,7 +109,7 @@
             cache_valid_time: 3600
           register: aws_node_exporter_package
 
-        - name: Start the managed exporter with the loopback override
+        - name: Start the managed exporter with the listener override
           ansible.builtin.systemd_service:
             name: prometheus-node-exporter.service
             daemon_reload: "{{ aws_node_exporter_override.changed or aws_node_exporter_package.changed }}"
@@ -102,7 +119,7 @@
 
         - name: Verify CPU, memory and root filesystem metrics
           ansible.builtin.uri:
-            url: http://127.0.0.1:9100/metrics
+            url: "http://{{ aws_node_exporter_endpoint }}/metrics"
             use_proxy: false
             use_netrc: false
             follow_redirects: none

@@ -227,6 +227,4 @@ Prometheus → 워커의 사설 IP:19101/targets, /metrics
 
 ### 6.3. 네이티브 클라우드 확장 범위
 
-공통 [수집 설정](../../srcs/ansible/roles/aws_prometheus/templates/aws-vm.yml.j2)은 하이브리드의 대상 검색 URL 또는 여러 서버의 `aws_monitoring_targets` 목록 중 하나를 받는다. 정적 목록은 서버별 `targets`와 `labels`에 `host`, `service`, `environment: cloud`를 사용한다. 향후 [cloud 인벤토리](../../srcs/ansible/playbooks/cloud-inventory.yml)의 11대를 한 번씩 등록할 수 있다. 단일 Redis와 PostgreSQL이 같은 서버인 경우 호스트를 중복 집계하지 않는다.
-
-현재 cloud 플레이북에서는 수집을 켜지 않는다. 클라우드용 Prometheus·Grafana 설치, 각 서버의 사설 수집 경로와 접근 제어, 인벤토리 연동은 네이티브 전환 시 적용한다. 별도 배스천과 서비스별 상세 지표는 이 호스트 목록에 포함되지 않는다.
+공통 [수집 설정](../../srcs/ansible/roles/aws_prometheus/templates/aws-vm.yml.j2)은 하이브리드의 대상 검색 URL 또는 여러 서버의 `aws_monitoring_targets` 목록 중 하나를 받는다. 하이브리드는 기존 VM과 루프백 터널을 유지한다. [네이티브 클라우드 전용 설치](cloud.md#4-네이티브-클라우드-서버-모니터링)는 별도의 클러스터에 Prometheus와 Grafana를 배포하고 11대의 사설 주소를 한 번씩 등록한다.

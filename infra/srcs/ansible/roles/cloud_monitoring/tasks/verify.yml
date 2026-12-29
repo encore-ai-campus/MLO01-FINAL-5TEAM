@@ -1,0 +1,66 @@
+---
+- name: Wait for both cloud monitoring deployments
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['rollout', 'status', 'deployment/' ~ item, '--timeout=300s'] }}"
+  loop: [prometheus, grafana]
+  changed_when: false
+
+- name: Confirm both monitoring claims are bound after scheduling the pods
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['wait', '--for=jsonpath={.status.phase}=Bound', 'pvc/prometheus-data', 'pvc/grafana-data', '--timeout=60s'] }}"
+  changed_when: false
+
+- name: Check the mounted Prometheus configuration
+  ansible.builtin.command:
+    argv: >-
+      {{ cloud_kube + ['exec', 'deploy/prometheus', '-c', 'prometheus', '--',
+                       '/bin/promtool', 'check', 'config', '/etc/prometheus/prometheus.yml'] }}
+  changed_when: false
+
+- name: Check Grafana database health through the cluster API
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['get', '--raw', '/api/v1/namespaces/kube-system/services/http:grafana:3000/proxy/api/health'] }}"
+  register: cloud_grafana
+  changed_when: false
+  retries: 6
+  delay: 5
+  until: cloud_grafana.rc == 0 and (cloud_grafana.stdout | from_json).database == 'ok'
+
+- name: Wait for all cloud nodes to report CPU, memory and root disk samples
+  vars:
+    api: /api/v1/namespaces/kube-system/services/http:prometheus:9090/proxy/api/v1/query
+    selector: 'job="aws-vm",environment="cloud"'
+    identity: (instance, host, service, environment)
+    # Keep incomplete or unexpected targets visible as zero instead of dropping them.
+    cloud_health_query: >-
+      min by {{ identity }} (
+        ((up{ {{ selector }} } == 1)
+          and on {{ identity }} node_cpu_seconds_total{ {{ selector }},mode="idle"}
+          and on {{ identity }} node_memory_MemTotal_bytes{ {{ selector }} }
+          and on {{ identity }} node_memory_MemAvailable_bytes{ {{ selector }} }
+          and on {{ identity }} node_filesystem_size_bytes{ {{ selector }},mountpoint="/"}
+          and on {{ identity }} node_filesystem_avail_bytes{ {{ selector }},mountpoint="/"})
+        or (up{job="aws-vm"} * 0)
+      )
+    samples: "{{ (cloud_samples.stdout | from_json).data.result }}"
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['get', '--raw', api ~ '?query=' ~ (cloud_health_query | urlencode)] }}"
+  register: cloud_samples
+  changed_when: false
+  retries: 18
+  delay: 5
+  until:
+    - cloud_samples.rc == 0
+    - samples | length == cloud_targets | length
+    - samples | map(attribute='value') | map('last') | unique | list == ['1']
+
+- name: Match each reported host, service and private endpoint with the inventory
+  vars:
+    metrics: "{{ (cloud_samples.stdout | from_json).data.result | map(attribute='metric') | list }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (item.labels | combine({'instance': item.targets | first})) in metrics
+  loop: "{{ cloud_targets }}"
+  loop_control:
+    label: "{{ item.labels.host }}"

@@ -1,0 +1,48 @@
+---
+- name: Require the full native inventory and the reviewed Terraform storage output
+  ansible.builtin.assert:
+    that:
+      - not ansible_limit | default('')
+      - not ansible_check_mode
+      - not groups.get('onprem') and not groups.get('hybrid') and not groups.get('training')
+      - cloud_prometheus_storage_file is defined and cloud_prometheus_storage_file is abs
+      - aws_monitoring_sd_url is not defined and aws_monitoring_targets is not defined
+      - aws_node_exporter_enabled is not defined
+      - cloud_targets is not defined and cloud_stack is not defined
+    fail_msg: Supply only the complete cloud inventory and cloud_prometheus_storage_file. Use --tags contract for an offline check.
+
+- name: Match each host to the Terraform inventory before opening SSH
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].ansible_user == 'ubuntu'
+      - hostvars[item].expected_hostname == item
+      - hostvars[item].ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - item not in groups.workers + groups.controlplane or hostvars[item].k8s_node_name == item
+  loop: "{{ groups.cloud }}"
+
+- name: Build the AWS dashboard labels from the unique cloud hosts
+  ansible.builtin.set_fact:
+    cloud_targets: "{{ cloud_targets | default([]) + [target] }}"
+  vars:
+    target:
+      targets: ["{{ hostvars[item].ansible_host }}:9100"]
+      labels:
+        host: "{{ item }}"
+        service: "{{ 'postgresql' if item in groups.postgresql else 'kafka' if item in groups.kafka else 'kubernetes-nodes' }}"
+        environment: cloud
+  loop: "{{ groups.cloud | sort }}"
+
+- name: Render only the cloud resources locally using the shared AWS scrape job
+  vars:
+    aws_monitoring_targets: "{{ cloud_targets }}"
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -B, "{{ role_path }}/files/render.py", "{{ cloud_prometheus_storage_file }}"]
+    stdin: "{{ lookup('ansible.builtin.template', role_path + '/../aws_prometheus/templates/aws-vm.yml.j2') }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  changed_when: false
+  register: cloud_render
+
+- name: Retain the validated manifest for the same control plane
+  ansible.builtin.set_fact:
+    cloud_stack: "{{ cloud_render.stdout | from_json }}"

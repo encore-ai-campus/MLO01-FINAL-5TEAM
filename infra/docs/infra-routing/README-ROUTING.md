@@ -114,6 +114,14 @@
 | 하이브리드 #432 | [ansible/roles/hybrid_training/tasks/main.yml](../../srcs/ansible/roles/hybrid_training/tasks/main.yml) | [main.yml 안내](ansible/roles/hybrid_training/tasks/main.yml.md) |
 | AWS #432 | [cloud-frontend.yml](../../srcs/ansible/playbooks/cloud-frontend.yml) | [cloud-frontend.yml 안내](ansible/playbooks/cloud-frontend.yml.md) |
 | AWS #432 | [cloud-inventory.yml](../../srcs/ansible/playbooks/cloud-inventory.yml) | [cloud-inventory.yml 안내](ansible/playbooks/cloud-inventory.yml.md) |
+| AWS #432 | [ansible/playbooks/cloud-monitoring.yml](../../srcs/ansible/playbooks/cloud-monitoring.yml) | [cloud-monitoring.yml 안내](ansible/playbooks/cloud-monitoring.yml.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/files/render.py](../../srcs/ansible/roles/cloud_monitoring/files/render.py) | [render.py 안내](ansible/roles/cloud_monitoring/files/render.py.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/files/test_render.py](../../srcs/ansible/roles/cloud_monitoring/files/test_render.py) | [test_render.py 안내](ansible/roles/cloud_monitoring/files/test_render.py.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/tasks/deploy.yml](../../srcs/ansible/roles/cloud_monitoring/tasks/deploy.yml) | [deploy.yml 안내](ansible/roles/cloud_monitoring/tasks/deploy.yml.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/tasks/preflight.yml](../../srcs/ansible/roles/cloud_monitoring/tasks/preflight.yml) | [preflight.yml 안내](ansible/roles/cloud_monitoring/tasks/preflight.yml.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/tasks/render.yml](../../srcs/ansible/roles/cloud_monitoring/tasks/render.yml) | [render.yml 안내](ansible/roles/cloud_monitoring/tasks/render.yml.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/tasks/verify.yml](../../srcs/ansible/roles/cloud_monitoring/tasks/verify.yml) | [verify.yml 안내](ansible/roles/cloud_monitoring/tasks/verify.yml.md) |
+| AWS #432 | [ansible/roles/cloud_monitoring/vars/main.yml](../../srcs/ansible/roles/cloud_monitoring/vars/main.yml) | [main.yml 안내](ansible/roles/cloud_monitoring/vars/main.yml.md) |
 | AWS #432 | [cloud.yml](../../srcs/ansible/playbooks/cloud.yml) | [cloud.yml 안내](ansible/playbooks/cloud.yml.md) |
 | AWS #432 | [deployment.yaml](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/deployment.yaml) | [deployment.yaml 안내](ansible/roles/cloud_frontend/files/frontend-envoy/deployment.yaml.md) |
 | AWS #432 | [envoy.yaml](../../srcs/ansible/roles/cloud_frontend/files/frontend-envoy/envoy.yaml) | [envoy.yaml 안내](ansible/roles/cloud_frontend/files/frontend-envoy/envoy.yaml.md) |
