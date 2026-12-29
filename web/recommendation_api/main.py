@@ -447,7 +447,7 @@ async def _recommend(request):
                     raise HTTPException(422, 'Detail product context required')
                 if bundle is None:
                     return _fallback(request, FallbackReason.BUNDLE_UNAVAILABLE)
-                with state.rank_executor.admission():
+                async with state.rank_executor.detail_slot():
                     return await _while_connected(request, recommend_detail(
                         request, bundle, payload,
                     ))

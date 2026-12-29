@@ -1,6 +1,8 @@
 """Read the current product's relation neighbors without waiting for a session event."""
 
+from collections import OrderedDict
 import json
+from time import monotonic
 from datetime import timedelta
 from math import isfinite
 
@@ -49,6 +51,26 @@ async def _purchases(store, payload, at):
 
 async def _catalog(request, product_ids, at):
     state = request.app.state
+    cache = getattr(state, '_detail_catalog', None)
+    if cache is None:
+        cache = state._detail_catalog = OrderedDict()
+    key = tuple(sorted(product_ids))
+    now = monotonic()
+    entry = cache.get(key)
+    if entry is not None:
+        expires, start, stop, rows = entry
+        if now < expires and start <= at and (stop is None or at < stop):
+            cache.move_to_end(key)
+            return {pid: dict(row) for pid, row in rows.items()}
+    rows, stop = await _catalog_window(state, key, at)
+    cache[key] = (now + 5, at, stop, rows)
+    cache.move_to_end(key)
+    if len(cache) > 128:
+        cache.popitem(last=False)
+    return {pid: dict(row) for pid, row in rows.items()}
+
+
+async def _catalog_window(state, product_ids, at):
     reader = getattr(state, 'read_candidate_inputs', None) or CandidateInputs()
     async with state.relation_pool.connection() as conn, conn.transaction(), conn.cursor() as cursor:
         await cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
@@ -64,13 +86,24 @@ async def _catalog(request, product_ids, at):
                 LIMIT 1
             ) AS h
         """, (list(product_ids), at))
-        return {
+        rows = {
             pid: {'item_id': str(pid), 'category_code': code,
                   'category_id': str(category) if category is not None else None,
                   'category': code or (str(category) if category is not None else 'unknown'),
                   'brand': brand, 'price': float(price) if price is not None and isfinite(price) else None}
             for pid, code, category, brand, price in await cursor.fetchall()
         }
+        # Include absent candidates' first observation in the same read snapshot.
+        await cursor.execute(f"""
+            SELECT min(h.next_at)
+            FROM unnest(%s::bigint[]) AS p(id)
+            CROSS JOIN LATERAL (
+                SELECT {observed} AS next_at FROM catalog.product_history
+                WHERE product_id = p.id AND {observed} > %s
+                ORDER BY {observed} LIMIT 1
+            ) AS h
+        """, (list(product_ids), at))
+        return rows, (await cursor.fetchone())[0]
 
 
 async def recommend_detail(request, bundle, payload):
