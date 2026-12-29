@@ -335,7 +335,19 @@ class CatalogTests(unittest.TestCase):
             publish.assert_not_called()
 
     def test_new_ranker_imports_its_own_relation_and_can_roll_back(self):
-        self.refresh(0)
+        from ml.retraining import replay_baselines
+
+        pin = replay_baselines._pin
+
+        def guarded_pin(target, raw):
+            if not target.is_relative_to(self.root / "_ml"):
+                raise PermissionError("Read-only replay export: " + str(target))
+            pin(target, raw)
+
+        self.enterContext(patch.object(replay_baselines, "_pin", guarded_pin))
+        first = self.fixed_run(0)
+        initial = first[REC]["relations"]["r1"]["neighbors"]
+        self.assertEqual(Path(initial["path"]), self.root / "relations/r1/neighbors.json")
         self.ranker = b"next"
         self.rec("rec-2026.01.01-1", "r2")
         out = self.f.root / "run-00/rec_model/relations"
@@ -351,11 +363,34 @@ class CatalogTests(unittest.TestCase):
         self.pointer[REC][1]["relation"].update(relation_csv_sha256=hashes["item_neighbors.csv"], data_cutoff_at=TIMES[0])
         manifest = dict(retriever_version="r2", checksums=hashes)
         with patch("ml.retraining.recommendation_relations.checked_export", return_value=(folder, manifest)):
-            after = self.refresh(1)
-        self.assertEqual(after[REC]["relations"]["r2"]["neighbors"]["sha256"], hashes["neighbors.json"])
+            after = self.fixed_run(1)
+        ref = after[REC]["relations"]["r2"]["neighbors"]
+        self.assertEqual(ref["sha256"], hashes["neighbors.json"])
+        self.assertEqual(Path(ref["path"]), self.root / "_ml/relations/r2/neighbors.json")
+        self.assertFalse((self.root / "relations/r2").exists())
+        self.assertEqual(self.fixed_run(1), after)
         self.ranker = b"first"
         self.rec()
-        self.assertEqual(self.refresh(2)[REC]["current_bundle"]["retriever_version"], "r1")
+        third = self.fixed_run(2)[REC]
+        self.assertEqual(third["current_bundle"]["retriever_version"], "r1")
+        self.assertEqual(third["relations"]["r1"]["neighbors"], initial)
+        self.assertEqual(third["relations"]["r2"]["neighbors"], ref)
+
+    def test_relation_requires_one_pinned_source_even_if_bytes_match(self):
+        self.refresh(0)
+        body = self.catalog.read_catalog(self.root, "new", TIMES[0])
+        files = body["verified_hashes"]
+        original = "relations/r1/neighbors.json"
+        other = "_ml/" + original
+        self.f.add(other, (self.root / original).read_text(encoding="utf8"))
+        self.assertEqual(self.catalog._plan(body, "new", TIMES[0], self.live)[REC]
+                         ["relations"]["r1"]["neighbors"]["path"], str(self.root / original))
+        files[other] = files[original]
+        with self.assertRaisesRegex(ValueError, "relation"):
+            self.catalog._plan(body, "new", TIMES[0], self.live)
+        del files[original], files[other]
+        with self.assertRaises(ValueError):
+            self.catalog._plan(body, "new", TIMES[0], self.live)
 
     def test_changed_ranker_or_wrong_runtime_must_not_pass(self):
         self.ranker = b"different"

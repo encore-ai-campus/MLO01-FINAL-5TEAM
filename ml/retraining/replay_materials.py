@@ -73,12 +73,20 @@ class ReplayMaterials:
         return dict(export_sha256=hashes, training=item["training"], evaluation_snapshot=separate,
                     worker_inputs=worker, **self._models(current))
 
+    def _neighbors(self, version):
+        # Original exports are read-only. A new version is pinned by the ML writer.
+        relative = f"relations/{version}/neighbors.json"
+        names = [name for name in (relative, "_ml/" + relative) if name in self.files]
+        if len(names) != 1:
+            raise ValueError("Expected exactly one pinned relation for this version")
+        return self._ref(names[0])
+
     def _recommendation(self, item, hour, baseline):
         base = hour + "/recommendation/" + hour + "-"
         bundle = {k: baseline[k] for k in ("version", "retriever_version", "mode")}
         bundle["ranker"] = self._ref(baseline.get("folder", "baselines/recommendation") + "/ranker.txt")
         bundle["ready_at_utc"] = baseline["ready_at_utc"]
-        relations = {version: dict(neighbors=self._ref(f"relations/{version}/neighbors.json"), **timing)
+        relations = {version: dict(neighbors=self._neighbors(version), **timing)
                      for version, timing in item["relations"].items()}
         if bundle["retriever_version"] not in relations:
             raise ValueError("Missing current relation")
