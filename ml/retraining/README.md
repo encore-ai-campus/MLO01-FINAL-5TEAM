@@ -130,6 +130,36 @@ refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
 
 실제 호출에는 공용 재생 환경의 기존 Redis·저장소 연결, 모델 저장소와 서비스 조회 설정, 입력 원천 공급이 필요하다. 기존 워커 의존성을 사용하며 별도 패키지는 추가하지 않는다. 시연 전 첫 마감 단독 검사는 별도 격리 실행에서 수행한다. 이 함수는 시연 전 실행을 위해 일 배치 완료 검사를 생략하지 않는다.
 
+### 재생 자료 연결과 첫 마감 기록 검토
+
+[ReplayMaterials](replay_materials.py)는 기존 인계 폴더에서 마감에 맞는 파일을 선택하는 `plan_for` 구현이다. 공용 작업자가 확인한 원본 폴더, 그 폴더 기준의 상대 경로별 SHA-256 사전, 해당 재생의 확정 설정을 넘긴다. 검사할 파일에서 신뢰 기준 해시를 새로 계산하지 않는다.
+
+```python
+from ml.retraining.replay_materials import ReplayMaterials
+from ml.retraining.scheduled_replay import generate_demo_incoming
+
+plan_for = ReplayMaterials(export_root, verified_hashes, settings)
+refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
+```
+
+- `settings`의 `replay_run_id`는 신규 재생 ID다. `cutoffs`는 UTC 마감 문자열을 키로 한다. 각 항목은 해당 품질 감사의 `run_id`와 `audit_attempt`, 구매 `training`, 추천 `selection`·`validation_start_utc`·`interest_batches`·`candidate_relation_ready_at_utc`, 관계표 버전별 `relations` 준비 및 데이터 시각, 모델별 `publication`과 `baselines`를 담는다. 관계표 버전이 같아도 준비 시각은 마감별로 읽는다. 오프라인 가정은 `offline_assumption`으로 구분하고 실제 공개 시각으로 대체하지 않는다.
+- `baselines[model][bundle_sha256]`에 해당 서비스의 `version`과 `service_validation`을 둔다. 추천에는 `retriever_version`, `mode`, `ready_at_utc`가 필요하다. 구매 보정 파일이 있으면 `calibration`에 인계 폴더 기준 상대 경로를 명시한다. 모델 폴더를 바꿀 때는 `folder`에 해당 상대 경로를 지정한다. 서비스 전환 후 새 묶음의 증빙이 없으면 중단한다.
+- 마감별 `HH/purchase/`와 월말 `evaluation/`에서 각각 `snapshot/`의 원본 네 파일, `team_labels.parquet`, `confirmations.jsonl`을 사용한다. 월말 감사는 `evaluation/quality-audit.json`이다. 학습 감사는 기존 `load_audit`로 조회한다. 추천 입력은 `HH/recommendation/HH-events.parquet`, `HH/recommendation/HH-requests.review.jsonl`이다. 표본은 `sample/manifest.json`, 기준 모델은 `baselines/`, 관계표는 `relations/<version>/neighbors.json`에서 읽는다.
+- 워커 이미지의 `ML_TRAINING_GIT_COMMIT`을 신규 요청의 모델별 코드 버전에 고정한다. 기존 명세는 변경하지 않는다. 이 공급 함수는 원천 행동, 정답, 추천 요청, 품질 감사나 서비스 검증 자료를 만들지 않는다. 확정 자료와 설정을 전달하는 운영 경로, 공용 예약 처리는 호출 측에서 연결한다.
+
+첫 마감에 한해 공용 입력 검사를 통과한 `inputs/request.json`을 다음과 같이 검토한다. 호출 환경은 기존 ML 작업 이미지, 읽기 전용 원본 및 모델 저장소 조회 권한과 임시 저장 공간을 사용한다. 추가 패키지는 필요 없다.
+
+```python
+from ml.retraining.replay_review import review_first_cutoff
+
+review = review_first_cutoff(prepared_request, s3, schedule)
+```
+
+[첫 마감 검토 함수](replay_review.py)는 공용 일정과 요청을 대조하고 기존 품질 검사와 두 워커의 입력 선정을 임시 공간에서 재검증한다. 계산 시간이 들 수 있어 이전 형식의 마감 기록을 확인해야 할 때만 사용한다. 모델별 결과는 `review["models"]`에 있다.
+
+- `new`는 원 기록 없음, `scoped`는 재생별 형식, `review_required`는 이전 형식의 별도 승인 필요, `approved`는 승인 원문 일치다. 이미 해당 재생이 점유한 마감, 접근 거부, 승인 불일치는 중단한다.
+- 이전 형식에서 반환하는 `prepared`는 아래 기존 검토 도구에 넣는 전체 요청과 선정 결과다. 원본은 제한된 검수 공간에만 보관한다. `review_sha256`을 기존 도구의 미리보기와 대조한다. `ready`는 이전 마감 연결에 한정하며 학습 승인이나 자동 시작을 의미하지 않는다. 이 검토는 등록, 마감 점유, 승인 게시, 모델 변경을 수행하지 않는다.
+
 ### 정기 마감의 입력 파일 생성
 
 정기 호출자가 마감과 두 모델의 원천 자료를 확정한 뒤 [generate_incoming](scheduled_inputs.py)을 호출한다. 이 함수는 기존 `prepare_due`가 읽는 파일 두 개를 만든다. 기존 파일을 직접 준비하는 경로와 성능 하락 요청의 호출 방식은 유지한다. 모듈을 설치하는 것만으로 정기 호출이 시작되지는 않는다.
