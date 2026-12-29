@@ -42,6 +42,18 @@ class Preflight(unittest.TestCase):
             for key in pf.CREDENTIALS[job]:
                 self.assertIn("credentialsId: '" + key + "'", code)
 
+    def test_matching_image_scope(self):
+        ci_env = dict(CD_GITOPS_IMAGE_APPS='backend,airflow')
+        cd_env = dict(CD_GITOPS_IMAGE_APPS='airflow, backend')
+        data = dict(ci=ci_env, cd=cd_env)
+        self.assertNotIn('ci.cd.image_scope', pf.missing(data, 'a'*64))
+        for key, value in [('CD_GITOPS_IMAGE_APPS', 'backend'), ('CD_STREAM_ENABLED', 'true'),
+                           ('CD_BACKEND_ONLY_REVISION', 'a'*40)]:
+            changed = dict(data, cd={**cd_env, key: value})
+            self.assertIn('ci.cd.image_scope', pf.missing(changed, 'a'*64))
+        cd_env['CD_GITOPS_IMAGE_APPS'] = 'cloudflared'
+        self.assertIn('cd.CD_GITOPS_IMAGE_APPS', pf.missing(data, 'a'*64))
+
     def test_missing_review(self):
         self.assertIn('cd.CD_ARGOCD_REVIEWED_SHA256', pf.missing({}, 'a'*64))
         data = dict.fromkeys(('ci_pvc', 'cd_pvc', 'source_guard', 'restricted_ssh', 'recovery_rbac', 'argo_sources'), True)

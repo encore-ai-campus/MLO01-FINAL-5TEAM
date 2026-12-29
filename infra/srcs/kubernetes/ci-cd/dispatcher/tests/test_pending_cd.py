@@ -61,6 +61,85 @@ class PendingCD(unittest.TestCase):
         (out / 'plan.json').write_bytes((self.out / 'plan.json').read_bytes())
         return out
 
+    def test_backend_only_first_release_preserves_other_receipts(self):
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_BACKEND_ONLY_REVISION=SHA)
+        candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        published = pending.success.published(candidate)
+        self.assertEqual(pending.allowed_targets(), {'backend'})
+        self.assertEqual(pending.intents(candidate), ({'api': {'backend'}}, set()))
+        self.assertFalse(pending.eligible(dict(receipt('frontend'), gitops_revision='b'*40)))
+        plan = release.preview(release.build_plan(candidate, feedback=True, profile='spark-nov-full', streams=True))
+        self.assertEqual(pending.discord_approval.approval_fields(plan)[1], 'backend')
+        self.assertEqual(set(pending.success.deployed(candidate, plan, evidence(plan))), {'backend'})
+        self.assertEqual(pending.success.published(candidate), published)
+        plan['applications']['frontend']['action'] = 'sync'
+        with self.assertRaises(ValueError):
+            main.deployment_policy.targets(plan)
+
+    def test_backend_only_rejects_other_revisions_and_invalid_scope(self):
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_BACKEND_ONLY_REVISION=SHA)
+        candidate = dict(receipt('backend'), gitops_revision='b'*40)
+        original = pending.settings()
+        pending.os.environ['CD_BACKEND_ONLY_REVISION'] = 'f'*40
+        self.assertNotEqual(original, pending.settings())
+        self.assertFalse(pending.eligible(candidate))
+        with self.assertRaises(ValueError):
+            release.build_plan(candidate, feedback=True)
+        pending.os.environ['CD_BACKEND_ONLY_REVISION'] = 'invalid'
+        with self.assertRaises(ValueError):
+            pending.allowed_targets()
+
+    def test_image_scope_all_registered_except_tunnel(self):
+        from test_release import ci
+        apps = ci.APPLICATIONS - {'cloudflared'}
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_STREAM_ENABLED='true',
+                                  CD_GITOPS_IMAGE_APPS=','.join(sorted(apps)))
+        candidate = dict(receipt(feedback=True, manifests=['cloudflared']), gitops_revision='b'*40)
+        plan = release.build_plan(candidate, feedback=True, streams=True, profile='spark-nov-full')
+        selected, excluded = main.deployment_policy.targets(plan)
+        self.assertEqual(set(selected), apps | {'airflow-worker-release'})
+        self.assertEqual(pending.allowed_targets(), set(selected))
+        self.assertEqual(excluded['cloudflared'], 'hold-cutover')
+        self.assertEqual(excluded['spark'], 'inactive-profile')
+        self.assertNotIn('cloudflared', pending.discord_approval.approval_fields(plan)[1])
+        report = main.deployment_policy.evaluate(plan, {})
+        self.assertEqual(report['decision'], 'BLOCK')
+        for name, rule in selected.items():
+            if rule.required or rule.wait_for:
+                self.assertEqual(report['services'][name]['decision'], 'BLOCK', name)
+        plan['suspended_operator'] = {'spark-decision': {}}
+        with self.assertRaisesRegex(ValueError, 'Operator'):
+            main.deployment_policy.targets(plan)
+
+    def test_image_scope_restricts_shared_images_and_pending_approval(self):
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_GITOPS_IMAGE_APPS='cart-worker,replay')
+        candidate = dict(receipt('frontend', 'redis-consumer'), gitops_revision='b'*40)
+        settings = pending.settings()
+        self.assertEqual(pending.intents(candidate), ({'web': {'cart-worker'}, 'data06': {'replay'}}, set()))
+        plan = release.build_plan(candidate, feedback=True, profile='spark-nov-full')
+        self.assertEqual(set(main.deployment_policy.targets(plan)[0]), {'cart-worker', 'replay'})
+        pending.os.environ['CD_GITOPS_IMAGE_APPS'] = 'frontend,redis-consumer'
+        self.assertNotEqual(settings, pending.settings())
+        self.assertEqual(pending.allowed_targets(), {'frontend'})
+        with self.assertRaisesRegex(ValueError, 'handover'):
+            main.deployment_policy.targets(plan)
+        pending.os.environ['CD_STREAM_ENABLED'] = 'true'
+        self.assertEqual(pending.allowed_targets(), {'frontend', 'redis-consumer'})
+
+    def test_image_scope_rejects_unknown_and_honors_pin(self):
+        pending.os.environ.update(CD_GITOPS_ENABLED='true')
+        self.assertNotIn('cloudflared', pending.allowed_targets())
+        for raw in ('', 'backend,', 'frontend,frontend', 'cloudflared', 'spark', 'spark-decision',
+                    'spark-delta', 'airflow-worker-release', '*', 'unknown'):
+            pending.os.environ['CD_GITOPS_IMAGE_APPS'] = raw
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                pending.allowed_targets()
+        pending.os.environ.update(CD_BACKEND_ONLY_REVISION=SHA, CD_GITOPS_IMAGE_APPS='backend,airflow')
+        self.assertEqual(pending.allowed_targets(), {'backend'})
+        pending.os.environ['CD_GITOPS_IMAGE_APPS'] = 'frontend'
+        with self.assertRaises(ValueError):
+            pending.allowed_targets()
+
     def test_cutover_filters_only_cd_not_publication_or_checks(self):
         pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
         candidate = dict(receipt(feedback=True), gitops_revision='b'*40)

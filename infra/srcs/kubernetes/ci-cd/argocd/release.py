@@ -172,6 +172,9 @@ def attach_dags(candidate, apps):
 def build_plan(candidate, *, feedback, profile='spark', streams=False):
     target, redeploy = redeployment(candidate)
     sha = validate_candidate(candidate, profile)
+    pin = deployment_policy.backend_revision()
+    if pin and (sha != pin or 'api' not in candidate['images']):
+        raise ValueError('Expected reviewed backend image candidate')
     rules = load_rules()
     if 'gitops_revision' in candidate:
         feedback = True
@@ -193,7 +196,7 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         result['gitops_revision'] = baseline
         # Validate the full CI artifact first, including all consumers of a shared image.
         for name, item in apps.items():
-            if name not in deployment_policy.CUTOVER_APPS and item['action'] in ('sync', 'guarded'):
+            if name not in deployment_policy.image_apps() and item['action'] in ('sync', 'guarded'):
                 item['action'] = 'hold-cutover'
     if redeploy:
         if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):

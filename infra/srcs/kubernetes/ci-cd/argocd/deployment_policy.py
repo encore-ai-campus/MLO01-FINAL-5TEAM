@@ -1,5 +1,7 @@
 """Service-level admission decisions. No cluster access, waits or mutations here."""
 from dataclasses import dataclass
+import os
+import re
 
 import release_lock
 
@@ -45,17 +47,57 @@ CUTOVER_APPS = frozenset({'frontend', 'backend', 'cloudflared', 'feedback-bronze
 APP = {'airflow-worker-release': 'airflow'}
 
 
+def backend_revision():
+    # Optional first rollout pin, set by Jenkins only. Never accept a candidate override.
+    pin = os.getenv('CD_BACKEND_ONLY_REVISION')
+    if pin is not None and (os.getenv('CD_GITOPS_ENABLED') != 'true' or not re.fullmatch('[0-9a-f]{40}', pin)):
+        raise ValueError('Backend-only release requires GitOps and a full reviewed dev SHA')
+    return pin
+
+
+# Provisioning an Application never authorizes it. Jenkins opts in by reviewed app name.
+IMAGE_APPS = frozenset({
+    'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'mlflow',
+    'airflow', 'airflow-task-release', 'replay', 'day-close',
+    'redis-consumer', 'spark-nov-full', 'delta', 'feedback-bronze-1216',
+})
+
+
+def configured_apps(raw):
+    if raw is None:
+        return CUTOVER_APPS & IMAGE_APPS
+    if not isinstance(raw, str):
+        raise ValueError('Invalid GitOps image scope')
+    names = [name.strip() for name in raw.split(',')]
+    apps = frozenset(names)
+    if len(apps) != len(names) or not apps <= IMAGE_APPS:
+        raise ValueError('Invalid GitOps image scope')
+    return apps
+
+
+def image_apps():
+    apps = configured_apps(os.getenv('CD_GITOPS_IMAGE_APPS'))
+    if not backend_revision():
+        return apps
+    if 'backend' not in apps:
+        raise ValueError('Backend-only release is outside GitOps image scope')
+    return frozenset({'backend'})
+
+
 def gitops_targets(streams):
     """Names in CI receipts, including aliases owned by the same Argo Application."""
+    apps = image_apps()
     return {name for name, rule in RULES.items()
-            if APP.get(name, name) in CUTOVER_APPS and rule is not OPERATOR
+            if APP.get(name, name) in apps and rule is not OPERATOR
             and name != 'spark' and (streams or rule is not STREAM)}
 
 
 def require_cutover(plan, app, item):
     if 'gitops_revision' not in plan:
         return
-    if app not in CUTOVER_APPS or any(APP.get(target, target) != app for target in item['images']):
+    config = plan.get('kind') == 'config-release' and not item['images']
+    apps = CUTOVER_APPS if config else image_apps()
+    if app not in apps or any(APP.get(target, target) != app for target in item['images']):
         raise ValueError('GitOps handover incomplete or mismatched target: ' + app)
 
 
@@ -104,7 +146,16 @@ def targets(plan):
     for app in plan.get('manual_manifests', []):
         if app not in selected:
             excluded[app] = 'manual-only'
+    validate_image_scope(plan, selected)
     return selected, excluded
+
+
+def validate_image_scope(plan, selected):
+    pin = backend_revision()
+    if 'gitops_revision' in plan and plan.get('suspended_operator'):
+        raise ValueError('Operator is not a GitOps image target')
+    if pin and ('gitops_revision' not in plan or plan['commit'] != pin or set(selected) != {'backend'}):
+        raise ValueError('Only the reviewed backend release is allowed')
 
 
 def evaluate(plan, observations):
