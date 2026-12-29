@@ -9,6 +9,7 @@ import sys
 
 import yaml
 
+import airflow_policy
 import deployment_policy as policy
 import discord_approval
 import job_guard
@@ -348,7 +349,7 @@ COMMIT = 'ML_TRAINING_GIT_COMMIT'
 INPUTS = (('ML_RECOMMENDATION_INPUT_MANIFEST', 'ML_RECOMMENDATION_INPUT_SHA256'),
           ('ML_CONVERSION_RUN_SPEC', 'ML_CONVERSION_SPEC_SHA256'))
 REPLAY_FIELDS = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS')
-RUNTIME = (*REPLAY_FIELDS, 'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
+RUNTIME = (*REPLAY_FIELDS, 'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID', *airflow_policy.MATERIAL_KEYS,
            *(field for pair in INPUTS for field in pair))
 
 
@@ -374,11 +375,13 @@ def runtime_valid(data):
             if not data.get(path, '').strip() or not re.fullmatch('[0-9a-f]{64}', data.get(digest, '')):
                 return False
     try:
-        run = ReplaySchedule.from_env(data).run
+        schedule = ReplaySchedule.from_env(data)
     except (ValueError, OverflowError):
         return False
     # Job names must start and end with an alphanumeric character. Publication reserves two aliases.
-    return run not in ('base', 'current') and not run.startswith('-') and not run.endswith('-')
+    run = schedule.run
+    return (run not in ('base', 'current') and not run.startswith('-') and not run.endswith('-')
+            and airflow_policy.materials_valid(data, schedule))
 
 
 def runtime_fields(cd, name, keys):
@@ -397,7 +400,7 @@ def airflow_runtime(cd):
     config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME, *TRIAL_KEYS))
     data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT, *EXECUTOR_KEYS, *TRIAL_KEYS))
     facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME + TRIAL_KEYS).intersection(config),
-                 output_ok=config.get(OUTPUT) == '/opt/airflow/shared/retraining',
+                 output_ok=config.get(OUTPUT) == str(airflow_policy.TRAINING_ROOT),
                  env_current=False)
     if not facts['runtime_ok'] or not facts['output_ok']:
         return facts

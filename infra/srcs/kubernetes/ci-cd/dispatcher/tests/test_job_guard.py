@@ -1,5 +1,9 @@
 """Suspension is only safe with a live resume guard and a drained Job."""
+import importlib.util
+import json
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 import shutil
 import subprocess
 import tempfile
@@ -223,3 +227,77 @@ class SuspendedJobs(unittest.TestCase):
                 gitops_main.stream(*args)
             with self.assertRaisesRegex(ValueError, 'active'):
                 gitops_main.stream(*args, before)
+
+class FinalCloseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = ARGO.parents[4] / "mlops/deploy/day-close-286/boundary_runner.py"
+        spec = importlib.util.spec_from_file_location("runner286", path)
+        cls.runner = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(ARGO.parents[1] / "day-close"), *sys.path]):
+            spec.loader.exec_module(cls.runner)
+
+    def setUp(self):
+        self.start = "2026-01-02T00:00:00Z"
+        self.end = "2026-01-03T00:00:00Z"
+        self.day = dict(schema_version=1, replay_run_id="fixture", behavior_topic="events",
+                        record_kind="day_boundary", boundary_id="a"*64, boundary_time_utc=self.start,
+                        offset_semantics="next_offset_exclusive", behavior_end_offsets={"0": 2, "1": 1})
+        self.final = dict(self.day, record_kind="final", boundary_time_utc=self.end,
+                          configured_end_utc=self.end, input_end_reason="source_exhausted",
+                          last_emitted_event_time_utc="2026-01-02T23:59:59Z",
+                          behavior_end_offsets={"0": 3, "1": 1})
+
+    def test_only_full_last_day(self):
+        def selected(**changes):
+            data = {self.end: json.dumps(dict(self.final, **changes)), self.start: json.dumps(self.day)}
+            return [r["record_kind"] for _, r in self.runner.boundaries(data, "fixture", "events")]
+
+        self.assertEqual(selected(), ["day_boundary", "final"])
+        for change in (dict(input_end_reason="stop"), dict(last_emitted_event_time_utc=self.end),
+                       dict(configured_end_utc=self.start), dict(behavior_end_offsets={"0": 3}),
+                       dict(behavior_end_offsets={"0": 2, "1": 1}), dict(behavior_end_offsets={"0": 1, "1": 4})):
+            with self.subTest(change=change):
+                self.assertEqual(selected(**change), ["day_boundary"])
+        with self.assertRaises(ValueError):
+            selected(replay_run_id="other")
+
+    def test_prior_attempt_and_incomplete_listing(self):
+        r = self.runner
+        prefix = r.ANNOTATION
+        args = SimpleNamespace(namespace="default", run_id="fixture")
+        manifest = {"metadata": {"labels": {prefix + "run": "fixture"}}}
+        ann = {prefix + "utc-day": "2026-01-02", prefix + "run-id": "fixture", prefix + "boundary-id": "a"*64}
+        active = {"metadata": {"annotations": ann}}
+        failed = dict(active, status={"conditions": [{"type": "Failed", "status": "True"}]})
+        conflict = {"metadata": {"annotations": {**ann, prefix + "boundary-id": "b"*64}}}
+
+        def submitted(*jobs, **metadata):
+            with patch.object(r, "kube", return_value=json.dumps(dict(items=jobs, metadata=metadata))):
+                return r.final_submitted(args, manifest, "2026-01-02", self.final)
+
+        self.assertTrue(submitted(active))
+        self.assertFalse(submitted(failed))
+        with self.assertRaises(ValueError):
+            submitted(active, conflict)
+        with self.assertRaises(ValueError):
+            submitted(**{"continue": "next"})
+
+    def test_release_checks_active_run_and_publisher_keys(self):
+        args = SimpleNamespace(namespace="default", run_id="fixture", action_topic="events",
+                               refined_topic="clean", online=True, online_redis_secret="redis", spark_publisher=True)
+        data = dict(RUN_ID="fixture", ACTION_TOPIC="events", REFINED_TOPIC="clean", DATA06_REPLAY_SPEED="10")
+        values = {"delta-state": "Bound", "airflow-training": "fixture", "team5-dockerhub": ".dockerconfigjson",
+                  "redis": "REDIS_URL", "delta-rustfs-credentials": "rustfs-spark.jceks",
+                  "fallback-publisher": "", "nov-full-20261212-run": json.dumps(dict(data=data)),
+                  "redis-consumer-run": json.dumps(dict(data=data))}
+        with patch.object(self.runner, "kube", side_effect=lambda *cmd: values[cmd[3]]):
+            self.runner.launch_dependencies(args)
+            for name in ("redis", "delta-state", "airflow-training", "delta-rustfs-credentials"):
+                with patch.dict(values, {name: ""}), self.assertRaises(ValueError):
+                    self.runner.launch_dependencies(args)
+            args.spark_publisher = False
+            with self.assertRaises(ValueError):
+                self.runner.launch_dependencies(args)
+            values["fallback-publisher"] = "AWS_ACCESS_KEY_ID\nAWS_SECRET_ACCESS_KEY"
+            self.runner.launch_dependencies(args)

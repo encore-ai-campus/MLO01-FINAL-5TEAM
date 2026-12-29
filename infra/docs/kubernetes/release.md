@@ -153,5 +153,12 @@ docker @streamCompose --profile verify down --volumes
 
   시험용 Job은 `/opt/data06/scripts/start_rehearsal.sh`, `/opt/data06/scripts/start_replay.sh rehearsal` 또는 `python3 -u -m reco.replay_parquet`의 `--remote-control` 모드를 사용한다. 별도 배속·종료 인자는 제거한다. 실행기가 새 Job에만 배속과 종료 시각을 지정하고, 실행별 ConfigMap의 `DATA06_REPLAY_SPEED`가 다르면 생성을 중단한다. 검토용 JSON은 권한안만 담으므로 시작 시 같은 시험 옵션을 다시 지정한다.
 
+  일반 재생의 실제 시작에는 --delta-state-root 옵션으로 delta-state PVC가 마운트된 절대 경로를 지정한다.
+  실행기는 그 아래 releases/<실행 ID>/workload.parquet의 경로, 파일 크기와 Parquet 헤더·푸터를 확인한다.
+  실행 ID가 두 재생 ConfigMap과 airflow-training에서 일치하고 토픽·배속·Kafka 주소 및 PVC 상태가
+  유효해야 한다. Job에서는 같은 digest의 초기화 컨테이너가 실제 읽기 전용 마운트의 Parquet 메타데이터를
+  열어 본 후에만 생산자를 시작한다. 전체 데이터의 정합성까지 보장하는 검사는 아니다.
+  권한안 생성과 별도 --long-job은 이 옵션을 요구하지 않으며 긴 재생은 자체 입력 검증 절차를 유지한다.
+
   [권한 검토 및 적용](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)은 관리자가 별도로 진행한다. 실제 시작은 권한 적용과 재생 승인을 받은 뒤에만 `--output` 대신 `--start`를 쓰고 `--policy`에 적용 후 다시 조회한 정책 사본을 지정한다. 실행기는 사본만 검사하며 RustFS에 접속하지 않는다. 일반 재생은 `replay-template`과 `redis-consumer-run`을 사용한다. 기존 Job은 교체하지 않는다. Job을 직접 생성하면 이 준비 절차를 거치지 않는다.
 - [일 마감 실행기](../../../mlops/deploy/day-close-286/boundary_runner.py)의 default 자동 모드에서 --release-template을 사용한다. Airflow의 SSH 요청 생성 환경에서는 DAY_CLOSE_RELEASE_TEMPLATE=true로 선택한다. day-close-template에서 세 단계에 공통인 이미지만 받아 기존 명령과 마운트를 유지한다. 같은 날짜 재시도는 직전 Job의 이미지를 사용하며 이력이 없으면 멈춘다.

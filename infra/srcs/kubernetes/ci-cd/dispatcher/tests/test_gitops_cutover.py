@@ -197,6 +197,28 @@ class Cutover(unittest.TestCase):
             live['items'][-1]['data'][key] = 'present'
         return live, pod, rendered
 
+    def test_trial_control_preserves_only_reviewed_bindings(self):
+        live, pod, rendered = self.airflow_fixture()
+        target = rendered[0]['spec']['template']['spec']
+        for spec in (pod, target):
+            scheduler = next(c for c in spec['containers'] if c['name'] == 'scheduler')
+            scheduler.setdefault('env', []).extend([
+                dict(name=cutover.policy_checks.TRIAL_KEYS[0], value='True'),
+                dict(name=cutover.policy_checks.TRIAL_KEYS[1], value='default,ml-trial-279')])
+            scheduler['volumeMounts'].append(dict(name='trial-279-templates', readOnly=True,
+                                                  mountPath='/opt/ml279/templates'))
+            spec['volumes'].append(dict(name=cutover.TRIAL_TEMPLATES,
+                                        configMap=cutover.trial_ref(cutover.TRIAL_TEMPLATES)))
+            sources = cutover.dag_volume(spec)['projected']['sources']
+            sources.append(dict(configMap=cutover.trial_ref(cutover.TRIAL_DAG)))
+        for name, keys in cutover.TRIAL_FILES.items():
+            live['items'].append(dict(kind='ConfigMap', metadata=dict(name=name), data=dict.fromkeys(keys, 'ok')))
+        saved = deepcopy(live)
+        self.assertEqual(cutover.compare('airflow', live, rendered), [])
+        self.assertEqual(live, saved)
+        scheduler['env'][-1]['value'] = 'default,other'
+        self.assertIn('airflow.trial-279-namespaces', cutover.compare('airflow', live, rendered))
+
     def test_trial_references_block_handover(self):
         for trial in ('trial-279-dag-source', 'trial-279-templates'):
             live, pod, rendered = self.airflow_fixture()
@@ -268,6 +290,19 @@ class Cutover(unittest.TestCase):
             with patch.dict(docs[1]['data'], REPLAY_RUN_ID=training['REPLAY_RUN_ID']):
                 self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
         pod['containers'][0]['env'] = [dict(name='REPLAY_RUN_ID', value=training['REPLAY_RUN_ID'])]
+        self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+
+    def test_materials_require_external_pair(self):
+        live, pod, rendered = self.airflow_fixture()
+        training = live['items'][-2]['data']
+        training.update(REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z',
+                        ML_REPLAY_MATERIALS_PATH='/opt/airflow/shared/retraining/inputs.json')
+        self.assertIn('airflow.invalid-training', cutover.compare('airflow', live, rendered))
+        training['ML_REPLAY_MATERIALS_SHA256_PATH'] = training['ML_REPLAY_MATERIALS_PATH'] + '.sha256'
+        self.assertEqual(cutover.compare('airflow', live, rendered), [])
+        with patch.dict(rendered[1]['data'], ML_REPLAY_MATERIALS_SHA256='a'*64):
+            self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+        pod['containers'][0]['env'] = [dict(name='ML_REPLAY_MATERIALS_PATH', value='override')]
         self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
 
     def test_replay_id_must_match_job_namespace_rules(self):

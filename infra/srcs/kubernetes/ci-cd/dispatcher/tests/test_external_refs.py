@@ -49,6 +49,26 @@ class References(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect(obj)
 
+    def test_materials_owned_by_external_training(self):
+        rules = dict(applications={"airflow": "apps/airflow"}, configMaps={"airflow": ["airflow-config"]},
+                     externalConfigMaps={"airflow": ["airflow-training"]})
+        cm = dict(kind="ConfigMap", metadata=dict(name="airflow-config"), data={})
+        obj = pod()
+        base = obj["spec"]["containers"][0]
+        base["envFrom"] = [dict(configMapRef=dict(name="airflow-training"))]
+        rendered = {"airflow": [cm, obj]}
+        self.assertIn(("configmap", "airflow-training", False), refs.requirements(rendered, rules))
+        for target in ({"data": {"ML_REPLAY_MATERIALS_PATH": "shadow"}},
+                       {"binaryData": {"ML_REPLAY_MATERIALS_SHA256": "shadow"}}):
+            with patch.dict(cm, target), self.assertRaisesRegex(ValueError, "airflow-training"):
+                refs.requirements(rendered, rules)
+        with patch.dict(base, env=[dict(name="ML_REPLAY_MATERIALS_SHA256_PATH", value="shadow")]), \
+                self.assertRaisesRegex(ValueError, "airflow-training"):
+            refs.requirements(rendered, rules)
+        for secret in ("airflow-metadata", "airflow-model-access"):
+            with self.assertRaisesRegex(ValueError, "airflow-training"):
+                refs.verify({("secret", secret, False): {"key"}}, lambda *_: {"key", "ML_REPLAY_MATERIALS_PATH"})
+
     def test_managed(self):
         cm = dict(kind="ConfigMap", metadata=dict(name="runtime-abcdefgh12"), data=dict(PORT="8080"))
         obj = pod()
@@ -140,7 +160,58 @@ class JobReferences(unittest.TestCase):
         return json.dumps(self.maps[name])[1:-1]
 
     def check(self, image):
-        refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, day_image=image)
+        refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image))
+
+    def test_idle_template_only_keeps_static_checks(self):
+        def update(image=self.image):
+            refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image, templates_only=True))
+
+        self.maps["airflow-training"] = {}
+        self.maps["nov-full-20261212-run"]["RUN_ID"] = "other"
+        self.keys.pop("fallback-publisher")
+        self.keys.pop("fixture-redis")
+        with patch.dict(os.environ, CD_JOB_EVIDENCE="", CD_STREAM_RUN_ID=""):
+            update()
+            with self.assertRaises(RuntimeError):
+                self.check(self.image)
+            with self.assertRaises(RuntimeError):
+                update(None)  # Old image requires the legacy code even during rollback.
+            for name in ("team5-dockerhub", "delta-rustfs-credentials", "delta-storage"):
+                with patch.dict(self.keys, {name: []}), self.assertRaises(RuntimeError):
+                    update()
+            self.phase = "Pending"
+            with self.assertRaises(RuntimeError):
+                update()
+
+    def test_template_only_requires_an_approved_idle_image_plan(self):
+        import gitops_main as main
+        apps = {"day-close": dict(action="sync", template_only=True, images={"day-close": self.image})}
+        plan = dict(applications=apps)
+        with patch.object(main.policy_checks, "enforce", return_value="ALLOW") as enforce:
+            self.assertTrue(main.idle_templates(self.client, apps, plan))
+            enforce.assert_called_once_with(self.client, plan, app="day-close")
+            self.assertFalse(main.idle_templates(self.client, apps, dict(plan, kind="config-release")))
+            for result in ("WAIT", "BLOCK", None):
+                enforce.return_value = result
+                with self.assertRaises(RuntimeError):
+                    main.idle_templates(self.client, apps, plan)
+            apps["day-close"]["images"] = {}
+            with self.assertRaises(RuntimeError):
+                main.idle_templates(self.client, apps, plan)
+
+    def test_spark_publisher_skips_only_fallback_credentials(self):
+        self.keys.pop("fallback-publisher")
+        with self.assertRaises(RuntimeError):
+            self.check(self.image)
+        for mode in (False, "true", 1, None):
+            with self.subTest(mode=mode), patch.dict(os.environ, CD_JOB_EVIDENCE=json.dumps(
+                    dict(self.proof, spark_publisher=mode))), self.assertRaises(RuntimeError):
+                self.check(self.image)
+        with patch.dict(os.environ, CD_JOB_EVIDENCE=json.dumps(dict(self.proof, spark_publisher=True))):
+            self.check(self.image)
+            for name in ("delta-rustfs-credentials", "fixture-redis"):
+                with patch.dict(self.keys, {name: []}), self.assertRaises(RuntimeError):
+                    self.check(self.image)
 
     def test_promotion_and_legacy_recovery(self):
         self.check(self.image)

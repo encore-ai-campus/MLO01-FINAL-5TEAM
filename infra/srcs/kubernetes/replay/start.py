@@ -52,7 +52,8 @@ def configure_retraining(job, speed):
 
 
 def prepare(data, run, expected):
-    if not re.fullmatch('[a-z0-9][a-z0-9-]{0,62}', expected) or run['RUN_ID'] != expected:
+    if (not re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', expected)
+            or expected in ('base', 'current') or run['RUN_ID'] != expected):
         raise ValueError('Unexpected replay ID')
     job = yaml.safe_load(data['job.yaml'])
     original = yaml.safe_load(Path(__file__).with_name('job.yaml').read_bytes())
@@ -157,10 +158,62 @@ def launch(options):
 
     if managed_keys(candidate) - managed_keys(current):
         raise ValueError('Generate and review the missing grants before starting the replay')
-    submit(run_id, job, options.retraining_speed)
+    submit(run_id, job, options.retraining_speed, delta_root=options.delta_state_root)
 
 
-def submit(run_id, job, retraining_speed=None):
+def workload(root, run_id):
+    """Read the approved delta-state mount, never a caller-selected input filename."""
+    if not root or not root.is_absolute() or not root.is_dir():
+        raise ValueError('Supply the absolute --delta-state-root mount for the template Job')
+    relative = f'releases/{run_id}/workload.parquet'
+    path = root / relative
+    if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size < 12:
+        raise ValueError('Missing, redirected or empty replay workload')
+    with path.open('rb') as source:
+        header = source.read(4)
+        source.seek(-8, 2)
+        size = int.from_bytes(source.read(4), 'little')
+        if header != b'PAR1' or source.read(4) != header or not 0 < size <= source.tell() - 12:
+            raise ValueError('Invalid Parquet header or footer')
+    return relative
+
+
+def checked_template(kube, run, run_id, root):
+    # Use the same contract as the CD cutover check, from this trusted checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci-cd/argocd'))
+    try:
+        import external_refs as refs
+    finally:
+        sys.path.pop(0)
+
+    def get(kind, name):
+        obj = json.loads(subprocess.check_output(kube + ['get', kind, name, '-o', 'json']))
+        if obj.get('metadata', {}).get('deletionTimestamp'):
+            raise ValueError('Replay resource is being deleted')
+        return obj
+
+    data = get('configmap', 'replay-template')['data']
+    job = prepare(data, run, run_id)
+    refs.job_template('replay', data)
+    maps = {name: get('configmap', name)['data'] for name in
+            (*refs.RUN_MAPS, 'airflow-training', 'pipeline-config')}
+    if maps['redis-consumer-run'] != run or get('pvc', 'delta-state')['status']['phase'] != 'Bound':
+        raise ValueError('Replay settings changed or delta-state not bound')
+    brokers = refs.consumer_brokers(get('deployment', 'redis-consumer'), maps)
+    evidence = dict(replay_run_id=run_id, workload_path=workload(root, run_id))
+    refs.job_dependencies({'replay': data['image']}, maps, evidence, run_id, brokers)
+    # Verify the actual read-only subPath too, before a producer can emit any events.
+    pod = job['spec']['template']['spec']
+    producer, = pod['containers']
+    pod['initContainers'] = [dict(
+        name='verify-replay-input', image=data['image'], imagePullPolicy=producer['imagePullPolicy'],
+        env=[dict(name='RUN_ID', value=run_id)], volumeMounts=producer['volumeMounts'],
+        resources=producer['resources'], command=['python3', '-B', '-c',
+            'import pyarrow.parquet as pq; pq.ParquetFile("/input/events.parquet").metadata'])]
+    return job
+
+
+def submit(run_id, job, retraining_speed=None, *, delta_root=None):
     kube = ['kubectl', '-n', 'default', '--request-timeout=20s']
 
     def read(name):
@@ -173,7 +226,7 @@ def submit(run_id, job, retraining_speed=None):
     if retraining_speed and run.get('DATA06_REPLAY_SPEED') != retraining_speed:
         raise ValueError('Replay ConfigMap speed mismatch')
     if job is None:
-        job = prepare(read('replay-template'), run, run_id)
+        job = checked_template(kube, run, run_id, delta_root)
     else:
         job['spec']['template']['spec']['containers'][0].setdefault('env', []).append(
             {'name': 'RUN_ID', 'value': run_id})
@@ -184,6 +237,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('run_id')
     parser.add_argument('--policy', type=Path, required=True, help='Reviewed current serving policy JSON')
+    parser.add_argument('--delta-state-root', type=Path, help='Absolute delta-state mount for template --start')
     parser.add_argument('--long-job', type=Path, help='Reviewed run-specific long replay YAML')
     parser.add_argument('--retraining-speed', choices=('10', '15'),
                         help='Only for the November retraining rehearsal. Match the run ConfigMap speed.')

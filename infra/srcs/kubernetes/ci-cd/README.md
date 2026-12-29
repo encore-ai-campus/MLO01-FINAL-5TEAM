@@ -705,7 +705,10 @@ apps | python -B "$tool" enable --app mlflow --revision "$reviewed_sha" --repo <
 
 - 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다. MLflow 최초 인수의 동일 digest 고정만 위의 전용 사전 검사 절차를 따른다.
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
-- #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
+- #279는 기존 스케줄러의 `default,ml-trial-279`와 읽기 전용 `/opt/ml279/templates`만 유지한다.
+  기존 DAG 전체 투영은 `airflow-dag`와 `trial-279-dag-source` 순서만 인정한다. 새 배포 원본은 #279의 DAG 2개와 템플릿 3개를 개별 투영한다.
+  두 시험 ConfigMap은 외부 소유로 유지한다. 예상 외 구성, 파일 누락, #283 파일 손실, 일반 DAG 내용 차이와 실행별 설정 오류는 계속 차단한다.
+  전환 전 시험 담당자와 기존 네임스페이스 권한, 공유 PVC, 출력 경로, 진행 중 작업을 확인한다. 실행 ID를 임의 지정하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
 - 11-72부터 `airflow-training`의 `REPLAY_RUN_ID`, `REPLAY_FIRST_CUTOFF_UTC`, `REPLAY_INTERVAL_HOURS`를 Jenkins CD와 같은 ReplaySchedule 기준으로 검사한다. 재생기와 일 배치가 함께 쓰는 실행 ID에는 `base`, `current`, 양끝에 하이픈이 있는 값을 허용하지 않는다. `airflow-training`이 실행기 종류나 템플릿 경로를 덮어쓰면 차단한다. 실제 재생에서 정한 세 값과 마감 명세 필수 설정, 실험 ID를 외부에서 준비한다. `airflow.missing.*`은 키 누락, `airflow.invalid-training`은 실행 설정 오류, `airflow.runtime-override`는 관리 원본과 겹치는 설정을 뜻한다. 값은 로그에 기록하지 않는다.
 - `airflow-task-release`를 별도 앱으로 먼저 대조한다. 등록되지 않았거나 `daily-task.yaml`의 재생 키가 외부 ConfigMap과 직접 연결되지 않으면 Airflow 전환을 중단한다. 스케줄러가 읽는 학습용 `pod_template_file.yaml`과 일 배치용 `daily-task.yaml`을 서로 대체하지 않는다.
@@ -1068,6 +1071,28 @@ airflow(본체, 학습 이미지, 일반 DAG 포함) 또는 airflow-task-release
 | output_ok | airflow-config의 ML_RETRAINING_OUTPUT_ROOT가 /opt/airflow/shared/retraining과 일치한다. 이전 리허설 경로는 별도 전환이 필요하다. |
 | env_current | 스케줄러와 DAG 처리기 각각의 선택된 실행별 환경변수 및 출력 루트가 ConfigMap과 일치한다. |
 
+**11-111 재학습 자료 목록**
+
+자료 목록 지원 코드가 들어간 학습 이미지와 외부 `airflow-training` 설정을 함께 확인한다.
+`dev` 병합이나 이미지 게시만으로 실행별 설정과 PVC의 입력 파일이 생성되지는 않는다.
+
+| 사용 방식 | 외부 설정 |
+| --- | --- |
+| 기존 마감별 요청 | 아래 세 키를 모두 생략한다. 기존 재생 일정과 입력 검사를 유지한다. |
+| 자료 목록을 갱신할 때 | `ML_REPLAY_MATERIALS_PATH`와 `ML_REPLAY_MATERIALS_SHA256_PATH`에 목록과 별도 체크섬 파일의 절대 경로를 지정한다. |
+| 목록 내용을 고정할 때 | `ML_REPLAY_MATERIALS_PATH`와 `ML_REPLAY_MATERIALS_SHA256`에 목록 경로와 소문자 16진수 64자리 해시를 지정한다. |
+
+목록 방식은 `scheduled_replay.due_cutoff`의 첫 마감인 2019-11-27 00시 UTC와 6시간 주기를 사용한다.
+기본 경로는 `/opt/airflow/shared/retraining` 아래다. 두 고정 입력 경로가 모두 있으면
+`cutoff_inputs._mount`와 같이 출력 루트와 입력 경로의 공통 범위를 사용하되 `/opt/airflow/shared` 안으로 제한한다.
+경로 이탈, 비어 있는 키, 목록과 체크섬 파일의 경로 중복 및 두 체크섬 방식의 혼용은 차단한다.
+
+CI는 GitOps 렌더링 결과에서 이 키를 직접 지정하는지와 `envFrom` 출처를 검사한다.
+CD는 외부 설정과 실행 환경을 대조하고 Secret 키 이름이 설정과 충돌하는지도 확인한다.
+목록 내용, 실제 체크섬 파일 및 모델 버전의 일치는 목록을 지원하는 학습 코드가 실행 시 확인한다.
+경로를 그대로 두고 목록을 갱신할 때는 기존 체크섬 파일을 먼저 회수하고,
+검토한 목록을 원자적으로 교체한 뒤 새 체크섬 파일을 마지막에 게시한다.
+
 GitOps validation/airflow-ml/check_runtime.py와 같은 기준을 엔코아의 신뢰된 체크아웃에서 검사한다.
 CD 자격 증명으로 외부 저장소의 코드를 실행하지 않는다. 두 검사 기준이 바뀌면 합성 입력으로 다시 대조한다.
 ConfigMap 조회는 허용된 키만 요청하고 컨테이너는 지정한 값의 요약 해시만 반환한다.
@@ -1140,6 +1165,20 @@ Kubernetes에서 Secret get 권한은 값에도 접근할 수 있으므로 권�
 Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Job 템플릿을 검사한다.
 이 검사는 Job을 시작하지 않는다. 실행 중인 작업에 대한 기존 잠금·대기 조건은 그대로 적용한다.
 
+**유휴 상태의 이미지 갱신**. 승인된 replay 또는 day-close의 단일 이미지 변경과 그 복구에서만
+다음 실행 ID와 CD_JOB_EVIDENCE를 요구하지 않는다. 잠금을 잡은 뒤 기존 정책으로 재생 시계가
+no_replay이고 처리 품질이 정상인지 확인한다. 실행 중인 Job, 일 배치 DAG, 학습과 재개 잠금도
+해당 서비스 정책에 따라 확인한다. 진행 중이면 대기하고 관측이 불완전하면 차단한다.
+템플릿 구조, digest, 정적 참조, PVC, Kafka 주소와 구형 일 배치 코드 검사도 유지한다.
+이 경우 감사 기록에 idle-templates가 남는다. 같은 배포에 포함된 Redis·스트리밍 등 다른 대상의
+실행 ID 검사는 면제하지 않는다.
+
+**실제 실행**. 일반 재생은 [실행 절차](../../../docs/kubernetes/release.md)에 따라 입력과 실제 설정을
+다시 검사한다. 일 배치는 신규 Job 생성 전 실행 설정과 게시 방식별 Secret 키를 검사한다.
+템플릿 갱신 성공만으로 재생이나 일 배치 실행을 승인하지 않는다.
+
+**최초 전환 및 실행 증빙을 요구하는 검사**. 아래 조건은 유휴 이미지 변경으로 대체할 수 없다.
+
 - CD_STREAM_RUN_ID에 승인한 재생 ID를 지정한다. redis-consumer-run과 nov-full-20261212-run의
   실행 ID·행동 토픽·정제 토픽·속도가 일치해야 한다. 두 토픽은 서로 달라야 하며 기본 보존 시간
   10,800초에서 재생 속도는 0 초과 18 미만이다. airflow-training의 REPLAY_RUN_ID와
@@ -1149,6 +1188,11 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
   같아야 한다. pipeline-config의 Kafka 주소와 redis-consumer의 주소 집합이 일치해야 한다.
   직접 지정한 주소 또는 같은 pipeline-config의 필수 키 참조만 사용한다. 실행 설정 네 항목은
   대조를 마친 두 재생 ConfigMap 중 하나를 참조해야 한다. 읽기 전용 마운트도 확인한다.
+- CD_JOB_EVIDENCE의 spark_publisher는 승인한 최종 명령에 --automatic, --online,
+  --spark-publisher가 모두 있을 때만 JSON true로 지정한다. 이때 publish가 사용하지 않는
+  fallback-publisher의 AWS 키 두 개만 생략한다. 누락 또는 false이면 두 키 모두 필수다.
+  문자열과 숫자는 거부한다. Redis의 REDIS_URL과 delta-rustfs-credentials의 rustfs-spark.jceks는
+  양쪽 모두 필요하다. 증빙은 게시 방식을 변경하지 않으며 Secret 부재로 모드를 추정하지 않는다.
 - 일 배치는 실제 제어 서버의 최종 명령에 --release-template이 한 번 있는 경우에만
   release_template을 JSON 불리언 true로 기록한다. online_redis_secret에는 해당 실행 계획의
   Redis Secret 이름만 넣는다. CD는 REDIS_URL 등 필요한 키 이름만 확인한다. 기존 v 태그로
