@@ -149,5 +149,9 @@ docker @streamCompose --profile verify down --volumes
 
   독립 게시는 `--version`별 목록·체크섬과 manifest를 포함한다. 일 마감은 UTC 대상일 양 끝을 포함하며 다음 날 00시 기준 목록·체크섬만 생성한다. 기본 판본은 r1이고 다른 판본에는 `--revision`을 지정한다. 긴 재생은 검토된 `event-replay-<실행 ID>` Job과 `<실행 ID>-run` ConfigMap 참조를 확인한다.
 
+  [11월 자동 재학습 시험](../../../mlops/deploy/airflow/replay.md#11월-시연-입력-자동-생성-494)에서는 위 긴 재생 명령의 마지막 대상일을 바꾸고 배속을 지정한다. 10배속은 `--retraining-speed 10 --end-date 2019-12-02`, 15배속은 `--retraining-speed 15 --end-date 2019-12-03`을 쓴다. 일 배치 대상에 11월 30일을 포함한다. 이 옵션을 생략하면 기존 동작을 유지한다.
+
+  시험용 Job은 `/opt/data06/scripts/start_rehearsal.sh`, `/opt/data06/scripts/start_replay.sh rehearsal` 또는 `python3 -u -m reco.replay_parquet`의 `--remote-control` 모드를 사용한다. 별도 배속·종료 인자는 제거한다. 실행기가 새 Job에만 배속과 종료 시각을 지정하고, 실행별 ConfigMap의 `DATA06_REPLAY_SPEED`가 다르면 생성을 중단한다. 검토용 JSON은 권한안만 담으므로 시작 시 같은 시험 옵션을 다시 지정한다.
+
   [권한 검토 및 적용](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)은 관리자가 별도로 진행한다. 실제 시작은 권한 적용과 재생 승인을 받은 뒤에만 `--output` 대신 `--start`를 쓰고 `--policy`에 적용 후 다시 조회한 정책 사본을 지정한다. 실행기는 사본만 검사하며 RustFS에 접속하지 않는다. 일반 재생은 `replay-template`과 `redis-consumer-run`을 사용한다. 기존 Job은 교체하지 않는다. Job을 직접 생성하면 이 준비 절차를 거치지 않는다.
 - [일 마감 실행기](../../../mlops/deploy/day-close-286/boundary_runner.py)의 default 자동 모드에서 --release-template을 사용한다. Airflow의 SSH 요청 생성 환경에서는 DAY_CLOSE_RELEASE_TEMPLATE=true로 선택한다. day-close-template에서 세 단계에 공통인 이미지만 받아 기존 명령과 마운트를 유지한다. 같은 날짜 재시도는 직전 Job의 이미지를 사용하며 이력이 없으면 멈춘다.

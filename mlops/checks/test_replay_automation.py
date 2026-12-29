@@ -1,9 +1,12 @@
 """No cluster, SSH, S3, Discord or real training. Exercise the ML and producer contracts."""
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -45,6 +48,93 @@ class ReplayCase(TestCase):
         self.client.hset("rec:clock:current", mapping={
             "updated_at_utc": datetime.now(timezone.utc).isoformat(), "replay_time_utc": at,
             "replay_run_id": self.run, "status": status})
+
+
+class DemoInputTests(ReplayCase):
+    """Exercise the #491 boundary without requiring an unmerged ML package."""
+
+    def setUp(self):
+        super().setUp()
+        self.cutoffs = [f"2019-11-27T{hour}:00:00Z" for hour in ("00", "06", "12")]
+        self.schedule = ReplaySchedule.from_env(dict(self.env, REPLAY_FIRST_CUTOFF_UTC=self.cutoffs[0]))
+        self.move("2019-12-01T00:00:00Z")
+        self.key = f"rec:replay:training:{self.run}"
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.manifest = self.root / "materials.json"
+        self.payload = {"export_root": str(self.root), "verified_hashes": {},
+                        "settings": {"replay_run_id": self.run, "cutoffs": {}}}
+        self.manifest.write_bytes(canonical(self.payload).encode())
+        self.enterContext(patch.dict(os.environ, ML_RETRAINING_OUTPUT_ROOT=str(self.root),
+                                     ML_REPLAY_MATERIALS_PATH=str(self.manifest),
+                                     ML_REPLAY_MATERIALS_SHA256=hashlib.sha256(self.manifest.read_bytes()).hexdigest()))
+        self.generate, self.materials = Mock(), Mock()
+        self.enterContext(patch.dict(sys.modules, {
+            "ml.retraining.scheduled_replay": SimpleNamespace(generate_demo_incoming=self.generate),
+            "ml.retraining.replay_materials": SimpleNamespace(ReplayMaterials=self.materials),
+        }))
+        self.prepare = self.enterContext(patch.object(replay_training, "prepare_due"))
+        self.prepare.return_value = dict(run_id="demo-00", input_manifests={}, input_check={})
+        self.s3 = Mock()
+
+    def poll(self):
+        return replay_training.next_training(self.client, self.schedule, self.ti, self.s3)
+
+    def test_wait_rechecks_same_cutoff_without_reading_or_reserving_inputs(self):
+        self.generate.side_effect = [None, {"common-request.json": {}, "sources.json": {}}]
+        self.assertIsNone(self.poll())
+        self.prepare.assert_not_called()
+        self.assertFalse(self.client.exists(self.key))
+        self.assertEqual(self.poll(), self.prepare.return_value)
+        self.assertEqual([call.args[2] for call in self.generate.call_args_list], self.cutoffs[:1] * 2)
+        self.prepare.assert_called_once_with(self.run, self.cutoffs[0], self.s3)
+
+    def test_resend_uses_original_reservation_without_regeneration(self):
+        spec = self.poll()
+        reservation = self.client.hget(self.key, self.cutoffs[0])
+        self.generate.side_effect = AssertionError("Already reserved")
+        self.assertEqual(self.poll(), spec)
+        self.assertEqual(self.client.hget(self.key, self.cutoffs[0]), reservation)
+        self.generate.assert_called_once()
+        self.prepare.return_value = dict(spec, input_check={"changed": True})
+        with self.assertRaisesRegex(ValueError, "already owns"):
+            self.poll()
+
+    def test_success_advances_sequentially_and_generator_declines_fourth_cutoff(self):
+        seen = set()
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: len(seen.intersection(run_ids))
+        self.ti.get_dagrun_state.return_value = "success"
+        self.generate.side_effect = lambda client, schedule, cutoff, s3, plan: True if cutoff in self.cutoffs else None
+        for cutoff in self.cutoffs:
+            self.prepare.return_value = dict(run_id="demo-" + cutoff[11:13], input_manifests={}, input_check={})
+            seen.add(self.poll()["run_id"])
+            self.assertEqual(self.generate.call_args.args[:4], (self.client, self.schedule, cutoff, self.s3))
+        self.assertIsNone(self.poll())
+        self.assertEqual(self.prepare.call_count, 3)
+        records = self.client.hgetall(self.key)
+        self.assertEqual(set(records), set(self.cutoffs))
+        self.assertTrue(all(json.loads(value)["confirmed"] for value in records.values()))
+
+    def test_plan_passes_pinned_materials_and_live_versions_to_ml(self):
+        self.poll()
+        plan = self.generate.call_args.args[4]
+        live = {"rec_model": {"version": "synthetic"}}
+        self.assertEqual(plan(self.run, self.cutoffs[0], live), self.materials.return_value.return_value)
+        self.materials.assert_called_once_with(str(self.root), {}, self.payload["settings"])
+        self.materials.return_value.assert_called_once_with(self.run, self.cutoffs[0], live)
+
+    def test_changed_materials_stop_before_preparation(self):
+        self.manifest.write_bytes(b"{}")
+        self.generate.side_effect = lambda client, schedule, cutoff, s3, plan: plan(schedule.run, cutoff, {})
+        with self.assertRaises(ValueError):
+            self.poll()
+        self.prepare.assert_not_called()
+        self.assertFalse(self.client.exists(self.key))
+
+    def test_partial_configuration_cannot_fall_back_to_existing_files(self):
+        del os.environ["ML_REPLAY_MATERIALS_SHA256"]
+        with self.assertRaises(ValueError):
+            self.poll()
+        self.prepare.assert_not_called()
 
 
 class ScheduleTests(ReplayCase):

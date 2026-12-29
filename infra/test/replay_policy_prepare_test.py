@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 from infra.srcs.kubernetes.replay import start
 from infra.srcs.support.rustfs.fallback_read_policy import SID, ROOT
 
@@ -83,3 +85,82 @@ spec:
         with self.assertRaises(ValueError):
             self.render('--start-date', '2019-11-01')
         self.assertFalse(self.output.exists())
+
+    def make_job(self, command, args):
+        data = yaml.safe_load(self.job.read_bytes())
+        producer = data['spec']['template']['spec']['containers'][0]
+        producer.update(command=command, args=args)
+        self.job.write_text(yaml.safe_dump(data))
+
+    def test_retraining_direct_producer_ends_five_hours_after_boundary(self):
+        self.make_job(['python3', '-u', '-m', 'reco.replay_parquet'],
+                      ['events.parquet', '--remote-control', '--replay-run-id', '$(RUN_ID)'])
+        original = self.job.read_bytes()
+        for speed, end in [('10', '2019-12-03T02:00:00Z'), ('15', '2019-12-04T03:00:00Z')]:
+            job = start.long_job(self.job, 'sample')
+            start.configure_retraining(job, speed)
+            producer = job['spec']['template']['spec']['containers'][0]
+            self.assertEqual(producer['args'][-2:], ['--end', end])
+            self.assertIn({'name': 'DATA06_REPLAY_SPEED', 'value': speed}, producer['env'])
+        self.assertEqual(self.job.read_bytes(), original)
+        self.assertNotIn('--end', start.long_job(self.job, 'sample')['spec']['template']['spec']['containers'][0]['args'])
+
+    def test_rehearsal_script_receives_pinned_end_and_speed(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_replay.sh'], ['rehearsal'])
+        for speed, end in [('10', '2019-12-03T02:00:00Z'), ('15', '2019-12-04T03:00:00Z')]:
+            job = start.long_job(self.job, 'sample')
+            start.configure_retraining(job, speed)
+            env = job['spec']['template']['spec']['containers'][0]['env']
+            self.assertIn({'name': 'DATA06_REPLAY_END_UTC', 'value': end}, env)
+            self.assertIn({'name': 'DATA06_REPLAY_SPEED', 'value': speed}, env)
+
+    def test_retraining_review_requires_all_daily_grants_and_explicit_long_job(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        options = ['--retraining-speed', '15', '--start-date', '2019-11-01']
+        with self.assertRaises(ValueError):
+            self.render(*options, '--end-date', '2019-12-03')
+        options.extend(['--long-job', str(self.job)])
+        with self.assertRaises(ValueError):
+            self.render(*options, '--end-date', '2019-11-30')
+        with self.assertRaises(ValueError):
+            self.render('--long-job', str(self.job), '--retraining-speed', '15',
+                        '--start-date', '2019-12-01', '--end-date', '2019-12-03')
+        keys = self.render(*options, '--end-date', '2019-12-03')
+        self.assertIn(ROOT + 'sample/pop-20191204T000000Z-r1/popular.json', keys)
+
+    def test_retraining_review_and_mock_submission_use_same_end(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        options = ['sample', '--long-job', str(self.job), '--retraining-speed', '10',
+                   '--start-date', '2019-11-27', '--end-date', '2019-12-02']
+        start.launch(start.parse_args([*options, '--policy', str(self.policy), '--output', str(self.output)]))
+        data = {'data': {'RUN_ID': 'sample', 'DATA06_REPLAY_SPEED': '10'}}
+        with patch.object(start.subprocess, 'check_output', return_value=json.dumps(data)), \
+                patch.object(start.subprocess, 'run') as create:
+            start.launch(start.parse_args([*options, '--policy', str(self.output), '--start']))
+        create.assert_called_once()
+        job = json.loads(create.call_args.kwargs['input'])
+        pod = job['spec']['template']['spec']
+        self.assertEqual(pod['initContainers'], [{'name': 'verify-full-input'}])
+        env = {i['name']: i['value'] for i in pod['containers'][0]['env']}
+        self.assertEqual(env, {'RUN_ID': 'sample', 'DATA06_REPLAY_SPEED': '10',
+                               'DATA06_REPLAY_END_UTC': '2019-12-03T02:00:00Z'})
+
+    def test_retraining_rejects_early_stop_and_unrecognized_commands(self):
+        for flag in ('--end=2019-12-01T00:00:00Z', '--speed=10', '--max-events', '--no-day-pause'):
+            self.make_job(['python3', '-m', 'reco.replay_parquet'], ['events.parquet', '--remote-control', flag])
+            with self.assertRaises(ValueError):
+                start.configure_retraining(start.long_job(self.job, 'sample'), '15')
+        self.make_job(['bash', '/opt/data06/scripts/start_long_replay.sh'], [])
+        with self.assertRaises(ValueError):
+            start.configure_retraining(start.long_job(self.job, 'sample'), '15')
+
+    def test_retraining_refuses_changed_configmap_speed_before_creation(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        job = start.long_job(self.job, 'sample')
+        start.configure_retraining(job, '10')
+        data = {'data': {'RUN_ID': 'sample', 'DATA06_REPLAY_SPEED': '15'}}
+        with patch.object(start.subprocess, 'check_output', return_value=json.dumps(data)), \
+                patch.object(start.subprocess, 'run') as create:
+            with self.assertRaisesRegex(ValueError, 'speed'):
+                start.submit('sample', job, '10')
+            create.assert_not_called()

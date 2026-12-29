@@ -1,5 +1,6 @@
 """Prepare RustFS read grants offline. Only explicit --start submits a replay Job."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -7,6 +8,47 @@ import subprocess
 import sys
 
 import yaml
+
+
+def retraining_end(speed):
+    """Keep the demo clock running for five real hours after the Dec 1 UTC boundary."""
+    if speed not in ('10', '15'):
+        raise ValueError('Expected retraining speed 10 or 15')
+    return datetime(2019, 12, 1, tzinfo=timezone.utc) + timedelta(hours=5 * int(speed))
+
+
+def _set_producer_end(producer, end):
+    command = producer.get('command', [])
+    args = producer.setdefault('args', [])
+    tokens = command + args
+    if tokens and tokens[0] in ('bash', '/bin/bash'):
+        tokens = tokens[1:]
+    if tokens in (['/opt/data06/scripts/start_rehearsal.sh'],
+                  ['/opt/data06/scripts/start_replay.sh', 'rehearsal']):
+        producer['env'].append({'name': 'DATA06_REPLAY_END_UTC', 'value': end})
+        return
+    if not tokens or Path(tokens[0]).name not in ('python', 'python3'):
+        raise ValueError('Expected a reviewed replay rehearsal or Python producer')
+    module = tokens[2:] if tokens[1:2] == ['-u'] else tokens[1:]
+    if module[:2] != ['-m', 'reco.replay_parquet'] or '--remote-control' not in module:
+        raise ValueError('Retraining requires replay_parquet with remote day boundaries')
+    flags = {arg.split('=', 1)[0] for arg in module if arg.startswith('--')}
+    if flags & {'--end', '--speed', '--no-day-pause', '--max-events', '--'}:
+        raise ValueError('Conflicting retraining replay arguments')
+    if '--replay-run-id' not in flags:
+        args.extend(['--replay-run-id', '$(RUN_ID)'])
+    args.extend(['--end', end])
+
+
+def configure_retraining(job, speed):
+    """Pin the selected demo window on the new Job only, never on shared configuration."""
+    end = retraining_end(speed).strftime('%Y-%m-%dT%H:%M:%SZ')
+    producer = job['spec']['template']['spec']['containers'][0]
+    env = producer.setdefault('env', [])
+    if any(item['name'] in ('DATA06_REPLAY_SPEED', 'DATA06_REPLAY_END_UTC') for item in env):
+        raise ValueError('Conflicting retraining replay environment')
+    _set_producer_end(producer, end)
+    env.append({'name': 'DATA06_REPLAY_SPEED', 'value': speed})
 
 
 def prepare(data, run, expected):
@@ -74,12 +116,23 @@ def _write_review(candidate, path):
         sys.stdout.write(output)
 
 
+def _review_job(options):
+    job = long_job(options.long_job, options.run_id) if options.long_job else None
+    if options.retraining_speed:
+        end_day = retraining_end(options.retraining_speed).date() - timedelta(days=1)
+        if (job is None or not options.start_date or options.start_date > '2019-11-30'
+                or options.end_date != end_day.isoformat()):
+            raise ValueError(f'Retraining requires --long-job and daily coverage from Nov 30 through {end_day}')
+        configure_retraining(job, options.retraining_speed)
+    return job
+
+
 def launch(options):
     """Generate the review copy before any optional Kubernetes submission."""
     from infra.srcs.support.rustfs.fallback_read_policy import SID, extend_daily_policy, extend_policy
 
     run_id = options.run_id
-    job = long_job(options.long_job, run_id) if options.long_job else None
+    job = _review_job(options)
     current = json.loads(options.policy.read_text(encoding='utf-8-sig'))
     if not isinstance(current, dict) or not current.get('Statement'):
         raise ValueError('Supply a non-empty reviewed serving policy')
@@ -104,10 +157,10 @@ def launch(options):
 
     if managed_keys(candidate) - managed_keys(current):
         raise ValueError('Generate and review the missing grants before starting the replay')
-    submit(run_id, job)
+    submit(run_id, job, options.retraining_speed)
 
 
-def submit(run_id, job):
+def submit(run_id, job, retraining_speed=None):
     kube = ['kubectl', '-n', 'default', '--request-timeout=20s']
 
     def read(name):
@@ -117,6 +170,8 @@ def submit(run_id, job):
     run = read(config)
     if run.get('RUN_ID') != run_id:
         raise ValueError('Replay ConfigMap ID mismatch')
+    if retraining_speed and run.get('DATA06_REPLAY_SPEED') != retraining_speed:
+        raise ValueError('Replay ConfigMap speed mismatch')
     if job is None:
         job = prepare(read('replay-template'), run, run_id)
     else:
@@ -130,6 +185,8 @@ def parse_args(argv):
     parser.add_argument('run_id')
     parser.add_argument('--policy', type=Path, required=True, help='Reviewed current serving policy JSON')
     parser.add_argument('--long-job', type=Path, help='Reviewed run-specific long replay YAML')
+    parser.add_argument('--retraining-speed', choices=('10', '15'),
+                        help='Only for the November retraining rehearsal. Match the run ConfigMap speed.')
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument('--start-date', help='First UTC day of day-close publication')
     scope.add_argument('--version', action='append', help='Standalone publication version (repeatable)')
