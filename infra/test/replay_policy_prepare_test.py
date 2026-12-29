@@ -164,3 +164,46 @@ spec:
             with self.assertRaisesRegex(ValueError, 'speed'):
                 start.submit('sample', job, '10')
             create.assert_not_called()
+
+    def test_template_submission_validates_bound_workload(self):
+        root = self.policy.parent
+        path = root/'releases/sample/workload.parquet'
+        path.parent.mkdir(parents=True)
+        job = Path(start.__file__).with_name('job.yaml').read_text()
+        image = yaml.safe_load(job)['spec']['template']['spec']['containers'][0]['image']
+        run = dict(RUN_ID='sample', ACTION_TOPIC='in', REFINED_TOPIC='out', DATA06_REPLAY_SPEED='10')
+        maps = {'redis-consumer-run': run, 'nov-full-20261212-run': run.copy(),
+                'airflow-training': {'REPLAY_RUN_ID': 'sample'}, 'pipeline-config': {'KAFKA_BOOTSTRAP_SERVERS': 'test:9092'},
+                'replay-template': {'image': image, 'job.yaml': job}}
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='redis-consumer-run', key=k))) for k in run]
+        env.append(dict(name='KAFKA_BOOTSTRAP_SERVERS', value='test:9092'))
+        consumer = dict(name='redis-consumer', env=env)
+        objects = {k: dict(data=v) for k, v in maps.items()}
+        objects['redis-consumer'] = dict(spec=dict(template=dict(spec=dict(containers=[consumer]))))
+        objects['delta-state'] = dict(status=dict(phase='Bound'))
+
+        def submit():
+            start.submit('sample', None, delta_root=root)
+
+        with patch.object(start.subprocess, 'check_output', side_effect=lambda cmd: json.dumps(objects[cmd[-3]])), \
+                patch.object(start.subprocess, 'run') as create:
+            with self.assertRaises(FileNotFoundError):
+                submit()
+            for raw in (b'', b'not-a-parquet', b'PAR1bad0000PAR1'):
+                path.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    submit()
+            path.write_bytes(b'PAR1fixture'+(7).to_bytes(4, 'little')+b'PAR1')
+            for name in ('airflow-training', 'nov-full-20261212-run', 'redis-consumer-run'):
+                with patch.dict(maps[name], {'RUN_ID': 'other', 'REPLAY_RUN_ID': 'other'}), self.assertRaises(ValueError):
+                    submit()
+            with patch.dict(objects['delta-state']['status'], phase='Pending'), self.assertRaises(ValueError):
+                submit()
+            create.assert_not_called()
+            submit()
+            create.assert_called_once()
+            pod = json.loads(create.call_args.kwargs['input'])['spec']['template']['spec']
+            check, = pod['initContainers']
+            self.assertEqual(check['image'], image)
+            self.assertEqual(check['volumeMounts'], pod['containers'][0]['volumeMounts'])
+            self.assertEqual(check['env'], [dict(name='RUN_ID', value='sample')])

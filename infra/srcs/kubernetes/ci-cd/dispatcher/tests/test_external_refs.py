@@ -140,7 +140,44 @@ class JobReferences(unittest.TestCase):
         return json.dumps(self.maps[name])[1:-1]
 
     def check(self, image):
-        refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, day_image=image)
+        refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image))
+
+    def test_idle_template_only_keeps_static_checks(self):
+        def update(image=self.image):
+            refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image, templates_only=True))
+
+        self.maps["airflow-training"] = {}
+        self.maps["nov-full-20261212-run"]["RUN_ID"] = "other"
+        self.keys.pop("fallback-publisher")
+        self.keys.pop("fixture-redis")
+        with patch.dict(os.environ, CD_JOB_EVIDENCE="", CD_STREAM_RUN_ID=""):
+            update()
+            with self.assertRaises(RuntimeError):
+                self.check(self.image)
+            with self.assertRaises(RuntimeError):
+                update(None)  # Old image requires the legacy code even during rollback.
+            for name in ("team5-dockerhub", "delta-rustfs-credentials", "delta-storage"):
+                with patch.dict(self.keys, {name: []}), self.assertRaises(RuntimeError):
+                    update()
+            self.phase = "Pending"
+            with self.assertRaises(RuntimeError):
+                update()
+
+    def test_template_only_requires_an_approved_idle_image_plan(self):
+        import gitops_main as main
+        apps = {"day-close": dict(action="sync", template_only=True, images={"day-close": self.image})}
+        plan = dict(applications=apps)
+        with patch.object(main.policy_checks, "enforce", return_value="ALLOW") as enforce:
+            self.assertTrue(main.idle_templates(self.client, apps, plan))
+            enforce.assert_called_once_with(self.client, plan, app="day-close")
+            self.assertFalse(main.idle_templates(self.client, apps, dict(plan, kind="config-release")))
+            for result in ("WAIT", "BLOCK", None):
+                enforce.return_value = result
+                with self.assertRaises(RuntimeError):
+                    main.idle_templates(self.client, apps, plan)
+            apps["day-close"]["images"] = {}
+            with self.assertRaises(RuntimeError):
+                main.idle_templates(self.client, apps, plan)
 
     def test_spark_publisher_skips_only_fallback_credentials(self):
         self.keys.pop("fallback-publisher")

@@ -1,5 +1,6 @@
 """Check GitOps pod references without copying Secret values to the agent."""
 from functools import partial
+from typing import NamedTuple
 import json
 import math
 import os
@@ -314,7 +315,18 @@ def job_snapshot(rendered, maps, evidence, run_id, brokers):
     verify(needed, lookup)
 
 
-def job_inputs(cd, rendered, needed, day_image):
+def template_dependencies(cd, images, needed):
+    """Only static dependencies of a locked, idle image promotion or its revert."""
+    if "replay" in images:
+        from policy_checks import runtime_fields
+        pipeline = runtime_fields(cd, "pipeline-config", (BROKERS,))
+        brokers = consumer_brokers(cd.get("deployment", "redis-consumer"), {"pipeline-config": pipeline})
+        require(broker_set(pipeline[BROKERS]) == broker_set(brokers), "replay and consumer brokers differ")
+    if "day-close" in images and ":daily-batch-v" in images["day-close"]:
+        needed.setdefault(("configmap", "day-batch-redis-14e677942425", False), set()).update(BATCH_CODE)
+
+
+def job_inputs(cd, rendered, needed, day_image, *, templates_only=False):
     """Validate next-run resources without executing anything from the GitOps checkout."""
     jobs = rendered.keys() & JOBS
     if not jobs:
@@ -322,6 +334,11 @@ def job_inputs(cd, rendered, needed, day_image):
     from policy_checks import runtime_fields
     from release import unique
 
+    require(cd.kube("get", "pvc", "delta-state", "-o", "jsonpath={.status.phase}").strip() == "Bound",
+            "delta-state not bound")
+    images = job_images(rendered, day_image)
+    if templates_only:
+        return template_dependencies(cd, images, needed)
     run_id = os.environ.get("CD_STREAM_RUN_ID", "")
     evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
     maps = {name: runtime_fields(cd, name, RUN_FIELDS) for name in RUN_MAPS}
@@ -330,14 +347,16 @@ def job_inputs(cd, rendered, needed, day_image):
     if "replay" in jobs:
         maps["pipeline-config"] = runtime_fields(cd, "pipeline-config", (BROKERS,))
         brokers = consumer_brokers(cd.get("deployment", "redis-consumer"), maps)
-    require(cd.kube("get", "pvc", "delta-state", "-o", "jsonpath={.status.phase}").strip() == "Bound",
-            "delta-state not bound")
-    images = job_images(rendered, day_image)
     for key, keys in job_dependencies(images, maps, evidence, run_id, brokers).items():
         needed.setdefault(key, set()).update(keys)
 
 
-def guard(cd, repo, apps, base, revision, *, day_image=None):
+class JobTarget(NamedTuple):
+    day_image: str | None = None
+    templates_only: bool = False
+
+
+def guard(cd, repo, apps, base, revision, *, jobs=JobTarget()):
     if not apps:
         return
     try:
@@ -349,7 +368,7 @@ def guard(cd, repo, apps, base, revision, *, day_image=None):
         require(all(any(True for doc in docs for _ in pods(doc)) for docs in rendered.values()),
                 "no workload template found")
         needed = requirements(rendered, rules, effective_jobs=True)
-        job_inputs(cd, rendered, needed, day_image)
+        job_inputs(cd, rendered, needed, jobs.day_image, templates_only=jobs.templates_only)
 
         def lookup(kind, name):
             template = KEYS + (BINARY if kind == "configmap" else "")

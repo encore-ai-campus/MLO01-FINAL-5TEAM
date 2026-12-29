@@ -351,6 +351,32 @@ def existing_states(raw, manifest, name):
     return states
 
 
+def launch_dependencies(args):
+    """Recheck the selected execution immediately before creating a release Job."""
+    def get(kind, name, output):
+        return kube(args.namespace, 'get', kind, name, '-o', output).strip()
+
+    if get('pvc', 'delta-state', 'jsonpath={.status.phase}') != 'Bound':
+        raise ValueError('Missing bound delta-state')
+    keys = ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_REPLAY_SPEED')
+    sources = ('redis-consumer-run', 'nov-full-20261212-run')
+    maps = [json.loads(get('configmap', name, 'json'))['data'] for name in sources]
+    expected = (args.run_id, args.action_topic, args.refined_topic)
+    if (any(tuple(data[k] for k in keys[:3]) != expected for data in maps)
+            or maps[0][keys[3]] != maps[1][keys[3]] or not 0 < float(maps[0][keys[3]]) < 18
+            or get('configmap', 'airflow-training', 'jsonpath={.data.REPLAY_RUN_ID}') != args.run_id):
+        raise ValueError('Inconsistent day-close run settings')
+    required = {'team5-dockerhub': {'.dockerconfigjson'}, 'delta-rustfs-credentials': {'rustfs-spark.jceks'}}
+    if not args.spark_publisher:
+        required['fallback-publisher'] = {'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'}
+    if args.online:
+        required.setdefault(args.online_redis_secret, set()).add('REDIS_URL')
+    for name, names in required.items():
+        fields = get('secret', name, 'go-template={{range $k,$v := .data}}{{println $k}}{{end}}')
+        if not names <= set(fields.splitlines()):
+            raise ValueError('Missing day-close Secret keys')
+
+
 def reconcile(args):
     records = pod_json(args, args.redis_pod, args.redis_container, READ_BOUNDARIES, args.run_id)
     for cutoff, record in boundaries(records, args.run_id, args.action_topic):
@@ -382,6 +408,8 @@ def reconcile(args):
             break
         if args.automatic and record['record_kind'] == 'final' and final_submitted(args, manifest, date, record):
             return
+        if getattr(args, 'release_template', False):
+            launch_dependencies(args)
         action = ['create', '-f', '-']
         if not args.submit:
             action.append('--dry-run=server')

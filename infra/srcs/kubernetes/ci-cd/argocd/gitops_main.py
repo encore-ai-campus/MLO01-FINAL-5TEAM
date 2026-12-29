@@ -327,6 +327,21 @@ def verify_recovered_stream(cd, app, folder):
             redis_handover.running(cd, policy_checks.probe)
 
 
+def idle_templates(cd, apps, plan):
+    """Called inside the release locks. A missing run ID never implies idle."""
+    jobs = external_refs.JOBS.intersection(apps)
+    if not jobs or plan.get('kind') == 'config-release':
+        return False
+    for app in sorted(jobs):
+        item = apps[app]
+        require(item == plan['applications'][app] and item.get('template_only') is True
+                and item.get('action') == 'sync' and set(item['images']) == {app}
+                and not item.get('dags'), 'expected image-only Job template')
+        require(policy_checks.enforce(cd, plan, app=app) == 'ALLOW', 'template not idle')
+    cd.audit('batch', 'idle-templates', targets=sorted(jobs))
+    return True
+
+
 def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml):
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
@@ -335,7 +350,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     for app in apps:
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
-    recheck_code = external_refs.guard(cd, repo, apps, base, base)
+    jobs = external_refs.JobTarget(templates_only=idle_templates(cd, apps, plan))
+    recheck_code = external_refs.guard(cd, repo, apps, base, base, jobs=jobs)
     rollback = revert_commit(repo, base, revision)
     cd.admission(folder.name, scopes)
     for app in apps:
@@ -476,8 +492,9 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     ml = None
     if revision != base:
         check_release_window(cd, folder, apps, plan, baseline)
-    recheck_code = external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
-                                       day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
+    jobs = external_refs.JobTarget(day_image=apps.get('day-close', {}).get('images', {}).get('day-close'),
+                                   templates_only=not config_guard and idle_templates(cd, apps, plan))
+    recheck_code = external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base, jobs=jobs)
     if config_guard:
         config_guard()
     else:

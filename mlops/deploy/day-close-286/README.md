@@ -16,6 +16,11 @@ Job이 있으면 중복 생성을 막고, 다른 경계 또는 불완전한 목�
 SSH에서 --release-template을 사용하는 경우 기존 boundary_entry.py 래퍼나 중복 옵션은 거부한다.
 실행기 파일을 갱신해도 기존 실행 계획이나 마감 기록은 자동으로 바뀌지 않는다.
 
+릴리스 템플릿으로 Job을 새로 만들 때 실행기는 delta-state PVC 상태, 두 실행 ConfigMap의
+ID·토픽·배속, airflow-training의 REPLAY_RUN_ID를 확인한다. 이미지 풀, Spark JCEKS,
+온라인 Redis와 일반 게시용 Secret은 실제 옵션에 맞춰 키 이름만 대조한다.
+이 조회가 허용되지 않거나 필수 키가 없으면 Job을 생성하지 않는다. 기존 Job을 재생성하지 않는다.
+
 ## 호출 순서와 원본 위치
 
 아래 경로의 `BASE`는 `/home/control-plane/pipeline-releases/replay-resilience-20261211-286/long-replay`다.

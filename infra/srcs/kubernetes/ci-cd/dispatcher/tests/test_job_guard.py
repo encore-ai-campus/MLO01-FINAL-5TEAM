@@ -282,3 +282,22 @@ class FinalCloseTests(unittest.TestCase):
             submitted(active, conflict)
         with self.assertRaises(ValueError):
             submitted(**{"continue": "next"})
+
+    def test_release_checks_active_run_and_publisher_keys(self):
+        args = SimpleNamespace(namespace="default", run_id="fixture", action_topic="events",
+                               refined_topic="clean", online=True, online_redis_secret="redis", spark_publisher=True)
+        data = dict(RUN_ID="fixture", ACTION_TOPIC="events", REFINED_TOPIC="clean", DATA06_REPLAY_SPEED="10")
+        values = {"delta-state": "Bound", "airflow-training": "fixture", "team5-dockerhub": ".dockerconfigjson",
+                  "redis": "REDIS_URL", "delta-rustfs-credentials": "rustfs-spark.jceks",
+                  "fallback-publisher": "", "nov-full-20261212-run": json.dumps(dict(data=data)),
+                  "redis-consumer-run": json.dumps(dict(data=data))}
+        with patch.object(self.runner, "kube", side_effect=lambda *cmd: values[cmd[3]]):
+            self.runner.launch_dependencies(args)
+            for name in ("redis", "delta-state", "airflow-training", "delta-rustfs-credentials"):
+                with patch.dict(values, {name: ""}), self.assertRaises(ValueError):
+                    self.runner.launch_dependencies(args)
+            args.spark_publisher = False
+            with self.assertRaises(ValueError):
+                self.runner.launch_dependencies(args)
+            values["fallback-publisher"] = "AWS_ACCESS_KEY_ID\nAWS_SECRET_ACCESS_KEY"
+            self.runner.launch_dependencies(args)
