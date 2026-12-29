@@ -18,6 +18,11 @@ class ReplayMaterials:
         self.files = dict(files)
         self.settings = deepcopy(settings)
 
+    def verify_files(self):
+        """Validate even the pinned artifacts not consumed by this particular model."""
+        for name in self.files:
+            verified_file(self._ref(name))
+
     def _ref(self, name):
         path = Path(name)
         checksum = self.files.get(name)

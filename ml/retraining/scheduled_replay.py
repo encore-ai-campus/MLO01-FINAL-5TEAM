@@ -118,14 +118,18 @@ def read_live(s3, model):
     })
     version = pointer[model + "_version"]
     if (not isinstance(version, str) or not version or current[model + "_version"] != version
-            or current["bundle_sha256"] != pointer["bundle_sha256"]):
+            or current.get("is_fallback") is True or current["bundle_sha256"] != pointer["bundle_sha256"]):
         raise ValueError("Model API and published version differ")
     live = {"version": version, "bundle_sha256": current["bundle_sha256"], "bundle_key": pointer["bundle_key"]}
     if model == "conversion_model":
-        live.update(model_sha256=sha256(bundle["model_json"].encode()).hexdigest(), calibration=bundle.get("calibration"))
+        model_hash = sha256(bundle["model_json"].encode()).hexdigest()
+        if current.get("model_sha256", model_hash) != model_hash:
+            raise ValueError("Purchase API and published model differ")
+        live.update(model_sha256=model_hash, calibration=bundle.get("calibration"))
     else:
-        retriever = current["retriever_version"]
-        if (pointer["settings"] != bundle["settings"] or bundle["settings"]["retriever_version"] != retriever
+        # The version endpoint may only return the version and immutable bundle digest.
+        retriever = current.get("retriever_version", bundle["settings"]["retriever_version"])
+        if (not retriever or pointer["settings"] != bundle["settings"] or bundle["settings"]["retriever_version"] != retriever
                 or bundle["relation"]["retriever_version"] != retriever):
             raise ValueError("Recommendation relation differs from published settings")
         live.update(retriever_version=retriever, ranker_sha256=bundle["checksums"]["ranker.txt"])
@@ -175,6 +179,8 @@ def generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for):
         return None
     live = {model: read_live(s3, model) for model in MODELS}
     materials = plan_for(schedule.run, cutoff_utc, deepcopy(live))
+    if materials is None:
+        return None
     previous = None if utc(cutoff_utc) == schedule.first else _stamp(utc(cutoff_utc) - _STEP)
     plan = bind_plan(materials, cutoff_utc, previous, live)
     folder, request, sources = _validated_pair(schedule.run, cutoff_utc, plan, s3, os.environ["MODEL_BUCKET"])
