@@ -14,6 +14,7 @@ import policy_checks
 import release
 import runtime_code
 import web_policy
+import worker_drain
 
 
 def repository():
@@ -230,8 +231,10 @@ def active_digest(pod, container, owners):
 
 def runtime_images(name, live, rendered):
     # Separate evidence about running containers from the immutable deployment gate.
-    if name not in ('cart-worker', 'mlflow') or live.get('kind') != 'List' or live.get('metadata', {}).get('continue'):
-        raise ValueError('Expected a complete cart-worker or mlflow inventory')
+    if ((name not in worker_drain.WORKERS and name != 'mlflow') or live.get('kind') != 'List'
+            or live.get('metadata', {}).get('continue')):
+        raise ValueError('Expected a complete worker or mlflow inventory')
+    container = worker_drain.WORKERS.get(name, name)
     items = live['items']
     if any(i['metadata'].get('namespace', 'default') != 'default' for i in items):
         raise ValueError('Unexpected namespace')
@@ -247,12 +250,14 @@ def runtime_images(name, live, rendered):
     count = dep['spec'].get('replicas', 1)
     if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:
         raise ValueError('Incomplete or ambiguous active Pod set')
-    refs = [next((c['image'] for c in obj['spec']['template']['spec']['containers'] if c['name'] == name), '')
-            for obj in (dep, target)]
+    refs = []
+    for obj in (dep, target):
+        entry, = [c for c in obj['spec']['template']['spec']['containers'] if c['name'] == container]
+        refs.append(entry.get('image', ''))
     digest = re.fullmatch(r'[^@\s]+@(sha256:[a-f0-9]{64})', refs[1])
     if not digest or not refs[0]:
         raise ValueError('Expected container and pinned GitOps image')
-    actual = {active_digest(p, name, owners) for p in active}
+    actual = {active_digest(p, container, owners) for p in active}
     return dict(active=len(active), terminating=len(pods) - len(active), runtime_match=actual == {digest[1]},
                 declaration_match=refs[0] == refs[1])
 
@@ -294,6 +299,56 @@ def worker_container_issues(dep, x, y, issues):
             issues.add(label + '.' + field)
 
 
+def worker_issues(dep, live, desired, issues):
+    for doc in (live, desired):
+        try:
+            worker_drain.check_spec(doc['spec'])
+        except RuntimeError:
+            issues.add(dep + '.worker-strategy')
+    old, new = [doc['spec']['template']['spec'] for doc in (live, desired)]
+    for field in ('affinity', 'automountServiceAccountToken', 'imagePullSecrets'):
+        if old.get(field) != new.get(field):
+            issues.add(dep + '.' + field)
+    if live['spec'].get('selector') != desired['spec'].get('selector'):
+        issues.add(dep + '.selector')
+    grace = new.get('terminationGracePeriodSeconds', 30)
+    if type(grace) is not int or grace < 90:
+        issues.add(dep + '.unsafe-grace')
+    if old.get('terminationGracePeriodSeconds', 30) != grace:
+        issues.add(dep + '.terminationGracePeriodSeconds')
+
+
+def worker_image(name, rendered, *, legacy=False):
+    dep = resources(rendered)['Deployment', name]
+    container, = dep['spec']['template']['spec']['containers']
+    role = 'web' if name == 'cart-worker' else 'conversion-worker'
+    tag = role + '-sha-[0-9a-f]{7}'
+    if legacy:
+        initial = 'web-v1' if name == 'cart-worker' else 'conversion-worker-258-13c31b88f54f'
+        tag = '(?:' + tag + '|' + initial + ')'
+    if (container['name'] != worker_drain.WORKERS[name] or not re.fullmatch(
+            re.escape(release.images.REPO) + ':' + tag + '@sha256:[a-f0-9]{64}', container['image'])):
+        raise ValueError('Expected a pinned worker image for the selected application')
+    return container['image']
+
+
+def worker_ready(name, live, rendered, revision, proof):
+    worker_image(name, rendered)
+    evidence = runtime_images(name, live, rendered)
+    if (evidence['active'] != 1 or evidence['terminating'] or not evidence['runtime_match']
+            or not evidence['declaration_match']):
+        raise ValueError('Verify the single active worker digest and declaration')
+    active, = release.non_evicted_pods(i for i in live['items'] if i['kind'] == 'Pod')
+    identity = worker_drain.identity(active, worker_drain.WORKERS[name])
+    if (not all(identity.values()) or proof.get('pod') != identity or proof.get('app') != name
+            or not revision or proof.get('revision') != revision):
+        raise ValueError('Worker evidence does not match the active container and GitOps revision')
+    activity = proof.get('activity', {})
+    required = set(policy_checks.policy.RULES[name].required) - {'single_worker'}
+    if not all(activity.get(key) is True for key in required):
+        raise ValueError('Worker drain support or service health not confirmed')
+
+
 def workload_issues(name, before, after):
     issues = set()
     for dep, required in release.WORKLOADS[name]:
@@ -303,6 +358,8 @@ def workload_issues(name, before, after):
             continue
         live, desired = before[key], after[key]
         replica_issues(dep, live, desired, issues)
+        if dep in worker_drain.WORKERS:
+            worker_issues(dep, live, desired, issues)
         old, new = [d['spec']['template']['spec'] for d in (live, desired)]
         pod_spec_issues(dep, old, new, issues)
         for section in ('initContainers', 'containers'):
@@ -724,6 +781,11 @@ def require_match(args, parser):
     live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
     rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
     issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.action == 'enable' and args.app in worker_drain.WORKERS:
+        if not args.worker_evidence:
+            raise ValueError('Supply --worker-evidence for worker activation')
+        proof = json.loads(args.worker_evidence.read_bytes(), object_pairs_hook=release.unique)
+        worker_ready(args.app, live, rendered, args.revision, proof)
     if not issues and args.app in runtime_code.APPS:
         check_runtime_inputs(args, live, rendered)
     if not issues and args.app in external_refs.JOBS:
@@ -752,6 +814,7 @@ def main():
     parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--worker-evidence', type=Path, help='Worker identity and activity for activation')
     parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
     parser.add_argument('--run-id', help='Approved replay ID for Job templates')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')

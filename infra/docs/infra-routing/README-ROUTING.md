@@ -4,6 +4,9 @@
 
 | 구성 | 소스·설정 파일 | 라우팅 문서 |
 |---|---|---|
+| 워커 내장 코드 검사 | [worker-image.sh](../../srcs/kubernetes/ci-cd/dispatcher/worker-image.sh) | [입력과 동작](kubernetes/ci-cd/dispatcher/worker-image.sh.md) |
+| 워커 최초 교체 후보 검토 | [worker_review.py](../../srcs/kubernetes/ci-cd/dispatcher/worker_review.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/worker_review.py.md) |
+| 워커 최초 교체 회귀 검사 | [test_worker_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py.md) |
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
 | GitOps main 전환 | [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/gitops-main.yaml.md) |
