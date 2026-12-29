@@ -58,6 +58,7 @@ def check_entrypoints():
         'spark_decision': ('decisions',),
         'redis_kafka': ('consume',),
         'live_recovery': ('restore_state', 'ordered_records'),
+        'live_decision': ('main', 'run_once'),
     }
     for name, functions in expected.items():
         module = importlib.import_module(name)

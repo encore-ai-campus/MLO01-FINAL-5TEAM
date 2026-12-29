@@ -26,7 +26,7 @@ def _entries(c, high, time, KafkaError):
         return
 
 
-def restore_state(c, journal, partitions, kafka, time):
+def restore_state(c, journal, partitions, kafka, time, *, contract=None):
     TP, KafkaError = kafka
     state = {}
     start, high = c.get_watermark_offsets(TP(journal, 0), timeout=10)
@@ -34,9 +34,19 @@ def restore_state(c, journal, partitions, kafka, time):
     batch = clock = 0
     ends = {str(i): 0 for i in range(partitions)}
     deleted = 0
+    bound = False
+    cursor = False
+    visible = False
     for m in _entries(c, high, time, KafkaError):
+        visible = True
+        if m.key() == b'contract':
+            if json.loads(m.value()) != contract:
+                raise ValueError('Journal belongs to another live stream')
+            bound = True
+            continue
         if m.key() == b'cursor':
             batch, clock, ends = json.loads(m.value())
+            cursor = True
             continue
         scope, name, k = json.loads(m.key())
         table = state.setdefault((scope, name), {})
@@ -45,7 +55,16 @@ def restore_state(c, journal, partitions, kafka, time):
             deleted += 1
         else:
             table[tuple(k)] = tuple(json.loads(m.value()))
-    if high and (set(ends) != set(map(str, range(partitions))) or any((type(v) is not int or v < 0 for v in ends.values())) or batch < 1 or (sum(ends.values()) != batch)):
+    # A failed first transaction leaves control markers but no visible rows.
+    if contract is not None and not visible:
+        return state, None, clock, ends, deleted
+    if contract is not None and (not bound or not cursor):
+        raise ValueError('Missing live stream binding')
+    if (visible or (high and contract is None)) and (
+            set(ends) != set(map(str, range(partitions)))
+            or any(type(v) is not int or v < 0 for v in ends.values())
+            or type(clock) is not int or type(batch) is not int or batch < (1 if contract is None else 0)
+            or sum(ends.values()) != batch):
         raise ValueError('Invalid restored cursor')
     return (state, batch, clock, ends, deleted)
 

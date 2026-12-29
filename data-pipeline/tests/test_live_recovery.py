@@ -38,6 +38,22 @@ def env(rows):
     return dict(c=C(rows), TP=lambda *a: a, src='src', journal='state', KafkaError=NS(_PARTITION_EOF=1), state={}, time=NS(monotonic=lambda: next(times), time=lambda: 0), os=NS(getenv=lambda k, v: v))
 
 class Restore(unittest.TestCase):
+    def test_bound_cursor(self):
+        rows = [Msg(0, b'contract', b'["live"]'), Msg(1, b'cursor', b'[0,0,{"0":0}]'), Msg(4, eof=True)]
+        e = env(rows)
+        result = restore_state(e['c'], 'state', 1, (e['TP'], e['KafkaError']), e['time'], contract=['live'])
+        self.assertEqual(result[1:4], (0, 0, {'0': 0}))
+
+    def test_reject_other_stream_and_missing_cursor(self):
+        for contract in (['other'], ['live']):
+            e = env([Msg(0, b'contract', b'["live"]'), Msg(4, eof=True)])
+            with self.assertRaises(ValueError):
+                restore_state(e['c'], 'state', 1, (e['TP'], e['KafkaError']), e['time'], contract=contract)
+
+    def test_no_visible_state_after_aborted_initialization(self):
+        e = env([Msg(4, eof=True)])
+        result = restore_state(e['c'], 'state', 1, (e['TP'], e['KafkaError']), e['time'], contract=['live'])
+        self.assertIsNone(result[1])
 
     def test_tombstone(self):
         k = b'["a","b",[]]'
