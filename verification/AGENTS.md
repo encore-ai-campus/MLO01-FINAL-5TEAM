@@ -5,6 +5,7 @@
 ## 1. 구조
 
 - `llm-questions/`: LLM 시험 질문과 정답, 검사 스크립트(`llm-questions/check.py`). 설명은 `llm-questions/README.md`.
+- `coupon-bandit/`: 모의 사용자로 쿠폰 정책을 비교한 실험과 결과. 시험은 push 검사에서 돌지 않으므로, 고치면 `coupon-bandit/README.md` 6장의 시험을 직접 돌린다.
 - 검증·시연 태스크의 실행 절차는 `verification/<태스크 번호>/plan.json`에 둔다. 형식과 실행 순서는 하네스 문서를 따른다.
 - 모의 실험처럼 결과표를 만드는 자료는 주제마다 하위 폴더를 하나 두고, 폴더 안 README에 실행 명령과 결과 위치를 적는다.
 

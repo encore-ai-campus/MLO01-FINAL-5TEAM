@@ -1,0 +1,8 @@
+{
+  "format": "logit-sigmoid-v1",
+  "model_sha256": "1c197410ff4f945daed603f4ab6e63a8ab625f31addcfcfc356df29425284d9b",
+  "slope": 1.271041409840023,
+  "intercept": 0.08858973873750048,
+  "fit_sessions": 270915,
+  "used_sessions": 423781
+}
