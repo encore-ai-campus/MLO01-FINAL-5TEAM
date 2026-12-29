@@ -292,6 +292,27 @@ class SelectionTests(unittest.TestCase):
         manifest = self.select(K8S + "prometheus/components.yaml")
         self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
 
+    def test_cloud_overlays_only_select_infrastructure_checks(self):
+        for name in (
+            "frontend/kustomization.yaml",
+            "frontend/proxy.yaml",
+            "frontend/service-nodeport.yaml",
+            "prometheus-storage.yaml",
+        ):
+            with self.subTest(name=name):
+                result = self.select(K8S + "overlays/cloud/" + name)
+                self.assertEqual(result["ci"]["checks"], ["infrastructure"])
+                self.assertFalse(result["ci"]["builds"])
+                self.assertFalse(result["ci"]["validate_manifests"])
+                self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_unknown_cloud_overlay_still_requires_review(self):
+        unknown = K8S + "overlays/cloud/frontend/new.yaml"
+        result = detector.plan([unknown, "web/store/cart.py"], RULES)
+        self.assertEqual(result["unmapped"], [unknown])
+        self.assertTrue(result["review_required"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+
     def test_prometheus_alerts_and_purchase_are_check_only(self):
         files = {
             "data-alerts": ("components.yaml", "kustomization.yaml", "dispatch.py", "submit.py",
