@@ -1,0 +1,34 @@
+---
+# cloud_oidc_file is the absolute local path to "bash infra.sh output --mode oidc".
+# --tags contract is offline. The default probe checks only Kubernetes.
+# cloud_oidc_action=publish or withdraw uses the operator's AWS CLI. verify is HTTPS only after the probe.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Check the native cloud issuer and manage its public documents
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: contract
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: probe
+    - name: Manage the two public documents only from the operator machine
+      when: cloud_oidc_action | default('probe') != 'probe'
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -B
+          - -E
+          - -s
+          - "{{ playbook_dir }}/../roles/cloud_oidc/files/publication.py"
+          - "{{ cloud_oidc_action }}"
+        stdin: "{{ {'ctx': cloud_oidc, 'docs': cloud_oidc_probe.stdout | from_json} | to_json }}"
+        expand_argument_vars: false
+      delegate_to: localhost
+      become: false
+      register: cloud_oidc_publication
+      changed_when: cloud_oidc_publication.stdout == 'changed'

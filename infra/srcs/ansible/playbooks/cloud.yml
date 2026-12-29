@@ -1,5 +1,26 @@
 ---
-# Bootstrap only. Application deployment has separate credentials and release inputs.
+# Provide -e cloud_oidc_file=/absolute/path/to/oidc.json from #430 before bootstrap.
+# Publishing public keys and deploying applications are separate, explicit operations.
 - ansible.builtin.import_playbook: cloud-inventory.yml
+- name: Validate the dedicated OIDC issuer before installing cloud servers
+  hosts: controlplane
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: contract
+
 - ansible.builtin.import_playbook: onprem.yml
+
+- name: Check native cloud service account and node authentication
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: probe
+
 - ansible.builtin.import_playbook: cloud-pg-failback.yml

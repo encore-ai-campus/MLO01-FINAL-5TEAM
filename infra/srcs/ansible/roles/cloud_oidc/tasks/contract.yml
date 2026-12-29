@@ -1,0 +1,44 @@
+---
+- name: Require the full cloud inventory and an explicit Terraform OIDC output
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - inventory_hostname in groups.cloud
+      - groups.haproxy | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+      - cloud_oidc_file is defined and cloud_oidc_file is match('^/')
+      - cloud_oidc_action | default('probe') in ['probe', 'publish', 'verify', 'withdraw']
+    fail_msg: >-
+      Use cloud.yml or cloud-oidc.yml with the absolute path to the #430 OIDC stack JSON.
+      Allowed operations are probe, publish, verify and withdraw.
+  tags: always
+
+- name: Exclude VM addresses and require the expected cloud SSH route
+  vars:
+    node: "{{ hostvars[item] }}"
+    vm: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children }}"
+    vm_ips: "{{ vm.values() | selectattr('hosts', 'defined') | map(attribute='hosts') | map('dict2items') | flatten | map(attribute='value.ansible_host', default='') | list }}"
+  ansible.builtin.assert:
+    that:
+      - node.k8s_node_name == item and node.expected_hostname == item
+      - node.ansible_user == 'ubuntu' and node.ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - node.ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+      - node.ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z')
+      - node.ansible_host.split('.') | map('int') | max <= 255
+      - node.ansible_host not in vm_ips
+  loop: "{{ groups.controlplane + groups.workers }}"
+  tags: always
+
+- name: Validate the dedicated issuer and both object paths locally
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, "{{ role_path }}/files/issuer.py", contract, "{{ cloud_oidc_file }}"]
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  register: cloud_oidc_output
+  changed_when: false
+  tags: always
+
+- name: Retain only the validated public Terraform fields
+  ansible.builtin.set_fact:
+    cloud_oidc: "{{ cloud_oidc_output.stdout | from_json }}"
+  tags: always

@@ -1,6 +1,12 @@
 ---
+- name: Use the validated cloud bootstrap on the dedicated cloud control plane
+  when: inventory_hostname in groups.get('cloud', [])
+  ansible.builtin.include_role:
+    name: cloud_oidc
+    tasks_from: init
+
 - name: Initialize the new control plane on its inventory address
-  when: not k8s_existing_member
+  when: not k8s_existing_member and inventory_hostname not in groups.get('cloud', [])
   ansible.builtin.command:
     argv:
       - flock

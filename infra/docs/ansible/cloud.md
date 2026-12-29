@@ -18,10 +18,37 @@ ansible-playbook -i "$INV" playbooks/cloud-frontend.yml --tags contract -e "clou
 
 위 두 명령은 원격 설치를 수행하지 않는다. [인벤토리 검사](../../srcs/ansible/playbooks/cloud-inventory.yml)는 cloud 11대 전체, 서비스 그룹과 PostgreSQL 01의 단일 Redis 배치를 요구한다. [프론트 플레이북](../../srcs/ansible/playbooks/cloud-frontend.yml)은 배포 전 두 Service와 네임스페이스를 검사한다.
 
-신규 환경은 아래 [기반 구축](../../srcs/ansible/playbooks/cloud.yml)을 실행한다. 그룹 기반 [기존 설치 순서](../../srcs/ansible/playbooks/onprem.yml)를 호출한다. 관리자·복제·Redis 비밀번호는 대화식 입력 또는 보호된 변수 파일로 전달하고 재실행 시 유지한다. SSH 접속, sudo, 호스트명과 메모리 검사 결과를 확인한다. 기존 정상 클러스터에서 프론트만 배포할 때는 이 단계를 건너뛴다.
+### 1.1 Kubernetes 발급자 설정과 초기 설치
+
+#430의 전용 OIDC 스택을 준비한 뒤 관리 PC에서 `bash infra.sh output --mode oidc`의 전체 JSON을 저장한다. `OIDC`에 저장한 파일의 절대 경로를 지정한다. `oidc.value`의 전용 CloudFront 주소를 사용하며 쇼핑몰 주소는 허용하지 않는다. Terraform 상태 파일과 AWS 인증 정보는 전달하지 않는다.
+
+[기반 구축](../../srcs/ansible/playbooks/cloud.yml)은 이 파일을 먼저 검사한 뒤 [기존 설치 순서](../../srcs/ansible/playbooks/onprem.yml)를 호출한다. 관리자·복제·Redis 비밀번호는 대화식 입력 또는 보호된 변수 파일로 전달하고 재실행 시 유지한다. 기존 클러스터에서 프론트만 배포할 때는 건너뛴다.
 
 ~~~bash
-ansible-playbook -i "$INV" playbooks/cloud.yml
+: "${OIDC:?Terraform OIDC 출력 JSON의 절대 경로 필요}"
+ansible-playbook -i "$INV" playbooks/cloud-oidc.yml --tags contract -e "cloud_oidc_file=$OIDC"
+ansible-playbook -i "$INV" playbooks/cloud.yml -e "cloud_oidc_file=$OIDC"
+~~~
+
+첫 명령은 SSH와 AWS 호출 없이 입력만 검사한다. 두 번째 명령은 새 클라우드에 [kubeadm 설정](../../srcs/ansible/roles/cloud_oidc/templates/kubeadm.yml.j2)을 적용한다. 기존 클러스터의 발급자·JWKS 주소·API 대상이 다르면 자동 변경이나 초기화 없이 중단한다. 기존 VM과 하이브리드에는 이 파일이 필요 없다.
+
+### 1.2 공개키 게시와 회수
+
+[OIDC 플레이북](../../srcs/ansible/playbooks/cloud-oidc.yml)은 기본 실행 시 노드 5대의 kubelet 인증과 Ready, 현재 발급자와 서명키, 내부 API용 토큰 인증과 STS 전용 토큰의 API 접근 거부를 검사한다. 토큰은 컨트롤 플레인에서만 사용한다. `cloud.yml`도 이 검사를 수행한다. 게시와 회수는 명시한 경우에만 관리 PC에서 실행한다.
+
+~~~bash
+oidc=(ansible-playbook -i "$INV" playbooks/cloud-oidc.yml -e "cloud_oidc_file=$OIDC")
+"${oidc[@]}" -e cloud_oidc_action=publish
+"${oidc[@]}" -e cloud_oidc_action=verify
+~~~
+
+- 관리 PC에는 조건부 쓰기·삭제를 지원하는 AWS CLI v2와 승인된 프로필이 필요하다. 계정과 CloudFront 배포·OAC 원본을 확인한다. 대상 버킷에서 두 객체 조회, 부재 확인, 조건부 생성 및 JWKS 삭제 권한이 필요하다. 업무 Pod에는 게시 권한을 주지 않는다.
+- JWKS와 Discovery 순서로 없는 객체만 생성한다. 기존 내용이 다르면 덮어쓰지 않는다. 게시 후 CloudFront의 두 문서가 현재 클러스터와 일치해야 성공한다. `verify`는 S3 변경 없이 공개 경로를 재확인한다.
+- 최초 게시 후 #430에서 `bash infra.sh verify-oidc`와 IAM 설정을 진행한다. 이후 서비스별 ServiceAccount·projected token과 실제 STS 역할 및 권한을 별도로 검증한다.
+- 같은 발급자에 두 시험 클러스터를 동시에 연결하지 않는다. 교체 전 업무와 백업, CSI·PVC 정리를 마치고 기존 노드가 Ready일 때 아래 명령을 실행한다. 현재 JWKS만 조건부로 삭제하고 공개 경로의 차단을 확인한다. Discovery와 IAM 리소스는 유지한다. 이전에 발급된 STS 세션은 남을 수 있으므로 새 세션 발급 거부를 별도로 확인한다.
+
+~~~bash
+"${oidc[@]}" -e cloud_oidc_action=withdraw
 ~~~
 
 ## 2. AWS 프론트와 독립 Envoy
