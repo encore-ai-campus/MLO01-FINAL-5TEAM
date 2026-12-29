@@ -86,17 +86,45 @@ def validate_request(request: dict, *, replay_run_id: str, cutoff_utc: str) -> d
     return request
 
 
-def next_training(client, schedule, ti, s3):
+def _demo_plan(replay_run_id, cutoff_utc, live):
+    """Open the pinned handoff only when ML has verified the daily boundary and resume."""
+    from ml.retraining.cutoff_inputs import artifact_path
+    from ml.retraining.replay_materials import ReplayMaterials
+
+    ref = {"path": os.environ["ML_REPLAY_MATERIALS_PATH"], "sha256": os.environ["ML_REPLAY_MATERIALS_SHA256"]}
+    path = artifact_path(ref)
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("Missing or redirected replay materials manifest")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+        raise ValueError("Replay materials manifest changed")
+    data = json.loads(raw, object_pairs_hook=unique_object)
+    if not isinstance(data, dict) or set(data) != {"export_root", "verified_hashes", "settings"}:
+        raise ValueError("Invalid replay materials manifest")
+    plan_for = ReplayMaterials(data["export_root"], data["verified_hashes"], data["settings"])
+    return plan_for(replay_run_id, cutoff_utc, live)
+
+
+def _incoming_ready(client, schedule, cutoff, s3):
+    path = os.environ.get("ML_REPLAY_MATERIALS_PATH")
+    checksum = os.environ.get("ML_REPLAY_MATERIALS_SHA256")
+    if path is None and checksum is None:
+        return True  # Regular schedules use the existing prepared incoming pair.
+    if not path or not checksum:
+        raise ValueError("Set both ML_REPLAY_MATERIALS_PATH and ML_REPLAY_MATERIALS_SHA256")
+    from ml.retraining.scheduled_replay import generate_demo_incoming
+
+    return generate_demo_incoming(client, schedule, cutoff, s3, _demo_plan) is not None
+
+
+def _next_due(client, schedule, ti):
     """Only advance a reservation after Airflow has observed that exact run."""
-    if _training_active(ti):
-        logging.info("Training still active. Keep the pending cutoff.")
-        return None
     for key, cutoff, reservation in _pending(client, schedule):
         if not reservation:
-            break
+            return key, cutoff, reservation
         run_id = reservation["run_id"]
         if not ti.get_dr_count(dag_id=TRAINING_DAG, run_ids=[run_id]):
-            break  # A lost trigger can be sent again only with the same ID and digest.
+            return key, cutoff, reservation  # Lost trigger. Recheck the original ID and digest.
         state = ti.get_dagrun_state(TRAINING_DAG, run_id)
         logging.info("replay=%s cutoff=%s run_id=%s state=%s", schedule.run, cutoff, run_id, state)
         if state != "success":
@@ -104,12 +132,24 @@ def next_training(client, schedule, ti, s3):
                 raise RuntimeError(f"Recover the original failed training run {run_id}")
             return None
         client.hset(key, cutoff, canonical({**reservation, "confirmed": True}))
-    else:
+    return None
+
+
+def next_training(client, schedule, ti, s3):
+    """Generate inputs for new demo cutoffs only. Never regenerate a reserved request."""
+    if _training_active(ti):
+        logging.info("Training still active. Keep the pending cutoff.")
+        return None
+    due = _next_due(client, schedule, ti)
+    if due is None:
         return None
 
+    key, cutoff, reservation = due
     logging.info("Preparing replay=%s cutoff=%s", schedule.run, cutoff)
     if os.environ.get("ML_REQUIRE_CUTOFF_MANIFESTS") != "1":
         raise ValueError("Enable ML_REQUIRE_CUTOFF_MANIFESTS=1 on the training workers")
+    if not reservation and not _incoming_ready(client, schedule, cutoff, s3):
+        return None
     spec = prepare_due(schedule.run, cutoff, s3)
     run_id = spec["run_id"]
     body = canonical({"run_id": run_id, "sha256": hashlib.sha256(canonical(spec).encode()).hexdigest()})

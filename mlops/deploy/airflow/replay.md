@@ -45,11 +45,32 @@ ML_REQUIRE_CUTOFF_MANIFESTS: "1"
 
 ## 재학습 요청
 
-ML 담당자가 `$ML_RETRAINING_OUTPUT_ROOT/<run_id>/incoming/`에 공통 요청 `common-request.json`과 구매·추천의 원본 명세 `sources.json`을 둔다. 각 마감의 `run_id`는 폴더명과 같고 재생 전체의 `replay_run_id`와 구분된다. 두 파일을 완성한 뒤 원자적으로 게시한다.
+일반 실행에서는 ML 담당자가 `$ML_RETRAINING_OUTPUT_ROOT/<run_id>/incoming/`에 공통 요청 `common-request.json`과 구매·추천의 원본 명세 `sources.json`을 둔다. 각 마감의 `run_id`는 폴더명과 같고 재생 전체의 `replay_run_id`와 구분된다. 두 파일을 완성한 뒤 원자적으로 게시한다.
 
 - `trigger_training`은 가장 이른 미처리 마감부터 확인한다. 같은 재생·마감에 해당하는 입력 한 쌍이 없거나 중복되거나 검사에 실패하면 공통 DAG를 호출하지 않는다. 해당 마감에서 입력을 확인하고 다음 폴링 때 다시 검사한다.
 - [prepare_cutoff_request](../../../ml/retraining/cutoff_inputs.py)가 실제 감사와 두 모델 입력을 검사하고 `inputs/request.json`을 고정한다. 명세 경로와 SHA-256은 태스크 로그에서 확인한다. 입력은 [ML 워커 안내](../../../ml/retraining/README.md)를 따른다.
 - Redis의 `rec:replay:training:<REPLAY_RUN_ID>`에 UTC 마감별 실행 ID와 요청 해시를 먼저 기록한다. 호출 응답이 유실되면 같은 요청만 다시 보낸다. 이미 대기·실행 중인 학습이 있으면 기다린다. 이전 학습이 실패하면 기존 공통 DAG 실행에서 실패한 태스크를 복구한다. 새 실행 ID로 바꾸거나 기록을 지우지 않는다.
+
+### 11월 시연 입력 자동 생성 (#494)
+
+영주님의 #491과 [재생 자동화 연결 코드](../../replay_training.py)를 모두 포함한 학습 이미지가 필요하다.
+새 `REPLAY_RUN_ID`를 발급하고 `REPLAY_FIRST_CUTOFF_UTC=2019-11-27T00:00:00Z`,
+`REPLAY_INTERVAL_HOURS=6`, `ML_REQUIRE_CUTOFF_MANIFESTS=1`을 확인한다.
+
+학습 워커에 다음 두 값을 함께 지정하면 자동 생성을 사용한다. 둘 다 생략하면 기존 입력을 읽는다.
+일부만 지정하거나 검증이 실패하면 기존 자료로 대체하지 않는다.
+
+- `ML_REPLAY_MATERIALS_PATH`는 ML 공유 마운트 안에 있는 인계 JSON의 절대 경로다.
+- `ML_REPLAY_MATERIALS_SHA256`은 인계 시 별도로 확인한 해당 JSON 원본의 SHA-256 소문자 64자리다.
+
+JSON에는 `export_root`(인계 디렉터리 절대 경로), `verified_hashes`(검수한 상대 경로별 SHA-256),
+`settings`(새 재생 ID와 마감별 설정)을 넣는다. [ML 입력 규격](../../../ml/retraining/README.md)의
+`ReplayMaterials`에 이 세 값을 전달한다. 시험 데이터와 실행별 설정은 저장소에 넣지 않는다.
+
+새 마감이면 `next_training`이 `prepare_due` 직전에 `generate_demo_incoming`을 호출한다.
+12월 1일 00시 UTC 일 배치 완료와 재개 확인을 기다리고 11월 27일 00시, 06시, 12시 UTC 순으로 요청한다.
+생성기가 `None`을 반환하면 입력 조회와 새 예약을 건너뛴다. 이미 예약한 실행을 재전송할 때는
+생성기를 거치지 않고 기존 요청의 실행 ID와 해시를 다시 검사한다.
 
 ## 로컬 검증
 
