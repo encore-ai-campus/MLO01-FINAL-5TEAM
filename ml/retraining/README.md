@@ -160,6 +160,42 @@ review = review_first_cutoff(prepared_request, s3, schedule)
 - `new`는 원 기록 없음, `scoped`는 재생별 형식, `review_required`는 이전 형식의 별도 승인 필요, `approved`는 승인 원문 일치다. 이미 해당 재생이 점유한 마감, 접근 거부, 승인 불일치는 중단한다.
 - 이전 형식에서 반환하는 `prepared`는 아래 기존 검토 도구에 넣는 전체 요청과 선정 결과다. 원본은 제한된 검수 공간에만 보관한다. `review_sha256`을 기존 도구의 미리보기와 대조한다. `ready`는 이전 마감 연결에 한정하며 학습 승인이나 자동 시작을 의미하지 않는다. 이 검토는 등록, 마감 점유, 승인 게시, 모델 변경을 수행하지 않는다.
 
+### 마감별 자료 통합과 서비스 모델 갱신
+
+[ReplayCatalog](replay_catalog.py)는 재생별 전용 폴더에서 데이터 담당의 내보내기 목록과 ML 기준 설정을 합친다. 마감마다 일 배치·재개·이전 실행 확인이 끝난 뒤 ML 작업자에서 호출한다. 호출자가 신뢰하는 경로에서 받은 두 입력은 각각 절대 경로 `path`와 원본의 `sha256`으로 고정한다. 요청 본문에서 경로나 인증 정보를 받지 않는다.
+
+```python
+from ml.retraining.replay_catalog import ReplayCatalog, published_plan
+from ml.retraining.scheduled_replay import generate_demo_incoming
+
+plan_for = ReplayCatalog(export_root, data_ref, policy_ref, s3)
+refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
+```
+
+입력 규격은 다음과 같다.
+
+- 두 목록의 `replay_run_id`는 같아야 한다. 각 `verified_hashes`는 내보내기 폴더 기준의 상대 경로와 원본 SHA-256 사전이다. 파일 경로 중복, 다른 재생, 누락, 해시 변경을 거부한다. 아직 데이터 목록이 없으면 `data_ref=None`을 전달하고 다음 주기에 다시 확인한다.
+- 데이터 목록에는 위의 표본·학습·월말 평가 원본과 `cutoffs`가 필요하다. 키는 UTC 마감 문자열이다. 값은 학습 감사의 `run_id`, 양의 정수 `audit_attempt`, 공개 시각이 확인된 `interest_batches`다.
+- 재생 시작 전에 고정하는 ML 설정에는 비교 모델 세 파일(`baselines/lightgbm/lightgbm.txt`, `baselines/lightgbm/preprocessor.json`, `baselines/cart/rates.json`)과 과거·초기 관계표, 마감별 실측 검증 입력의 해시를 넣는다. `relations`는 관계표 버전별 `data_cutoff_utc`와 `ready_at_utc`를 담는다. 초기 추천 모델의 `ready_at_utc`를 지정한다. 기존 모델에 순위 선택 파일이 없는 경우에만 확인된 `initial_mode`가 필요하다.
+- ML 설정의 `publication`에 두 모델의 첫 게시 버전과 피처 버전, 추천 정책을 지정한다. 세 번 사용할 연속 번호는 사전에 확보한다. `cutoffs`의 각 값에는 모델별 검증 입력 상대 경로인 `probes`와 `candidate_relation_ready_at_utc`가 필요하다. 오프라인 시각 가정이 있으면 `offline_assumption`에 명시한다. 초기 관계표와 모델의 가용 시각이 마감마다 다르면 해당 마감의 `relations`와 `ready_at_utc`로 지정한다. 기존 검증 입력의 실행 ID, 피처, 재생 요청을 바꿔 쓰지 않는다.
+- 구매 학습은 공식 2% 스냅샷 시작부터 마감 6일 전까지, 검증은 그때부터 마감 직전까지다. 추천은 기존 작업자의 순차 복원과 순위 학습 가능 집단 판정을 거쳐 마지막 행동 시각을 계산한다. 실제 학습과 평가는 수행하지 않는다.
+- 매 마감에 API의 서비스 버전·묶음 SHA-256과 게시 원본을 대조한다. 추천 API가 관계표 버전을 생략하면 해시가 맞는 묶음과 게시 설정에서 확인한다. 제공된 값이 다르면 거부한다. 새 추천 관계표는 이전 실행의 내보내기와 게시된 관계표의 버전·마감·CSV 해시 및 DB 준비 상태를 확인한다. 모델 유지와 되돌림에서도 실제 서비스 버전을 다시 조회한다. 구매 보정과 추천 순위 방식은 선택한 묶음을 따른다.
+- 모델을 다시 읽어 구매 6개·추천 18개 피처의 검증 입력으로 점수와 건수를 기록한다. 이는 모델 로딩과 입력 정합성 증빙이다. 교체 후 실제 API의 정상 응답은 기존 서비스 검사에서 확인한다.
+
+통합 목록은 `export_root`, `verified_hashes`, `settings` 세 항목을 담는다. [handoff_paths](replay_handoff.py)가 반환하는 다음 두 경로를 한 번 지정한다. 해시 파일을 사용할 때 고정 해시 변수 `ML_REPLAY_MATERIALS_SHA256`은 설정하지 않는다.
+
+```text
+ML_REPLAY_MATERIALS_PATH=<export_root>/_ml/<replay_run_id>/00/materials.json
+ML_REPLAY_MATERIALS_SHA256_PATH=<export_root>/_ml/<replay_run_id>/00/materials.json.sha256
+```
+
+- 쓰기 권한이 있는 ML 작업자에서 마감마다 `plan_for.refresh(client, schedule, cutoff_utc)`를 먼저 호출한다. 공용 자동화의 목록 조회만으로는 파일이 생성되지 않는다. 기존 예약의 재전송에는 생성기를 호출하지 않는다.
+- 작업자는 준비된 JSON과 소문자 SHA-256 64자 및 LF 하나를 담은 파일을 같은 임시 폴더에 쓴 뒤 폴더를 한 번에 공개한다. 이전 마감의 목록은 보존한다. `published_plan(export_root)`로 공개한 마감을 재검수할 수 있다.
+- 공용 조회는 두 경로의 `00` 또는 `HH`를 UTC 마감에 맞게 `00`, `06`, `12`로 함께 선택한다. 해당 마감 자료가 없으면 기다리고, 이전 목록으로 대신하지 않는다. 체크섬 오류나 알려진 버전의 해시 변경은 검사를 중단한다.
+- 교체·유지·되돌림 뒤에는 다음 마감에서 실제 서비스 중인 버전과 묶음, 관계표를 다시 확인한다. 새 모델 자료가 준비되기 전에 이전 마감의 입력을 복사하지 않는다.
+
+작업자는 기존 ML 학습 이미지의 데이터·추천 처리 패키지와 객체 저장소 읽기, 모델 정보 조회, 추천 관계표 읽기 권한, 전용 폴더 쓰기 및 같은 파일시스템의 하드 링크 지원이 필요하다. 모델 로딩과 전체 행동 복원은 제어부에서 실행하지 않는다. 예약, 실행 순서, 이미지와 경로 연결은 공용 호출부에서 담당한다.
+
 ### 정기 마감의 입력 파일 생성
 
 정기 호출자가 마감과 두 모델의 원천 자료를 확정한 뒤 [generate_incoming](scheduled_inputs.py)을 호출한다. 이 함수는 기존 `prepare_due`가 읽는 파일 두 개를 만든다. 기존 파일을 직접 준비하는 경로와 성능 하락 요청의 호출 방식은 유지한다. 모듈을 설치하는 것만으로 정기 호출이 시작되지는 않는다.

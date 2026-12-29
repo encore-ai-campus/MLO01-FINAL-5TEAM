@@ -126,45 +126,23 @@ class ServiceValidation:
 
     def probe(self, context, model):
         """Execute supplied candidate inputs; no fitting, version change or comparison tuning."""
+        return self.measure(context, model, self.live_feature_version(context))
+
+    def measure(self, context, model, observed_feature):
+        """Score a pinned request before issuing a new runtime attestation."""
         import numpy as np
         inputs = checked_json(self.settings["probe_inputs"])
         if (inputs.get("run_id") != context["run_id"] or inputs.get("model") != context["model"]
-                or inputs.get("feature_version") != self.live_feature_version(context)
+                or inputs.get("feature_version") != observed_feature
                 or not isinstance(inputs.get("rows"), list) or not inputs["rows"]):
             raise ValueError("Candidate probe inputs differ from the run or live feature contract")
         ids = [row["request_id"] for row in inputs["rows"]]
         if any(not isinstance(i, str) or not i for i in ids):
             raise ValueError("Empty probe request IDs")
         if context["model"] == "conversion_model":
-            from libs.features.purchase_sequence import FEATURE_NAMES
-            if len(set(ids)) != len(ids):
-                raise ValueError("Duplicate probe request IDs")
-            for row in inputs["rows"]:
-                if set(row["inputs"]) != set(FEATURE_NAMES):
-                    raise ValueError("Expected the six purchase inputs")
-            scores = [model.predict(row["inputs"])["purchase_probability"] for row in inputs["rows"]]
-            if any(type(s) not in (int, float) or not 0 <= s <= 1 for s in scores):
-                raise ValueError("Invalid candidate purchase probability")
+            scores = self._purchase_scores(inputs, ids, model)
         elif context["model"] == "rec_model":
-            from reco.core import FEATURES
-            products = [row["candidate_id"] for row in inputs["rows"]]
-            if (any(not isinstance(p, str) or not p for p in products)
-                    or len(set(zip(ids, products))) != len(ids)):
-                raise ValueError("Duplicate or empty recommendation probe candidates")
-            if inputs.get("features") != FEATURES:
-                raise ValueError("Expected the ordered 18 recommendation inputs")
-            matrix = np.asarray([row["inputs"] for row in inputs["rows"]], dtype="float32")
-            if matrix.shape != (len(ids), len(FEATURES)) or not np.isfinite(matrix).all():
-                raise ValueError("Invalid recommendation candidate input matrix")
-            # Match deployed reco.core: a missing price has distance 0 and
-            # missing flag 1. Never silently repair a probe or accept NaN inputs
-            # that the serving feature calculation cannot produce.
-            distance = matrix[:, FEATURES.index("price_distance")]
-            missing = matrix[:, FEATURES.index("price_missing")]
-            if (not np.isin(missing, (0, 1)).all() or (distance < 0).any()
-                    or (distance[missing == 1] != 0).any()):
-                raise ValueError("Recommendation price inputs differ from the service contract")
-            scores = model.predict(matrix, num_threads=1)
+            scores = self._recommendation_scores(inputs, ids, model)
         else:
             raise ValueError("Unknown probe model")
         values = np.asarray(scores, dtype="float64")
@@ -172,6 +150,43 @@ class ServiceValidation:
             raise ValueError("Candidate reload returned invalid scores")
         return {"requests": len(set(ids)), "scored_rows": len(ids),
                 "score_sha256": sha256(values.astype("<f8").tobytes()).hexdigest()}
+
+    @staticmethod
+    def _purchase_scores(inputs, ids, model):
+        from libs.features.purchase_sequence import FEATURE_NAMES
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate probe request IDs")
+        for row in inputs["rows"]:
+            if set(row["inputs"]) != set(FEATURE_NAMES):
+                raise ValueError("Expected the six purchase inputs")
+        scores = [model.predict(row["inputs"])["purchase_probability"] for row in inputs["rows"]]
+        if any(type(s) not in (int, float) or not 0 <= s <= 1 for s in scores):
+            raise ValueError("Invalid candidate purchase probability")
+        return scores
+
+    @staticmethod
+    def _recommendation_scores(inputs, ids, model):
+        import numpy as np
+        from reco.core import FEATURES
+        products = [row["candidate_id"] for row in inputs["rows"]]
+        if (any(not isinstance(p, str) or not p for p in products)
+                or len(set(zip(ids, products))) != len(ids)):
+            raise ValueError("Duplicate or empty recommendation probe candidates")
+        if inputs.get("features") != FEATURES:
+            raise ValueError("Expected the ordered 18 recommendation inputs")
+        matrix = np.asarray([row["inputs"] for row in inputs["rows"]], dtype="float32")
+        if matrix.shape != (len(ids), len(FEATURES)) or not np.isfinite(matrix).all():
+            raise ValueError("Invalid recommendation candidate input matrix")
+        # Match deployed reco.core: a missing price has distance 0 and
+        # missing flag 1. Never silently repair a probe or accept NaN inputs
+        # that the serving feature calculation cannot produce.
+        distance = matrix[:, FEATURES.index("price_distance")]
+        missing = matrix[:, FEATURES.index("price_missing")]
+        if (not np.isin(missing, (0, 1)).all() or (distance < 0).any()
+                or (distance[missing == 1] != 0).any()):
+            raise ValueError("Recommendation price inputs differ from the service contract")
+        scores = model.predict(matrix, num_threads=1)
+        return scores
 
     def serving_validation_passed(self, context, candidate, registration):
         """Validate before publication. The ML apply task checks the live response after promotion."""
