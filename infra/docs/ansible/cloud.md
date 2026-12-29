@@ -1,6 +1,6 @@
 # #432 AWS 서버 구축, 프론트 진입 경로와 서버 모니터링
 
-[VM 배포](onprem.md)는 기존 명령을 유지한다. 아래는 #430의 cloud 환경 전용이다. 1절의 기반 구축 후 5절의 PostgreSQL 앱 DB 준비와 4절의 모니터링을 독립적으로 실행한다. 2절의 프론트는 앱 DB와 백엔드 준비 후 배포한다. Kubernetes Secret 발급, 백엔드와 데이터 파이프라인 배포는 별도다.
+[VM 배포](onprem.md)는 기존 명령을 유지한다. 아래는 #430의 cloud 환경 전용이다. 신규 환경은 1절의 기반 구축 → 5.1절의 PostgreSQL 앱 DB 준비 → 5.2절의 Secret 생성 순으로 진행한다. 그 뒤 4절의 모니터링을 설치하고 앱별 선행 조건을 확인한다. 2절의 프론트는 DB 마이그레이션과 백엔드 배포 후 실행한다.
 
 ## 1. 서버 준비
 
@@ -70,7 +70,7 @@ AWS 시험에서는 NLB 대상 상태를 Ready Envoy 워커 목록과 대조한�
 
 - #430의 cloud 인벤토리와 **같은 환경**의 `prometheus-storage.yaml`만 전달한다. [로컬 렌더러](../../srcs/ansible/roles/cloud_monitoring/files/render.py)는 암호화한 cloud-gp3 StorageClass와 prometheus-data 5Gi PVC를 검사한다. [기존 Grafana](../../srcs/kubernetes/grafana/components.yaml)의 grafana-data 1Gi PVC도 같은 클래스를 사용한다. 새 환경에 실제 배포하면 gp3 볼륨 2개, 총 6Gi가 생성될 수 있다. `WaitForFirstConsumer`이므로 파드 배치 후 바인딩을 확인한다.
 - #430의 네트워크에서 워커 보안 그룹 → 컨트롤 플레인·워커·PostgreSQL·Kafka 보안 그룹의 사설 TCP 9100 송수신을 허용한다. 인터넷에는 공개하지 않는다. 주소가 바뀌면 새 인벤토리로 다시 실행한다.
-- EBS CSI 컨트롤러의 IAM 역할과 서비스 계정 연동, EBS CSI 드라이버 설치가 먼저 필요하다. 모든 워커의 CSINode에서 `ebs.csi.aws.com` 등록을 확인한다. Grafana 관리자 암호는 기존 비밀 관리 절차로 `kube-system/grafana-admin` Secret의 `admin-password` 키에 준비한다.
+- EBS CSI 컨트롤러의 IAM 역할과 서비스 계정 연동, EBS CSI 드라이버 설치가 먼저 필요하다. 모든 워커의 CSINode에서 `ebs.csi.aws.com` 등록을 확인한다. 5.2절에서 생성한 `kube-system/grafana-admin`의 `admin-password` 키가 필요하다.
 - 관리 PC에서 1절의 `ANSIBLE_CONFIG`와 `INV`를 설정한다. Ansible의 Python 환경에 PyYAML이 필요하다. 컨트롤 플레인은 `kubectl`, `diff`, `/etc/kubernetes/admin.conf`를 사용한다.
 
 ### 4.2. 설치와 점검
@@ -123,6 +123,44 @@ ansible-playbook "${DB[@]}" --tags verify
 - [초기화 코드](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py)는 Patroni의 Python과 psycopg2로 주 서버를 다시 확인하고 실행한다. 비밀번호는 표준 입력으로만 전달한다. 기존 DB나 역할에 이 도구의 관리 표시가 없으면 중단한다. DB 생성은 트랜잭션 밖에서 실행되므로 중단된 경우 소유자와 관리 표시를 확인한다. 기존 DB를 자동 삭제하거나 인수하지 않는다.
 - [추천](../../../ml/rec_model/sql/postgres.sql), [상품 이력](../../../data-pipeline/data08/catalog.sql), [구매 전환](../../../web/recommendation_api/sql/conversion_predictions.sql), [상품 검색](../../../data-pipeline/data08/init_product_search.sql) SQL을 최초 한 번 적용한다. 검색 테이블 두 개는 적재 계정에 조회·삽입만 허용한다. `verify`는 DB 3대에서 계정·소유자, 주요 권한과 벡터 연산을 확인한다.
 - Django·Airflow·MLflow 마이그레이션, 상품명·장바구니 등 추가 테이블과 제외 뷰의 권한, 데이터 적재, 앱에서의 실제 로그인은 해당 서비스 배포 단계에서 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.
+
+### 5.2. 앱과 모니터링용 Kubernetes Secret 9개
+
+신규·기존 클라우드 모두 5.1절을 먼저 실행한다. `rec_writer`는 [관계 적재](../../../ml/rec_model/load_postgres_relations.py) 중 버전 행을 잠그고 성공 또는 실패를 기록한다. 앱 DB 초기화는 `rec.recommendation_relation_version`의 `state`, `source_sha256`, `expected_rows`, `train_cutoff_at`에 필요한 UPDATE 권한을 보완한다.
+
+클라우드 [전용 플레이북](../../srcs/ansible/playbooks/cloud-app-config.yml)은 자동으로 실행되지 않는다. 앱과 모니터링 배포 전에 다음 입력을 준비한다. 값은 Git 외부의 암호화된 Vault에서 읽으며 플레이북이 비밀번호를 임의로 생성하거나 DB·Redis 계정 비밀번호를 변경하지 않는다.
+
+- `cloud_db_passwords`는 5.1절의 매핑을 그대로 쓴다. 앱에 필요한 로그인 5개만 사용한다. `redis_password`는 1절에서 단일 Redis에 설정한 값과 같아야 한다.
+- `cloud_app_secrets` 매핑에는 아래 표의 세 번째 열에 있는 9개 키만 문자열로 지정한다. Docker Hub는 비공개 이미지를 읽을 수 있는 읽기 전용 사용자와 토큰을 사용한다. `recommendation_token`에는 공백 없는 출력 가능한 ASCII를 사용한다.
+- Airflow Fernet 키는 무작위 32바이트를 URL-safe Base64로 인코딩한 값이다. 기존 메타데이터 DB를 복원한다면 해당 DB에 사용했던 키를 유지한다. JWT와 API에는 서로 다른 난수를 사용한다.
+
+| 네임스페이스 | Secret | `cloud_app_secrets` 입력 | 사용처 및 기존 계정 |
+|---|---|---|---|
+| default | `team5-dockerhub` | `dockerhub_username`, `dockerhub_read_token` | Docker Hub용 `.dockerconfigjson` |
+| default | `frontend-env` | `django_secret_key` | `rec_web` 계정, 단일 Redis DB 0과 Kafka 브로커 3대 |
+| default | `backend-env` | 없음 | `rec_api` 계정, 동일한 Redis·Kafka와 모델 경로 `models/retraining/rec_model/current.json` |
+| default | `recommendation-token` | `recommendation_token` | 웹·API·구매 전환 워커·학습 작업의 공통 인증 |
+| default | `mlflow-env` | 없음 | `mlflow` DB의 `mlflow` 계정으로 `MLFLOW_BACKEND_STORE_URI`만 구성 |
+| default | `airflow-metadata` | `airflow_fernet_key`, `airflow_jwt_secret`, `airflow_api_secret_key` | `airflow` DB의 `airflow_svc` 계정 |
+| default | `airflow-login` | `airflow_admin_password` | `passwords.json`의 admin 항목 |
+| default | `airflow-model-db` | 없음 | `team5_shop` DB의 `rec_writer` 계정으로 `REC_POSTGRES_DSN`만 구성 |
+| kube-system | `grafana-admin` | `grafana_admin_password` | `admin-password` 키 |
+
+[생성 코드](../../srcs/ansible/roles/cloud_secrets/files/cloud_app_config.py)는 HAProxy 3대의 사설 주소와 쓰기 포트 `haproxy_rw_port`(기본 5000)를 사용한다. Redis 주소는 `redis_servers`의 단일 노드, Kafka 주소는 `kafka` 그룹의 9092 포트에서 가져온다. 허용 호스트와 S3 설정은 #430의 `cloud-viewer`와 `backend-runtime` ConfigMap을 사용하고 S3 인증은 IAM을 사용한다. VM용 RustFS·SSH·AWS 접근 키는 복사하지 않는다.
+
+~~~bash
+: "${INV:?cloud 인벤토리 필요}" "${VAULT:?DB·Redis·앱 입력을 포함한 Vault 경로 필요}"
+SECRETS=(-i "$INV" playbooks/cloud-app-config.yml -e "@$VAULT" --ask-vault-pass)
+ansible-playbook "${SECRETS[@]}" --tags contract &&
+ansible-playbook "${SECRETS[@]}" --tags preflight &&
+ansible-playbook "${SECRETS[@]}" &&
+ansible-playbook "${SECRETS[@]}" --tags verify
+~~~
+
+- `contract`는 관리 PC에서만 인벤토리와 입력을 검사한다. `preflight`는 추가로 클러스터의 소유권·유형·키 구성을 확인한다. 관리 라벨이 없거나 다른 컨트롤러가 소유하는 Secret, 예상과 다른 키가 있는 Secret은 덮어쓰지 않는다.
+- 적용 시 9개 모두 먼저 검사하고 필요한 객체만 생성·갱신한다. 중간에 API 오류가 발생하면 앞선 변경은 남을 수 있다. 원인을 해결하고 같은 입력으로 다시 실행한다. `verify`는 쓰기 없이 9개 객체의 저장 값까지 대조한다. 오류를 조사할 때도 비밀값을 출력하지 않는다.
+- 이후 #430의 클라우드 배포 설정을 사용한다. 기존 GitOps VM용 매니페스트에는 별도의 정적 인증 참조가 있다. Secret 갱신은 기존 파드를 재시작하지 않는다. 환경 변수나 초기화 시 읽는 값을 변경했다면 해당 앱 배포에서 반영을 확인한다.
+- Airflow는 `common_model_retraining`의 `rec_model.relations` 작업 파드에서만 `airflow-model-db`를 필수 `secretKeyRef`로 읽는다. 정상 입력으로 작업 성공, 해당 버전의 `state = 'ready'`, `expected_rows`와 `rec.item_neighbor`의 버전별 행 수 일치를 확인한다. 일 마감 DAG의 VM SSH와 Discord 의존성은 이 9개에 포함되지 않는다.
 
 ## 6. 클라우드 Kafka 업무용 토픽
 

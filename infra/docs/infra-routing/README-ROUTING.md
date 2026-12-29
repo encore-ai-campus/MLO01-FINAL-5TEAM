@@ -114,6 +114,11 @@
 | 하이브리드 #432 | [ansible/roles/hybrid_training/tasks/main.yml](../../srcs/ansible/roles/hybrid_training/tasks/main.yml) | [main.yml 안내](ansible/roles/hybrid_training/tasks/main.yml.md) |
 | AWS #432 | [cloud-frontend.yml](../../srcs/ansible/playbooks/cloud-frontend.yml) | [cloud-frontend.yml 안내](ansible/playbooks/cloud-frontend.yml.md) |
 | AWS #432 | [cloud-inventory.yml](../../srcs/ansible/playbooks/cloud-inventory.yml) | [cloud-inventory.yml 안내](ansible/playbooks/cloud-inventory.yml.md) |
+| AWS #432 | [ansible/playbooks/cloud-app-config.yml](../../srcs/ansible/playbooks/cloud-app-config.yml) | [cloud-app-config.yml 안내](ansible/playbooks/cloud-app-config.yml.md) |
+| AWS #432 | [ansible/roles/cloud_secrets/tasks/main.yml](../../srcs/ansible/roles/cloud_secrets/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_secrets/tasks/main.yml.md) |
+| AWS #432 | [ansible/roles/cloud_secrets/vars/main.yml](../../srcs/ansible/roles/cloud_secrets/vars/main.yml) | [main.yml 안내](ansible/roles/cloud_secrets/vars/main.yml.md) |
+| AWS #432 | [ansible/roles/cloud_secrets/files/cloud_app_config.py](../../srcs/ansible/roles/cloud_secrets/files/cloud_app_config.py) | [cloud_app_config.py 안내](ansible/roles/cloud_secrets/files/cloud_app_config.py.md) |
+| AWS #432 | [ansible/roles/cloud_secrets/files/test_cloud_app_config.py](../../srcs/ansible/roles/cloud_secrets/files/test_cloud_app_config.py) | [test_cloud_app_config.py 안내](ansible/roles/cloud_secrets/files/test_cloud_app_config.py.md) |
 | AWS #432 | [ansible/playbooks/cloud-postgresql-apps.yml](../../srcs/ansible/playbooks/cloud-postgresql-apps.yml) | [cloud-postgresql-apps.yml 안내](ansible/playbooks/cloud-postgresql-apps.yml.md) |
 | AWS #432 | [ansible/roles/cloud_postgresql_apps/files/bootstrap.py](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py) | [bootstrap.py 안내](ansible/roles/cloud_postgresql_apps/files/bootstrap.py.md) |
 | AWS #432 | [ansible/roles/cloud_postgresql_apps/tasks/main.yml](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_postgresql_apps/tasks/main.yml.md) |

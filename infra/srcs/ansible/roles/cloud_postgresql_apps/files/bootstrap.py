@@ -118,7 +118,16 @@ def install_shop(cur, ddl):
     """)
 
 
+def writer_can_finish(cur):
+    # The relation loader locks the version row and records either ready or failed.
+    cur.execute("""SELECT bool_and(has_column_privilege(
+        'rec_writer', 'rec.recommendation_relation_version', col, 'UPDATE'))
+        FROM unnest(ARRAY['state', 'source_sha256', 'expected_rows', 'train_cutoff_at']) AS cols(col)""")
+    return cur.fetchone()[0]
+
+
 def verify_shop(cur):
+    require(writer_can_finish(cur), "Missing rec_writer relation status grants")
     cur.execute("""SELECT extversion, vector_dims('[1,2]'::public.vector),
         has_schema_privilege('rec_web','web','CREATE'),
         has_table_privilege('rec_api','rec.item_neighbor','SELECT'),
@@ -146,13 +155,16 @@ def prepare(cur, payload):
     with closing(connect("team5_shop")) as shop, shop.cursor() as target:
         target.execute("SELECT obj_description(to_regnamespace('rec'), 'pg_namespace')")
         ready = target.fetchone()[0] == MARK
-        if not ready:
-            with shop:
+        with shop:
+            if not ready:
                 install_shop(target, ddl)
-                verify_shop(target)
-        else:
+            grant_needed = not writer_can_finish(target)
+            if grant_needed:
+                target.execute("""GRANT UPDATE (state, source_sha256, expected_rows, train_cutoff_at)
+                                  ON rec.recommendation_relation_version TO rec_writer""")
             verify_shop(target)
-    return "unchanged" if ready and roles == ROLES and databases == OWNERS.keys() else "created"
+    unchanged = ready and not grant_needed and roles == ROLES and databases == OWNERS.keys()
+    return "unchanged" if unchanged else "created"
 
 
 def main(mode, cluster=None):

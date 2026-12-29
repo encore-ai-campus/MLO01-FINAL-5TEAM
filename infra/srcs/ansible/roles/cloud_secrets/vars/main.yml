@@ -1,0 +1,21 @@
+---
+listeners: "{{ lookup('ansible.builtin.file', role_path + '/../haproxy/defaults/main.yml') | from_yaml }}"
+writer_port: "{{ hostvars[groups.haproxy | sort | first].haproxy_rw_port | default(listeners.haproxy_rw_port) }}"
+cloud_redis: "{{ hostvars[groups.redis_servers | first] }}"
+redis_defaults: "{{ lookup('ansible.builtin.file', role_path + '/../redis/defaults/main.yml') | from_yaml }}"
+cloud_redis_port: "{{ cloud_redis.redis_port | default(redis_defaults.redis_port) }}"
+cloud_secret_script: "{{ lookup('ansible.builtin.file', role_path + '/files/cloud_app_config.py') }}"
+cloud_secret_input:
+  hosts: "{{ groups.haproxy | sort | map('extract', hostvars, 'ansible_host') | list }}"
+  port: "{{ writer_port | int }}"
+  redis_host: "{{ cloud_redis.ansible_host }}"
+  redis_port: "{{ cloud_redis_port | int }}"
+  redis_password: "{{ redis_password }}"
+  kafka_hosts: "{{ groups.kafka | sort | map('extract', hostvars, 'ansible_host') | list }}"
+  db:
+    rec_web: "{{ cloud_db_passwords.rec_web }}"
+    rec_api: "{{ cloud_db_passwords.rec_api }}"
+    rec_writer: "{{ cloud_db_passwords.rec_writer }}"
+    airflow_svc: "{{ cloud_db_passwords.airflow_svc }}"
+    mlflow: "{{ cloud_db_passwords.mlflow }}"
+  app: "{{ cloud_app_secrets }}"

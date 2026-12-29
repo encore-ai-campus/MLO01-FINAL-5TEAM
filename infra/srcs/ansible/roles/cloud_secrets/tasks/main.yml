@@ -1,0 +1,69 @@
+---
+- name: Require the cloud control plane and the validated HAProxy group
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in groups.cloud and expected_hostname == inventory_hostname
+      - k8s_node_name == inventory_hostname and ansible_user == 'ubuntu'
+      - ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - cloud_namespace | default('default') == 'default'
+      - groups.haproxy | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+      - cloud_redis.redis_bind_address | default(cloud_redis.ansible_host) == cloud_redis.ansible_host
+      - cloud_redis_port | string is match('^[1-9][0-9]{0,4}$') and cloud_redis_port | int <= 65535
+      - groups.kafka | map('extract', hostvars, 'kafka_node_id') | sort == [1, 2, 3]
+      - not ansible_check_mode
+    fail_msg: Use the full cloud inventory and --tags contract for offline validation.
+  tags: always
+
+- name: Reject non-cloud control plane and Kafka endpoints
+  vars:
+    node: "{{ hostvars[item] }}"
+    vm: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children }}"
+  ansible.builtin.assert:
+    that:
+      - node.expected_hostname == item
+      - node.ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+      - node.ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z')
+      - node.ansible_host.split('.') | map('int') | max <= 255
+      - node.ansible_host not in ((vm.controlplane.hosts.values() | list + vm.kafka.hosts.values() | list) | map(attribute='ansible_host') | list)
+  loop: "{{ groups.controlplane + groups.kafka }}"
+  tags: always
+
+- name: Check that all cloud proxies advertise the configured write listener
+  ansible.builtin.assert:
+    that:
+      - proxy.haproxy_bind_host == proxy.ansible_host
+      - port | string is match('^[1-9][0-9]{0,4}$') and port | int <= 65535
+      - port | int == proxy.haproxy_advertised_rw_port | int
+      - port | int != proxy.haproxy_ro_port | default(listeners.haproxy_ro_port) | int
+      - port | int == writer_port | int
+  vars:
+    proxy: "{{ hostvars[item] }}"
+    port: "{{ proxy.haproxy_rw_port | default(listeners.haproxy_rw_port) }}"
+  loop: "{{ groups.haproxy | sort }}"
+  tags: always
+
+- name: Validate all Vault inputs locally before connecting to the control plane
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, -c, "{{ cloud_secret_script }}", contract]
+    stdin: "{{ cloud_secret_input | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  no_log: true
+  changed_when: false
+  tags: always
+
+- name: Check ownership before writing any cloud Secret and verify the result
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ cloud_secret_script }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else 'preflight' if 'preflight' in ansible_run_tags else 'apply' }}"
+    stdin: "{{ cloud_secret_input | to_json }}"
+    expand_argument_vars: false
+  register: cloud_secret_result
+  no_log: true
+  changed_when: cloud_secret_result.stdout == 'changed'
+  tags: [preflight, verify]
