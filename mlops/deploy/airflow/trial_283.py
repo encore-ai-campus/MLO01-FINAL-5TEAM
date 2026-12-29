@@ -51,7 +51,7 @@ def layout(settings):
         "directories": {
             settings.export: {"owner": "publisher", "mode": "2750"},
             settings.export + "/_ml": {"owner": "worker", "mode": "2700"},
-            settings.export + "/relations": {"owner": "publisher", "mode": "3770"},
+            settings.export + "/relations": {"owner": "publisher", "mode": "0550"},
             settings.output: {"owner": "worker", "mode": "2700"},
             settings.output + "/exports/" + settings.run: {"owner": "worker", "mode": "2700"},
         },

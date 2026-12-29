@@ -1,11 +1,12 @@
 """Offline #283 rehearsal. No cluster credentials, live storage or scheduler."""
+import ast
 import copy
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mlops.deploy.airflow import trial_283 as trial
 
@@ -98,7 +99,7 @@ class TrialTest(unittest.TestCase):
             storage = result["storage"]
             export = "retraining/exports/" + RUN
             self.assertEqual(storage["directories"][export]["mode"], "2750")
-            self.assertEqual(storage["directories"][export + "/relations"]["mode"], "3770")
+            self.assertEqual(storage["directories"][export + "/relations"], {"owner": "publisher", "mode": "0550"})
             self.assertEqual(storage["directories"][export + "/_ml"]["owner"], "worker")
             self.assertEqual(len(storage["publisherFiles"]), 4)
 
@@ -154,6 +155,25 @@ class TrialTest(unittest.TestCase):
         self.assertTrue(mounts[root]["readOnly"])
         self.assertEqual(mounts[root]["subPath"], "retraining/exports/demo-329")
         self.assertTrue(mounts[trial.OUTPUT]["subPath"].endswith("/demo-329"))
+
+    def test_only_inventory_writer_overlays_ml(self):
+        code = ast.parse(prepare()["data"][trial.REPLAY])
+        fn = next(n for n in code.body if isinstance(n, ast.FunctionDef) and n.name == "trial_worker")
+        for writer in (False, True):
+            base = Mock(volume_mounts=[])
+            redis = Mock()
+            redis.name = "REPLAY_REDIS_CLOCK_URL"
+            redis.value_from.secret_key_ref.name = "replay-283-1218-redis"
+            base.env = [redis]
+            pod = Mock()
+            pod.spec.containers = [base]
+            namespace = dict(worker=lambda **kwargs: {"pod_override": pod}, TEMPLATE_KEYS=[],
+                             k8s=Mock(V1VolumeMount=dict), CATALOG="/catalog", EXPORT="exports/run",
+                             SHARED_VOLUME="shared")
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), "<trial>", "exec"), namespace)
+            namespace["trial_worker"](writer=writer)
+            expected = dict(name="shared", mount_path="/catalog/_ml", sub_path="exports/run/_ml", read_only=False)
+            self.assertEqual(base.volume_mounts, [expected] if writer else [])
 
     def test_wrong_receipt_or_old_run(self):
         for bad in (dict(commit="c" * 40), dict(digest="sha256:" + "0" * 64), dict(speed=20),

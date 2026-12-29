@@ -19,10 +19,9 @@ def trial_worker(*, daily=False, writer=False):
     if len(redis) != 1 or redis[0].value_from.secret_key_ref.name != "replay-283-1218-redis":
         raise ValueError("Expected the isolated Redis reference")
     if writer:
-        for folder in ("_ml", "relations"):
-            base.volume_mounts.append(k8s.V1VolumeMount(
-                name=SHARED_VOLUME, mount_path=CATALOG + "/" + folder,
-                sub_path=EXPORT + "/" + folder, read_only=False))
+        base.volume_mounts.append(k8s.V1VolumeMount(
+            name=SHARED_VOLUME, mount_path=CATALOG + "/_ml",
+            sub_path=EXPORT + "/_ml", read_only=False))
     return config
 
 

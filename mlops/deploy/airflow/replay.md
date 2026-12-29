@@ -199,8 +199,12 @@ python -B -m mlops.deploy.airflow.trial_283 "$SNAPSHOT_JSON" "$WORKER_RELEASE_JS
 | --- | --- | --- |
 | `retraining/exports/<재생 ID>` | 게시자 2750, 자료 파일 0640 | 검수한 원천과 정책 및 체크섬을 게시한다. |
 | 같은 폴더의 `_ml` | 워커 2700 | 자료 목록 생성 태스크만 목록과 모델 증빙을 발행한다. |
-| 같은 폴더의 `relations` | 게시자 3770, 기존 버전 폴더 0550 | 생성 태스크가 새 추천 버전 폴더를 만든다. sticky bit와 별도 소유권으로 게시자의 기존 버전을 보호한다. |
+| 같은 폴더의 `relations` | 게시자 0550, 기존 버전 폴더 0550 | 워커가 초기 관계표와 기존 목록의 관계표를 읽기만 한다. |
 | `retraining/283-1218/runs/<재생 ID>` | 워커 2700 | 기존 시험 출력과 분리한다. 내부 `exports/<재생 ID>`는 빈 마운트 지점으로 미리 만든다. |
+
+시험 전 [#505](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/505) 변경이 포함된 ML 이미지의 커밋과 digest를 확인한다.
+교체된 모델의 새 관계표는 생성 태스크가 `_ml/relations/<버전>/neighbors.json`에 기록한다.
+이전 이미지가 원천 `relations`에 쓰기를 시도하면 이미지 교체 전까지 시험을 보류한다.
 
 공급 경로 기본안은 `/opt/airflow/shared/retraining/exports/<재생 ID>/` 아래
 `data.json`, `policy.json`과 각각의 `.sha256`이다. 재원님 쪽 원천과 영주님 쪽 정책을
