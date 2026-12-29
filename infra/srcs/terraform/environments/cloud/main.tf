@@ -25,11 +25,13 @@ module "nlb" {
   sg_id     = module.groups.ids.nlb
   workers   = { for name in local.workers : name => module.nodes.instances[name].id }
   port      = local.node_port
+
+  # Gate origin readiness here so the edge module can read the managed cache policy at plan time.
+  depends_on = [aws_vpc_security_group_ingress_rule.cloudfront, module.rules]
 }
 module "edge" {
-  source     = "../../modules/cloudfront"
-  origin     = module.nlb.origin
-  depends_on = [aws_vpc_security_group_ingress_rule.cloudfront, module.rules]
+  source = "../../modules/cloudfront"
+  origin = module.nlb.origin
 }
 output "instances" { value = module.nodes.instances }
 output "domain" { value = module.edge.domain }
