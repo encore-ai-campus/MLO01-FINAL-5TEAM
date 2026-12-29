@@ -48,6 +48,8 @@ def fact(p):
                           datum=dict(type="number",value=str(rate),value_num=rate,value_max=None,unit="%"),
                           cutoff_utc=utc(datetime.fromisoformat(p["cutoff_utc"])),source_version=p["source_version"],
                           allowed_expressions=["조회 후 구매율은 {값}{단위}예요."]))
+    if p.get("daily_rate"):
+        facts.reverse()
     return dict(product_id=p["id"],category_key=p["category_display"],facts=facts)
 
 
@@ -93,8 +95,8 @@ async def interpret(chat,q,record):
     return turn
 
 
-async def explain(turn,rows,changes,groups,until):
-    facts=dict(schema_version="evidence.v1",request_at_utc=utc(AT),
+async def explain(turn,rows,changes,groups,until,at):
+    facts=dict(schema_version="evidence.v1",request_at_utc=utc(at),
                intent=turn["intent"],products=[fact(p) for p in rows])
     CHECKS["evidence"].validate(facts)
     conditions=describe_conditions(changes,groups)
@@ -111,11 +113,11 @@ def snapshot(p):
     return {key:p[key] for key in ("id","price","label","amount","code","brand")}
 
 
-async def answer(chat,record,until):
+async def answer(chat,record,until,items,at):
     q=record["question"]
     turn=await interpret(chat,q,record)
     state=plan(chat,q,turn)
-    rows,relaxed,groups=selection(state,chat,turn)
+    rows,relaxed,groups=selection(state,chat,turn,items)
     if groups:
         from dataclasses import replace
         state=replace(state,groups=tuple(groups))
@@ -123,7 +125,9 @@ async def answer(chat,record,until):
     changes=[dict(field=f,name=n,operator=o,value=v,upper=u,unit=unit,action="set")
              for f,n,o,v,u,unit in state.conditions]
     applied=[c for c in changes if not relaxed or c["field"]!="price"]
-    checked=await explain(dict(turn,model_ok=record["mode"]=="model"),rows,applied,list(state.groups),until)
+    checked=await explain(dict(turn,model_ok=record["mode"]=="model"),rows,applied,list(state.groups),until,at)
+    record["rates"] = {p["id"]:p["view_to_purchase"] for p in rows
+                       if p["viewed_sessions"]>30 and p["view_to_purchase"] is not None}
     ids=[p["id"] for p in rows]
     chat.search=state
     chat.record_display(ids)
@@ -137,13 +141,14 @@ async def answer(chat,record,until):
                 relaxed=relaxed,explanation_fallback=bool(failures))
 
 
-def reply(chat,raw):
+def reply(chat,raw,items=ITEMS,at=AT,info=None):
     start=time.monotonic()
-    log=dict(question=hide(raw.strip()),mode="local",shown=[],conditions=[],request_at=utc(AT))
+    log=dict(question=hide(raw.strip()),mode="local",shown=[],conditions=[],request_at=utc(at),
+             behavior_version=info and info["version"],behavior_cutoff=info and info["cutoff_utc"])
     try:
         if not 0<len(log["question"])<=350:
             raise ValueError("질문을 350자 안에서 입력해 주세요.")
-        data=asyncio.run(answer(chat,log,start+4.45))
+        data=asyncio.run(answer(chat,log,start+4.45,items,at))
     except (ValueError,ArithmeticError) as e:
         msg=str(e) if type(e)==ValueError and re.match("[가-힣]",str(e)) else "조건을 다시 확인해 주세요."
         data=dict(ids=[],labels=[],mode="clarify",message=msg)

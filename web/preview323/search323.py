@@ -162,11 +162,11 @@ def plan(chat,q,turn):
     return Search(conditions,old.sort if turn["sort"]=="keep" else turn["sort"],scope,groups=old.groups)
 
 
-def selection(state,chat,turn):
+def selection(state,chat,turn,items=ITEMS):
     prices=[c for c in state.conditions if c[0]=="price"]
     valid_range(prices)
     history=getattr(chat,"history",None)
-    rows=[p for p in ITEMS if p["amount"]>0 and (state.restrict_to is None or p["id"] in state.restrict_to)]
+    rows=[p for p in items if p["amount"]>0 and (state.restrict_to is None or p["id"] in state.restrict_to)]
     if history is not None:
         rows=[p for p in rows if p["id"] not in history.purchased]
     if state.groups and turn["intent"]!="situation":

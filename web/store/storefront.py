@@ -99,6 +99,7 @@ def base_context(request, screen, product=None, *, departments=()):
         # Separate browser queues across logins without exposing the cookie or account ID.
         "login_scope": getattr(user, "login_scope", ""),
         "analysis_disabled": not realtime_allowed(request),
+        "chat_enabled": settings.CHAT_ENABLED and screen == "home" and not request.GET.get("at"),
         "login_unavailable": getattr(user, "is_unavailable", False),
         "purchase_timeout_ms": settings.PURCHASE_TIMEOUT_MS,
     }
