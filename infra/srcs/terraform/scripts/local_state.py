@@ -1,8 +1,11 @@
 """Guard local Terraform state. Always invoked at the Terraform project root."""
 
 import argparse
+import hashlib
 import json
 import re
+import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path("states")
@@ -56,10 +59,85 @@ def state_file(stack):
     return _read(stack)[0]
 
 
+def state_version(stack):
+    path = state_file(stack)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def active(stack):
     return any(
         item["mode"] == "managed" and item["instances"] for item in _read(stack)[1]
     )
+
+
+def read_trial(path):
+    safe(path.parent)
+    safe(path)
+    if not path.exists():
+        return {}
+    try:
+        owned = json.loads(path.read_text(encoding="utf8"))
+    except (ValueError, OSError) as exc:
+        raise SystemExit(f"Cannot read trial record {path}. Inspect manually.") from exc
+    if not isinstance(owned, dict):
+        raise SystemExit(f"Invalid trial record {path}")
+    return owned
+
+
+def save_trial(path, owned):
+    safe(path.parent).mkdir(parents=True, exist_ok=True)
+    safe(path)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf8", dir=path.parent, delete=False
+    ) as record:
+        record.write(json.dumps(owned, indent=2) + "\n")
+    # Windows/DrvFS can briefly hold an open handle after each write.
+    for delay in (0.05, 0.1, 0.2, None):
+        try:
+            Path(record.name).replace(path)
+            break
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def _bastion_owner():
+    owner = None
+    for mode in ("cloud", "hybrid"):
+        path = ROOT / "trials" / f"{mode}.json"
+        owned = read_trial(path)
+        if "bastion" in owned:
+            if owner:
+                raise SystemExit("Conflicting bastion ownership. Inspect both trials.")
+            owner = path, owned
+    return owner
+
+
+def check_bastion_destroy():
+    """Snapshot the owning trial under the launcher's lock, before Terraform runs."""
+    owner = _bastion_owner()
+    if not owner:
+        return ""
+    path, owned = owner
+    if not active("bastion") or state_version("bastion") != owned["bastion"]:
+        raise SystemExit("Bastion state changed outside trial. Inspect manually.")
+    return f"{path.stem}:{owned['bastion']}"
+
+
+def release_bastion(expected):
+    """A successful standalone destroy releases only the original bastion."""
+    owner = _bastion_owner()
+    if not owner:
+        raise SystemExit("Missing trial record after bastion destroy.")
+    path, owned = owner
+    if expected != f"{path.stem}:{owned['bastion']}":
+        raise SystemExit("Bastion ownership changed during destroy. Inspect manually.")
+    if not state_file("bastion").exists() or active("bastion"):
+        raise SystemExit("Cannot confirm empty bastion state. Trial record unchanged.")
+    del owned["bastion"]
+    save_trial(path, owned)
+    print(f"Released bastion from {path.stem}. A standalone replacement will be kept.")
 
 
 def ensure_account(account, create=False):
@@ -93,8 +171,19 @@ def main():
     parser.add_argument("stack", choices=STACKS)
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--guard", nargs="+", choices=STACKS, default=[])
+    bastion = parser.add_mutually_exclusive_group()
+    bastion.add_argument("--check-bastion-destroy", action="store_true")
+    bastion.add_argument("--release-bastion")
     args = parser.parse_args()
     ensure_account(args.account, create=args.create)
+    if args.check_bastion_destroy or args.release_bastion is not None:
+        if args.stack != "bastion" or args.create or args.guard:
+            parser.error("Bastion ownership checks require the bastion stack alone")
+        if args.check_bastion_destroy:
+            print(check_bastion_destroy())
+        else:
+            release_bastion(args.release_bastion)
+        return
     path = state_file(args.stack)
     for child in args.guard:
         if active(child):

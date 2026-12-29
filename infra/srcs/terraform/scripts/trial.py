@@ -1,19 +1,22 @@
 """Coordinate existing stack commands. Never pass an approval flag or store state bodies."""
 
 import argparse
-import hashlib
 import ipaddress
 import json
 import os
 import re
 import subprocess
-import tempfile
-import time
 from pathlib import Path
 
 from scripts.doctor import REGION, QueryError, aws, settings
 from scripts.identity_bridge import validate_binding
-from scripts.local_state import ROOT, ensure_account, state_file
+from scripts.local_state import (
+    ROOT,
+    ensure_account,
+    read_trial,
+    save_trial,
+    state_version,
+)
 from scripts.pgbackrest import repository
 from scripts.sizes import cloud_types, select_size
 
@@ -52,20 +55,7 @@ class Trial:
             self.stacks += ["storage", "oidc", "identity"]
 
     def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf8", dir=self.path.parent, delete=False
-        ) as record:
-            record.write(json.dumps(self.owned, indent=2) + "\n")
-        # Windows/DrvFS can briefly hold an open handle after each write.
-        for delay in (0.05, 0.1, 0.2, None):
-            try:
-                Path(record.name).replace(self.path)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
+        save_trial(self.path, self.owned)
 
     def bucket_exists(self, name):
         args = ("--bucket", name, "--expected-bucket-owner", self.account)
@@ -85,10 +75,7 @@ class Trial:
         return True
 
     def version(self, stack):
-        state = state_file(stack)
-        if not state.exists():
-            return None
-        return hashlib.sha256(state.read_bytes()).hexdigest()
+        return state_version(stack)
 
     def inspect(self, stack):
         before = self.version(stack)
@@ -107,16 +94,7 @@ class Trial:
         return self.snapshots[key]
 
     def load(self):
-        require(
-            not self.path.parent.is_symlink() and not self.path.is_symlink(),
-            "Refuse linked trial record",
-        )
-        self.owned = (
-            json.loads(self.path.read_text(encoding="utf8"))
-            if self.path.exists()
-            else {}
-        )
-        require(isinstance(self.owned, dict), "Invalid trial record")
+        self.owned = read_trial(self.path)
         self.current = {}
         self.outputs = {}
         for stack in self.stacks:

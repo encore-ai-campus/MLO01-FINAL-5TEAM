@@ -16,7 +16,9 @@ bash infra.sh verify-oidc
 bash infra.sh doctor [--mode MODE] [--suggest] [--no-bastion] [--size small]
   --size small: Cloud deployment test only. Omit for normal sizes. Existing nodes are never resized by up.
   --identity: Cloud setup or up only.
-bash infra.sh init|validate|plan|apply|destroy|output|inventory|render [--mode cloud|network|hybrid|bastion|storage|oidc|identity] [--oidc attach|detach]'
+bash infra.sh init|validate|plan|apply|destroy|output|inventory|render [--mode cloud|network|hybrid|bastion|storage|oidc|identity] [--oidc attach|detach]
+  After destroy --mode bastion, use apply --mode bastion for an independent replacement.
+  down keeps that replacement and its network. A bastion created by up belongs to that trial.'
 action=${1:-help}
 mode=cloud
 case "$action" in
@@ -35,8 +37,11 @@ if [[ $action == doctor ]]; then
   exec python3 -B -m scripts.doctor --mode "$mode" "$@"
 fi
 # Serialize independent commands and trial children in this worktree.
+trial_child=false
 if [[ $action != validate && $(uname -s) == Linux ]]; then
-  if [[ ! /proc/self/fd/9 -ef infra.sh ]]; then
+  if [[ /proc/self/fd/9 -ef infra.sh ]]; then
+    trial_child=true
+  else
     exec 9<infra.sh
   fi
   flock -n 9 || die 'Another infrastructure operation is running'
@@ -195,9 +200,15 @@ case "$mode" in
     [[ -n $TF_VAR_network && $TF_VAR_network != null ]] || die 'Missing network outputs'
     export TF_VAR_network ;;
 esac
+bastion_owner=
 if [[ $action == destroy ]]; then
   case "$mode" in
     network) guard_dependents cloud hybrid bastion ;;
+    bastion)
+      # Trial.change already updates its own record for an integrated down.
+      if [[ $trial_child == false ]]; then
+        bastion_owner=$(python3 -B -m scripts.local_state "$account" bastion --check-bastion-destroy)
+      fi ;;
   esac
   printf 'Destroy %s including any associated EC2 root disks. Type %s to review the destroy plan: ' "$mode" "$mode" >&2
   read -r confirmation || die 'Cancelled'
@@ -205,3 +216,9 @@ if [[ $action == destroy ]]; then
 fi
 # Terraform displays the actual diff and asks for its own approval.
 tf "$mode" "$action" -lock-timeout=60s
+if [[ -n $bastion_owner ]]; then
+  python3 -B -m scripts.local_state "$account" bastion --release-bastion "$bastion_owner"
+fi
+if [[ $trial_child == false && $mode == bastion && $action == apply ]]; then
+  echo 'Refresh ProxyJump for each active mode with bash infra.sh inventory --mode cloud or --mode hybrid.' >&2
+fi
