@@ -107,12 +107,20 @@ pipeline {
                         }
                     }
                     publish = trusted && env.CI_PUBLISH_ENABLED == 'true' && mode == 'normal'
+                    // The Python container needs java and javac for both offline data gates.
+                    container('jnlp') {
+                        sh '''
+                            set -eu
+                            test -x "$JAVA_HOME/bin/javac"
+                            cp -R "$JAVA_HOME" "${WORKSPACE}@tmp/data-jdk"
+                        '''
+                    }
                     if (trusted) {
                         lastStep = '데이터 커밋별 검사'
                         def status = -1
                         try {
                             container('python') {
-                                status = sh(returnStatus: true, script: '/tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/data_gate.py check')
+                                status = sh(returnStatus: true, script: 'PATH="${WORKSPACE}@tmp/data-jdk/bin:$PATH" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/data_gate.py check')
                             }
                         } finally {
                             archiveArtifacts(artifacts: ".ci-results/data-commits/*.json,.ci-results/data-commits/*.log",
@@ -132,7 +140,7 @@ pipeline {
                     lastStep = '공통 검사'
                     echo "Checks=${checks} builds=${builds} reused=${reused} mode=${mode} publish=${publish}"
                     container('python') {
-                        sh 'PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py --install-kubectl'
+                        sh 'PATH="${WORKSPACE}@tmp/data-jdk/bin:$PATH" PYTHONPATH="$PWD:$PWD/data-pipeline" /tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/checks.py --install-kubectl'
                     }
                     if (env.CD_GITOPS_ENABLED == 'true' && builds.contains('frontend')) {
                         nginxDigest = readFile('.ci-results/nginx.sha256').trim()
