@@ -84,10 +84,13 @@ class Baselines:
         self.s3 = s3
 
     def _add(self, name, raw):
+        target = self.inventory.root / name
+        if not target.resolve().is_relative_to(self.inventory.root / "_ml"):
+            raise ValueError("Generated replay artifacts must stay under _ml")
         checksum = sha256(raw).hexdigest()
         if self.inventory.files.setdefault(name, checksum) != checksum:
             raise ValueError("Conflicting baseline checksums")
-        _pin(self.inventory.root / name, raw)
+        _pin(target, raw)
         return self.inventory._ref(name)
 
     def _service(self, pointer, context, cutoff, version):
@@ -157,7 +160,7 @@ class Baselines:
             if not cutoff:
                 raise ValueError("Missing baseline relation")
             data = _new_relation(origin, cutoff, bundle["relation"])
-            self._add(f"relations/{version}/neighbors.json", data)
+            self._add(f"_ml/relations/{version}/neighbors.json", data)
             item["relations"][version] = dict(data_cutoff_utc=cutoff, ready_at_utc=ready)
         mode = self._mode(bundle, live, not cutoff)
         timing = item["relations"][version]
