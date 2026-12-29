@@ -24,6 +24,49 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(result["review_required"], result["unmapped"])
         return result
 
+    def test_llm_questions_check_only(self):
+        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json")
+        for path in files:
+            result = self.select(path)
+            self.assertEqual(result["ci"]["checks"], ["llm-questions"])
+            self.assertFalse(result["ci"]["builds"])
+            self.assertFalse(any(result["cd_candidates"].values()))
+        mixed = self.select(*files, "web/store/views.py")
+        self.assertEqual(mixed["ci"]["builds"], {"frontend": "web"})
+        self.assertIn("llm-questions", mixed["ci"]["checks"])
+        unknown = detector.plan(["verification/llm-questions/new.json"], RULES)
+        self.assertTrue(unknown["review_required"])
+        self.assertFalse(any(unknown["cd_candidates"].values()))
+
+    def test_llm_questions_validate_pair(self):
+        import checks
+
+        with patch.object(checks, "python"), patch.object(
+            checks, "validate_llm_questions", wraps=checks.validate_llm_questions
+        ) as validate:
+            checks.run_suites({"llm-questions"}, gitops=True)
+            validate.assert_called_once_with()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            script = folder / "check.py"
+            script.write_text("raise RuntimeError('must not run')", encoding="utf8")
+            with self.assertRaises(FileNotFoundError):
+                checks.validate_llm_questions(folder)
+            data = folder / "model_selection.json"
+            source = Path("verification/llm-questions/model_selection.json")
+            rows = json.loads(source.read_text(encoding="utf8"))["questions"]
+            follow = next(row for row in rows if row["kind"] == "follow_up")
+            for broken in ([], rows + rows[:1], [dict(rows[0], human_checked=False)],
+                           [dict(rows[0], kind="bad")], [dict(follow, previous_question="")]):
+                data.write_text(json.dumps({"questions": broken}), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    checks.validate_llm_questions(folder)
+            data.write_bytes(source.read_bytes())
+            checks.validate_llm_questions(folder)
+            script.write_text("if :", encoding="utf8")
+            with self.assertRaises(SyntaxError):
+                checks.validate_llm_questions(folder)
+
     def test_replay_policy_checks(self):
         import checks
 
@@ -55,6 +98,8 @@ class SelectionTests(unittest.TestCase):
         for path, group in (
             (K8S + "ci-cd/argocd/config-review/Jenkinsfile", "argocd"),
             (K8S + "ci-cd/argocd/container-policy.json", "argocd"),
+            (K8S + "ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt", "argocd"),
+            (K8S + "ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt", "argocd"),
             ("infra/srcs/support/stream-release/compose.yaml", "data-pipeline"),
             ("infra/srcs/support/stream-release/verify_resume.py", "data-pipeline"),
         ):
@@ -100,13 +145,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["cd_candidates"]["images"], {"api": ["backend"]})
 
     def test_model_build_context_and_pinned_inputs(self):
-        for file in ("inference.py", "serving_selection.py"):
+        for file in ("inference.py", "serving_selection.py", "exploration.py"):
             with self.subTest(file=file):
                 result = self.select("ml/rec_model/" + file)
                 self.assertEqual(result["ci"]["builds"], {"backend": "api", "ml": "ml-train"})
+                self.assertEqual(result["cd_candidates"]["images"],
+                                 {"api": ["backend"], "ml-train": ["airflow-worker-release"]})
         result = self.select("ml/rec_model/price_policy.py", "ml/conversion_model/storage.py")
         self.assertIn("backend", result["ci"]["checks"])
         self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+
+    def test_new_training_module_and_daily_task_stay_separate(self):
+        result = self.select("mlops/new_training_input.py")
+        self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+        self.assertEqual(result["cd_candidates"]["images"], {"ml-train": ["airflow-worker-release"]})
+        self.assertEqual(self.select("mlops/replay_daily.py")["ci"]["builds"], {"airflow-task": "airflow-task"})
+        self.assertFalse(self.select("mlops/test_training_input.py")["ci"]["builds"])
+        self.assertTrue(detector.plan(["mlops/unregistered/module.py"], RULES)["review_required"])
 
     def test_training_changes_only_release_the_task_image(self):
         for path in ("ml/rec_model/ranking_training.py", "ml/rec_model/handoff_training.py",
@@ -166,6 +221,36 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(test["ci"]["builds"])
         manifest = self.select(K8S + "prometheus/components.yaml")
         self.assertEqual(manifest["ci"]["validate_manifests"], ["monitoring"])
+
+    def test_prometheus_alerts_and_purchase_are_check_only(self):
+        files = {
+            "data-alerts": ("components.yaml", "kustomization.yaml", "dispatch.py", "submit.py",
+                            "alert_policy.py", "drift_monitor.py", "quality_summary.py",
+                            "alert-policy.local.json", "local-limits.json", "required_event_checks.txt"),
+            "purchase": ("components.yaml", "kustomization.yaml", "exporter.py"),
+        }
+        for folder, names in files.items():
+            for name in names:
+                with self.subTest(folder=folder, name=name):
+                    result = self.select(K8S + f"prometheus/{folder}/{name}")
+                    self.assertEqual(result["ci"]["checks"], ["monitoring"])
+                    self.assertFalse(result["ci"]["builds"])
+                    self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_monitoring_input_does_not_expand_or_block_web_release(self):
+        web = "web/store/cart.py"
+        result = self.select(web, K8S + "prometheus/data-alerts/dispatch.py",
+                             K8S + "prometheus/purchase/components.yaml")
+        self.assertEqual(result["ci"]["checks"], ["frontend", "monitoring"])
+        self.assertEqual(result["ci"]["builds"], {"frontend": "web"})
+        self.assertEqual(result["cd_candidates"], self.select(web)["cd_candidates"])
+
+    def test_unknown_prometheus_input_still_blocks_release(self):
+        unknown = K8S + "prometheus/purchase/unreviewed.py"
+        result = detector.plan(["web/store/cart.py", unknown], RULES)
+        self.assertEqual(result["unmapped"], [unknown])
+        self.assertTrue(result["review_required"])
+        self.assertFalse(any(result["cd_candidates"].values()))
 
     def test_config_change_does_not_rebuild_service_images(self):
         code = self.select(K8S + 'ci-cd/config/check.py', K8S + 'ci-cd/config/contracts.yaml',

@@ -16,6 +16,7 @@ import stream_guard as guard
 import stream_probe as probe
 import policy_checks
 import rollout
+import runtime_code
 
 
 def deployment(name):
@@ -156,6 +157,54 @@ class Guard(unittest.TestCase):
         client.commit.assert_not_called()
         self.assertFalse(library.Consumer.call_args.args[0]['enable.auto.commit'])
 
+class RedisTransition(unittest.TestCase):
+    def setUp(self):
+        import redis_transition as transition
+        self.check = transition.check
+        self.image = 'seonghyeonjo2/final-project:data06-sha-1234567@sha256:' + '1'*64
+        self.old = deployment('redis-consumer')
+        self.old['spec']['replicas'] = 3
+        p = self.old['spec']['template']['spec']
+        c = p['containers'][0]
+        c['image'] = transition.LEGACY
+        c['envFrom'] = [{'configMapRef': {'name': 'redis-consumer-run'}}]
+        self.new = deepcopy(self.old)
+        self.c = self.new['spec']['template']['spec']['containers'][0]
+        self.c['image'] = self.image
+        p.setdefault('volumes', []).append(dict(name='code', configMap=dict(name=transition.CONFIG)))
+        c.setdefault('volumeMounts', []).append(dict(name='code', mountPath='/opt/data06/redis_kafka.py',
+                                                    subPath='redis_kafka.py', readOnly=True))
+        self.inputs = dict(old=self.old, candidate=self.new, image=self.image, mounted=transition.OBSERVED)
+
+    def test_transition_only_removes_code(self):
+        previous = deepcopy(self.old)
+        self.check(**self.inputs)
+        self.assertEqual(previous, self.old)
+        self.c['volumeMounts'].append(dict(name='extra', mountPath='/opt/data06'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+    def test_detect_drift(self):
+        for key, value in [('mounted', '0'*64), ('image', 'mutable'), ('candidate', self.old)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(**dict(self.inputs, **{key: value}))
+        self.c['env'].append(dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+    def test_reject_legacy_image_and_group_change(self):
+        import redis_transition as transition
+        self.c['image'] = transition.LEGACY
+        with self.assertRaises(ValueError):
+            self.check(**dict(self.inputs, image=transition.LEGACY))
+        self.c['image'] = self.image
+        for doc in (self.old, self.new):
+            doc['spec']['template']['spec']['containers'][0]['env'].append(
+                dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        with self.assertRaises(ValueError):
+            self.check(**self.inputs)
+
+
 class RedisFleet(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true',
@@ -165,22 +214,48 @@ class RedisFleet(unittest.TestCase):
             doc['spec']['replicas'] = 3
             for key in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'):
                 doc['status'][key] = 3
-        self.pods = [dict(metadata={'name': f'rc-{i}'}, spec={'containers': [{}]},
+        self.image = release.images.REPO + ':data06-sha-abcdef0@sha256:' + 'a'*64
+        self.pods = [dict(metadata={'name': f'rc-{i}'},
+                          spec={'containers': [dict(name='redis-consumer', image=self.image)]},
                           status=dict(phase='Running', podIP=f'10.1.0.{i}',
                                       conditions=[dict(type='Ready', status='True')])) for i in range(1, 4)]
         self.state = self.args['probe']
-        self.state.update(positions={'0': 7, '1': 12, '2': 3, '3': 9}, code='same')
+        self.state.update(positions={'0': 7, '1': 12, '2': 3, '3': 9}, code='same', policy_code='policy')
         self.state['owners'] = {'10.1.0.1': ['0', '3'], '10.1.0.2': ['1'], '10.1.0.3': ['2']}
 
-    def read(self, drift=False):
+    def read(self, drift=False, expected_image=None):
         client = Mock(HERE=ARGO)
         client.get.return_value = {'items': self.pods}
-        member = {k: self.state[k] for k in ('env', 'run', 'code')}
+        member = {k: self.state[k] for k in ('env', 'run', 'code', 'policy_code')}
         client.kube.side_effect = [json.dumps(self.state), json.dumps(member),
                                    json.dumps(dict(member, run='wrong') if drift else member)]
-        result = policy_checks.stream_state(client, 'redis-consumer', 'redis-consumer', 'redis-consumer')
+        result = policy_checks.stream_state(client, 'redis-consumer', 'redis-consumer', 'redis-consumer',
+                                            expected_image=expected_image)
         self.assertEqual([c.args[2] for c in client.kube.call_args_list], ['pod/rc-1', 'pod/rc-2', 'pod/rc-3'])
         return result
+
+    def test_promoted_code_pair(self):
+        for key, file in [('code', 'redis_kafka.py'), ('policy_code', 'replay_policy.py')]:
+            self.state[key] = runtime_code.digest((release.ROOT/'data-pipeline/data06'/file).read_bytes())
+        self.assertEqual(self.read(), self.read(expected_image=self.image))
+        for key in ('code', 'policy_code'):
+            with patch.dict(self.state, {key: 'wrong'}), self.assertRaisesRegex(ValueError, 'runtime code'):
+                self.read(expected_image=self.image)
+        with self.assertRaisesRegex(ValueError, 'image'):
+            self.read(expected_image=self.image.replace('abcdef0', 'fedcba0'))
+
+    def test_redis_ignores_only_confirmed_evictions(self):
+        old = dict(metadata={'name': 'evicted'}, status=dict(phase='Failed', reason='Evicted'))
+        self.pods.insert(0, old)
+        self.assertTrue(self.read()['group_verified'])
+        for phase, reason in [('Failed', 'Error'), ('Pending', 'Evicted'), ('Unknown', '')]:
+            old['status'].update(phase=phase, reason=reason)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, 'Redis pod count'):
+                self.read()
+        old['status'].update(phase='Failed', reason='Evicted')
+        self.pods.pop()
+        with self.assertRaisesRegex(ValueError, 'Redis pod count'):
+            self.read()
 
     def test_redis_only_three_ready_writers(self):
         self.args['probe'] = self.read()
@@ -249,7 +324,7 @@ class RedisFleet(unittest.TestCase):
         with patch.dict(self.pods[0]['status'], phase='Pending'), self.assertRaises(ValueError):
             self.read()
         self.pods[1]['spec']['containers'][0]['volumeMounts'] = [{'mountPath': '/opt/data06/redis_kafka.py'}]
-        with self.assertRaisesRegex(ValueError, 'runtime code'):
+        with self.assertRaisesRegex(ValueError, 'shadowed'):
             self.read()
 
     def test_broker_state_and_subscription(self):
@@ -270,6 +345,20 @@ class RedisFleet(unittest.TestCase):
             group.state.name = 'PREPARING_REBALANCING'
             with self.assertRaises(ValueError):
                 probe.assignments('g', 'events')
+
+    def test_group_override_and_offset_rewind_blocked(self):
+        self.args['probe'] = self.read()
+        before = deepcopy(self.args['probe'])
+        self.args['probe']['positions']['0'] -= 1
+        with self.assertRaisesRegex(ValueError, 'regressed'):
+            guard.check(**self.args, before=before)
+        self.args['probe'] = self.read()
+        for doc in (self.args['desired'], self.args['live']):
+            doc['spec']['template']['spec']['containers'][0]['env'].append(
+                dict(name='DATA06_REDIS_GROUP_ID', value='trial'))
+        self.args['probe']['env']['DATA06_REDIS_GROUP_ID'] = probe.fingerprint('trial')
+        with self.assertRaisesRegex(ValueError, 'group override'):
+            guard.check(**self.args)
 
     def test_helper_and_env_source_are_scoped(self):
         self.args['probe'] = self.read()

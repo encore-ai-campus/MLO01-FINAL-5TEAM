@@ -66,7 +66,8 @@ class ConfigMapRetention(unittest.TestCase):
                                   template=dict(spec=self.spec)),
                         status=dict(observedGeneration=2, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
         self.pods = [dict(metadata=dict(name='pod'), spec=self.spec, status=dict(
-            phase='Running', containerStatuses=[dict(name='worker', ready=True, imageID=image)]))]
+            phase='Running', conditions=[dict(type='Ready', status='True')],
+            containerStatuses=[dict(name='worker', ready=True, imageID=image)]))]
         self.old = dict(containers=[dict(name='old', env=[dict(name='FLAG', valueFrom={
             'configMapKeyRef': {'name': 'old-runtime', 'key': 'flag'}})])])
         self.sets = [replica_set(self.spec), replica_set(self.old, count=0, name='old')]
@@ -91,6 +92,23 @@ class ConfigMapRetention(unittest.TestCase):
         if len(names) == 1 and maps:
             return json.dumps(maps[0])
         return json.dumps(dict(kind='List', items=maps))
+
+    def test_evicted_history_does_not_change_rollout_or_rollback_evidence(self):
+        baseline = cd.verify('demo', {})
+        self.pods.insert(0, dict(metadata={'name': 'old'}, spec=self.old,
+                                 status=dict(phase='Failed', reason='Evicted')))
+        self.assertEqual(cd.verify('demo', {}, baseline), baseline)
+        self.pods.pop()
+        with self.assertRaisesRegex(RuntimeError, 'pod count'):
+            cd.inspect_deploy('demo', 'demo', None)
+
+    def test_rollout_rejects_unready_or_non_running_pod_with_stale_container_status(self):
+        status = self.pods[0]['status']
+        for phase, ready in [('Pending', 'True'), ('Unknown', 'True'), ('Failed', 'True'),
+                             ('Running', 'False')]:
+            with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, 'pod not ready'):
+                status.update(phase=phase, conditions=[dict(type='Ready', status=ready)])
+                cd.inspect_deploy('demo', 'demo', None)
 
     def test_rollback_matches_original_settings_not_history_count(self):
         state = cd.verify('demo', {})
@@ -188,6 +206,77 @@ class ConfigMapRetention(unittest.TestCase):
             cd.verify('demo', {})
 
 
+class BackendProbe(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(probe.Path, 'is_file', return_value=False))
+        self.http = self.enterContext(patch.object(probe, 'request'))
+        self.models = [{'rec_model_version': 'rec-v1', 'bundle_sha256': 'a' * 64},
+                       {'conversion_model_version': 'cv-v1', 'bundle_sha256': 'b' * 64}]
+        self.home = dict(status='fallback', is_fallback=True, fallback_reason='no_session',
+                         rec_model_version='pop-20191201T000000Z-r1', recommendations=['12', '23'])
+        self.detail = dict(status='ok', is_fallback=False, ranking_mode='item_neighbors',
+                           rec_model_version='rec-v1', recommendations=['34'])
+
+    def responses(self, *pages):
+        self.http.reset_mock()
+        self.http.side_effect = [json.dumps(item) for item in [*self.models, *pages]]
+
+    def test_new_session_then_real_model_on_detail(self):
+        self.responses(self.home, self.detail)
+        result = probe.backend()
+        self.assertEqual(result, dict(rec_model=['rec-v1', 'a' * 64],
+                                      conversion_model=['cv-v1', 'b' * 64], prediction='ci-only'))
+        self.assertEqual([call.args[1] for call in self.http.call_args_list], [
+            '/internal/model-version/rec_model', '/internal/model-version/conversion_model',
+            '/internal/recommendations', '/internal/recommendations/detail'])
+        self.assertTrue(all(call.args[3] is True for call in self.http.call_args_list))
+        home, detail = [call.args[2] for call in self.http.call_args_list[-2:]]
+        self.assertEqual((home['page'], detail['page'], detail['current_product_id']), ('home', 'detail', 12))
+        self.assertEqual(home['raw_session_id'], detail['raw_session_id'])
+        self.assertEqual(home['replay_status'], 'no_replay')
+        self.assertNotIn('user_id', home)
+
+    def test_home_outages_and_inconsistent_fallback_do_not_reach_detail(self):
+        for update in [dict(fallback_reason='bundle_unavailable'), dict(fallback_reason='redis_timeout'),
+                       dict(fallback_reason='ranking_unavailable'), dict(is_fallback=False),
+                       dict(status='ok'), dict(fallback_reason=None), dict(rec_model_version='rec-v1')]:
+            with self.subTest(update=update):
+                self.responses(dict(self.home, **update), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.assertEqual(self.http.call_count, 3)
+
+    def test_bad_products_never_pass(self):
+        for products in ([], '123', [True], ['0'], [2**63], ['bad'], ['12', '12']):
+            with self.subTest(products=products):
+                self.responses(dict(self.home, recommendations=products), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.responses(self.home, dict(self.detail, recommendations=products))
+                with self.assertRaises(ValueError):
+                    probe.backend()
+
+    def test_detail_requires_neighbors_and_matching_model(self):
+        for update in [dict(status='unavailable'), dict(is_fallback=True), dict(rec_model_version='old'),
+                       dict(ranking_mode='fallback'), dict(recommendations=['12']),
+                       dict(status='fallback', is_fallback=True, fallback_reason='redis_timeout')]:
+            with self.subTest(update=update):
+                self.responses(self.home, dict(self.detail, **update), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.assertEqual(self.http.call_count, 4)
+
+    def test_only_no_neighbors_allows_next_home_product(self):
+        missing = dict(self.home, fallback_reason='detail_no_neighbors')
+        self.responses(self.home, missing, self.detail)
+        probe.backend()
+        self.assertEqual([c.args[2]['current_product_id'] for c in self.http.call_args_list[3:]], [12, 23])
+        self.responses(self.home, missing, missing)
+        with self.assertRaises(ValueError):
+            probe.backend()
+        self.assertEqual(self.http.call_count, 5)
+
+
 class Release(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -217,7 +306,8 @@ class Release(unittest.TestCase):
         deploy = dict(metadata=dict(generation=1, name='demo', uid='owner'), status=status,
                       spec=dict(replicas=1, selector=dict(matchLabels={'app': 'demo'}), template=dict(spec=pod)))
         runtime = dict(name='worker', ready=True, imageID='repo@'+digest)
-        pods = {'items': [dict(metadata={}, spec=pod, status=dict(containerStatuses=[runtime]))]}
+        pods = {'items': [dict(metadata={}, spec=pod, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')], containerStatuses=[runtime]))]}
         with patch.object(cd, 'get', side_effect=[deploy, pods, dict(items=[replica_set(pod)])] * 2):
             cd.inspect_deploy('demo', 'demo', 'repo@'+digest)
             runtime['imageID'] = 'repo@sha256:' + 'b'*64
@@ -246,6 +336,7 @@ class Release(unittest.TestCase):
                       spec=dict(replicas=2, selector=dict(matchLabels={'app': 'frontend'}),
                                 template=dict(spec=spec)))
         pods = {'items': [dict(metadata={'name': str(n)}, spec=spec, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')],
             containerStatuses=statuses, initContainerStatuses=[init_status])) for n in range(2)]}
 
         def inspect(*, desired=True):

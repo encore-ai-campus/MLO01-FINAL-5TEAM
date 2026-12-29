@@ -49,6 +49,13 @@ class PinnedInputs(unittest.TestCase):
             if name not in config_review.CONFIG_TARGETS:
                 with self.assertRaises(ValueError):
                     config_review.config_mode(name, True)
+        for name in ('frontend', 'backend', 'cloudflared'):
+            self.assertEqual(config_review.config_mode(name, True), 'sync')
+        for name in ('mlflow', 'cart-worker', 'conversion-request-worker'):
+            with self.assertRaisesRegex(ValueError, 'handover'):
+                config_review.config_mode(name, True)
+        policy = config_review.deployment_policy
+        self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'mlflow'}))
         with patch.dict(os.environ, CD_RECOVERY_PAIRS='{}'):
             with self.assertRaises(RuntimeError):
                 config_release.require_recovery(['mlflow'], 'new', 'old')

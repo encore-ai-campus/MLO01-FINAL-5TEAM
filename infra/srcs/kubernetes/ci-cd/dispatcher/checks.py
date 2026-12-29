@@ -69,6 +69,45 @@ def validate_files(paths):
             subprocess.run(['bash', '-n', '--', path], check=True)
 
 
+def validate_llm_questions(folder=Path('verification/llm-questions')):
+    """Check both inputs offline. Scoring needs the separately supplied category catalog."""
+    script, dataset = folder / 'check.py', folder / 'model_selection.json'
+    for path in (script, dataset):
+        if not path.is_file() or path.is_symlink():
+            raise FileNotFoundError(f'Expected regular file: {path}')
+    validate_files([script])
+    rows = json.loads(dataset.read_text(encoding='utf8'))['questions']
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('Expected a non-empty LLM question list')
+    for key in ('id', 'question'):
+        values = [row[key].strip() for row in rows]
+        if not all(values) or len(set(values)) != len(rows):
+            raise ValueError(f'Empty or duplicate LLM question {key}')
+    for row in rows:
+        if row['human_checked'] is not True or row['kind'] != row['expected']['intent']:
+            raise ValueError(f"Unchecked or mismatched LLM question: {row['id']}")
+        if row['kind'] in ('follow_up', 'compare') and not row.get('previous_question'):
+            raise ValueError(f"Missing previous question: {row['id']}")
+    print(f'LLM question files: {len(rows)} rows checked offline, catalog scoring excluded')
+
+
+def validate_monitoring(client, changed, separate=None):
+    """Render affected configurations locally. Never execute notification scripts."""
+    directories = {Path(path).parent for path in changed}
+    renders = {CI.parent / 'prometheus' / name for name in ('data-alerts', 'purchase')}
+    renders.intersection_update(directories)
+    for files in (separate or {}).values():
+        for path in files:
+            source = Path(path).relative_to(CI.parent)
+            if source.parts[0] in ('grafana', 'prometheus', 'discord-notifier'):
+                renders.add(CI.parent / source.parts[0])
+            # Prometheus imports the embed generator. The notifier also packages cards.py.
+            if source.parts[:2] == ('discord-notifier', 'embed'):
+                renders.add(CI.parent / 'prometheus')
+    for directory in sorted(renders):
+        subprocess.run([client, 'kustomize', directory], check=True, stdout=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--install-kubectl', action='store_true',
@@ -90,6 +129,9 @@ def main():
             raise SystemExit('kubectl not found on PATH: required for kubectl kustomize')
         print(f'kubectl: {client}', flush=True)
         subprocess.run([client, 'version', '--client'], check=True)
+        separate = plan.get('gitops_separate_review')
+        if 'monitoring' in checks or separate:
+            validate_monitoring(client, changed, separate)
         if 'gitops_revision' in plan:
             python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
             run_suites(checks, gitops=True)
@@ -106,7 +148,16 @@ def run_replay_and_decision_checks(checks):
         python('-m', 'unittest', 'infra.test.live_decision_test')
 
 
+def install_data_dependencies():
+    python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
+           'duckdb==2.0.0', 'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
+           'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
+           'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
+
+
 def run_suites(checks, *, gitops=False):
+    if 'llm-questions' in checks:
+        validate_llm_questions()
     if not gitops:
         python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
@@ -115,10 +166,7 @@ def run_suites(checks, *, gitops=False):
     data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
                             'day-close', 'data-pipeline'}
     if data_checks:
-        python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
-               'duckdb==2.0.0', 'pyarrow==26.0.1', 'redis==7.4.1', 'fakeredis[lua]==2.41.0', 'lupa==2.9',
-               'botocore==1.44.23', 'confluent-kafka==2.16.1', 'prometheus-client==0.24.1',
-               'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
+        install_data_dependencies()
         env = test_environment()
         env.update(AWS_EC2_METADATA_DISABLED='true', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
         subprocess.run([sys.executable, '-B', CI / 'dispatcher/data_checks.py', 'offline'],

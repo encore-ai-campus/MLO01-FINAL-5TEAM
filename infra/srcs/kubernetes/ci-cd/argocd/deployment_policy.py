@@ -38,6 +38,27 @@ RULES = {
     'day-close': Rule('next-run', ('quality_ok',), ('replay_idle', 'dags_idle')),
     'mlflow': Rule('conditional', (), ('tracking_idle',)),
 }
+
+# A manifest in gitops-main.yaml describes an intended app, not a completed handover.
+# Expand only after verifying its live source, synchronization and recovery path.
+CUTOVER_APPS = frozenset({'frontend', 'backend', 'cloudflared', 'feedback-bronze-1216'})
+APP = {'airflow-worker-release': 'airflow'}
+
+
+def gitops_targets(streams):
+    """Names in CI receipts, including aliases owned by the same Argo Application."""
+    return {name for name, rule in RULES.items()
+            if APP.get(name, name) in CUTOVER_APPS and rule is not OPERATOR
+            and name != 'spark' and (streams or rule is not STREAM)}
+
+
+def require_cutover(plan, app, item):
+    if 'gitops_revision' not in plan:
+        return
+    if app not in CUTOVER_APPS or any(APP.get(target, target) != app for target in item['images']):
+        raise ValueError('GitOps handover incomplete or mismatched target: ' + app)
+
+
 def lock_rule(scopes):
     return Rule('scoped-lock', wait_for=release_lock.activity_fields(scopes))
 
@@ -63,11 +84,12 @@ def targets(plan):
     selected, excluded = {}, {}
     for app, item in plan['applications'].items():
         action = item['action']
-        if action in ('inactive-profile', 'hold-stream', 'needs-task-image'):
+        if action in ('inactive-profile', 'hold-stream', 'needs-task-image', 'hold-cutover'):
             excluded[app] = action
             continue
         if app not in RULES or RULES[app] is OPERATOR or app == 'airflow-worker-release':
             raise ValueError('unexpected release target')
+        require_cutover(plan, app, item)
         stream = RULES[app] is STREAM
         if action != ('guarded' if stream else 'sync') or (stream and not item['images']):
             raise ValueError('invalid release action')

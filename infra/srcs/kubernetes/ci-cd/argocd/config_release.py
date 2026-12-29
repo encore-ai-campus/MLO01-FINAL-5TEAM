@@ -34,9 +34,7 @@ def authorize(repo, plan, out, token):
 def require_recovery(apps, proposal, base):
     for name in apps:
         config_review.config_mode(name, True)
-        if name in config_review.RECOVERY_REQUIRED:
-            pairs = json.loads(os.getenv("CD_RECOVERY_PAIRS", "{}"))
-            main.require(pairs.get(name) == [proposal, base], "missing rollback compatibility: " + name)
+    cd.require_recovery(apps, proposal, base)
 
 
 def promote(repo, folder, out, token):

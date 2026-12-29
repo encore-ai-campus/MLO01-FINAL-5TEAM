@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from ci import REPO
+from success import receipt
 
 K8S = Path('infra/srcs/kubernetes')
 OUT = Path('.ci-results')
@@ -79,6 +80,17 @@ def release(checked, candidate, commit, digest, root=K8S):
     return {'schema': 1, 'commit': commit, 'mode': 'review-only', 'applications': apps}
 
 
+def spark_digest(plan):
+    """Read the publication proof independently of the candidate being checked."""
+    path = OUT / 'spark.digest'
+    reused = plan.get('reused', {})
+    if 'spark' not in reused:
+        return path.read_text(encoding='ascii').strip()
+    if path.exists() or path.is_symlink():
+        raise ValueError('Duplicate Spark publication receipt')
+    return receipt(plan['head'], reused['spark'], 'spark-stream')['digest']
+
+
 def main(action, commit):
     plan = json.loads((OUT / 'plan.json').read_bytes())
     if plan['head'] != commit:
@@ -93,7 +105,7 @@ def main(action, commit):
         if plan['review_required']:
             raise ValueError('Review-only builds cannot publish')
         result = release(json.loads(checked.read_bytes()), json.loads((OUT / 'candidate.json').read_bytes()),
-                         commit, (OUT / 'spark.digest').read_text(encoding='ascii').strip())
+                         commit, spark_digest(plan))
         target = OUT / 'spark-operator-release.json'
     else:
         raise ValueError('Unknown operation')

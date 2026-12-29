@@ -9,7 +9,7 @@ import yaml
 from test_release import ARGO
 import external_refs as refs
 
-RULES = {"applications": {"frontend": "apps/frontend"}, "configMaps": {"frontend": ["runtime"]},
+RULES = {"applications": {"example": "apps/example"}, "configMaps": {"example": ["runtime"]},
          "externalConfigMaps": {"pipeline": ["pipeline-config"]}}
 
 
@@ -18,7 +18,7 @@ def pod(**extra):
 
 
 def collect(*docs):
-    return refs.requirements({"frontend": docs}, RULES)
+    return refs.requirements({"example": docs}, RULES)
 
 
 class References(unittest.TestCase):
@@ -76,16 +76,16 @@ class References(unittest.TestCase):
         cd.remote.return_value = yaml.safe_dump(pod(imagePullSecrets=[dict(name="team5-dockerhub")]))
         cd.kube.return_value = ".dockerconfigjson\n"
         with patch.object(refs.subprocess, "check_output", return_value=yaml.safe_dump(RULES)):
-            refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+            refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             self.assertEqual(cd.remote.call_args.args[-1], "b"*40)
             self.assertEqual(cd.kube.call_args.args, ("get", "secret", "team5-dockerhub",
                                                      "--ignore-not-found", "-o", refs.KEYS))
             cd.kube.return_value = "wrong-key\n"
             with self.assertRaises(RuntimeError):
-                refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+                refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             cd.kube.side_effect = RuntimeError("private-error")
             with self.assertRaises(RuntimeError):
-                refs.guard(cd, ".", ["frontend"], "a"*40, "b"*40)
+                refs.guard(cd, ".", ["example"], "a"*40, "b"*40)
             self.assertNotIn("private-error", str(cd.audit.call_args_list))
 
     def test_namespace_and_secret_doc(self):
@@ -115,6 +115,11 @@ class JobReferences(unittest.TestCase):
                      "fixture-redis": ["REDIS_URL"], "team5-dockerhub": [".dockerconfigjson"],
                      "delta-rustfs-credentials": ["rustfs-spark.jceks"],
                      "fallback-publisher": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]}
+        self.consumer = dict(name="KAFKA_BOOTSTRAP_SERVERS", value="offline.invalid:9092")
+        self.sources = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name="nov-full-20261212-run", key=k)))
+                        for k in refs.RUN_FIELDS]
+        self.client.get.return_value = dict(spec=dict(template=dict(spec=dict(containers=[
+            dict(name="redis-consumer", env=[self.consumer, *self.sources])]))))
         self.phase = "Bound"
         self.client.kube.side_effect = self.lookup
         self.proof = dict(replay_run_id="offline-1", workload_path="releases/offline-1/workload.parquet",
@@ -164,6 +169,88 @@ class JobReferences(unittest.TestCase):
             self.assertNotEqual(bad, self.docs["replay"])
             with patch.dict(self.docs, replay=bad), self.assertRaises(RuntimeError):
                 self.check(self.image)
+
+    def test_replay_brokers_must_match_consumer(self):
+        self.consumer["value"] = "other.invalid:9092"
+        with self.assertRaises(RuntimeError):
+            self.check(self.image)
+        self.assertNotIn("other.invalid", str(self.client.audit.call_args_list))
+        for brokers in ("bad-host", "fixture:0", "fixture:65536", "a:1,,b:2", "user:pw@host:9092"):
+            self.consumer["value"] = brokers
+            self.maps["pipeline-config"]["KAFKA_BOOTSTRAP_SERVERS"] = brokers
+            with self.subTest(brokers=brokers), self.assertRaises(RuntimeError):
+                self.check(self.image)
+        self.consumer["value"] = "a:9092,b:9092"
+        self.maps["pipeline-config"]["KAFKA_BOOTSTRAP_SERVERS"] = "b:9092,a:9092"
+        self.check(self.image)
+
+    def test_consumer_inputs_must_use_checked_configmaps(self):
+        with patch.dict(self.sources[0], name="RUN_ID", value="fixed", clear=True), self.assertRaises(RuntimeError):
+            self.check(self.image)
+        with patch.dict(self.sources[0]["valueFrom"]["configMapKeyRef"], name="unverified"), self.assertRaises(RuntimeError):
+            self.check(self.image)
+        broker_ref = dict(name="pipeline-config", key=refs.BROKERS)
+        with patch.dict(self.consumer, name=refs.BROKERS, valueFrom=dict(configMapKeyRef=broker_ref), clear=True):
+            self.check(self.image)
+            broker_ref["optional"] = True
+            with self.assertRaises(RuntimeError):
+                self.check(self.image)
+
+    def test_job_id_reservations_and_path(self):
+        for run in ("base", "current", "trailing-"):
+            for key in ("redis-consumer-run", "nov-full-20261212-run"):
+                self.maps[key]["RUN_ID"] = run
+            self.maps["airflow-training"]["REPLAY_RUN_ID"] = run
+            data = dict(self.proof, replay_run_id=run, workload_path=f"releases/{run}/workload.parquet")
+            with patch.dict(os.environ, CD_STREAM_RUN_ID=run, CD_JOB_EVIDENCE=json.dumps(data)), self.assertRaises(RuntimeError):
+                self.check(self.image)
+
+    def test_batch_stages_use_run_annotations_and_required_dependencies(self):
+        for variant in ("run", "fixed", "publisher", "optional", "delta"):
+            doc = yaml.safe_load(self.docs["day-close"])
+            job = yaml.safe_load(doc["data"]["job.yaml"])
+            template = job["spec"]["template"]
+            pod = template["spec"]
+            publish, = pod["containers"]
+            if variant == "run":
+                pod["initContainers"][1]["env"][0] = dict(name="RUN_ID", value="private-fixture")
+            elif variant == "fixed":
+                template["metadata"]["annotations"]["day-close.team5.io/run-id"] = "old"
+            elif variant == "publisher":
+                publish.pop("envFrom")
+            elif variant == "optional":
+                publish["envFrom"][0]["secretRef"]["optional"] = True
+            else:
+                publish["env"] = [e for e in publish["env"] if e["name"] != "DATA06_SILVER_DELTA_URI"]
+            doc["data"]["job.yaml"] = yaml.safe_dump(job)
+            with patch.dict(self.docs, {"day-close": yaml.safe_dump(doc)}), self.subTest(variant=variant):
+                with self.assertRaises(RuntimeError):
+                    self.check(self.image)
+        self.assertNotIn("private-fixture", str(self.client.audit.call_args_list))
+
+    def test_redis_secret_cannot_lose_required_keys(self):
+        self.apps = ["day-close"]
+        publisher = "fallback-publisher"
+        proof = dict(self.proof, online_redis_secret=publisher)
+        with patch.dict(os.environ, CD_JOB_EVIDENCE=json.dumps(proof)):
+            with self.assertRaises(RuntimeError):
+                self.check(self.image)
+            self.keys[publisher].append("REDIS_URL")
+            self.check(self.image)
+
+    def test_job_snapshot_uses_selected_settings_and_key_names(self):
+        proof = dict(self.proof, delta_state_phase="Bound", secret_keys=self.keys,
+                     configmaps={"delta-storage": self.keys["delta-storage"],
+                                 "day-batch-redis-14e677942425": sorted(refs.BATCH_CODE)})
+        day = {"day-close": [yaml.safe_load(self.docs["day-close"])]}
+        refs.job_snapshot(day, self.maps, proof, "offline-1", None)
+        for key in ("airflow-training", "redis-consumer-run", "nov-full-20261212-run"):
+            with patch.dict(self.maps, {key: {}}), self.assertRaises(ValueError):
+                refs.job_snapshot(day, self.maps, proof, "offline-1", None)
+        for missing in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+            with patch.dict(self.keys, {"fallback-publisher": [missing]}), self.assertRaises(ValueError):
+                refs.job_snapshot(day, self.maps, proof, "offline-1", None)
+        self.assertFalse(self.client.mock_calls)
 
     def test_pending_evidence(self):
         import pending_cd

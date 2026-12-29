@@ -111,6 +111,21 @@ CI와 재빌드 잡에는 두 자격 증명을 연결하지 않는다. SSH 계�
 python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 ```
 
+### GitOps 전환 중 자동 배포 범위
+
+`CD_GITOPS_ENABLED=true`이면 [배포 정책](argocd/deployment_policy.py)의 `CUTOVER_APPS`로 대상 앱을 제한한다. 앱 정의 파일이 존재해도 전환 목록에 없으면 자동 배포하지 않는다. CI는 모든 변경 대상의 검사, 게시, 후보 원본과 성공 기록을 유지한다.
+
+| 서비스 | 배포 조건 |
+|---|---|
+| frontend, backend | 승인, 잠금, 복구와 운영 상태 검사를 통과한 이미지 |
+| cloudflared | 별도 설정 변경 잡의 승인 및 터널·복구 조건 충족 |
+| feedback-bronze-1216 | `CD_STREAM_ENABLED=true`와 스트리밍 보호 조건 충족 시에만 이미지 반영 |
+| 나머지 앱 | 전환 전까지 CI 기록만 유지. 설정 변경은 읽기 전용 검토 가능 |
+
+예를 들어 `web` 이미지는 `frontend`와 `cart-worker` 모두에 대해 CI 성공을 기록한다. CD는 전체 후보의 소비자 목록과 digest를 검증하고, 미전환 워커에 `hold-cutover`를 표시한다. 승인 요청, 잠금, GitOps 쓰기 및 CD 성공 기록에는 프론트만 들어간다. 허용 대상이 전혀 없으면 CI는 CD를 호출하지 않는다.
+
+서비스를 추가할 때는 GitOps main 전환, 실제 앱의 동기화와 복구 근거를 확인하고 목록을 갱신한다. 범위 변경 시 기존 승인 재사용을 막고 이전 대기 후보와 CI 기록을 다시 판정한다. 자동 배포 플래그와 서비스별 보호 조건은 별도로 유지한다.
+
 ### 서비스별 마지막 성공 버전
 
 [성공 기록 모듈](dispatcher/success.py)은 CI와 CD를 서로 다른 PVC의 `/var/lib/team5-success/success.json`에 저장한다. Jenkins의 `ci-success.json`과 `cd-success.json` 산출물에서 같은 서비스 이름으로 비교할 수 있다. 이미지 기록에는 40자리 Git 커밋, 태그와 digest가 포함된 이미지 주소, SHA-256 digest, 해당 잡의 빌드 번호, UTC 기록 시각을 남긴다.
@@ -130,6 +145,12 @@ python3 infra/srcs/kubernetes/ci-cd/argocd/release.py .ci-results/candidate.json
 2. admin이 dev 기반 team5-cd를 다른 후보 입력 없이 `BASELINE_CD=preview`로 직접 실행한다. 제어 파일 검토값, 읽기 전용 CI PVC, GitOps 읽기 자격 및 기존 SSH 조회 권한이 필요하다. `cd-baseline.json`에서 dev, GitOps 커밋, 서비스별 이미지와 제외 대상을 확인한다. 0건이면 등록할 수 없다.
 3. CI 게시 이력, main 렌더링 결과 및 Synced / Healthy 앱의 Deployment와 파드 imageID가 일치해야 한다. 학습·Job 템플릿은 다음 실행용 ConfigMap 기준이다. 스트리밍, 미게시 변경, DAG, 불일치 및 조회 불가 대상은 기록하지 않는다. 누락된 이미지에는 기존 재검사 정책을 적용한다.
 4. 검토한 보고서의 `sha256` 값을 같은 파라미터로 직접 입력하면 다시 조회한다. 결과가 같을 때만 CD PVC에 최초 기록을 작성한다. 이후 일반 배포가 해당 서비스 기록을 갱신한다. `baseline`에는 GitOps 커밋, CI 빌드 번호와 앱 UID를 보존하며 최상위 서비스 빌드 번호는 CD 잡 기준이다. 초기화 경로는 동기화, 파드 내부 명령, Discord 발송, Git 쓰기를 하지 않는다.
+
+#### 프론트·백엔드 운영 이미지 인수
+
+두 서비스의 운영 이미지가 최근 CI 게시본과 다르면 기존 1단계 조건에서 관리자만 `BASELINE_CD=web-preview`를 실행한다. 두 앱이 모두 보호된 GitOps main에서 `Synced / Healthy`이고, 렌더링한 이미지가 Deployment 및 모든 활성 파드의 컨테이너·초기화 컨테이너와 일치해야 한다. 이미지 태그의 짧은 커밋을 유일한 전체 커밋으로 확인하고 dev 이력과 대조한다. 확인할 수 없는 이미지, 미게시 상태, 분기된 이력 또는 같은 커밋의 다른 digest가 있으면 둘 다 기록하지 않는다.
+
+`cd-baseline.json`의 두 이미지와 `baseline.compared_ci`를 검토한 뒤 동일한 잡의 `BASELINE_CD`에 보고서의 `approval` 값(`web-<sha256>`)을 넣는다. dev, GitOps main, CI 기록 또는 앱 식별자가 바뀌면 새로 미리 본다. 성공 시 기존 CD 성공 볼륨에 두 건만 최초 기록하고 CI 볼륨은 읽기만 한다. `baseline.source=gitops-live`는 확인 시점의 운영 기준이다. `compared_ci.build`는 비교한 CI 기록이며 해당 이미지를 게시했다는 증빙으로 쓰지 않는다. `relation=pending`이면 인수 시점보다 이른 CI 기록도 새 미배포 후보로 유지한다. `older`는 운영 이미지보다 앞선 CI 기록이고 `identical`은 동일한 이미지다. 다른 서비스의 미배포 후보는 그대로 남으므로 실제 배포 활성화 전에 허용 범위를 확인한다.
 
 ### 성공 버전 수동 선택
 
@@ -325,10 +346,27 @@ live_inputs() {
     redis-consumer) targets=(redis-consumer redis-recovery-watcher) ;;
     spark-nov-full) targets=(spark-decision) ;;
     delta) targets=(delta-loader) ;;
-    airflow-task-release|replay|day-close)
-      ref="$app"
-      [ "$app" = airflow-task-release ] || ref="$app-template"
-      kubectl -n default get configmap "$ref" -o json | jq -s '{kind:"List",items:.}'
+    airflow-task-release)
+      kubectl -n default get configmap "$app" -o json | jq -s '{kind:"List",items:.}'
+      return ;;
+    replay|day-close)
+      local -a maps=(redis-consumer-run nov-full-20261212-run airflow-training)
+      [ "$app" != replay ] || maps+=(pipeline-config)
+      {
+        kubectl -n default get configmap "$app-template" -o json |
+          jq '{kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),data}'
+        kubectl -n default get configmap "${maps[@]}" -o json |
+          jq '.items[] | {kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),
+            data:(.data|with_entries(select(.key as $k |
+              ["RUN_ID","ACTION_TOPIC","REFINED_TOPIC","DATA06_REPLAY_SPEED","REPLAY_RUN_ID","KAFKA_BOOTSTRAP_SERVERS"] | index($k))))}'
+        if [ "$app" = replay ]; then
+          kubectl -n default get deployment redis-consumer -o json |
+            jq '{kind,metadata:(.metadata|{name,namespace,deletionTimestamp}),
+              spec:{template:{spec:{containers:[.spec.template.spec.containers[] | select(.name=="redis-consumer") |
+              {name,env:[.env[]|select(.name as $k |
+                ["RUN_ID","ACTION_TOPIC","REFINED_TOPIC","DATA06_REPLAY_SPEED","KAFKA_BOOTSTRAP_SERVERS"] | index($k))]}]}}}}'
+        fi
+      } | jq -s '{kind:"List",items:.}'
       return ;;
   esac
   if [ "$app" = redis-consumer ]; then
@@ -346,7 +384,8 @@ live_inputs() {
   {
     printf '%s\n' "$dep"
     if [ "$app" = airflow ]; then
-      refs="$refs airflow-training airflow-executor airflow-worker-release airflow-dag airflow-managed-dags"
+      refs="$refs airflow-config airflow-control-config airflow-training airflow-executor airflow-worker-release"
+      refs="$refs airflow-dag airflow-managed-dags airflow-task-release"
     fi
     for ref in $(printf '%s\n' $refs | sort -u); do
       kubectl -n default get configmap "$ref" --ignore-not-found -o json
@@ -362,8 +401,105 @@ rendered() {
     kubectl kustomize "$gitops/apps/$path"
 }
 app=frontend
-python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app")
+python -B "$tool" compare --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") \
+  --runtime-hashes "$runtime_hashes"
 ```
+
+### 실행 코드 ConfigMap과 개발 소스 대조 (#338, 11-74)
+
+`frontend`, `redis-consumer`, `delta`는 `compare`, `reconcile`, `enable`에
+해당 앱의 `--runtime-hashes`가 필요하다. 전환 시점에 별도 확인한 공개 ConfigMap JSON을
+표준 입력으로 전달한다. Redis는 컨슈머와 복구 워커의 ConfigMap 두 개를 한 List에 넣는다.
+아래 도구는 클러스터를 조회하지 않는다. 비밀정보와 다른 리소스를 입력하지 않는다.
+
+```bash
+runtime_hashes="$private_dir/$app-hashes.json"
+python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtime_hashes"
+```
+
+| 대상 | 마운트 파일 | 비교 기준 |
+|---|---|---|
+| frontend / django | replay_clock.py | web/store/replay_clock.py |
+| redis-consumer | 기존 redis_kafka.py | 검토된 기존 조합의 CD_REDIS_LEGACY_SHA256 및 고정 해시 |
+| delta-loader / driver | refined.py, delta_memory.py, feature_history.py | data-pipeline/data06의 같은 이름 파일 |
+| redis-recovery-watcher | verify-saved-restart.py | [#211 분할 검증 진입점](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt) |
+| redis-recovery-watcher | partitioned_restart.py | [#211 분할 검증 모듈](argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt) |
+
+- 입력은 실제 ConfigMap의 파일 키별 SHA-256으로 변환한다. 줄바꿈만 CRLF에서 LF로 정규화한다.
+  전환 검사는 검토한 개발 체크아웃에서 수행한다. 명시한 파일 집합과 경로가 변경되면 보류한다.
+  런타임에서 얻은 해시를 신뢰 기준으로 복사하지 않는다.
+- CI는 마운트 경로, 파일 키, 읽기 전용 여부와 소유권을 확인한다. CD는 GitOps 반영·복구 전후에
+  대상 Deployment와 ConfigMap을 재조회한다. Redis·Delta의 기존 실행 프로세스 검사도 유지한다.
+  ConfigMap 대조만으로 실행 중인 파드의 파일이나 이미지 내장 코드의 일치까지 입증할 수 없다.
+
+#### Redis 복구 감시기 원본 확인 (#338, 11-77)
+
+- `redis-saved-restart-211-3c0737ca8f39`의 기준은 #211의 2026-12-20 로컬 Git 스냅숏
+  `fc0af2a1a550af0cddf4d91bb0dafea806abf4da`에서 가져온 두 파일이다.
+  기존 `infra/srcs/kubernetes/redis-consumer/verify-saved-restart.py`는 분할 검증 모듈을 사용하지 않는다.
+  배포용 스크립트는 그대로 두고 위 표의 텍스트 사본만 대조에 사용한다. CI/CD에서 이 사본을 실행하거나 배포하지 않는다.
+- CI는 두 사본의 LF 기준 SHA-256을 [WATCHER_DIGESTS](argocd/runtime_code.py)와 비교한다.
+  변경할 때는 개발 원본에서 진입점과 모듈을 함께 확보하고, 출처와 변경 내용을 검토한 뒤 사본과 해시를 함께 갱신한다.
+  두 사본의 변경만으로는 이미지나 배포 후보를 만들지 않는다.
+- 전환 검사와 CD는 감시기 두 파일을 항상 확인하고 기존 이미지에서만 컨슈머 ConfigMap도 검사한다. 파일 누락, 잘못된 마운트,
+  해시 차이가 있으면 차단한다. 감시기 두 파일이 일치해도 컨슈머가 다르면 그룹 ID와 소비 위치를 검토하기 전에는
+  전환하지 않는다. 운영 ConfigMap을 기준으로 해시를 자동 등록하거나 실행 중인 그룹·체크포인트를 변경하지 않는다.
+
+### Redis 컨슈머 이미지 전환 비교 (#338, 11-77-1)
+
+기존 `38d0e69` 이미지와 `nov-full-redis-writes-e8a80e59a2` 마운트는 함께 확인한다.
+기존 이미지의 `replay_policy.py`에는 새 `redis_kafka.py`가 사용하는 `redis_group_id`가 없다.
+ConfigMap만 새 코드로 교체하면 이 의존성이 누락된다. 반대로 이미지 태그만 변경하면 기존 마운트가 새 코드를 덮는다.
+
+1. [이미지 검사](dispatcher/smoke.sh)는 두 파일을 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
+2. 기존 및 제안 GitOps 설정에서 각각 `apps/redis-consumer`를 렌더링한다. 제안은 컨슈머의 이미지와 코드 마운트·볼륨만 변경한다.
+   다음 비교는 두 렌더링 결과 중 `redis-consumer` Deployment만 검사한다. 해시는 기존 마운트의 LF 기준 관측값이며
+   이미지 주소는 CI에서 검증한 태그와 digest를 사용한다.
+
+```sh
+python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml proposed.yaml \
+  --image "$ci_data06_image" --mounted-sha256 "$mounted_redis_kafka_sha256"
+```
+
+3. 비교 성공은 배포 승인이 아니다. 기존 관측값을 CD의 신뢰 기준으로 사용하지 않는다.
+   기존 파일을 별도로 검토한 뒤에만 CD 환경에 `CD_REDIS_LEGACY_SHA256`을 지정한다. 미설정 또는 고정 해시와 불일치하면 중지한다.
+   감시기 ConfigMap은 유지한다. 기존 그룹명 `<RUN_ID>-redis-group`, 토픽과 파티션을 유지하고,
+   명시적 환경변수와 상속 설정 모두에 `DATA06_REDIS_GROUP_ID`가 없어야 한다.
+   배포 전후 소유자 3명과 파티션별 커밋 위치를 대조한다. 입력 변경·오프셋 후퇴·복구 중에는 진행하지 않는다.
+
+#### 최초 이미지 전환과 복구 (#338, 11-77-2)
+
+- 엔코아 검사 코드부터 적용한다. 기존 GitOps의 직접 마운트는 검사할 수 있지만 이 상태에서는 이미지 교체를 거부한다.
+  GitOps에서 기존 마운트를 검토된 한시적 Kustomize 패치로 옮긴 뒤 렌더링 결과가 기존과 같아야 한다.
+- 승인·잠금·복구 조건을 통과한 새 data06 digest로 컨슈머와 감시기 이미지를 함께 갱신한다.
+  최초 변경에서만 패치를 함께 제거한다. 이후에는 컨슈머 코드 ConfigMap을 요구하지 않는다.
+  패치 변경은 `redis_transition.PATCH_SHA`의 검토가 필요하다. 해시는 kustomization.yaml 전체를 LF로 정규화한 값이다.
+- 교체 후 세 파드의 이미지와 `redis_kafka.py` 및 `replay_policy.py`를 CI 체크아웃과 비교한다.
+  실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
+  진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
+
+### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
+
+`replay`와 `day-close`는 `compare`, `reconcile`, `enable`에 모두
+`--run-id "$approved_run_id" --job-evidence "$evidence_json"`을 추가한다. 위 함수로 읽은
+자료를 별도 보관할 때는 승인된 공개 필드만 사용한다. 전환 비교에서는 다음처럼 로컬 파일만 읽을 수 있다.
+
+```bash
+python -B "$tool" compare --app "$app" --live "$public_list" --rendered "$rendered_template" \
+  --run-id "$approved_run_id" --job-evidence "$evidence_json"
+```
+
+- 실행 ID는 별도 승인한 값으로 지정한다. 과거 실행 기록에서 임의로 고르지 않는다.
+  두 재생 ConfigMap의 RUN_ID와 airflow-training.REPLAY_RUN_ID, 증빙의 replay_run_id를 대조한다.
+  base, current, 끝이 하이픈인 값은 거부한다. 허용 문자는 소문자 영문과 숫자, 중간 하이픈이며 최대 63자다.
+- 로컬 증빙은 GitOps docs/job-templates.md의 외부 리소스 목록과 같은 JSON 객체다.
+  공통으로 replay_run_id, delta_state_phase, secret_keys의 team5-dockerhub 키 목록이 필요하다.
+  재생기는 workload_path와 컨슈머의 Kafka 주소·설정 참조를 확인한다.
+  일 배치는 release_template, online_redis_secret, configmaps와 secret_keys의 필수 키 목록을 대조한다.
+  실행 ID는 Job 생성 시 주입한다. 기존 ID를 템플릿에 고정하지 않는다.
+- Secret 원문과 전체 리소스 덤프는 증빙에 넣지 않는다. 로컬 파일 검사는 실제 파일 존재,
+  권한, 실행기 동작을 보장하지 않는다. 전환 시 누락된 템플릿은 별도 최초 등록 승인이 필요하다.
+  Jenkins CD는 기존 CD_JOB_EVIDENCE와 별개로 대상 환경에서 PVC 상태와 필수 키 이름을 직접 확인한다.
 
 ### 장바구니 워커와 MLflow 실행 이미지 대조
 
@@ -381,7 +517,10 @@ done
 ```
 
 `runtime_match`는 소유 관계와 Ready 상태를 확인한 파드의 imageID digest를 GitOps와 비교한 결과다.
-`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
+`terminating`은 종료 중인 파드 수이며 실행 증빙에서 제외한다.
+파드의 `status.phase=Failed`와 `status.reason=Evicted`가 모두 확인되면 과거 퇴거 기록으로 보고 실행·종료 수에 포함하지 않는다.
+배포·복구 검사, 워커 교체, Redis 컨슈머 검사에서도 같은 기준을 사용한다. 퇴거 기록만 남았거나 대체 파드가 `Running` 및 `Ready=True` 조건을 충족하지 못하면 검사를 통과할 수 없다.
+종료 중인 파드의 ConfigMap 참조는 계속 보호한다. `declaration_match`는 Deployment의 이미지 선언이 GitOps와 같은지 나타낸다.
 실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
 이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
 
@@ -391,9 +530,12 @@ done
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
 - #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
+- 11-72부터 `airflow-training`의 `REPLAY_RUN_ID`, `REPLAY_FIRST_CUTOFF_UTC`, `REPLAY_INTERVAL_HOURS`를 Jenkins CD와 같은 ReplaySchedule 기준으로 검사한다. 재생기와 일 배치가 함께 쓰는 실행 ID에는 `base`, `current`, 양끝에 하이픈이 있는 값을 허용하지 않는다. `airflow-training`이 실행기 종류나 템플릿 경로를 덮어쓰면 차단한다. 실제 재생에서 정한 세 값과 마감 명세 필수 설정, 실험 ID를 외부에서 준비한다. `airflow.missing.*`은 키 누락, `airflow.invalid-training`은 실행 설정 오류, `airflow.runtime-override`는 관리 원본과 겹치는 설정을 뜻한다. 값은 로그에 기록하지 않는다.
+- `airflow-task-release`를 별도 앱으로 먼저 대조한다. 등록되지 않았거나 `daily-task.yaml`의 재생 키가 외부 ConfigMap과 직접 연결되지 않으면 Airflow 전환을 중단한다. 스케줄러가 읽는 학습용 `pod_template_file.yaml`과 일 배치용 `daily-task.yaml`을 서로 대체하지 않는다.
+- 수동 `reconcile`에서도 학습 이미지 digest와 전체 커밋, 출력 루트, 실행기 환경변수와 PVC를 대조한다. 스케줄러와 실행기에서 기존 `airflow-dag` 전체를 `/opt/team-dags`에 마운트한 경우에만 검토한 DAG 투영으로 변경할 수 있다. 다른 원본, 일부 파일 마운트, 손상된 투영은 `reconcile`도 차단한다. `airflow.executor-content`가 남으면 별도 검토를 거친다. 실제 실행 유휴 상태와 프로세스의 환경변수 반영 여부는 별도 CD 검사로 확인한다.
 - Airflow는 시험 출력 경로, 스케줄러의 추가 네임스페이스 설정과 trial-279-templates를 별도 검토한다. 시험 종료와 작업 유휴를 확인하기 전에는 제거하지 않는다. 외부 airflow-training, airflow-dag와 #283 전용 파일을 유지한다. 기존 airflow-dag 또는 현재 투영된 airflow-managed-dags에서 공통 DAG 내용이 다르면 파일별 검토 전까지 차단한다. 공통 DAG와 실행기 이관은 고정 커밋 검토 후 별도 승인한다.
 - airflow-task-release, replay, day-close는 실행용 Pod·Job을 생성하지 않고 ConfigMap 안의 템플릿과 digest를 비교한다. 누락되면 최초 등록 승인이 필요하다. 등록과 실제 실행은 분리한다.
-- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 ConfigMap·Secret 내용이나 Kafka 처리 상태까지 검증하는 절차는 아니다.
+- 워커와 MLflow는 가용 수, 이미지, 실행 인자, 환경변수 선언과 볼륨을 비교한다. Redis는 watcher도 함께 확인한다. 외부 실행 코드 해시와 별개로 다른 외부 설정, Secret과 Kafka 처리 상태는 별도 확인한다.
 - Spark와 Delta가 0개면 정지 의도로 간주해 차단한다. 체크포인트, 실행 ID, 기존 드라이버, 처리 위치와 재개 승인을 별도로 확인한다. 비교를 통과해도 배포 잠금, 유휴 검사, 데이터 검증을 생략하지 않는다.
 
 ### 웹 설정 이관 확인
@@ -403,7 +545,11 @@ enable은 웹 앱에서 참조 검사까지 통과해야 한다. reconcile은 �
 
 ```bash
 for app in frontend backend; do
-  python -B "$tool" compare --check-refs --app "$app" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
+  runtime_args=()
+  case "$app" in
+    frontend|redis-consumer|delta) runtime_args=(--runtime-hashes "$private_dir/$app-hashes.json") ;;
+  esac
+  python -B "$tool" compare --check-refs --app "$app" "${runtime_args[@]}" --live <(live_inputs "$app") --rendered <(rendered "$app") || break
 done
 ```
 
@@ -447,7 +593,11 @@ GitOps 커밋을 묶은 `review_sha256`은 검토 대상을 식별한다. 이 �
 실제 차이와 영향을 검토하고 승인받은 해시만 다음 단계에 사용한다. 자동으로 이어 붙이지 않는다.
 
 ```bash
-apps | python -B "$tool" reconcile --app "$app" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256" --live <(live_inputs "$app") --rendered <(rendered "$app")
+runtime_args=()
+case "$app" in
+  frontend|redis-consumer|delta) runtime_args=(--runtime-hashes "$private_dir/$app-hashes.json") ;;
+esac
+apps | python -B "$tool" reconcile --app "$app" "${runtime_args[@]}" --repo <(repo_status) --revision "$reviewed_sha" --reviewed "$review_sha256" --live <(live_inputs "$app") --rendered <(rendered "$app")
 ```
 
 출력은 UID·resourceVersion 검사를 거쳐 앱 spec을 한 번에 교체하는 JSON 패치다. 기존 dev 원본에서
@@ -531,6 +681,32 @@ CI와 CD의 GitOps 모드가 다르면 배포 계획을 차단한다.
 기존 GitOps 기준이 없는 후보는 GitOps 전환 후 새 CI 후보로 갱신해야 한다.
 이 절차는 GitOps 설정만 바뀌었을 때 새 배포를 시작하는 트리거는 제공하지 않는다.
 
+## 배포 전 자동 복구 가능 여부 검사 (11-62)
+
+Jenkins CD는 서비스별로 복구할 버전 조합을 사전에 확인한다. Discord 배포 승인과 별도로,
+호환성을 확인한 조합만 Jenkins의 `CD_RECOVERY_PAIRS`에 JSON 객체로 기록한다.
+키는 Argo CD Application 이름이고 값은 아래 순서의 전체 커밋 SHA 두 개다.
+
+| 경로 | 첫 번째 SHA | 두 번째 SHA |
+|---|---|---|
+| GitOps 이미지·DAG | 승인된 개발 커밋 | CI에서 검증한 변경 전 GitOps main |
+| GitOps 설정 | 승인된 config-review 제안 커밋 | 변경 전 GitOps main |
+| 기존 dev 직접 동기화 | 승인된 개발 커밋 | 각 앱의 마지막 Argo CD 배포 이력 |
+
+- `frontend`, `backend`, `cart-worker`, `conversion-request-worker`, `airflow-task-release`,
+  `replay`, `day-close`는 별도 버전 조합 없이 기존 복구 검사를 사용한다.
+  ML 학습 이미지와 DAG는 `airflow`에 포함된다. `airflow-worker-release`는 별도 승인 키가 아니다.
+- GitOps에서는 임시 복제본의 변경을 계산한다. 새 커밋이 필요하면 함께 복구할 앱을 전부 확인한다.
+  배포에서 제외한 앱과 GitOps 변경이 전혀 없는 실행에는 이 조건을 적용하지 않는다.
+  예를 들어 프론트와 ML을 함께 변경할 때 `airflow` 조합이 빠지면 프론트도 배포하지 않는다.
+- 필요한 조합이 누락되거나 순서가 다르거나 JSON이 잘못되면 ConfigMap 복구, 서비스 잠금, 워커 중지 요청,
+  원격 반영 전에 차단한다. 이미지·DAG 후보는 `deployment.jsonl`에 `recovery-blocked`를 남긴다.
+  대기 후보 관리가 켜져 있으면 해당 후보를 `review`에 보존하고 승인을 폐기한다.
+  호환성을 확인한 뒤 올바른 버전 조합으로 다시 등록하고 새로 승인해야 한다.
+- 잠금 후 GitOps 게시 전 또는 직접 배포의 스냅샷 저장 시점과 실제 복구 시점에도 조합을 재확인한다.
+  사전 검사 통과 후에도 체크포인트가 바뀌거나 학습 잠금 또는 원격 이력을 확인할 수 없으면
+  복구가 중단될 수 있다. 작업 상태나 실제 복구 결과를 승인 값만으로 보장하지 않는다.
+
 ## 11-10 API·ML 이미지 재사용 시 호환성 검사
 
 CI 계획에서 builds는 새로 빌드할 이미지 목록이고 leaders는 Jenkins가 실행할 검사 그룹의 대표 목록이다.
@@ -554,9 +730,9 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 
 - GitOps, CD 적용, 예약 재검사, Discord 승인 기능이 활성화되고 CD_SPARK_PROFILE이
   spark-nov-full인 경우 기존 약 5분 주기 CD 검사에서 동작한다. 기존 후보가 있으면 그 처리만 수행한다.
-  거절·복구 검토·적용 중인 기록은 별도 수집으로 우회하지 않는다.
+  거절·복구 검토·적용 중인 기록은 별도 수집으로 우회하지 않는다. 전환을 마친 앱에 속한 대상만 재검사한다.
 - 서비스별 CI 성공 digest가 CD와 같으면 제외한다. CD 기록이 없거나 다른 digest의 CD 기록보다
-  CI 기록이 나중이면 수집한다. 두 잡의 빌드 번호는 비교하지 않는다. 이후의 복구·설정 동기화를
+  CI 기록이 나중이면 수집한다. 운영 기준 인수 때 pending으로 확인한 정확한 CI 기록은 이 시간 비교에서 제외한다. 두 잡의 빌드 번호는 비교하지 않는다. 이후의 복구·설정 동기화를
   덮어쓰지 않도록 CD 시각이 같거나 더 늦으면 제외한다. 두 에이전트의 시계가 동기화돼 있어야 한다.
 - 기존 spark 프로필은 제외한다. 스트리밍 비활성 시 보호 대상도 제외한다. 설정 변경만으로는 이미지 요청을 만들지 않는다.
 - 누락된 서비스 목록을 pending-rebuild.json으로 작성해 기존 CD_CARRY_JSON 경로로 team5-ci에 전달한다.
@@ -575,7 +751,7 @@ CD 에이전트는 기존 team5-cd-success 외에 team5-ci-success를 /var/lib/t
 - CI는 GitOps 후보의 Airflow 검사와 체크아웃 해시를 확인하고 CD 전달 전에 기록한다.
   CD는 승인된 계획과 일치하는 dag-projection, verified, release-complete 증거가 필요하다.
   대기 또는 실패한 배포는 DAG 성공 기록을 갱신하지 않는다.
-- 11-11과 동일한 조건에서 CI에만 기록이 있거나, 두 해시 묶음이 다르고 CI가 더 최신이면
+- Airflow 전환 후 11-11과 동일한 조건에서 CI에만 기록이 있거나, 두 해시 묶음이 다르고 CI가 더 최신이면
   이미지가 없어도 manifests에 airflow를 넣는다. 이전 파일을 복사하지 않고 최신 dev에서
   다시 검사한 뒤 새 승인을 받는다. 기존 대기·거절 기록 및 15분 재요청 제한은 유지한다.
 - 기존 이미지 전용 기록도 읽을 수 있다. 이 기능 적용 전에 CI에서 기록하지 못한 DAG는
@@ -750,7 +926,7 @@ CD_APPLY_ENABLED, CD_DISCORD_APPROVAL_ENABLED 네 값이 모두 true일 때 Disc
 검토 전용 승인은 사용할 수 없다. 배포 단계는 수동 또는 SCM 실행에서만 열리고 Git·SSH 클라이언트와
 team5-gitops-main-write, argocd-deploy-ssh, argocd-deploy-known-hosts가 필요하다. 작업자에게 잡 구성이나 Replay 권한을 주지 않는다.
 
-frontend, backend, cart-worker, conversion-request-worker, cloudflared, mlflow의 설정 변경을 지원한다. 고정 이름 ConfigMap 내용 변경은
+현재 frontend, backend, cloudflared만 설정을 반영한다. cart-worker, conversion-request-worker, mlflow는 전환 후 지원한다. 고정 이름 ConfigMap 내용 변경은
 재로딩 확인이 필요해 차단한다. 생성형 ConfigMap은 새 이름이 Deployment 템플릿에 반영돼야 한다.
 Cloudflare와 MLflow는 `CD_RECOVERY_PAIRS`의 해당 서비스 키에 `[제안 SHA, 기존 main SHA]`가 필요하다.
 Cloudflare 이중화 조건을 충족하지 못하면 제안 SHA 기준 `CD_TUNNEL_WINDOW`도 필요하다. 나머지 서비스는 설정만으로 배포하지 않는다.
@@ -793,7 +969,9 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
   delta-state PVC의 Bound 상태도 확인한다.
 - CD_JOB_EVIDENCE는 CD 관리자가 확인한 공개 항목만 담은 JSON 객체다. 공통 replay_run_id에
   승인한 ID를 넣는다. 재생기는 실제로 확인한 workload_path가 releases/<실행 ID>/workload.parquet와
-  같아야 한다. pipeline-config의 Kafka 주소와 읽기 전용 마운트, 실행 환경변수 참조를 검사한다.
+  같아야 한다. pipeline-config의 Kafka 주소와 redis-consumer의 주소 집합이 일치해야 한다.
+  직접 지정한 주소 또는 같은 pipeline-config의 필수 키 참조만 사용한다. 실행 설정 네 항목은
+  대조를 마친 두 재생 ConfigMap 중 하나를 참조해야 한다. 읽기 전용 마운트도 확인한다.
 - 일 배치는 실제 제어 서버의 최종 명령에 --release-template이 한 번 있는 경우에만
   release_template을 JSON 불리언 true로 기록한다. online_redis_secret에는 해당 실행 계획의
   Redis Secret 이름만 넣는다. CD는 REDIS_URL 등 필요한 키 이름만 확인한다. 기존 v 태그로

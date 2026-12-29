@@ -12,6 +12,30 @@ import policy_checks
 import worker_drain
 
 
+class WorkerSelection(unittest.TestCase):
+    def setUp(self):
+        self.cd = Mock()
+        self.cd.need.side_effect = lambda ok, message: None if ok else self.fail(message)
+        self.deployment = dict(metadata=dict(uid='dep'), spec=dict(replicas=1, strategy={'type': 'Recreate'}))
+        owner = dict(controller=True, kind='Deployment', uid='dep')
+        self.rs = dict(metadata=dict(uid='rs', ownerReferences=[owner]))
+        parent = dict(controller=True, kind='ReplicaSet', name='worker-rs', uid='rs')
+        self.pod = dict(metadata=dict(uid='new', name='worker', ownerReferences=[parent]),
+                        status=dict(phase='Running', conditions=[dict(type='Ready', status='True')],
+                                    containerStatuses=[dict(name='cart-worker', containerID='running')]))
+        self.old = dict(metadata=dict(uid='old'), status=dict(phase='Failed', reason='Evicted'))
+
+    def test_drain_selects_only_the_replacement_worker(self):
+        self.cd.get.side_effect = [self.deployment, dict(items=[self.old, self.pod]), self.rs]
+        self.assertEqual(worker_drain.current(self.cd, 'cart-worker')['uid'], 'new')
+
+    def test_drain_blocks_an_unready_replacement(self):
+        self.pod['status']['conditions'][0]['status'] = 'False'
+        self.cd.get.side_effect = [self.deployment, dict(items=[self.pod]), self.rs]
+        with self.assertRaisesRegex(AssertionError, 'worker pod not ready'):
+            worker_drain.current(self.cd, 'cart-worker')
+
+
 class Drain(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -62,6 +86,13 @@ class Drain(unittest.TestCase):
         self.assertTrue(request.exists())
         self.assertFalse(worker_drain.cleanup(self.cd, self.folder, set()))
         self.assertFalse(request.exists())
+
+    def test_evicted_worker_needs_no_resume_command(self):
+        path = worker_drain.requested(self.folder, self.app, self.identity)
+        path.write_text(json.dumps(dict(app=self.app, pod=self.identity, token='a'*32)), encoding='utf8')
+        self.cd.get.return_value['items'][0]['status'].update(phase='Failed', reason='Evicted')
+        self.assertFalse(worker_drain.cleanup(self.cd, self.folder, set()))
+        self.cd.kube.assert_not_called()
 
     def test_changed_or_gone_pod_is_not_resumed(self):
         path = worker_drain.requested(self.folder, self.app, self.identity)

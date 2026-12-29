@@ -35,7 +35,9 @@ pipelines:
       - web/recommendation_api/
       - data-pipeline/data06/online_features/
       - data-pipeline/data06/redis_connection.py
+      # Local recommendation_model COPY inputs in web/recommendation_api/Dockerfile.
       - ml/rec_model/inference.py
+      - ml/rec_model/exploration.py
       - ml/rec_model/serving_selection.py
     # team_model은 별도 커밋에 고정되어 있다. 현재 소스와의 호환성만 검사한다.
     checks:
@@ -60,7 +62,8 @@ pipelines:
       - web/recommendation_api/test_conversion_request_worker.py
 
   ml:
-    exclude: [libs/ruff.toml, ml/ruff.toml, scripts/ruff.toml]
+    # ml-base copies mlops/*.py except the daily control module (Dockerfile.dockerignore).
+    exclude: [libs/ruff.toml, ml/ruff.toml, scripts/ruff.toml, mlops/replay_daily.py]
     image: ml-train
     targets: [airflow-worker-release]
     sources:
@@ -74,11 +77,7 @@ pipelines:
       - data-pipeline/config*.json
       - mlops/deploy/airflow/Dockerfile
       - mlops/deploy/airflow/Dockerfile.dockerignore
-      - mlops/model_versions.py
-      - mlops/quality_publication.py
-      - mlops/replay_clock.py
-      - mlops/replay_training.py
-      - mlops/version_api.py
+      - mlops/*.py
     # Keep this list aligned with the explicit COPY inputs of Dockerfile.control.
     shared: &airflow_shared
       - infra/srcs/support/compatibility/
@@ -237,6 +236,41 @@ manifests:
   argocd: [ci-cd/argocd/*.yaml, ci-cd/argocd/apps/]
   jenkins: [ci-cd/jenkins.yaml]
 
+# GitOps 서비스 이미지에 포함하지 않고 별도 검토할 파일. 경로는 manifests와 같은 기준이다.
+# 새 파일과 실행 코드는 검토 후 정확한 이름으로 추가한다. 디렉터리와 와일드카드는 금지한다.
+gitops_separate_review:
+  discord-notifier:
+    - discord-notifier/components.yaml
+    - discord-notifier/kustomization.yaml
+    - discord-notifier/notifier.py
+    - discord-notifier/test_cards.py
+    - discord-notifier/embed/bridge.py
+    - discord-notifier/embed/cards.py
+    - discord-notifier/embed/kustomization.yaml
+    - discord-notifier/embed/state.py
+  monitoring:
+    - grafana/components.yaml
+    - grafana/kustomization.yaml
+    - grafana/dashboards/app-groups.json
+    - grafana/dashboards/aws.json
+    - grafana/dashboards/demo-monitoring.json
+    - grafana/dashboards/onprem.json
+    - grafana/dashboards/overview.json
+    - grafana/dashboards/postgres-connections.json
+    - grafana/dashboards/recommendation.json
+    - grafana/dashboards/vm-detail.json
+    - grafana/dashboards/vms.json
+    - grafana/dashboards/workloads.json
+    - prometheus/alertmanager-discord.yaml
+    - prometheus/alertmanager.yaml
+    - prometheus/components.yaml
+    - prometheus/kube-state-metrics.yaml
+    - prometheus/kustomization.yaml
+    - prometheus/metrics-services.yaml
+    - prometheus/redis-lag.yaml
+    - metrics-server/components.yaml
+    - process-exporter/components.yaml
+
 # 배포 코드가 아닌 검증 전용 경로
 checks:
   # 등록한 개발 도구 설정만 검사한다. 새 워크플로와 실행 코드는 검토 대상으로 남긴다.
@@ -267,6 +301,9 @@ checks:
     - web/cartsite/ruff.toml
     - web/recommendation_api/ruff.toml
     - web/store/ruff.toml
+  llm-questions:
+    - verification/llm-questions/check.py
+    - verification/llm-questions/model_selection.json
   replay-policy:
     - infra/test/replay_policy_prepare_test.py
     - infra/srcs/kubernetes/replay/start.py
@@ -283,6 +320,8 @@ checks:
     - infra/srcs/kubernetes/ci-cd/argocd/Jenkinsfile
     - infra/srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile
     - infra/srcs/kubernetes/ci-cd/argocd/container-policy.json
+    - infra/srcs/kubernetes/ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/verify-saved-restart.py.txt
+    - infra/srcs/kubernetes/ci-cd/argocd/runtime-sources/redis-saved-restart-211-3c0737ca8f39/partitioned_restart.py.txt
     - infra/srcs/kubernetes/ci-cd/argocd/pending/
     - infra/srcs/kubernetes/ci-cd/argocd/*.sh
     - infra/srcs/kubernetes/ci-cd/argocd/*.py
@@ -302,5 +341,19 @@ checks:
     - web/monitoring/
     - infra/srcs/kubernetes/prometheus/redis_lag.py
     - infra/test/redis_lag_test.py
+    # 독립 모니터링 구성은 CI에서만 검사한다. 새 파일은 검토 후 개별 등록한다.
+    - infra/srcs/kubernetes/prometheus/data-alerts/components.yaml
+    - infra/srcs/kubernetes/prometheus/data-alerts/kustomization.yaml
+    - infra/srcs/kubernetes/prometheus/data-alerts/alert-policy.local.json
+    - infra/srcs/kubernetes/prometheus/data-alerts/alert_policy.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/dispatch.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/drift_monitor.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/local-limits.json
+    - infra/srcs/kubernetes/prometheus/data-alerts/quality_summary.py
+    - infra/srcs/kubernetes/prometheus/data-alerts/required_event_checks.txt
+    - infra/srcs/kubernetes/prometheus/data-alerts/submit.py
+    - infra/srcs/kubernetes/prometheus/purchase/components.yaml
+    - infra/srcs/kubernetes/prometheus/purchase/kustomization.yaml
+    - infra/srcs/kubernetes/prometheus/purchase/exporter.py
   ansible: [infra/srcs/ansible/]
   infrastructure: [infra/srcs/terraform/, infra/srcs/vm/, infra/srcs/support/nextcloud/, infra/srcs/support/rustfs/]

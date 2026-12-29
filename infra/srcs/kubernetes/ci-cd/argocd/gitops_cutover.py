@@ -9,7 +9,10 @@ import sys
 
 import yaml
 
+import external_refs
+import policy_checks
 import release
+import runtime_code
 import web_policy
 
 
@@ -193,6 +196,13 @@ def template_issues(name, before, after):
     if (not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', image) or not pod['containers']
             or any(c.get('image') != image for c in pod.get('initContainers', []) + pod['containers'])):
         return [name + '.template-image']
+    if task and not daily_task_valid(desired):
+        return ['airflow.invalid-daily-task']
+    if not task:
+        try:
+            external_refs.job_template(name, desired)
+        except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
+            return [name + '.template-inputs']
     if key not in before:
         return [name + '.missing-template']
     if before[key]['metadata'].get('deletionTimestamp'):
@@ -209,9 +219,7 @@ def controller_uid(item, kind):
 
 def active_digest(pod, container, owners):
     status = pod['status']
-    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
-    if (controller_uid(pod, 'ReplicaSet') not in owners or status.get('phase') != 'Running'
-            or ready != ['True']):
+    if controller_uid(pod, 'ReplicaSet') not in owners or not release.pod_ready(pod):
         raise ValueError('Unexpected or unready Pod')
     entry, = [c for c in status['containerStatuses'] if c['name'] == container]
     match = re.fullmatch(r'(?:[^@\s]+@)?(sha256:[a-f0-9]{64})', entry.get('imageID', ''))
@@ -234,7 +242,7 @@ def runtime_images(name, live, rendered):
         raise ValueError('Deployment is terminating')
     owners = {i['metadata']['uid'] for i in items if i['kind'] == 'ReplicaSet'
               and controller_uid(i, 'Deployment') == dep['metadata']['uid'] and not i['metadata'].get('deletionTimestamp')}
-    pods = [i for i in items if i['kind'] == 'Pod']
+    pods = release.non_evicted_pods(i for i in items if i['kind'] == 'Pod')
     active = [p for p in pods if not p['metadata'].get('deletionTimestamp')]
     count = dep['spec'].get('replicas', 1)
     if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:
@@ -369,28 +377,45 @@ def trial_inputs(pod):
         names.update(item.get('configMap', {}).get('name') for item in inputs)
     for c in pod.get('containers', []) + pod.get('initContainers', []):
         names.update(m['name'] for m in c.get('volumeMounts', []))
+        names.update(src.get('configMapRef', {}).get('name') for src in c.get('envFrom', []))
         for entry in c.get('env', []):
-            if entry['name'].startswith('AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE'):
+            names.add(entry.get('valueFrom', {}).get('configMapKeyRef', {}).get('name'))
+            if entry['name'].startswith(policy_checks.MULTI_NAMESPACE):
                 names.add('trial-279-namespaces')
     return {'airflow.' + key for key in names if key and key.startswith('trial-279-')}
 
 
 def dag_mount(container):
-    mounts = [m for m in container.get('volumeMounts', []) if m['name'] == 'dags']
+    mounts = [m for m in container.get('volumeMounts', [])
+              if m['name'] == 'dags' or m.get('mountPath') == '/opt/team-dags']
     if len(mounts) != 1:
         return False
     m = mounts[0]
-    return m['mountPath'] == '/opt/team-dags' and 'subPath' not in m and 'subPathExpr' not in m
+    return (m['name'] == 'dags' and m.get('mountPath') == '/opt/team-dags'
+            and 'subPath' not in m and 'subPathExpr' not in m)
+
+
+def dag_volume(pod):
+    consumers = [c for c in pod['containers'] if c['name'] in ('api', 'scheduler', 'dag-processor', 'base')]
+    if not consumers or not all(dag_mount(c) for c in consumers):
+        return {}
+    volumes = [v for v in pod.get('volumes', []) if v['name'] == 'dags']
+    return volumes[0] if len(volumes) == 1 else {}
+
+
+def original_dags(pod):
+    volume = dag_volume(pod)
+    ref = volume.get('configMap', {})
+    return (set(volume) == {'name', 'configMap'} and set(ref) <= {'name', 'defaultMode', 'optional'}
+            and ref.get('name') == 'airflow-dag' and ref.get('defaultMode', 420) == 420
+            and ref.get('optional', False) is False)
 
 
 def projected_dags(pod, expected):
-    consumers = [c for c in pod['containers'] if c['name'] in ('api', 'scheduler', 'dag-processor', 'base')]
-    if not consumers or not all(dag_mount(c) for c in consumers):
+    volume = dag_volume(pod)
+    if set(volume) != {'name', 'projected'}:
         return False
-    volumes = [v for v in pod.get('volumes', []) if v['name'] == 'dags']
-    if len(volumes) != 1:
-        return False
-    sources = volumes[0].get('projected', {}).get('sources', [])
+    sources = volume['projected'].get('sources', [])
     remaining = dict(expected)
     for source in sources:
         ref = source.get('configMap', {})
@@ -401,6 +426,98 @@ def projected_dags(pod, expected):
         if sorted(files) != sorted((key, key) for key in keys):
             return False
     return not remaining
+
+
+def airflow_env(container, sources):
+    imports, _ = web_references(container)
+    return (imports == [('', name, False) for name in sources]
+            and not set(policy_checks.RUNTIME + policy_checks.EXECUTOR_KEYS + (policy_checks.OUTPUT,)).intersection(
+                item['name'] for item in container.get('env', [])))
+
+
+def executor_route(pod, control):
+    directory = '/opt/airflow/executor'
+    scheduler, = [c for c in pod['containers'] if c['name'] == 'scheduler']
+    mounts = [m for m in scheduler.get('volumeMounts', []) if m['name'] == 'executor']
+    volumes = [v for v in pod.get('volumes', []) if v['name'] == 'executor']
+    if len(volumes) != 1 or mounts != [dict(name='executor', mountPath=directory, readOnly=True)]:
+        return False
+    files = volumes[0].get('projected', {}).get('sources', [])
+    routes = {'airflow-executor': 'pod_template_file.yaml', 'airflow-task-release': 'daily-task.yaml'}
+    for source in files:
+        ref = source.get('configMap', {})
+        key = routes.pop(ref.get('name'), None)
+        if (not key or set(source) != {'configMap'} or ref.get('items') != [dict(key=key, path=key)]
+                or (key == 'pod_template_file.yaml' and ref.get('optional'))):
+            return False
+    overrides = {e['name'] for e in scheduler.get('env', [])}
+    return (not routes and not overrides.intersection(policy_checks.EXECUTOR_KEYS)
+            and control.get('AIRFLOW__CORE__EXECUTOR') == 'KubernetesExecutor'
+            and control.get('AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE') == directory + '/pod_template_file.yaml')
+
+
+def daily_task_valid(data):
+    task = yaml.safe_load(data.get('daily-task.yaml', '')) or {}
+    containers = task.get('spec', {}).get('containers', [])
+    if task.get('kind') != 'Pod' or len(containers) != 1 or trial_inputs(task['spec']):
+        return False
+    base, = containers
+    image = data.get('image', '')
+    keys = [e for e in base.get('env', []) if e['name'] in policy_checks.REPLAY_FIELDS]
+    expected = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='airflow-training', key=k)))
+                for k in policy_checks.REPLAY_FIELDS]
+    return (base.get('name') == 'base' and base.get('image') == image
+            and re.fullmatch(re.escape(release.images.REPO) + r':airflow-task-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}', image)
+            and not base.get('envFrom') and len(keys) == len(expected) and all(e in keys for e in expected))
+
+
+def worker_valid(template, worker):
+    containers = template['spec']['containers']
+    if template.get('kind') != 'Pod' or not containers or containers[0]['name'] != 'base':
+        return False
+    base = containers[0]
+    commits = [item for item in base.get('env', []) if item['name'] == policy_checks.COMMIT]
+    return (airflow_env(base, ('airflow-config', 'airflow-training'))
+            and base.get('image') == worker['image']
+            and commits == [dict(name=policy_checks.COMMIT, value=worker['gitCommit'])])
+
+
+def executor_issues(current, desired, expected):
+    target = desired['airflow-executor']
+    template = yaml.safe_load(target['pod_template_file.yaml'])
+    executor = template['spec']
+    issues = trial_inputs(executor)
+    if not projected_dags(executor, expected):
+        issues.add('airflow.invalid-executor-target')
+    if not worker_valid(template, desired['airflow-worker-release']):
+        issues.add('airflow.invalid-worker')
+    previous = current.get('airflow-executor', {})
+    if set(previous) != {'pod_template_file.yaml'} or set(previous) != set(target):
+        return issues | {'airflow.executor-content'}
+    old = yaml.safe_load(previous['pod_template_file.yaml'])
+    issues.update(trial_inputs(old['spec']))
+    # The only allowed migration is the original whole DAG volume to the reviewed projection.
+    volumes = [v for v in old['spec'].get('volumes', []) if v['name'] == 'dags']
+    if volumes == [dict(name='dags', configMap=dict(name='airflow-dag'))] and 'airflow.invalid-executor-target' not in issues:
+        projected = next(v for v in executor['volumes'] if v['name'] == 'dags')
+        old['spec']['volumes'] = [projected if v is volumes[0] else v for v in old['spec']['volumes']]
+        issues.add('airflow.projection.airflow-executor')
+    if old != template:
+        issues.add('airflow.executor-content')
+    return issues
+
+
+def control_issues(pod, maps):
+    issues = set()
+    sources = ('airflow-config', 'airflow-control-config', 'airflow-training')
+    for c in pod.get('initContainers', []) + pod['containers']:
+        if c['name'] in ('api', 'scheduler', 'dag-processor', 'migrate') and not airflow_env(c, sources):
+            issues.add('airflow.runtime-override')
+    if any(key.startswith(policy_checks.MULTI_NAMESPACE) for name in sources for key in maps.get(name, {})):
+        issues.add('airflow.trial-279-namespaces')
+    if not executor_route(pod, maps.get('airflow-control-config', {})):
+        issues.add('airflow.executor-route')
+    return issues
 
 
 def airflow_issues(old, new, current, desired):
@@ -416,25 +533,45 @@ def airflow_issues(old, new, current, desired):
         issues.add('airflow.source-drift')
     if not projected_dags(new, expected):
         issues.add('airflow.invalid-scheduler-target')
-    executor = yaml.safe_load(desired['airflow-executor']['pod_template_file.yaml'])['spec']
-    issues.update(trial_inputs(executor))
-    if not projected_dags(executor, expected):
-        issues.add('airflow.invalid-executor-target')
-    previous = current.get('airflow-executor', {}).get('pod_template_file.yaml')
-    if previous:
-        issues.update(trial_inputs(yaml.safe_load(previous)['spec']))
+    issues.update(control_issues(old, current))
+    issues.update(control_issues(new, desired))
+    issues.update(executor_issues(current, desired, expected))
     issues.update(airflow_runtime(current, desired))
     issues.update(airflow_content(old, current, desired, code, expected))
     return issues
 
 
-def airflow_runtime(current, desired):
+def training_issues(current):
     issues = set()
-    if desired['airflow-config']['ML_RETRAINING_OUTPUT_ROOT'] != '/opt/airflow/shared/retraining':
-        issues.add('airflow.output-root')
+    training = current['airflow-training']
+    for key in policy_checks.REPLAY_FIELDS:
+        if not training.get(key, '').strip():
+            issues.add('airflow.missing.' + key)
+    if not policy_checks.runtime_valid(training):
+        issues.add('airflow.invalid-training')
+    if 'airflow-task-release' not in current:
+        issues.add('airflow.missing.airflow-task-release')
+    elif not daily_task_valid(current['airflow-task-release']):
+        issues.add('airflow.invalid-daily-task')
+    return issues
+
+
+def airflow_runtime(current, desired):
+    issues = training_issues(current)
     worker = desired['airflow-worker-release']
-    if not worker.get('image') or not worker.get('gitCommit') or current['airflow-worker-release'] != worker:
+    commit = release.images.image_commit('airflow', worker['image'])
+    if commit != worker.get('gitCommit') or current.get('airflow-worker-release') != worker:
         issues.add('airflow.worker-release')
+    for maps in (current, desired):
+        config = maps['airflow-config']
+        if config.get(policy_checks.OUTPUT) != '/opt/airflow/shared/retraining':
+            issues.add('airflow.output-root')
+        if config.get(policy_checks.COMMIT) != commit:
+            issues.add('airflow.worker-release')
+        control = maps.get('airflow-control-config', {})
+        if (set(policy_checks.RUNTIME).intersection(config.keys() | control.keys())
+                or {policy_checks.OUTPUT, policy_checks.COMMIT}.intersection(control)):
+            issues.add('airflow.runtime-override')
     for key in EXTERNAL_DAGS:
         if not current['airflow-dag'].get(key, '').strip():
             issues.add('airflow.missing.' + key)
@@ -444,17 +581,16 @@ def airflow_runtime(current, desired):
 def airflow_content(old, current, desired, code, expected):
     issues = set()
     active = current.get('airflow-managed-dags', {})
-    if not projected_dags(old, expected):
+    if original_dags(old):
         issues.add('airflow.projection.dags')
         active = current['airflow-dag']
+    elif not projected_dags(old, expected):
+        issues.add('airflow.invalid-scheduler-source')
     for filename in code:
         if not active.get(filename) or active[filename] != desired['airflow-managed-dags'].get(filename):
             issues.add('airflow.dag-content.' + filename)
-    for key in ('airflow-executor', 'airflow-managed-dags'):
-        if not desired[key]:
-            raise ValueError('Empty Airflow projection')
-        if current.get(key) != desired[key]:
-            issues.add('airflow.projection.' + key)
+    if current.get('airflow-managed-dags') != desired['airflow-managed-dags']:
+        issues.add('airflow.projection.airflow-managed-dags')
     return issues
 
 
@@ -513,9 +649,12 @@ def compare(name, live, rendered, *, check_refs=False):
     if name == 'airflow':
         if any(key.startswith('trial-279-') for key in desired):
             raise ValueError('External trial settings must remain unmanaged')
+        if 'airflow-task-release' in desired:
+            raise ValueError('Daily template must remain in its own Application')
         for external in ('airflow-training', 'airflow-dag'):
             if external in desired:
                 raise ValueError('External Airflow settings must remain unmanaged')
+            current.setdefault(external, {})
             desired[external] = current[external]
     old, new = [group['Deployment', name]['spec']['template']['spec'] for group in (before, after)]
     issues = set()
@@ -546,13 +685,53 @@ def diagnose_images(args, parser):
     return
 
 
+def job_evidence(args, live, rendered):
+    if not args.job_evidence or not args.run_id:
+        raise ValueError('Job comparison requires --job-evidence and --run-id')
+    if len(rendered) != 1 or rendered[0].get('apiVersion') != 'v1':
+        raise ValueError('Expected one Job template ConfigMap only')
+    proof = json.loads(args.job_evidence.read_bytes(), object_pairs_hook=release.unique)
+    index = resources(live['items'])
+    maps = {n: doc.get('data', {}) for (kind, n), doc in index.items()
+            if kind == 'ConfigMap' and not doc['metadata'].get('deletionTimestamp')}
+    brokers = None
+    if args.app == 'replay':
+        brokers = external_refs.consumer_brokers(index['Deployment', 'redis-consumer'], maps)
+    external_refs.job_snapshot({args.app: rendered}, maps, proof, args.run_id, brokers)
+
+
+def check_runtime_inputs(args, live, rendered):
+    if not args.runtime_hashes:
+        raise ValueError('External code comparison requires --runtime-hashes')
+    modes = set()
+    for docs in (live['items'], rendered):
+        index = resources(docs)
+        for dep in runtime_code.targets([args.app]):
+            pod = index['Deployment', dep]['spec']['template']['spec']
+            if dep == runtime_code.REDIS:
+                modes.add(runtime_code.redis_mode(pod))
+            else:
+                runtime_code.check_mount(dep, pod)
+    if len(modes) > 1:
+        raise ValueError('Redis source mode changed')
+    hashes = json.loads(args.runtime_hashes.read_bytes(), object_pairs_hook=release.unique)
+    runtime_code.verify([args.app], hashes, redis=next(iter(modes), None))
+
+
 def require_match(args, parser):
     if args.app not in CHECKED_APPS or not args.live or not args.rendered:
         parser.error('Supply --app, --live and --rendered for the cutover comparison')
-    issues = compare(args.app, json.loads(args.live.read_bytes()), yaml.safe_load_all(args.rendered.read_bytes()),
-                     check_refs=args.check_refs or args.action == 'enable')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.app in runtime_code.APPS:
+        check_runtime_inputs(args, live, rendered)
+    if not issues and args.app in external_refs.JOBS:
+        job_evidence(args, live, rendered)
     # Only the pinned manual comparison may precede the reviewed DAG volume migration.
-    blocked = [key for key in issues if not (args.action == 'reconcile' and key.startswith('airflow.projection.'))]
+    projections = {'airflow.projection.dags', 'airflow.projection.airflow-managed-dags',
+                   'airflow.projection.airflow-executor'}
+    blocked = [key for key in issues if not (args.action == 'reconcile' and key in projections)]
     if blocked:
         raise ValueError('Review runtime differences: ' + ', '.join(blocked))
 
@@ -570,8 +749,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
+    parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
+    parser.add_argument('--run-id', help='Approved replay ID for Job templates')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
     parser.add_argument('--revision', help='Reviewed full GitOps main SHA')
     parser.add_argument('--reviewed', help='Fingerprint of independently reviewed settings')

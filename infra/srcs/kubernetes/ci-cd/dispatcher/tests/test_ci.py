@@ -68,6 +68,29 @@ class PlanTools(unittest.TestCase):
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
 
+    def test_coupon_tests_run_once_after_postgres_is_ready(self):
+        script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
+        before, database = script.split('export POSTGRES_PORT=5432')
+        suite = 'store.test_screen_reflection'
+        self.assertEqual(before.count(suite), 0)
+        self.assertEqual(database.split().count(suite), 1)
+        self.assertLess(database.index('psycopg.connect('), database.index('manage.py test'))
+        self.assertLess(database.index('manage.py test'), database.index(suite))
+
+    def test_monitoring_renders_only_changed_configmap_inputs(self):
+        prefix = 'infra/srcs/kubernetes/prometheus/'
+        paths = [prefix + 'data-alerts/' + name for name in ('local-limits.json', 'dispatch.py')]
+        plan = detect_changes.plan(paths, detect_changes.load_rules())
+        with patch.object(sys, 'argv', ['checks.py']), patch('checks.validate_files'), \
+                patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value='kubectl'), \
+                patch('checks.subprocess.run') as run, patch('checks.run_suites'):
+            checks.main()
+        renders = [call for call in run.call_args_list if 'kustomize' in call.args[0]]
+        self.assertEqual(len(renders), 1)
+        self.assertEqual(Path(renders[0].args[0][-1]), Path(prefix + 'data-alerts'))
+        self.assertTrue(renders[0].kwargs['check'])
+
     def test_web_api_disposable_redis_is_pod_local(self):
         for service, agent, suites in (
             ('frontend', 'web-agent.yaml', ('PurchaseRetryRepairTests', 'RestoreAtomicRedisTests',
@@ -331,6 +354,123 @@ class PlanTools(unittest.TestCase):
                 checks.main()
             install.assert_not_called()
             suites.assert_not_called()
+
+
+class MonitoringReview(unittest.TestCase):
+    def setUp(self):
+        self.rules = detect_changes.load_rules()
+        self.prefix = detect_changes.K8S
+        self.dashboard = self.prefix + 'grafana/dashboards/overview.json'
+        self.alert = self.prefix + 'prometheus/alertmanager-discord.yaml'
+        self.cards = self.prefix + 'discord-notifier/embed/cards.py'
+        self.web = 'web/store/cart.py'
+
+    def prepare(self, *paths):
+        plan = detect_changes.plan(paths, self.rules)
+        plan.update(head=SHA, base='f' * 40)
+        ci.assign_images(plan, SHA, ci.BuildRequest())
+        with patch.object(ci, '_validated_gitops_checkout', return_value=('a' * 40, {})):
+            ci.gitops_plan(plan, Path('fixture'))
+        return plan
+
+    def test_registered_settings_are_reviewed_separately_from_images(self):
+        plan = self.prepare(self.web, self.cards, self.dashboard, self.alert)
+        self.assertEqual(plan['gitops_separate_review'], {
+            'monitoring': [self.dashboard, self.alert], 'discord-notifier': [self.cards]})
+        self.assertEqual(plan['ci']['validate_manifests'], ['discord-notifier', 'monitoring'])
+        self.assertEqual(plan['gitops_manual_review'], [])
+        self.assertEqual(plan['cd_candidates']['manifests'], [])
+        result = ci.candidate(plan, {'frontend': DIGEST}, True)
+        web = self.prepare(self.web)
+        self.assertEqual(result, ci.candidate(web, {'frontend': DIGEST}, True))
+        self.assertEqual(result['images']['web']['targets'], ['frontend', 'cart-worker'])
+        self.assertNotIn('gitops_separate_review', result)
+        with self.assertRaisesRegex(ValueError, 'unpublished'):
+            ci.candidate(plan, {'frontend': DIGEST}, False)
+        plan['cd_candidates']['manifests'] = ['discord-notifier']
+        with self.assertRaisesRegex(ValueError, 'Unexpected'):
+            ci.candidate(plan, {'frontend': DIGEST}, True)
+
+    def test_settings_only_create_no_candidate_file(self):
+        plan = self.prepare(self.cards, self.dashboard, self.alert)
+        self.assertFalse(plan['tags'])
+        self.assertFalse(any(plan['cd_candidates'].values()))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, 'OUT', Path(tmp)):
+            (ci.OUT / 'plan.json').write_text(json.dumps(plan), encoding='utf8')
+            with patch.object(sys, 'argv', ['ci.py', 'collect', '--publish', '--head', SHA]):
+                ci.main()
+            self.assertFalse((ci.OUT / 'candidate.json').exists())
+
+    def test_new_and_unmanaged_files_still_block_mixed_release(self):
+        for path in ('discord-notifier/other.py', 'grafana/dashboards/unknown.json',
+                     'prometheus/new.yaml', 'ci-cd/jenkins.yaml', 'onprem/local.yaml'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'Separate'):
+                self.prepare(self.web, self.alert, self.cards, self.prefix + path)
+        plan = self.prepare(self.dashboard, 'unmapped_script.py')
+        self.assertTrue(plan['review_required'])
+        with self.assertRaisesRegex(ValueError, 'review-only'):
+            ci.candidate(plan, {}, True)
+
+    def test_files_must_exist_and_pending_manifests_still_need_review(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, 'ROOT', Path(tmp)), \
+                patch.object(ci, 'control_review', return_value={}):
+            with self.assertRaisesRegex(ValueError, 'Missing'):
+                self.prepare(self.web, self.cards)
+        plan = self.prepare(self.cards)
+        with patch.object(ci, '_validated_gitops_checkout', return_value=('a' * 40, {})):
+            with self.assertRaisesRegex(ValueError, 'pending'):
+                ci.gitops_plan(plan, Path('fixture'), {'manifests': ['discord-notifier']})
+
+    def test_checks_render_both_consumers_of_shared_cards_and_fail_closed(self):
+        plan = self.prepare(self.dashboard, self.cards, self.alert)
+        with patch.object(sys, 'argv', ['checks.py']), patch('checks.validate_files') as validate, \
+                patch.object(Path, 'read_text', return_value=json.dumps(plan)), \
+                patch('checks.shutil.which', return_value='kubectl'), patch('checks.python'), \
+                patch('checks.subprocess.run') as run, patch('checks.run_suites') as suites:
+            checks.main()
+            validate.assert_called_once_with({self.dashboard, self.cards, self.alert})
+            calls = [call for call in run.call_args_list if 'kustomize' in call.args[0]]
+            self.assertCountEqual([call.args[0][-1] for call in calls],
+                                  [Path(self.prefix + n) for n in ('grafana', 'discord-notifier', 'prometheus')])
+            self.assertTrue(all(c.kwargs['check'] and c.kwargs['stdout'] == subprocess.DEVNULL for c in calls))
+            suites.reset_mock()
+            run.side_effect = [None, subprocess.CalledProcessError(1, 'kubectl')]
+            with self.assertRaises(subprocess.CalledProcessError):
+                checks.main()
+            suites.assert_not_called()
+
+    def test_shared_card_change_alone_renders_prometheus_and_notifier(self):
+        plan = self.prepare(self.cards)
+        with patch('checks.subprocess.run') as run:
+            checks.validate_monitoring('kubectl', {self.cards}, plan['gitops_separate_review'])
+        self.assertCountEqual([c.args[0][-1] for c in run.call_args_list],
+                              [Path(self.prefix + n) for n in ('discord-notifier', 'prometheus')])
+
+    def test_review_rules_cannot_exempt_services_or_whole_directories(self):
+        for name, path in [('frontend', 'frontend/deployment.yaml'), ('monitoring', 'grafana/'),
+                           ('monitoring', 'grafana/*.json'), ('monitoring', 'grafana/../backend/api.yaml'),
+                           ('discord-notifier', 'discord-notifier/run.sh')]:
+            rules = dict(self.rules, gitops_separate_review={name: [path]})
+            with self.subTest(path=path), patch.object(detect_changes.yaml, 'safe_load', return_value=rules):
+                with self.assertRaisesRegex(ValueError, 'separate review|exact monitoring'):
+                    detect_changes.load_rules()
+
+    def test_all_registered_inputs_are_separate_and_redis_code_still_builds(self):
+        registered = self.rules['gitops_separate_review']
+        paths = [self.prefix + file for files in registered.values() for file in files]
+        plan = self.prepare(*paths)
+        expected = {name: sorted(self.prefix + file for file in files) for name, files in registered.items()}
+        self.assertEqual(plan['gitops_separate_review'], expected)
+        self.assertFalse(any(plan['cd_candidates'].values()))
+        lag = self.prepare(self.alert, self.prefix + 'prometheus/redis_lag.py')
+        self.assertEqual(set(lag['tags']), {'redis-consumer'})
+        self.assertIn('monitoring', lag['ci']['checks'])
+        self.assertEqual(lag['cd_candidates']['manifests'], [])
+
+    def test_no_gitops_retains_the_original_manual_candidates(self):
+        plan = detect_changes.plan([self.cards, self.alert, self.web], self.rules)
+        self.assertEqual(plan['cd_candidates']['manifests'], ['discord-notifier', 'monitoring'])
+        self.assertNotIn('gitops_separate_review', plan)
 
 
 class Plans(unittest.TestCase):

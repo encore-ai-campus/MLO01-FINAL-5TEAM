@@ -20,6 +20,7 @@ import dag_bundle
 import pinned_inputs
 import policy_checks
 import release
+import redis_transition
 import stream_guard
 import worker_drain
 
@@ -111,6 +112,7 @@ def update(root, apps):
             require(app == 'airflow', 'unexpected DAG application')
             dag_bundle.promote(release.K8S/'airflow/dags', directory/'dags', item['dags'])
             files.update('apps/airflow/dags/' + n for n in dag_bundle.NAMES)
+        overlay = redis_transition.prepare(directory, item['images'][app]) if app == 'redis-consumer' else None
         for service, image in item['images'].items():
             for target, ops in release.updates(service, image):
                 filename = ('kustomization.yaml' if service in release.TEMPLATES
@@ -119,6 +121,12 @@ def update(root, apps):
                 require(path.resolve() == path and path.is_file(), 'missing or redirected manifest')
                 edit(path, service, target, ops, image)
                 files.add(path.relative_to(root).as_posix())
+        if overlay:
+            require(redis_transition.legacy_patch(overlay), 'Redis transition overlay changed')
+            prefix, marker, _ = overlay.read_text(encoding='utf8').partition('\npatches:\n')
+            require(marker, 'missing Redis transition patch')
+            overlay.write_bytes((prefix + '\n').encode())
+            files.add(overlay.relative_to(root).as_posix())
     return sorted(files)
 
 
@@ -195,7 +203,8 @@ def stream(cd, app, revision, image, before=None):
     desired, = [d for d in docs if d and d['kind'] == 'Deployment' and d['metadata']['name'] == name]
     maps = cd.get('configmap', 'pipeline-config', 'redis-consumer-run', 'nov-full-20261212-run',
                   'delta-storage', '--ignore-not-found')['items']
-    probe = policy_checks.stream_state(cd, app, name, containers[0])
+    expected = image if app == 'redis-consumer' and before is not None else None
+    probe = policy_checks.stream_state(cd, app, name, containers[0], expected_image=expected)
     run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
     stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
                        cd.get('jobs')['items'], probe, run, image, 'before' if before is None else 'after', before)
@@ -267,9 +276,12 @@ def prepare(cd, folder, plan, token):
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     for app in apps:
         check_app(cd, app, base)
+    # Stage only in the disposable clone. No new main revision means no rollback.
+    revision = commit(repo, apps, plan['commit'])
+    if revision != base:
+        cd.check_recovery(plan, apps, base)
     configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(plan))
     require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
-    revision = commit(repo, apps, plan['commit'])
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
     pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
@@ -277,12 +289,8 @@ def prepare(cd, folder, plan, token):
     def locked():
         publish(cd, folder, repo, token, apps, plan, revision)
 
-    def review(reason):
-        pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
-        cd.audit('batch', 'preflight-failed', reason=reason, state='review')
-
     try:
-        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=review)
+        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=cd.review_pending)
     except Recovered:
         # Only after worker cleanup and lock release. Preserve the failed request for review.
         pending_cd.recovered(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
@@ -308,14 +316,11 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
     cd.admission(folder.name, scopes)
-    allowed = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
+    cd.require_recovery(apps, recovery_source(plan), base)
     for app in apps:
-        if app not in cd.SAFE:
-            source = plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
-            require(allowed.get(app) == [source, base], 'missing recovery compatibility: ' + app)
         if app in worker_drain.WORKERS:
             worker_drain.wait(cd, folder, app)
-    external_refs.guard(cd, repo, apps, base, base)
+    recheck_code = external_refs.guard(cd, repo, apps, base, base)
     rollback = revert_commit(repo, base, revision)
     cd.admission(folder.name, scopes)
     for app in apps:
@@ -352,6 +357,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             cd.stream_proof(app, folder)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     require(head.split() == [rollback, 'refs/heads/main'], 'concurrent change during rollback')
+    recheck_code()
     if ml:
         gate(cd, 'finish', prior['airflow']['training'], ml)
     for app in apps:
@@ -443,16 +449,22 @@ def verify_release(cd, repo, apps, revision, baseline):
         cd.audit(app, 'verified', state=state, gitops=revision)
 
 
+def recovery_source(plan):
+    return plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
+
+
 def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
     base = plan['gitops_revision']
+    if revision != base:
+        cd.require_recovery(apps, recovery_source(plan), base)
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baseline = capture_baseline(cd, repo, apps, base, workers)
     prior, identities = baseline.prior, baseline.identities
     ml = None
     if revision != base:
         check_release_window(cd, folder, apps, plan, baseline)
-    external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
-                        day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
+    recheck_code = external_refs.guard(cd, repo, apps, base, plan['proposal'] if config_guard else base,
+                                       day_image=apps.get('day-close', {}).get('images', {}).get('day-close'))
     if config_guard:
         config_guard()
     else:
@@ -471,6 +483,7 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
         cd.audit('batch', 'gitops-published', gitops=revision)
     try:
         verify_release(cd, repo, apps, revision, baseline)
+        recheck_code()
         if revision != base:
             head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
             require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed before confirmation')

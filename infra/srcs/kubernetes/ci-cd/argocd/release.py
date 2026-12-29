@@ -9,6 +9,7 @@ import sys
 
 import yaml
 
+import deployment_policy
 import image_release as images
 
 
@@ -36,7 +37,7 @@ WORKLOADS = {
     'airflow': [('airflow', ['migrate', 'api', 'scheduler', 'dag-processor'])],
 }
 # Both the worker-release ConfigMap and the scheduler belong to the same Application.
-APP = {'airflow-worker-release': 'airflow'}
+APP = deployment_policy.APP
 # Never sync two Applications owning the same spark-decision Deployment.
 ORDER = ['mlflow', 'airflow-task-release', 'airflow', 'backend', 'conversion-request-worker',
          'frontend', 'cloudflared', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'spark',
@@ -190,6 +191,10 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
         if not isinstance(baseline, str) or not re.fullmatch('[0-9a-f]{40}', baseline):
             raise ValueError('Invalid GitOps baseline')
         result['gitops_revision'] = baseline
+        # Validate the full CI artifact first, including all consumers of a shared image.
+        for name, item in apps.items():
+            if name not in deployment_policy.CUTOVER_APPS and item['action'] in ('sync', 'guarded'):
+                item['action'] = 'hold-cutover'
     if redeploy:
         if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):
             raise ValueError('Service disabled or inactive Spark profile')
@@ -203,6 +208,23 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
 def patches(name, item, app):
     entries = [entry for target, ref in item['images'].items() for entry in updates(target, ref)]
     return images.release_patch(app, name, item['path'], entries)
+
+
+def non_evicted_pods(pods):
+    """Exclude only confirmed eviction history, keeping other failures visible."""
+    remaining = []
+    for pod in pods:
+        status = pod.get('status', {})
+        if status.get('phase') == 'Failed' and status.get('reason') == 'Evicted':
+            continue
+        remaining.append(pod)
+    return remaining
+
+
+def pod_ready(pod):
+    status = pod.get('status', {})
+    ready = [c['status'] for c in status.get('conditions', []) if c['type'] == 'Ready']
+    return status.get('phase') == 'Running' and ready == ['True']
 
 
 def application_file(name):

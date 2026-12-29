@@ -14,6 +14,7 @@ import discord_approval
 import operator_cd
 import release
 import release_lock
+import runtime_code
 import stream_guard
 
 
@@ -209,7 +210,22 @@ def worker(cd, name):
     return dict(single_worker=only_one, **probe(cd, name, name, cd.CHECK[name]))
 
 
-def stream_state(cd, name, deployment, container):
+def redis_pair(spec, current, expected_image):
+    """Consume file evidence separately from the stable group and partition baseline."""
+    pair = current.pop('code'), current.pop('policy_code')
+    mode = runtime_code.redis_mode(spec)
+    image = spec['containers'][0]['image']
+    if mode == 'legacy' and pair[0] != runtime_code.legacy_digest():
+        raise ValueError('Redis legacy runtime code differs')
+    if expected_image:
+        expected = tuple(runtime_code.digest((release.ROOT/'data-pipeline/data06'/key).read_bytes())
+                         for key in ('redis_kafka.py', 'replay_policy.py'))
+        if mode != 'image' or image != expected_image or pair != expected:
+            raise ValueError('Redis image or runtime code differs from CI checkout')
+    return image, pair
+
+
+def stream_state(cd, name, deployment, container, *, expected_image=None):
     if name == 'delta' and os.getenv('CD_GITOPS_ENABLED') == 'true':
         pod = cd.get('deployment', deployment)['spec']['template']['spec']
         driver, = pod['containers']
@@ -229,27 +245,19 @@ def stream_state(cd, name, deployment, container):
             return state
     if stream_guard.writers(name) == 1:
         return probe(cd, name, deployment, container, script='stream_probe.py')
-    pods = cd.get('pods', '-l', 'app=redis-consumer')['items']
+    pods = release.non_evicted_pods(cd.get('pods', '-l', 'app=redis-consumer')['items'])
     if len(pods) != 3:
         raise ValueError('unexpected Redis pod count')
     hosts = set()
-    source = (release.ROOT/'data-pipeline/data06/redis_kafka.py').read_bytes()
-    code = hashlib.sha256(source.replace(b'\r\n', b'\n')).hexdigest()
     digests = set()
     for index, pod in enumerate(pods):
         meta, status = pod['metadata'], pod['status']
-        if (meta.get('deletionTimestamp') or status['phase'] != 'Running'
-                or not any(c['type'] == 'Ready' and c['status'] == 'True' for c in status['conditions'])):
+        if meta.get('deletionTimestamp') or not release.pod_ready(pod):
             raise ValueError('Redis pod not ready')
         hosts.add(status['podIP'])
         current = probe(cd, name, deployment, container, 'member' if index else 'group',
                         script='stream_probe.py', pod=meta['name'])
-        digest = current.pop('code')
-        digests.add(digest)
-        consumer, = pod['spec']['containers']
-        if any(m['mountPath'] == '/opt/data06/redis_kafka.py'
-               for m in consumer.get('volumeMounts', [])) and digest != code:
-            raise ValueError('Redis runtime code differs from CI checkout')
+        digests.add(redis_pair(pod['spec'], current, expected_image))
         if not index:
             state = current
         elif (state['run'], state['env']) != (current['run'], current['env']):
@@ -323,9 +331,14 @@ OUTPUT = 'ML_RETRAINING_OUTPUT_ROOT'
 COMMIT = 'ML_TRAINING_GIT_COMMIT'
 INPUTS = (('ML_RECOMMENDATION_INPUT_MANIFEST', 'ML_RECOMMENDATION_INPUT_SHA256'),
           ('ML_CONVERSION_RUN_SPEC', 'ML_CONVERSION_SPEC_SHA256'))
-RUNTIME = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS',
-           'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
+REPLAY_FIELDS = ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS')
+RUNTIME = (*REPLAY_FIELDS, 'ML_REQUIRE_CUTOFF_MANIFESTS', 'MLFLOW_EXPERIMENT_ID',
            *(field for pair in INPUTS for field in pair))
+
+
+MULTI_NAMESPACE = 'AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE'
+TRIAL_KEYS = (MULTI_NAMESPACE, MULTI_NAMESPACE + '_NAMESPACE_LIST')
+EXECUTOR_KEYS = ('AIRFLOW__CORE__EXECUTOR', 'AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE')
 
 
 def runtime_valid(data):
@@ -335,7 +348,8 @@ def runtime_valid(data):
     from mlops.replay_clock import ReplaySchedule
 
     if (not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values())
-            or {OUTPUT, COMMIT}.intersection(data)
+            or {OUTPUT, COMMIT, *EXECUTOR_KEYS}.intersection(data)
+            or any(key.startswith(MULTI_NAMESPACE) for key in data)
             or data.get('ML_REQUIRE_CUTOFF_MANIFESTS') != '1'
             or not data.get('MLFLOW_EXPERIMENT_ID', '').strip()):
         return False
@@ -344,10 +358,11 @@ def runtime_valid(data):
             if not data.get(path, '').strip() or not re.fullmatch('[0-9a-f]{64}', data.get(digest, '')):
                 return False
     try:
-        ReplaySchedule.from_env(data)
+        run = ReplaySchedule.from_env(data).run
     except (ValueError, OverflowError):
         return False
-    return True
+    # Job names must start and end with an alphanumeric character. Publication reserves two aliases.
+    return run not in ('base', 'current') and not run.startswith('-') and not run.endswith('-')
 
 
 def runtime_fields(cd, name, keys):
@@ -363,9 +378,9 @@ def runtime_fields(cd, name, keys):
 
 
 def airflow_runtime(cd):
-    config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME))
-    data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT))
-    facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME).intersection(config),
+    config = runtime_fields(cd, 'airflow-config', (OUTPUT, COMMIT, *RUNTIME, *TRIAL_KEYS))
+    data = runtime_fields(cd, 'airflow-training', (*RUNTIME, OUTPUT, COMMIT, *EXECUTOR_KEYS, *TRIAL_KEYS))
+    facts = dict(runtime_ok=runtime_valid(data) and not set(RUNTIME + TRIAL_KEYS).intersection(config),
                  output_ok=config.get(OUTPUT) == '/opt/airflow/shared/retraining',
                  env_current=False)
     if not facts['runtime_ok'] or not facts['output_ok']:

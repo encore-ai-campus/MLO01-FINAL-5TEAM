@@ -100,7 +100,9 @@ def main(app, mode=None):
         if mode == 'group':
             result['owners'] = assignments(*result['identity'])
         if mode:
-            result['code'] = hashlib.sha256(Path('/opt/data06/redis_kafka.py').read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+            for key, name in (('code', 'redis_kafka.py'), ('policy_code', 'replay_policy.py')):
+                raw = (Path('/opt/data06') / name).read_bytes()
+                result[key] = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
     else:
         result = checkpoint(app, run, os.environ['DATA06_CHECKPOINT_ROOT'])
     if app == 'delta' and mode == 'mounted':

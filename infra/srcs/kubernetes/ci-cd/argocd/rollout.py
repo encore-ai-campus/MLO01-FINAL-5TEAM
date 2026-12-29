@@ -149,8 +149,9 @@ def inspect_deploy(name, app, expected, **options):
     selector = configmap_guard.pod_selector(obj)
     selected = get('pods', '-l', selector)['items']
     maps = configmap_guard.check(sys.modules[__name__], app, obj, selected, inspection.previous)
-    pods = [p for p in selected if not p['metadata'].get('deletionTimestamp')]
+    pods = [p for p in release.non_evicted_pods(selected) if not p['metadata'].get('deletionTimestamp')]
     need(len(pods) == n, 'pod count')
+    need(all(release.pod_ready(p) for p in pods), 'pod not ready')
     facts = []
     for p in pods:
         need({c['name']: c['image'] for c in containers(p['spec'])} == images, 'mixed pod images')
@@ -237,12 +238,44 @@ def expected_source(source, ops):
     return doc['spec']['source']
 
 
-def snapshot(app, current, ops):
+def require_recovery(apps, source, base):
+    """The whole changed batch must be reversible with the approved revisions."""
+    required = sorted(set(apps) - SAFE)
+    if not required:
+        return
+    try:
+        pairs = json.loads(os.getenv('CD_RECOVERY_PAIRS', '{}'), object_pairs_hook=release.unique)
+    except ValueError:
+        raise RuntimeError('invalid CD_RECOVERY_PAIRS') from None
+    need(isinstance(pairs, dict), 'invalid CD_RECOVERY_PAIRS')
+    missing = [name for name in required if pairs.get(name) != [source, base]]
+    need(not missing, 'missing recovery compatibility: ' + ', '.join(missing))
+
+
+def check_recovery(plan, apps, base):
+    """Reject an image/DAG candidate before any write or transition to applying."""
+    try:
+        require_recovery(apps, plan['commit'], base)
+    except RuntimeError as exc:
+        audit('batch', 'recovery-blocked', reason=str(exc), base=base, source=plan['commit'])
+        if os.getenv('CD_MANAGE_PENDING') == 'true':
+            import pending_cd
+            pending_cd.success.require_mount()
+            pending_cd.recovery_blocked(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
+        raise
+
+
+def previous_revision(current):
     history = current['status']['history'][-1]
     revision = history['revision']
     need(re.fullmatch('[0-9a-f]{40}', revision), 'invalid previous revision')
+    need(history['source'] == current['spec']['source'], 'previous release differs from app overrides')
+    return revision
+
+
+def snapshot(app, current, ops):
+    revision = previous_revision(current)
     source = current['spec']['source']
-    need(history['source'] == source, 'previous release differs from app overrides')
     baseline = verify(app, {})
     audit(app, 'baseline', revision=revision, state=baseline,
           sourceSHA256=hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest())
@@ -261,9 +294,7 @@ def restore(app, record, owner, folder, revision):
     need(os.getenv('CD_GITOPS_ENABLED') != 'true', 'direct restore disabled for GitOps')
     admission(owner, release_lock.scopes_for((app,)))
     if app not in SAFE:
-        # Explicit, per-application compatibility decision for this exact revision pair.
-        approved = json.loads(os.environ.get('CD_RECOVERY_PAIRS', '{}'))
-        need(approved.get(app) == [revision, record['revision']], 'no approved backwards compatibility')
+        require_recovery([app], revision, record['revision'])
         if app in release.PENDING:
             operator_cd.legacy_guard(sys.modules[__name__], app)
             stream_proof(app, folder)
@@ -336,6 +367,7 @@ def hook(folder, action, app, work):
                  'worker termination grace is too short')
         value = snapshot(app, json.loads((work / (app + '.json')).read_bytes()),
                          json.loads((work / (app + '.patch')).read_bytes()))
+        require_recovery([app], plan['commit'], value['revision'])
         record.write_text(json.dumps(value), encoding='utf8')
         if app in release.PENDING:
             (folder / (app + '.baseline')).write_bytes((work / (app + '.baseline')).read_bytes())
@@ -407,7 +439,7 @@ def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failur
         if deferred and not journal.exists():
             raise policy_checks.Deferred('activity detected before first change') from failure
         audit('batch', 'failed', reason=type(failure).__name__)
-        if gitops is not None and isinstance(failure, Exception) and not journal.exists():
+        if on_preflight_failure is not None and isinstance(failure, Exception) and not journal.exists():
             preflight_failure = type(failure).__name__
         if journal.exists():
             retained.update(scopes)
@@ -453,10 +485,34 @@ def check_direct_apps(plan):
         try:
             app = json.loads(remote('argocd', 'app', 'get', name, '-o', 'json'))
             release.validate_live(plan, name, app)
+            base = None if name in SAFE else previous_revision(app)
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
             # Do not log SSH output, source overrides or arbitrary cluster data.
             audit(name, 'direct-preflight-blocked', reason=type(exc).__name__)
             raise RuntimeError('Check dev source, manual sync and revision for ' + name) from exc
+        if base is not None:
+            check_recovery(plan, [name], base)
+
+
+def direct_preflight(folder, plan):
+    cd = sys.modules[__name__]
+    # Only approved runs can repair missing maps before observing service health.
+    repair = os.getenv('CD_DISCORD_APPROVAL_ENABLED') == 'true'
+    if repair:
+        check_direct_apps(plan)
+        configmap_recovery.preflight(cd, folder, plan)
+    if policy_checks.enforce(cd, plan) == 'SKIP':
+        audit('batch', 'nothing-to-deploy')
+        return False
+    if not repair:
+        check_direct_apps(plan)
+    return True
+
+
+def review_pending(reason):
+    import pending_cd
+    pending_cd.preflight_failed(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
+    audit('batch', 'preflight-failed', reason=reason, state='review')
 
 
 def main(candidate):
@@ -471,17 +527,14 @@ def main(candidate):
             import gitops_main
             need(token and os.getenv('CD_SPARK_PROFILE') == 'spark-nov-full', 'invalid GitOps settings')
             return gitops_main.prepare(sys.modules[__name__], folder, plan, token)
-        configmap_recovery.preflight(sys.modules[__name__], folder, plan)
-        decision = policy_checks.enforce(sys.modules[__name__], plan)
-        if decision == 'SKIP':
-            audit('batch', 'nothing-to-deploy')
+        if not direct_preflight(folder, plan):
             return
-        check_direct_apps(plan)
-        if os.getenv('CD_MANAGE_PENDING') == 'true':
+        managed = os.getenv('CD_MANAGE_PENDING') == 'true'
+        if managed:
             import pending_cd
             pending_cd.success.require_mount()
             pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
-        apply(candidate, folder, plan['commit'], plan)
+        apply(candidate, folder, plan['commit'], plan, on_preflight_failure=review_pending if managed else None)
         audit('batch', 'release-complete')
 
 

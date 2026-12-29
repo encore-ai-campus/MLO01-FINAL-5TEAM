@@ -14,20 +14,22 @@ CONFIG = Path(__file__).with_name("services.yaml")
 K8S = "infra/srcs/kubernetes/"
 
 
+def validate_list(values):
+    if not isinstance(values, list) or not values or not all(
+        isinstance(v, str) and v.strip() for v in values
+    ):
+        raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
+
+
 def load_rules(path=CONFIG):
     rules = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(rules, dict) or set(rules) != {"pipelines", "manifests", "checks"}:
+    required = {"pipelines", "manifests", "checks"}
+    if not isinstance(rules, dict) or not required <= rules.keys() <= required | {"gitops_separate_review"}:
         raise ValueError("Expected pipelines, manifests and checks in services.yaml")
 
     for name, group in rules.items():
         if not isinstance(group, dict) or not all(isinstance(key, str) and key for key in group):
             raise ValueError(f"Expected a mapping of names in {name}")
-
-    def validate_list(values):
-        if not isinstance(values, list) or not values or not all(
-            isinstance(v, str) and v.strip() for v in values
-        ):
-            raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
 
     images = set()
     fields = {"image", "targets", "sources", "shared", "checks", "exclude", "optional_targets"}
@@ -55,7 +57,30 @@ def load_rules(path=CONFIG):
     for group in ("manifests", "checks"):
         for paths in rules[group].values():
             validate_list(paths)
+    validate_review_groups(rules)
     return rules
+
+
+def validate_review_groups(rules):
+    for name, paths in rules.get("gitops_separate_review", {}).items():
+        validate_list(paths)
+        validate_separate_review(name, paths, rules["manifests"])
+
+
+def validate_separate_review(name, paths, manifests):
+    """Only individually reviewed monitoring inputs can be decoupled from image CD."""
+    roots = {
+        "discord-notifier": ("discord-notifier/",),
+        "monitoring": ("grafana/", "prometheus/", "metrics-server/", "process-exporter/"),
+    }
+    if name not in roots or name not in manifests:
+        raise ValueError("Invalid separate review target: " + name)
+    for path in paths:
+        parts = PurePosixPath(path)
+        if (not path.startswith(roots[name]) or not matches(path, manifests[name])
+                or parts.as_posix() != path or ".." in parts.parts
+                or any(c in path for c in "*?[]\\") or parts.suffix not in (".py", ".json", ".yaml", ".yml")):
+            raise ValueError("Expected an exact monitoring file: " + path)
 
 
 def matches(path, patterns):

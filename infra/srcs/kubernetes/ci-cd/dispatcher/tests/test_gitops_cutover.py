@@ -144,6 +144,13 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.compare('feedback-bronze-1216', live, rendered),
                          ['feedback.args', 'feedback.image', 'persistent-volume'])
 
+    def daily_release(self):
+        image = release.images.REPO + ':airflow-task-sha-1234567@sha256:' + 'a'*64
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='airflow-training', key=k)))
+               for k in ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS')]
+        daily = dict(kind='Pod', spec=dict(containers=[dict(name='base', image=image, env=env)]))
+        return {'image': image, 'daily-task.yaml': yaml.safe_dump(daily)}
+
     def airflow_fixture(self):
         live, pod = self.comparison('airflow', 'scheduler')
         external = ['.airflowignore', 'training-worker-283.yaml', 'common_model_retraining_283_1218.py',
@@ -155,16 +162,36 @@ class Cutover(unittest.TestCase):
             sources.append(dict(configMap=dict(name=name, items=[dict(key=k, path=k) for k in files])))
         pod['volumes'] = [dict(name='dags', projected=dict(sources=sources))]
         pod['containers'][0]['volumeMounts'] = [dict(name='dags', mountPath='/opt/team-dags')]
-        pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name='airflow-config'))]
+        pod['containers'][0]['envFrom'] = [dict(configMapRef=dict(name=name))
+                                           for name in ('airflow-config', 'airflow-training')]
+        image = release.images.REPO + ':ml-train-sha-' + self.rev + '@sha256:' + 'd'*64
+        worker = deepcopy(pod)
+        worker['containers'][0].update(name='base', image=image,
+                                       env=[dict(name='ML_TRAINING_GIT_COMMIT', value=self.rev)])
+        worker['volumes'].append(dict(name='shared', persistentVolumeClaim=dict(claimName='airflow-shared')))
+        pod['containers'][0]['volumeMounts'].append(dict(name='executor', mountPath='/opt/airflow/executor',
+                                                         readOnly=True))
+        templates = [dict(configMap=dict(name=name, items=[dict(key=k, path=k)]))
+                     for name, k in [('airflow-executor', 'pod_template_file.yaml'),
+                                     ('airflow-task-release', 'daily-task.yaml')]]
+        pod['volumes'].append(dict(name='executor', projected=dict(sources=templates)))
         for key in ('airflow-config', 'airflow-worker-release', 'airflow-executor', 'airflow-managed-dags'):
             live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={'fixture': 'ok'}))
-        live['items'][3]['data'] = {'pod_template_file.yaml': yaml.safe_dump(dict(spec=pod))}
+        live['items'][3]['data'] = {'pod_template_file.yaml': yaml.safe_dump(dict(kind='Pod', spec=worker))}
         live['items'][4]['data'] = code
-        live['items'][2]['data'].update(image='fixture', gitCommit=self.rev)
-        live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] = '/opt/airflow/shared/retraining'
+        live['items'][2]['data'].update(image=image, gitCommit=self.rev)
+        live['items'][1]['data'].update(ML_RETRAINING_OUTPUT_ROOT='/opt/airflow/shared/retraining',
+                                        ML_TRAINING_GIT_COMMIT=self.rev)
+        control = dict(AIRFLOW__CORE__EXECUTOR='KubernetesExecutor',
+                       AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE='/opt/airflow/executor/pod_template_file.yaml')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='airflow-control-config'), data=control))
+        pod['containers'][0]['envFrom'].insert(1, dict(configMapRef=dict(name='airflow-control-config')))
         rendered = deepcopy(live['items'])
-        for key in ('airflow-training', 'airflow-dag'):
-            live['items'].append(dict(kind='ConfigMap', metadata=dict(name=key), data={}))
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='airflow-task-release'), data=self.daily_release()))
+        training = dict(REPLAY_RUN_ID='fixture-1', REPLAY_FIRST_CUTOFF_UTC='2019-10-01T00:00:00Z',
+                        REPLAY_INTERVAL_HOURS='6', ML_REQUIRE_CUTOFF_MANIFESTS='1', MLFLOW_EXPERIMENT_ID='1')
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='airflow-training'), data=training))
+        live['items'].append(dict(kind='ConfigMap', metadata=dict(name='airflow-dag'), data={}))
         for key in ('.airflowignore', 'training-worker-283.yaml',
                     'common_model_retraining_283_1218.py', 'replay_automation_283_1218.py'):
             live['items'][-1]['data'][key] = 'present'
@@ -213,13 +240,157 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.compare('airflow', live, rendered), [])
         live['items'][1]['data']['ML_RETRAINING_OUTPUT_ROOT'] += '/test'
         live['items'][3]['data'].clear()
-        self.assertEqual(cutover.compare('airflow', live, rendered),
-                         ['airflow.projection.airflow-executor', 'scheduler.env.ML_RETRAINING_OUTPUT_ROOT'])
+        issues = cutover.compare('airflow', live, rendered)
+        self.assertIn('airflow.output-root', issues)
+        self.assertIn('airflow.executor-content', issues)
+        self.assertIn('scheduler.env.ML_RETRAINING_OUTPUT_ROOT', issues)
 
         live['items'][4]['data']['replay_automation.py'] = 'different'
         self.assertIn('airflow.dag-content.replay_automation.py', cutover.compare('airflow', live, rendered))
         pod['volumes'].append(dict(name='trial-279-templates'))
         self.assertIn('airflow.trial-279-templates', cutover.compare('airflow', live, rendered))
+
+    def test_airflow_training_and_overrides(self):
+        live, pod, rendered = self.airflow_fixture()
+        training = live['items'][-2]['data']
+        for key in ('REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS'):
+            value = training.pop(key)
+            with self.subTest(key=key):
+                self.assertIn('airflow.missing.' + key, cutover.compare('airflow', live, rendered))
+            training[key] = value
+        with patch.dict(training, REPLAY_INTERVAL_HOURS='5'):
+            self.assertIn('airflow.invalid-training', cutover.compare('airflow', live, rendered))
+        with patch.dict(training, ML_RETRAINING_OUTPUT_ROOT='/private-fixture'):
+            errors = cutover.compare('airflow', live, rendered)
+            self.assertIn('airflow.invalid-training', errors)
+            self.assertNotIn('private-fixture', str(errors))
+        for docs in (live['items'], rendered):
+            with patch.dict(docs[1]['data'], REPLAY_RUN_ID=training['REPLAY_RUN_ID']):
+                self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+        pod['containers'][0]['env'] = [dict(name='REPLAY_RUN_ID', value=training['REPLAY_RUN_ID'])]
+        self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+
+    def test_replay_id_must_match_job_namespace_rules(self):
+        live, _, rendered = self.airflow_fixture()
+        training = live['items'][-2]['data']
+        for run in ('base', 'current', '-x', 'x-', 'x'*64):
+            with self.subTest(run=run), patch.dict(training, REPLAY_RUN_ID=run):
+                self.assertIn('airflow.invalid-training', cutover.compare('airflow', live, rendered))
+        for run in ('a', 'a-b', 'z'*63):
+            with self.subTest(run=run), patch.dict(training, REPLAY_RUN_ID=run):
+                self.assertEqual(cutover.compare('airflow', live, rendered), [])
+
+    def test_executor_settings_cannot_be_shadowed_by_configmap_imports(self):
+        live, _, rendered = self.airflow_fixture()
+        training = live['items'][-2]['data']
+        for field in ('AIRFLOW__CORE__EXECUTOR', 'AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE'):
+            with self.subTest(field=field), patch.dict(training, {field: 'private-fixture'}):
+                issues = cutover.compare('airflow', live, rendered)
+                self.assertIn('airflow.invalid-training', issues)
+                self.assertNotIn('private-fixture', str(issues))
+        for item in (live['items'][1], live['items'][5], live['items'][-2]):
+            for suffix in ('', '_NAMESPACE_LIST'):
+                field = 'AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE' + suffix
+                with self.subTest(name=item['metadata']['name'], key=field), patch.dict(item['data'], {field: 'x'}):
+                    self.assertIn('airflow.trial-279-namespaces', cutover.compare('airflow', live, rendered))
+
+    def test_cd_rejects_external_executor_keys_before_pod_probe(self):
+        live, _, _ = self.airflow_fixture()
+        policy = cutover.policy_checks
+        for key in (*policy.EXECUTOR_KEYS, *policy.TRIAL_KEYS):
+            with self.subTest(key=key):
+                training = {**live['items'][-2]['data'], key: 'private-fixture'}
+                cd = unittest.mock.Mock()
+                config = {k: live['items'][1]['data'][k] for k in (policy.OUTPUT, policy.COMMIT)}
+                cd.kube.side_effect = [json.dumps(data)[1:-1] for data in (config, training)]
+                facts = policy.airflow_runtime(cd)
+                self.assertIn('"' + key + '"', cd.kube.call_args.args[-1])
+                self.assertEqual(cd.kube.call_count, 2)
+                self.assertFalse(facts['runtime_ok'])
+                self.assertNotIn('private-fixture', str(facts))
+
+    def test_reconcile_only_allows_original_scheduler_dag_volume(self):
+        live, pod, rendered = self.airflow_fixture()
+        live['items'][-1]['data'].update(live['items'][4]['data'])
+        args = unittest.mock.Mock(action='reconcile', app='airflow', check_refs=False)
+        args.rendered.read_bytes.return_value = yaml.safe_dump_all(rendered).encode()
+        original = dict(name='dags', configMap=dict(name='airflow-dag', defaultMode=420))
+        pod['volumes'][0] = original
+        args.live.read_bytes.return_value = json.dumps(live).encode()
+        cutover.require_match(args, None)
+        for source in (dict(name='other'), dict(name='airflow-dag', optional=True),
+                       dict(name='airflow-dag', items=[])):
+            with self.subTest(source=source), patch.dict(original, configMap=source):
+                args.live.read_bytes.return_value = json.dumps(live).encode()
+                with self.assertRaisesRegex(ValueError, 'airflow.invalid-scheduler-source'):
+                    cutover.require_match(args, None)
+        with patch.dict(pod['containers'][0]['volumeMounts'][0], subPath='one.py'):
+            args.live.read_bytes.return_value = json.dumps(live).encode()
+            with self.assertRaisesRegex(ValueError, 'airflow.invalid-scheduler-source'):
+                cutover.require_match(args, None)
+
+    def test_only_existing_dag_volume_may_change_during_reconcile(self):
+        live, _, rendered = self.airflow_fixture()
+        data = live['items'][3]['data']
+        old = yaml.safe_load(data['pod_template_file.yaml'])
+        old['spec']['volumes'][0] = dict(name='dags', configMap=dict(name='airflow-dag'))
+        data['pod_template_file.yaml'] = yaml.safe_dump(old)
+        self.assertEqual(cutover.compare('airflow', live, rendered), ['airflow.projection.airflow-executor'])
+        base = old['spec']['containers'][0]
+        claim = old['spec']['volumes'][1]['persistentVolumeClaim']
+        for field, change in [(base, dict(image='old')), (base, dict(env=[])), (claim, dict(claimName='other'))]:
+            with patch.dict(field, change):
+                data['pod_template_file.yaml'] = yaml.safe_dump(old)
+                self.assertIn('airflow.executor-content', cutover.compare('airflow', live, rendered))
+
+    def test_training_worker_matches_release_and_sources(self):
+        live, _, rendered = self.airflow_fixture()
+        for change in (dict(image='unverified'), dict(env=[]), dict(envFrom=[])):
+            data = deepcopy(rendered)
+            worker = yaml.safe_load(data[3]['data']['pod_template_file.yaml'])
+            worker['spec']['containers'][0].update(change)
+            data[3]['data']['pod_template_file.yaml'] = yaml.safe_dump(worker)
+            self.assertIn('airflow.invalid-worker', cutover.compare('airflow', live, data))
+        rendered[1]['data']['ML_TRAINING_GIT_COMMIT'] = 'c'*40
+        self.assertIn('airflow.worker-release', cutover.compare('airflow', live, rendered))
+
+    def test_scheduler_template_and_registered_daily_task(self):
+        live, pod, rendered = self.airflow_fixture()
+        volume = pod['volumes'][1]['projected']['sources'][1]['configMap']
+        with patch.dict(volume, items=[]):
+            self.assertIn('airflow.executor-route', cutover.compare('airflow', live, rendered))
+        daily = live['items'].pop(-3)
+        self.assertIn('airflow.missing.airflow-task-release', cutover.compare('airflow', live, rendered))
+        template = yaml.safe_load(daily['data']['daily-task.yaml'])
+        template['spec']['containers'][0]['env'][1]['valueFrom']['configMapKeyRef']['optional'] = True
+        daily['data']['daily-task.yaml'] = yaml.safe_dump(template)
+        live['items'].append(daily)
+        self.assertIn('airflow.invalid-daily-task', cutover.compare('airflow', live, rendered))
+
+    def test_daily_application_rejects_replay_key_shadowing(self):
+        data = self.daily_release()
+        daily = yaml.safe_load(data['daily-task.yaml'])
+        daily['spec']['containers'][0]['env'][0] = dict(name='REPLAY_RUN_ID', value='fixture-1')
+        data['daily-task.yaml'] = yaml.safe_dump(daily)
+        name = 'airflow-task-release'
+        rendered = [dict(kind='ConfigMap', metadata=dict(name=name), data=data)]
+        self.assertEqual(cutover.compare(name, dict(kind='List', items=rendered), rendered),
+                         ['airflow.invalid-daily-task'])
+
+    def test_reconcile_cannot_ignore_bad_runtime_or_worker(self):
+        live, _, rendered = self.airflow_fixture()
+        live['items'][-2]['data'].pop('REPLAY_RUN_ID')
+        live['items'][3]['data'].clear()
+        args = unittest.mock.Mock(action='reconcile', app='airflow', check_refs=False)
+        args.live.read_bytes.return_value = json.dumps(live).encode()
+        args.rendered.read_bytes.return_value = yaml.safe_dump_all(rendered).encode()
+        with self.assertRaisesRegex(ValueError, 'executor-content.*missing.REPLAY_RUN_ID'):
+            cutover.require_match(args, None)
+
+    def test_trial_input_environment_references(self):
+        for override in (dict(envFrom=[dict(configMapRef=dict(name='trial-279-input'))]),
+                         dict(env=[dict(name='X', valueFrom=dict(configMapKeyRef=dict(name='trial-279-input')))])):
+            self.assertIn('airflow.trial-279-input', cutover.trial_inputs(dict(containers=[override])))
 
     def test_inventory_coverage(self):
         self.assertEqual(set(self.targets), cutover.CHECKED_APPS)
@@ -257,6 +428,17 @@ class Cutover(unittest.TestCase):
             self.assertIn(name + '.' + name + '.image', cutover.compare(name, live, desired))
             live['items'].pop(-2)
             with self.assertRaises(ValueError):
+                cutover.runtime_images(name, live, desired)
+
+    def test_evictions_count_as_neither_active_nor_terminating(self):
+        for name in ('cart-worker', 'mlflow'):
+            live, desired = self.runtime_fixture(name)
+            old = dict(kind='Pod', metadata=dict(uid='evicted'), status=dict(phase='Failed', reason='Evicted'))
+            live['items'].extend([old, dict(kind='Pod', metadata=dict(uid='ending', deletionTimestamp='now'))])
+            result = cutover.runtime_images(name, live, desired)
+            self.assertEqual(result, dict(runtime_match=True, declaration_match=False, active=1, terminating=1))
+            old['status']['reason'] = 'Error'
+            with self.assertRaisesRegex(ValueError, 'ambiguous active Pod set'):
                 cutover.runtime_images(name, live, desired)
 
     def test_runtime_image_evidence(self):
@@ -315,10 +497,8 @@ class Cutover(unittest.TestCase):
         for name, cm in release.TEMPLATES.items():
             task = name == 'airflow-task-release'
             field = 'daily-task.yaml' if task else 'job.yaml'
-            image = 'local@sha256:' + 'a'*64
-            pod = dict(containers=[dict(image=image)])
-            doc = dict(kind='Pod', spec=pod) if task else dict(kind='Job', spec=dict(template=dict(spec=pod)))
-            data = {'image': image, field: yaml.safe_dump(doc)}
+            data = self.daily_release() if task else yaml.safe_load(subprocess.check_output(
+                ['kubectl', 'kustomize', str(release.K8S / name)]))['data']
             desired = [dict(kind='ConfigMap', metadata=dict(name=cm), data=data)]
             live = dict(kind='List', items=[])
             self.assertEqual(cutover.compare(name, live, desired), [name + '.missing-template'])
@@ -328,6 +508,51 @@ class Cutover(unittest.TestCase):
             self.assertEqual(cutover.compare(name, live, desired), [name + '.template-content'])
             data['image'] = 'mutable'
             self.assertEqual(cutover.compare(name, live, desired), [name + '.template-image'])
+
+    def test_identical_invalid_job_templates_cannot_pass(self):
+        for app in ('replay', 'day-close'):
+            doc = yaml.safe_load(subprocess.check_output(['kubectl', 'kustomize', str(release.K8S / app)]))
+            data = doc['data']
+            job = yaml.safe_load(data['job.yaml'])
+            pod = job['spec']['template']['spec']
+            if app == 'replay':
+                pod['containers'][0]['env'][0]['valueFrom']['configMapKeyRef']['optional'] = True
+            else:
+                pod['containers'][0].pop('envFrom')
+            data['job.yaml'] = yaml.safe_dump(job)
+            self.assertEqual(cutover.compare(app, dict(kind='List', items=[doc]), [doc]),
+                             [app + '.template-inputs'])
+
+    def test_replay_comparison_needs_matching_run_evidence(self):
+        rendered = subprocess.check_output(['kubectl', 'kustomize', str(release.K8S / 'replay')])
+        run = dict(RUN_ID='offline-1', ACTION_TOPIC='actions', REFINED_TOPIC='refined', DATA06_REPLAY_SPEED='1')
+        live, pod = self.comparison('redis-consumer', 'redis-consumer')
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='nov-full-20261212-run', key=k))) for k in run]
+        pod['containers'][0]['env'] = [dict(name='KAFKA_BOOTSTRAP_SERVERS', value='a:9092'), *env]
+        maps = {'redis-consumer-run': run, 'nov-full-20261212-run': run,
+                'airflow-training': {'REPLAY_RUN_ID': 'offline-1'},
+                'pipeline-config': {'KAFKA_BOOTSTRAP_SERVERS': 'a:9092'}}
+        live['items'].append(yaml.safe_load(rendered))
+        live['items'].extend(dict(kind='ConfigMap', metadata=dict(name=k), data=v) for k, v in maps.items())
+        proof = dict(delta_state_phase='Bound', replay_run_id='offline-1',
+                     workload_path='releases/offline-1/workload.parquet',
+                     secret_keys={'team5-dockerhub': ['.dockerconfigjson']})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = cutover.argparse.Namespace(app='replay', action='compare', run_id='offline-1',
+                                              rendered=root/'template', live=root/'live',
+                                              check_refs=False, job_evidence=None)
+            args.rendered.write_bytes(rendered)
+            args.live.write_text(json.dumps(live))
+            with self.assertRaisesRegex(ValueError, 'job-evidence'):
+                cutover.require_match(args, None)
+            args.job_evidence = root/'evidence'
+            args.job_evidence.write_text(json.dumps(proof))
+            cutover.require_match(args, None)
+            maps['airflow-training'].clear()
+            args.live.write_text(json.dumps(live))
+            with self.assertRaisesRegex(ValueError, 'settings differ'):
+                cutover.require_match(args, None)
 
     def test_cli_cannot_skip_comparison(self):
         for action in ('reconcile', 'enable'):

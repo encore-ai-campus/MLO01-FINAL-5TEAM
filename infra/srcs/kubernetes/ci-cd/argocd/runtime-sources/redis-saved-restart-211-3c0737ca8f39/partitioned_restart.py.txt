@@ -1,0 +1,268 @@
+"""Bounded, fail-closed comparison for saved Redis databases; never rebuilds data."""
+
+import gzip
+import hashlib
+import json
+import time
+
+from redis_recovery_ready import READY_KEY
+
+BATCH = 128
+MAX_ROW = 8192
+MAX_INDEX = 4 * 1024 * 1024
+FORMAT = "delta-shards-v1"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def digest(kind, value):
+    """Compare storage-independent user JSON and unordered purchase hash fields."""
+    if kind == "state":
+        from user_state_storage import load_user_state
+        value = load_user_state(value) if isinstance(value, str) else value
+    elif kind == "purchase":
+        value = {k: json.loads(v) if isinstance(v, str) else v for k, v in value.items()}
+    elif kind == "interest":
+        value = json.loads(value) if isinstance(value, str) else value
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def relevant(key):
+    return key.startswith("rec:feat:") or (key.startswith("data06:") and ":user:" in key)
+
+
+def index_bytes(path):
+    with path.open("rb") as source:
+        body = source.read(MAX_INDEX + 1)
+    if len(body) > MAX_INDEX:
+        raise ValueError("Oversize recovery index")
+    return body
+
+
+def load_index(data, *, audit=False):
+    doc = json.loads(data)
+    if doc["format"] != FORMAT or (doc["writers_paused"] is not True and not audit):
+        raise ValueError("An approved paused boundary is required")
+    if [m["db"] for m in doc["databases"]] != [0, 1]:
+        raise ValueError("Require exactly DB 0 and DB 1")
+    replay = doc["databases"][0]["replay_run_id"]
+    if not isinstance(replay, str) or not replay.strip() or replay.strip() != replay:
+        raise ValueError("Missing replay")
+    if (not isinstance(doc["source"], str) or len(doc["source"]) != 40
+            or not isinstance(doc["snapshot_sha256"], str) or not doc["delta_versions"]):
+        raise ValueError("Missing external boundary")
+    boundary = doc["behavior_boundary"]
+    if (not boundary or not doc["checkpoint"] or len(doc["snapshot_sha256"]) != 64
+            or not set(doc["snapshot_sha256"] + doc["source"]) <= set("0123456789abcdef")
+            or any(not p.isdecimal() or type(o) is not int or o < 0 for p, o in boundary.items())
+            or any(type(v) is not int or v < 0 for v in doc["delta_versions"].values())):
+        raise ValueError("Invalid pinned boundary")
+    for db in doc["databases"]:
+        if type(db["db"]) is not int or type(db["count"]) is not int or any(
+            type(part["count"]) is not int or part["count"] < 0 for part in db["parts"]
+        ):
+            raise ValueError("Invalid database or counts")
+        if not 1 <= len(db["parts"]) <= 1024 or sum(part["count"] for part in db["parts"]) != db["count"]:
+            raise ValueError("Incomplete partition index")
+        if db["db"] == 0 and (db["count"] <= 0 or not db["batch_publication_manifest"]):
+            raise ValueError("Missing Delta projection")
+        if db["db"] == 1 and (db["replay_run_id"] not in (None, "") or db["live_state_policy"] != "retain_saved_state"
+                            or db["live_snapshot_checked"] is not True):
+            raise ValueError("DB 1 requires its own saved state")
+    return doc
+
+
+def partition(key, buckets):
+    if key.startswith("data06:") or key.startswith("rec:feat:user:"):
+        user = key.split(":")[3]
+        if user.isdecimal():
+            return int(user) % buckets
+    return 0
+
+
+def write_part(path, records):
+    checksum = hashlib.sha256()
+    count = 0
+    with path.open("xb") as out, gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as stream:
+        for record in records:
+            raw = canonical(record) + b"\n"
+            stream.write(raw)
+            checksum.update(raw)
+            count += 1
+    return {"file": path.name, "count": count, "sha256": checksum.hexdigest()}
+
+
+def batches(root, part, db, bucket, buckets, replay=None):
+    """Hash the uncompressed records as they are consumed. Fail before approval."""
+    path = (root / part["file"]).resolve(strict=True)
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError("Invalid recovery part")
+    previous = ""
+    checksum = hashlib.sha256()
+    count = 0
+    batch = []
+    with gzip.open(path, "rb") as source:
+        while raw := source.readline(MAX_ROW + 1):
+            if len(raw) > MAX_ROW or not raw.endswith(b"\n"):
+                raise ValueError("Truncated or oversized recovery record")
+            checksum.update(raw)
+            key, kind, sha, expires = json.loads(raw)
+            if not relevant(key) or key <= previous or type(expires) is not int or expires < -1:
+                raise ValueError("Unsorted, duplicate or invalid key")
+            if partition(key, buckets) != bucket:
+                raise ValueError("Wrong recovery partition")
+            if kind not in ("state", "interest", "purchase", "string", "hash", "list") or len(sha) != 64:
+                raise ValueError("Invalid type or digest")
+            if db == 0 and key.startswith("data06:") and (
+                kind != "state" or not key.startswith(f"data06:{replay}:user:")
+            ):
+                raise ValueError("Invalid user digest")
+            count += 1
+            previous = key
+            batch.append((key, kind, sha, expires))
+            if len(batch) == BATCH:
+                yield batch
+                batch = []
+    if count != part["count"] or checksum.hexdigest() != part["sha256"]:
+        raise ValueError("Part integrity check failed")
+    if batch:
+        yield batch
+
+
+def check_batch(client, batch, now):
+    with client.pipeline(transaction=False) as pipe:
+        for key, kind, _, _ in batch:
+            if kind in ("hash", "purchase"):
+                pipe.hgetall(key)
+            elif kind == "list":
+                pipe.lrange(key, 0, -1)
+            else:
+                pipe.get(key)
+        values = pipe.execute()
+    matched = 0
+    for (key, kind, sha, expires), value in zip(batch, values, strict=True):
+        absent = value is None or value == {} or value == []
+        if 0 <= expires <= now and absent:
+            continue
+        if absent or digest(kind, value) != sha:
+            raise ValueError("Missing or different " + kind + " key " + hashlib.sha256(key.encode()).hexdigest()[:12])
+        matched += 1
+    return matched
+
+
+def verify_parts(client, root, db, progress=print):
+    matched = 0
+    parts = db["parts"]
+    for i, part in enumerate(parts):
+        for batch in batches(root, part, db["db"], i, len(parts), db.get("replay_run_id")):
+            matched += check_batch(client, batch, int(time.time() * 1000))
+        if (i + 1) % 16 == 0 or i + 1 == len(parts):
+            progress(f"DB {db['db']} verified {i + 1}/{len(parts)} parts; {matched} keys")
+    # Under the write fence SCAN covers every key. Duplicate SCAN results
+    # can only reject an attempt; they cannot hide an unexpected key.
+    seen = sum(1 for key in client.scan_iter(count=1000) if relevant(key))
+    if seen != matched:
+        raise ValueError(f"DB {db['db']} coverage mismatch: {matched} verified, {seen} present")
+    return matched
+
+
+# INFO counters are monotonic within a server lifetime except dirty, which
+# can reset on SAVE. Include save count and replication offset in the fence.
+FENCE = """
+local function field(info, key)
+  return string.match(info, '\\r\\n' .. key .. ':([^\\r\\n]+)')
+end
+local p = redis.call('INFO', 'persistence')
+local r = redis.call('INFO', 'replication')
+local id = field(redis.call('INFO', 'server'), 'run_id')
+local epoch = {id,field(p,'rdb_saves'),field(p,'rdb_changes_since_last_save'),
+               field(p,'rdb_last_save_time'),field(r,'master_repl_offset')}
+if #epoch ~= 5 or field(p,'rdb_bgsave_in_progress') ~= '0'
+   or field(p,'loading') ~= '0' or field(r,'role') ~= 'master' then
+  return redis.error_reply('Redis is not stable')
+end
+local token = table.concat(epoch, ':')
+if #ARGV == 0 then return token end
+if ARGV[1] ~= token then return 0 end
+for db=0,1 do
+  redis.call('SELECT',db)
+  local key = KEYS[1]
+  if redis.call('HGET',key,'redis_run_id') ~= ARGV[2]
+     or redis.call('HGET',key,'replay_run_id') ~= ARGV[3+db] then return 0 end
+end
+if #ARGV == 5 then
+  for db=0,1 do
+    redis.call('SELECT',db)
+    redis.call('HSET',KEYS[1],'redis_run_id',id,'checked_at',ARGV[5])
+  end
+end
+return 1
+"""
+
+
+def check_receipt(root, doc, token, markers, sizes):
+    """Reuse an operator-attested comparison only to arm the same, unchanged process.
+
+    The trusted publisher supplies this receipt after a complete read-only scan.
+    It never authorizes a new process or substitutes for post-restart verification.
+    """
+    payload = dict(doc)
+    proof = payload.pop("verified_before_pause")
+    payload["writers_paused"] = False
+    if (proof["epoch"] != token or proof["index_sha256"] != hashlib.sha256(canonical(payload)).hexdigest()
+            or proof["marker_sha256"] != hashlib.sha256(canonical(markers)).hexdigest()
+            or proof["database_sizes"] != sizes or proof["rows"] != [d["count"] for d in doc["databases"]]
+            or len(proof["matched"]) != 2 or not 0 < proof["matched"][0] <= proof["rows"][0]
+            or not 0 <= proof["matched"][1] <= proof["rows"][1]
+            or proof["actual"] != proof["matched"] or proof["differences"] != 0):
+        raise ValueError("Pre-pause evidence does not match this boundary")
+    for db in doc["databases"]:
+        for part in db["parts"]:
+            file = (root / part["file"]).resolve(strict=True)
+            if not file.is_relative_to(root.resolve()) or not file.is_file():
+                raise ValueError("Invalid recovery part")
+            h = hashlib.sha256()
+            count = 0
+            with gzip.open(file, "rb") as source:
+                while block := source.read(512 * 1024):
+                    h.update(block)
+                    count += block.count(b"\n")
+            if h.hexdigest() != part["sha256"] or count != part["count"]:
+                raise ValueError("Stored part differs from verified index")
+
+
+def check_shards(path, data, doc, connect, armed=None, audit=False):
+    """Audit never writes. Recheck every shard after restart before publishing."""
+    from datetime import datetime, timezone
+    if doc != load_index(data, audit=audit):
+        raise ValueError("Unbound index")
+    with connect(db=0) as control:
+        token = control.eval(FENCE, 1, READY_KEY)
+        identity = token.split(":")[0]
+        if (identity == doc["source"]) != (armed is None):
+            return None
+        markers, sizes = [], []
+        cached = armed is None and not audit and "verified_before_pause" in doc
+        for db in doc["databases"]:
+            with connect(db=db["db"]) as client:
+                marker = client.hgetall(READY_KEY)
+                if (marker.get("redis_run_id") != doc["source"]
+                        or marker.get("replay_run_id") != (db["replay_run_id"] or "")):
+                    return None
+                markers.append(marker)
+                if cached:
+                    sizes.append(client.dbsize())
+                else:
+                    verify_parts(client, path.parent, db)
+        if cached:
+            check_receipt(path.parent, doc, token, markers, sizes)
+        if (armed is not None and markers != armed) or index_bytes(path) != data:
+            return None
+        args = [token, doc["source"], doc["databases"][0]["replay_run_id"], ""]
+        if armed is not None and not audit:
+            args.append(datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        if control.eval(FENCE, 1, READY_KEY, *args) != 1:
+            return None
+        return markers if armed is None else identity

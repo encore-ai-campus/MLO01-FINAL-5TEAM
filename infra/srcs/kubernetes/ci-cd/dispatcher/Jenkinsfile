@@ -11,6 +11,7 @@ def mode = ''
 def trusted = false
 def publish = false
 def hasPlan = false
+def dataGateFailed = false
 def nginxDigest = ''
 def passed = []
 def published = []
@@ -106,6 +107,28 @@ pipeline {
                         }
                     }
                     publish = trusted && env.CI_PUBLISH_ENABLED == 'true' && mode == 'normal'
+                    if (trusted) {
+                        lastStep = '데이터 커밋별 검사'
+                        def status = -1
+                        try {
+                            container('python') {
+                                status = sh(returnStatus: true, script: '/tmp/plan-venv/bin/python -B infra/srcs/kubernetes/ci-cd/dispatcher/data_gate.py check')
+                            }
+                        } finally {
+                            archiveArtifacts(artifacts: ".ci-results/data-commits/*.json,.ci-results/data-commits/*.log",
+                                             allowEmptyArchive: (status != 0), fingerprint: true)
+                        }
+                        if (!(status in [0, 1]) || !fileExists('.ci-results/data-commits/checked.json')) {
+                            error('Incomplete data run. Keep the previous checkpoint.')
+                        }
+                        stash name: 'data-tested', includes: '.ci-results/data-commits/checked.json'
+                        dataGateFailed = status != 0
+                        if (status != 0) {
+                            // Finish the read-only pod before the writer records the failed batch.
+                            return
+                        }
+                        passed.add('데이터 커밋별 검사')
+                    }
                     lastStep = '공통 검사'
                     echo "Checks=${checks} builds=${builds} reused=${reused} mode=${mode} publish=${publish}"
                     container('python') {
@@ -127,7 +150,7 @@ pipeline {
         }
 
         stage('CI 성공 기록 볼륨 확인') {
-            when { expression { publish } }
+            when { expression { trusted } }
             steps {
                 script {
                     lastStep = 'CI 성공 기록 볼륨 확인'
@@ -135,8 +158,18 @@ pipeline {
                         node(POD_LABEL) {
                             unstash 'source'
                             sh 'tar -xf .ci-source.tar'
+                            unstash 'data-tested'
                             container('python') {
-                                sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py ci-preflight'
+                                withEnv(["DATA_GATE_FAILED=${dataGateFailed}"]) {
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/data_gate.py save'
+                                }
+                                if (dataGateFailed) {
+                                    lastStep = '데이터 커밋별 검사'
+                                    error('Failed data revision. Retry the repaired HEAD separately.')
+                                }
+                                if (publish) {
+                                    sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py ci-preflight'
+                                }
                             }
                         }
                     }
@@ -355,6 +388,20 @@ pipeline {
                                     }
                                     archiveArtifacts artifacts: '.ci-results/ci-success.json', fingerprint: true
                                     if (env.CD_TRIGGER_ENABLED == 'true') {
+                                        if (env.CD_GITOPS_ENABLED == 'true') {
+                                            int eligible
+                                            container('python') {
+                                                eligible = sh(returnStatus: true, script:
+                                                    'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py eligible')
+                                            }
+                                            if (eligible == 3) {
+                                                candidateState = 'CI 기록 보존 · 자동 배포 대상 없음'
+                                                return
+                                            }
+                                            if (eligible != 0) {
+                                                error('GitOps 자동 배포 범위 확인 실패')
+                                            }
+                                        }
                                         // The CD job validates its own checkout and owns all deployment credentials.
                                         lastStep = 'CD 요청'
                                         build job: 'team5-cd', wait: false, parameters: [

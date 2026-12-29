@@ -451,6 +451,51 @@ class ReleaseGate(unittest.TestCase):
                          ['ALLOW', 'ALLOW', 'ALLOW'])
         self.assertFalse(any(row['event'] in ('started', 'verified') for row in decisions))
 
+    def test_direct_recovery_uses_each_last_applied_revision(self):
+        batch = plan('frontend', 'mlflow')
+        obj = application('mlflow')
+        obj['metadata']['uid'] = 'mlflow-fixture'
+        old = 'c'*40
+        obj['status']['history'] = [dict(source=obj['spec']['source'], revision=old)]
+
+        def lookup(*args):
+            return json.dumps(obj if args[3] == 'mlflow' else application(args[3]))
+
+        with patch.object(cd.subprocess, 'check_output', return_value=json.dumps(batch)), \
+                patch.object(cd, 'remote', side_effect=lookup), patch.object(checks, 'observe', return_value=clear(batch)), \
+                patch.object(cd.configmap_recovery, 'preflight') as maps, \
+                patch.dict(os.environ, CD_DISCORD_APPROVAL_ENABLED='true',
+                           CD_RECOVERY_PAIRS=json.dumps({'mlflow': [SHA, 'd'*40]})):
+            with self.assertRaisesRegex(RuntimeError, 'mlflow'):
+                cd.main('candidate')
+            maps.assert_not_called()
+            self.launch.assert_not_called()
+            os.environ['CD_RECOVERY_PAIRS'] = json.dumps({'mlflow': [SHA, old]})
+            cd.main('candidate')
+            self.launch.assert_called_once()
+            work = self.root / 'source'
+            work.mkdir()
+            (work / 'stream-plan').write_text(json.dumps(batch))
+            (work / 'mlflow.patch').write_text('[]')
+            obj['status']['history'][-1]['revision'] = 'f'*40
+            (work / 'mlflow.json').write_text(json.dumps(obj))
+            with patch.object(cd, 'verify', return_value={}), self.assertRaisesRegex(RuntimeError, 'mlflow'):
+                cd.hook(self.root, 'save', 'mlflow', work)
+            self.assertFalse((self.root / 'mlflow.json').exists())
+
+    def test_recovery_compatibility_is_exact_and_fails_closed(self):
+        base = 'b'*40
+        pair = json.dumps([SHA, base])
+        for raw in ('not-json', 'null', '[]', '{"mlflow":"sensitive-value"}',
+                    '{"mlflow":null,"mlflow":' + pair + '}',
+                    json.dumps({'mlflow': [base, SHA]}), json.dumps({'mlflow': [SHA, base[:7]]})):
+            with self.subTest(raw=raw), patch.dict(os.environ, CD_RECOVERY_PAIRS=raw):
+                cd.require_recovery(cd.SAFE, SHA, base)
+                with self.assertRaises(RuntimeError) as error:
+                    cd.require_recovery(['frontend', 'mlflow'], SHA, base)
+                self.assertNotIn('sensitive-value', str(error.exception))
+                self.assertNotIn(SHA, str(error.exception))
+
     def test_dev_automation_stops_batch_before_pending_lock_or_drain(self):
         batch = plan('backend', 'conversion-worker')
 

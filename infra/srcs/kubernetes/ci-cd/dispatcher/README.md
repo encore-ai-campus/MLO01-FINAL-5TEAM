@@ -1,5 +1,27 @@
 # 변경 파일로 CI와 배포 후보 구분하기
 
+## #313 데이터 커밋별 검사
+
+신뢰된 `origin/dev`의 일반 CI에서는 게시 여부와 변경 경로에 관계없이
+[데이터 팀 검사기](../../../../../data-pipeline/docs/ci-313/README.md)를 공통 검사 전에 호출한다.
+기존 변경 감지, 오프라인 검사와 Spark·Redis 이미지 시험은 그대로 수행한다.
+
+- Git 전체 이력이 필요하다. 최초 기준은 `CI_DATA_INITIAL_BASE`에 지정한 검토된 조상 SHA 40자리다.
+  지정하지 않으면 Jenkins가 제공한 직전 성공 SHA(`CI_BASE`)를 최초 기준으로 사용한다.
+  둘 다 없거나 이력이 얕거나 기준을 찾지 못하면 차단한다. 기준 커밋 자체를 제외하고 HEAD까지 검사하며
+  동일 SHA 재실행은 HEAD를 다시 검사한다.
+- 최초 연결 전에는 담당자와 검사 범위를 정한다. 병합으로 들어오는 과거 브랜치까지 검사하므로
+  `data_checks.py`가 없는 커밋이 섞이면 패키지 설치 전에 해당 SHA를 출력하고 전체를 차단한다.
+  기준 변경으로 제외한 과거 이력은 통과한 시험으로 집계하지 않는다.
+- Jenkins는 각 빌드의 `.ci-results/data-commits/` 아래에 SHA별 로그, `result.json`과
+  검증이 끝난 경우 `checked.json`을 보관한다. 검사기는 임시 소스에서 실행하며 배포 자격 증명을 전달하지 않는다.
+- 계획 Pod는 CI PVC를 읽기 전용으로 사용한다. 보관에 성공한 뒤 기존 쓰기 전용 단계에서
+  `team5-ci-success`의 `data-tested.json`을 원자적으로 교체한다. 게시·배포 기록인 `success.json`과 분리한다.
+  검사 기록에 실패하면 빌드로 넘어가지 않는다. 쓰기 단계 전의 오류는 다음 실행에서 다시 검사한다.
+- 중간 커밋이 실패하면 기록을 남기고 전체 묶음의 이미지 빌드·게시·배포 후보 생성을 막는다.
+  마지막 커밋에서 이미 복구했다면 같은 HEAD로 일반 CI를 다시 실행해 별도로 통과해야 한다.
+  이력·명령·로그 오류나 누락된 결과에는 검사 지점을 옮기지 않는다.
+
 [CI 종료 알림 설정과 확인 방법](../../../../docs/kubernetes/ci-notice.md)
 
 저장소 루트에서 Python 가상환경을 활성화하고 실행한다. 로컬 검사에는 Git과
@@ -22,6 +44,17 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 - 첫 실행에서 기준을 생략하거나 `unmapped` 경로가 있으면 전체 이미지 검사를 계획하고 `review_required`를 켜며 배포 후보를 비운다. 잘못된 커밋은 종료 코드 2로 실패한다.
 - Git 밖에서 바뀐 ConfigMap, Secret, Argo CD 패치, 실제 파드 이미지는 감지할 수 없다. 배포 직전 별도로 대조해야 한다. 비밀 값은 이 파일이나 JSON에 넣지 않는다.
 
+### 모니터링·Discord 알림 변경과 서비스 이미지 배포
+
+GitOps 모드에서 Jenkins는 `services.yaml`의 `gitops_separate_review`에 등록된 파일을
+`.ci-results/plan.json`에 그룹별로 기록한다. 이 목록은 별도 검토용이며 `candidate.json`에는 전달하지 않는다.
+
+- 웹 코드와 알림 설정을 함께 바꾸면 두 변경을 검사한다. 검사에 통과하면 웹 이미지만 기존 게시·승인·잠금 절차를 따른다.
+- 이 설정만 바꾸고 별도로 재개할 작업이나 전체 빌드 요청이 없으면 이미지 빌드와 배포 후보 생성은 생략한다.
+- Grafana·Prometheus·Discord 알림 구성은 로컬에서 렌더링한다. 알림 카드 공용 파일은 Prometheus와 알림 서비스 양쪽을 검사한다. 단독 YAML은 구문을 검사하고 알림 프로그램은 실행하지 않는다.
+- 새 파일은 정확한 경로를 검토 후 등록한다. 등록 파일이 사라지거나 렌더링이 실패하면 빌드 전에 멈춘다. 미등록 설정, 기존 대기 후보, Argo CD 설정과 Airflow DAG의 보호 절차는 유지한다.
+- `prometheus/redis_lag.py`는 Redis 컨슈머 이미지 입력으로 계속 빌드한다. Jenkins의 Discord 배포 승인·거절 로직은 기존 절차를 따른다.
+
 [서비스별 이미지 빌드](../build/README.md)에서 같은 변경 감지 규칙을 사용한다.
 공통 데이터 처리 코드 변경은 Redis 컨슈머·Spark·일 배치로 전파된다.
 탐색 집계기와 Redis 소비 지연 코드는 컨슈머 이미지에만 추가한다.
@@ -31,7 +64,7 @@ Jenkins 호출, 이미지 게시, 승인, Argo CD 동기화는 실행하지 않�
 [검사 도구](operator_ci.py)는 공통 spark-stream 빌드, Operator 설정 또는 전용 테스트, Spark Argo CD 앱 변경 시 [Operator 검사](../../../../test/spark_operator_test.py)를 실행한다. 명세만 바뀌면 이미지를 다시 빌드하지 않는다. [로컬 검증 절차](../../spark-operator/README.md)에 따라 SPARK_HELM_RENDER와 ARGO_APPLICATION_CRD를 제공하면 스키마까지 검사한다. 두 입력이 준비되지 않으면 스키마 검사는 건너뛴다.
 
 1. 계획 단계에서 행동 판정과 Delta의 이름, 단계, 실행 파일, 이미지 고정, 개별 이미지 재정의 여부와 정지 상태를 검사한다. 공통 이미지 빌드 대상이면 기존 이미지와 원본 명세 해시를 보관한다.
-2. 빌드한 이미지에서 네트워크를 차단하고 두 단계와 필수 옵션 지원 여부를 확인한다. 게시 후에는 spark.digest와 candidate.json의 동일 커밋·태그·digest를 대조한다.
+2. 신규 빌드는 네트워크를 차단한 상태에서 두 단계와 필수 옵션을 검사하고 게시 후 `spark.digest`를 읽는다. 같은 커밋의 게시 이미지를 재사용할 때는 `plan.json`의 `reused.spark`에서 `spark-stream` 이미지 주소를 검증해 digest를 얻는다. 이때 `spark.digest`를 새로 만들지 않는다. 두 기록이 동시에 존재하거나 필요한 기록이 없으면 수집을 중단한다. 어느 경우든 검증한 커밋·태그·digest가 `candidate.json`과 일치해야 한다.
 3. Jenkins가 `.ci-results/spark-operator-release.json`을 별도 보관한다. spark-decision과 spark-delta의 검토용 변경안은 이름, 정지 상태와 기존 이미지를 확인한 뒤 /spec/image만 교체하도록 구성한다. 11월 전용 spark-decision 이미지는 사용하지 않는다.
 
 이 산출물은 CD 잡에 전달하지 않는다. 기존 Deployment의 배포 정책과 SparkApplication의 suspend 설정은 유지한다. 자동 전환과 복구는 별도 작업이다.
@@ -56,13 +89,16 @@ CI는 입력 데이터를 적재하지 않는다. [CD 계획](../argocd/release.
 | 변경 예시 | 새로 빌드할 이미지 |
 | --- | --- |
 | 추천 순위 학습, 구매 전환 학습, 학습 전용 의존성 | `ml-train` |
-| 추천 추론 `inference.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
+| 추천 추론 `inference.py`, 홈 추천 탐색 `exploration.py`, 순위 판정 `serving_selection.py` | `ml-train`, `api` |
 | `mlops/retraining_dag.py`, `ml/retraining/airflow_tasks.py` | `ml-train`, `airflow-control` |
 | `mlops/replay_daily.py`, `Dockerfile.task` | `airflow-task` |
 | `mlops/replay_clock.py` | `airflow-task`, `ml-train` |
 | 공통 Airflow 런타임, `ml/retraining/steps.py`, `ml/retraining/targets.json` | `airflow-task`, `ml-train`, `airflow-control` |
 | `Dockerfile.control` 또는 그 전용 `.dockerignore` | `airflow-control` |
 | `airflow/dags/`의 ConfigMap 원본 | 이미지 빌드 없이 배포 설정 검사 |
+
+학습 이미지의 `COPY mlops/*.py`에 맞춰 `mlops` 바로 아래에 새 Python 모듈을 추가해도 `ml-train`을 선택한다.
+빌드에서 제외한 `mlops/replay_daily.py`는 `airflow-task`만 빌드하고 `mlops/test_*.py`는 검사만 한다.
 
 추천·구매 전환 코드가 바뀌면 백엔드 호환성 검사도 실행한다. 학습 전용 변경의 이미지 배포 후보는
 `airflow-worker-release` 하나다. 본체는 DAG를 읽을 때 학습 워커의 생성 경로만 저장한다.

@@ -53,7 +53,8 @@ class WebFailoverRelease(unittest.TestCase):
         deploy = dict(document, spec=dict(document['spec'], replicas=1, selector={'matchLabels': {'app': 'cloudflared'}}),
                       metadata=dict(name='cloudflared', uid='tunnel-id', generation=1),
                       status=dict(observedGeneration=1, updatedReplicas=1, availableReplicas=1, readyReplicas=1))
-        pods = {'items': [dict(metadata={}, spec=spec, status={'containerStatuses': statuses})]}
+        pods = {'items': [dict(metadata={}, spec=spec, status=dict(
+            phase='Running', conditions=[dict(type='Ready', status='True')], containerStatuses=statuses))]}
 
         owner = dict(controller=True, kind='Deployment', uid='tunnel-id')
         rs = dict(metadata=dict(name='tunnel-rs', ownerReferences=[owner]),

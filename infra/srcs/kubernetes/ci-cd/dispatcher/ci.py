@@ -209,15 +209,38 @@ def _validated_gitops_checkout(checkout):
     return revision, validate_cutover(checkout)
 
 
+def split_monitoring(plan, changed, apps):
+    """Keep known monitoring inputs in the archived plan, outside the service release."""
+    from detect_changes import K8S, load_rules, matches
+    rules = load_rules()
+    separate = {}
+    remaining = {}
+    for name in plan['ci']['validate_manifests']:
+        patterns = rules['manifests'][name]
+        files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], patterns))
+        allowed = {K8S + path for path in rules.get('gitops_separate_review', {}).get(name, [])}
+        if name in apps or not files or not set(files) <= allowed:
+            remaining[name] = files
+            continue
+        for path in files:
+            file = ROOT / path
+            if not file.is_file() or file.resolve() != file or not file.stat().st_size:
+                raise ValueError('Missing or invalid monitoring input: ' + path)
+        separate[name] = files
+    plan['gitops_separate_review'] = separate
+    if separate:
+        print('Separate monitoring review. Not deployed by service CD:', separate)
+    return remaining
+
+
 def gitops_plan(plan, checkout, carry=None):
     revision, apps = _validated_gitops_checkout(checkout)
     targets = plan['cd_candidates']
-    from detect_changes import K8S, load_rules, matches
+    from detect_changes import K8S
     import dag_bundle
     pending = set(carry['manifests']) if carry else set()
     if pending - {'airflow'}:
         raise ValueError('Review pending manifest targets before GitOps release')
-    rules = load_rules()['manifests']
     changed = set(plan['files']) - set(plan['ignored'])
     review = control_review(ROOT)
     review['changed'] = sorted(changed.intersection(CONTROL_FILES))
@@ -226,8 +249,7 @@ def gitops_plan(plan, checkout, carry=None):
         print('Separate Argo CD review:', review)
     validation = {}
     manual = []
-    for name in plan['ci']['validate_manifests']:
-        files = sorted(f for f in changed if f.startswith(K8S) and matches(f[len(K8S):], rules[name]))
+    for name, files in split_monitoring(plan, changed, apps).items():
         # Only the reviewed infrastructure files are independent of service CI.
         # A carried manifest or any other input must still pass the existing checks.
         if name == 'argocd' and files and set(files) <= set(CONTROL_FILES):

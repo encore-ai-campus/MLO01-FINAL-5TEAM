@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'dispatcher'))
 import success
 import discord_approval
+import deployment_policy
 
 CI_ROOT = Path('/var/lib/team5-published')
 PENDING = 'pending-cd.json'
@@ -39,6 +40,9 @@ def settings():
     values = {name: os.getenv(name) for name in SETTINGS}
     if os.getenv('CD_GITOPS_ENABLED') == 'true':
         values['CD_GITOPS_ENABLED'] = 'true'
+        values['cutover_targets'] = sorted(allowed_targets())
+        if 'CD_REDIS_LEGACY_SHA256' in os.environ:
+            values['CD_REDIS_LEGACY_SHA256'] = os.environ['CD_REDIS_LEGACY_SHA256']
         if 'CD_JOB_EVIDENCE' in os.environ:
             values['CD_JOB_EVIDENCE'] = os.environ['CD_JOB_EVIDENCE']
     return digest(values)
@@ -96,16 +100,41 @@ def expired(record, now):
     return not 0 <= now - record['created'] < TTL
 
 
+def allowed_targets():
+    return deployment_policy.gitops_targets(os.getenv('CD_STREAM_ENABLED') == 'true')
+
+
+def scope(images, manifests):
+    if os.getenv('CD_GITOPS_ENABLED') != 'true':
+        return images, manifests
+    allowed = allowed_targets()
+    # Only Airflow DAG changes enter image CD. Settings have their own review job.
+    return ({role: names & allowed for role, names in images.items() if names & allowed},
+            manifests & allowed & {'airflow'})
+
+
 def intents(candidate):
     images = {role: set(entry['targets']) for role, entry in candidate['images'].items()}
-    return images, set(candidate['manifests'])
+    return scope(images, set(candidate['manifests']))
+
+
+def eligible(candidate):
+    if ('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true'):
+        raise ValueError('CI and CD GitOps modes differ')
+    return any(intents(candidate))
 
 
 def required(record):
-    value = record.get('required', record['candidate'])
-    if value is record['candidate']:
-        return intents(value)
-    return {role: set(targets) for role, targets in value['images'].items()}, set(value['manifests'])
+    if 'required' not in record:
+        return intents(record['candidate'])
+    value = record['required']
+    images = {role: set(targets) for role, targets in value['images'].items()}
+    return scope(images, set(value['manifests']))
+
+
+def request(images, manifests, head):
+    return dict(images={role: sorted(names) for role, names in images.items()},
+                manifests=sorted(manifests), published={}, commit=head)
 
 
 def union(previous, incoming):
@@ -133,8 +162,10 @@ def make_record(candidate_text, source_build, now):
 
 
 def request_rebuild(path, out, record, head, now):
-    payload = dict(record['required'] if 'required' in record else union(record, record['candidate']),
-                   commit=head, published={})
+    images, manifests = required(record)
+    if not images and not manifests:
+        return 3
+    payload = request(images, manifests, head)
     for seed in (record['candidate'], record.get('seed')):
         if seed is not None and seed['commit'] == head:
             for role, entry in seed['images'].items():
@@ -164,10 +195,11 @@ def collect_missing(root, out, now):
     mounts = Path('/proc/self/mountinfo').read_text().splitlines()
     if not any(line.split()[4] == str(CI_ROOT) and 'ro' in line.split()[5].split(',') for line in mounts):
         raise ValueError('Missing read-only CI success volume')
-    excluded = {'spark'}
-    if os.getenv('CD_STREAM_ENABLED') != 'true':
-        excluded.update({'spark-nov-full', 'delta', 'redis-consumer', 'feedback-bronze-1216'})
+    allowed = allowed_targets()
+    excluded = deployment_policy.RULES.keys() - allowed
     payload = success.undeployed(CI_ROOT, root, revision(), excluded)
+    if any(name not in allowed for names in payload['images'].values() for name in names):
+        raise ValueError('Unexpected service in published ledger')
     if not payload['images'] and not payload['manifests']:
         return 3
     if dev() != payload['commit']:
@@ -195,6 +227,9 @@ def take(root, out, now):
             return request_rebuild(path, out, record, dev(), now)
         print('Pending CD needs review before another attempt.')
         return 3
+    if not any(required(record)):
+        print('Pending CD retained until service handover.')
+        return 3
     head = dev()
     if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
             or candidate['commit'] != head or not covers(candidate, record)
@@ -214,10 +249,25 @@ def take(root, out, now):
     return 0
 
 
+def carry_waiting(record, previous, now):
+    if 'waiting' in previous:
+        record['waiting'] = previous['waiting']
+    if (previous.get('state', 'waiting') == 'waiting' and not previous.get('rebuild_only')
+            and not expired(previous, now)
+            and all(record[key] == previous[key] for key in ('settings', 'candidate_hash', 'candidate_text'))):
+        record.update(created=previous['created'], attempts=previous['attempts'],
+                      plan_hash=previous['plan_hash'])
+        if 'approval' in previous:
+            record['approval'] = previous['approval']
+
+
 def register(root, out, now, source_build):
     path = root / PENDING
     record = make_record((out / 'candidate.json').read_bytes().decode(), source_build, now)
     candidate = record['candidate']
+    if not eligible(candidate):
+        print('CI receipts retained. No service eligible for automatic CD.')
+        return 3
     if path.exists():
         previous = read(path)
         validate(previous)
@@ -244,15 +294,7 @@ def register(root, out, now, source_build):
             previous['state'] = 'waiting'
             return request_rebuild(path, out, previous, head, now)
         record['required'] = combined
-        if 'waiting' in previous:
-            record['waiting'] = previous['waiting']
-        if (previous.get('state', 'waiting') == 'waiting' and not previous.get('rebuild_only')
-                and not expired(previous, now)
-                and all(record[key] == previous[key] for key in ('settings', 'candidate_hash', 'candidate_text'))):
-            record.update(created=previous['created'], attempts=previous['attempts'],
-                          plan_hash=previous['plan_hash'])
-            if 'approval' in previous:
-                record['approval'] = previous['approval']
+        carry_waiting(record, previous, now)
     else:
         atomic_write(path, record)
         head = dev()
@@ -306,10 +348,22 @@ def active(root, out, now, *, current=True):
     return record
 
 
-def begin(root, out, now, plan):
+def waiting_ticket(root, out, now, plan):
     record = active(root, out, now)
     if record.get('state', 'waiting') != 'waiting' or record['plan_hash'] != digest(plan):
         raise ValueError('Pending CD attempt or rollout plan changed')
+    return record
+
+
+def recovery_blocked(root, out, now, plan):
+    record = waiting_ticket(root, out, now, plan)
+    record.update(state='review', last_reason='recovery-blocked')
+    record.pop('approval', None)
+    atomic_write(root / PENDING, record)
+
+
+def begin(root, out, now, plan):
+    record = waiting_ticket(root, out, now, plan)
     record['state'] = 'applying'
     atomic_write(root / PENDING, record)
 
@@ -467,9 +521,11 @@ def save(root, out, now):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('take', 'register', 'prepare', 'verify', 'save',
+    parser.add_argument('action', choices=('eligible', 'take', 'register', 'prepare', 'verify', 'save',
                                           'approval', 'finish', 'rejected'))
     args = parser.parse_args()
+    if args.action == 'eligible':
+        return 0 if eligible(read(success.OUT / 'candidate.json')) else 3
     if os.getenv('CD_RECHECK_ENABLED') != 'true' or os.getenv('CD_APPLY_ENABLED') != 'true':
         raise ValueError('Scheduled CD recheck is disabled')
     success.require_mount()

@@ -8,6 +8,8 @@
 | GitOps main 이미지 갱신 | [test_gitops_main.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_main.py.md) |
 | GitOps main 전환 | [gitops-main.yaml](../../srcs/kubernetes/ci-cd/argocd/gitops-main.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/gitops-main.yaml.md) |
 | GitOps 저장소 연결과 앱별 전환 | [gitops_cutover.py](../../srcs/kubernetes/ci-cd/argocd/gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_cutover.py.md) |
+| 외부 실행 코드와 개발 소스 대조 | [runtime_code.py](../../srcs/kubernetes/ci-cd/argocd/runtime_code.py) | [입력과 동작](kubernetes/ci-cd/argocd/runtime_code.py.md) |
+| 외부 실행 코드 검사 회귀 테스트 | [test_runtime_code.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_runtime_code.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_runtime_code.py.md) |
 | GitOps 전환 검사 | [test_gitops_cutover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops_cutover.py.md) |
 | GitOps 배포 변경안 | [gitops.py](../../srcs/kubernetes/ci-cd/argocd/gitops.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops.py.md) |
 | GitOps 변경안 회귀 검사 | [test_gitops.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_gitops.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_gitops.py.md) |
@@ -29,6 +31,7 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| Redis 이미지 전환 비교 | [redis_transition.py](../../srcs/kubernetes/ci-cd/argocd/redis_transition.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_transition.py.md) |
 | ConfigMap 복구 전용 SSH 명령 제한 | [recovery_ssh.py](../../srcs/kubernetes/ci-cd/argocd/recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/argocd/recovery_ssh.py.md) |
 | 복구 SSH와 권한 회귀 검사 | [test_recovery_ssh.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_recovery_ssh.py.md) |
 | ConfigMap 복구 전용 접근 권한 | [recovery-access.yaml](../../srcs/kubernetes/ci-cd/argocd/recovery-access.yaml) | [입력과 동작](kubernetes/ci-cd/argocd/recovery-access.yaml.md) |
@@ -345,6 +348,7 @@
 | [kubernetes/ci-cd/dispatcher/checks.py](../../srcs/kubernetes/ci-cd/dispatcher/checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/checks.py.md) |
 | [kubernetes/ci-cd/dispatcher/ci.py](../../srcs/kubernetes/ci-cd/dispatcher/ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/ci.py.md) |
 | [kubernetes/ci-cd/dispatcher/data_checks.py](../../srcs/kubernetes/ci-cd/dispatcher/data_checks.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/data_checks.py.md) |
+| [kubernetes/ci-cd/dispatcher/data_gate.py](../../srcs/kubernetes/ci-cd/dispatcher/data_gate.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/data_gate.py.md) |
 | [kubernetes/ci-cd/dispatcher/detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/detect_changes.py.md) |
 | [kubernetes/ci-cd/dispatcher/batch-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/batch-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/batch-agent.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/plan-agent.yaml](../../srcs/kubernetes/ci-cd/dispatcher/plan-agent.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/plan-agent.yaml.md) |
@@ -357,6 +361,7 @@
 | [kubernetes/ci-cd/dispatcher/services.yaml](../../srcs/kubernetes/ci-cd/dispatcher/services.yaml) | [입력과 참조](kubernetes/ci-cd/dispatcher/services.yaml.md) |
 | [kubernetes/ci-cd/dispatcher/smoke.sh](../../srcs/kubernetes/ci-cd/dispatcher/smoke.sh) | [입력과 참조](kubernetes/ci-cd/dispatcher/smoke.sh.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_ci.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_ci.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_ci.py.md) |
+| [kubernetes/ci-cd/dispatcher/tests/test_data_gate.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_data_gate.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_data_gate.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_preflight.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_preflight.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_preflight.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_pinned_inputs.py.md) |
 | [kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py) | [입력과 참조](kubernetes/ci-cd/dispatcher/tests/test_detect_changes.py.md) |

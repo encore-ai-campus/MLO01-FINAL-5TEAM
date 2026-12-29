@@ -13,6 +13,7 @@ import tempfile
 
 import yaml
 
+import deployment_policy
 import discord_approval as approval
 
 
@@ -21,7 +22,6 @@ import discord_approval as approval
 CONFIG_TARGETS = frozenset({
     "frontend", "backend", "cloudflared", "cart-worker", "conversion-request-worker", "mlflow",
 })
-RECOVERY_REQUIRED = frozenset({"cloudflared", "mlflow"})
 
 
 def config_mode(app, promote):
@@ -29,6 +29,8 @@ def config_mode(app, promote):
         return "review"
     if app not in CONFIG_TARGETS:
         raise ValueError("service requires separate state protection")
+    if app not in deployment_policy.CUTOVER_APPS:
+        raise ValueError("GitOps handover incomplete: " + app)
     return "sync"
 
 
