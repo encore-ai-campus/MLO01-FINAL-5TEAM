@@ -14,12 +14,14 @@ import configmap_recovery
 import deployment_policy
 import discord_approval
 import external_refs
+import job_guard
 import operator_cd
 import pending_cd
 import dag_bundle
 import pinned_inputs
 import policy_checks
 import release
+import redis_handover
 import redis_transition
 import stream_guard
 import worker_drain
@@ -204,10 +206,15 @@ def stream(cd, app, revision, image, before=None):
     maps = cd.get('configmap', 'pipeline-config', 'redis-consumer-run', 'nov-full-20261212-run',
                   'delta-storage', '--ignore-not-found')['items']
     expected = image if app == 'redis-consumer' and before is not None else None
+    if app == 'redis-consumer':
+        redis_handover.running(cd, policy_checks.probe, expected)
     probe = policy_checks.stream_state(cd, app, name, containers[0], expected_image=expected)
     run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
+    jobs = job_guard.blocking(cd.get('jobs'), get=cd.get)
+    if jobs and before is None:
+        raise policy_checks.Deferred('protected Job before stream promotion')
     stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
-                       cd.get('jobs')['items'], probe, run, image, 'before' if before is None else 'after', before)
+                       jobs, probe, run, image, 'before' if before is None else 'after', before)
     return probe
 
 
@@ -312,6 +319,14 @@ def revert_commit(repo, base, failed):
                'commit-tree', tree, '-p', failed, '-m', f'[Rollback] Restore {base} after {failed}')
 
 
+def verify_recovered_stream(cd, app, folder):
+    if app in release.PENDING:
+        operator_cd.legacy_guard(cd, app)
+        cd.stream_proof(app, folder)
+        if app == 'redis-consumer':
+            redis_handover.running(cd, policy_checks.probe)
+
+
 def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml):
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
@@ -352,9 +367,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
                 ['git', 'show', base + ':apps/airflow/dags/' + n], cwd=repo).replace(b'\r\n', b'\n')).hexdigest()
                             for n in dag_bundle.NAMES})
         require(state == prior[app], 'recovery differs from original')
-        if app in release.PENDING:
-            operator_cd.legacy_guard(cd, app)
-            cd.stream_proof(app, folder)
+        verify_recovered_stream(cd, app, folder)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     require(head.split() == [rollback, 'refs/heads/main'], 'concurrent change during rollback')
     recheck_code()

@@ -11,12 +11,16 @@ from runtime_code import LEGACY_IMAGE as LEGACY, LEGACY_DIGEST as OBSERVED, MOUN
 
 APP = 'redis-consumer'
 CONFIG = MOUNTS[APP].config
-# Pin the two local add operations. Never accept arbitrary patches from the deployment repo.
-PATCH_SHA = '43dbfc3769351845e0e1d7a363f4379f216ef8924a890a2d3e1f771d4ff768ff'
+# Approved add operations for the original GitOps layout and the live mount order.
+# Keep the original digest so a rollback can still validate its exact overlay.
+PATCH_SLOTS = {
+    '43dbfc3769351845e0e1d7a363f4379f216ef8924a890a2d3e1f771d4ff768ff': 1,
+    '7a66b0edd3f1bfccdf175b7ee1436271da12bfcc9fe78cfa47c4fb8c51128516': 2,
+}
 
 
 def legacy_patch(entry):
-    return entry.parent.name == APP and digest(entry.read_bytes()) == PATCH_SHA
+    return entry.parent.name == APP and digest(entry.read_bytes()) in PATCH_SLOTS
 
 
 def prepare(directory, image):
@@ -27,9 +31,9 @@ def prepare(directory, image):
     doc = deployment(paths[1])
     pod, consumer = validate_consumer(doc)
     watcher = yaml.safe_load(paths[2].read_bytes())
-    side, = watcher['spec']['template']['spec']['containers']
-    require(side['image'] == consumer['image'], 'Redis watcher image mismatch')
-    spec = yaml.safe_load(entry.read_bytes())
+    validate_watcher(watcher, consumer['image'])
+    raw = entry.read_bytes()
+    spec = yaml.safe_load(raw)
     patches = spec.pop('patches', None)
     require(spec == dict(apiVersion='kustomize.config.k8s.io/v1beta1', kind='Kustomization',
                          resources=['deployment.yaml', 'recovery-watcher.yaml']), 'unexpected Redis resources')
@@ -40,13 +44,35 @@ def prepare(directory, image):
         require('patches' not in yaml.safe_load(entry.read_bytes()) and redis_mode(pod) == 'image',
                 'missing Redis transition overlay')
         return None
-    require(legacy_patch(entry), 'unreviewed Redis transition overlay')
+    slot = PATCH_SLOTS.get(digest(raw))
+    require(directory.name == APP and slot is not None, 'unreviewed Redis transition overlay')
     mount, volume = yaml.safe_load(patches[0]['patch'])
-    consumer['volumeMounts'].insert(1, mount['value'])
-    pod['volumes'].insert(1, volume['value'])
+    require(slot <= min(len(consumer['volumeMounts']), len(pod['volumes'])), 'missing Redis mount slot')
+    consumer['volumeMounts'].insert(slot, mount['value'])
+    pod['volumes'].insert(slot, volume['value'])
     # Structural comparison only. The CD guard independently checks the actual rollback bytes.
     check(doc, candidate, image, OBSERVED)
     return entry
+
+
+def validate_watcher(doc, image):
+    spec = doc['spec']
+    require(doc['kind'] == 'Deployment' and doc['metadata']['name'] == 'redis-recovery-watcher'
+            and spec['replicas'] == 1 and spec['strategy'] == {'type': 'Recreate'}
+            and not spec.get('paused'), 'unexpected Redis recovery fleet')
+    pod = spec['template']['spec']
+    side, = pod['containers']
+    require(side['name'] == 'watcher' and side['image'] == image, 'Redis watcher image mismatch')
+    check_mount('redis-recovery-watcher', pod)
+    require(not pod.get('initContainers') and not side.get('envFrom')
+            and not any(e['name'].startswith('PYTHON') for e in side.get('env', []))
+            and pod.get('automountServiceAccountToken') is False, 'unexpected watcher startup')
+    claim, = [v for v in pod['volumes'] if 'persistentVolumeClaim' in v]
+    require(claim['persistentVolumeClaim'] == dict(claimName='delta-state', readOnly=True)
+            and len(pod['volumes']) == len(side['volumeMounts']) == 2
+            and dict(name=claim['name'], mountPath='/state', readOnly=True) in side['volumeMounts'],
+            'expected read-only Redis recovery state')
+    return pod
 
 
 def validate_consumer(doc):

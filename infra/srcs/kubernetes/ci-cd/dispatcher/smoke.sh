@@ -13,9 +13,12 @@ fi
 run_python() {
     docker run --rm --network none --entrypoint python3 "$id" -B "$@"
 }
+case "$target" in
+    frontend|conversion-worker) sh "$(dirname "$0")/worker-image.sh" "$target" "$id" ;;
+esac
 # Verify the exact files that legacy streaming and day-close ConfigMaps can shadow.
 case "$target" in
-    redis-consumer) files='data06/redis_kafka.py data06/replay_policy.py' ;;
+    redis-consumer) files='data06/redis_kafka.py data06/replay_policy.py data06/stream.py data06/redis_recovery_ready.py' ;;
     spark) files='data06/refined.py data06/delta_memory.py data06/feature_history.py' ;;
     day-close) files='data06/online_features/daily_interest.py data09/run.py data09/boundary_coverage.py data09/boundary_evidence.py data09/boundary_publish.py data09/online_commit.py' ;;
     *) files='' ;;

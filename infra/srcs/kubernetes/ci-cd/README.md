@@ -374,12 +374,29 @@ live_inputs() {
       return ;;
   esac
   if [ "$app" = redis-consumer ]; then
-    kubectl -n default get deployment "${targets[@]}" -o json
+    jq -es 'if length != 4 or (.[0:3] | any(.metadata.continue // "" | length > 0))
+            then error("Incomplete Redis inventory")
+            else {kind:"List",items:[.[0].items[],.[1].items[],.[2].items[],.[3]]} end' \
+      <(kubectl -n default get deployment "${targets[@]}" -o json) \
+      <(kubectl -n default get rs,pod -l 'app in (redis-consumer,redis-recovery-watcher)' -o json) \
+      <(kubectl -n default get hpa -o json) \
+      <(kubectl -n default get pvc delta-state -o json)
     return
   fi
   dep=$(kubectl -n default get deployment "${targets[@]}" -o json) || return 1
   case "$app" in
-    cart-worker|conversion-request-worker|mlflow|spark-nov-full|delta)
+    mlflow)
+      jq -es 'if length != 5 or (.[2:] | any(.metadata.continue // "" | length > 0))
+              then error("Incomplete MLflow inventory")
+              else {kind:"List",items:[.[0],.[1],.[2].items[],.[3].items[],
+                    (.[4].items[] | select(.spec.scaleTargetRef.name=="mlflow"))]} end' \
+        <(printf '%s' "$dep") \
+        <(kubectl -n default get service mlflow -o json) \
+        <(kubectl -n default get rs,pod -l app=mlflow -o json) \
+        <(kubectl -n default get endpointslice -l kubernetes.io/service-name=mlflow -o json) \
+        <(kubectl -n default get hpa -o json)
+      return ;;
+    cart-worker|conversion-request-worker|spark-nov-full|delta)
       jq -s '{kind:"List",items:.}' <<<"$dep"
       return ;;
   esac
@@ -455,7 +472,7 @@ python -B "$(dirname "$tool")/runtime_code.py" < "$public_configmaps" > "$runtim
 기존 이미지의 `replay_policy.py`에는 새 `redis_kafka.py`가 사용하는 `redis_group_id`가 없다.
 ConfigMap만 새 코드로 교체하면 이 의존성이 누락된다. 반대로 이미지 태그만 변경하면 기존 마운트가 새 코드를 덮는다.
 
-1. [이미지 검사](dispatcher/smoke.sh)는 두 파일을 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
+1. [이미지 검사](dispatcher/smoke.sh)는 두 모듈과 stream.py, redis_recovery_ready.py를 체크아웃과 대조하고 일반·복구 그룹명을 검사한다.
 2. 기존 및 제안 GitOps 설정에서 각각 `apps/redis-consumer`를 렌더링한다. 제안은 컨슈머의 이미지와 코드 마운트·볼륨만 변경한다.
    다음 비교는 두 렌더링 결과 중 `redis-consumer` Deployment만 검사한다. 해시는 기존 마운트의 LF 기준 관측값이며
    이미지 주소는 CI에서 검증한 태그와 digest를 사용한다.
@@ -469,7 +486,12 @@ python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml propos
    기존 파일을 별도로 검토한 뒤에만 CD 환경에 `CD_REDIS_LEGACY_SHA256`을 지정한다. 미설정 또는 고정 해시와 불일치하면 중지한다.
    감시기 ConfigMap은 유지한다. 기존 그룹명 `<RUN_ID>-redis-group`, 토픽과 파티션을 유지하고,
    명시적 환경변수와 상속 설정 모두에 `DATA06_REDIS_GROUP_ID`가 없어야 한다.
-   배포 전후 소유자 3명과 파티션별 커밋 위치를 대조한다. 입력 변경·오프셋 후퇴·복구 중에는 진행하지 않는다.
+   배포 전후 소비자 3개와 파티션별 커밋 위치를 대조한다. 입력 변경·오프셋 후퇴·복구 중에는 진행하지 않는다.
+
+GitOps CD는 Kafka가 보고한 각 멤버의 접속 IP를 Ready 컨슈머의 `status.podIP` 또는 `status.hostIP`와 대조한다.
+세 파드와 세 주소가 일대일로 대응해야 한다. 같은 노드에 여러 컨슈머가 있다면 각각의 파드 IP로 구분할 수 있어야 한다.
+한 파드에 두 주소가 대응하거나, 노드 주소만으로 두 파드를 구분할 수 없거나, 외부 주소가 섞이면 중지한다.
+이 검사는 주소 대응을 확인한다. 최초 인수 증빙의 `owners`는 계속 파드 UID별로 기록한다.
 
 #### 최초 이미지 전환과 복구 (#338, 11-77-2)
 
@@ -477,10 +499,126 @@ python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml propos
   GitOps에서 기존 마운트를 검토된 한시적 Kustomize 패치로 옮긴 뒤 렌더링 결과가 기존과 같아야 한다.
 - 승인·잠금·복구 조건을 통과한 새 data06 digest로 컨슈머와 감시기 이미지를 함께 갱신한다.
   최초 변경에서만 패치를 함께 제거한다. 이후에는 컨슈머 코드 ConfigMap을 요구하지 않는다.
-  패치 변경은 `redis_transition.PATCH_SHA`의 검토가 필요하다. 해시는 kustomization.yaml 전체를 LF로 정규화한 값이다.
+  `redis_transition.PATCH_SLOTS`는 kustomization.yaml 전체를 LF로 정규화한 해시별로 코드 마운트와 볼륨의 삽입 위치를 고정한다.
+  엔코아에서 기존 순서(인덱스 1)와 운영 순서(인덱스 2)를 모두 지원한 뒤 GitOps 순서를 변경한다. 두 위치가 섞인 패치는 거부한다.
 - 교체 후 세 파드의 이미지와 `redis_kafka.py` 및 `replay_policy.py`를 CI 체크아웃과 비교한다.
   실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
   진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
+
+#### 중지된 Job의 배포 대기 기준 (#338, 11-106)
+
+재생·일 마감은 `pipeline`, Redis 복구는 `redis` 잠금으로 보호한다. 실행 인자에 `replay`가 있는 작업도 기존처럼 검사한다. 중지 기간이나 과거 실행 ID만으로 제외하지 않는다.
+
+| 관측된 상태 | 배포 판단 |
+|---|---|
+| 완료·실패한 Job 또는 해당 잠금 범위 밖인 Job | 기존처럼 대기 대상에서 제외 |
+| 중지 요청만 있거나 활성·준비·종료 중인 파드가 있음 | 변경 전에는 대기 후 재검사, 교체 후에는 검증 실패 |
+| 중지가 확인되고 연결된 작업 파드가 모두 종료됐으며 재개 차단 정책이 확인됨 | 이 Job으로 인한 대기만 해제 |
+| 생성만 제한하는 기존 정책, 감사 전용 바인딩, 정책 갱신 중 | 계속 대기 |
+| 조회 실패 또는 불완전한 목록 | 배포 중단 후 조회 권한과 증빙을 점검 |
+
+- `spec.suspend=true`와 컨트롤러의 `Suspended=True`가 모두 필요하다. Job UID와 이름을 파드의 소유자 참조 및 Job 라벨과 대조한다. 종료 중이거나 상태를 알 수 없는 관련 파드가 있으면 진행하지 않는다.
+- [배포 잠금 정책](argocd/release-lock.yaml)에서 두 Job 정책은 생성과 중지 해제, 보호 대상을 바꾸는 이름 접두사와 앱 라벨 변경을 제한한다. 해당 슬롯이 비면 정상 재개할 수 있다. Airflow 파드 생성 정책과 실행 중인 작업의 중지·상태 보고는 유지한다.
+- Jenkins는 해당 정책·바인딩을 이름으로 조회하고 승인된 정의, 정책 세대 및 형식 검사 결과와 대조한다. 일시 중지 예외에는 해당 객체의 조회와 기본 네임스페이스 파드 목록 읽기가 필요하다. Job 변경 권한은 필요하지 않다. 잠금 전, 잠금 획득 후, 스트리밍 교체 전후마다 다시 판단한다. 기존 잠금 소유자와 생성 거부 검사도 유지한다.
+- 실제 전환 때는 두 Job 정책과 바인딩을 별도로 검토한다. 사용 중인 `team5-release-lock` ConfigMap을 초기값으로 덮어쓰지 않는다. 코드 병합만으로 클러스터 정책이 바뀌지 않는다. 제어 파일 변경에 따른 `CD_ARGOCD_REVIEWED_SHA256` 검토도 필요하다. Job의 재개나 삭제는 배포기가 수행하지 않는다.
+
+#### Jenkins 배포 SSH의 잠금 조회 (#338, 11-108)
+
+일반 배포 키에는 서버에서 관리하는 `/opt/team5/gitops-ssh/dispatch.py`가 연결된다. 저장소의 [잠금 조회 코드](argocd/lock_reads.py)는 이 제한기의 `reads(q)`에만 연결한다. 기존 SSH 명령 해석, 네임스페이스 제한, 필터가 있는 파드 조회, 잠금 갱신, 쓰기 및 복구 검사는 그대로 유지한다. 별도 계정의 [웹 ConfigMap 복구](argocd/recovery_ssh.py)에는 적용하지 않는다.
+
+모든 요청은 [기존 배포 클라이언트](argocd/rollout.py)가 보내는 `kubectl -n default get … -o json` 형식을 사용한다. 아래 마지막 세 요청은 클러스터 범위 객체의 이름별 조회다. 정책 전체 목록이나 다른 이름, 단일 객체만 지정한 요청, 순서 변경, 추가 옵션은 허용하지 않는다.
+
+| 조회 조합 | 반환하는 정보 |
+|---|---|
+| `jobs` | 목록 종류와 리소스 버전, Job의 신원과 분류, 중지 요청, 상태 조건의 종류·값, active·ready·terminating 수. 실행 인자는 재생 여부로만 표시한다. |
+| `pods` | 목록 종류와 리소스 버전, 파드 신원과 소유자, Job 연결 라벨, 기존 앱·Operator 라벨, 종료 시각과 단계 |
+| `team5-release-lock` 정책과 바인딩 | 재생·일 마감 잠금 정의와 정책 세대, 형식 검사 결과 |
+| `team5-release-lock-redis` 정책과 바인딩 | Redis 복구 잠금의 같은 정보 |
+| 위 두 쌍을 순서대로 조회 | 두 잠금에 모두 해당하는 Job의 재개 차단 증빙 |
+
+각 쌍은 `validatingadmissionpolicy/<이름>`, `validatingadmissionpolicybinding/<이름>` 순서다. 정책과 바인딩은 [배포 전 검사](argocd/job_guard.py)가 제한 조건 변경을 감지할 수 있도록 전체 `spec`을 비교한다. 주석, 환경변수, 원래 명령행, 컨트롤러 메시지와 정책 경고 원문은 반환하지 않는다. 불완전한 목록, 조회 실패, 정책 누락·중복은 배포를 허용하지 않는다. 생성만 막는 정책에서는 관련 중지 Job이 계속 대기한다.
+
+**로컬 검토 사본 준비**
+
+서버 제한기 원본은 이 저장소에 포함하지 않는다. 검토자가 별도로 확보한 신뢰할 수 있는 사본과 새 출력 경로를 모두 저장소 밖에 둔다. 저장소 루트에서 다음 명령으로 로컬 검토용 파일만 만든다.
+
+```bash
+python3 -B infra/srcs/kubernetes/ci-cd/argocd/prepare_lock_reads.py \
+  "$REVIEW_DIR/dispatch.py" "$REVIEW_DIR/dispatch.review.py"
+```
+
+[사본 생성기](argocd/prepare_lock_reads.py)는 11-107에서 확인한 원본의 LF 기준 SHA-256 앞 12자리와 기존 조회 분기를 점검한다. 이 값은 버전 차이를 찾는 용도다. 원본 출처와 전체 변경 내역은 따로 검토한다. 원본이 다르면 해당 버전을 다시 확인한다. 출력 파일이 있으면 덮어쓰지 않는다. 원본이나 사본을 Git, Jenkins 산출물, 로그에 포함하지 않는다.
+
+병합이나 사본 생성으로 운영 제한기가 바뀌지 않는다. 실제 반영은 별도 승인 후 기존 제한기를 보존한 상태에서 진행한다. 두 Job 정책과 바인딩, 제어 파일 검토 해시, 배포 키로 반환되는 필드를 확인한다. 복구 시 기존 제한기를 복원하고 재개 보호가 증명되지 않는 Job은 계속 대기시킨다. 이 과정에서 잠금 ConfigMap을 초기화하거나 Job을 재개하지 않는다.
+
+#### Redis 최초 인수와 실행 파일 보존 (#338, 11-103)
+
+첫 동기화 범위는 기존 두 Deployment의 인수다. `38d0e69`와 코드 마운트, 컨슈머 3개와 감시기 1개, 초기화 이미지, `delta-state` PVC를 유지한다. 컨슈머 코드를 이미지로 옮기는 승격은 이 단계와 분리한다. 운영에서 수집하는 원본은 보호된 환경에서만 다루고 명령 출력, 파드 정보, 실행 ID, 잠금 소유자와 오프셋을 Git 또는 채팅에 올리지 않는다.
+
+**1. 검토용 기준 수집**
+
+검토한 main의 전체 SHA와 위의 Bash 함수를 사용한다. 입력 파일은 읽기 권한을 제한한 임시 경로를 사용한다. 다음 예시는 조회와 로컬 비교만 수행한다. `redis_handover.py`는 공개 ConfigMap 네 개를 받아 키 값 원문 대신 UID와 해시를 출력한다. 실행 환경에서는 `envFrom`보다 명시적 설정의 우선순위가 높으므로 실행 ID를 두 ConfigMap 사이에 복사하지 않는다.
+
+```bash
+redis_inputs() {
+  kubectl -n default get configmap redis-consumer-run nov-full-20261212-run \
+    nov-full-redis-writes-e8a80e59a2 redis-saved-restart-211-3c0737ca8f39 -o json |
+    python -B "$(dirname "$tool")/redis_handover.py"
+}
+redis_review() {
+  python -B "$tool" "$1" --app redis-consumer --revision "$reviewed_sha" \
+    --live <(live_inputs redis-consumer) --rendered <(rendered redis-consumer) \
+    --redis-inputs <(redis_inputs) "${@:2}"
+}
+redis_review redis-baseline
+```
+
+기존 `compare`도 두 Deployment와 외부 파일 해시를 확인한다. `redis-baseline`은 두 불변 코드 ConfigMap, 실행 설정, 컨테이너·초기화 이미지 digest, Ready 상태와 소유 Deployment·ReplicaSet, 복구 감시기의 읽기 전용 볼륨 및 PVC를 함께 확인한다. `mode=review-only`는 승인·배포 성공 기록이 아니다. 대상 SHA나 파드가 바뀌면 기준을 다시 수집한다.
+
+**2. 최초 동기화 전후 증빙**
+
+동일 작업이 잠금을 확보한 상태에서 별도 수집한 `$proof` JSON을 검토한다. 전환 전 `before`, 전환 후 `after` 객체에 각각 다음 필드를 기록한다. 실제 관측 결과가 없으면 진행하지 않는다. `redis-preflight`는 Job 목록, 잠금 소유권 및 전달받은 증빙을 대조한다. 이 명령은 잠금이나 승인 획득, Kafka 조회와 배포를 직접 실행하지 않는다.
+
+| 필드 | 확인 방법 |
+|---|---|
+| `snapshot`, `application_uid`, `owner` | 그 시점의 `redis-baseline` 원문, Argo CD 앱 UID, pipeline·redis·airflow 잠금의 동일 작업 소유자 |
+| `files` | 파드 UID별 파일명과 LF 정규화 SHA-256. 각 컨슈머는 stream.py, redis_kafka.py, replay_policy.py, 감시기는 verify-saved-restart.py, partitioned_restart.py, redis_recovery_ready.py를 확인한다. `stream_probe.py`의 files 모드는 파일을 읽기만 한다. 기대 해시를 관측값으로 복사하지 않는다. |
+| `group`, `topic`, `group_stable` | 실제 Kafka 그룹과 토픽 이름의 UTF-8 SHA-256, STABLE 확인. 기존 실행 ID와 `-redis-group`을 결합한 그룹 및 명시한 REFINED_TOPIC과 대조한다. |
+| `partition_count`, `owners`, `positions` | 브로커의 전체 파티션 수, 컨슈머 파드 UID별 파티션 번호 문자열 배열, 파티션 번호 문자열별 정수 커밋 위치. 진행 중인 재할당·누락·중복 및 최초 인수 중 담당 파드나 커밋 위치 변경을 허용하지 않는다. |
+| `admission_verified`, `caught_up`, `replay_idle`, `recovery_idle`, `tasks_idle`, `training_idle` | 실행 차단 정책, 지연 해소, 재생·복구 Job과 Airflow·학습 유휴를 확인한 불리언. 중지된 관련 Job은 아래 재개 차단 증빙을 함께 확인한다. |
+| `image_available`, `state_verified` | 기존 digest 재기동 가능성과 Redis 상태·복구 원본 보존을 확인한 불리언 |
+
+기존 관리 절차에서 독립적으로 검토한 `CD_REDIS_LEGACY_SHA256`과 `CD_STREAM_RUN_ID`가 필요하다. 확인되지 않은 실제 값은 등록하지 않는다. 증빙 파일은 위 필드를 직접 검토한 결과다. 작업 종료, 재시작, 잠금 변경 또는 근거 만료 시 다시 수집한다.
+
+관련 Job이 중지된 경우에만 `--redis-resume-guard`에 두 목록을 전달한다. 목록은 별도 파일로 저장하지 않는다. 보호 대상이 없을 때는 이 인자를 생략할 수 있다. 재개 차단 증빙은 실행 ID, 기존 잠금 및 소비 위치 검사를 대체하지 않는다.
+
+```bash
+# 관련 Job이 중지 상태인 경우에만 아래 읽기 전용 증빙을 같은 잠금 구간에서 수집한다.
+redis_resume_guard() {
+  jq -es 'if length != 2 then error("Incomplete resume evidence") else
+    {policies: .[0], pods: (.[1] | .items |= map({kind, metadata: (.metadata |
+      {namespace, ownerReferences, labels, deletionTimestamp}), status: {phase: .status.phase}}))} end' \
+    <(kubectl get validatingadmissionpolicy/team5-release-lock \
+        validatingadmissionpolicybinding/team5-release-lock \
+        validatingadmissionpolicy/team5-release-lock-redis \
+        validatingadmissionpolicybinding/team5-release-lock-redis -o json) \
+    <(kubectl -n default get pods -o json)
+}
+redis_guard() {
+  apps | redis_review "$1" --redis-jobs <(kubectl -n default get jobs -o json) \
+    --redis-lock <(kubectl -n default get configmap team5-release-lock -o json) \
+    --redis-evidence "$proof" "${@:2}"
+}
+redis_guard redis-preflight --redis-resume-guard <(redis_resume_guard)
+# 별도 승인한 최초 수동 동기화 이후, after 증빙까지 확보했을 때만 패치를 검토한다.
+redis_guard enable --repo <(repo_status) --redis-resume-guard <(redis_resume_guard)
+```
+
+`enable`은 동일한 두 시점의 기록과 검토한 main의 성공 이력, Synced / Healthy, 자동 동기화 OFF를 확인하고 검토용 패치만 출력한다. 최초 인수 중 실패하면 기존 실행본과 외부 ConfigMap을 보존하고 수동 검토한다. Kafka 오프셋 초기화, 그룹 변경과 Redis 데이터 복원은 수행하지 않는다.
+
+**3. 이후 새 이미지 승격**
+
+`CD_STREAM_ENABLED`와 실제 적용, Discord 승인, 기존 잠금과 `CD_RECOVERY_PAIRS` 조건은 그대로 적용한다. 이전 GitOps 기준으로 만든 후보는 현재 main에서 재검증한다. data06의 공용 대상 replay도 함께 검토한다. 컨슈머의 기존 코드 마운트만 제거하고 감시기 파일과 PVC는 유지한다. Jenkins는 CI에서 이미지 내 네 파일을 대조하고 GitOps 교체 전후와 복구 후에는 실행 중인 두 역할의 파일을 확인한다. 기존 이미지의 진입 파일과 정책은 `38d0e69` 소스 기준이고 redis_kafka.py는 운영 승인 해시가 필요하다. 호환성이 입증되지 않거나 그룹·소비 위치가 달라지면 기존 자동 복구 차단 정책을 유지한다.
 
 ### 재생기·일 배치 전환 입력 확인 (#338, 11-73)
 
@@ -528,9 +666,44 @@ done
 실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
 이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
 
+### MLflow 첫 동기화와 복구 기준 (#338, 11-102)
+
+`mlflow-v1`을 같은 digest로 고정해도 Deployment 템플릿이 바뀐다. 단일 파드의 Recreate 교체 중에는 추적 요청이 실패할 수 있다. 첫 인수와 다른 CI 이미지 승격은 분리한다. 수동 동기화와 자동화 전환에는 각각 별도 승인이 필요하다.
+
+앞서 정의한 Bash 함수와 검토한 GitOps main 전체 SHA를 사용한다. 입력은 기본 네임스페이스의 Deployment, Service, 소유 ReplicaSet과 Pod, 해당 Service의 EndpointSlice 및 이를 대상으로 하는 HPA다. 페이지 누락이나 읽기 오류가 있으면 중단한다. 원본 목록은 파이프로만 전달한다. 이 도구는 Git 원격, 클러스터, DB 또는 아티팩트 저장소를 직접 조회하거나 변경하지 않는다.
+
+```bash
+python -B "$tool" mlflow-baseline --app mlflow --revision "$reviewed_sha" \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow)
+apps | python -B "$tool" mlflow-preflight --app mlflow --revision "$reviewed_sha" \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow) --mlflow-evidence "$proof"
+```
+
+- `mlflow-baseline`은 검토용 JSON만 출력한다. 태그가 같고 파드의 실제 digest도 일치하는 경우에만 선언에 digest를 추가하는 차이를 허용한다. 일반 `compare`와 `enable`은 고정되지 않은 선언을 계속 차단한다. 출력에는 전체 원본이나 비밀값이 없다. 검토한 GitOps 커밋·렌더링 해시와 이미지, Deployment·Service·Pod·컨테이너 식별자를 함께 보관한다.
+- `$proof`는 별도 보관하는 JSON이다. `before.snapshot`에 직전 검사 출력을 넣는다. `before`의 나머지 항목은 아래 표의 관측 근거로 채운다. 작업자 확인 내용을 검증하는 도구이므로 근거 없이 참으로 채우지 않는다. 코드가 잠금을 잡거나 검사 결과를 발급하지 않는다. main, UID, 작업 상태가 바뀌거나 잠금이 풀리면 다시 수집한다.
+
+| 항목 | 확인 근거 |
+|---|---|
+| `locks_held`, `writes_paused` | 같은 작업이 mlflow·airflow 잠금을 보유하고 외부 실험 기록 유입도 중단됨 |
+| `tracking_idle`, `tasks_idle`, `training_idle` | MLflow 전체 실험에서 RUNNING·SCHEDULED 없음, Airflow 태스크와 학습 유휴 |
+| `store`, `secret_refs_verified`, `image_available` | /health 및 실험 조회, 필수 Secret 키 참조, 대상 노드에서 복구 digest를 사용할 수 있음 |
+| `experiment_sha256`, `artifact_sha256` | 기존 실험의 고정 메타데이터와 해당 실험의 같은 아티팩트 바이트를 각각 읽은 SHA-256 소문자 64자리 |
+
+- 해시 외 항목은 검증된 불리언만 허용한다. 전환 직전 Argo CD 저장소 연결과 해당 앱의 정상 상태, 같은 main SHA, 자동 동기화 OFF를 다시 확인한다. `mlflow-preflight` 통과 후 승인된 수동 동기화는 MLflow 하나만 대상으로 한다. 사전 검사 결과 자체로 동기화되지 않는다.
+- 교체 뒤 같은 방법으로 `after`를 채운다. 새 `snapshot`의 이미지 선언 일치, 새 파드와 컨테이너, 이전과 같은 실험·아티팩트 해시, Service의 Ready 엔드포인트, 해당 커밋에 대한 Synced / Healthy와 성공 이력이 필요하다. 아래 명령은 검토용 패치만 출력한다.
+
+```bash
+apps | python -B "$tool" enable --app mlflow --revision "$reviewed_sha" --repo <(repo_status) \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow) --mlflow-evidence "$proof"
+```
+
+첫 동기화 실패 시 자동화를 끈 채 잠금과 쓰기 중지를 유지한다. 이전 이력이 없으면 검토한 최초 GitOps 커밋의 매니페스트와 기존 실행 digest를 사용해 수동 복구를 승인받는다. 태그만 있는 과거 ReplicaSet을 무조건 재사용하지 않는다. 기존 DB·아티팩트는 보존하고 재검증 전까지 후속 배포를 중단한다. 최초 고정은 Jenkins 게시 성공으로 기록하지 않는다.
+
+추후 실제 이미지 변경은 일반 승인·잠금 외에 `CD_RECOVERY_PAIRS`의 `mlflow`에 승인 대상의 전체 개발 SHA와 변경 전 GitOps main 전체 SHA가 순서대로 필요하다. 두 버전의 DB·저장소 호환성과 이전 이미지 가용성을 확인하고 승인받은 조합만 사용한다. 실패 후 유휴 상태를 읽을 수 없거나 main이 다른 커밋으로 이동하면 자동 복구도 중단되므로 잠금을 유지하고 수동 복구로 넘긴다.
+
 ### Airflow와 작업 서비스 전환 순서
 
-- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.
+- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다. MLflow 최초 인수의 동일 digest 고정만 위의 전용 사전 검사 절차를 따른다.
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
 - #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.

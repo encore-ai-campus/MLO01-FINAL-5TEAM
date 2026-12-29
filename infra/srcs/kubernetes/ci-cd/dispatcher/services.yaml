@@ -4,6 +4,8 @@ pipelines:
   frontend:
     exclude: [web/cartsite/ruff.toml, web/store/ruff.toml]
     image: web
+    # Recheck both packaged workers when their shared pre-publication check changes.
+    shared: &worker_image_check [infra/srcs/kubernetes/ci-cd/dispatcher/worker-image.sh]
     targets: [frontend, cart-worker]
     sources:
       - web/Dockerfile
@@ -54,6 +56,7 @@ pipelines:
 
   conversion-worker:
     image: conversion-worker
+    shared: *worker_image_check
     targets: [conversion-request-worker]
     sources:
       - web/recommendation_api/conversion_request_worker.py

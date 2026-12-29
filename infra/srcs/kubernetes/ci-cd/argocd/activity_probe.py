@@ -62,13 +62,18 @@ def clock(client):
 
 def tracking_idle():
     page = json.loads(request(5000, '/api/2.0/mlflow/experiments/search', {'max_results': 1000}))
-    ids = [row['experiment_id'] for row in page['experiments']]
-    if not ids or page.get('next_page_token'):
+    if not isinstance(page, dict) or not isinstance(page.get('experiments'), list):
+        raise ValueError('invalid experiment response')
+    ids = [row.get('experiment_id') for row in page['experiments'] if isinstance(row, dict)]
+    if (not ids or len(ids) != len(page['experiments']) or page.get('next_page_token', '') != ''
+            or not all(isinstance(i, str) and i.strip() for i in ids) or len(set(ids)) != len(ids)):
         raise ValueError('incomplete experiment list')
     for state in ('RUNNING', 'SCHEDULED'):
         result = json.loads(request(5000, '/api/2.0/mlflow/runs/search', {
             'experiment_ids': ids, 'filter': "attributes.status = '" + state + "'", 'max_results': 1}))
-        if not isinstance(result, dict) or set(result) - {'runs', 'next_page_token'}:
+        if (not isinstance(result, dict) or set(result) - {'runs', 'next_page_token'}
+                or not isinstance(result.get('runs', []), list)
+                or not isinstance(result.get('next_page_token', ''), str)):
             raise ValueError('invalid tracking status')
         if result.get('runs') or result.get('next_page_token'):
             return False

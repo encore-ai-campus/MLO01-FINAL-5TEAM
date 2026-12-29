@@ -11,6 +11,7 @@ import yaml
 
 import deployment_policy as policy
 import discord_approval
+import job_guard
 import operator_cd
 import release
 import release_lock
@@ -225,6 +226,25 @@ def redis_pair(spec, current, expected_image):
     return image, pair
 
 
+def redis_owner_ips_match(pods, owners):
+    """Kafka may see a pod IP or its node IP after source NAT. Require a one-to-one match."""
+    pod_ips, matched = set(), set()
+    for pod in pods:
+        status = pod['status']
+        ip = status.get('podIP')
+        if not ip or ip in pod_ips:
+            return False
+        pod_ips.add(ip)
+        addresses = {ip}
+        if status.get('hostIP'):
+            addresses.add(status['hostIP'])
+        matches = addresses.intersection(owners)
+        if len(matches) != 1:
+            return False
+        matched.update(matches)
+    return len(matched) == len(pods) == len(owners)
+
+
 def stream_state(cd, name, deployment, container, *, expected_image=None):
     if name == 'delta' and os.getenv('CD_GITOPS_ENABLED') == 'true':
         pod = cd.get('deployment', deployment)['spec']['template']['spec']
@@ -248,13 +268,11 @@ def stream_state(cd, name, deployment, container, *, expected_image=None):
     pods = release.non_evicted_pods(cd.get('pods', '-l', 'app=redis-consumer')['items'])
     if len(pods) != 3:
         raise ValueError('unexpected Redis pod count')
-    hosts = set()
     digests = set()
     for index, pod in enumerate(pods):
         meta, status = pod['metadata'], pod['status']
         if meta.get('deletionTimestamp') or not release.pod_ready(pod):
             raise ValueError('Redis pod not ready')
-        hosts.add(status['podIP'])
         current = probe(cd, name, deployment, container, 'member' if index else 'group',
                         script='stream_probe.py', pod=meta['name'])
         digests.add(redis_pair(pod['spec'], current, expected_image))
@@ -268,7 +286,7 @@ def stream_state(cd, name, deployment, container, *, expected_image=None):
         raise ValueError('Redis runtime or group identity mismatch')
     owners = state.pop('owners')
     assigned = [part for parts in owners.values() for part in parts]
-    if (len(hosts) != 3 or set(owners) != hosts or not all(owners.values())
+    if (not redis_owner_ips_match(pods, owners) or not all(owners.values())
             or sorted(assigned) != sorted(state['positions'])):
         raise ValueError('Redis partition ownership incomplete or duplicated')
     # Assignment may move to new pods. Compare group identity and offsets across releases.
@@ -295,10 +313,8 @@ def streaming(cd, name):
 
 def lock_activity(cd, scope):
     if scope in ('pipeline', 'redis'):
-        jobs = cd.get('jobs')['items']
-        if not isinstance(jobs, list):
-            raise ValueError('invalid job list')
-        return {scope + '_idle': not stream_guard.active(jobs, scope)}
+        jobs = job_guard.blocking(cd.get('jobs'), scope, get=cd.get)
+        return {scope + '_idle': not jobs}
     if scope != 'airflow':
         return {}
     tasks = cd.get('pods', '-l', 'app=airflow-task')['items']

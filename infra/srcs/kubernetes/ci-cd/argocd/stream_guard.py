@@ -6,6 +6,7 @@ import sys
 
 import yaml
 
+import job_guard
 from stream_probe import fingerprint
 
 
@@ -15,22 +16,14 @@ def require(ok, reason):
 
 
 def active(jobs, scope=None):
-    if scope not in (None, 'pipeline', 'redis'):
-        raise ValueError('unexpected job scope')
-    for job in jobs:
-        meta = job['metadata']
-        template = job['spec']['template']
-        names = (meta['name'], meta.get('generateName', ''), meta.get('labels', {}).get('app', ''),
-                 template.get('metadata', {}).get('labels', {}).get('app', ''))
-        pipeline = scope != 'redis' and (
-            any(n.startswith(('event-replay', 'replay', 'day-close')) for n in names)
-            or any('replay' in arg for c in template['spec']['containers']
-                   for arg in c.get('command', []) + c.get('args', [])))
-        redis = scope != 'pipeline' and any(n.startswith(('redis-db0', 'redis-recovery')) for n in names)
-        if (pipeline or redis) and not any(c['type'] in ('Complete', 'Failed') and c['status'] == 'True'
-                                          for c in job.get('status', {}).get('conditions', [])):
-            return True
-    return False
+    # Raw lists never constitute evidence that a paused Job cannot resume.
+    return any(job_guard.pending(jobs, scope))
+
+
+def read_guard(*args):
+    # The legacy release shell runs this module as a script, outside the rollout process.
+    from rollout import get
+    return get(*args)
 
 
 def resolved(container, maps):
@@ -188,7 +181,8 @@ def main(workdir, app, deployment, phase):
     probe = load('probe')
     baseline = app + '.baseline'
     image = load('stream-plan')['applications'][app]['images'][app]
-    check(app, desired, load('live'), maps, load('jobs')['items'], probe, run, image, phase,
+    jobs = job_guard.blocking(load('jobs'), get=read_guard if os.getenv('CD_RECORD') else None)
+    check(app, desired, load('live'), maps, jobs, probe, run, image, phase,
           None if phase == 'before' else load(baseline))
     if phase == 'before':
         if app != 'feedback-bronze-1216':

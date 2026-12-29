@@ -10,10 +10,13 @@ import sys
 import yaml
 
 import external_refs
+import mlflow_handover
 import policy_checks
+import redis_handover
 import release
 import runtime_code
 import web_policy
+import worker_drain
 
 
 def repository():
@@ -230,8 +233,10 @@ def active_digest(pod, container, owners):
 
 def runtime_images(name, live, rendered):
     # Separate evidence about running containers from the immutable deployment gate.
-    if name not in ('cart-worker', 'mlflow') or live.get('kind') != 'List' or live.get('metadata', {}).get('continue'):
-        raise ValueError('Expected a complete cart-worker or mlflow inventory')
+    if ((name not in worker_drain.WORKERS and name != 'mlflow') or live.get('kind') != 'List'
+            or live.get('metadata', {}).get('continue')):
+        raise ValueError('Expected a complete worker or mlflow inventory')
+    container = worker_drain.WORKERS.get(name, name)
     items = live['items']
     if any(i['metadata'].get('namespace', 'default') != 'default' for i in items):
         raise ValueError('Unexpected namespace')
@@ -247,12 +252,14 @@ def runtime_images(name, live, rendered):
     count = dep['spec'].get('replicas', 1)
     if not count or len(active) != count or len({p['metadata']['uid'] for p in active}) != count:
         raise ValueError('Incomplete or ambiguous active Pod set')
-    refs = [next((c['image'] for c in obj['spec']['template']['spec']['containers'] if c['name'] == name), '')
-            for obj in (dep, target)]
+    refs = []
+    for obj in (dep, target):
+        entry, = [c for c in obj['spec']['template']['spec']['containers'] if c['name'] == container]
+        refs.append(entry.get('image', ''))
     digest = re.fullmatch(r'[^@\s]+@(sha256:[a-f0-9]{64})', refs[1])
     if not digest or not refs[0]:
         raise ValueError('Expected container and pinned GitOps image')
-    actual = {active_digest(p, name, owners) for p in active}
+    actual = {active_digest(p, container, owners) for p in active}
     return dict(active=len(active), terminating=len(pods) - len(active), runtime_match=actual == {digest[1]},
                 declaration_match=refs[0] == refs[1])
 
@@ -294,6 +301,56 @@ def worker_container_issues(dep, x, y, issues):
             issues.add(label + '.' + field)
 
 
+def worker_issues(dep, live, desired, issues):
+    for doc in (live, desired):
+        try:
+            worker_drain.check_spec(doc['spec'])
+        except RuntimeError:
+            issues.add(dep + '.worker-strategy')
+    old, new = [doc['spec']['template']['spec'] for doc in (live, desired)]
+    for field in ('affinity', 'automountServiceAccountToken', 'imagePullSecrets'):
+        if old.get(field) != new.get(field):
+            issues.add(dep + '.' + field)
+    if live['spec'].get('selector') != desired['spec'].get('selector'):
+        issues.add(dep + '.selector')
+    grace = new.get('terminationGracePeriodSeconds', 30)
+    if type(grace) is not int or grace < 90:
+        issues.add(dep + '.unsafe-grace')
+    if old.get('terminationGracePeriodSeconds', 30) != grace:
+        issues.add(dep + '.terminationGracePeriodSeconds')
+
+
+def worker_image(name, rendered, *, legacy=False):
+    dep = resources(rendered)['Deployment', name]
+    container, = dep['spec']['template']['spec']['containers']
+    role = 'web' if name == 'cart-worker' else 'conversion-worker'
+    tag = role + '-sha-[0-9a-f]{7}'
+    if legacy:
+        initial = 'web-v1' if name == 'cart-worker' else 'conversion-worker-258-13c31b88f54f'
+        tag = '(?:' + tag + '|' + initial + ')'
+    if (container['name'] != worker_drain.WORKERS[name] or not re.fullmatch(
+            re.escape(release.images.REPO) + ':' + tag + '@sha256:[a-f0-9]{64}', container['image'])):
+        raise ValueError('Expected a pinned worker image for the selected application')
+    return container['image']
+
+
+def worker_ready(name, live, rendered, revision, proof):
+    worker_image(name, rendered)
+    evidence = runtime_images(name, live, rendered)
+    if (evidence['active'] != 1 or evidence['terminating'] or not evidence['runtime_match']
+            or not evidence['declaration_match']):
+        raise ValueError('Verify the single active worker digest and declaration')
+    active, = release.non_evicted_pods(i for i in live['items'] if i['kind'] == 'Pod')
+    identity = worker_drain.identity(active, worker_drain.WORKERS[name])
+    if (not all(identity.values()) or proof.get('pod') != identity or proof.get('app') != name
+            or not revision or proof.get('revision') != revision):
+        raise ValueError('Worker evidence does not match the active container and GitOps revision')
+    activity = proof.get('activity', {})
+    required = set(policy_checks.policy.RULES[name].required) - {'single_worker'}
+    if not all(activity.get(key) is True for key in required):
+        raise ValueError('Worker drain support or service health not confirmed')
+
+
 def workload_issues(name, before, after):
     issues = set()
     for dep, required in release.WORKLOADS[name]:
@@ -303,6 +360,8 @@ def workload_issues(name, before, after):
             continue
         live, desired = before[key], after[key]
         replica_issues(dep, live, desired, issues)
+        if dep in worker_drain.WORKERS:
+            worker_issues(dep, live, desired, issues)
         old, new = [d['spec']['template']['spec'] for d in (live, desired)]
         pod_spec_issues(dep, old, new, issues)
         for section in ('initContainers', 'containers'):
@@ -638,11 +697,15 @@ def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
     if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
         raise ValueError('Expected one complete live resource list')
+    rendered = list(rendered)
     before, after = resources(live['items']), resources(rendered)
     if name in release.TEMPLATES:
         return template_issues(name, before, after)
     if name in WORKER_APPS:
-        return workload_issues(name, before, after)
+        issues = workload_issues(name, before, after)
+        if name == 'mlflow':
+            issues.extend(mlflow_handover.issues(live['items'], rendered))
+        return sorted(issues)
     maps = [{k: v.get('data', {}) for (kind, k), v in group.items() if kind == 'ConfigMap'}
             for group in (before, after)]
     current, desired = maps
@@ -724,6 +787,11 @@ def require_match(args, parser):
     live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
     rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
     issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.action == 'enable' and args.app in worker_drain.WORKERS:
+        if not args.worker_evidence:
+            raise ValueError('Supply --worker-evidence for worker activation')
+        proof = json.loads(args.worker_evidence.read_bytes(), object_pairs_hook=release.unique)
+        worker_ready(args.app, live, rendered, args.revision, proof)
     if not issues and args.app in runtime_code.APPS:
         check_runtime_inputs(args, live, rendered)
     if not issues and args.app in external_refs.JOBS:
@@ -745,13 +813,128 @@ def audit_targets(targets, apps):
     return
 
 
+def inspect_mlflow(args, parser):
+    if args.app != 'mlflow' or not args.live or not args.rendered:
+        parser.error('Supply --app mlflow, --live, --rendered and --revision')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    differences = compare('mlflow', live, rendered)
+    runtime = runtime_images('mlflow', live, rendered)
+    return mlflow_handover.snapshot(live, rendered, args.revision, differences, runtime)
+
+
+def mlflow_proof(args):
+    if not args.mlflow_evidence:
+        raise ValueError('Supply --mlflow-evidence for MLflow cutover')
+    return json.loads(args.mlflow_evidence.read_bytes(), object_pairs_hook=release.unique)
+
+
+def manual_app(app, revision, name):
+    target = registrations()[name]
+    manual = deepcopy(target['spec'])
+    del manual['syncPolicy']['automated']
+    status = app['status']
+    sync = status['sync']
+    if (app['spec'] != manual or sync.get('revision') != revision
+            or sync.get('comparedTo', {}).get('source') != manual['source']
+            or sync.get('status') not in ('Synced', 'OutOfSync')
+            or status.get('health', {}).get('status') != 'Healthy' or status.get('conditions')
+            or set(blockers(app, target)) - {'not-clean'}
+            or status.get('operationState', {}).get('phase') not in (None, 'Succeeded')):
+        raise ValueError('Review the manual Application and exact main revision')
+
+
+def review_mlflow(args, parser):
+    current = inspect_mlflow(args, parser)
+    if args.action == 'mlflow-preflight':
+        apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+        manual_app(apps['mlflow'], current['revision'], 'mlflow')
+        mlflow_handover.proof_for(current, mlflow_proof(args)['before'])
+        print('MLflow offline checks passed; no sync requested')
+        return
+    print(json.dumps(current, sort_keys=True))
+
+
+def redis_snapshot(args, parser):
+    if args.app != 'redis-consumer' or not all((args.live, args.rendered, args.redis_inputs)):
+        parser.error('Supply --app redis-consumer, --live, --rendered, --redis-inputs and --revision')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    issues = compare(args.app, live, rendered)
+    if issues:
+        raise ValueError('Review Redis baseline differences: ' + ', '.join(issues))
+    inputs = json.loads(args.redis_inputs.read_bytes(), object_pairs_hook=release.unique)
+    return redis_handover.snapshot(live['items'], rendered, inputs, args.revision)
+
+
+def review_redis(args, parser):
+    current = redis_snapshot(args, parser)
+    if args.action == 'redis-baseline':
+        print(json.dumps(current, sort_keys=True))
+        return
+    if not all((args.redis_jobs, args.redis_lock, args.redis_evidence)):
+        parser.error('Supply --redis-jobs, --redis-lock, --redis-evidence')
+    jobs, lock, proof = [json.loads(p.read_bytes(), object_pairs_hook=release.unique)
+                         for p in (args.redis_jobs, args.redis_lock, args.redis_evidence)]
+    if (lock['kind'] != 'ConfigMap' or lock['metadata']['name'] != redis_handover.release_lock.NAME
+            or lock['metadata']['namespace'] != 'default' or lock['metadata'].get('deletionTimestamp')):
+        raise ValueError('Invalid Redis release lock')
+    apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+    app = apps[args.app]
+    manual_app(app, args.revision, args.app)
+    if proof['before']['application_uid'] != app['metadata']['uid']:
+        raise ValueError('Unexpected Redis Application identity')
+    guard = (json.loads(args.redis_resume_guard.read_bytes(), object_pairs_hook=release.unique)
+             if args.redis_resume_guard else None)
+    redis_handover.preflight(current, proof['before'], jobs, lock, guard)
+    if args.action == 'redis-preflight':
+        print('Redis offline checks passed. No sync requested.')
+        return
+    if not args.repo:
+        parser.error('Supply the GitOps --repo status')
+    redis_handover.activation(current, proof, app)
+    result = operation('enable', registrations()[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
+    print(json.dumps(result, indent=2))
+
+
+def plan_operation(args, parser):
+    targets = registrations()
+    activating = args.app == 'mlflow' and args.action == 'enable'
+    if args.action in ('compare', 'reconcile', 'enable') and not activating:
+        require_match(args, parser)
+        if args.action == 'compare':
+            print(args.app, 'matched checked settings')
+            return
+    current = inspect_mlflow(args, parser) if activating else None
+    apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+    if args.action == 'audit':
+        return audit_targets(targets, apps)
+    if args.app not in targets or not args.repo:
+        parser.error('Specify one registered --app and its --repo status file')
+    if activating:
+        mlflow_handover.activation(current, mlflow_proof(args), apps['mlflow'])
+    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
+    print(json.dumps(result, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images',
+                                           'mlflow-baseline', 'mlflow-preflight', 'redis-baseline',
+                                           'redis-preflight', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
     parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--redis-inputs', type=Path, help='Fingerprint output of redis_handover.py')
+    parser.add_argument('--redis-jobs', type=Path, help='Complete default Job inventory')
+    parser.add_argument('--redis-resume-guard', type=Path, help='Current Job policies, bindings and Pods')
+    parser.add_argument('--redis-lock', type=Path, help='Current scoped release lock')
+    parser.add_argument('--redis-evidence', type=Path, help='Redis runtime and partition evidence')
+    parser.add_argument('--mlflow-evidence', type=Path, help='MLflow readback and recovery evidence')
+    parser.add_argument('--worker-evidence', type=Path, help='Worker identity and activity for activation')
     parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
     parser.add_argument('--run-id', help='Approved replay ID for Job templates')
     parser.add_argument('--repo', type=Path, help='Argo CD repository status JSON, no credentials')
@@ -766,20 +949,11 @@ def main():
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
-    targets = registrations()
-    if args.action in ('compare', 'reconcile', 'enable'):
-        require_match(args, parser)
-        if args.action == 'compare':
-            print(args.app, 'matched checked settings')
-            return
-    apps = inventory(json.load(sys.stdin))
-    if args.action == 'audit':
-        return audit_targets(targets, apps)
-    if args.app not in targets or not args.repo:
-        parser.error('Specify one registered --app and its --repo status file')
-    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
-                       args.revision, args.reviewed)
-    print(json.dumps(result, indent=2))
+    if args.action in ('mlflow-baseline', 'mlflow-preflight'):
+        return review_mlflow(args, parser)
+    if args.action in ('redis-baseline', 'redis-preflight') or (args.action == 'enable' and args.app == 'redis-consumer'):
+        return review_redis(args, parser)
+    return plan_operation(args, parser)
 
 
 if __name__ == '__main__':

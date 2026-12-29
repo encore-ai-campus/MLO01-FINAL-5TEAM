@@ -242,3 +242,37 @@ sh infra/srcs/kubernetes/ci-cd/backend/check-model-compatibility.sh local-api:ci
 redis-consumer와 spark 빌드에서는 네트워크를 차단한 이미지의 /opt/data06 파일을 체크아웃과 비교한다. redis_kafka.py, refined.py, delta_memory.py, feature_history.py의 CRLF만 LF로 정규화한다. 누락·빈 파일·내용 차이가 있으면 게시를 중단한다.
 
 GitOps에서는 기존 Redis 3개 멤버의 코드 검사와 함께 Delta 드라이버의 마운트 파일 3개를 CI 소스 SHA-256과 대조한다. Delta 처리 옵션 8개도 실행 환경과 비교한다. 불일치 시 기존 마운트를 제거하거나 체크포인트를 다시 만들지 않는다. 운영 조회 없이 두 저장소를 연결해 시험할 때는 GitOps의 validation/streams/test_streams.py를 사용한다.
+
+## 장바구니·구매 전환 워커 첫 교체
+
+**반영 순서** — 엔코아 Redis 검사 호환 변경 → GitOps 배치·초기화 기준 → 엔코아 워커 이미지 검사 변경. 두 엔코아 변경을 먼저 한 번에 병합했다면 GitOps 기준이 바뀐 뒤 이전 후보를 그대로 적용하지 않는다. 현재 main에서 후보를 재검증한다. 전환 준비 중에는 두 Application의 자동 동기화와 실제 CD 적용을 끈 상태로 둔다.
+
+- `worker-image.sh`가 변경되면 CI는 `frontend`와 `conversion-worker`를 선정한다. 같은 병합에 다른 소스나 미게시 대상이 있다면 추가 이미지도 선정될 수 있다. 최초 빌드, 미분류 경로, 신뢰 조건 및 게시 플래그는 기존 규칙을 따른다.
+- 소스 테스트가 끝난 뒤 두 이미지 ID를 각각 네트워크 없이 검사한다. 장바구니 명령 파일과 구매 전환 워커 파일을 이미지 안에서 읽고 체크아웃한 원본과 줄바꿈을 정규화해 비교한다. 실패하면 게시 단계로 넘어가지 않는다.
+- 장바구니는 프론트와 `web`을 공유한다. 구매 전환은 `conversion-worker`를 쓴다. 후보 JSON의 대상을 바꾸지 않는다. 첫 교체는 승인받은 워커 하나의 GitOps 이미지 필드만 반영한다. 일반 CD로 전체 후보를 실행하면 프론트도 대상이 될 수 있다.
+
+### 교체 전 오프라인 대조
+
+저장소 루트에서 아래 형식으로 실행한다. `APP`은 `cart-worker` 또는 `conversion-request-worker`다. `BUILD`는 성공한 통합 CI 빌드 번호이고 두 SHA는 검토한 전체 40자리다. 같은 빌드의 원본 산출물을 사용한다. 기존 이미지가 실행 중인 시점의 Deployment, 소유 ReplicaSet, 파드 상태 전체를 Kubernetes List 형식으로 준비한다. Secret은 포함하지 않는다. 검토 대상 GitOps 커밋에서 해당 앱만 로컬로 렌더링한다.
+
+```sh
+python -B infra/srcs/kubernetes/ci-cd/dispatcher/worker_review.py \
+  --app "$APP" --head "$DEV_SHA" --revision "$GITOPS_SHA" --build "$BUILD" \
+  --candidate candidate.json --success ci-success.json \
+  --live worker-live.json --rendered worker-rendered.yaml
+```
+
+출력은 검토용 기존 이미지와 후보 이미지다. Jenkins 성공 여부나 파일 출처를 원격 검증하지 않으며 승인, 성공 기록, 변경 파일도 만들지 않는다. 장바구니의 동일 태그에 digest를 추가하는 차이와 두 워커의 30초 → 90초 변경만 첫 교체의 알려진 차이로 인정한다. 기존 파드 종료에는 30초가 적용된다. 나머지 차이, 오래된 기준, 종료 중인 파드, 누락된 성공 기록은 교체 전에 해소한다.
+
+### 승인과 첫 교체
+
+1. 두 앱의 자동 동기화가 꺼져 있는지 다시 확인한다. 기존 digest와 배포 설정을 보관하고 이전 이미지를 다시 받을 수 있는지 확인한다. 승인자는 서비스, 기준 커밋, 대상 digest, 작업 중단 시간과 복구 방법을 검토한다. 기존 코드가 처리 완료 응답을 지원하지 않으면 정규 CD를 강행하지 않는다.
+2. 승인받은 중단 창에서 신규 입력을 멈추고 진행 중인 처리를 확인한다. 장바구니는 DB의 `CartAction` 대기 건, 처리 중인 트랜잭션과 Redis 반영 결과를 확인한다. 구매 전환은 그룹·토픽, 파티션별 커밋 위치, 유효한 지연 지표, 진행·버퍼·지연 건수 0을 확인한다. 확인이 불가능하면 보류한다.
+3. 해당 워커만 교체한다. 기존 파드가 종료되고 새 파드 한 개가 Ready이며 선언과 실행 digest가 일치하는지 확인한다. 중단 요청과 같은 토큰의 완료 응답, 취소 후 처리 재개를 시험한다. 장애 시 다음 전환을 중단하고 승인된 복구 절차로 기존 이미지와 설정을 복원한다. DB, Redis나 Kafka 소비 위치를 되돌리지 않는다.
+4. 새 버전에서 처리 재개와 중복·누락 여부, Argo CD의 동기화와 정상 상태를 확인한다. GitOps 기준 커밋이 변했으면 나머지 워커의 후보도 재검증한다.
+
+### 자동 동기화 전환 검사
+
+기존 `argocd/gitops_cutover.py enable`의 입력에 `--worker-evidence <파일>`을 추가한다. `--live`에는 소유 ReplicaSet과 파드 전체를 포함한다. 근거 JSON은 `app`, 전환 직전의 GitOps `revision`, `worker_drain.identity`가 반환하는 `pod`(name, uid, container), 동일한 컨테이너의 `activity_probe.py` 결과인 `activity`로 구성한다. 실행 중인 파드의 관측값을 사용한다. 장바구니는 `redis_ok`, 구매 전환은 `metrics_valid`, 공통으로 `drain_supported`를 확인한다. 구형 태그, 파드 교체, 종료 중인 파드, 관측값 누락은 전환을 차단한다.
+
+이 검사는 로컬 입력으로 활성화 변경안을 생성하는 단계다. 실제 동기화, 처리 종료와 재개, 데이터 정합성 및 승인 여부는 별도로 확인한다. 이후 정규 CD도 기존 승인·잠금·처리 완료 검사를 거친다.
