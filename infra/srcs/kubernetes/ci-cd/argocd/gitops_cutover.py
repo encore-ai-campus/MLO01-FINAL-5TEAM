@@ -10,6 +10,7 @@ import sys
 import yaml
 
 import external_refs
+import mlflow_handover
 import policy_checks
 import release
 import runtime_code
@@ -695,11 +696,15 @@ def compare(name, live, rendered, *, check_refs=False):
     """Report keys only. No writes, cluster calls or raw configuration in the output."""
     if name not in CHECKED_APPS or live['kind'] != 'List' or live.get('metadata', {}).get('continue'):
         raise ValueError('Expected one complete live resource list')
+    rendered = list(rendered)
     before, after = resources(live['items']), resources(rendered)
     if name in release.TEMPLATES:
         return template_issues(name, before, after)
     if name in WORKER_APPS:
-        return workload_issues(name, before, after)
+        issues = workload_issues(name, before, after)
+        if name == 'mlflow':
+            issues.extend(mlflow_handover.issues(live['items'], rendered))
+        return sorted(issues)
     maps = [{k: v.get('data', {}) for (kind, k), v in group.items() if kind == 'ConfigMap'}
             for group in (before, after)]
     current, desired = maps
@@ -807,13 +812,77 @@ def audit_targets(targets, apps):
     return
 
 
+def inspect_mlflow(args, parser):
+    if args.app != 'mlflow' or not args.live or not args.rendered:
+        parser.error('Supply --app mlflow, --live, --rendered and --revision')
+    live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
+    rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
+    differences = compare('mlflow', live, rendered)
+    runtime = runtime_images('mlflow', live, rendered)
+    return mlflow_handover.snapshot(live, rendered, args.revision, differences, runtime)
+
+
+def mlflow_proof(args):
+    if not args.mlflow_evidence:
+        raise ValueError('Supply --mlflow-evidence for MLflow cutover')
+    return json.loads(args.mlflow_evidence.read_bytes(), object_pairs_hook=release.unique)
+
+
+def manual_mlflow(app, revision):
+    target = registrations()['mlflow']
+    manual = deepcopy(target['spec'])
+    del manual['syncPolicy']['automated']
+    status = app['status']
+    sync = status['sync']
+    if (app['spec'] != manual or sync.get('revision') != revision
+            or sync.get('comparedTo', {}).get('source') != manual['source']
+            or sync.get('status') not in ('Synced', 'OutOfSync')
+            or status.get('health', {}).get('status') != 'Healthy' or status.get('conditions')
+            or set(blockers(app, target)) - {'not-clean'}
+            or status.get('operationState', {}).get('phase') not in (None, 'Succeeded')):
+        raise ValueError('Review the manual MLflow Application and exact main revision')
+
+
+def review_mlflow(args, parser):
+    current = inspect_mlflow(args, parser)
+    if args.action == 'mlflow-preflight':
+        apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+        manual_mlflow(apps['mlflow'], current['revision'])
+        mlflow_handover.proof_for(current, mlflow_proof(args)['before'])
+        print('MLflow offline checks passed; no sync requested')
+        return
+    print(json.dumps(current, sort_keys=True))
+
+
+def plan_operation(args, parser):
+    targets = registrations()
+    activating = args.app == 'mlflow' and args.action == 'enable'
+    if args.action in ('compare', 'reconcile', 'enable') and not activating:
+        require_match(args, parser)
+        if args.action == 'compare':
+            print(args.app, 'matched checked settings')
+            return
+    current = inspect_mlflow(args, parser) if activating else None
+    apps = inventory(json.load(sys.stdin, object_pairs_hook=release.unique))
+    if args.action == 'audit':
+        return audit_targets(targets, apps)
+    if args.app not in targets or not args.repo:
+        parser.error('Specify one registered --app and its --repo status file')
+    if activating:
+        mlflow_handover.activation(current, mlflow_proof(args), apps['mlflow'])
+    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
+                       args.revision, args.reviewed)
+    print(json.dumps(result, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'pause', 'review', 'reconcile', 'stage', 'enable'))
+    parser.add_argument('action', choices=('repository', 'audit', 'compare', 'runtime-images', 'mlflow-baseline', 'mlflow-preflight', 'pause', 'review', 'reconcile', 'stage', 'enable'))
     parser.add_argument('--app')
     parser.add_argument('--runtime-hashes', type=Path, help='Runtime ConfigMap fingerprints for the selected app')
     parser.add_argument('--live', type=Path, help='Deployment and referenced ConfigMaps as a Kubernetes List')
     parser.add_argument('--rendered', type=Path, help='Kustomize output from the reviewed GitOps commit')
+    parser.add_argument('--mlflow-evidence', type=Path, help='MLflow readback and recovery evidence')
     parser.add_argument('--worker-evidence', type=Path, help='Worker identity and activity for activation')
     parser.add_argument('--job-evidence', type=Path, help='Local external dependency evidence JSON, key names only')
     parser.add_argument('--run-id', help='Approved replay ID for Job templates')
@@ -829,20 +898,9 @@ def main():
     if args.action == 'repository':
         print(yaml.safe_dump(repository(), sort_keys=False), end='')
         return
-    targets = registrations()
-    if args.action in ('compare', 'reconcile', 'enable'):
-        require_match(args, parser)
-        if args.action == 'compare':
-            print(args.app, 'matched checked settings')
-            return
-    apps = inventory(json.load(sys.stdin))
-    if args.action == 'audit':
-        return audit_targets(targets, apps)
-    if args.app not in targets or not args.repo:
-        parser.error('Specify one registered --app and its --repo status file')
-    result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
-                       args.revision, args.reviewed)
-    print(json.dumps(result, indent=2))
+    if args.action in ('mlflow-baseline', 'mlflow-preflight'):
+        return review_mlflow(args, parser)
+    return plan_operation(args, parser)
 
 
 if __name__ == '__main__':

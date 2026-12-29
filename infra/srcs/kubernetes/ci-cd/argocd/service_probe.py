@@ -138,8 +138,11 @@ def airflow():
 
 def mlflow():
     require(request(5000, '/health'), 'mlflow-health')
-    require(isinstance(json.loads(request(5000, '/api/2.0/mlflow/experiments/search',
-                                         {'max_results': 1})), dict), 'mlflow-store')
+    result = json.loads(request(5000, '/api/2.0/mlflow/experiments/search', {'max_results': 1}))
+    rows = result.get('experiments') if isinstance(result, dict) else None
+    require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+            and isinstance(rows[0].get('experiment_id'), str) and rows[0]['experiment_id'].strip(),
+            'mlflow-store')
     return {'store': True}
 
 

@@ -379,7 +379,18 @@ live_inputs() {
   fi
   dep=$(kubectl -n default get deployment "${targets[@]}" -o json) || return 1
   case "$app" in
-    cart-worker|conversion-request-worker|mlflow|spark-nov-full|delta)
+    mlflow)
+      jq -es 'if length != 5 or (.[2:] | any(.metadata.continue // "" | length > 0))
+              then error("Incomplete MLflow inventory")
+              else {kind:"List",items:[.[0],.[1],.[2].items[],.[3].items[],
+                    (.[4].items[] | select(.spec.scaleTargetRef.name=="mlflow"))]} end' \
+        <(printf '%s' "$dep") \
+        <(kubectl -n default get service mlflow -o json) \
+        <(kubectl -n default get rs,pod -l app=mlflow -o json) \
+        <(kubectl -n default get endpointslice -l kubernetes.io/service-name=mlflow -o json) \
+        <(kubectl -n default get hpa -o json)
+      return ;;
+    cart-worker|conversion-request-worker|spark-nov-full|delta)
       jq -s '{kind:"List",items:.}' <<<"$dep"
       return ;;
   esac
@@ -529,9 +540,44 @@ done
 실행 digest가 같아도 태그만 지정한 선언은 다음 기동의 동일성을 보장하지 않는다.
 이 진단은 전환 승인이 아니다. 기존 compare와 enable의 이미지 고정 검사를 유지한다.
 
+### MLflow 첫 동기화와 복구 기준 (#338, 11-102)
+
+`mlflow-v1`을 같은 digest로 고정해도 Deployment 템플릿이 바뀐다. 단일 파드의 Recreate 교체 중에는 추적 요청이 실패할 수 있다. 첫 인수와 다른 CI 이미지 승격은 분리한다. 수동 동기화와 자동화 전환에는 각각 별도 승인이 필요하다.
+
+앞서 정의한 Bash 함수와 검토한 GitOps main 전체 SHA를 사용한다. 입력은 기본 네임스페이스의 Deployment, Service, 소유 ReplicaSet과 Pod, 해당 Service의 EndpointSlice 및 이를 대상으로 하는 HPA다. 페이지 누락이나 읽기 오류가 있으면 중단한다. 원본 목록은 파이프로만 전달한다. 이 도구는 Git 원격, 클러스터, DB 또는 아티팩트 저장소를 직접 조회하거나 변경하지 않는다.
+
+```bash
+python -B "$tool" mlflow-baseline --app mlflow --revision "$reviewed_sha" \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow)
+apps | python -B "$tool" mlflow-preflight --app mlflow --revision "$reviewed_sha" \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow) --mlflow-evidence "$proof"
+```
+
+- `mlflow-baseline`은 검토용 JSON만 출력한다. 태그가 같고 파드의 실제 digest도 일치하는 경우에만 선언에 digest를 추가하는 차이를 허용한다. 일반 `compare`와 `enable`은 고정되지 않은 선언을 계속 차단한다. 출력에는 전체 원본이나 비밀값이 없다. 검토한 GitOps 커밋·렌더링 해시와 이미지, Deployment·Service·Pod·컨테이너 식별자를 함께 보관한다.
+- `$proof`는 별도 보관하는 JSON이다. `before.snapshot`에 직전 검사 출력을 넣는다. `before`의 나머지 항목은 아래 표의 관측 근거로 채운다. 작업자 확인 내용을 검증하는 도구이므로 근거 없이 참으로 채우지 않는다. 코드가 잠금을 잡거나 검사 결과를 발급하지 않는다. main, UID, 작업 상태가 바뀌거나 잠금이 풀리면 다시 수집한다.
+
+| 항목 | 확인 근거 |
+|---|---|
+| `locks_held`, `writes_paused` | 같은 작업이 mlflow·airflow 잠금을 보유하고 외부 실험 기록 유입도 중단됨 |
+| `tracking_idle`, `tasks_idle`, `training_idle` | MLflow 전체 실험에서 RUNNING·SCHEDULED 없음, Airflow 태스크와 학습 유휴 |
+| `store`, `secret_refs_verified`, `image_available` | /health 및 실험 조회, 필수 Secret 키 참조, 대상 노드에서 복구 digest를 사용할 수 있음 |
+| `experiment_sha256`, `artifact_sha256` | 기존 실험의 고정 메타데이터와 해당 실험의 같은 아티팩트 바이트를 각각 읽은 SHA-256 소문자 64자리 |
+
+- 해시 외 항목은 검증된 불리언만 허용한다. 전환 직전 Argo CD 저장소 연결과 해당 앱의 정상 상태, 같은 main SHA, 자동 동기화 OFF를 다시 확인한다. `mlflow-preflight` 통과 후 승인된 수동 동기화는 MLflow 하나만 대상으로 한다. 사전 검사 결과 자체로 동기화되지 않는다.
+- 교체 뒤 같은 방법으로 `after`를 채운다. 새 `snapshot`의 이미지 선언 일치, 새 파드와 컨테이너, 이전과 같은 실험·아티팩트 해시, Service의 Ready 엔드포인트, 해당 커밋에 대한 Synced / Healthy와 성공 이력이 필요하다. 아래 명령은 검토용 패치만 출력한다.
+
+```bash
+apps | python -B "$tool" enable --app mlflow --revision "$reviewed_sha" --repo <(repo_status) \
+  --live <(live_inputs mlflow) --rendered <(rendered mlflow) --mlflow-evidence "$proof"
+```
+
+첫 동기화 실패 시 자동화를 끈 채 잠금과 쓰기 중지를 유지한다. 이전 이력이 없으면 검토한 최초 GitOps 커밋의 매니페스트와 기존 실행 digest를 사용해 수동 복구를 승인받는다. 태그만 있는 과거 ReplicaSet을 무조건 재사용하지 않는다. 기존 DB·아티팩트는 보존하고 재검증 전까지 후속 배포를 중단한다. 최초 고정은 Jenkins 게시 성공으로 기록하지 않는다.
+
+추후 실제 이미지 변경은 일반 승인·잠금 외에 `CD_RECOVERY_PAIRS`의 `mlflow`에 승인 대상의 전체 개발 SHA와 변경 전 GitOps main 전체 SHA가 순서대로 필요하다. 두 버전의 DB·저장소 호환성과 이전 이미지 가용성을 확인하고 승인받은 조합만 사용한다. 실패 후 유휴 상태를 읽을 수 없거나 main이 다른 커밋으로 이동하면 자동 복구도 중단되므로 잠금을 유지하고 수동 복구로 넘긴다.
+
 ### Airflow와 작업 서비스 전환 순서
 
-- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다.
+- 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다. MLflow 최초 인수의 동일 digest 고정만 위의 전용 사전 검사 절차를 따른다.
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
 - #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
