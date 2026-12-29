@@ -100,6 +100,30 @@ ebs=(ansible-playbook -i "$INV" playbooks/cloud-ebs-csi.yml
 
 이 단계에서 StorageClass·PVC·PV를 만들지 않는다. 이미 대기 중인 EBS PVC가 있으면 드라이버 가동 시 볼륨이 생성되어 과금될 수 있다. 신규 환경의 실제 프로비저닝과 마운트는 4절에서 확인한다.
 
+### 1.5 업무용 NFS 공유 스토리지
+
+클라우드 기반 구축 후 Airflow·Spark·마감·복구 작업을 배포하기 전에 [cloud-storage.yml](../../srcs/ansible/playbooks/cloud-storage.yml)을 별도로 실행한다. #430의 최신 전체 인벤토리를 사용한다. 보안 그룹에서 워커 4대가 `k8s-01`의 사설 TCP 2049로 연결할 수 있도록 송수신을 허용한다. VM·하이브리드 플레이북에서는 실행하지 않는다.
+
+~~~bash
+storage=(ansible-playbook -i "${INV:?cloud hosts.generated.json 필요}" playbooks/cloud-storage.yml)
+"${storage[@]}" --tags contract
+"${storage[@]}" --tags preflight
+"${storage[@]}"
+"${storage[@]}" --tags verify
+~~~
+
+| default PVC | k8s-01 공유 경로 | 컨테이너 경로 | UID:GID | 선언 용량 |
+|---|---|---|---|---|
+| `airflow-shared` | `/srv/nfs/airflow-shared` | `/opt/airflow/shared` | 1000:1000 | 10Gi |
+| `delta-state` | `/srv/nfs/delta-state` | `/state` | 185:0 | 9Gi |
+
+- `contract`는 원격 접속 없이 대상과 [공유 설정](../../srcs/ansible/roles/cloud_storage/files/storage.py)을 확인한다. `preflight`는 Kubernetes 노드, 기존 PV·PVC, 루트 디스크 경로와 NFS 설정을 조회하고 생성할 객체를 서버 측에서 사전 검사한다.
+- 기본 실행은 네 워커에 NFS 클라이언트를 설치하고 `k8s-01`에서만 NFS 서버를 활성화한다. 기존 루트 EBS에 필요한 디렉터리만 준비한다. 디스크 포맷, 추가 볼륨 생성, 기존 데이터 복사와 재귀 권한 변경은 하지 않는다.
+- 워커별 NFSv4.1 연결과 앱 UID 간 파일 공유를 확인하고 정적 PV·PVC 두 쌍을 생성한다. `ReadWriteMany`, `storageClassName: ""`, `Retain`을 사용하며 1.4절의 EBS CSI 설치와 독립적이다. 같은 이름의 타 소유 객체, 다른 서버 주소, 다른 디스크 또는 권한 충돌이 있으면 중단한다.
+- `verify`는 두 쌍의 Bound 상태와 활성 내보내기를 검사하고, 기본 실행과 같이 각 워커에 임시 마운트해 두 공유 경로의 시험 파일을 순서대로 읽고 쓴 뒤 정리한다. 배포 전 실행별 입력 파일과 복구 자료는 별도로 준비한다.
+
+두 PVC의 선언 용량은 예약 공간이나 사용 한도가 아니다. OS·컨테이너·로그와 공유하는 루트 파일시스템의 여유 공간을 확인한다. `k8s-01`이 중단되면 두 공유 경로 모두 영향을 받는다. `Retain` 정책도 Terraform의 EC2 삭제에 따른 루트 EBS 삭제를 막지 못하므로 종료 전 필요한 데이터를 내보낸다.
+
 ## 2. AWS 프론트와 독립 Envoy
 
 선행 조건은 앱 네임스페이스, team5-dockerhub, frontend-env, recommendation-token, DB 마이그레이션, 백엔드 서비스 및 승인된 이미지다. #430 기본 네임스페이스는 default다. 다른 네임스페이스는 프론트 내부 백엔드 DNS 등 종속 설정도 일치하는 경우에만 cloud_namespace로 지정한다.

@@ -1,0 +1,22 @@
+---
+# After cloud.yml, before any Airflow or /state consumers. Uses only the existing k8s-01 root disk.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Prepare shared NFS storage for the native cloud only
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_storage
+        tasks_from: contract
+      tags: always
+
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: verify
+      tags: [preflight, verify]
+
+    - ansible.builtin.import_role:
+        name: cloud_storage

@@ -1,0 +1,36 @@
+---
+- name: Check both volume pairs before modifying any worker
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/storage.py') }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else 'preflight' }}"
+    stdin: "{{ cloud_storage_plan.objects | to_json }}"
+    expand_argument_vars: false
+  changed_when: false
+  tags: [preflight, verify]
+
+- name: Check root disk paths and existing NFS configuration before installation
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/nfs_host.py') }}", preflight]
+    stdin: "{{ cloud_storage_plan | to_json }}"
+    expand_argument_vars: false
+  delegate_to: k8s-01
+  register: cloud_storage_paths
+  changed_when: false
+  tags: preflight
+
+- ansible.builtin.import_tasks: server.yml
+
+- ansible.builtin.import_tasks: probe.yml
+  tags: verify
+
+- name: Create only absent volume pairs after the worker checks and wait for binding
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/storage.py') }}", apply]
+    stdin: "{{ cloud_storage_plan.objects | to_json }}"
+    expand_argument_vars: false
+  register: cloud_storage_result
+  changed_when: cloud_storage_result.stdout == 'changed'
