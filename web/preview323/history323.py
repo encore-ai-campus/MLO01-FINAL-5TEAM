@@ -45,21 +45,13 @@ async def live_history(client, pg, identity, catalog, policy, version, at):
         key=int(p["id"])
         state.metadata[key]=dict(category=p["code"],brand=p["brand"],price=float(p["price"]) or None)
         state.popularity[key]=int(p["buyers"])
-    if pg.execute("show transaction_read_only").fetchone()[0]!="on":
-        raise ValueError("Read only connection required")
-    columns={x.name for x in pg.execute("select * from catalog.product_history limit 0").description}
-    t,f,r=next(s for s in [("observed_at","source","event_seq"),("observed_time_utc","source_file","source_row")] if set(s)<=columns)
-    for k in set(int(x["product_id"]) for x in events):
-        cat,brand,price=pg.execute(f"""select coalesce(nullif(category_code,''),category_id::text),brand,price
-            from catalog.product_history where product_id=%s and {t}<=%s
-            order by {t} desc,{f} desc,{r} desc limit 1""",(k,at)).fetchone()
-        state.metadata[k]=dict(category=cat,brand=brand or "",price=float(price or 0) or None)
-    neighbors={}
-    for k,other,score in pg.execute("""select n.source_item_id,n.neighbor_item_id,n.similarity
-        from rec.item_neighbor n join rec.recommendation_relation_version v using(retriever_version)
-        where v.state='ready' and v.train_cutoff_at<%s and v.retriever_version=%s
-        and n.source_item_id=any(%s::bigint[]) order by n.source_item_id,n.neighbor_rank""",(at,version,seeds)):
-        neighbors.setdefault(k,[]).append((other,float(score)))
+    if hasattr(pg, "connection") and callable(pg.connection):
+        async with pg.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                neighbors = await read_catalog(conn, events, state, at, version, seeds)
+    else:
+        neighbors = await read_catalog(pg, events, state, at, version, seeds)
     for i,x in enumerate(events):
         k=int(x["product_id"])
         action={"view":0,"cart":1,"purchase":2}[x["event_type"]]
@@ -96,3 +88,38 @@ def score_candidates(model,items,viewed,features,history=None):
         return features(p,viewed)
     result=model.predict(np.asarray([row(p) for p in items],dtype=np.float32),num_threads=1)
     return [p for _,p in sorted(zip(result,items),key=lambda x:(-x[0],int(x[1]["id"])))]
+
+
+async def query(pg, sql, params=None):
+    import inspect
+    cursor = pg.execute(sql) if params is None else pg.execute(sql, params)
+    if inspect.isawaitable(cursor):
+        cursor = await cursor
+        return await cursor.fetchall()
+    return list(cursor)
+
+
+async def read_catalog(pg, events, state, at, version, seeds):
+    if (await query(pg, "show transaction_read_only"))[0][0] != "on":
+        raise ValueError("Read only connection required")
+    columns = {r[0] for r in await query(pg, """select column_name from information_schema.columns
+        where table_schema='catalog' and table_name='product_history'""")}
+    names = [("observed_at","source","event_seq"),("observed_time_utc","source_file","source_row")]
+    t, f, r = next(fields for fields in names if set(fields) <= columns)
+    keys = sorted({int(x["product_id"]) for x in events})
+    rows = await query(pg, f"""select distinct on(product_id) product_id,
+        coalesce(nullif(category_code,''),category_id::text),brand,price
+        from catalog.product_history where product_id=any(%s::bigint[]) and {t}<=%s
+        order by product_id,{t} desc,{f} desc,{r} desc""", (keys,at))
+    if len(rows) != len(keys):
+        raise ValueError("Missing product history")
+    for k,cat,brand,price in rows:
+        state.metadata[k]=dict(category=cat,brand=brand or "",price=float(price or 0) or None)
+    neighbors={}
+    rows = await query(pg, """select n.source_item_id,n.neighbor_item_id,n.similarity
+        from rec.item_neighbor n join rec.recommendation_relation_version v using(retriever_version)
+        where v.state='ready' and v.train_cutoff_at<%s and v.retriever_version=%s
+        and n.source_item_id=any(%s::bigint[]) order by n.source_item_id,n.neighbor_rank""",(at,version,seeds))
+    for k,other,score in rows:
+        neighbors.setdefault(k,[]).append((other,float(score)))
+    return neighbors

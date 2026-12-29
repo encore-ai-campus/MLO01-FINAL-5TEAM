@@ -582,6 +582,10 @@ def create_app(lifespan=serving_lifespan):
                 metrics.mark_process_dead()
 
     app = FastAPI(title='Internal recommendation API', openapi_url=None, lifespan=resources)
+    if os.getenv("CHAT_ENABLED") == "1":
+        from chat_route import prepare, router
+        app.state.chat_store = prepare()
+        app.include_router(router, dependencies=[Depends(authenticate)])
     app.state.serving_metrics = metrics
     app.add_middleware(RequestTiming, metrics=metrics)
     app.include_router(conversion_router, dependencies=[Depends(authenticate)])

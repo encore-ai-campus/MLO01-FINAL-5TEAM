@@ -1,4 +1,5 @@
 import csv
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import lru_cache
@@ -17,19 +18,28 @@ HERE = Path(__file__).resolve().parent
 OUT = Path(os.environ["CHAT_ASSETS"]).resolve()
 DATA = OUT / "week7-data03"
 VEC = DATA / "v3-multilingual-e5-small"
+from daily323 import Catalog
+
+DAILY_ROOT = os.getenv("CHAT_DAILY_ROOT")
+CATALOG = Catalog(DAILY_ROOT) if DAILY_ROOT else None
 DAY = os.getenv("CHAT_DAY", "09")
-if DAY not in {"08", "09"}:
-    raise ValueError("No verified snapshot for this day")
-snapshot = json.loads((OUT / f"demo{DAY}.json").read_text(encoding="utf8"))
-AT = datetime.fromisoformat(snapshot["at"])
-ITEMS = snapshot["rows"]
+if CATALOG:
+    # Vocabulary only. The session path resolves actual rows per request.
+    AT = datetime.now(timezone.utc)
+    ITEMS, _ = CATALOG.select(AT, allow_stats=False)
+else:
+    if DAY not in {"08", "09"}:
+        raise ValueError("No verified preview day")
+    snapshot = json.loads((OUT / f"demo{DAY}.json").read_text(encoding="utf8"))
+    AT = datetime.fromisoformat(snapshot["at"])
+    ITEMS = snapshot["rows"]
+    for p in ITEMS:
+        assert datetime.fromisoformat(p["observed"]) <= AT
+        if p["source_version"]:
+            assert behavior_evidence(p, AT)
+        p["tags"] = {s.replace(": ", "=", 1) for s in p["attrs"].split(", ")}
+        p["amount"] = Decimal(p["price"])
 BY_ID = {p["id"]: p for p in ITEMS}
-for p in ITEMS:
-    assert datetime.fromisoformat(p["observed"]) <= AT
-    if p["source_version"]:
-        assert behavior_evidence(p, AT)
-    p["tags"] = {s.replace(": ", "=", 1) for s in p["attrs"].split(", ")}
-    p["amount"] = Decimal(p["price"])
 
 CATS = sorted({p["category_display"] for p in ITEMS})
 NAMES = {c: c for c in CATS}
@@ -43,10 +53,14 @@ def vectors():
     matrix=np.load(VEC / "vectors.npy",allow_pickle=False)
     with (VEC/"names.csv").open(encoding="utf8") as f:
         vocab=list(csv.reader(f))
-    assert matrix.shape==(len(vocab),384)
+    if matrix.shape != (len(vocab),384):
+        raise ValueError("Name vectors do not match catalog")
     return matrix,vocab,Encoder(DATA/"models/multilingual-e5-small")
-MODEL = lightgbm.Booster(model_file=os.environ["CHAT_RANK_PATH"])
-assert MODEL.feature_name() == list(FEATURES)
+ACTIVE_RANKER = ContextVar("chat_ranker", default=None)
+MODEL = None
+if os.getenv("CHAT_ENABLED") != "1":
+    MODEL = lightgbm.Booster(model_file=os.environ["CHAT_RANK_PATH"])
+    assert MODEL.feature_name() == list(FEATURES)
 LOCK = threading.Lock()
 
 
@@ -93,7 +107,8 @@ def ordered(items, order, viewed, history=None):
     if not items:
         return []
     with LOCK:
-        ranked = score_candidates(MODEL,items,viewed,features,history)
+        predictor = ACTIVE_RANKER.get()
+        ranked = score_candidates(predictor() if predictor else MODEL,items,viewed,features,history)
     if order.startswith("price_"):
         ranked.sort(key=lambda p:p["amount"],reverse=order=="price_desc")
     if order=="sales_desc":

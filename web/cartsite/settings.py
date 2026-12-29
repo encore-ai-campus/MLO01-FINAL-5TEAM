@@ -86,3 +86,5 @@ STATIC_URL = "/static/"
 LANGUAGE_CODE = "ko-kr"
 TIME_ZONE = "Asia/Seoul"
 USE_TZ = True
+
+CHAT_ENABLED = os.getenv("CHAT_ENABLED") == "1"

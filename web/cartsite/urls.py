@@ -36,3 +36,7 @@ urlpatterns = [
     # 로컬에서 실행하는 이 화면의 정적 파일은 static 디렉터리에서만 제공합니다.
     path("static/<path:path>", serve, {"document_root": settings.BASE_DIR / "static"}),
 ]
+
+if settings.CHAT_ENABLED:
+    from store.chat import ask
+    urlpatterns.append(path("api/chat/", ask, name="store-chat"))

@@ -699,6 +699,7 @@
     const previous = window.Deskroom.pendingCartAdds?.() ?? [];
     const entry = entrySequence(previous, version).catch(() => null);
     const readCheckpoint = () => entry.then(checkpointAt);
+    window.Deskroom.chatCheckpoint = readCheckpoint;
     void window.Deskroom.screenRecommendations?.open(readCheckpoint, () => sameVisit(version), restored);
     // Cart and purchase operations wait for entry bookkeeping, never for a recommendation.
     await entry;

@@ -6,6 +6,7 @@ RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirem
 COPY manage.py ./
 COPY cartsite ./cartsite
 COPY store ./store
+COPY preview323/web_auth323.py ./preview323/web_auth323.py
 COPY templates ./templates
 COPY static ./static
 USER nobody

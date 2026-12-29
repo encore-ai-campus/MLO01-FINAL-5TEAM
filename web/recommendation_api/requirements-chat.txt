@@ -1,0 +1,4 @@
+httpx==0.29.0
+jsonschema==4.26.0
+onnxruntime==1.32.0
+tokenizers==0.22.2

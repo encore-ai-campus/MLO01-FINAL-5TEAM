@@ -1,0 +1,11 @@
+# Build from the repository root, on top of the matching recommendation API image.
+ARG API_IMAGE
+FROM ${API_IMAGE}
+USER root
+COPY web/recommendation_api/requirements-chat.txt /tmp/requirements-chat.txt
+RUN python -m pip install --no-cache-dir -r /tmp/requirements-chat.txt && python -m pip check
+COPY web/preview323/chat_route.py web/preview323/daily323.py web/preview323/history323.py web/preview323/resources323.py web/preview323/search323.py web/preview323/session323.py web/preview323/shopping.py /opt/team/web/preview323/
+COPY libs/llm/evidence_check.py libs/llm/wording.py libs/llm/*.schema.json /opt/team/libs/llm/
+COPY data-pipeline/data08/name_vectors.py /opt/team/data-pipeline/data08/
+ENV PYTHONPATH=/opt/team/web/preview323:${PYTHONPATH}
+USER nobody
