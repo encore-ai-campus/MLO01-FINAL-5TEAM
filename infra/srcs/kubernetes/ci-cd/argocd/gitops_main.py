@@ -258,7 +258,7 @@ def check_projection(cd, app, state, repo):
     raise RuntimeError('daily task template not projected')
 
 
-def check_dags(cd, expected):
+def check_dags(cd, expected, *, tentative=False):
     """Wait for the actual mounted files, including when only a ConfigMap changed."""
     script = ("import hashlib,json,pathlib,sys; print(json.dumps({n:hashlib.sha256("
               "(pathlib.Path('/opt/team-dags')/n).read_bytes()).hexdigest() for n in sys.argv[1:]}))")
@@ -266,11 +266,66 @@ def check_dags(cd, expected):
         if all(json.loads(cd.kube('exec', 'deployment/airflow', '-c', container, '--',
                                   'python', '-c', script, *dag_bundle.NAMES)) == expected
                for container in ('dag-processor', 'scheduler')):
-            cd.audit('airflow', 'dag-projection', hashes=expected)
+            cd.audit('airflow', 'dag-probe' if tentative else 'dag-projection', hashes=expected)
             return
         if attempt < 36:
             time.sleep(5)
     raise RuntimeError('Airflow DAG projection mismatch')
+
+
+def unit(app):
+    if app in ('airflow', 'airflow-task-release'):
+        return 'airflow'
+    if app in ('spark-nov-full', 'delta'):
+        return 'spark-nov-full'
+    return app
+
+
+def readiness(cd, plan, group, observations):
+    scope = dict(plan, applications=group)
+    report = deployment_policy.evaluate(scope, observations)
+    for name, item in report['services'].items():
+        cd.audit(name, 'policy', phase='selection', **item)
+    if report['decision'] != 'ALLOW':
+        return report['decision'], 'policy'
+    try:
+        for app in group:
+            check_app(cd, app, plan['gitops_revision'])
+        cd.require_recovery(group, plan['commit'], plan['gitops_revision'])
+        if 'redis-consumer' in group:
+            redis_handover.running(cd, policy_checks.probe)
+    except policy_checks.Deferred:
+        return 'WAIT', 'argo-sync'
+    except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        if str(exc).startswith('missing recovery compatibility:'):
+            return 'BLOCK', 'recovery-pair'
+        return 'BLOCK', getattr(exc, 'category', 'preflight')
+    return 'ALLOW', 'ready'
+
+
+def select_ready(cd, plan, apps):
+    selected, _ = deployment_policy.targets(plan)
+    observations = policy_checks.observe(cd, plan, selected)
+    groups = {}
+    for app, item in apps.items():
+        key = unit(app)
+        groups.setdefault(key, {})[app] = item
+    held = {}
+    for group in groups.values():
+        decision, reason = readiness(cd, plan, group, observations)
+        if decision != 'ALLOW':
+            for app in group:
+                held[app] = decision
+                cd.audit(app, 'service-held', decision=decision, reason=reason)
+    ready = {name: item for name, item in apps.items() if name not in held}
+    if not ready:
+        if 'BLOCK' in held.values():
+            raise RuntimeError('no eligible service passed preflight')
+        raise policy_checks.Deferred('all services waiting')
+    if held:
+        cd.audit('batch', 'service-scope', plan_hash=pending_cd.digest(plan),
+                 released=sorted(ready), held=held)
+    return ready
 
 
 def prepare(cd, folder, plan, token):
@@ -297,42 +352,60 @@ def prepare(cd, folder, plan, token):
     if expected != base:
         cd.audit('batch', 'gitops-baseline-changed', expected=expected, actual=base)
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
-    for app in apps:
-        check_app(cd, app, base)
+    approved = plan
+    if len(apps) > 1 and os.getenv('CD_MANAGE_PENDING') == 'true':
+        apps = select_ready(cd, approved, apps)
+        plan = dict(approved, applications=apps)
+    else:
+        for app in apps:
+            check_app(cd, app, base)
     # Stage only in the disposable clone. No new main revision means no rollback.
     revision = commit(repo, apps, plan['commit'])
     if revision != base:
-        cd.check_recovery(plan, apps, base)
-    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(plan))
+        cd.check_recovery(approved, apps, base)
+    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(approved))
     require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
-    pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), plan)
+    pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), approved)
 
     def locked():
-        publish(cd, folder, repo, token, apps, plan, revision)
+        return publish(cd, folder, repo, token, apps, plan, revision, approved=approved)
 
     try:
-        cd.apply(None, folder, plan['commit'], plan, gitops=locked, on_preflight_failure=cd.review_pending)
+        final = cd.apply(None, folder, plan['commit'], plan, gitops=locked,
+                         on_preflight_failure=cd.review_pending)
     except Recovered:
         # Only after worker cleanup and lock release. Preserve the failed request for review.
         pending_cd.recovered(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()))
         raise
-    cd.audit('batch', 'release-complete', gitops=revision)
+    cd.audit('batch', 'release-complete', gitops=final or revision)
 
 
 class Recovered(RuntimeError):
     """The attempted release failed; the previous Git tree and runtime were verified."""
 
 
-def revert_commit(repo, base, failed):
+def revert_commit(repo, base, failed, *, subset=None):
     """Append a child of the failed commit, without resetting any branch or forcing a push."""
     require(git(repo, 'rev-parse', 'HEAD') == failed
             and git(repo, 'rev-list', '--parents', '-n', '1', failed) == f'{failed} {base}',
             'unexpected GitOps ancestry')
     tree = git(repo, 'rev-parse', base + '^{tree}')
+    if subset:
+        paths = ['apps/' + PATHS.get(app, app) for app in sorted(subset)]
+        require(set(subset) <= deployment_policy.IMAGE_APPS, 'unknown recovery path')
+        require(not git(repo, 'diff', '--cached', '--name-only'), 'unexpected staged files')
+        git(repo, 'restore', '--source=' + base, '--staged', '--', *paths)
+        tree = git(repo, 'write-tree')
+        require(not git(repo, 'diff', '--name-only', base, tree, '--', *paths),
+                'recovery tree differs from baseline')
+        changed = git(repo, 'diff', '--name-only', failed, tree).splitlines()
+        require(changed and all(path.startswith(tuple(p + '/' for p in paths)) for path in changed),
+                'recovery touched another service')
+    target = ', '.join(sorted(subset)) if subset else 'all'
     return git(repo, '-c', 'user.name=team5-ci', '-c', 'user.email=team5-ci@users.noreply.github.com',
-               'commit-tree', tree, '-p', failed, '-m', f'[Rollback] Restore {base} after {failed}')
+               'commit-tree', tree, '-p', failed, '-m', f'[Rollback] Restore {target} from {base} after {failed}')
 
 
 def verify_recovered_stream(cd, app, folder):
@@ -358,7 +431,7 @@ def idle_templates(cd, apps, plan):
     return True
 
 
-def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml):
+def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml, *, partial=False):
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
     cd.admission(folder.name, scopes)
@@ -368,7 +441,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             worker_drain.wait(cd, folder, app)
     jobs = external_refs.JobTarget(templates_only=idle_templates(cd, apps, plan))
     recheck_code = external_refs.guard(cd, repo, apps, base, base, jobs=jobs)
-    rollback = revert_commit(repo, base, revision)
+    rollback = revert_commit(repo, base, revision, subset=apps if partial else None)
     cd.admission(folder.name, scopes)
     for app in apps:
         identity = check_app(cd, app, revision, recovering_from=base)
@@ -408,6 +481,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
     for app in apps:
         cd.audit(app, 'restored', revision=rollback, previous=base, state=prior[app])
     cd.audit('batch', 'gitops-restored', gitops=rollback)
+    return rollback
 
 
 class ReleaseBaseline(NamedTuple):
@@ -477,28 +551,31 @@ def begin_gate(cd, folder, repo, apps):
     return ml
 
 
-def verify_release(cd, repo, apps, revision, baseline):
+def verify_release(cd, repo, apps, revision, baseline, *, event="verified"):
     prior, identities, baselines = baseline
+    states = {}
     for app, item in apps.items():
         require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
         desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         state = cd.verify(app, item['images'], desired=desired, baseline=prior[app])
         check_projection(cd, app, state, repo)
         if item.get('dags'):
-            check_dags(cd, item['dags'])
+            check_dags(cd, item['dags'], tentative=event == 'service-probed')
         if app == 'backend':
             require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
                     'unplanned backend model change')
         if app in release.PENDING:
             stream(cd, app, revision, item['images'][app], baselines.get(app))
-        cd.audit(app, 'verified', state=state, gitops=revision)
+        cd.audit(app, event, state=state, gitops=revision)
+        states[app] = state
+    return states
 
 
 def recovery_source(plan):
     return plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
 
 
-def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
+def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None, approved=None):
     base = plan['gitops_revision']
     if revision != base:
         cd.require_recovery(apps, recovery_source(plan), base)
@@ -514,7 +591,11 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     if config_guard:
         config_guard()
     else:
-        authorize(plan)
+        original = approved if approved is not None else plan
+        authorize(original)
+        require(dict(plan, applications=original['applications']) == original
+                and all(item == original['applications'][app] for app, item in apps.items()),
+                'unapproved service change')
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     if head.split() != [base, 'refs/heads/main']:
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
@@ -527,13 +608,20 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])
         git(repo, 'push', 'origin', 'HEAD:refs/heads/main', token=token)
         cd.audit('batch', 'gitops-published', gitops=revision)
+    failed = {}
     try:
-        verify_release(cd, repo, apps, revision, baseline)
-        recheck_code()
+        if approved is not None and revision != base and len({unit(a) for a in apps}) > 1:
+            failed = verify_units(cd, repo, apps, revision, baseline)
+        else:
+            verify_release(cd, repo, apps, revision, baseline)
+        if len(failed) == len(apps):
+            raise RuntimeError('all release units failed')
+        if not failed:
+            recheck_code()
         if revision != base:
             head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
             require(head.split() == [revision, 'refs/heads/main'], 'GitOps main changed before confirmation')
-        if ml:
+        if ml and not failed:
             gate(cd, 'finish', ml)
     except Exception as failure:
         if revision == base:
@@ -546,3 +634,38 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
                 cd.audit(app, 'manual-recovery', reason=type(recovery).__name__)
             raise
         raise Recovered('GitOps release failed; previous version verified') from failure
+    if failed:
+        return isolate(cd, folder, repo, token, apps, plan, revision, baseline, failed, ml, recheck_code)
+    return revision
+
+
+def verify_units(cd, repo, apps, revision, baseline):
+    failed, results = set(), {}
+    for app, item in apps.items():
+        try:
+            results.update(verify_release(cd, repo, {app: item}, revision, baseline, event='service-probed'))
+        except Exception as exc:
+            cd.audit(app, 'verification-failed', reason=type(exc).__name__)
+            failed.add(unit(app))
+    if not failed:
+        # Promote the observations only after every application has passed.
+        for app, state in results.items():
+            if apps[app].get('dags'):
+                cd.audit(app, 'dag-projection', hashes=apps[app]['dags'])
+            cd.audit(app, 'verified', state=state, gitops=revision)
+    return {a: item for a, item in apps.items() if unit(a) in failed}
+
+
+def isolate(cd, folder, repo, token, apps, plan, revision, baseline, failed, ml, recheck):
+    kept = {a: item for a, item in apps.items() if a not in failed}
+    rollback = restore(cd, folder, repo, token, failed, plan, plan['gitops_revision'], revision,
+                       baseline.prior, baseline.identities, ml if 'airflow' in failed else None, partial=True)
+    cd.admission(folder.name, cd.release_lock.scopes_for(apps))
+    verify_release(cd, repo, kept, rollback, baseline)
+    recheck()
+    head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
+    require(head.split() == [rollback, 'refs/heads/main'], 'main advanced during partial recovery')
+    if ml and 'airflow' in kept:
+        gate(cd, 'finish', ml)
+    cd.audit('batch', 'service-recovery', restored=sorted(failed), kept=sorted(kept), gitops=rollback)
+    return rollback

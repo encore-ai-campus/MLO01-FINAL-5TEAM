@@ -455,7 +455,11 @@ class GitOpsRecovery(unittest.TestCase):
         commits = []
         for version in ('old', 'new'):
             (self.repo/'manifest').write_text(version, encoding='ascii')
-            git(self.repo, 'add', 'manifest')
+            for name in ('frontend', 'backend'):
+                directory = self.repo / 'apps' / name
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / 'image').write_text(version)
+            git(self.repo, 'add', 'manifest', 'apps')
             git(self.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-m', version)
             commits.append(git(self.repo, 'rev-parse', 'HEAD'))
         self.base, self.target = commits
@@ -520,6 +524,20 @@ class GitOpsRecovery(unittest.TestCase):
             main.publish(cd, self.folder, self.repo, 'fake', self.apps,
                          dict(self.plan, gitops_revision=self.base), self.target)
         cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
+
+    def test_isolated_release_rechecks_peers_on_recovery_revision(self):
+        plan = dict(self.plan, gitops_revision=self.base)
+        names = ','.join(self.apps)
+        with patch.dict(os.environ, CD_GITOPS_IMAGE_APPS=names):
+            final = cd.apply(None, self.folder, SHA, plan, gitops=lambda: main.publish(
+                cd, self.folder, self.repo, 'fake', self.apps, plan, self.target, approved=plan))
+        self.assertEqual(self.pushes, [self.target, final])
+        self.assertEqual(main.git(self.repo, 'show', final + ':apps/backend/image'), 'old')
+        self.assertEqual(main.git(self.repo, 'show', final + ':apps/frontend/image'), 'new')
+        rows = [c for c in self.audit.call_args_list if c.args[1] == 'verified']
+        self.assertEqual({c.args[0] for c in rows}, set(self.apps) - {'backend'})
+        self.assertTrue(all(c.kwargs['gitops'] == final for c in rows))
+        self.assertEqual(self.swap.call_count, 2)
 
     def test_partial_release_restores_exact_tree_then_unlocks(self):
         with self.assertRaises(main.Recovered):

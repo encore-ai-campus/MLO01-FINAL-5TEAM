@@ -423,7 +423,7 @@ def observe(cd, plan, selected):
         try:
             return fn(*args)
         except Exception as exc:
-            cd.audit(name, 'observation-unavailable', reason=type(exc).__name__)
+            cd.audit(name, 'observation-unavailable', reason=getattr(exc, 'category', type(exc).__name__))
             return {}
 
     results = {}
