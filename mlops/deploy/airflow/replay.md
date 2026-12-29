@@ -84,7 +84,48 @@ JSON에는 `export_root`(인계 디렉터리 절대 경로), `verified_hashes`(�
 `settings`(새 재생 ID와 마감별 설정)을 넣는다. [ML 입력 규격](../../../ml/retraining/README.md)의
 `ReplayMaterials`에 이 세 값을 전달한다. 시험 데이터와 실행별 설정은 저장소에 넣지 않는다.
 
-**재생 중 목록을 갱신하는 절차**
+**#498 자동 생성 작업을 연결할 때**
+
+기본값은 기존 조회 방식이다. #498의 `ReplayCatalog.refresh`와 #494의 연결 코드를 모두 포함한 학습 이미지,
+갱신된 DAG 및 아래 입력이 준비된 뒤에만 활성화한다. DAG를 읽는 프로세스와 학습 워커가 공유하는
+`airflow-training` 설정에 `ML_REPLAY_CATALOG_ROOT=<export_root>`와 위의 두 경로를 함께 지정한다.
+고정 해시 변수는 생략한다. 실행 도중 설정을 바꾸지 않는다.
+
+1. 기존 `shared` 볼륨의 `/opt/airflow/shared/retraining/` 아래에 재생 전용 자료 디렉터리와
+   그 안의 `_ml` 디렉터리를 미리 준비한다. 모델별 실행 출력 경로와 겹치지 않게 한다.
+   `close_day`와 `trigger_training`은 이 자료 폴더를 읽기 전용으로 마운트한다.
+   `refresh_materials`만 자료 폴더 중 `_ml`에 쓸 수 있다. 기존 로그와 학습 요청 출력 경로는 유지한다.
+2. [ML 입력 규격](../../../ml/retraining/README.md)에 따라 검수한 원천 목록과 정책 파일을
+   읽기 전용 자료 폴더 안에 둔다. 기본 경로는 `<export_root>/data.json`과 `<export_root>/policy.json`이다.
+   다른 위치를 쓰면 워커 설정에 `ML_REPLAY_DATA_PATH`와 `ML_REPLAY_POLICY_PATH`를 절대 경로로 지정한다.
+   예를 들어 `ML_REPLAY_DATA_PATH=<export_root>/HH/data.json`이면 UTC 마감에 따라
+   `00/data.json`, `06/data.json`, `12/data.json`을 차례로 읽는다. 정책 파일은 재생 내내 고정한다.
+   생성 결과인 `_ml` 아래 경로나 DAG 요청에 담긴 경로를 원천 입력으로 쓰지 않는다.
+3. 신뢰하는 게시자가 각 원본 옆에 `data.json.sha256`, `policy.json.sha256`처럼 원본 이름에
+   `.sha256`을 붙인 검수 파일을 둔다. 교체 시 기존 검수 파일을 먼저 내리고 원본 교체 후
+   검수한 SHA-256 소문자 64자리와 LF를 마지막에 원자적으로 게시한다. 워커에는 검수 파일을
+   쓸 권한을 주지 않는다. 이 경로 규칙은 #494의 기본값이며 실제 게시 주체와 경로는 활성화 전에 확인한다.
+4. 일 마감 후 `refresh_materials`가 원본 해시와 재생 ID를 확인하고 두 `{path, sha256}` 참조를
+   메모리에서 구성해 `ReplayCatalog.refresh`에 전달한다. 검수 파일 미도착·읽는 중 교체,
+   원천 목록에 해당 마감이 없는 경우, 생성 결과가 `None`인 경우는 예약 없이 다음 주기에 재검사한다.
+   게시 완료된 원본 누락, 해시 불일치, 다른 재생 ID, 정책의 마감 누락은 실패로 처리한다.
+5. XCom에는 재생 ID와 UTC 마감만 전달한다. 둘 다 일치해야 `trigger_training`이 해당 목록을 읽는다.
+   기존 예약은 목록을 다시 만들지 않고 원래 실행 ID와 요청 해시를 확인해 재전송한다.
+
+기존에 두 참조를 직접 전달하는 게시자는 아래 형식의 `<export_root>/_refs/<replay_run_id>/<HH>.json`을
+계속 쓸 수 있다. 이때 `data_ref`가 null이면 대기한다. 같은 마감에 자동 공급용 검수 파일과
+직접 전달 파일이 동시에 있으면 어느 쪽도 선택하지 않고 중단한다.
+
+```json
+{
+  "replay_run_id": "<replay_run_id>",
+  "cutoff_utc": "2019-11-27T00:00:00Z",
+  "data_ref": {"path": "<export_root>/data.json", "sha256": "<data_sha256>"},
+  "policy_ref": {"path": "<export_root>/policy.json", "sha256": "<policy_sha256>"}
+}
+```
+
+**기존 외부 게시자가 직접 목록을 갱신하는 경우** (`ML_REPLAY_CATALOG_ROOT` 미설정)
 
 1. 목록과 체크섬 파일은 ML 공유 마운트 안의 서로 다른 일반 파일로 둔다. 검수자만 체크섬을
    게시할 수 있도록 쓰기 권한을 분리한다. 워커는 두 파일을 읽기만 한다.

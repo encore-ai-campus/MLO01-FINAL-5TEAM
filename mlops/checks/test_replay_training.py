@@ -4,6 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
@@ -315,3 +316,241 @@ class ReplayInventoryTests(ReplayCase):
             self.poll()
         self.prepare.assert_not_called()
         self.assertFalse(self.client.exists(self.key))
+
+
+class CatalogTaskTests(ReplayCase):
+    def setUp(self):
+        super().setUp()
+        from tempfile import TemporaryDirectory
+
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.cutoff = "2019-11-27T00:00:00Z"
+        self.schedule = ReplaySchedule.from_env(dict(self.env, REPLAY_FIRST_CUTOFF_UTC=self.cutoff))
+        self.move("2019-12-01T00:00:00Z")
+        self.key = f"rec:replay:training:{self.run}"
+        self.refs = self.root / "_refs" / self.run / "00.json"
+        self.refs.parent.mkdir(parents=True)
+        output = self.root / "_ml" / self.run / "00" / "materials.json"
+        os.environ.update(ML_RETRAINING_OUTPUT_ROOT=str(self.root), ML_REPLAY_CATALOG_ROOT=str(self.root),
+                          ML_REPLAY_MATERIALS_PATH=str(output), ML_REPLAY_MATERIALS_SHA256_PATH=str(output)+".sha256")
+        os.environ.pop("ML_REPLAY_MATERIALS_SHA256", None)
+        self.data = {"path": str(self.root / "data.json"), "sha256": "a"*64}
+        self.policy = {"path": str(self.root / "policy.json"), "sha256": "b"*64}
+        self.payload = dict(replay_run_id=self.run, cutoff_utc=self.cutoff, data_ref=self.data, policy_ref=self.policy)
+        self.s3 = Mock()
+        self.catalog = self.enterContext(patch("mlops.replay_training._catalog_writer"))
+
+    def refresh(self):
+        from mlops.replay_training import refresh_materials
+        return refresh_materials(self.client, self.schedule, self.ti, self.s3)
+
+    def source(self, name, run=None, cutoff=None):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(dict(replay_run_id=run or self.run, cutoffs={cutoff or self.cutoff: {}})).encode()
+        path.write_bytes(raw)
+        digest = sha256(raw).hexdigest()
+        path.with_suffix(".json.sha256").write_bytes((digest + "\n").encode("ascii"))
+        return dict(path=str(path), sha256=digest)
+
+    def test_supplies_both_verified_refs_without_manual_handoff(self):
+        policy = self.source("policy.json")
+        self.assertIsNone(self.refresh())
+        (self.root / "data.json").write_bytes(b"unfinished")
+        self.assertIsNone(self.refresh())
+        self.catalog.assert_not_called()
+        data = self.source("data.json")
+        self.assertEqual(self.refresh(), [self.run, self.cutoff])
+        self.catalog.assert_called_once_with(self.root, data, policy, self.s3)
+        self.assertFalse(self.refs.exists())
+        self.assertFalse(self.client.exists(self.key))
+
+    def test_waits_for_missing_cutoff_but_rejects_wrong_replay(self):
+        self.source("policy.json")
+        self.source("data.json", cutoff="2019-11-27T06:00:00Z")
+        self.assertIsNone(self.refresh())
+        self.source("data.json", run="other")
+        with self.assertRaises(ValueError):
+            self.refresh()
+        self.catalog.assert_not_called()
+
+    def test_automatic_refs_reject_tampered_inputs_and_invalid_markers(self):
+        for name in ("data.json", "policy.json"):
+            with self.subTest(name=name):
+                self.source("policy.json")
+                self.source("data.json")
+                path = self.root / name
+                path.write_bytes(path.read_bytes() + b" ")
+                with self.assertRaises(ValueError):
+                    self.refresh()
+                self.source(name)
+                path.with_suffix(".json.sha256").write_bytes(b"not-a-digest\n")
+                with self.assertRaises(ValueError):
+                    self.refresh()
+        self.catalog.assert_not_called()
+        self.assertFalse(self.client.exists(self.key))
+
+    def test_ref_paths_cannot_escape_or_consume_the_generated_catalog(self):
+        self.source("policy.json")
+        for path in (self.root.parent / "other.json", self.root / "_ml" / "materials.json"):
+            with patch.dict(os.environ, ML_REPLAY_DATA_PATH=str(path)), self.assertRaises(ValueError):
+                self.refresh()
+        self.catalog.assert_not_called()
+
+    def test_does_not_choose_between_manual_and_automatic_sources(self):
+        self.refs.write_text(json.dumps(self.payload))
+        self.source("policy.json")
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            self.refresh()
+        self.catalog.assert_not_called()
+
+    def test_published_but_missing_data_or_incomplete_policy_blocks(self):
+        self.source("policy.json")
+        (self.root / "data.json.sha256").write_bytes(b"a"*64 + b"\n")
+        with self.assertRaisesRegex(ValueError, "source is missing"):
+            self.refresh()
+        self.source("policy.json", cutoff="2019-11-27T06:00:00Z")
+        with self.assertRaisesRegex(ValueError, "policy is missing"):
+            self.refresh()
+        self.catalog.assert_not_called()
+
+    def test_changed_marker_defers_until_the_next_poll(self):
+        from mlops.replay_training import _handoff_bytes
+
+        self.source("policy.json")
+        self.source("data.json")
+        marker = self.root / "data.json.sha256"
+        reads = iter((marker.read_bytes(), b"a"*64 + b"\n"))
+
+        def rotating(path):
+            return next(reads) if path == marker else _handoff_bytes(path)
+
+        with patch("mlops.replay_training._handoff_bytes", side_effect=rotating):
+            self.assertIsNone(self.refresh())
+        self.catalog.assert_not_called()
+        self.assertFalse(self.client.exists(self.key))
+        self.assertEqual(self.refresh(), [self.run, self.cutoff])
+
+    def test_waits_then_calls_writer_once_without_reserving(self):
+        self.assertIsNone(self.refresh())
+        self.refs.write_text(json.dumps(dict(self.payload, data_ref=None)))
+        self.assertIsNone(self.refresh())
+        self.catalog.assert_not_called()
+        self.refs.write_text(json.dumps(self.payload))
+        self.catalog.return_value.refresh.return_value = None
+        self.assertIsNone(self.refresh())
+        self.catalog.assert_called_once_with(self.root, self.data, self.policy, self.s3)
+        self.catalog.return_value.refresh.assert_called_once_with(self.client, self.schedule, self.cutoff)
+        self.assertFalse(self.client.exists(self.key))
+
+    def test_invalid_sources_block_instead_of_waiting(self):
+        for change in (dict(replay_run_id="other"), dict(cutoff_utc="2019-11-27T06:00:00Z"),
+                       dict(data_ref=dict(self.data, sha256="bad")), dict(policy_ref=dict(self.policy, path="relative"))):
+            self.refs.write_text(json.dumps(dict(self.payload, **change)))
+            with self.assertRaises(ValueError):
+                self.refresh()
+        self.catalog.assert_not_called()
+        self.refs.write_text(json.dumps(self.payload))
+        self.catalog.return_value.refresh.side_effect = ValueError("checksum")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.refresh()
+        self.assertFalse(self.client.exists(self.key))
+
+    def test_resend_never_calls_catalog_or_requires_refs(self):
+        original = json.dumps(dict(run_id="run-00", sha256="a"*64))
+        self.client.hset(self.key, self.cutoff, original)
+        self.assertEqual(self.refresh(), [self.run, self.cutoff])
+        self.catalog.assert_not_called()
+        self.assertEqual(self.client.hget(self.key, self.cutoff), original)
+
+    def test_no_writer_when_training_active_or_after_last_cutoff(self):
+        self.refs.write_text(json.dumps(self.payload))
+        self.ti.get_dr_count.return_value = 1
+        self.assertIsNone(self.refresh())
+        self.ti.get_dr_count.return_value = 0
+        for hour in ("00", "06", "12"):
+            self.client.hset(self.key, f"2019-11-27T{hour}:00:00Z", '{"confirmed":true}')
+        self.assertIsNone(self.refresh())
+        self.catalog.assert_not_called()
+
+    def test_reader_does_not_advance_past_writer_cutoff(self):
+        from mlops.replay_training import next_training
+        self.refs.write_text(json.dumps(self.payload))
+        ticket = self.refresh()
+        self.assertEqual(ticket, [self.run, self.cutoff])
+        self.client.hset(self.key, self.cutoff, '{"confirmed":true}')
+        with patch("mlops.replay_training._incoming_ready") as read:
+            self.assertIsNone(next_training(self.client, self.schedule, self.ti, self.s3, ticket))
+            read.assert_not_called()
+
+    def test_reader_and_writer_must_share_the_same_read_only_directory(self):
+        from mlops.replay_training import next_training
+        os.environ["ML_REPLAY_CATALOG_ROOT"] = str(self.root / "another")
+        with self.assertRaisesRegex(ValueError, "same per-cutoff"):
+            self.refresh()
+        with self.assertRaisesRegex(ValueError, "same per-cutoff"):
+            next_training(self.client, self.schedule, self.ti, self.s3, [self.run, self.cutoff])
+        self.catalog.assert_not_called()
+        self.assertFalse(self.client.exists(self.key))
+
+
+class CatalogIntegrationTests(ReplayCase):
+    """Run the #498 publisher and #495 reader with the ML team's offline export."""
+
+    def setUp(self):
+        super().setUp()
+        from ml.retraining.tests.test_replay_catalog import CatalogTests
+        from ml.retraining import scheduled_replay as gate
+        from ml.retraining.replay_handoff import handoff_paths
+
+        f = self.fixture = CatalogTests()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.run = f.records["replay_run_id"]
+        self.move("2019-12-01T00:00:00Z")
+        self.schedule = ReplaySchedule.from_env(dict(self.env, REPLAY_RUN_ID=self.run,
+                                                      REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z"))
+        os.environ.update(handoff_paths(f.root, self.run), ML_REPLAY_CATALOG_ROOT=str(f.root))
+        self.enterContext(patch.object(gate, "_closed", return_value=True))
+        self.enterContext(patch.object(gate, "read_live", side_effect=lambda s, model: f.live[model]))
+        self.enterContext(patch.object(gate, "_validated_pair", side_effect=self.pair))
+        service = self.enterContext(patch("ml.retraining.service_validation.ServiceValidation"))
+        service.return_value.runtime.side_effect = lambda ctx: f.live[ctx["model"]]
+        prepare = self.enterContext(patch("mlops.replay_training.prepare_due"))
+        prepare.side_effect = lambda run, cutoff, s3: dict(run_id="run-" + cutoff[11:13],
+                                                           input_manifests={}, input_check={})
+        self.done = set()
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: len(self.done.intersection(run_ids))
+        self.ti.get_dagrun_state.return_value = "success"
+
+    def pair(self, run, cutoff, plan, s3, bucket):
+        return self.fixture.f.root / plan["run_id"] / "incoming", {"run_id": plan["run_id"]}, plan
+
+    def test_three_handoffs_follow_replacement_and_rollback(self):
+        from mlops.replay_training import refresh_materials, next_training
+
+        f = self.fixture
+        os.environ["ML_REPLAY_DATA_PATH"] = str(f.root / "HH" / "data.json")
+        policy = f.ref("policy.json", f.policy)
+        (f.root / "policy.json.sha256").write_bytes((policy["sha256"] + "\n").encode("ascii"))
+        args = self.client, self.schedule, self.ti, None
+        for hour in ("00", "06", "12"):
+            if hour == "06":
+                f.buy("conversion-2026.01.01-1", {"a": 2})
+            if hour == "12":
+                f.buy()
+                f.ranker = b"second"
+                f.rec("rec-2026.01.01-2")
+            self.assertIsNone(refresh_materials(*args))
+            cutoff = f"2019-11-27T{hour}:00:00Z"
+            data = f.ref(hour + "/data.json", dict(f.records, cutoffs={cutoff: f.records["cutoffs"][cutoff]}))
+            (f.root / hour / "data.json.sha256").write_bytes((data["sha256"] + "\n").encode("ascii"))
+            ticket = refresh_materials(*args)
+            self.assertEqual(ticket, [self.run, cutoff])
+            spec = next_training(*args, ticket=ticket)
+            sources = json.loads((f.f.root / spec["run_id"] / "incoming" / "sources.json").read_bytes())
+            for model in f.live:
+                self.assertEqual(sources[model]["current_version"], f.live[model]["version"])
+            self.done.add(spec["run_id"])
+        self.assertIsNone(refresh_materials(*args))
+        self.assertFalse((f.root / "_refs").exists())

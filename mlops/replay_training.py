@@ -213,13 +213,15 @@ def _incoming_ready(client, schedule, cutoff, s3):
     path = os.environ.get("ML_REPLAY_MATERIALS_PATH")
     checksum = os.environ.get("ML_REPLAY_MATERIALS_SHA256")
     marker = os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH")
-    if path is None and checksum is None and marker is None:
+    enabled = os.environ.get("ML_REPLAY_CATALOG_ROOT")
+    if not enabled and path is None and checksum is None and marker is None:
         return True  # Regular schedules use the existing prepared incoming pair.
     if not path or (checksum is None) == (marker is None) or not (checksum or marker):
         raise ValueError("Set ML_REPLAY_MATERIALS_PATH and exactly one checksum source")
     from ml.retraining.scheduled_replay import generate_demo_incoming
 
-    inventory = _inventory_paths(path, marker, schedule.run, cutoff)
+    inventory = (_catalog_inventory(schedule.run, cutoff) if enabled
+                 else _inventory_paths(path, marker, schedule.run, cutoff))
     if inventory is None:
         return False
     try:
@@ -251,7 +253,129 @@ def _next_due(client, schedule, ti):
     return None
 
 
-def next_training(client, schedule, ti, s3):
+def _source_path(root, name, cutoff):
+    """Source paths are configured by the trusted worker, never by a DAG request."""
+    path = Path(os.environ.get(f"ML_REPLAY_{name.upper()}_PATH", root / f"{name}.json"))
+    if name == "data":
+        path = Path(*(cutoff[11:13] if part == "HH" else part for part in path.parts))
+    if (not path.is_absolute() or not path.is_relative_to(root) or path.is_relative_to(root / "_ml")
+            or path.resolve() != path or path.suffix != ".json" or "HH" in path.parts):
+        raise ValueError("Expected a source JSON within the read-only replay export")
+    return path
+
+
+def _source_ref(path, run, cutoff):
+    """Only the publisher may supply the expected SHA-256. Never derive it from unchecked bytes."""
+    marker = path.with_suffix(".json.sha256")
+    expected = _handoff_bytes(marker)
+    if not re.fullmatch(rb"[0-9a-f]{64}\n", expected):
+        raise ValueError(f"Malformed checksum for {path.name}")
+    try:
+        raw = _handoff_bytes(path)
+    except _MaterialsPending as exc:
+        raise ValueError(f"Published replay source is missing: {path.name}") from exc
+    if _handoff_bytes(marker) != expected:
+        raise _MaterialsPending
+    digest = expected[:-1].decode("ascii")
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError(f"Replay source checksum mismatch: {path.name}")
+    body = json.loads(raw, object_pairs_hook=unique_object)
+    if not isinstance(body, dict) or body.get("replay_run_id") != run or not isinstance(body.get("cutoffs"), dict):
+        raise ValueError("Replay source does not match the current replay")
+    if cutoff not in body["cutoffs"]:
+        return None
+    return {"path": str(path), "sha256": digest}
+
+
+def _catalog_refs(root, run, cutoff):
+    """Construct both refs in memory. Keep the original explicit pair for older publishers."""
+    policy = _source_path(root, "policy", cutoff)
+    data = _source_path(root, "data", cutoff)
+    if policy == data:
+        raise ValueError("Data and policy must be separate manifests")
+    handoff = root / "_refs" / run / (cutoff[11:13] + ".json")
+    if handoff.exists() or handoff.is_symlink():
+        if any(p.with_suffix(".json.sha256").exists() for p in (policy, data)):
+            raise ValueError("Conflicting automatic and explicit catalog references")
+        return _explicit_refs(root, run, cutoff, handoff)
+    try:
+        policy_ref = _source_ref(policy, run, cutoff)
+        if policy_ref is None:
+            raise ValueError("Pinned ML policy is missing the requested cutoff")
+        data_ref = _source_ref(data, run, cutoff)
+    except _MaterialsPending:
+        return None
+    if data_ref is None:
+        return None
+    return dict(policy_ref=policy_ref, data_ref=data_ref)
+
+
+def _explicit_refs(root, run, cutoff, path):
+    from ml.retraining.cutoff_inputs import artifact_path
+
+    try:
+        refs = json.loads(_handoff_bytes(path), object_pairs_hook=unique_object)
+    except _MaterialsPending:
+        return None
+    if (not isinstance(refs, dict) or set(refs) != {"replay_run_id", "cutoff_utc", "data_ref", "policy_ref"}
+            or refs["replay_run_id"] != run or refs["cutoff_utc"] != cutoff):
+        raise ValueError("Catalog references must match this replay and cutoff")
+    for name in ("policy_ref", "data_ref"):
+        ref = refs[name]
+        if name == "data_ref" and ref is None:
+            return None
+        source = artifact_path(ref)
+        if source.resolve() != source or not source.is_relative_to(root) or source.is_relative_to(root / "_ml"):
+            raise ValueError("Expected trusted source manifests outside the writable ML directory")
+    return refs
+
+
+def _catalog_inventory(run, cutoff):
+    root = Path(os.environ["ML_REPLAY_CATALOG_ROOT"])
+    path = os.environ.get("ML_REPLAY_MATERIALS_PATH")
+    marker = os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH")
+    if not path or not marker or "ML_REPLAY_MATERIALS_SHA256" in os.environ:
+        raise ValueError("Catalog publication requires both handoff paths and no fixed hash")
+    inventory = _inventory_paths(path, marker, run, cutoff)
+    if inventory is not None and inventory.export_root != root:
+        raise ValueError("Catalog writer and reader require the same per-cutoff handoff")
+    return inventory
+
+
+def _catalog_writer(root, data_ref, policy_ref, s3):
+    # Only the opt-in producer requires the ML package introduced by #498.
+    from ml.retraining.replay_catalog import ReplayCatalog
+
+    return ReplayCatalog(root, data_ref, policy_ref, s3)
+
+
+def _refresh_catalog(client, schedule, cutoff, s3):
+    inventory = _catalog_inventory(schedule.run, cutoff)
+    if inventory is None:
+        return False
+    refs = _catalog_refs(inventory.export_root, schedule.run, cutoff)
+    if refs is None:
+        return False
+    writer = _catalog_writer(inventory.export_root, refs["data_ref"], refs["policy_ref"], s3)
+    return writer.refresh(client, schedule, cutoff) is not None
+
+
+def refresh_materials(client, schedule, ti, s3):
+    """Writer task. Acknowledge prior success but never allocate a new training ID."""
+    if os.environ.get("ML_REQUIRE_CUTOFF_MANIFESTS") != "1":
+        raise ValueError("Enable ML_REQUIRE_CUTOFF_MANIFESTS=1 on the training workers")
+    if _training_active(ti):
+        return None
+    due = _next_due(client, schedule, ti)
+    if due is None:
+        return None
+    _, cutoff, reservation = due
+    if reservation or _refresh_catalog(client, schedule, cutoff, s3):
+        return [schedule.run, cutoff]
+    return None
+
+
+def next_training(client, schedule, ti, s3, ticket=None):
     """Generate inputs for new demo cutoffs only. Never regenerate a reserved request."""
     if _training_active(ti):
         logging.info("Training still active. Keep the pending cutoff.")
@@ -261,6 +385,8 @@ def next_training(client, schedule, ti, s3):
         return None
 
     key, cutoff, reservation = due
+    if os.environ.get("ML_REPLAY_CATALOG_ROOT") and ticket != [schedule.run, cutoff]:
+        return None
     logging.info("Preparing replay=%s cutoff=%s", schedule.run, cutoff)
     if os.environ.get("ML_REQUIRE_CUTOFF_MANIFESTS") != "1":
         raise ValueError("Enable ML_REQUIRE_CUTOFF_MANIFESTS=1 on the training workers")
