@@ -51,6 +51,35 @@ oidc=(ansible-playbook -i "$INV" playbooks/cloud-oidc.yml -e "cloud_oidc_file=$O
 "${oidc[@]}" -e cloud_oidc_action=withdraw
 ~~~
 
+### 1.3 서비스 IAM Role과 ServiceAccount 연결
+
+1.2절의 공개키를 게시한 뒤 #430에서 OIDC 확인과 IAM 적용을 마친다. #430은 IAM Provider·Role·신뢰 정책을 관리한다. [cloud-identity.yml](../../srcs/ansible/playbooks/cloud-identity.yml)은 네이티브 클라우드에서만 별도로 실행한다. `cloud.yml`에는 포함되지 않는다.
+
+관리 PC의 Ansible Python에 PyYAML이 필요하다. 같은 환경의 전체 인벤토리와 1.1절의 OIDC JSON을 재사용한다. `IDENTITY`는 #430의 `bash infra.sh output --mode identity`가 출력한 공개 JSON, `RENDER`는 같은 선택으로 생성한 최신 `generated/cloud-*` 디렉터리의 절대 경로다. 상태 파일·AWS 키·Vault를 넘기지 않는다.
+
+~~~bash
+: "${INV:?}" "${OIDC:?}" "${IDENTITY:?}" "${RENDER:?}"
+identity=(ansible-playbook -i "$INV" playbooks/cloud-identity.yml
+          -e "cloud_oidc_file=$OIDC" -e "cloud_identity_file=$IDENTITY" -e "cloud_identity_dir=$RENDER")
+"${identity[@]}" --tags contract
+"${identity[@]}" --tags preflight
+"${identity[@]}"
+"${identity[@]}" --tags verify
+~~~
+
+| 단계 | 수행 내용 |
+|---|---|
+| `contract` | 원격 접속 없이 계정·버킷·issuer·Provider·Role과 [서비스 계정 목록](../../srcs/ansible/roles/cloud_identity/files/binding.py)을 대조한다. [워크로드 검사](../../srcs/ansible/roles/cloud_identity/files/workloads.py)는 Pod, Spark, Airflow 작업 설정, 선택한 CSI 패치의 STS 대상·토큰 경로·마운트와 환경변수를 확인한다. |
+| `preflight` | 노드 인증과 현재 클러스터의 공개키를 CloudFront에서 재확인하고 기존 객체의 소유권과 설정 충돌을 검사한다. 지속되는 Kubernetes 객체를 변경하지 않는다. |
+| 기본 실행 | 위 검사 후 누락된 업무 ServiceAccount와 선택된 Spark Driver의 권한만 생성하고 다시 읽는다. 기존 객체가 다르면 중단한다. 목록에서 제외된 계정이나 권한은 자동 삭제하지 않는다. |
+| `verify` | 컨트롤 플레인에서 업무 계정별 10분짜리 STS 전용 토큰을 받아 서울 리전의 [AssumeRoleWithWebIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html)를 호출한다. 반환된 Role ARN, 주체, 대상이 일치해야 한다. 15분 세션의 인증 정보와 토큰은 저장하거나 출력하지 않는다. |
+
+전체 선택 시 `default`에 업무용 11개와 Spark Executor 전용 3개를 만든다. Driver와 Executor는 서비스별 AWS Role을 공유한다. Kubernetes Pod 관리 Role은 Driver만 받는다. Spark를 선택하면 클러스터 범위의 ValidatingAdmissionPolicy와 Binding을 함께 만든다. 적용 조건은 `default`의 지정된 세 Driver 사용자가 Pod를 생성하거나 수정하는 요청이다. 각 Driver는 자기 서비스의 Executor 계정만 지정할 수 있다.
+
+실제 Pod에는 #430에서 생성한 `serviceAccountName`, 읽기 전용 [projected token](https://kubernetes.io/docs/concepts/storage/projected-volumes/), `AWS_ROLE_ARN`과 `AWS_WEB_IDENTITY_TOKEN_FILE`이 함께 들어가야 한다. 이 단계에서는 앱과 데이터 작업을 시작하지 않는다. 이후 서비스별로 승인된 매니페스트를 배포하고 실제 Pod의 STS 호출자와 S3 허용·거부 경로를 확인한다.
+
+CSI만 선택하면 `service-accounts.yaml`은 없어도 된다. `kube-system/ebs-csi-controller-sa`는 CSI 차트가 관리한다. 드라이버 설치 단계에서 `patches/ebs-csi-controller.patch.yaml`을 컨트롤러에 병합한 뒤 `"${identity[@]}" --tags verify-csi`로 컨트롤러 설정과 해당 계정의 STS 교환을 확인한다. 이 명령은 CSI를 설치하거나 변경하지 않는다.
+
 ## 2. AWS 프론트와 독립 Envoy
 
 선행 조건은 앱 네임스페이스, team5-dockerhub, frontend-env, recommendation-token, DB 마이그레이션, 백엔드 서비스 및 승인된 이미지다. #430 기본 네임스페이스는 default다. 다른 네임스페이스는 프론트 내부 백엔드 DNS 등 종속 설정도 일치하는 경우에만 cloud_namespace로 지정한다.

@@ -1,0 +1,38 @@
+---
+- name: Require reviewed public identity JSON and the corresponding Cloud render
+  ansible.builtin.assert:
+    that:
+      - cloud_identity_file is defined and cloud_identity_file is match('^/')
+      - cloud_identity_dir is defined and cloud_identity_dir is match('^/')
+      - cloud_oidc_action | default('probe') == 'probe'
+      - ansible_run_tags | length == 1
+      - ansible_run_tags[0] in ['all', 'contract', 'preflight', 'verify', 'verify-csi']
+    fail_msg: Supply cloud_identity_file and cloud_identity_dir from the same #430 render and select one operation.
+  tags: always
+
+- name: Match provider and IAM roles to the selected workload and chart files on the operator host
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -B
+      - -E
+      - -s
+      - "{{ role_path }}/files/binding.py"
+      - "{{ cloud_identity_file }}"
+      - "{{ cloud_identity_dir }}"
+    stdin: "{{ cloud_oidc | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  register: cloud_identity_output
+  changed_when: false
+  tags: always
+
+- name: Report the selected identities without displaying configuration or tokens
+  vars:
+    plan: "{{ cloud_identity_output.stdout | from_json }}"
+  ansible.builtin.debug:
+    msg:
+      default_service_accounts: "{{ plan.checks | map(attribute='service_account') | list }}"
+      csi_managed_by_chart: "{{ plan.csi is not none }}"
+  tags: always
