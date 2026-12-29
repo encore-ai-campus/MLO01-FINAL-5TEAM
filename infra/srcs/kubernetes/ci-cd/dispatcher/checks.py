@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections import Counter
 
 import yaml
 
@@ -69,26 +70,76 @@ def validate_files(paths):
             subprocess.run(['bash', '-n', '--', path], check=True)
 
 
-def validate_llm_questions(folder=Path('verification/llm-questions')):
-    """Check both inputs offline. Scoring needs the separately supplied category catalog."""
-    script, dataset = folder / 'check.py', folder / 'model_selection.json'
-    for path in (script, dataset):
-        if not path.is_file() or path.is_symlink():
-            raise FileNotFoundError(f'Expected regular file: {path}')
-    validate_files([script])
-    rows = json.loads(dataset.read_text(encoding='utf8'))['questions']
-    if not isinstance(rows, list) or not rows:
-        raise ValueError('Expected a non-empty LLM question list')
-    for key in ('id', 'question'):
-        values = [row[key].strip() for row in rows]
-        if not all(values) or len(set(values)) != len(rows):
-            raise ValueError(f'Empty or duplicate LLM question {key}')
-    for row in rows:
-        if row['human_checked'] is not True or row['kind'] != row['expected']['intent']:
-            raise ValueError(f"Unchecked or mismatched LLM question: {row['id']}")
-        if row['kind'] in ('follow_up', 'compare') and not row.get('previous_question'):
-            raise ValueError(f"Missing previous question: {row['id']}")
-    print(f'LLM question files: {len(rows)} rows checked offline, catalog scoring excluded')
+QUESTIONS = Path('verification/llm-questions')
+KINDS = ('situation', 'filter', 'follow_up', 'compare')
+QUESTION_COUNTS = {
+    'model_selection': dict.fromkeys(KINDS, 10),
+    'final_evaluation': dict.fromkeys(KINDS, 20),
+    'training': {'situation': 30},
+}
+
+
+def require_file(path):
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(f'Expected regular file: {path}')
+    return path
+
+
+def question_rows(folder, purpose):
+    path = require_file(folder / f'{purpose}.json')
+    data = json.loads(path.read_text(encoding='utf8'))
+    if data.get('purpose') != purpose or data.get('schema_version') != 'llm-questions.v1':
+        raise ValueError(f'Unexpected LLM question file: {path}')
+    rows = data.get('questions')
+    if not isinstance(rows, list) or Counter(row.get('kind') for row in rows) != QUESTION_COUNTS[purpose]:
+        raise ValueError(f'Unexpected question counts: {path}')
+    return rows
+
+
+def validate_question(row, purpose, validator):
+    if purpose != 'training' and row.get('human_checked') is not True:
+        raise ValueError(f"Unchecked LLM question: {row['id']}")
+    if row.get('source') not in ('llm_draft', 'llm_draft_edited', 'human'):
+        raise ValueError(f"Unknown question source: {row['id']}")
+    if row['kind'] in ('follow_up', 'compare') and not row.get('previous_question', '').strip():
+        raise ValueError(f"Missing previous question: {row['id']}")
+    if row['kind'] == 'situation' and not all(isinstance(row.get(k), list) for k in ('required', 'optional')):
+        raise ValueError(f"Missing scoring categories: {row['id']}")
+    answer = row.get('expected')
+    if not validator.is_valid(answer) or row['kind'] != answer['intent']:
+        raise ValueError(f"Invalid or mismatched LLM answer: {row['id']}")
+
+
+def validate_llm_questions(folder=QUESTIONS):
+    """Validate all three inputs offline, without running the separate catalog scorer."""
+    from jsonschema import Draft202012Validator
+
+    validate_files([require_file(folder / 'check.py')])
+    schema = require_file(Path('libs/llm/interpretation.schema.json'))
+    validator = Draft202012Validator(json.loads(schema.read_text(encoding='utf8')))
+    ids, texts = set(), set()
+    for purpose in QUESTION_COUNTS:
+        for row in question_rows(folder, purpose):
+            key = row.get('id', '').strip()
+            text = ''.join(row.get('question', '').split())
+            if not key or not text or key in ids or text in texts:
+                raise ValueError(f'Empty or duplicate LLM question in {purpose}: {key}')
+            ids.add(key)
+            texts.add(text)
+            validate_question(row, purpose, validator)
+    print(f'LLM question files: {len(ids)} rows checked offline, catalog scoring excluded')
+
+
+def run_verification_checks(checks):
+    if 'llm-questions' in checks:
+        validate_llm_questions()
+    if 'coupon-bandit' not in checks:
+        return
+    folder = Path('verification/coupon-bandit')
+    require_file(folder / 'simulation.py')
+    test = require_file(folder / 'test_simulation.py')
+    python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', 'numpy==2.3.5')
+    python('-m', 'unittest', 'discover', '-s', folder, '-p', test.name)
 
 
 def validate_monitoring(client, changed, separate=None):
@@ -156,8 +207,7 @@ def install_data_dependencies():
 
 
 def run_suites(checks, *, gitops=False):
-    if 'llm-questions' in checks:
-        validate_llm_questions()
+    run_verification_checks(checks)
     if not gitops:
         python(CI / 'config/versions.py')
     for suite in ('config', 'dispatcher', 'build'):
