@@ -163,6 +163,64 @@ JSON에는 `export_root`(인계 디렉터리 절대 경로), `verified_hashes`(�
 
 검토와 시작에서 같은 옵션을 사용한다. `--retraining-speed`를 생략하면 기존 재생 설정을 유지한다.
 
+## #283 시험 DAG와 #329 인계 폴더 준비
+
+공용 DAG를 갱신해도 외부 `airflow-dag`의 시험 파일은 그대로 남는다.
+[준비 도구](trial_283.py)는 검토한 기존 시험 설정과 게시가 확인된 이미지 정보를 받아
+로컬 검토용 JSON 한 개를 만든다. 클러스터 접속, 폴더 생성, 권한 변경, 배포는 하지 않는다.
+입력과 출력 파일은 저장소 밖의 접근 제한된 로컬 경로에서 관리한다. 비밀값은 제거하고 Secret 참조는 유지한다.
+
+1. 기존 시험이 끝나고 두 시험 DAG와 관련 파드에 진행 중인 작업이 없는지 확인한다.
+   기존 예약·마감·로그·출력 디렉터리가 없는 새 재생 ID를 배정한다. 예전 ID를 재사용하지 않는다.
+2. 같은 대상 네임스페이스에서 별도 승인으로 확보한 `airflow-dag`와 `airflow-worker-release`의
+   ConfigMap JSON을 사용한다. CI 성공 기록에서 #491·#498·#494 연동을 포함한 ML 커밋 40자리와
+   `sha256:` digest를 별도로 대조한다. 일 마감은 `replay_daily`와 SSH를 제공하는
+   검증된 `airflow-task-sha-<7자리>@sha256:<64자리>` 전체 이미지 주소를 사용한다.
+   공용 제어부의 DAG 로딩 지원과 이 두 이미지가 같은 배포에 호환되는지 확인한다.
+
+```sh
+python -B -m mlops.deploy.airflow.trial_283 "$SNAPSHOT_JSON" "$WORKER_RELEASE_JSON" "$PLAN_JSON" \
+  --commit "$ML_COMMIT" --digest "$ML_DIGEST" --daily-image "$TASK_IMAGE" \
+  --run "$NEW_REPLAY_ID" --speed "$RETRAINING_SPEED"
+```
+
+3. `mergePatch`는 버전 조건이 있는 부분 변경안이다. 전체 ConfigMap으로 교체하지 않는다.
+   `replay_automation_283_1218.py`의 시험 전용 Redis·버킷 검사와 실행 조회 어댑터를 유지하고
+   [태스크 구성](trial_283_dag.py.in)을 연결한다. `training-worker-283.yaml`은 승인 이미지와
+   `ML_TRAINING_GIT_COMMIT`을 함께 고정한다. 기존 `common_model_retraining_283_1218.py`의
+   템플릿 참조를 확인하고 #279, 공용 DAG, 시험 학습 DAG, 무시 목록은 변경안에 넣지 않는다.
+   기존 시험 구조 전용 최초 전환 도구이므로 원본 구조나 버전이 변경되면 재검토한다.
+   기존 DAG가 이미 활성화돼 있다면 `is_paused_upon_creation`만으로 정지되지 않는다.
+4. `storage`는 기존 `airflow-shared` PVC 기준 상대 경로다. 아래 권한은 준비안이며 실측값이 아니다.
+   게시자는 워커 UID와 달라야 한다. 워커 UID·GID 1000, 상위 경로 탐색 권한, ACL, 하드 링크,
+   읽기 전용 상위 마운트 안의 하위 마운트 지원을 확인한다. 기존 디렉터리에 재귀 권한 변경을 하지 않는다.
+
+| PVC 경로 | 소유자와 모드 | 쓰기 범위 |
+| --- | --- | --- |
+| `retraining/exports/<재생 ID>` | 게시자 2750, 자료 파일 0640 | 검수한 원천과 정책 및 체크섬을 게시한다. |
+| 같은 폴더의 `_ml` | 워커 2700 | 자료 목록 생성 태스크만 목록과 모델 증빙을 발행한다. |
+| 같은 폴더의 `relations` | 게시자 0550, 기존 버전 폴더 0550 | 워커가 초기 관계표와 기존 목록의 관계표를 읽기만 한다. |
+| `retraining/283-1218/runs/<재생 ID>` | 워커 2700 | 기존 시험 출력과 분리한다. 내부 `exports/<재생 ID>`는 빈 마운트 지점으로 미리 만든다. |
+
+시험 전 [#505](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/pull/505) 변경이 포함된 ML 이미지의 커밋과 digest를 확인한다.
+교체된 모델의 새 관계표는 생성 태스크가 `_ml/relations/<버전>/neighbors.json`에 기록한다.
+이전 이미지가 원천 `relations`에 쓰기를 시도하면 이미지 교체 전까지 시험을 보류한다.
+
+공급 경로 기본안은 `/opt/airflow/shared/retraining/exports/<재생 ID>/` 아래
+`data.json`, `policy.json`과 각각의 `.sha256`이다. 재원님 쪽 원천과 영주님 쪽 정책을
+인계받는 게시 주체와 실제 경로는 반영 전에 확인한다. 기존 버전 자료는 게시자 소유로 유지한다.
+학습 파드에서는 같은 PVC 하위 경로를 `ML_RETRAINING_OUTPUT_ROOT/exports/<재생 ID>`에
+읽기 전용으로 연결해 입력 경로 검사를 유지한다. 이 별칭을 `ML_REPLAY_CATALOG_ROOT`로 사용한다.
+`ML_REPLAY_DATA_PATH`, `ML_REPLAY_POLICY_PATH`와 두 목록 경로는 템플릿에 명시한다.
+공용 환경변수에 고정 체크섬이나 다른 실행 경로가 남아 있으면 반영을 중단한다.
+
+5. 별도 승인 후 반영한 경우 두 시험 파일을 다시 읽어 변경안과 비교한다. 등록된 흐름이
+   `close_day → refresh_materials → trigger_training`이고 대상이 시험 학습 DAG인지 확인한다.
+   12월 1일 00시 UTC 일 마감·재개 확인 후 11월 27일 00·06·12시 순서로만 진행한다.
+   자료 목록과 요청의 재생 ID·마감이 다르면 새 예약을 만들지 않는다. 관측한 파드의
+   `base.image`, `imageID`, 커밋, 볼륨 권한을 대조하고 기존 #279·#283 기록이 그대로인지 확인한다.
+   이 확인 전에는 시험 환경 반영 완료로 기록하지 않는다.
+
 ## 로컬 검증
 
 Linux 환경에서 저장소 루트를 기준으로 실행한다. Airflow 3.4.0, 워커 의존성, pytest, `fakeredis[lua]`, Kustomize를 지원하는 kubectl이 필요하다. 재생 수신기 재시작 시험은 `redis==7.4.1`과 `fakeredis[lua]==2.41.0` 조합으로 검증했다. 아래 명령은 클러스터와 통신하지 않는다.

@@ -1,0 +1,108 @@
+
+
+def trial_worker(*, daily=False, writer=False):
+    config = worker(daily=daily)
+    base = config["pod_override"].spec.containers[0]
+    if daily:
+        # Only the task image ships the day-close SSH adapter.
+        base.image = DAILY_IMAGE
+        base.volume_mounts.append(k8s.V1VolumeMount(
+            name=SHARED_VOLUME, mount_path="/opt/airflow/shared/" + EXPORT,
+            sub_path=EXPORT, read_only=True))
+        return config
+
+    config["pod_template_file"] = "/opt/team-dags/training-worker-283.yaml"
+    # Airflow appends env/volumeMounts to the template. Keep the trial Redis secret once.
+    base.image = None  # Inherit the approved pin from the trial template.
+    base.env = [v for v in base.env if v.name not in TEMPLATE_KEYS]
+    redis = [v for v in base.env if v.name == "REPLAY_REDIS_CLOCK_URL"]
+    if len(redis) != 1 or redis[0].value_from.secret_key_ref.name != "replay-283-1218-redis":
+        raise ValueError("Expected the isolated Redis reference")
+    if writer:
+        base.volume_mounts.append(k8s.V1VolumeMount(
+            name=SHARED_VOLUME, mount_path=CATALOG + "/_ml",
+            sub_path=EXPORT + "/_ml", read_only=False))
+    return config
+
+
+def check_trial_release():
+    import os
+
+    try:
+        os.stat("/opt/airflow/shared/.ml-image-release")
+    except FileNotFoundError:
+        return
+    raise AirflowSkipException("ML worker image change in progress")
+
+
+def trial_due(client, schedule, ti):
+    import json
+    from mlops.replay_clock import due_now
+
+    clock = schedule.clock(client)
+    if not clock or clock["status"] != "replaying":
+        return False
+    now = datetime.fromisoformat(clock["replay_time_utc"].replace("Z", "+00:00"))
+    if not schedule.first + timedelta(days=4) <= now <= TRIAL_END:
+        return False
+    last = client.hget("rec:replay:training:" + schedule.run, "2019-11-27T12:00:00Z")
+    if last and json.loads(last).get("confirmed"):
+        return False
+    return due_now(client, schedule, TrialTrainingTaskInstance(ti))
+
+
+class TriggerTraining(TriggerDagRunOperator):
+    def execute(self, context):
+        check_trial_release()
+        from mlops.replay_training import next_training
+
+        if self.trigger_dag_id != "common_model_retraining_283_1218":
+            raise ValueError("Wrong training DAG")
+        ti = context["ti"]
+        ticket = ti.xcom_pull(task_ids="refresh_materials")
+        with replay_services() as (client, schedule, s3):
+            spec = next_training(client, schedule, TrialTrainingTaskInstance(ti), s3, ticket=ticket)
+        if spec is None:
+            raise AirflowSkipException("No eligible rehearsal cutoff")
+        self.trigger_run_id = spec["run_id"]
+        self.conf = spec
+        return super().execute(context)
+
+
+with DAG(
+    dag_id="replay_automation_283_1218", schedule="* * * * *", catchup=False,
+    max_active_runs=1, is_paused_upon_creation=True,
+    start_date=datetime(2019, 11, 1, tzinfo=timezone.utc), tags=["replay", "283"],
+) as dag:
+    @task.branch(executor_config=trial_worker(daily=True), execution_timeout=timedelta(minutes=65), retries=0)
+    def close_day():
+        from mlops.replay_daily import DailyBlocked, poll_daily
+
+        context = get_current_context()
+        ti = context["ti"]
+        with replay_services(daily=True) as (client, schedule, s3):
+            try:
+                result = poll_daily(client, schedule, s3, context["run_id"], ti.try_number)
+            except DailyBlocked as exc:
+                raise AirflowSkipException(str(exc)) from exc
+            if result:
+                ti.xcom_push(key="day_close", value=result)
+            return "refresh_materials" if trial_due(client, schedule, ti) else None
+
+    @task(executor_config=trial_worker(writer=True), retries=0)
+    def refresh_materials():
+        check_trial_release()
+        from mlops.replay_training import refresh_materials as publish
+
+        with replay_services() as (client, schedule, s3):
+            ticket = publish(client, schedule, TrialTrainingTaskInstance(get_current_context()["ti"]), s3)
+        if ticket is None:
+            raise AirflowSkipException("Rehearsal catalog not ready")
+        return ticket
+
+    trigger = TriggerTraining(
+        task_id="trigger_training", trigger_dag_id=TRIAL_TRAINING_DAG,
+        reset_dag_run=False, skip_when_already_exists=True, wait_for_completion=False,
+        fail_when_dag_is_paused=True, openlineage_inject_parent_info=False, executor_config=trial_worker(),
+    )
+    close_day() >> refresh_materials() >> trigger
