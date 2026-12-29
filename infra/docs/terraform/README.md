@@ -217,6 +217,21 @@ bash infra.sh render
 
 `render`는 독립 Envoy Deployment와 ConfigMap을 생성하지 않는다. 먼저 frontend-headless와 프론트 파드를 준비하고 #432에서 같은 네임스페이스에 `app: frontend-envoy` 파드를 여러 워커에 분산 배치한다. 8080에서 수신하고 frontend-headless:8080으로 전달하는지 확인한 뒤 frontend-nodeport를 적용한다. Envoy가 준비되기 전에 selector를 전환하면 서비스에 준비된 엔드포인트가 없어 요청이 끊긴다. Host와 CloudFront-Forwarded-Proto 헤더가 프론트까지 전달되는지도 확인한다.
 
+### Cloud NFS 공유 스토리지 연동 (#432)
+
+[Cloud 보안 그룹](../../srcs/terraform/environments/cloud/security.tf)에서 워커 4대가 `k8s-01`의 사설 주소로 NFSv4.1 연결을 시작할 수 있게 한다. [EC2 구성](../../srcs/terraform/environments/cloud/main.tf)은 `k8s-01`의 기존 사설·워커 보안 그룹을 유지하고 이 노드에만 `mlo430-cloud-nfs`를 추가한다.
+
+| 규칙을 적용할 보안 그룹 | 방향 | 상대 보안 그룹 | 목적지 포트 |
+| --- | --- | --- | --- |
+| `mlo430-cloud-workers` | 송신 | `mlo430-cloud-nfs` | TCP 2049 |
+| `mlo430-cloud-nfs` | 수신 | `mlo430-cloud-workers` | TCP 2049 |
+
+Terraform은 보안 그룹 ID로 대상을 지정한다. #432는 최신 Cloud 인벤토리의 `k8s-01` 사설 주소를 사용한다. IP를 별도로 입력하거나 기존 인벤토리 형식을 변경할 필요가 없다.
+
+1. #432에서 `cloud.yml` 완료 후 Airflow·Spark 배포 전에 `cloud-storage.yml`을 실행한다. `--tags contract`와 `--tags preflight`로 사전 점검한 뒤 기본 실행과 `--tags verify`로 워커 4대의 마운트 및 읽기·쓰기를 확인한다.
+2. `airflow-shared`와 `delta-state` 두 PV·PVC 쌍의 `Bound` 상태와 루트 디스크 여유 공간을 확인한다. 두 공유 경로는 `k8s-01`의 기존 50 GiB 루트 EBS를 OS와 함께 사용한다.
+3. **Cloud 종료 전 필요한 공유 파일을 내보낸다.** `k8s-01`이 중단되면 두 공유 경로 모두 영향을 받는다. PV의 `Retain` 설정과 관계없이 Terraform이 인스턴스를 삭제할 때 루트 EBS도 삭제된다.
+
 ### 배스천 및 인벤토리
 
 ~~~bash

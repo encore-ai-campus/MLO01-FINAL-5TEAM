@@ -4,6 +4,13 @@ module "groups" {
   vpc_id = var.network.vpc_id
   roles  = setunion(toset(values(local.roles)), toset(["nlb"]))
 }
+# Only the NFS server gets this group. The workers group is shared by all four clients.
+module "nfs_server" {
+  source = "../../modules/security-groups"
+  name   = "mlo430-cloud"
+  vpc_id = var.network.vpc_id
+  roles  = ["nfs"]
+}
 data "aws_ec2_managed_prefix_list" "cloudfront" {
   name = "com.amazonaws.global.cloudfront.origin-facing"
 }
@@ -20,6 +27,7 @@ locals {
   # Directed flows: source group, destination group, port range, protocol.
   flows = concat(
     [["nlb", "workers", local.node_port, local.node_port, "tcp"]],
+    [["workers", "nfs", 2049, 2049, "tcp"]],
     # Prometheus runs on workers. The exporter listens on each private EC2 node.
     [for dst in concat(local.k8s, local.db, ["kafka"]) : ["workers", dst, 9100, 9100, "tcp"]],
     [for pair in setproduct(local.k8s, local.k8s) : [pair[0], pair[1], 4789, 4789, "udp"]],
@@ -32,7 +40,7 @@ locals {
     [["workers", "primary", 6379, 6379, "tcp"], ["workers", "kafka", 9092, 9092, "tcp"], ["kafka", "kafka", 9092, 9093, "tcp"]],
     [for p in setproduct(local.db, local.db, [2379, 2380, 5432, 8008]) : [p[0], p[1], p[2], p[2], "tcp"]]
   )
-  sg = module.groups.ids
+  sg = merge(module.groups.ids, module.nfs_server.ids)
   links = { for f in local.flows : join("-", f) => {
     source = local.sg[f[0]], destination = local.sg[f[1]], port = tonumber(f[2]), to_port = tonumber(f[3]), protocol = f[4]
   } }

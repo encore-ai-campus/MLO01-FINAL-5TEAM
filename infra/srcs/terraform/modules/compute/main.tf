@@ -24,6 +24,16 @@ variable "instance_profiles" {
 }
 variable "subnet_ids" { type = map(string) }
 variable "sg_ids" { type = map(string) }
+variable "extra_sg_ids" {
+  description = "Additional security group IDs by node, alongside the private and role groups."
+  type        = map(list(string))
+  default     = {}
+  nullable    = false
+  validation {
+    condition     = length(setsubtract(keys(var.extra_sg_ids), keys(var.nodes))) == 0
+    error_message = "Each extra security group assignment must refer to an existing node."
+  }
+}
 variable "key_name" { type = string }
 data "aws_ec2_instance_type" "shape" {
   for_each      = toset([for node in var.nodes : node.instance_type])
@@ -38,7 +48,7 @@ resource "aws_instance" "this" {
   ami                         = var.ami_id
   instance_type               = each.value.instance_type
   subnet_id                   = var.subnet_ids["private_a"]
-  vpc_security_group_ids      = [var.sg_ids.private, var.sg_ids[each.value.role]]
+  vpc_security_group_ids      = concat([var.sg_ids.private, var.sg_ids[each.value.role]], lookup(var.extra_sg_ids, each.key, []))
   key_name                    = var.key_name
   iam_instance_profile        = local.profiles[each.key]
   associate_public_ip_address = false
@@ -70,4 +80,7 @@ output "instances" {
 }
 output "instance_profiles" {
   value = local.profiles
+}
+output "security_group_ids" {
+  value = { for name, node in aws_instance.this : name => node.vpc_security_group_ids }
 }

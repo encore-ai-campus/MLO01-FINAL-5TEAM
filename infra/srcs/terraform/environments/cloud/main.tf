@@ -15,6 +15,7 @@ module "nodes" {
   key_name          = var.key_name
   subnet_ids        = var.network.subnet_ids
   sg_ids            = merge(var.network.sg_ids, module.groups.ids)
+  extra_sg_ids      = { k8s-01 = [module.nfs_server.ids.nfs] }
   nodes             = { for name, role in local.roles : name => merge(var.sizes[role], { role = role }) }
 }
 module "nlb" {
