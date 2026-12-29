@@ -36,6 +36,7 @@ COPY data-pipeline/data06/user_state_storage.py data-pipeline/data06/rewrite_sto
 COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
 COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
+COPY data-pipeline/data06/live_recovery.py /opt/data06/
 COPY data-pipeline/data06/delta_paths.py /opt/data06/
 COPY data-pipeline/data06/feedback_storage.py data-pipeline/data06/migrate_feedback.py /opt/data06/
 COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
