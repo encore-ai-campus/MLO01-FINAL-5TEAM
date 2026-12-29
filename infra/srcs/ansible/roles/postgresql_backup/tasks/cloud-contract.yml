@@ -1,0 +1,12 @@
+---
+- name: Require the validated native cloud and EC2 instance role only
+  ansible.builtin.assert:
+    that:
+      - cloud_pg_validated | default(false) and inventory_hostname in groups.get('cloud', [])
+      - inventory_hostname in groups.postgresql and groups.postgresql | length == 3
+      - not ansible_check_mode
+      - postgresql_backup_enabled | default(false) | bool
+      - backup_s3_endpoint is undefined and backup_s3_bucket is undefined and backup_s3_region is undefined
+      - backup_s3_access_key is undefined and backup_s3_secret_key is undefined and backup_s3_ca_file is undefined
+      - backup_retention_full | default(2) | int == 2
+    fail_msg: Use only the Terraform native cloud inventory and EC2 IAM role. Remove VM backup variables.

@@ -39,7 +39,7 @@
 
 - name: Install backup service and timer
   ansible.builtin.copy:
-    src: "{{ item }}"
+    src: "{{ 'team5-pg-backup-aws.service' if cloud_pg_validated | default(false) and item == 'team5-pg-backup.service' else item }}"
     dest: "/etc/systemd/system/{{ item }}"
     mode: '0644'
   loop: [team5-pg-backup.service, team5-pg-backup.timer]

@@ -1,0 +1,61 @@
+---
+- name: Recheck local Patroni role immediately before the drill
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8008/replica
+    use_proxy: false
+  register: pg_drill_replica
+
+- name: Refuse primary, unhealthy, paused or changed nodes
+  ansible.builtin.assert:
+    that:
+      - cloud_pg_validated and inventory_hostname == cloud_restore_host
+      - pg_drill_replica.json.role == 'replica' and pg_drill_replica.json.replication_state == 'streaming'
+      - not pg_drill_replica.json.pause | default(false)
+      - pg_drill_replica.json.database_system_identifier == pg_cloud_patroni.json.database_system_identifier
+
+- name: Restore into a private scratch directory under a separate transient account
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemd-run
+      - --unit=team5-pg-drill
+      - --wait
+      - --collect
+      - --pipe
+      - --quiet
+      - --property=DynamicUser=yes
+      - --property=User=team5-drill
+      - --property=StateDirectory=team5-pg-drill
+      - --property=StateDirectoryMode=0700
+      - --property=WorkingDirectory=/var/lib/team5-pg-drill
+      - --property=LoadCredential=team5.conf:/etc/pgbackrest/team5.conf
+      - --property=PrivateIPC=yes
+      - --property=PrivateTmp=yes
+      - --property=ProtectHome=yes
+      - --property=ProtectSystem=strict
+      - --property=InaccessiblePaths=/etc/patroni /var/lib/postgresql /run/postgresql
+      - --property=NoNewPrivileges=yes
+      - --property=RuntimeMaxSec=90min
+      - --property=Nice=15
+      - --property=IOWeight=10
+      - /usr/bin/python3
+      - -I
+      - '-'
+      - "{{ pg_drill_replica.json.database_system_identifier | string }}"
+      - "{{ cloud_restore_time | default('') }}"
+    stdin: "{{ lookup('ansible.builtin.file', role_path + '/files/drill.py') }}"
+    expand_argument_vars: false
+  register: pg_drill
+  changed_when: false
+
+- name: Confirm the live replica is still streaming after the isolated process stopped
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8008/replica
+    use_proxy: false
+  register: pg_after_drill
+  failed_when: >-
+    pg_after_drill.status != 200 or pg_after_drill.json.replication_state != 'streaming' or
+    pg_after_drill.json.database_system_identifier != pg_drill_replica.json.database_system_identifier
+
+- name: Report the verified backup, recovery target and replay position
+  ansible.builtin.debug:
+    msg: "{{ pg_drill.stdout | from_json }}"

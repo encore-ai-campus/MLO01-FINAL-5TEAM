@@ -1,0 +1,75 @@
+---
+# Probe with a separate file so a failed check never redirects the live archive_command.
+- name: Allocate a private candidate configuration
+  ansible.builtin.tempfile:
+    path: /etc/pgbackrest
+    state: file
+    prefix: team5-candidate-
+  register: backup_candidate
+  changed_when: false
+
+- name: Verify S3 access and ownership on every potential primary
+  vars:
+    probe: [runuser, -u, "{{ postgresql_user }}", --, pgbackrest, "--config={{ backup_candidate.path }}"]
+  block:
+    - name: Render the AWS configuration without any static credential
+      ansible.builtin.template:
+        src: pgbackrest.conf.j2
+        dest: "{{ backup_candidate.path }}"
+        owner: root
+        group: "{{ postgresql_group }}"
+        mode: '0640'
+      register: backup_rendered
+      changed_when: false
+
+    - name: Inspect the existing configuration without reading credentials into logs
+      ansible.builtin.stat:
+        path: /etc/pgbackrest/team5.conf
+        follow: false
+      register: backup_current
+
+    - name: Refuse unreviewed changes to an active repository
+      ansible.builtin.assert:
+        that:
+          - >-
+            not backup_current.stat.exists or
+            (backup_current.stat.isreg and not backup_current.stat.islnk and
+             backup_current.stat.checksum == backup_rendered.checksum)
+        fail_msg: Existing team5.conf differs. Review repository migration before enabling AWS backups.
+
+    - name: Require read access to the dedicated PostgreSQL prefix
+      ansible.builtin.command:
+        argv: "{{ probe + ['repo-ls'] }}"
+      register: backup_root
+      changed_when: false
+
+    - name: Allow an empty repository or the standard backup and archive directories
+      ansible.builtin.assert:
+        that:
+          - backup_root.stdout_lines | sort in [[], ['archive', 'backup']]
+        fail_msg: Unexpected or incomplete repository under /postgresql. Inspect S3 before retrying.
+
+    - name: Read existing stanza metadata without creating or updating a stanza
+      ansible.builtin.command:
+        argv: "{{ probe + ['--output=json', 'info'] }}"
+      register: backup_identity
+      changed_when: false
+      when: backup_root.stdout_lines | length > 0
+
+    - name: Match the existing team5 stanza to the managed PostgreSQL system identifier
+      vars:
+        entries: "{{ backup_identity.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - entries | length == 1 and entries[0].name == 'team5'
+          - entries[0].status.code in [0, 2]
+          - entries[0].db | length > 0
+          - entries[0].db[-1]['system-id'] | string == patroni_existing_system_id | string
+        fail_msg: Foreign or unreadable backup history. Preserve S3 and review recovery separately.
+      when: backup_root.stdout_lines | length > 0
+  always:
+    - name: Remove only the candidate file created for this probe
+      ansible.builtin.file:
+        path: "{{ backup_candidate.path }}"
+        state: absent
+      changed_when: false

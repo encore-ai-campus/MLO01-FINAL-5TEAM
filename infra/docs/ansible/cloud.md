@@ -166,3 +166,51 @@ ansible-playbook -i "$INV" playbooks/cloud-pg-failback.yml -e '{"cloud_pg_failba
 ~~~
 
 실제 AWS 인수 시 각 서버의 `systemctl status team5-pg-failback.timer`와 `journalctl -u team5-pg-failback.service`를 확인한다. 승인된 장애 시험에서 대체 Primary 승급, 선호 노드 재합류, 백업 중 전환 보류, 복귀 후 단일 리더·전체 복제·HAProxy 쓰기 재연결·WAL 보관과 복원 성공을 확인한다. 로컬 모의 시험만으로 운영 전환을 보증하지 않는다.
+
+## 8. 네이티브 클라우드 pgBackRest 백업과 복원 검증
+
+PostgreSQL 3대에서 기존 Ansible 역할과 systemd 타이머를 사용한다. Jenkins, GitOps, Airflow, 하이브리드 경로에는 새 배포 작업이 없다. 이 절의 명령은 자동으로 실행되지 않는다.
+
+### 8.1. 준비와 예약 백업
+
+1. #430에서 서울 리전의 전용 버킷 `team5-shop-cloud-pgbackrest`를 준비하고 PostgreSQL EC2 3대에만 IAM 인스턴스 프로필을 연결한다. 버킷 목록 조회 및 `postgresql/` 아래 백업·WAL 읽기, 쓰기, 삭제와 멀티파트 처리 권한 및 S3 경로를 확인한다. 버킷 버전 관리는 끄고 보관 기간을 단축하는 S3 수명 주기 규칙을 적용하지 않는다. 클라우드 삭제 시 백업 버킷은 보존한다.
+2. 1절의 `cloud.yml`로 기본 클러스터를 먼저 구축한다. 5절의 앱 DB, 테이블 및 pgvector를 준비해야 아래 복원 검증을 통과한다. 활성화 전 Patroni의 장애 전환 상태와 점검 시간을 확인한다. 기존 DB 배포 절차를 다시 실행하며 `archive_mode` 변경 시 순차 재시작이 발생할 수 있다.
+3. 관리 WSL에서 1절과 동일한 작업 경로와 전체 cloud 인벤토리를 사용한다. `--limit`은 사용하지 않는다. VM용 S3 키·엔드포인트 변수를 넘기지 않는다. 기존 PostgreSQL 관리자 및 복제 비밀번호는 대화형으로 입력하거나 기존 Vault에서 제공한다. SSH 개인키와 비밀번호는 Git 외부에 둔다.
+
+~~~bash
+BACKUP=(-i "${INV:?cloud hosts.generated.json 필요}" playbooks/cloud-postgresql-backup.yml)
+ansible-playbook "${BACKUP[@]}" --tags contract
+ansible-playbook "${BACKUP[@]}"
+~~~
+
+`--tags contract`는 인벤토리 및 입력만 확인한다. [백업 플레이북](../../srcs/ansible/playbooks/cloud-postgresql-backup.yml)은 [AWS 설정](../../srcs/ansible/roles/postgresql_backup/templates/pgbackrest.conf.j2)의 `repo1-s3-key-type=auto`로 EC2 임시 자격 증명을 사용한다. [저장소 사전 점검](../../srcs/ansible/roles/postgresql_backup/tasks/cloud-repository.yml)은 임시 설정으로 기존 구성과 저장소를 확인한다. 빈 경로 또는 기존 시스템 ID와 일치하는 team5 저장소만 허용한다. 인프라 재생성으로 시스템 ID가 달라졌다면 기존 저장소에 강제로 초기화하지 말고 복구 여부를 먼저 결정한다.
+
+- 최초 전체 백업 후 매일 한국 시각 00시에 현재 Primary에서만 실행한다. 일요일은 전체, 나머지 요일은 증분이다. 서버가 꺼져 있으면 해당 시각에 백업되지 않으며 persistent 타이머가 기동 후 누락된 실행을 한 번 보완할 수 있다.
+- [기존 타이머](../../srcs/ansible/roles/postgresql_backup/files/team5-pg-backup.timer)와 [백업 프로그램](../../srcs/ansible/roles/postgresql_backup/templates/run-backup.sh.j2)은 7절의 복귀 잠금을 공유한다. 복제본은 백업을 건너뛴다. WAL은 완성된 세그먼트를 S3에 보관한다.
+- pgBackRest가 최근 전체 2세트와 필요한 증분·WAL을 관리한다. 세 번째 전체 백업이 완료되면 가장 오래된 전체 세트와 그에 의존하는 증분이 만료 대상이다. 기간 기준 14일 보장은 없다. 버전 관리가 꺼져 있어 만료된 객체를 S3 이전 버전에서 복구할 수 없다.
+
+### 8.2. 수동 점검
+
+~~~bash
+ansible-playbook -i "$INV" playbooks/cloud-postgresql-verify.yml
+~~~
+
+[검증 플레이북](../../srcs/ansible/playbooks/cloud-postgresql-verify.yml)은 세 서버의 설정·타이머·시스템 ID와 현재 Primary의 WAL 아카이빙, 정상 전체 백업 유무를 확인한다. Primary에서 `pgbackrest verify`를 한 번 실행해 저장소를 검사한다. S3 읽기 비용과 I/O가 발생할 수 있다. 백업이 실행 중이면 끝난 뒤 재시도한다. 실행 이력은 각 서버에서 `journalctl -u team5-pg-backup.service`와 `sudo -u postgres pgbackrest --config=/etc/pgbackrest/team5.conf --stanza=team5 info`로 확인한다.
+
+### 8.3. 수동 격리 복원 훈련
+
+[복원 플레이북](../../srcs/ansible/playbooks/cloud-postgresql-restore.yml)은 운영 데이터 교체나 승격을 수행하지 않는다. Redis 호스트를 제외하고 현재 스트리밍 중인 복제본 하나를 직접 지정한다. 아래 postgresql-02는 예시다. 백업·전환·고부하 작업과 겹치지 않게 선택하고 CPU·메모리와 WAL 재생에 필요한 디스크 여유를 확인한다. 필요하면 7절의 자동 복귀를 일시 중지하고 종료 후 다시 켠다.
+
+~~~bash
+DRILL=(-i "$INV" playbooks/cloud-postgresql-restore.yml -e cloud_restore_host=postgresql-02)
+ansible-playbook "${DRILL[@]}" --tags contract
+# 가장 최근에 완료된 정상 백업의 최초 일관 시점
+ansible-playbook "${DRILL[@]}"
+# 특정 시각 검증은 복원 가능한 과거 ISO 8601 시각을 별도로 지정
+ansible-playbook "${DRILL[@]}" -e "cloud_restore_time=${POINT:?예시 2026-12-29T08:24:00+09:00}"
+~~~
+
+- 시각을 지정하면 그보다 앞서 완료된 최신 백업을 선택한다. 목표 도달에 필요한 WAL과 타임라인 기록이 있어야 한다. 시간대가 없거나 미래인 시각, 이전 백업 부재, 복구 정지 지점 미확인 등은 실패로 처리한다.
+- [검증 전용 서비스](../../srcs/ansible/roles/cloud_postgresql_restore/tasks/main.yml)는 systemd 임시 사용자 team5-drill, 전용 디렉터리, 별도 IPC와 Unix 소켓 55432를 사용한다. 운영 PGDATA, Patroni 설정과 소켓을 차단하고 TCP 수신·WAL 업로드·외부 복제 연결을 비활성화한다. 별도 EC2가 없으며 기존 EC2의 IAM 프로필을 사용한다.
+- [검증 코드](../../srcs/ansible/roles/cloud_postgresql_restore/files/drill.py)는 백업 원본 크기의 2배에 여유 공간(전체의 20% 또는 2GiB 중 큰 값)을 더한 용량을 사전 검사한다. 복구 정지와 읽기 전용 상태, airflow·mlflow 접속, team5_shop의 주요 테이블 및 pgvector 연산을 확인한다. 검증 결과로 백업 라벨·목표·재생 LSN을 출력한다.
+- 확인 후 검증용 PostgreSQL을 종료하고 이번에 만든 임시 데이터만 정리한다. 강제 종료나 정지 실패 시 잔여 디렉터리가 있을 수 있다. `systemctl status team5-pg-drill.service`와 `/var/lib/team5-pg-drill/`을 확인하고 프로세스가 종료됐는지 확인하기 전에는 삭제하지 않는다. 운영 전환과 전체 클러스터 유실 복구는 별도 절차다.

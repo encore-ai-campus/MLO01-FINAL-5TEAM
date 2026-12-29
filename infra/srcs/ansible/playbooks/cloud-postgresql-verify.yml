@@ -1,0 +1,20 @@
+---
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Check backup configuration, archiving and repository integrity on demand
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    postgresql_backup_enabled: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: cloud-health
+
+    - name: Verify archived WAL and backup objects once from the current primary
+      ansible.builtin.command:
+        argv: "{{ pg_cloud_command + ['--output=text', 'verify'] }}"
+      changed_when: false
+      when: pg_cloud_patroni.json.role == 'primary'

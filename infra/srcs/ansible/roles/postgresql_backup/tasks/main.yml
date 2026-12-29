@@ -1,4 +1,17 @@
 ---
+- name: Validate cloud settings even when using the general database playbook
+  ansible.builtin.import_tasks: cloud-contract.yml
+  when: inventory_hostname in groups.get('cloud', []) or cloud_pg_validated | default(false)
+
+- name: Only add AWS backups to an existing managed PostgreSQL cluster
+  ansible.builtin.assert:
+    that:
+      - patroni_had_database and patroni_had_manifest
+      - patroni_existing_system_id is match('^[0-9]+$')
+      - patroni_dcs_initialize == [patroni_existing_system_id]
+    fail_msg: Complete cloud.yml without backup activation first. Recover a lost cluster separately.
+  when: cloud_pg_validated | default(false)
+
 - name: Validate repository settings
   ansible.builtin.assert:
     that:
@@ -8,6 +21,7 @@
       - backup_s3_access_key | length > 0
       - backup_s3_secret_key | length > 0
   no_log: true
+  when: not cloud_pg_validated | default(false)
 
 - name: Install pgBackRest from the configured PostgreSQL package repository
   ansible.builtin.apt:
@@ -20,6 +34,10 @@
     state: directory
     owner: root
     mode: '0755'
+
+- name: Check the AWS repository identity before changing local configuration
+  ansible.builtin.include_tasks: cloud-repository.yml
+  when: cloud_pg_validated | default(false)
 
 - name: Install repository credentials and local database settings
   ansible.builtin.template:
