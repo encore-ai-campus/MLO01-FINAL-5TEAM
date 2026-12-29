@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ class SelectionTests(unittest.TestCase):
         return result
 
     def test_llm_questions_check_only(self):
-        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json")
+        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json",
+                 "verification/llm-questions/final_evaluation.json", "verification/llm-questions/training.json")
         for path in files:
             result = self.select(path)
             self.assertEqual(result["ci"]["checks"], ["llm-questions"])
@@ -38,7 +40,13 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(unknown["review_required"])
         self.assertFalse(any(unknown["cd_candidates"].values()))
 
-    def test_llm_questions_validate_pair(self):
+    def test_coupon_simulation_builds_nothing(self):
+        result = self.select("verification/coupon-bandit/simulation.py", "verification/coupon-bandit/results/policies.csv")
+        self.assertEqual(result["ci"]["checks"], ["coupon-bandit"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertFalse(any(result["cd_candidates"].values()))
+
+    def test_llm_questions_validate_files(self):
         import checks
 
         with patch.object(checks, "python"), patch.object(
@@ -62,10 +70,72 @@ class SelectionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     checks.validate_llm_questions(folder)
             data.write_bytes(source.read_bytes())
+            with self.assertRaises(FileNotFoundError):
+                checks.validate_llm_questions(folder)
+            for name in ("final_evaluation.json", "training.json"):
+                shutil.copyfile(source.parent / name, folder / name)
             checks.validate_llm_questions(folder)
             script.write_text("if :", encoding="utf8")
             with self.assertRaises(SyntaxError):
                 checks.validate_llm_questions(folder)
+
+    def test_question_sets_stay_separate(self):
+        import checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ("check.py", "model_selection.json", "final_evaluation.json", "training.json"):
+                shutil.copyfile(checks.QUESTIONS / name, folder / name)
+            training = folder / "training.json"
+            data = json.loads(training.read_text(encoding="utf8"))
+            row = data["questions"][0]
+            row["human_checked"] = False
+            training.write_text(json.dumps(data), encoding="utf8")
+            checks.validate_llm_questions(folder)
+            selected = json.loads((folder / "model_selection.json").read_text(encoding="utf8"))["questions"][0]
+            for field, value in (("id", selected["id"]), ("question", " ".join(selected["question"])),
+                                 ("expected", {"intent": "situation"}), ("kind", "compare")):
+                with patch.dict(row, {field: value}):
+                    training.write_text(json.dumps(data), encoding="utf8")
+                    self.assertRaises(ValueError, checks.validate_llm_questions, folder)
+            data["questions"].pop()
+            training.write_text(json.dumps(data), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "counts"):
+                checks.validate_llm_questions(folder)
+
+    def test_evaluation_requires_review_and_correct_purpose(self):
+        import checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ("check.py", "model_selection.json", "final_evaluation.json"):
+                shutil.copyfile(checks.QUESTIONS / name, folder / name)
+            with self.assertRaises(FileNotFoundError):
+                checks.validate_llm_questions(folder)
+            final = folder / "final_evaluation.json"
+            data = json.loads(final.read_text(encoding="utf8"))
+            data["questions"][0]["human_checked"] = False
+            final.write_text(json.dumps(data), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "Unchecked"):
+                checks.validate_llm_questions(folder)
+            data["purpose"] = "training"
+            final.write_text(json.dumps(data), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "Unexpected LLM question file"):
+                checks.validate_llm_questions(folder)
+
+    def test_coupon_suite_runs_only_when_selected(self):
+        import checks
+
+        folder = Path("verification/coupon-bandit")
+        mixed = self.select((folder / "simulation.py").as_posix(), "web/store/views.py")
+        self.assertEqual(mixed["ci"]["builds"], {"frontend": "web"})
+        self.assertIn("coupon-bandit", mixed["ci"]["checks"])
+        with patch.object(checks, "python") as invoke, patch.object(checks, "require_file", side_effect=lambda p: p):
+            checks.run_suites(set(), gitops=True)
+            self.assertFalse(any(folder in c.args for c in invoke.call_args_list))
+            checks.run_suites({"coupon-bandit"}, gitops=True)
+            invoke.assert_any_call("-m", "unittest", "discover", "-s", folder, "-p", "test_simulation.py")
+            self.assertEqual(sum("numpy==2.3.5" in c.args for c in invoke.call_args_list), 1)
 
     def test_replay_policy_checks(self):
         import checks
