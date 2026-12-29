@@ -63,8 +63,8 @@ def link(trace, receipts, inputs):
     models = trace["models"]
     _check_ids(models)
     _keys(receipts, models.keys())
-    if len(models) not in (2, 3) or trace["mode"] not in ("single", "group"):
-        raise ValueError("expected two or three models and a common mode")
+    if len(models) not in (2, 3, 5) or trace["mode"] not in ("single", "group"):
+        raise ValueError("expected two, three or five models and a common mode")
     calls = set()
     data = {k: _run(run, receipts[k], inputs, trace["mode"], calls) for k, run in models.items()}
     phases = {tuple(row[0] for row in rows.values()) for rows in data.values()}
