@@ -381,7 +381,8 @@ class SelectionCheck(unittest.TestCase):
 
     def test_all_ten_situations_only_and_no_approval(self):
         report = self.evaluate()
-        self.assertEqual(report["selection_sha256"], digest(self.path.read_bytes().decode()))
+        git_text = self.path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        self.assertEqual(report["selection_sha256"], digest(git_text))
         self.assertEqual((report["decision"], report["reason"]), ("hold", "unapproved_margin"))
         for row in report["models"].values():
             self.assertEqual(row["exact_match_rate"]["denominator"], 10)

@@ -8,13 +8,10 @@ from pathlib import Path
 import re
 
 from .__main__ import emit
-from .generation import CATALOG_SHA256, Interpretation, _parse, _read
+from .generation import CATALOG_SHA256, Interpretation, _parse
+from .question_bank import BANK, BANK_SHA256, verified_selection
 from .scoring import score_categories
 from .selection import _labels
-
-
-BANK = Path(__file__).resolve().parents[2] / "verification/llm-questions/model_selection.json"
-BANK_SHA256 = "e0c8bf64fa7a467c405f93e0e0e61b3656afda0a230a0d2f4cd6c879bc9f9a70"
 
 
 def _fields(row, expected):
@@ -31,7 +28,7 @@ def _sha(raw):
 
 
 def _selection_records(contract):
-    bank = _parse(_read(BANK, BANK_SHA256, "selection").decode("utf-8"))
+    bank = _parse(verified_selection(BANK.read_bytes()))
     _labels(contract, bank)
     rows = [row for row in bank["questions"] if row["kind"] == "situation"]
     inputs = [{"id": row["id"], "question": row["question"]} for row in rows]
