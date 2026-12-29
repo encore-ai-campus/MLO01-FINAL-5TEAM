@@ -25,7 +25,8 @@ class SelectionTests(unittest.TestCase):
         return result
 
     def test_llm_questions_check_only(self):
-        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json")
+        files = ("verification/llm-questions/check.py", "verification/llm-questions/model_selection.json",
+                 "verification/llm-questions/final_evaluation.json", "verification/llm-questions/training.json")
         for path in files:
             result = self.select(path)
             self.assertEqual(result["ci"]["checks"], ["llm-questions"])
@@ -37,6 +38,12 @@ class SelectionTests(unittest.TestCase):
         unknown = detector.plan(["verification/llm-questions/new.json"], RULES)
         self.assertTrue(unknown["review_required"])
         self.assertFalse(any(unknown["cd_candidates"].values()))
+
+    def test_coupon_simulation_builds_nothing(self):
+        result = self.select("verification/coupon-bandit/simulation.py", "verification/coupon-bandit/results/policies.csv")
+        self.assertEqual(result["ci"]["checks"], ["coupon-bandit"])
+        self.assertFalse(result["ci"]["builds"])
+        self.assertFalse(any(result["cd_candidates"].values()))
 
     def test_llm_questions_validate_pair(self):
         import checks
