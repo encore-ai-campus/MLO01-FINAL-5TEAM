@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 경로 | [prepare_probe_bundle.py](../../../../../srcs/kubernetes/ci-cd/argocd/prepare_probe_bundle.py) |
-| 시그니처 | def render(original) · def prepare(source, destination) |
-| 파라미터 | original, source, destination |
-| 호출 | hashlib.sha256 · render · compile · Path.open · prepare |
-| 기능 | 제한기의 기존 해시를 확인하고 Redis 컨슈머와 감시기의 파일 조회 분기와 검사 코드 세 개를 새 로컬 경로에만 출력한다. |
+| 시그니처 | def reviewed_dev(directory) · def render(original, *, bridge=False) · def prepare(source, destination, *, dev=None) |
+| 파라미터 | directory, dev, bridge · original, source, destination |
+| 호출 | reviewed_dev · hashlib.sha256 · render · compile · Path.open · prepare |
+| 기능 | 전환 기간에는 --dev로 지정한 두 검사 파일의 고정 SHA-256과 SSH 입력 본문을 모두 확인한다. 제한기의 기존 해시를 확인하고 Redis 컨슈머와 감시기의 파일 조회 분기와 검사 코드 세 개를 새 로컬 경로에만 출력한다. |

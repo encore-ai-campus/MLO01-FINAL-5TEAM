@@ -57,7 +57,7 @@ def audit_rows(path):
     return rows, incomplete
 
 
-def payload(env, plan, approval, events, incomplete):
+def outcomes(plan, events):
     verified = set()
     suspended = set()
     started = set()
@@ -87,6 +87,11 @@ def payload(env, plan, approval, events, incomplete):
         elif event == "manual-recovery":
             manual.add(app)
 
+    return verified, suspended, started, restored, manual, held, reasons
+
+
+def payload(env, plan, approval, events, incomplete):
+    verified, suspended, started, restored, manual, held, reasons = outcomes(plan, events)
     kinds = {row["event"] for row in events}
     result = env["CD_NOTICE_RESULT"]
     rollout_ok = env["CD_NOTICE_ROLLOUT_OK"] == "true"

@@ -100,7 +100,7 @@ class Isolation(TestCase):
         final = 'e' * 40
         self.rows.extend(dict(app=a, event='started') for a in apps)
         state = evidence(plan)[1]['state']
-        with patch.object(main, 'verify_release', side_effect=[{'frontend': state}, RuntimeError('bad')]):
+        with patch.object(main, 'verified_states', side_effect=[{'frontend': state}, RuntimeError('bad')]):
             failed = main.verify_units(self.cd, None, apps, SHA, None)
         self.assertEqual(set(failed), {'cart-worker'})
         self.rows.append(dict(app='cart-worker', event='restored', revision=final))
@@ -150,6 +150,16 @@ class ProbeTests(TestCase):
         desired['redis-consumer'] = 'changed'
         with self.assertRaises(RuntimeError):
             rollout.deployment_images(*args)
+
+    def test_bridge_only_reads_reviewed_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in bundle.DEV:
+                (folder / name).write_text('not approved')
+            with self.assertRaises(ValueError):
+                bundle.reviewed_dev(folder)
+            self.assertIn('sha256(script.encode())', bundle.BRIDGE)
+            self.assertNotIn('return body', bundle.BRIDGE)
 
     def test_fixed_files(self):
         with self.assertRaises(ValueError):

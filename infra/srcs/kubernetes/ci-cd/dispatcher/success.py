@@ -103,6 +103,13 @@ def admitted_plan(plan, events):
     return dict(plan, applications={name: apps[name] for name in released})
 
 
+def deployed_image(app, state, target):
+    if target != 'airflow-worker-release':
+        return observed(app, state)
+    training = state['training']
+    return training['worker'] if isinstance(training, dict) else training
+
+
 def deployed(candidate, plan, events):
     plan = effective_plan(plan, events)
     commit = candidate['commit']
@@ -137,11 +144,7 @@ def deployed(candidate, plan, events):
             continue
         # The scheduler and the training template share one Argo Application.
         for target, image in (item['images'] or {app: None}).items():
-            if target == 'airflow-worker-release':
-                training = state['training']
-                actual = training['worker'] if isinstance(training, dict) else training
-            else:
-                actual = observed(app, state)
+            actual = deployed_image(app, state, target)
             if image is not None:
                 require(image == actual == expected[target]['image'], 'Unexpected deployed digest')
             # For a configuration-only sync, commit identifies the manifest, not the image source.

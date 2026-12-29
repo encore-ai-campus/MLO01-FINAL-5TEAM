@@ -15,14 +15,43 @@ FILES = """    if params[1:]==['files']:
 PROBES = ('activity_probe.py', 'stream_probe.py', 'service_probe.py')
 
 
-def render(original):
+DEV = {
+    'activity_probe.py': 'b90feb81fa4b4d87e3dc5ac0eeec28360252ac23881944c973788e78b3e15825',
+    'stream_probe.py': 'a8282414b006e2cb2fd3e08a35d36a5ff4f408ca1bd19dc6b0a626257a075619',
+}
+TRUST = '        require(script==body)\n'
+BRIDGE = """        reviewed=%r
+        if file in reviewed and script!=body:
+            from hashlib import sha256
+            script=(BASE/('dev-82cd646a-'+file)).read_text()
+            require(sha256(script.encode()).hexdigest()==reviewed[file])
+""" % DEV
+
+
+def render(original, *, bridge=False):
     if hashlib.sha256(original.encode()).hexdigest() != REVIEWED or original.count(MARK) != 1:
         raise ValueError('unreviewed SSH dispatcher')
+    if bridge:
+        if original.count(TRUST) != 1:
+            raise ValueError('unexpected trusted probe check')
+        original = original.replace(TRUST, BRIDGE + TRUST)
     return original.replace(MARK, FILES + MARK)
 
 
-def prepare(source, destination):
-    content = {'dispatch.py': render(source.read_text(encoding='utf8'))}
+def reviewed_dev(directory):
+    result = {}
+    for name, expected in DEV.items():
+        data = (directory / name).read_text(encoding='utf8')
+        if hashlib.sha256(data.encode()).hexdigest() != expected:
+            raise ValueError('unreviewed dev probe: ' + name)
+        result['dev-82cd646a-' + name] = data
+    return result
+
+
+def prepare(source, destination, *, dev=None):
+    content = {'dispatch.py': render(source.read_text(encoding='utf8'), bridge=dev is not None)}
+    if dev is not None:
+        content.update(reviewed_dev(dev))
     for name in PROBES:
         content[name] = Path(__file__).with_name(name).read_text(encoding='utf8')
     for name, script in content.items():
@@ -38,5 +67,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('source', type=Path)
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--dev', type=Path, help='Reviewed 82cd646a argocd directory during cutover')
     args = parser.parse_args()
-    prepare(args.source, args.destination)
+    prepare(args.source, args.destination, dev=args.dev)

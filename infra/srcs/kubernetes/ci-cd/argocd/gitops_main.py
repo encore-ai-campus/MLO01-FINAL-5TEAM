@@ -370,7 +370,7 @@ def prepare(cd, folder, plan, token):
     pending_cd.begin(pending_cd.success.ROOT, pending_cd.success.OUT, int(time.time()), approved)
 
     def locked():
-        return publish(cd, folder, repo, token, apps, plan, revision, approved=approved)
+        return promote(cd, Promotion(folder, repo, token, apps, plan, revision), approved=approved)
 
     try:
         final = cd.apply(None, folder, plan['commit'], plan, gitops=locked,
@@ -431,7 +431,7 @@ def idle_templates(cd, apps, plan):
     return True
 
 
-def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml, *, partial=False):
+def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml):
     """Restore a single promotion as one unit, or keep every lock for inspection."""
     scopes = cd.release_lock.scopes_for(apps)
     cd.admission(folder.name, scopes)
@@ -441,7 +441,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
             worker_drain.wait(cd, folder, app)
     jobs = external_refs.JobTarget(templates_only=idle_templates(cd, apps, plan))
     recheck_code = external_refs.guard(cd, repo, apps, base, base, jobs=jobs)
-    rollback = revert_commit(repo, base, revision, subset=apps if partial else None)
+    require(set(apps) <= prior.keys() == identities.keys(), 'missing recovery baseline')
+    rollback = revert_commit(repo, base, revision, subset=apps if set(apps) < prior.keys() else None)
     cd.admission(folder.name, scopes)
     for app in apps:
         identity = check_app(cd, app, revision, recovering_from=base)
@@ -551,31 +552,56 @@ def begin_gate(cd, folder, repo, apps):
     return ml
 
 
-def verify_release(cd, repo, apps, revision, baseline, *, event="verified"):
+def verify_release(cd, repo, apps, revision, baseline):
+    for app, state in verified_states(cd, repo, apps, revision, baseline):
+        confirm(cd, app, apps[app], state, revision)
+
+
+def confirm(cd, app, item, state, revision):
+    if item.get('dags'):
+        cd.audit(app, 'dag-projection', hashes=item['dags'])
+    cd.audit(app, 'verified', state=state, gitops=revision)
+
+
+def verified_states(cd, repo, apps, revision, baseline):
     prior, identities, baselines = baseline
-    states = {}
     for app, item in apps.items():
         require(check_app(cd, app, revision, wait=True) == identities[app], 'application changed during release')
         desired = cd.rendered_images(app, revision) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
         state = cd.verify(app, item['images'], desired=desired, baseline=prior[app])
         check_projection(cd, app, state, repo)
         if item.get('dags'):
-            check_dags(cd, item['dags'], tentative=event == 'service-probed')
+            check_dags(cd, item['dags'], tentative=True)
         if app == 'backend':
             require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
                     'unplanned backend model change')
         if app in release.PENDING:
             stream(cd, app, revision, item['images'][app], baselines.get(app))
-        cd.audit(app, event, state=state, gitops=revision)
-        states[app] = state
-    return states
+        yield app, state
 
 
 def recovery_source(plan):
     return plan['proposal'] if plan.get('kind') == 'config-release' else plan['commit']
 
 
-def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None, approved=None):
+class Promotion(NamedTuple):
+    folder: Path
+    repo: Path
+    token: str
+    apps: dict
+    plan: dict
+    revision: str
+
+    def __repr__(self):
+        return 'Promotion(redacted)'
+
+
+def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None):
+    return promote(cd, Promotion(folder, repo, token, apps, plan, revision), config_guard=config_guard)
+
+
+def promote(cd, context, *, config_guard=None, approved=None):
+    folder, repo, token, apps, plan, revision = context
     base = plan['gitops_revision']
     if revision != base:
         cd.require_recovery(apps, recovery_source(plan), base)
@@ -635,7 +661,7 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None,
             raise
         raise Recovered('GitOps release failed; previous version verified') from failure
     if failed:
-        return isolate(cd, folder, repo, token, apps, plan, revision, baseline, failed, ml, recheck_code)
+        return isolate(cd, context, baseline, failed, (ml, recheck_code))
     return revision
 
 
@@ -643,23 +669,23 @@ def verify_units(cd, repo, apps, revision, baseline):
     failed, results = set(), {}
     for app, item in apps.items():
         try:
-            results.update(verify_release(cd, repo, {app: item}, revision, baseline, event='service-probed'))
+            results.update(verified_states(cd, repo, {app: item}, revision, baseline))
         except Exception as exc:
             cd.audit(app, 'verification-failed', reason=type(exc).__name__)
             failed.add(unit(app))
     if not failed:
         # Promote the observations only after every application has passed.
         for app, state in results.items():
-            if apps[app].get('dags'):
-                cd.audit(app, 'dag-projection', hashes=apps[app]['dags'])
-            cd.audit(app, 'verified', state=state, gitops=revision)
+            confirm(cd, app, apps[app], state, revision)
     return {a: item for a, item in apps.items() if unit(a) in failed}
 
 
-def isolate(cd, folder, repo, token, apps, plan, revision, baseline, failed, ml, recheck):
+def isolate(cd, context, baseline, failed, checks):
+    folder, repo, token, apps, plan, revision = context
+    ml, recheck = checks
     kept = {a: item for a, item in apps.items() if a not in failed}
     rollback = restore(cd, folder, repo, token, failed, plan, plan['gitops_revision'], revision,
-                       baseline.prior, baseline.identities, ml if 'airflow' in failed else None, partial=True)
+                       baseline.prior, baseline.identities, ml if 'airflow' in failed else None)
     cd.admission(folder.name, cd.release_lock.scopes_for(apps))
     verify_release(cd, repo, kept, rollback, baseline)
     recheck()

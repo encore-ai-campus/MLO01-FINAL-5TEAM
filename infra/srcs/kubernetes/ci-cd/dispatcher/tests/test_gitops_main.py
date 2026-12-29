@@ -453,15 +453,7 @@ class GitOpsRecovery(unittest.TestCase):
         git = main.git
         git(self.repo, 'init', '-b', 'main')
         commits = []
-        for version in ('old', 'new'):
-            (self.repo/'manifest').write_text(version, encoding='ascii')
-            for name in ('frontend', 'backend'):
-                directory = self.repo / 'apps' / name
-                directory.mkdir(parents=True, exist_ok=True)
-                (directory / 'image').write_text(version)
-            git(self.repo, 'add', 'manifest', 'apps')
-            git(self.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-m', version)
-            commits.append(git(self.repo, 'rev-parse', 'HEAD'))
+        self.make_versions(git, commits)
         self.base, self.target = commits
         self.head = self.base
         self.pushes = []
@@ -525,12 +517,23 @@ class GitOpsRecovery(unittest.TestCase):
                          dict(self.plan, gitops_revision=self.base), self.target)
         cd.apply(None, self.folder, SHA, self.plan, gitops=locked)
 
+    def make_versions(self, git, commits):
+        for version in ('old', 'new'):
+            (self.repo/'manifest').write_text(version, encoding='ascii')
+            for name in ('frontend', 'backend'):
+                directory = self.repo / 'apps' / name
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / 'image').write_text(version)
+            git(self.repo, 'add', 'manifest', 'apps')
+            git(self.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-m', version)
+            commits.append(git(self.repo, 'rev-parse', 'HEAD'))
+
     def test_isolated_release_rechecks_peers_on_recovery_revision(self):
         plan = dict(self.plan, gitops_revision=self.base)
         names = ','.join(self.apps)
         with patch.dict(os.environ, CD_GITOPS_IMAGE_APPS=names):
-            final = cd.apply(None, self.folder, SHA, plan, gitops=lambda: main.publish(
-                cd, self.folder, self.repo, 'fake', self.apps, plan, self.target, approved=plan))
+            final = cd.apply(None, self.folder, SHA, plan, gitops=lambda: main.promote(
+                cd, main.Promotion(self.folder, self.repo, 'fake', self.apps, plan, self.target), approved=plan))
         self.assertEqual(self.pushes, [self.target, final])
         self.assertEqual(main.git(self.repo, 'show', final + ':apps/backend/image'), 'old')
         self.assertEqual(main.git(self.repo, 'show', final + ':apps/frontend/image'), 'new')
@@ -615,5 +618,5 @@ class GitOpsRecovery(unittest.TestCase):
                 cd, 'stream_proof', side_effect=RuntimeError('checkpoint advanced')):
             with self.assertRaisesRegex(RuntimeError, 'checkpoint advanced'):
                 main.restore(cd, self.folder, self.repo, 'fake', apps, self.plan, self.base,
-                             self.target, {}, {'delta': 'delta'}, None)
+                             self.target, {'delta': {}}, {'delta': 'delta'}, None)
         self.assertFalse(self.pushes)
