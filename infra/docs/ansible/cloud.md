@@ -78,7 +78,27 @@ identity=(ansible-playbook -i "$INV" playbooks/cloud-identity.yml
 
 실제 Pod에는 #430에서 생성한 `serviceAccountName`, 읽기 전용 [projected token](https://kubernetes.io/docs/concepts/storage/projected-volumes/), `AWS_ROLE_ARN`과 `AWS_WEB_IDENTITY_TOKEN_FILE`이 함께 들어가야 한다. 이 단계에서는 앱과 데이터 작업을 시작하지 않는다. 이후 서비스별로 승인된 매니페스트를 배포하고 실제 Pod의 STS 호출자와 S3 허용·거부 경로를 확인한다.
 
-CSI만 선택하면 `service-accounts.yaml`은 없어도 된다. `kube-system/ebs-csi-controller-sa`는 CSI 차트가 관리한다. 드라이버 설치 단계에서 `patches/ebs-csi-controller.patch.yaml`을 컨트롤러에 병합한 뒤 `"${identity[@]}" --tags verify-csi`로 컨트롤러 설정과 해당 계정의 STS 교환을 확인한다. 이 명령은 CSI를 설치하거나 변경하지 않는다.
+CSI만 선택하면 `service-accounts.yaml`은 없어도 된다. 1.4절에서 `kube-system/ebs-csi-controller-sa`를 드라이버와 함께 생성한다. 이후 `"${identity[@]}" --tags verify-csi`로 컨트롤러 설정과 해당 계정의 STS 교환만 다시 확인할 수 있다.
+
+### 1.4 네이티브 클라우드 EBS CSI Driver
+
+#430의 IAM과 렌더에 `ebs-csi-controller`가 포함되어야 한다. 1.3절과 같은 입력을 사용해 모니터링이나 PVC 배포 전에 [cloud-ebs-csi.yml](../../srcs/ansible/playbooks/cloud-ebs-csi.yml)을 별도로 실행한다. `cloud.yml`과 VM·하이브리드에서는 자동으로 실행되지 않는다.
+
+~~~bash
+: "${INV:?}" "${OIDC:?}" "${IDENTITY:?}" "${RENDER:?}"
+ebs=(ansible-playbook -i "$INV" playbooks/cloud-ebs-csi.yml
+     -e "cloud_oidc_file=$OIDC" -e "cloud_identity_file=$IDENTITY" -e "cloud_identity_dir=$RENDER")
+"${ebs[@]}" --tags preflight
+"${ebs[@]}"
+"${ebs[@]}" --tags verify
+~~~
+
+- 관리 PC에서 [공식 차트 2.70.0](https://github.com/kubernetes-sigs/aws-ebs-csi-driver/releases/tag/helm-chart-aws-ebs-csi-driver-2.70.0)을 내려받아 SHA-256을 확인한다. PATH에 Helm이 없는 Linux amd64 호스트는 [Helm 4.3.3](https://github.com/helm/helm/releases/tag/v4.3.3)도 임시 디렉터리에서 같은 방식으로 검증해 사용한다. 인터넷 없이 입력만 확인하려면 Helm과 kubectl, PyYAML을 준비하고 `"${ebs[@]}" --tags contract -e "cloud_ebs_chart=$CHART"`를 실행한다. `CHART`는 공식 `aws-ebs-csi-driver-2.70.0.tgz`의 절대 경로다.
+- [렌더러](../../srcs/ansible/roles/cloud_ebs_csi/files/ebs_render.py)는 `helm template` 결과에 #430의 `patches/ebs-csi-controller.patch.yaml`을 로컬 병합한다. 컨트롤러는 서울 리전과 Web Identity를 사용한다. 정적 AWS 키를 주입하지 않는다. [공식 설치 가이드](https://github.com/kubernetes-sigs/aws-ebs-csi-driver/blob/v1.70.0/docs/install.md)에 따라 IMDSv2 홉 제한 1을 유지하고 워커의 노드 플러그인에만 호스트 네트워크를 설정한다.
+- `preflight`는 OIDC 공개키와 노드 상태, 워커 4대의 EC2 계정·리전·사설 IP와 동일 VPC 여부를 확인하고 서버 측 차이를 검사한다. `pending`이면 설치 또는 변경이 필요하다. 기존 Helm 릴리스 등 다른 관리자가 만든 동명 리소스가 있으면 중단한다.
+- 기본 실행은 차이가 있을 때만 `team5-cloud-ebs-csi` 관리자로 서버 측 적용한다. 재실행할 때도 같은 플레이북을 사용한다. [설치 확인](../../srcs/ansible/roles/cloud_ebs_csi/files/ebs_cluster.py)은 컨트롤러와 노드 플러그인 준비 상태, 워커별 CSINode의 인스턴스 ID와 가용 영역, 컨트롤러 계정의 STS 교환을 검사한다. `verify`는 변경을 적용하지 않고 검사만 수행한다.
+
+이 단계에서 StorageClass·PVC·PV를 만들지 않는다. 이미 대기 중인 EBS PVC가 있으면 드라이버 가동 시 볼륨이 생성되어 과금될 수 있다. 신규 환경의 실제 프로비저닝과 마운트는 4절에서 확인한다.
 
 ## 2. AWS 프론트와 독립 Envoy
 
@@ -126,7 +146,7 @@ AWS 시험에서는 NLB 대상 상태를 Ready Envoy 워커 목록과 대조한�
 
 - #430의 cloud 인벤토리와 **같은 환경**의 `prometheus-storage.yaml`만 전달한다. [로컬 렌더러](../../srcs/ansible/roles/cloud_monitoring/files/render.py)는 암호화한 cloud-gp3 StorageClass와 prometheus-data 5Gi PVC를 검사한다. [기존 Grafana](../../srcs/kubernetes/grafana/components.yaml)의 grafana-data 1Gi PVC도 같은 클래스를 사용한다. 새 환경에 실제 배포하면 gp3 볼륨 2개, 총 6Gi가 생성될 수 있다. `WaitForFirstConsumer`이므로 파드 배치 후 바인딩을 확인한다.
 - #430의 네트워크에서 워커 보안 그룹 → 컨트롤 플레인·워커·PostgreSQL·Kafka 보안 그룹의 사설 TCP 9100 송수신을 허용한다. 인터넷에는 공개하지 않는다. 주소가 바뀌면 새 인벤토리로 다시 실행한다.
-- EBS CSI 컨트롤러의 IAM 역할과 서비스 계정 연동, EBS CSI 드라이버 설치가 먼저 필요하다. 모든 워커의 CSINode에서 `ebs.csi.aws.com` 등록을 확인한다. 5.2절에서 생성한 `kube-system/grafana-admin`의 `admin-password` 키가 필요하다.
+- 1.4절의 설치 및 검증을 마치고 5.2절에서 생성한 `kube-system/grafana-admin`의 `admin-password` 키를 준비한다.
 - 관리 PC에서 1절의 `ANSIBLE_CONFIG`와 `INV`를 설정한다. Ansible의 Python 환경에 PyYAML이 필요하다. 컨트롤 플레인은 `kubectl`, `diff`, `/etc/kubernetes/admin.conf`를 사용한다.
 
 ### 4.2. 설치와 점검

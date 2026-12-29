@@ -1,0 +1,32 @@
+---
+# Standalone native cloud step before cloud-monitoring.yml. Never creates a PVC.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Install the native EC2 EBS CSI driver with the approved controller identity
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: contract
+    - ansible.builtin.import_role:
+        name: cloud_identity
+        tasks_from: contract
+    - ansible.builtin.import_role:
+        name: cloud_ebs_csi
+        tasks_from: render
+      tags: always
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: probe
+      tags: [preflight, verify]
+    - ansible.builtin.import_role:
+        name: cloud_identity
+        tasks_from: published
+      tags: [preflight, verify]
+    - ansible.builtin.import_role:
+        name: cloud_ebs_csi
+        tasks_from: install
+      tags: [preflight, verify]
