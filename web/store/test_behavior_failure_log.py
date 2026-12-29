@@ -65,7 +65,8 @@ class BehaviorFailureLogTests(SimpleTestCase):
 
         self.delivery.get.side_effect = stalled_ack
         try:
-            with patch("store.screen_events.RESPONSE_SECONDS", 0.25):
+            with patch("store.screen_events.RESPONSE_SECONDS", 0.25), \
+                    patch("store.screen_events.VIEW_RESPONSE_LIMIT", 0.5):
                 self.check_failure("kafka_ack", "deadline")
         finally:
             release.set()
