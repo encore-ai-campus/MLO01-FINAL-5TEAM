@@ -16,13 +16,14 @@ def _entries(c, high, time, KafkaError):
                 raise TimeoutError('Incomplete state journal')
             continue
         deadline = time.monotonic() + 20
-        if m.error():
-            if m.error().code() == KafkaError._PARTITION_EOF:
-                if m.offset() < high:
-                    raise TimeoutError('Incomplete state journal')
-                break
+        if not m.error():
+            yield m
+            continue
+        if m.error().code() != KafkaError._PARTITION_EOF:
             raise RuntimeError(m.error())
-        yield m
+        if m.offset() < high:
+            raise TimeoutError('Incomplete state journal')
+        return
 
 
 def restore_state(c, journal, partitions, kafka, time):

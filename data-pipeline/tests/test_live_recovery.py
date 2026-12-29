@@ -8,13 +8,13 @@ def restore(e):
 
 class Msg:
 
-    def __init__(self, idx, k=None, v=None, *, t=0, p=0, eof=False):
+    def __init__(self, idx, k=None, v=None, **metadata):
         self.offset = lambda: idx
         self.key = lambda: k
         self.value = lambda: v
-        self.timestamp = lambda: (2, t)
-        self.partition = lambda: p
-        self.error = lambda: NS(code=lambda: 1) if eof else None
+        self.timestamp = lambda: (2, metadata.get("t", 0))
+        self.partition = lambda: metadata.get("p", 0)
+        self.error = lambda: NS(code=lambda: 1) if metadata.get("eof") else None
 
     def __bool__(self):
         return bool(self.value())

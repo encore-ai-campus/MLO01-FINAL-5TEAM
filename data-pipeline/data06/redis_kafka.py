@@ -174,6 +174,19 @@ def apply_replay_groups(client, apply, run_id, events, emit, requests, prefetch=
     return sum(a for a,b in counts),sum(b for a,b in counts)
 
 
+class _AssignedSource:
+    def __init__(self, source):
+        self.source = source
+        self.lost = False
+
+    def consume(self, **options):
+        records = self.source.consume(**options)
+        if self.lost:
+            print("REDIS_REJOIN_REQUIRED assignment_lost", flush=True)
+            raise SystemExit(75)
+        return records
+
+
 def consume_group(args, recovery, config, client):
     group = group_id(args, recovery)
     settings = {
@@ -183,11 +196,8 @@ def consume_group(args, recovery, config, client):
         'heartbeat.interval.ms': args.redis_heartbeat_interval_ms,
     }
 
-    lost = False
-
     def group_event(event, partitions):
-        nonlocal lost
-        lost = lost or event == "lost"
+        assigned.lost = assigned.lost or event == "lost"
         print('DATA06_REDIS_GROUP ' + json.dumps({
             'event': event, 'group': group, 'at_ms': now_ms(),
             'partitions': sorted(partition.partition for partition in partitions),
@@ -222,12 +232,13 @@ def consume_group(args, recovery, config, client):
                 if result.error is not None:
                     raise KafkaException(result.error)
 
+        assigned = _AssignedSource(source)
         source.subscribe(
             [args.refined_topic], on_assign=on_assign,
             on_revoke=lambda _, partitions: group_event('revoked', partitions),
             on_lost=lambda _, partitions: group_event('lost', partitions),
         )
-        poll_records(args, recovery, source, client, commit, assignment_lost=lambda: lost)
+        poll_records(args, recovery, assigned, client, commit)
 
 
 def _consume_supervised(args, recovery, config, client):
@@ -298,7 +309,7 @@ def poll_local(args, recovery, db, source, client):
     poll_records(args, recovery, source, client, commit, dict(positions))
 
 
-def poll_records(args, recovery, source, client, commit, progress=None, assignment_lost=None):
+def poll_records(args, recovery, source, client, commit, progress=None):
     from prometheus_client import Histogram, start_http_server
     apply_delay = Histogram(
         "team5_redis_apply_duration_seconds",
@@ -313,9 +324,6 @@ def poll_records(args, recovery, source, client, commit, progress=None, assignme
     limit = 1 if args.fail == 'redis-after-first' else min(args.batch_size, 1_000_000)
     while True:
         records = source.consume(num_messages=limit, timeout=0.05)
-        if assignment_lost and assignment_lost():
-            print('REDIS_REJOIN_REQUIRED assignment_lost', flush=True)
-            raise SystemExit(75)
         if not records:
             continue
         received = now_ms()
