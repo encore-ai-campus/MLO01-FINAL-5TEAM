@@ -183,7 +183,12 @@ def consume_group(args, recovery, config, client):
         'heartbeat.interval.ms': args.redis_heartbeat_interval_ms,
     }
 
+    lost = False
+
     def group_event(event, partitions):
+        nonlocal lost
+        if event == "lost":
+            lost = True
         print('DATA06_REDIS_GROUP ' + json.dumps({
             'event': event, 'group': group, 'at_ms': now_ms(),
             'partitions': sorted(partition.partition for partition in partitions),
@@ -223,7 +228,7 @@ def consume_group(args, recovery, config, client):
             on_revoke=lambda _, partitions: group_event('revoked', partitions),
             on_lost=lambda _, partitions: group_event('lost', partitions),
         )
-        poll_records(args, recovery, source, client, commit)
+        poll_records(args, recovery, source, client, commit, assignment_lost=lambda: lost)
 
 
 def consume(args, root, recovery):
@@ -234,7 +239,22 @@ def consume(args, root, recovery):
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5,
                        db=1 if getattr(args, 'live_action_clock', False) else 0) as client:
         if args.redis_direct_offsets == 'kafka':
-            consume_group(args, recovery, config, client)
+            from confluent_kafka import KafkaError
+            try:
+                consume_group(args, recovery, config, client)
+            except KafkaException as exc:
+                error = exc.args[0]
+                if error.fatal() or not (error.retriable() or error.code() in (
+                    KafkaError.NOT_COORDINATOR, KafkaError.COORDINATOR_NOT_AVAILABLE,
+                    KafkaError.COORDINATOR_LOAD_IN_PROGRESS, KafkaError.UNKNOWN_MEMBER_ID,
+                    KafkaError.REBALANCE_IN_PROGRESS, KafkaError.ILLEGAL_GENERATION,
+                    KafkaError._ASSIGNMENT_LOST, KafkaError._TIMED_OUT,
+                    KafkaError._TRANSPORT, KafkaError._ALL_BROKERS_DOWN,
+                )):
+                    raise
+                # Supervisor restarts from validated group offsets. Never commit on loss.
+                print('REDIS_REJOIN_REQUIRED', error.name(), flush=True)
+                raise SystemExit(75) from exc
             return
 
         suffix = f"-{recovery['generation']}" if recovery else ''
@@ -275,7 +295,7 @@ def poll_local(args, recovery, db, source, client):
     poll_records(args, recovery, source, client, commit, dict(positions))
 
 
-def poll_records(args, recovery, source, client, commit, progress=None):
+def poll_records(args, recovery, source, client, commit, progress=None, assignment_lost=None):
     from prometheus_client import Histogram, start_http_server
     apply_delay = Histogram(
         "team5_redis_apply_duration_seconds",
@@ -290,6 +310,9 @@ def poll_records(args, recovery, source, client, commit, progress=None):
     limit = 1 if args.fail == 'redis-after-first' else min(args.batch_size, 1_000_000)
     while True:
         records = source.consume(num_messages=limit, timeout=0.05)
+        if assignment_lost and assignment_lost():
+            print('REDIS_REJOIN_REQUIRED assignment_lost', flush=True)
+            raise SystemExit(75)
         if not records:
             continue
         received = now_ms()
