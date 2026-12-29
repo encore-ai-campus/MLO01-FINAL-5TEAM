@@ -17,7 +17,7 @@ import simulation as sim
 
 COLORS = {"맥락 밴딧": "#257de0", "구간을 찾는 밴딧": "#0b8f6a", "지금 쿠폰 규칙": "#f47230", "무작위 배분": "#8a8a8a", "모두 10%": "#b0489b"}
 COUPONS = (("쿠폰 없음", "#d9d9d9"), ("5%", "#8fbdf0"), ("10%", "#1f5fae"))
-BINS = [f"{low:.0%}–{high:.0%}".replace("%–", "–") for low, high in zip((0.04, *sim.FINE_EDGES), (*sim.FINE_EDGES, 0.68))]
+BINS = [f"{low:.0%}–{high:.0%}".replace("%–", "–") for low, high in zip((0.02, *sim.FINE_EDGES), (*sim.FINE_EDGES, 0.74))]
 
 
 def one_run(job):
