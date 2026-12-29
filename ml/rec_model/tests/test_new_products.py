@@ -315,7 +315,7 @@ class AveragePriorTests(TestCase):
         sampler = Mock()
         sampler.betavariate.side_effect = [.2, .5]
         self.assertEqual(self.select({10: (1, 1), 90: (9, 1)}, sampler), 11)
-        self.assertEqual(sampler.betavariate.call_args_list, [call(2, 1), call(2., 8.)])
+        self.assertEqual(sampler.betavariate.call_args_list, [call(3., 8.), call(2., 8.)])
 
     def test_invalid_unrelated_product_counts_invalidate_the_window(self):
         for value in ((4, 5), (True, 0), (3, -1), 'invalid'):
@@ -329,11 +329,23 @@ class AveragePriorTests(TestCase):
             sampler.betavariate.side_effect = [.3, .2]
             self.select({10: [10, clicks]}, sampler)
             self.assertEqual(sampler.betavariate.call_args_list,
-                             [call(1 + clicks, 11 - clicks), call(clicks, 10 - clicks)])
+                             [call(2 * clicks, 2 * (10 - clicks)), call(clicks, 10 - clicks)])
 
-    def test_exact_boundary_rates_do_not_draw_invalid_beta_parameters(self):
-        for clicks, expected in [(0, 10), (10, 11)]:
+    def test_one_miss_uses_the_same_window_prior_as_unseen(self):
+        sampler = Mock()
+        sampler.betavariate.side_effect = [.1, .2]
+        self.assertEqual(self.select({10: (1, 0), 90: (99, 2)}, sampler), 11)
+        self.assertEqual(sampler.betavariate.call_args_list, [call(.2, 10.8), call(.2, 9.8)])
+
+    def test_zero_clicks_keeps_unseen_eligible_and_counts_misses(self):
+        sampler = Mock()
+        sampler.betavariate.side_effect = [.1, .2]
+        self.assertEqual(self.select({10: (10, 0), 11: (0, 0)}, sampler), 11)
+        self.assertEqual(sampler.betavariate.call_args_list, [call(1, 11), call(1, 1)])
+
+    def test_all_clicks_breaks_the_tie_without_invalid_beta_parameters(self):
+        for scores, expected in [([.1, .2], 11), ([.2, .1], 10)]:
             sampler = Mock()
-            sampler.betavariate.return_value = .5
-            self.assertEqual(self.select({10: (10, clicks)}, sampler), expected)
-            sampler.betavariate.assert_called_once_with(1 + clicks, 11 - clicks)
+            sampler.betavariate.side_effect = scores
+            self.assertEqual(self.select({10: (10, 10)}, sampler), expected)
+            self.assertEqual(sampler.betavariate.call_args_list, [call(1, 1), call(1, 1)])

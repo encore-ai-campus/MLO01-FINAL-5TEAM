@@ -23,15 +23,17 @@ def _initial_counts(counts, strength):
             return None
         total += pair[0]
         clicks += pair[1]
-    if total == 0:
+    if clicks == 0:
         return 1, 1
     return strength * (clicks / total), strength * ((total - clicks) / total)
 
 
 def _draw(sampler, alpha, beta):
-    # At a window mean of exactly 0 or 1, use the endpoint itself.
-    if alpha == 0 or beta == 0:
-        return float(beta == 0)
+    # A 100% window makes all scores exactly one. Draw only to break that tie.
+    if beta == 0:
+        return sampler.betavariate(1, 1)
+    if alpha == 0:
+        return 0.0
     return sampler.betavariate(alpha, beta)
 
 
@@ -41,8 +43,8 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None, prior_strength
     Pass the full ranking of unique, display-eligible IDs after price checks.
     Counts are (impressions, clicked impressions) for this slot only. Pass None
     if the lookup failed and an empty mapping for a successful first lookup.
-    With an explicit positive prior strength, initialize unseen items from the
-    impression-weighted click rate of the whole window. Otherwise retain Beta(1, 1).
+    With an explicit positive prior strength, use the same window prior for all
+    items. Without clicks or an explicit strength, start from Beta(1, 1).
     The caller owns I/O and impression logging.
     """
     if type(slot) is not int or not 1 <= slot <= 10 or not isinstance(counts, Mapping):
@@ -70,7 +72,7 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None, prior_strength
         if not _pair(pair):
             return None
         shown, clicked = pair
-        alpha, beta = (clicked + 1, shown - clicked + 1) if shown else initial
+        alpha, beta = initial[0] + clicked, initial[1] + (shown - clicked)
         parameters.append((product, alpha, beta))
     sampler = random if rng is None else rng
     return max(parameters, key=lambda row: _draw(sampler, row[1], row[2]))[0]
