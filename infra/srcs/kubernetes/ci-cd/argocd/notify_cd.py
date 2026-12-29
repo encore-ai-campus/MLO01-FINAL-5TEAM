@@ -66,6 +66,9 @@ def outcomes(plan, events):
     held = set()
     reasons = set()
     names = set(plan.get("applications", {})) | set(plan.get("suspended_operator") or {})
+    destinations = {"started": started, "staging-suspended": started, "service-held": held,
+                    "verified": verified, "verified-suspended": suspended,
+                    "restored": restored, "manual-recovery": manual}
     for row in events:
         event, app = row["event"], row.get("app")
         if event in ("failed", "error", "manual-recovery"):
@@ -74,18 +77,8 @@ def outcomes(plan, events):
                 reasons.add(REASONS[reason])
         if not isinstance(app, str) or app not in names or not re.fullmatch("[a-z0-9-]{1,63}", app):
             continue
-        if event in ("started", "staging-suspended"):
-            started.add(app)
-        elif event == "service-held":
-            held.add(app)
-        elif event == "verified":
-            verified.add(app)
-        elif event == "verified-suspended":
-            suspended.add(app)
-        elif event == "restored":
-            restored.add(app)
-        elif event == "manual-recovery":
-            manual.add(app)
+        if event in destinations:
+            destinations[event].add(app)
 
     return verified, suspended, started, restored, manual, held, reasons
 

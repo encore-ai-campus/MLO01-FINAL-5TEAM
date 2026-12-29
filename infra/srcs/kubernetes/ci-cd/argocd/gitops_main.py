@@ -607,7 +607,7 @@ def promote(cd, context, *, config_guard=None, approved=None):
         cd.require_recovery(apps, recovery_source(plan), base)
     workers = worker_drain.WORKERS.keys() & apps.keys()
     baseline = capture_baseline(cd, repo, apps, base, workers)
-    prior, identities = baseline.prior, baseline.identities
+    prior = baseline.prior
     ml = None
     if revision != base:
         check_release_window(cd, folder, apps, plan, baseline)
@@ -634,9 +634,16 @@ def promote(cd, context, *, config_guard=None, approved=None):
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])
         git(repo, 'push', 'origin', 'HEAD:refs/heads/main', token=token)
         cd.audit('batch', 'gitops-published', gitops=revision)
+    return verify_promotion(cd, context, baseline, (ml, recheck_code), approved is not None)
+
+
+def verify_promotion(cd, context, baseline, checks, independent):
+    folder, repo, token, apps, plan, revision = context
+    base = plan['gitops_revision']
+    ml, recheck_code = checks
     failed = {}
     try:
-        if approved is not None and revision != base and len({unit(a) for a in apps}) > 1:
+        if independent and revision != base and len({unit(a) for a in apps}) > 1:
             failed = verify_units(cd, repo, apps, revision, baseline)
         else:
             verify_release(cd, repo, apps, revision, baseline)
@@ -652,17 +659,23 @@ def promote(cd, context, *, config_guard=None, approved=None):
     except Exception as failure:
         if revision == base:
             raise
-        cd.audit('batch', 'failed', reason=type(failure).__name__, gitops=revision)
-        try:
-            restore(cd, folder, repo, token, apps, plan, base, revision, prior, identities, ml)
-        except Exception as recovery:
-            for app in apps:
-                cd.audit(app, 'manual-recovery', reason=type(recovery).__name__)
-            raise
-        raise Recovered('GitOps release failed; previous version verified') from failure
+        restore_all(cd, context, baseline, ml, failure)
     if failed:
         return isolate(cd, context, baseline, failed, (ml, recheck_code))
     return revision
+
+
+def restore_all(cd, context, baseline, ml, failure):
+    folder, repo, token, apps, plan, revision = context
+    base = plan['gitops_revision']
+    cd.audit('batch', 'failed', reason=type(failure).__name__, gitops=revision)
+    try:
+        restore(cd, folder, repo, token, apps, plan, base, revision, baseline.prior, baseline.identities, ml)
+    except Exception as recovery:
+        for app in apps:
+            cd.audit(app, 'manual-recovery', reason=type(recovery).__name__)
+        raise
+    raise Recovered('GitOps release failed; previous version verified') from failure
 
 
 def verify_units(cd, repo, apps, revision, baseline):
