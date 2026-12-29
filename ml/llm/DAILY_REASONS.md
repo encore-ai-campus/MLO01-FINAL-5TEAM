@@ -44,6 +44,28 @@ approved = result.approved
 | `low_price` | `category_limit(day, category_key)`가 같은 마감·상품 분류에 대해 반환한 `CategoryLimit(day, category_key, maximum, inclusive)`를 쓴다. 비교 상한은 원래 가격 단위의 양수 `Decimal`, 경계 포함 여부는 명시적 논리값이다. 비교군과 기준은 호출자가 확인한다. |
 | `price_drop` | 음수 변화량과 당일 통계의 절대 변화량을 대조한다. 통계 금액을 비율로 읽지 않는다. 단위가 없으면 숫자 없는 문구만 허용한다. |
 
+## 모델 응답과 공용 검사 연결
+
+[채팅 응답 연결](home_chat.py)은 고정한 기본 모델을 사용한다. 배포 판에는 모델 가중치와 작업자 이미지 및 실행 옵션을 식별할 수 있는 값을 전달한다. 모델명, 배포 판, 출력 토큰 한도, 온도, 시스템 지시문, 공용 표현 목록으로 만든 SHA-256이 문장 생성 판이다. 통계 판과 문장 생성 판을 별도로 보관한다.
+
+```python
+from ml.llm.daily_reasons import Day
+from ml.llm.home_chat import ChatPlan, prepare_chat_reasons
+
+plan = ChatPlan(model, deployment, max_tokens, temperature)
+day = Day.from_summary(
+    boundary["replay_run_id"], plan.version, summary_json,
+    boundary_time_utc=boundary["boundary_time_utc"],
+)
+result = prepare_chat_reasons(day, rows, plan=plan, sources=sources, complete=complete)
+metrics = result.metrics()
+approved = result.approved
+```
+
+- 위 예시에서 `rows`와 `sources`는 앞 절과 같다. 호출자가 제공하는 `complete(request)`는 OpenAI 호환 Chat Completions 요청 사전을 받아 HTTP 성공 응답 본문 전체를 문자열 원문으로 반환한다. 통신 실패와 HTTP 오류는 예외로 전달한다. 클라이언트 설치, 서버 주소, 인증·타임아웃과 저장은 호출 환경의 책임이다.
+- Qwen3용 vLLM 설정에 맞춰 `chat_template_kwargs.enable_thinking=false`를 요청하고 이 옵션을 생성 판에도 포함한다. 요청마다 허용한 이유 종류와 표현·숫자만 JSON으로 전달한다. 개인화 빈칸을 채우거나 상품 번호·사용자 정보를 보내지 않는다. 응답마다 고유한 ID와 동일한 모델명, 한 개의 정상 종료된 답변을 확인한다. 시간 초과·잘림·거부·도구 호출·응답 ID 중복은 재시도 없이 배치 전체를 중단한다.
+- `message.content`의 원문을 그대로 기존 공용 검사기에 넘긴다. 빈 문자열과 내용 위반은 해당 문장만 제외하고 탈락 건수에 넣는다. 저장 담당에게는 한 배치가 끝난 뒤 `approved`만 넘긴다. 저장과 조회 대조는 아래 절차를 이용한다.
+
 ## 일반 콜백으로 시험하는 경우
 
 아래 예시는 호출자가 이미 준비한 입력과 함수를 연결한다. 두 콜백의 인자는 ML 내부에서 사용하며, 공용 검사기와 저장소의 외부 규격은 각 담당자의 구현에 맞춰 연결한다.
@@ -101,4 +123,5 @@ python -B -m unittest -v ml.llm.tests.test_daily_reasons
 python -B -m unittest -v ml.llm.tests.daily_contract_checks
 python -B -m unittest -v ml.llm.tests.home_reason_checks
 python -B -m unittest -v ml.llm.tests.home_batch_checks
+python -B -m unittest -v ml.llm.tests.home_chat_checks
 ```
