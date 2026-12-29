@@ -1,0 +1,15 @@
+[Unit]
+Description=Request a planned Patroni switchover after stable recovery
+After=patroni.service network-online.target
+
+[Service]
+Type=oneshot
+User=postgres
+StateDirectory=team5-pg-failback
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/team5-pg-failback
+ExecStart=/usr/bin/python3 -I /usr/local/lib/team5-pg-failback.py
+TimeoutStartSec=150
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes

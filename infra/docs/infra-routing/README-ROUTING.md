@@ -123,6 +123,12 @@
 | AWS #432 | [ansible/roles/cloud_kafka_topics/files/test_topics.py](../../srcs/ansible/roles/cloud_kafka_topics/files/test_topics.py) | [test_topics.py 안내](ansible/roles/cloud_kafka_topics/files/test_topics.py.md) |
 | AWS #432 | [ansible/roles/cloud_kafka_topics/files/topics.py](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py) | [topics.py 안내](ansible/roles/cloud_kafka_topics/files/topics.py.md) |
 | AWS #432 | [ansible/roles/cloud_kafka_topics/tasks/main.yml](../../srcs/ansible/roles/cloud_kafka_topics/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_kafka_topics/tasks/main.yml.md) |
+| AWS #432 | [ansible/playbooks/cloud-pg-failback.yml](../../srcs/ansible/playbooks/cloud-pg-failback.yml) | [cloud-pg-failback.yml 안내](ansible/playbooks/cloud-pg-failback.yml.md) |
+| AWS #432 | [ansible/roles/cloud_pg_failback/files/failback.py](../../srcs/ansible/roles/cloud_pg_failback/files/failback.py) | [failback.py 안내](ansible/roles/cloud_pg_failback/files/failback.py.md) |
+| AWS #432 | [ansible/roles/cloud_pg_failback/files/team5-pg-failback.service](../../srcs/ansible/roles/cloud_pg_failback/files/team5-pg-failback.service) | [team5-pg-failback.service 안내](ansible/roles/cloud_pg_failback/files/team5-pg-failback.service.md) |
+| AWS #432 | [ansible/roles/cloud_pg_failback/files/team5-pg-failback.timer](../../srcs/ansible/roles/cloud_pg_failback/files/team5-pg-failback.timer) | [team5-pg-failback.timer 안내](ansible/roles/cloud_pg_failback/files/team5-pg-failback.timer.md) |
+| AWS #432 | [ansible/roles/cloud_pg_failback/files/test_failback.py](../../srcs/ansible/roles/cloud_pg_failback/files/test_failback.py) | [test_failback.py 안내](ansible/roles/cloud_pg_failback/files/test_failback.py.md) |
+| AWS #432 | [ansible/roles/cloud_pg_failback/tasks/main.yml](../../srcs/ansible/roles/cloud_pg_failback/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_pg_failback/tasks/main.yml.md) |
 | AWS #432 | [ansible/playbooks/cloud-monitoring.yml](../../srcs/ansible/playbooks/cloud-monitoring.yml) | [cloud-monitoring.yml 안내](ansible/playbooks/cloud-monitoring.yml.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/render.py](../../srcs/ansible/roles/cloud_monitoring/files/render.py) | [render.py 안내](ansible/roles/cloud_monitoring/files/render.py.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/test_render.py](../../srcs/ansible/roles/cloud_monitoring/files/test_render.py) | [test_render.py 안내](ansible/roles/cloud_monitoring/files/test_render.py.md) |

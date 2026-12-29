@@ -2,3 +2,4 @@
 # Bootstrap only. Application deployment has separate credentials and release inputs.
 - ansible.builtin.import_playbook: cloud-inventory.yml
 - ansible.builtin.import_playbook: onprem.yml
+- ansible.builtin.import_playbook: cloud-pg-failback.yml

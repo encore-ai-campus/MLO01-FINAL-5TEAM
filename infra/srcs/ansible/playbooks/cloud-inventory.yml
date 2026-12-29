@@ -11,6 +11,8 @@
           - ansible_play_hosts_all | sort == groups.all | sort
           - groups.get('controlplane', []) | length == 1
           - groups.get('workers', []) | length == 4
+          - not ansible_limit | default('')
+          - not groups.get('onprem') and not groups.get('hybrid') and not groups.get('training')
           - groups.get('postgresql', []) | length == 3
           - groups.get('kafka', []) | length == 3
           - groups.get('redis_servers', []) == ['postgresql-01']
@@ -22,4 +24,30 @@
           - groups.all | map('extract', hostvars, 'ansible_host') | unique | length == 11
         fail_msg: Use only the complete cloud hosts.generated.json from Terraform without --limit.
       run_once: true
+      tags: always
+
+    - name: Validate the cloud database boundary before any SSH connection
+      vars:
+        pg_cidrs: "{{ groups.postgresql | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', '/32') | list }}"
+        vm_pg: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children.postgresql }}"
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname is match('^postgresql-[0-9]{2,}$') and expected_hostname == inventory_hostname
+          - ansible_user == 'ubuntu' and ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+          - ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+          - ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z')
+          - ansible_host.split('.') | map('int') | max <= 255
+          - ansible_host not in (vm_pg.hosts.values() | map(attribute='ansible_host') | list)
+          - pg_cidrs | difference(postgresql_replication_cidrs) | length == 0
+          - pg_cidrs | difference(postgresql_client_cidrs) | length == 0
+          - groups.postgresql | map('extract', hostvars) | map(attribute='postgresql_backup_enabled', default=false) | map('bool') | unique | length == 1
+          - patroni_name | default(inventory_hostname) == inventory_hostname
+          - cloud_pg_failback | default(true) is boolean
+      when: inventory_hostname in groups.postgresql
+      tags: always
+
+    - name: Mark validated cloud database hosts for the shared Patroni checks
+      ansible.builtin.set_fact:
+        cloud_pg_validated: true
+      when: inventory_hostname in groups.postgresql
       tags: always

@@ -5,5 +5,5 @@
 | 경로 | [ansible/playbooks/cloud.yml](../../../../srcs/ansible/playbooks/cloud.yml) |
 | 시그니처 | `ansible.builtin.import_playbook/` |
 | 파라미터 | 없음 |
-| 호출 | `ansible.builtin.import_playbook`, `cloud-inventory.yml`, `onprem.yml` |
-| 기능 | 인벤토리 검사를 통과한 AWS 서버에 기존 기반 설치 순서를 적용한다. |
+| 호출 | `cloud-inventory.yml`, `onprem.yml`, `cloud-pg-failback.yml`, `ansible.builtin.import_playbook` |
+| 기능 | 기존 기반 구축 후 클라우드에만 PostgreSQL 자동 복귀 정책을 적용한다. |

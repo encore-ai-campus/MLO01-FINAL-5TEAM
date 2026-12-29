@@ -149,3 +149,20 @@ ansible-playbook "${TOPICS[@]}" --tags verify
 ~~~
 
 `contract`는 관리 PC에서만 인벤토리를 검사한다. `preflight`와 `--check`는 KRaft ID, 브로커 주소·ID 및 기존 대상 토픽을 조회하고 누락 목록을 출력한다. 일반 실행은 누락분만 생성하고 `verify`는 누락 시 실패한다. 설정 불일치나 리더·동기 복제본 이상이 있으면 기존 토픽을 변경하거나 삭제하지 않고 중단한다. 생성 도중 실패하면 원인을 확인하고 사전 점검부터 다시 실행한다.
+
+## 7. 선호 Primary 자동 복귀와 백업
+
+`cloud.yml`과 `cloud-pg-failback.yml`은 [자동 복귀 역할](../../srcs/ansible/roles/cloud_pg_failback/tasks/main.yml)을 기본 활성화한다. VM·하이브리드에서는 설치하지 않는다. 신규 클라우드는 Redis 호스트에서 먼저 DB를 기동한다. 장애 승급은 기존 Patroni 정책에 맡긴다. Redis 자체는 단일 서버이며 DB 복귀 조건은 해당 서버의 PostgreSQL 상태다.
+
+[복귀 점검](../../srcs/ansible/roles/cloud_pg_failback/files/failback.py)은 약 30초마다 수행한다. 현재 Primary에서만 인벤토리·시스템 ID·타임라인·리더·쿼럼 복제 및 WAL 재생 위치를 확인한다. 멤버 누락, 예정된 전환·재시작, 일시정지, 복제 지연, 연속 관측 중단 시 대기한다. 기본 300초 연속 정상이어야 하며 잠금 안에서 다시 확인한 뒤 [Patroni의 계획 전환](https://patroni.readthedocs.io/en/latest/rest_api.html#switchover-and-failover)을 요청한다. 요청한 노드는 응답 유실 시에도 기본 1800초간 재시도하지 않는다. 각각 cloud_pg_stable_seconds, cloud_pg_cooldown_seconds로 조정한다. 전환 중 쓰기 연결이 잠시 끊길 수 있다.
+
+pgBackRest를 사용하면 모든 DB에 같은 저장소 설정을 유지한다. 자동 복귀는 WAL 아카이브 상태, 해당 DB의 전체 백업 이력, 진행 중인 백업과 저장소 조회 성공을 확인한다. 최초 전체 백업과 정기 백업은 현재 Primary의 /run/postgresql/team5-role.lock을 공유한다. 외부에서 직접 시작한 수동 백업은 이 잠금을 보장하지 않으므로 먼저 타이머를 중지한다. 기존 백업 설정에서 전환할 때는 `cloud.yml` 실행 시 기존 백업 설정과 Vault를 함께 전달해 백업 스크립트도 갱신한다. 백업 저장소 생성 및 복구 훈련은 별도 작업이다.
+
+~~~bash
+# 유지보수 시작 전. 이미 진행 중인 전환은 취소되지 않으므로 서비스 종료까지 확인한다.
+ansible-playbook -i "$INV" playbooks/cloud-pg-failback.yml -e '{"cloud_pg_failback":false}'
+# 작업 후 재활성화
+ansible-playbook -i "$INV" playbooks/cloud-pg-failback.yml -e '{"cloud_pg_failback":true}'
+~~~
+
+실제 AWS 인수 시 각 서버의 `systemctl status team5-pg-failback.timer`와 `journalctl -u team5-pg-failback.service`를 확인한다. 승인된 장애 시험에서 대체 Primary 승급, 선호 노드 재합류, 백업 중 전환 보류, 복귀 후 단일 리더·전체 복제·HAProxy 쓰기 재연결·WAL 보관과 복원 성공을 확인한다. 로컬 모의 시험만으로 운영 전환을 보증하지 않는다.

@@ -1,0 +1,72 @@
+---
+- name: Restrict automatic return to validated Terraform cloud database hosts
+  ansible.builtin.assert:
+    that:
+      - cloud_pg_validated | default(false) and inventory_hostname in groups.cloud
+      - not ansible_check_mode
+      - patroni_port | default(8008) == 8008 and postgresql_port | default(5432) == 5432
+      - patroni_bind_host | default('0.0.0.0') == '0.0.0.0'
+      - cloud_pg_stable_seconds | default(300) is integer and cloud_pg_stable_seconds | default(300) >= 60
+      - cloud_pg_cooldown_seconds | default(1800) is integer and cloud_pg_cooldown_seconds | default(1800) >= 300
+      - groups.postgresql | map('extract', hostvars) | map(attribute='cloud_pg_failback', default=true) | unique | length == 1
+  tags: always
+
+- name: Read managed cluster identity before installing the timer
+  ansible.builtin.slurp:
+    src: /etc/patroni/initialized.json
+  register: pg_identity
+  when: cloud_pg_failback | default(true)
+
+- name: Require one managed system and the expected local identity
+  vars:
+    identity: "{{ pg_identity.content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - identity.node == inventory_hostname
+      - identity.cluster == patroni_cluster_name | default('postgresql-cluster')
+      - identity.system_id | string is match('^[0-9]+$')
+      - groups.postgresql | map('extract', hostvars, 'pg_identity') | map(attribute='content') | map('b64decode') | map('from_json') | map(attribute='system_id') | unique | length == 1
+  when: cloud_pg_failback | default(true)
+
+- name: Install cloud return controller and systemd units
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    mode: '0644'
+  loop:
+    - {src: failback.py, dest: /usr/local/lib/team5-pg-failback.py}
+    - {src: team5-pg-failback.timer, dest: /etc/systemd/system/team5-pg-failback.timer}
+    - {src: team5-pg-failback.service, dest: /etc/systemd/system/team5-pg-failback.service}
+  when: cloud_pg_failback | default(true)
+
+- name: Pin local identity, inventory membership and the Redis host
+  vars:
+    identity: "{{ pg_identity.content | b64decode | from_json }}"
+    policy:
+      node: "{{ inventory_hostname }}"
+      preferred: "{{ groups.redis_servers[0] }}"
+      members: "{{ dict(groups.postgresql | zip(groups.postgresql | map('extract', hostvars, 'ansible_host'))) }}"
+      system: "{{ identity.system_id | string }}"
+      stable: "{{ cloud_pg_stable_seconds | default(300) }}"
+      cooldown: "{{ cloud_pg_cooldown_seconds | default(1800) }}"
+      backup: "{{ postgresql_backup_enabled | default(false) | bool }}"
+  ansible.builtin.copy:
+    dest: /etc/team5-pg-failback.json
+    content: "{{ policy | to_nice_json }}\n"
+    owner: root
+    mode: '0644'
+  when: cloud_pg_failback | default(true)
+
+- name: Check for installed timer even when disabling automatic return
+  ansible.builtin.stat:
+    path: /etc/systemd/system/team5-pg-failback.timer
+  register: pg_timer
+
+- name: Enable automatic return or suspend future evaluations
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: team5-pg-failback.timer
+    enabled: "{{ cloud_pg_failback | default(true) }}"
+    state: "{{ 'started' if cloud_pg_failback | default(true) else 'stopped' }}"
+  when: pg_timer.stat.exists
