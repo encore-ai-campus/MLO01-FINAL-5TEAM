@@ -637,18 +637,23 @@ def promote(cd, context, *, config_guard=None, approved=None):
     return verify_promotion(cd, context, baseline, (ml, recheck_code), approved is not None)
 
 
+def verify_targets(cd, repo, apps, revision, baseline, independent):
+    if independent and len({unit(a) for a in apps}) > 1:
+        failed = verify_units(cd, repo, apps, revision, baseline)
+    else:
+        verify_release(cd, repo, apps, revision, baseline)
+        failed = {}
+    if len(failed) == len(apps):
+        raise RuntimeError('all release units failed')
+    return failed
+
+
 def verify_promotion(cd, context, baseline, checks, independent):
     folder, repo, token, apps, plan, revision = context
     base = plan['gitops_revision']
     ml, recheck_code = checks
-    failed = {}
     try:
-        if independent and revision != base and len({unit(a) for a in apps}) > 1:
-            failed = verify_units(cd, repo, apps, revision, baseline)
-        else:
-            verify_release(cd, repo, apps, revision, baseline)
-        if len(failed) == len(apps):
-            raise RuntimeError('all release units failed')
+        failed = verify_targets(cd, repo, apps, revision, baseline, independent and revision != base)
         if not failed:
             recheck_code()
         if revision != base:
