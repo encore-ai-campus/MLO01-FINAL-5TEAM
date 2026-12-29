@@ -34,6 +34,10 @@ RETRY_SECONDS = 600
 PUBLISH_LEASE_MS = 10_000
 RESPONSE_SECONDS = 2
 DELIVERY_SECONDS = 3
+# The browser stops waiting at 6s. Reserve time for persisting the receipt
+# and returning it, without extending admission or catalog lookup deadlines.
+VIEW_RECEIPT_SECONDS = DELIVERY_SECONDS + 0.5
+VIEW_RESPONSE_LIMIT = 5.5
 PUBLISH_WORKERS = max(1, int(os.environ.get("BEHAVIOR_PUBLISH_WORKERS", "32")))
 _slots = BoundedSemaphore(PUBLISH_WORKERS)
 _workers = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="screen-behavior")
@@ -320,6 +324,22 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
         close_old_connections()
 
 
+def _wait_for_receipt(job, kind, deadline):
+    try:
+        return job.result(timeout=remaining_seconds(deadline))
+    except FutureTimeout:
+        trace = _progress.get()
+        if job.done():
+            return job.result()
+        if kind != "view" or not trace:
+            raise
+        if trace["stage"] not in ("kafka_send", "kafka_ack", "redis_ack", "redis_expire"):
+            raise
+        # Wait on the original worker. Never send a second record on timeout.
+        limit = min(deadline + VIEW_RECEIPT_SECONDS, trace["start"] + VIEW_RESPONSE_LIMIT)
+        return job.result(timeout=remaining_seconds(limit))
+
+
 def admit_behavior(request, payload, kind, guest):
     _stage("admission")
     if not _slots.acquire(blocking=False):
@@ -345,7 +365,7 @@ def admit_behavior(request, payload, kind, guest):
                               user_id, guest, clock, topic, store, deadline)
         # 응답이 끝나도 실제 작업이 끝날 때까지 자리를 점유한다. 대기 작업이 쌓이지 않는다.
         job.add_done_callback(lambda _: _slots.release())
-        return job.result(timeout=remaining_seconds(deadline))
+        return _wait_for_receipt(job, kind, deadline)
     finally:
         if job is None:
             _slots.release()
