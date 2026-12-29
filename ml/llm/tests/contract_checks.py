@@ -33,6 +33,15 @@ class GenerationTest(unittest.TestCase):
         cls.error = OutputError
         cls.grammar = Draft202012Validator(cls.contract.structured_outputs()["json"])
 
+    def test_checkout_inputs_and_selection_hash(self):
+        from ml.llm.comparison import BANK, BANK_SHA256, prepare_inputs
+
+        lf = BANK.read_bytes().replace(b"\r\n", b"\n").decode()
+        result = prepare_inputs(self.contract, lf)
+        self.assertEqual(result["selection_sha256"], BANK_SHA256)
+        self.assertEqual(len(result["inputs"]), 40)
+        self.assertEqual(prepare_inputs(self.contract, lf.replace("\n", "\r\n")), result)
+
     def reject(self, text, expected):
         with self.assertRaises(self.error) as rejected:
             self.contract.validate(text)
