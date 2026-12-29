@@ -116,7 +116,10 @@ def wait_for_ml_release(context):
 common_model_retraining.get_task("request").pre_execute = wait_for_ml_release
 
 # Only the control pods create task pods. Local runs and worker reparses need no override.
-if os.environ.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor":
+if (
+    os.environ.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor"
+    and os.environ.get("MODEL_STORAGE_AUTH") != "instance-profile"
+):
     for model in ("rec_model", "conversion_model"):
         for stage in ("register", "apply"):
             target = common_model_retraining.get_task(f"{model}.{stage}")

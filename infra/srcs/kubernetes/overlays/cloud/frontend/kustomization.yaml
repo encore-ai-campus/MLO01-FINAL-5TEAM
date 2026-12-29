@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../frontend
+  - service-nodeport.yaml
+patches:
+  - path: proxy.yaml
+  - target:
+      kind: ConfigMap
+      name: frontend-nginx
+    patch: |-
+      - op: replace
+        path: /data/default.conf
+        value: |
+          server {
+              listen 8080;
+              server_name _;
+              location /static/ {
+                  alias /srv/static/;
+              }
+              location / {
+                  proxy_set_header Host $http_host;
+                  proxy_set_header X-Forwarded-Proto $http_cloudfront_forwarded_proto;
+                  proxy_pass http://127.0.0.1:8000;
+              }
+          }

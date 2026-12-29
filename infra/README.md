@@ -4,7 +4,7 @@
 
 On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에서 웹·추론과 데이터 작업을 실행하고 PostgreSQL 3대, Kafka 3대, Redis 1대는 전용 VM에 둡니다. [VM별 주소와 사양](srcs/ansible/inventories/onprem/hosts.yml)
 
-하이브리드에서도 쇼핑몰 요청은 Cloudflare Tunnel을 거쳐 내부 웹·추론 파드가 처리합니다. 재학습 기간에만 AWS의 학습 EC2와 배스천을 기동하는 설계입니다. 전체 AWS는 문서 커밋 `1640938`의 구성도 기준으로 ALB와 EC2 12대를 사용하도록 설계했습니다. [환경별 인프라 아키텍처 원본](https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM/blob/codex/hybrid-training-only/docs/인프라_아키텍처.md)
+하이브리드는 기존 Cloudflare Tunnel과 내부 서비스를 유지하며 재학습에 AWS EC2를 사용합니다. [#430 Terraform](docs/terraform/README.md)의 전체 AWS 환경은 서울 단일 AZ에서 CloudFront → Internal NLB → 워커 NodePort로 연결합니다. 서비스 11대와 별도 배스천 1대가 [기존 배치도](../docs/images/infra_all_aws.png)의 12대입니다. 기존 그림의 공개 ALB는 이 구성에서 사용하지 않습니다.
 
 ## 배포와 운영
 
@@ -23,7 +23,7 @@ On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에
 
 ## 배치 근거와 비용
 
-기존 전체 AWS 견적은 EC2 9대를 기준으로 계산했습니다. 구성도의 12대에 대한 총액은 별도 산정이 필요합니다. [배치와 자원 산정 근거](docs/architecture/홈서버_11월_아키텍처와_설계근거.md) · [비용 계산서와 당시 가정](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md)
+기존 전체 AWS 견적은 EC2 9대를 기준으로 계산했습니다. [12대 기준 시험 비용과 제외 항목](docs/terraform/design.md#예산-민감도)을 별도로 정리했습니다. [배치와 자원 산정 근거](docs/architecture/홈서버_11월_아키텍처와_설계근거.md) · [비용 계산서와 당시 가정](docs/architecture/cost/AWS·홈서버_Kubernetes_비용_계산.md)
 
 ## 폴더 구조
 

@@ -364,4 +364,13 @@ checks:
     - infra/srcs/kubernetes/prometheus/purchase/kustomization.yaml
     - infra/srcs/kubernetes/prometheus/purchase/exporter.py
   ansible: [infra/srcs/ansible/]
-  infrastructure: [infra/srcs/terraform/, infra/srcs/vm/, infra/srcs/support/nextcloud/, infra/srcs/support/rustfs/]
+  infrastructure:
+    - infra/srcs/terraform/
+    - infra/srcs/vm/
+    - infra/srcs/support/nextcloud/
+    - infra/srcs/support/rustfs/
+    # Terraform 렌더링에 사용하는 Cloud 설정은 파일별로 등록한다.
+    - infra/srcs/kubernetes/overlays/cloud/frontend/kustomization.yaml
+    - infra/srcs/kubernetes/overlays/cloud/frontend/proxy.yaml
+    - infra/srcs/kubernetes/overlays/cloud/frontend/service-nodeport.yaml
+    - infra/srcs/kubernetes/overlays/cloud/prometheus-storage.yaml
