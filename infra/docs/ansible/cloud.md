@@ -123,3 +123,29 @@ ansible-playbook "${DB[@]}" --tags verify
 - [초기화 코드](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py)는 Patroni의 Python과 psycopg2로 주 서버를 다시 확인하고 실행한다. 비밀번호는 표준 입력으로만 전달한다. 기존 DB나 역할에 이 도구의 관리 표시가 없으면 중단한다. DB 생성은 트랜잭션 밖에서 실행되므로 중단된 경우 소유자와 관리 표시를 확인한다. 기존 DB를 자동 삭제하거나 인수하지 않는다.
 - [추천](../../../ml/rec_model/sql/postgres.sql), [상품 이력](../../../data-pipeline/data08/catalog.sql), [구매 전환](../../../web/recommendation_api/sql/conversion_predictions.sql), [상품 검색](../../../data-pipeline/data08/init_product_search.sql) SQL을 최초 한 번 적용한다. 검색 테이블 두 개는 적재 계정에 조회·삽입만 허용한다. `verify`는 DB 3대에서 계정·소유자, 주요 권한과 벡터 연산을 확인한다.
 - Django·Airflow·MLflow 마이그레이션, 상품명·장바구니 등 추가 테이블과 제외 뷰의 권한, 데이터 적재, 앱에서의 실제 로그인은 해당 서비스 배포 단계에서 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.
+
+## 6. 클라우드 Kafka 업무용 토픽
+
+1절에서 Kafka 4.4.0 브로커 3대를 준비한 뒤 **프로듀서와 컨슈머를 시작하기 전에** [전용 플레이북](../../srcs/ansible/playbooks/cloud-kafka-topics.yml)을 별도로 실행한다. 기존 VM 및 하이브리드 설치 경로에서는 호출하지 않는다. VM 메시지, 소비자 오프셋, 시험 및 백업 토픽을 복사하지 않는다.
+
+| 토픽 | 파티션 | 별도 설정 |
+|---|---:|---|
+| `rec_behavior` | 6 | zstd |
+| `rec_behavior_clean` | 6 | zstd, 30일 보관 |
+| `rec_behavior_live`, `rec_behavior_live_clean` | 각각 6 | 브로커 기본값 사용 |
+| `rec_conversion_request` | 6 | 7일 보관 |
+| `rec_conversion_request_failed` | 6 | 브로커 기본값 사용 |
+| `rec_feedback` | 3 | 브로커 기본값 사용 |
+| 선택 사항인 `<실행 ID>-replay-progress` | 1 | compact, retention.ms=-1 |
+
+[공통 설정](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py)은 복제 계수 3, 최소 동기 복제본 2, LogAppendTime이다. 재생 진행 토픽을 사용하는 경우에만 아래 배열에 `-e "cloud_kafka_replay_run_id=$RUN_ID"`를 추가한다. 실행 ID는 소문자·숫자 묶음을 하이픈으로 연결하며 접미사를 제외한 최대 길이는 233자다. 실제 재생 작업의 DATA06_REPLAY_PROGRESS_TOPIC과 생성될 이름을 대조한다.
+
+~~~bash
+TOPICS=(-i "${INV:?cloud hosts.generated.json 필요}" playbooks/cloud-kafka-topics.yml)
+ansible-playbook "${TOPICS[@]}" --tags contract
+ansible-playbook "${TOPICS[@]}" --tags preflight
+ansible-playbook "${TOPICS[@]}"
+ansible-playbook "${TOPICS[@]}" --tags verify
+~~~
+
+`contract`는 관리 PC에서만 인벤토리를 검사한다. `preflight`와 `--check`는 KRaft ID, 브로커 주소·ID 및 기존 대상 토픽을 조회하고 누락 목록을 출력한다. 일반 실행은 누락분만 생성하고 `verify`는 누락 시 실패한다. 설정 불일치나 리더·동기 복제본 이상이 있으면 기존 토픽을 변경하거나 삭제하지 않고 중단한다. 생성 도중 실패하면 원인을 확인하고 사전 점검부터 다시 실행한다.

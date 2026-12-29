@@ -119,6 +119,10 @@
 | AWS #432 | [ansible/roles/cloud_postgresql_apps/tasks/main.yml](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_postgresql_apps/tasks/main.yml.md) |
 | AWS #432 | [ansible/roles/cloud_postgresql_apps/tasks/package.yml](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml) | [package.yml 안내](ansible/roles/cloud_postgresql_apps/tasks/package.yml.md) |
 | AWS #432 | [ansible/roles/cloud_postgresql_apps/vars/main.yml](../../srcs/ansible/roles/cloud_postgresql_apps/vars/main.yml) | [main.yml 안내](ansible/roles/cloud_postgresql_apps/vars/main.yml.md) |
+| AWS #432 | [ansible/playbooks/cloud-kafka-topics.yml](../../srcs/ansible/playbooks/cloud-kafka-topics.yml) | [cloud-kafka-topics.yml 안내](ansible/playbooks/cloud-kafka-topics.yml.md) |
+| AWS #432 | [ansible/roles/cloud_kafka_topics/files/test_topics.py](../../srcs/ansible/roles/cloud_kafka_topics/files/test_topics.py) | [test_topics.py 안내](ansible/roles/cloud_kafka_topics/files/test_topics.py.md) |
+| AWS #432 | [ansible/roles/cloud_kafka_topics/files/topics.py](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py) | [topics.py 안내](ansible/roles/cloud_kafka_topics/files/topics.py.md) |
+| AWS #432 | [ansible/roles/cloud_kafka_topics/tasks/main.yml](../../srcs/ansible/roles/cloud_kafka_topics/tasks/main.yml) | [main.yml 안내](ansible/roles/cloud_kafka_topics/tasks/main.yml.md) |
 | AWS #432 | [ansible/playbooks/cloud-monitoring.yml](../../srcs/ansible/playbooks/cloud-monitoring.yml) | [cloud-monitoring.yml 안내](ansible/playbooks/cloud-monitoring.yml.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/render.py](../../srcs/ansible/roles/cloud_monitoring/files/render.py) | [render.py 안내](ansible/roles/cloud_monitoring/files/render.py.md) |
 | AWS #432 | [ansible/roles/cloud_monitoring/files/test_render.py](../../srcs/ansible/roles/cloud_monitoring/files/test_render.py) | [test_render.py 안내](ansible/roles/cloud_monitoring/files/test_render.py.md) |
