@@ -11,7 +11,6 @@ locals {
 module "nodes" {
   source            = "../../modules/compute"
   instance_profiles = local.pgbackrest_profiles
-  name              = "mlo430-cloud"
   ami_id            = var.ami_id
   key_name          = var.key_name
   subnet_ids        = var.network.subnet_ids

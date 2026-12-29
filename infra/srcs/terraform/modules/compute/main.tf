@@ -8,7 +8,6 @@ terraform {
   }
 }
 
-variable "name" { type = string }
 variable "ami_id" {
   type = string
   validation {
@@ -59,7 +58,7 @@ resource "aws_instance" "this" {
     for_each = startswith(each.value.instance_type, "t") ? [1] : []
     content { cpu_credits = "standard" }
   }
-  tags = { Name = "${var.name}-${each.key}", Role = each.value.role, Node = each.key }
+  tags = { Name = each.key, Role = each.value.role, Node = each.key }
 }
 output "instances" {
   value = { for name, n in aws_instance.this : name => {

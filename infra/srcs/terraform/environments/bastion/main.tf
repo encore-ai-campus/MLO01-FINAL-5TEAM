@@ -29,7 +29,7 @@ module "access" {
 }
 module "bastion" {
   source        = "../../modules/bastion"
-  name          = "mlo430-bastion"
+  name          = "bastion"
   ami_id        = var.ami_id
   key_name      = var.key_name
   subnet_id     = var.network.subnet_ids.public_a

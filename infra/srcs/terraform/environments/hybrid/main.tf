@@ -46,7 +46,6 @@ module "rules" {
 }
 module "nodes" {
   source     = "../../modules/compute"
-  name       = "mlo430-hybrid"
   ami_id     = var.ami_id
   key_name   = var.key_name
   subnet_ids = var.network.subnet_ids
