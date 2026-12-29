@@ -110,12 +110,128 @@ class ReplayInventoryTests(ReplayCase):
                     settings=self.export.settings)
         raw = json.dumps(body).encode()
         self.manifest.write_bytes(raw)
-        self.digest.write_text(sha256(raw).hexdigest() + "\n", encoding="ascii")
+        self.digest.write_bytes(sha256(raw).hexdigest().encode("ascii") + b"\n")
 
     def poll(self):
         from mlops.replay_training import next_training
 
         return next_training(self.client, self.schedule, self.ti, Mock())
+
+    def use_hourly_inventory(self, anchor="00"):
+        self.folder = self.export.path / "_ml" / self.run
+        os.environ.update(ML_REPLAY_MATERIALS_PATH=str(self.folder / anchor / "materials.json"),
+                          ML_REPLAY_MATERIALS_SHA256_PATH=str(self.folder / anchor / "materials.json.sha256"))
+
+    def publish_hour(self, hour):
+        folder = self.folder / hour
+        folder.mkdir(parents=True, exist_ok=True)
+        self.manifest = folder / "materials.json"
+        self.digest = folder / "materials.json.sha256"
+        cutoff = f"2019-11-27T{hour}:00:00Z"
+        only_current = {cutoff: self.export.settings["cutoffs"][cutoff]}
+        with patch.dict(self.export.settings, cutoffs=only_current):
+            self.publish()
+
+    def test_hourly_inventory_uses_only_the_due_cutoff_without_changing_env(self):
+        self.use_hourly_inventory()
+        completed = set()
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: len(completed.intersection(run_ids))
+        self.ti.get_dagrun_state.return_value = "success"
+        for hour in ("12", "00", "06"):
+            self.publish_hour(hour)
+        for hour in ("00", "06", "12"):
+            spec = self.poll()
+            self.assertEqual(spec["run_id"], "run-" + hour)
+            completed.add(spec["run_id"])
+        self.assertIsNone(self.poll())
+        self.assertEqual(self.prepare.call_count, 3)
+
+    def test_hourly_inventory_follows_model_replaced_after_00(self):
+        self.use_hourly_inventory()
+        self.publish_hour("00")
+        first_manifest = self.manifest
+        original = first_manifest.read_bytes()
+        self.publish_hour("06")
+        completed = set()
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: len(completed.intersection(run_ids))
+        self.ti.get_dagrun_state.return_value = "success"
+        self.assertEqual(self.poll()["run_id"], "run-00")
+        completed.add("run-00")
+        self.export.add("baselines/new/ranker.txt", "new ranker")
+        self.export.live["rec_model"].update(version="v3", bundle_sha256="c"*64,
+                                            ranker_sha256=self.export.files["baselines/new/ranker.txt"])
+        self.assertIsNone(self.poll())
+        self.assertFalse(self.client.hexists(self.key, "2019-11-27T06:00:00Z"))
+        self.prepare.assert_called_once()
+        for hour in ("06", "12"):
+            cutoff = f"2019-11-27T{hour}:00:00Z"
+            entry = self.export.settings["cutoffs"][cutoff]["baselines"]["rec_model"]
+            entry["c"*64] = dict(entry["b"*64], version="v3", folder="baselines/new")
+            self.publish_hour(hour)
+            run_id = "run-" + hour
+            self.assertEqual(self.poll()["run_id"], run_id)
+            sources = self.export.root / run_id / "incoming" / "sources.json"
+            self.assertEqual(json.loads(sources.read_bytes())["rec_model"]["current_version"], "v3")
+            completed.add(run_id)
+        self.assertEqual(first_manifest.read_bytes(), original)
+        self.assertIsNone(self.poll())
+
+    def test_missing_hour_or_sidecar_waits_without_falling_back(self):
+        self.use_hourly_inventory("HH")
+        self.publish_hour("00")
+        self.publish_hour("12")
+        self.assertEqual(self.poll()["run_id"], "run-00")
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: int("run-00" in run_ids)
+        self.ti.get_dagrun_state.return_value = "success"
+        self.assertIsNone(self.poll())
+        self.publish_hour("06")
+        self.digest.rename(self.digest.with_suffix(".pending"))
+        self.assertIsNone(self.poll())
+        self.prepare.assert_called_once()
+        self.assertFalse(self.client.hexists(self.key, "2019-11-27T06:00:00Z"))
+        self.digest.with_suffix(".pending").rename(self.digest)
+        self.assertEqual(self.poll()["run_id"], "run-06")
+
+    def test_hourly_checksum_mismatch_blocks_new_input_but_not_reserved_resend(self):
+        self.use_hourly_inventory()
+        self.publish_hour("00")
+        first = self.poll()
+        reservation = self.client.hget(self.key, self.export.cutoff)
+        self.digest.write_bytes(b"0"*64 + b"\n")
+        self.assertEqual(self.poll(), first)
+        self.assertEqual(self.client.hget(self.key, self.export.cutoff), reservation)
+        self.ti.get_dr_count.side_effect = lambda dag_id, run_ids=(), **kw: int("run-00" in run_ids)
+        self.ti.get_dagrun_state.return_value = "success"
+        self.publish_hour("06")
+        self.digest.write_bytes(b"0"*64 + b"\n")
+        with self.assertRaisesRegex(ValueError, "manifest changed"):
+            self.poll()
+        self.assertFalse(self.client.hexists(self.key, "2019-11-27T06:00:00Z"))
+        self.assertFalse((self.export.root / "run-06" / "incoming").exists())
+
+    def test_hourly_inventory_rejects_wrong_run_or_cross_hour_marker(self):
+        self.use_hourly_inventory()
+        self.publish_hour("00")
+        with patch.dict(os.environ, ML_REPLAY_MATERIALS_SHA256_PATH=str(self.folder / "06" / self.digest.name)):
+            with self.assertRaises(ValueError):
+                self.poll()
+        other = self.folder.parent / "other" / "00"
+        with patch.dict(os.environ, ML_REPLAY_MATERIALS_PATH=str(other / self.manifest.name),
+                        ML_REPLAY_MATERIALS_SHA256_PATH=str(other / self.digest.name)):
+            with self.assertRaises(ValueError):
+                self.poll()
+        self.prepare.assert_not_called()
+
+    def test_hourly_inventory_rejects_export_root_substitution(self):
+        self.use_hourly_inventory()
+        self.publish_hour("00")
+        data = json.loads(self.manifest.read_bytes())
+        data["export_root"] = str(self.export.root)
+        self.manifest.write_bytes(json.dumps(data).encode())
+        self.digest.write_bytes(sha256(self.manifest.read_bytes()).hexdigest().encode() + b"\n")
+        with self.assertRaisesRegex(ValueError, "export root"):
+            self.poll()
+        self.prepare.assert_not_called()
 
     def test_missing_inventory_waits_without_reservation_then_retries_same_cutoff(self):
         self.assertIsNone(self.poll())

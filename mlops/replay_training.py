@@ -1,5 +1,6 @@
 """Prepare the oldest due cutoff and reserve one immutable Airflow run for it."""
 
+from functools import partial
 import hashlib
 import json
 import logging
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import NamedTuple
 
 from ml.retraining.steps import utc
 from reco.replay_resume import canonical, unique_object
@@ -113,14 +115,39 @@ def _handoff_bytes(value):
         raise _MaterialsPending from exc
 
 
-def _inventory_bytes():
+class _Inventory(NamedTuple):
+    manifest: Path
+    marker: Path | None
+    export_root: Path | None = None
+
+
+def _inventory_paths(path, marker, run, cutoff):
+    """Resolve the ML handoff by the scheduled UTC cutoff, never by wall time or newest file."""
+    manifest = Path(path)
+    checksum = Path(marker) if marker else None
+    if checksum is None or not any(p.parent.parent.parent.name == "_ml" for p in (manifest, checksum)):
+        return _Inventory(manifest, checksum)
+
+    folder = manifest.parent
+    run_dir = folder.parent
+    if (run_dir.parent.name != "_ml" or run_dir.name != run or folder.name not in ("00", "HH")
+            or manifest.name != "materials.json" or checksum != folder / "materials.json.sha256"):
+        raise ValueError("Expected matching replay and cutoff paths for both materials files")
+    match = re.fullmatch(r"2019-11-27T(00|06|12):00:00Z", cutoff)
+    if not match:
+        return None
+    selected = run_dir / match[1]
+    return _Inventory(selected / manifest.name, selected / checksum.name, run_dir.parent.parent)
+
+
+def _inventory_bytes(inventory):
     """Read one published generation. The trusted writer replaces the checksum last."""
-    marker = os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH")
+    marker = inventory.marker
     expected = (_handoff_bytes(marker).decode("ascii").rstrip("\r\n") if marker
                 else os.environ["ML_REPLAY_MATERIALS_SHA256"])
     if not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("Invalid replay materials SHA-256")
-    raw = _handoff_bytes(os.environ["ML_REPLAY_MATERIALS_PATH"])
+    raw = _handoff_bytes(inventory.manifest)
     if marker and expected != _handoff_bytes(marker).decode("ascii").rstrip("\r\n"):
         raise _MaterialsPending
     if hashlib.sha256(raw).hexdigest() != expected:
@@ -167,13 +194,16 @@ def _check_model_update(settings, run, cutoff, live):
         raise _MaterialsPending
 
 
-def _demo_plan(replay_run_id, cutoff_utc, live):
+def _demo_plan(inventory, replay_run_id, cutoff_utc, live):
     """Open the handoff only when ML has verified the daily boundary and resume."""
     from ml.retraining.replay_materials import ReplayMaterials
 
-    data = json.loads(_inventory_bytes(), object_pairs_hook=unique_object)
+    data = json.loads(_inventory_bytes(inventory), object_pairs_hook=unique_object)
     if not isinstance(data, dict) or set(data) != {"export_root", "verified_hashes", "settings"}:
         raise ValueError("Invalid replay materials manifest")
+    if inventory.export_root is not None and (
+            not isinstance(data["export_root"], str) or Path(data["export_root"]) != inventory.export_root):
+        raise ValueError("Replay materials export root differs from the selected directory")
     plan_for = ReplayMaterials(data["export_root"], data["verified_hashes"], data["settings"])
     _check_model_update(data["settings"], replay_run_id, cutoff_utc, live)
     return plan_for(replay_run_id, cutoff_utc, live)
@@ -189,11 +219,15 @@ def _incoming_ready(client, schedule, cutoff, s3):
         raise ValueError("Set ML_REPLAY_MATERIALS_PATH and exactly one checksum source")
     from ml.retraining.scheduled_replay import generate_demo_incoming
 
+    inventory = _inventory_paths(path, marker, schedule.run, cutoff)
+    if inventory is None:
+        return False
     try:
-        _handoff_file(path)
-        if marker:
-            _handoff_file(marker)
-        return generate_demo_incoming(client, schedule, cutoff, s3, _demo_plan) is not None
+        _handoff_file(inventory.manifest)
+        if inventory.marker:
+            _handoff_file(inventory.marker)
+        plan_for = partial(_demo_plan, inventory)
+        return generate_demo_incoming(client, schedule, cutoff, s3, plan_for) is not None
     except _MaterialsPending:
         logging.info("Waiting for replay materials for %s at %s", schedule.run, cutoff)
         return False
