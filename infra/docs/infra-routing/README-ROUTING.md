@@ -8,6 +8,7 @@
 | 워커 최초 교체 후보 검토 | [worker_review.py](../../srcs/kubernetes/ci-cd/dispatcher/worker_review.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/worker_review.py.md) |
 | 워커 최초 교체 회귀 검사 | [test_worker_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py.md) |
 | MLflow 최초 인수와 복구 기준 검사 | [mlflow_handover.py](../../srcs/kubernetes/ci-cd/argocd/mlflow_handover.py) | [입력과 동작](kubernetes/ci-cd/argocd/mlflow_handover.py.md) |
+| AWS 환경별 Terraform | [infra.sh](../../srcs/terraform/infra.sh) | [모드와 연결 경로](terraform/README.md) |
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
 | Jenkins 잠금 조회 회귀 검사 | [test_lock_reads.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_lock_reads.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_lock_reads.py.md) |
 | 중지된 Job 배포 판단 회귀 검사 | [test_job_guard.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_job_guard.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_job_guard.py.md) |

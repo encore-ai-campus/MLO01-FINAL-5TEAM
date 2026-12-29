@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  template:
+    spec:
+      containers:
+        - name: django
+          env:
+            - name: DJANGO_TRUST_PROXY_HEADERS
+              value: "1"
+            - name: DJANGO_ALLOWED_HOSTS
+              valueFrom:
+                configMapKeyRef: {name: cloud-viewer, key: hosts}

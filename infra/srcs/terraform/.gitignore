@@ -1,0 +1,13 @@
+.terraform/
+*.tfstate*
+/states/
+*.tfvars*
+*.tfplan
+crash*.log
+.env
+*.pem
+*.key
+__pycache__/
+.ruff_cache/
+.cache/
+generated/

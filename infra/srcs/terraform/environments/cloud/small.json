@@ -1,0 +1,7 @@
+{
+  "controlplane": { "instance_type": "t3a.medium", "root_gib": 30 },
+  "workers": { "instance_type": "t3a.medium", "root_gib": 50 },
+  "primary": { "instance_type": "t3a.medium", "root_gib": 50 },
+  "replicas": { "instance_type": "t3a.small", "root_gib": 50 },
+  "kafka": { "instance_type": "t3a.small", "root_gib": 50 }
+}
