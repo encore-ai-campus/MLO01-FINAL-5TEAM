@@ -105,6 +105,77 @@ PYTHONPATH=data-pipeline .venv/bin/python -B -X utf8 -m unittest -v ml.retrainin
 
 `prepare`는 입력 검증 후 CF 생성·학습 전에 `claim_training_cutoff`를 호출한다. 기존 `MODEL_BUCKET`, `MODEL_PREFIX`와 `ml.trial_registry.put_once`를 사용해 `<prefix>/<model>/training-cutoffs/<정규화한 UTC 마감>.json`에 고정 요청·선정 근거를 기록한다. 같은 마감의 새 실행이나 바뀐 입력은 차단하며, 같은 실행·동일 입력의 재시도는 기존 기록을 사용한다. 기록은 자동 삭제하지 않는다. 완료 후보의 재사용은 기존 파일 검수에 따르며, 같은 실행의 동시 학습과 학습 도중 중단의 재개는 공통 DAG의 직렬 실행·후보 검수에 의존한다. 별도 잠금·DB 표·상태 폴더는 추가하지 않는다.
 
+### 월말 일 배치 이후 연속 세 마감
+
+[시연용 입력 생성 함수](scheduled_replay.py)는 2019년 11월 27일 00·06·12시 UTC 마감에만 사용한다. 일반 정기 실행, 성능 하락 요청, 예약 재전송 경로에서는 이 조건을 적용하지 않는다.
+
+```python
+from ml.retraining.scheduled_replay import generate_demo_incoming
+
+refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
+```
+
+호출 위치는 공용 스케줄러가 앞선 실행의 성공을 확인한 뒤 새 마감의 `prepare_due`를 부르기 직전이다. 이미 예약된 실행의 재전송은 기존 처리기를 따른다. 새 마감에서 `None`이 반환되면 이번 요청을 보내지 않는다. 파일 두 개를 반환하면 기존 `prepare_due`가 양쪽 입력을 확인한다. 이 함수는 공유 상태를 읽고 지정한 ML 입력만 저장한다. 배포·호출 등록, 잠금, 예약, 학습 실행, 교체·복구를 수행하지 않는다.
+
+- `client`와 `schedule`은 공용 재생의 Redis 연결과 일정이다. 재생 시계, 12월 1일 00시 UTC의 일 배치 완료 기록, 관심·인기·품질 결과와 같은 경계의 재개 확인을 대조한다. 앞 마감의 예약이 성공으로 확인되지 않았거나 해당 마감이 이미 예약됐으면 새 입력을 생성하지 않는다.
+- `plan_for(replay_run_id, cutoff_utc, live)`는 호출 측이 해당 실행의 확정된 원천과 설정을 돌려주는 함수다. 반환값은 아래 `plan`에서 직전 마감과 두 모델의 기준 버전·평가 구간을 생략할 수 있다. 이 값은 실행 직전 정보로 채우며, 이미 전달된 값이 다르면 거절한다. `live`는 모델별 서비스 버전, 묶음 경로와 해시, 구매 모델 해시·보정값 또는 추천 관계표 버전·순위 모델 해시다. 원본이나 감사가 없으면 과거 재생으로 채우지 않는다.
+- 서비스의 버전 응답과 게시 파일, 실제 묶음의 해시를 대조한다. 두 모델의 기준 파일·검증 자료와 추천 관계표 버전이 현재 서비스와 일치해야 한다. 저장 직전 일정과 두 모델을 다시 조회한다. 중간에 상태가 바뀌면 이번 입력을 게시하지 않는다.
+- 학습 스냅샷의 종료 경계는 해당 마감과 같다. 월말 평가 스냅샷은 같은 재생 ID·표본·표 버전으로 분리한다. 구매는 마감 6시간 뒤부터 72시간, 추천은 같은 시작 시각부터 6시간이다. 종료 시각은 포함하지 않는다.
+
+| 학습 마감 UTC | 구매 평가 UTC | 추천 평가 UTC |
+|---|---|---|
+| 11/27 00시 | 11/27 06시부터 11/30 06시까지 | 11/27 06시부터 12시까지 |
+| 11/27 06시 | 11/27 12시부터 11/30 12시까지 | 11/27 12시부터 18시까지 |
+| 11/27 12시 | 11/27 18시부터 11/30 18시까지 | 11/27 18시부터 11/28 00시까지 |
+
+실제 호출에는 공용 재생 환경의 기존 Redis·저장소 연결, 모델 저장소와 서비스 조회 설정, 입력 원천 공급이 필요하다. 기존 워커 의존성을 사용하며 별도 패키지는 추가하지 않는다. 시연 전 첫 마감 단독 검사는 별도 격리 실행에서 수행한다. 이 함수는 시연 전 실행을 위해 일 배치 완료 검사를 생략하지 않는다.
+
+### 재생 자료 연결과 첫 마감 기록 검토
+
+[ReplayMaterials](replay_materials.py)는 기존 인계 폴더에서 마감에 맞는 파일을 선택하는 `plan_for` 구현이다. 공용 작업자가 확인한 원본 폴더, 그 폴더 기준의 상대 경로별 SHA-256 사전, 해당 재생의 확정 설정을 넘긴다. 검사할 파일에서 신뢰 기준 해시를 새로 계산하지 않는다.
+
+```python
+from ml.retraining.replay_materials import ReplayMaterials
+from ml.retraining.scheduled_replay import generate_demo_incoming
+
+plan_for = ReplayMaterials(export_root, verified_hashes, settings)
+refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
+```
+
+- `settings`의 `replay_run_id`는 신규 재생 ID다. `cutoffs`는 UTC 마감 문자열을 키로 한다. 각 항목은 해당 품질 감사의 `run_id`와 `audit_attempt`, 구매 `training`, 추천 `selection`·`validation_start_utc`·`interest_batches`·`candidate_relation_ready_at_utc`, 관계표 버전별 `relations` 준비 및 데이터 시각, 모델별 `publication`과 `baselines`를 담는다. 관계표 버전이 같아도 준비 시각은 마감별로 읽는다. 오프라인 가정은 `offline_assumption`으로 구분하고 실제 공개 시각으로 대체하지 않는다.
+- `baselines[model][bundle_sha256]`에 해당 서비스의 `version`과 `service_validation`을 둔다. 추천에는 `retriever_version`, `mode`, `ready_at_utc`가 필요하다. 구매 보정 파일이 있으면 `calibration`에 인계 폴더 기준 상대 경로를 명시한다. 모델 폴더를 바꿀 때는 `folder`에 해당 상대 경로를 지정한다. 서비스 전환 후 새 묶음의 증빙이 없으면 중단한다.
+- 마감별 `HH/purchase/`와 월말 `evaluation/`에서 각각 `snapshot/`의 원본 네 파일, `team_labels.parquet`, `confirmations.jsonl`을 사용한다. 월말 감사는 `evaluation/quality-audit.json`이다. 학습 감사는 기존 `load_audit`로 조회한다. 추천 입력은 `HH/recommendation/HH-events.parquet`, `HH/recommendation/HH-requests.review.jsonl`이다. 표본은 `sample/manifest.json`, 기준 모델은 `baselines/`, 관계표는 `relations/<version>/neighbors.json`에서 읽는다.
+- 워커 이미지의 `ML_TRAINING_GIT_COMMIT`을 신규 요청의 모델별 코드 버전에 고정한다. 기존 명세는 변경하지 않는다. 이 공급 함수는 원천 행동, 정답, 추천 요청, 품질 감사나 서비스 검증 자료를 만들지 않는다. 확정 자료와 설정을 전달하는 운영 경로, 공용 예약 처리는 호출 측에서 연결한다.
+
+첫 마감에 한해 공용 입력 검사를 통과한 `inputs/request.json`을 다음과 같이 검토한다. 호출 환경은 기존 ML 작업 이미지, 읽기 전용 원본 및 모델 저장소 조회 권한과 임시 저장 공간을 사용한다. 추가 패키지는 필요 없다.
+
+```python
+from ml.retraining.replay_review import review_first_cutoff
+
+review = review_first_cutoff(prepared_request, s3, schedule)
+```
+
+[첫 마감 검토 함수](replay_review.py)는 공용 일정과 요청을 대조하고 기존 품질 검사와 두 워커의 입력 선정을 임시 공간에서 재검증한다. 계산 시간이 들 수 있어 이전 형식의 마감 기록을 확인해야 할 때만 사용한다. 모델별 결과는 `review["models"]`에 있다.
+
+- `new`는 원 기록 없음, `scoped`는 재생별 형식, `review_required`는 이전 형식의 별도 승인 필요, `approved`는 승인 원문 일치다. 이미 해당 재생이 점유한 마감, 접근 거부, 승인 불일치는 중단한다.
+- 이전 형식에서 반환하는 `prepared`는 아래 기존 검토 도구에 넣는 전체 요청과 선정 결과다. 원본은 제한된 검수 공간에만 보관한다. `review_sha256`을 기존 도구의 미리보기와 대조한다. `ready`는 이전 마감 연결에 한정하며 학습 승인이나 자동 시작을 의미하지 않는다. 이 검토는 등록, 마감 점유, 승인 게시, 모델 변경을 수행하지 않는다.
+
+### 정기 마감의 입력 파일 생성
+
+정기 호출자가 마감과 두 모델의 원천 자료를 확정한 뒤 [generate_incoming](scheduled_inputs.py)을 호출한다. 이 함수는 기존 `prepare_due`가 읽는 파일 두 개를 만든다. 기존 파일을 직접 준비하는 경로와 성능 하락 요청의 호출 방식은 유지한다. 모듈을 설치하는 것만으로 정기 호출이 시작되지는 않는다.
+
+```python
+from ml.retraining.scheduled_inputs import generate_incoming
+
+refs = generate_incoming(replay_run_id, cutoff_utc, plan, s3, bucket)
+```
+
+- `replay_run_id`와 `cutoff_utc`는 선택된 재생 ID와 UTC 마감이다. `plan`에는 해당 마감의 감사에 기록된 학습 `run_id`, 양의 정수 `audit_attempt`, 직전 마감 `previous_cutoff_utc`(첫 마감은 `None`), `conversion_model`, `rec_model`을 넣는다.
+- 두 모델 항목에는 아래의 모델별 원천 필드와 `current_version`, `evaluation_period_utc`를 함께 넣는다. `code_version`은 선택 사항이다. 원천 필드와 같은 위치에 두며, 요청·감사 행·추천 바인딩을 미리 넣지 않는다. 게시 후보 버전과 실제 서비스 검증 참조는 해당 실행에 맞춰 확정해야 한다. 다음 마감은 직전 실행의 판정이 끝난 뒤 기준 모델과 관계표를 다시 확인한다.
+- 마감별 구매 스냅샷에서 표본 버전·스냅샷 ID·Delta 버전을 읽는다. 원본 해시와 확정 정답 참조, 추천 선택 근거, 공용 품질 감사, 평가 기간을 대조한다. 평가용 스냅샷을 분리하면 학습 자료는 마감에서 끝나고 평가 자료는 같은 재생과 표본이어야 한다. 다른 재생의 월말 자료를 자동으로 대체하지 않는다.
+- `ML_RETRAINING_OUTPUT_ROOT/<run_id>/incoming/`에 `sources.json`을 먼저 고정하고 `common-request.json`을 마지막에 저장한다. 반환값은 두 파일명별 `path`와 `sha256`이다. 같은 파일 쌍만 재사용한다. 한 파일만 남았거나 기존 내용이 다르면 중단하고 원인을 확인한다. 기존 검사 결과를 지우지 않는다.
+- 호출자는 마감별로 생성을 직렬화해야 한다. 생성 후 기존 `prepare_due`가 공용 감사와 두 모델의 입력을 다시 확인하고 검사 기록을 만든다. 생성 함수는 원천 자료를 생산하거나 공용 실행을 예약하지 않는다. 생성 성공만으로 학습을 허용하지 않는다.
+
 ### 자동 요청의 마감별 명세
 
 자동 요청은 공통 요청 최상위에 `input_mode="cutoff_manifests"`, `input_manifests`, `input_check`를 함께 넣는다. `input_manifests`의 `conversion_model`과 `rec_model`, 그리고 `input_check`는 각각 절대 경로 `path`와 파일 원본 바이트의 소문자 `sha256`을 가진다. `models` 안에는 기존 모델별 설정만 넣는다. 세 키 중 일부만 있거나 값이 틀리면 거부한다. 세 키가 모두 없을 때는 다음 설정으로 처리한다.
