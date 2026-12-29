@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 
 from ml.retraining.steps import utc
 from reco.replay_resume import canonical, unique_object
@@ -86,35 +87,116 @@ def validate_request(request: dict, *, replay_run_id: str, cutoff_utc: str) -> d
     return request
 
 
+class _MaterialsPending(Exception):
+    """Only the handoff files may still be unpublished, never an input they reference."""
+
+
+def _handoff_file(value):
+    from ml.retraining.cutoff_inputs import scoped_path
+
+    path = scoped_path(value)
+    if path.resolve() != path:
+        raise ValueError("Redirected replay materials file")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError as exc:
+        raise _MaterialsPending from exc
+    if not stat.S_ISREG(mode):
+        raise ValueError("Expected a regular replay materials file")
+    return path
+
+
+def _handoff_bytes(value):
+    try:
+        return _handoff_file(value).read_bytes()
+    except FileNotFoundError as exc:
+        raise _MaterialsPending from exc
+
+
+def _inventory_bytes():
+    """Read one published generation. The trusted writer replaces the checksum last."""
+    marker = os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH")
+    expected = (_handoff_bytes(marker).decode("ascii").rstrip("\r\n") if marker
+                else os.environ["ML_REPLAY_MATERIALS_SHA256"])
+    if not re.fullmatch("[a-f0-9]{64}", expected):
+        raise ValueError("Invalid replay materials SHA-256")
+    raw = _handoff_bytes(os.environ["ML_REPLAY_MATERIALS_PATH"])
+    if marker and expected != _handoff_bytes(marker).decode("ascii").rstrip("\r\n"):
+        raise _MaterialsPending
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Replay materials manifest changed")
+    return raw
+
+
+def _missing_model_version(records, active):
+    """A new version can arrive later. A changed digest for a known version is not a new version."""
+    if not isinstance(records, dict) or not records:
+        raise ValueError("Missing replay baseline records")
+    digest, version = active["bundle_sha256"], active["version"]
+    if not re.fullmatch("[a-f0-9]{64}", digest) or not isinstance(version, str) or not version:
+        raise ValueError("Invalid active model identity")
+    for key, record in records.items():
+        if (not re.fullmatch("[a-f0-9]{64}", key) or not isinstance(record, dict)
+                or not isinstance(record.get("version"), str) or not record["version"]):
+            raise ValueError("Invalid replay baseline identity")
+    if digest in records:
+        entry = records[digest]
+        if entry["version"] != version or entry.get("retriever_version") != active.get("retriever_version"):
+            raise ValueError("Replay baseline differs from active model")
+        return False
+    if any(record["version"] == version for record in records.values()):
+        raise ValueError("Replay baseline digest changed for known version")
+    return True
+
+
+def _check_model_update(settings, run, cutoff, live):
+    # generate_demo_incoming already confirmed the previous cutoff and verified live pointers.
+    if not os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH") or cutoff not in (
+            "2019-11-27T06:00:00Z", "2019-11-27T12:00:00Z"):
+        return
+    try:
+        if settings["replay_run_id"] != run:
+            raise ValueError("Wrong replay materials run")
+        baselines = settings["cutoffs"][cutoff]["baselines"]
+        # Check BOTH models before waiting so a mismatch cannot hide behind a pending model.
+        pending = [_missing_model_version(baselines[name], live[name])
+                   for name in ("conversion_model", "rec_model")]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Incomplete replay baseline metadata") from exc
+    if any(pending):
+        raise _MaterialsPending
+
+
 def _demo_plan(replay_run_id, cutoff_utc, live):
-    """Open the pinned handoff only when ML has verified the daily boundary and resume."""
-    from ml.retraining.cutoff_inputs import artifact_path
+    """Open the handoff only when ML has verified the daily boundary and resume."""
     from ml.retraining.replay_materials import ReplayMaterials
 
-    ref = {"path": os.environ["ML_REPLAY_MATERIALS_PATH"], "sha256": os.environ["ML_REPLAY_MATERIALS_SHA256"]}
-    path = artifact_path(ref)
-    if path.resolve() != path or not path.is_file():
-        raise ValueError("Missing or redirected replay materials manifest")
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
-        raise ValueError("Replay materials manifest changed")
-    data = json.loads(raw, object_pairs_hook=unique_object)
+    data = json.loads(_inventory_bytes(), object_pairs_hook=unique_object)
     if not isinstance(data, dict) or set(data) != {"export_root", "verified_hashes", "settings"}:
         raise ValueError("Invalid replay materials manifest")
     plan_for = ReplayMaterials(data["export_root"], data["verified_hashes"], data["settings"])
+    _check_model_update(data["settings"], replay_run_id, cutoff_utc, live)
     return plan_for(replay_run_id, cutoff_utc, live)
 
 
 def _incoming_ready(client, schedule, cutoff, s3):
     path = os.environ.get("ML_REPLAY_MATERIALS_PATH")
     checksum = os.environ.get("ML_REPLAY_MATERIALS_SHA256")
-    if path is None and checksum is None:
+    marker = os.environ.get("ML_REPLAY_MATERIALS_SHA256_PATH")
+    if path is None and checksum is None and marker is None:
         return True  # Regular schedules use the existing prepared incoming pair.
-    if not path or not checksum:
-        raise ValueError("Set both ML_REPLAY_MATERIALS_PATH and ML_REPLAY_MATERIALS_SHA256")
+    if not path or (checksum is None) == (marker is None) or not (checksum or marker):
+        raise ValueError("Set ML_REPLAY_MATERIALS_PATH and exactly one checksum source")
     from ml.retraining.scheduled_replay import generate_demo_incoming
 
-    return generate_demo_incoming(client, schedule, cutoff, s3, _demo_plan) is not None
+    try:
+        _handoff_file(path)
+        if marker:
+            _handoff_file(marker)
+        return generate_demo_incoming(client, schedule, cutoff, s3, _demo_plan) is not None
+    except _MaterialsPending:
+        logging.info("Waiting for replay materials for %s at %s", schedule.run, cutoff)
+        return False
 
 
 def _next_due(client, schedule, ti):
