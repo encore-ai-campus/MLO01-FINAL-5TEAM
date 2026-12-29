@@ -31,6 +31,7 @@ OFFLINE = (
     'test_kafka_runtime.KafkaRuntimeTests',
     'test_name_vectors',
     'test_live_checkpoint',
+    'test_live_recovery',
     'test_prediction_labels',
     'test_prediction_outcomes',
     'test_product_attributes',
