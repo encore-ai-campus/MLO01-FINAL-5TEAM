@@ -53,6 +53,35 @@ def event(i, session=1):
                 'category_id': '1', 'price': 5.0, 'event_type': 'view'}
 
 
+def verify(db, a):
+    c = Consumer({**CONFIG, 'group.id': 'proof', 'enable.auto.commit': False,
+                  'isolation.level': 'read_committed'})
+    c.assign([TopicPartition(DEST, i, 0) for i in range(2)])
+    outputs = [json.loads(m.value()) for m in c.consume(10, timeout=4)]
+    c.close()
+    assert sorted((m['origin_partition'], m['origin_offset'], m['status']) for m in outputs) == [
+        (0, 0, 'accepted'), (0, 1, 'duplicate'), (0, 2, 'accepted'), (1, 0, 'duplicate')]
+    assert {m['session_id'] for m in outputs if m['status'] == 'accepted'} == {a['event_id']}
+    key = 'rec:feat:session:' + a['event_id'] + ':events'
+    assert sorted(json.loads(v)['sequence'] for v in db.lrange(key, 0, -1)) == [1, 2]
+    print('PASS: failover, restart, four unique origins, two accepted, two duplicates, two Redis acknowledgments')
+
+
+def steady(db, send):
+    start = time.monotonic()
+    for i in range(180):
+        time.sleep(max(0, start + i * 1.25 - time.monotonic()))
+        send(event(i + 3, i + 3), i % 2)
+    wait_until(lambda: Path('/tmp/sink').read_text().count('DATA06_LATENCY ') >= 182)
+    points = [json.loads(line.split(' ', 1)[1]) for line in Path('/tmp/sink').read_text().splitlines()
+              if line.startswith('DATA06_LATENCY ')][2:]
+    delays = sorted(p[-1] - p[0] for p in points)
+    stored = [json.loads(v)['sequence'] for k in db.scan_iter('rec:feat:session:*:events')
+              for v in db.lrange(k, 0, -1)]
+    assert sorted(stored) == list(range(1, 183)) and len(delays) == 180
+    print('steady 180 Kafka to Redis p95/p99/max ms', delays[170], delays[178], delays[-1])
+
+
 def main():
     db = redis.Redis(host='judge359-redis', db=1, decode_responses=True)
     admin = AdminClient(CONFIG)
@@ -100,30 +129,9 @@ def main():
         send(event(2), 0)
         wait_until(lambda: 'LIVE_COMMITTED 4 ' in Path('/tmp/restart').read_text())
         wait_until(lambda: Path('/tmp/sink').read_text().count('DATA06_LATENCY ') == 2)
-        c = Consumer({**CONFIG, 'group.id': 'proof', 'enable.auto.commit': False,
-                      'isolation.level': 'read_committed'})
-        c.assign([TopicPartition(DEST, i, 0) for i in range(2)])
-        outputs = [json.loads(m.value()) for m in c.consume(10, timeout=4)]
-        c.close()
-        assert sorted((m['origin_partition'], m['origin_offset'], m['status']) for m in outputs) == [
-            (0, 0, 'accepted'), (0, 1, 'duplicate'), (0, 2, 'accepted'), (1, 0, 'duplicate')]
-        assert {m['session_id'] for m in outputs if m['status'] == 'accepted'} == {a['event_id']}
-        key = 'rec:feat:session:' + a['event_id'] + ':events'
-        assert sorted(json.loads(v)['sequence'] for v in db.lrange(key, 0, -1)) == [1, 2]
-        print('PASS: failover, restart, four unique origins, two accepted, two duplicates, two Redis acknowledgments')
+        verify(db, a)
         if '--steady' in sys.argv:
-            start = time.monotonic()
-            for i in range(180):
-                time.sleep(max(0, start + i * 1.25 - time.monotonic()))
-                send(event(i + 3, i + 3), i % 2)
-            wait_until(lambda: Path('/tmp/sink').read_text().count('DATA06_LATENCY ') >= 182)
-            points = [json.loads(line.split(' ', 1)[1]) for line in Path('/tmp/sink').read_text().splitlines()
-                      if line.startswith('DATA06_LATENCY ')][2:]
-            delays = sorted(p[-1] - p[0] for p in points)
-            stored = [json.loads(v)['sequence'] for k in db.scan_iter('rec:feat:session:*:events')
-                      for v in db.lrange(k, 0, -1)]
-            assert sorted(stored) == list(range(1, 183)) and len(delays) == 180
-            print('steady 180 Kafka to Redis p95/p99/max ms', delays[170], delays[178], delays[-1])
+            steady(db, send)
     finally:
         for child in processes:
             if child.poll() is None:
