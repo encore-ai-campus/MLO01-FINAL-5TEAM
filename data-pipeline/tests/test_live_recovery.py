@@ -3,12 +3,12 @@ from types import SimpleNamespace as NS
 from data06.live_recovery import ordered_records, restore_state
 
 def restore(e):
-    state, batch, _, _, deleted = restore_state(e['c'], 'state', 1, e['TP'], e['KafkaError'], e['time'])
+    state, batch, _, _, deleted = restore_state(e['c'], 'state', 1, (e['TP'], e['KafkaError']), e['time'])
     e.update(state=state, batch=batch, deleted=deleted)
 
 class Msg:
 
-    def __init__(self, idx, k=None, v=None, t=0, p=0, eof=False):
+    def __init__(self, idx, k=None, v=None, *, t=0, p=0, eof=False):
         self.offset = lambda: idx
         self.key = lambda: k
         self.value = lambda: v
@@ -46,7 +46,7 @@ class Restore(unittest.TestCase):
         self.assertEqual((e['batch'], e['deleted'], e['state']['a', 'b']), (1, 1, {}))
 
     def test_timeout(self):
-        with self.assertRaises(TimeoutError) as err:
+        with self.assertRaises(TimeoutError):
             restore(env([]))
 
     def test_cursor_guard(self):

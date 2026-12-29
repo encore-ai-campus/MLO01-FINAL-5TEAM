@@ -187,8 +187,7 @@ def consume_group(args, recovery, config, client):
 
     def group_event(event, partitions):
         nonlocal lost
-        if event == "lost":
-            lost = True
+        lost = lost or event == "lost"
         print('DATA06_REDIS_GROUP ' + json.dumps({
             'event': event, 'group': group, 'at_ms': now_ms(),
             'partitions': sorted(partition.partition for partition in partitions),
@@ -231,6 +230,25 @@ def consume_group(args, recovery, config, client):
         poll_records(args, recovery, source, client, commit, assignment_lost=lambda: lost)
 
 
+def _consume_supervised(args, recovery, config, client):
+    from confluent_kafka import KafkaError
+    try:
+        consume_group(args, recovery, config, client)
+    except KafkaException as exc:
+        error = exc.args[0]
+        if error.fatal() or not (error.retriable() or error.code() in (
+            KafkaError.NOT_COORDINATOR, KafkaError.COORDINATOR_NOT_AVAILABLE,
+            KafkaError.COORDINATOR_LOAD_IN_PROGRESS, KafkaError.UNKNOWN_MEMBER_ID,
+            KafkaError.REBALANCE_IN_PROGRESS, KafkaError.ILLEGAL_GENERATION,
+            KafkaError._ASSIGNMENT_LOST, KafkaError._TIMED_OUT,
+            KafkaError._TRANSPORT, KafkaError._ALL_BROKERS_DOWN,
+        )):
+            raise
+        # Supervisor restarts from validated group offsets. Never commit on loss.
+        print('REDIS_REJOIN_REQUIRED', error.name(), flush=True)
+        raise SystemExit(75) from exc
+
+
 def consume(args, root, recovery):
     config = {'bootstrap.servers': args.kafka, 'group.id': f'{args.run_id}-redis-direct',
               'enable.auto.commit': False, 'enable.auto.offset.store': False,
@@ -239,22 +257,7 @@ def consume(args, root, recovery):
     with connect_redis(args.redis_url, decode_responses=True, socket_timeout=5,
                        db=1 if getattr(args, 'live_action_clock', False) else 0) as client:
         if args.redis_direct_offsets == 'kafka':
-            from confluent_kafka import KafkaError
-            try:
-                consume_group(args, recovery, config, client)
-            except KafkaException as exc:
-                error = exc.args[0]
-                if error.fatal() or not (error.retriable() or error.code() in (
-                    KafkaError.NOT_COORDINATOR, KafkaError.COORDINATOR_NOT_AVAILABLE,
-                    KafkaError.COORDINATOR_LOAD_IN_PROGRESS, KafkaError.UNKNOWN_MEMBER_ID,
-                    KafkaError.REBALANCE_IN_PROGRESS, KafkaError.ILLEGAL_GENERATION,
-                    KafkaError._ASSIGNMENT_LOST, KafkaError._TIMED_OUT,
-                    KafkaError._TRANSPORT, KafkaError._ALL_BROKERS_DOWN,
-                )):
-                    raise
-                # Supervisor restarts from validated group offsets. Never commit on loss.
-                print('REDIS_REJOIN_REQUIRED', error.name(), flush=True)
-                raise SystemExit(75) from exc
+            _consume_supervised(args, recovery, config, client)
             return
 
         suffix = f"-{recovery['generation']}" if recovery else ''

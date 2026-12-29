@@ -6,13 +6,7 @@ On timeout discard the consumer and retry with a fresh state.
 import json
 
 
-def restore_state(c, journal, partitions, TP, KafkaError, time):
-    state = {}
-    start, high = c.get_watermark_offsets(TP(journal, 0), timeout=10)
-    c.assign([TP(journal, 0, start)])
-    batch = clock = 0
-    ends = {str(i): 0 for i in range(partitions)}
-    deleted = 0
+def _entries(c, high, time, KafkaError):
     deadline = time.monotonic() + 20
     while True:
         m = c.poll(1)
@@ -28,6 +22,18 @@ def restore_state(c, journal, partitions, TP, KafkaError, time):
                     raise TimeoutError('Incomplete state journal')
                 break
             raise RuntimeError(m.error())
+        yield m
+
+
+def restore_state(c, journal, partitions, kafka, time):
+    TP, KafkaError = kafka
+    state = {}
+    start, high = c.get_watermark_offsets(TP(journal, 0), timeout=10)
+    c.assign([TP(journal, 0, start)])
+    batch = clock = 0
+    ends = {str(i): 0 for i in range(partitions)}
+    deleted = 0
+    for m in _entries(c, high, time, KafkaError):
         if m.key() == b'cursor':
             batch, clock, ends = json.loads(m.value())
             continue
@@ -63,17 +69,21 @@ def ordered_records(c, ends, src, TP, KafkaError):
                 raise ValueError('Non-contiguous live input')
             yield m
             continue
-        m = c.poll(0.5)
-        if m is None:
-            continue
-        i = m.partition()
-        if m.error():
-            if m.error().code() == KafkaError._PARTITION_EOF:
-                eof.add(i)
-                continue
+        _enqueue(c.poll(0.5), queues, eof, KafkaError)
+        for i, queue in queues.items():
+            if len(queue) >= 256 and i not in paused:
+                c.pause([TP(src, i)])
+                paused.add(i)
+
+
+def _enqueue(m, queues, eof, KafkaError):
+    if m is None:
+        return
+    i = m.partition()
+    if m.error():
+        if m.error().code() != KafkaError._PARTITION_EOF:
             raise RuntimeError(m.error())
-        eof.discard(i)
-        queues[i].append(m)
-        if len(queues[i]) >= 256 and i not in paused:
-            c.pause([TP(src, i)])
-            paused.add(i)
+        eof.add(i)
+        return
+    eof.discard(i)
+    queues[i].append(m)
