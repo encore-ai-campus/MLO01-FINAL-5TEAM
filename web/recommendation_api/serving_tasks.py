@@ -2,7 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, asynccontextmanager
 from contextvars import copy_context
 import logging
 import math
@@ -72,6 +72,8 @@ class RankExecutor:
         self.min_rank_budget = min_rank_budget
         self.max_personalized_inflight = max_personalized_inflight
         self._admitted = 0
+        self._available = asyncio.Event()
+        self._waiting = 0
         self.slots = asyncio.Semaphore(concurrency)
         self.executor = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='rec-rank')
 
@@ -88,8 +90,32 @@ class RankExecutor:
             permit.callback(self._release_admission)
             yield permit
 
+    async def _wait_for_detail(self, limit):
+        if self._waiting >= limit:
+            raise PersonalizationSkipped(FallbackReason.OVERLOADED)
+        self._waiting += 1
+        try:
+            async with asyncio.timeout(0.035):
+                while self._admitted >= limit:
+                    self._available.clear()
+                    await self._available.wait()
+        except TimeoutError:
+            raise PersonalizationSkipped(FallbackReason.OVERLOADED) from None
+        finally:
+            self._waiting -= 1
+
+    @asynccontextmanager
+    async def detail_slot(self):
+        limit = self.max_personalized_inflight
+        if limit and self._admitted >= limit:
+            await self._wait_for_detail(limit)
+        with self.admission():
+            yield
+
     def _release_admission(self):
         self._admitted -= 1
+        if self._waiting:
+            self._available.set()
 
     async def _acquire_slot(self, deadline):
         if self.min_rank_budget == 0:
