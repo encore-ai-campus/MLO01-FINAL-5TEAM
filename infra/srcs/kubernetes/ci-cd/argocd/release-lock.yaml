@@ -46,16 +46,17 @@ spec:
            oldObject.spec.template.?metadata.?labels[?'app'].orValue('') !=
              object.spec.template.?metadata.?labels[?'app'].orValue(''))))
     - name: protected-start
+      # Keep all CEL list elements typed as strings, including optional labels from oldObject.
       expression: |-
-        ([has(object.metadata.name) ? object.metadata.name : '',
-          oldObject != null ? oldObject.metadata.?generateName.orValue('') : '',
-          oldObject != null ? oldObject.metadata.?labels[?'app'].orValue('') : '',
-          oldObject != null ? oldObject.spec.template.?metadata.?labels[?'app'].orValue('') : '',
-          has(object.metadata.generateName) ? object.metadata.generateName : '',
-          has(object.metadata.labels) && 'app' in object.metadata.labels ? object.metadata.labels.app : '',
+        ([has(object.metadata.name) ? string(object.metadata.name) : '',
+          oldObject != null ? string(oldObject.metadata.?generateName.orValue('')) : '',
+          oldObject != null ? string(oldObject.metadata.?labels[?'app'].orValue('')) : '',
+          oldObject != null ? string(oldObject.spec.template.?metadata.?labels[?'app'].orValue('')) : '',
+          has(object.metadata.generateName) ? string(object.metadata.generateName) : '',
+          has(object.metadata.labels) && 'app' in object.metadata.labels ? string(object.metadata.labels.app) : '',
           has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) &&
             'app' in object.spec.template.metadata.labels ?
-            object.spec.template.metadata.labels.app : ''].exists(value, value.matches('^(event-replay|replay|day-close)')) ||
+            string(object.spec.template.metadata.labels.app) : ''].exists(value, value.matches('^(event-replay|replay|day-close)')) ||
          object.spec.template.spec.containers.exists(c,
            (has(c.command) && c.command.exists(v, v.contains('replay'))) ||
            (has(c.args) && c.args.exists(v, v.contains('replay')))))
@@ -105,16 +106,17 @@ spec:
            oldObject.spec.template.?metadata.?labels[?'app'].orValue('') !=
              object.spec.template.?metadata.?labels[?'app'].orValue(''))))
     - name: protected-start
+      # Keep all CEL list elements typed as strings, including optional labels from oldObject.
       expression: |-
-        ([has(object.metadata.name) ? object.metadata.name : '',
-          oldObject != null ? oldObject.metadata.?generateName.orValue('') : '',
-          oldObject != null ? oldObject.metadata.?labels[?'app'].orValue('') : '',
-          oldObject != null ? oldObject.spec.template.?metadata.?labels[?'app'].orValue('') : '',
-          has(object.metadata.generateName) ? object.metadata.generateName : '',
-          has(object.metadata.labels) && 'app' in object.metadata.labels ? object.metadata.labels.app : '',
+        ([has(object.metadata.name) ? string(object.metadata.name) : '',
+          oldObject != null ? string(oldObject.metadata.?generateName.orValue('')) : '',
+          oldObject != null ? string(oldObject.metadata.?labels[?'app'].orValue('')) : '',
+          oldObject != null ? string(oldObject.spec.template.?metadata.?labels[?'app'].orValue('')) : '',
+          has(object.metadata.generateName) ? string(object.metadata.generateName) : '',
+          has(object.metadata.labels) && 'app' in object.metadata.labels ? string(object.metadata.labels.app) : '',
           has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) &&
             'app' in object.spec.template.metadata.labels ?
-            object.spec.template.metadata.labels.app : ''].exists(value, value.matches('^(redis-db0|redis-recovery)')))
+            string(object.spec.template.metadata.labels.app) : ''].exists(value, value.matches('^(redis-db0|redis-recovery)')))
   validations:
     - expression: "params.data['owner'] == 'scoped-v1' && params.data['redis'] == ''"
       message: team5-release-in-progress/redis
