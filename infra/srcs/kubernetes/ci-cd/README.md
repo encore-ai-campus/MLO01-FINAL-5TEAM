@@ -705,7 +705,10 @@ apps | python -B "$tool" enable --app mlflow --revision "$reviewed_sha" --repo <
 
 - 앱별로 위 비교를 수행한다. 미등록 앱의 stage는 자동 동기화가 없는 검토안이다. 비교 실패를 해결하기 전에는 수동 동기화도 진행하지 않는다. MLflow 최초 인수의 동일 digest 고정만 위의 전용 사전 검사 절차를 따른다.
 - Airflow 비교에는 검토할 dev 커밋의 깨끗한 DAG 폴더를 사용한다. 공통 DAG 세 개를 실행하지 않고 소스와 GitOps 렌더링, 운영의 연결 원본을 대조한다. 차이가 있으면 운영 파일을 Git으로 역복사하지 않는다.
-- #279 임시 입력인 trial-279-dag-source(trial_dag.py), trial-279-templates와 다중 네임스페이스 모드는 일반 전환 대상이 아니다. 시험 종료와 담당자 확인 전에는 연결을 유지하고 전환을 차단한다. 외부 ConfigMap 자체를 GitOps가 인수하지 않는다.
+- #279는 기존 스케줄러의 `default,ml-trial-279`와 읽기 전용 `/opt/ml279/templates`만 유지한다.
+  기존 DAG 전체 투영은 `airflow-dag`와 `trial-279-dag-source` 순서만 인정한다. 새 배포 원본은 #279의 DAG 2개와 템플릿 3개를 개별 투영한다.
+  두 시험 ConfigMap은 외부 소유로 유지한다. 예상 외 구성, 파일 누락, #283 파일 손실, 일반 DAG 내용 차이와 실행별 설정 오류는 계속 차단한다.
+  전환 전 시험 담당자와 기존 네임스페이스 권한, 공유 PVC, 출력 경로, 진행 중 작업을 확인한다. 실행 ID를 임의 지정하지 않는다.
 - #283의 airflow-dag에서 .airflowignore, training-worker-283.yaml, common_model_retraining_283_1218.py, replay_automation_283_1218.py를 같은 이름으로 유지한다. 본체와 airflow-executor의 pod_template_file.yaml 모두 외부 네 파일과 관리 DAG 세 개를 분리해 투영해야 한다. DAG 컨테이너의 /opt/team-dags 마운트 누락, 경로 변경·중복·선택적 참조는 차단한다.
 - 11-72부터 `airflow-training`의 `REPLAY_RUN_ID`, `REPLAY_FIRST_CUTOFF_UTC`, `REPLAY_INTERVAL_HOURS`를 Jenkins CD와 같은 ReplaySchedule 기준으로 검사한다. 재생기와 일 배치가 함께 쓰는 실행 ID에는 `base`, `current`, 양끝에 하이픈이 있는 값을 허용하지 않는다. `airflow-training`이 실행기 종류나 템플릿 경로를 덮어쓰면 차단한다. 실제 재생에서 정한 세 값과 마감 명세 필수 설정, 실험 ID를 외부에서 준비한다. `airflow.missing.*`은 키 누락, `airflow.invalid-training`은 실행 설정 오류, `airflow.runtime-override`는 관리 원본과 겹치는 설정을 뜻한다. 값은 로그에 기록하지 않는다.
 - `airflow-task-release`를 별도 앱으로 먼저 대조한다. 등록되지 않았거나 `daily-task.yaml`의 재생 키가 외부 ConfigMap과 직접 연결되지 않으면 Airflow 전환을 중단한다. 스케줄러가 읽는 학습용 `pod_template_file.yaml`과 일 배치용 `daily-task.yaml`을 서로 대체하지 않는다.

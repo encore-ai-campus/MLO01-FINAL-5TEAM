@@ -48,6 +48,22 @@ def daily_template(directory):
         raise RuntimeError('daily task template changed') from exc
 
 
+def executor_ops(doc, service, operations):
+    """Resolve only the executor binding. Preserve the plan's container and field guards."""
+    if service not in release.EXECUTOR:
+        return operations
+    pos, name = release.EXECUTOR[service]
+    driver = doc['spec']['template']['spec']['containers'][0]
+    env = driver['env']
+    indexes = [i for i, entry in enumerate(env) if entry['name'] == name]
+    require(len(indexes) == 1, 'missing or duplicate executor image')
+    index = indexes[0]
+    require(env[index] == dict(name=name, value=driver['image']), 'executor image differs from driver')
+    prefix = '/spec/template/spec/containers/0/env/'
+    old = f'{prefix}{pos}/'
+    return [dict(op, path=op['path'].replace(old, f'{prefix}{index}/')) for op in operations]
+
+
 def edit(path, service, target, operations, image):
     """Check the expected resource and slots, then prove no unrelated YAML value changed."""
     raw = path.read_text(encoding='utf8')
@@ -80,7 +96,7 @@ def edit(path, service, target, operations, image):
         gen['literals'] = ['image=' + image]
     else:
         doc, = [d for d in docs if d['kind'] == target['kind'] and d['metadata']['name'] == target['name']]
-        for op in operations:
+        for op in executor_ops(doc, service, operations):
             obj = doc
             *parts, key = op['path'].strip('/').split('/')
             for part in parts:

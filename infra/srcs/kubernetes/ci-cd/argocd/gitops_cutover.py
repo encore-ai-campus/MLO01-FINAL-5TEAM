@@ -444,6 +444,77 @@ def trial_inputs(pod):
     return {'airflow.' + key for key in names if key and key.startswith('trial-279-')}
 
 
+TRIAL_DAG = 'trial-279-dag-source'
+TRIAL_TEMPLATES = 'trial-279-templates'
+TRIAL_FILES = {TRIAL_DAG: ('saved_recommendation_review_trial_279.py', 'trial_dag.py'),
+               TRIAL_TEMPLATES: ('apply.yaml', 'register.yaml', 'work.yaml')}
+
+
+def trial_ref(name):
+    return dict(name=name, items=[dict(key=k, path=k) for k in TRIAL_FILES[name]])
+
+
+def trial_scheduler(pod):
+    scheduler, = [c for c in pod['containers'] if c['name'] == 'scheduler']
+    flags = [e for e in scheduler.get('env', []) if e['name'].startswith(policy_checks.MULTI_NAMESPACE)]
+    expected = [dict(name=k, value=v) for k, v in zip(policy_checks.TRIAL_KEYS, ('True', 'default,ml-trial-279'))]
+    path = '/opt/ml279/templates'
+    mounts = [m for m in scheduler.get('volumeMounts', [])
+              if m['name'] == TRIAL_TEMPLATES or m['mountPath'] == path]
+    if flags != expected or mounts != [dict(name=TRIAL_TEMPLATES, mountPath=path, readOnly=True)]:
+        return False
+    for entry in flags:
+        scheduler['env'].remove(entry)
+    scheduler['volumeMounts'].remove(mounts[0])
+    return True
+
+
+def legacy_trial_projection(volume, template, current):
+    # Only the two whole-volume sources observed before the manual cutover.
+    projection = dict(volume.get('projected', {}))
+    sources = [dict(configMap=dict(name=k)) for k in ('airflow-dag', TRIAL_DAG)]
+    return (set(volume) == {'name', 'projected'} and projection.pop('defaultMode', 420) == 420
+            and projection == dict(sources=sources)
+            and template == dict(name=TRIAL_TEMPLATES, configMap=dict(name=TRIAL_TEMPLATES))
+            and all(set(current.get(name, {})) == set(files) for name, files in TRIAL_FILES.items()))
+
+
+def trial_control(pod, current=None):
+    # Strip only the exact reviewed trial bindings on a copy, then run the original checks.
+    clean = deepcopy(pod)
+    volume, = [v for v in clean['volumes'] if v['name'] == TRIAL_TEMPLATES]
+    ref = volume['configMap']
+    if ref.pop('defaultMode', 420) != 420:
+        raise ValueError('Unexpected trial template permissions')
+    clean['volumes'].remove(volume)
+    dags = dag_volume(clean)
+    if current is not None and legacy_trial_projection(dags, volume, current):
+        del dags['projected']
+        dags['configMap'] = dict(name='airflow-dag')
+    else:
+        if ref != trial_ref(TRIAL_TEMPLATES):
+            raise ValueError('Unexpected trial template projection')
+        dags['projected']['sources'].remove(dict(configMap=trial_ref(TRIAL_DAG)))
+    if not trial_scheduler(clean) or trial_inputs(clean):
+        raise ValueError('Unexpected trial bindings')
+    return clean
+
+
+def control_pair(old, new, current):
+    issues = trial_inputs(old) | trial_inputs(new)
+    if not issues:
+        if set(TRIAL_FILES).intersection(current):
+            issues.add('airflow.trial-279-unmounted')
+        return old, new, issues
+    try:
+        before, after = trial_control(old, current), trial_control(new)
+    except (KeyError, ValueError, TypeError):
+        return old, new, issues
+    missing = {'airflow.missing.' + k for name, keys in TRIAL_FILES.items()
+               for k in keys if not current.get(name, {}).get(k, '').strip()}
+    return before, after, missing
+
+
 def dag_mount(container):
     mounts = [m for m in container.get('volumeMounts', [])
               if m['name'] == 'dags' or m.get('mountPath') == '/opt/team-dags']
@@ -587,7 +658,7 @@ def airflow_issues(old, new, current, desired):
         sys.path.pop(0)
     code = dag_bundle.bundle(release.K8S / 'airflow/dags')
     expected = {'airflow-dag': EXTERNAL_DAGS, 'airflow-managed-dags': set(code)}
-    issues = trial_inputs(old) | trial_inputs(new)
+    old, new, issues = control_pair(old, new, current)
     if desired['airflow-managed-dags'] != {key: data.decode() for key, data in code.items()}:
         issues.add('airflow.source-drift')
     if not projected_dags(new, expected):

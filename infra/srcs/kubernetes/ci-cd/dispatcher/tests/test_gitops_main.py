@@ -15,6 +15,25 @@ import rollout as cd
 
 
 class GitOpsMain(unittest.TestCase):
+    def test_executor_binding_by_name(self):
+        for service in ('spark-nov-full', 'delta'):
+            _, variable = release.EXECUTOR[service]
+            (target, ops), = release.updates(service, 'next')
+            binding = dict(name=variable, value='old')
+            fields = [dict(name='POD_NAMESPACE'), dict(name='POD_NAME')]
+            driver = dict(name='driver', image='old')
+            doc = dict(spec=dict(template=dict(spec=dict(containers=[driver]))))
+            for index in (0, 2):
+                driver['env'] = fields.copy()
+                driver['env'].insert(index, binding)
+                actual = main.executor_ops(doc, service, ops)
+                self.assertTrue(actual[-1]['path'].endswith(f'/env/{index}/value'))
+                self.assertEqual(actual[-2]['value'], variable)
+            for invalid in ([], [binding, binding], [dict(binding, value='other')]):
+                driver['env'] = invalid
+                with self.assertRaises(RuntimeError):
+                    main.executor_ops(doc, service, ops)
+
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.repo = self.folder / 'repo'

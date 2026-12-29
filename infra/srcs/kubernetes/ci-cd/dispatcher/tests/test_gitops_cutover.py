@@ -197,6 +197,28 @@ class Cutover(unittest.TestCase):
             live['items'][-1]['data'][key] = 'present'
         return live, pod, rendered
 
+    def test_trial_control_preserves_only_reviewed_bindings(self):
+        live, pod, rendered = self.airflow_fixture()
+        target = rendered[0]['spec']['template']['spec']
+        for spec in (pod, target):
+            scheduler = next(c for c in spec['containers'] if c['name'] == 'scheduler')
+            scheduler.setdefault('env', []).extend([
+                dict(name=cutover.policy_checks.TRIAL_KEYS[0], value='True'),
+                dict(name=cutover.policy_checks.TRIAL_KEYS[1], value='default,ml-trial-279')])
+            scheduler['volumeMounts'].append(dict(name='trial-279-templates', readOnly=True,
+                                                  mountPath='/opt/ml279/templates'))
+            spec['volumes'].append(dict(name=cutover.TRIAL_TEMPLATES,
+                                        configMap=cutover.trial_ref(cutover.TRIAL_TEMPLATES)))
+            sources = cutover.dag_volume(spec)['projected']['sources']
+            sources.append(dict(configMap=cutover.trial_ref(cutover.TRIAL_DAG)))
+        for name, keys in cutover.TRIAL_FILES.items():
+            live['items'].append(dict(kind='ConfigMap', metadata=dict(name=name), data=dict.fromkeys(keys, 'ok')))
+        saved = deepcopy(live)
+        self.assertEqual(cutover.compare('airflow', live, rendered), [])
+        self.assertEqual(live, saved)
+        scheduler['env'][-1]['value'] = 'default,other'
+        self.assertIn('airflow.trial-279-namespaces', cutover.compare('airflow', live, rendered))
+
     def test_trial_references_block_handover(self):
         for trial in ('trial-279-dag-source', 'trial-279-templates'):
             live, pod, rendered = self.airflow_fixture()
