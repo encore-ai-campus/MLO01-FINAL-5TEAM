@@ -9,6 +9,7 @@
 | 워커 최초 교체 회귀 검사 | [test_worker_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_worker_handover.py.md) |
 | MLflow 최초 인수와 복구 기준 검사 | [mlflow_handover.py](../../srcs/kubernetes/ci-cd/argocd/mlflow_handover.py) | [입력과 동작](kubernetes/ci-cd/argocd/mlflow_handover.py.md) |
 | GitOps main 이미지 갱신 | [gitops_main.py](../../srcs/kubernetes/ci-cd/argocd/gitops_main.py) | [입력과 동작](kubernetes/ci-cd/argocd/gitops_main.py.md) |
+| Jenkins 잠금 조회 회귀 검사 | [test_lock_reads.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_lock_reads.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_lock_reads.py.md) |
 | 중지된 Job 배포 판단 회귀 검사 | [test_job_guard.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_job_guard.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_job_guard.py.md) |
 | Redis 최초 인수 회귀 검사 | [test_redis_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_redis_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_redis_handover.py.md) |
 | MLflow 동기화·복구 회귀 검사 | [test_mlflow_handover.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_mlflow_handover.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_mlflow_handover.py.md) |
@@ -38,6 +39,8 @@
 | GitOps 설정 검토 잡 | [Jenkinsfile](../../srcs/kubernetes/ci-cd/argocd/config-review/Jenkinsfile) | [입력과 동작](kubernetes/ci-cd/argocd/config-review/Jenkinsfile.md) |
 | GitOps 설정 검증 | [config_review.py](../../srcs/kubernetes/ci-cd/argocd/config_review.py) | [입력과 동작](kubernetes/ci-cd/argocd/config_review.py.md) |
 | 외부 참조 회귀 검사 | [test_external_refs.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_external_refs.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_external_refs.py.md) |
+| Jenkins SSH 잠금 조회 | [lock_reads.py](../../srcs/kubernetes/ci-cd/argocd/lock_reads.py) | [입력과 동작](kubernetes/ci-cd/argocd/lock_reads.py.md) |
+| 배포 SSH 제한기 검토 사본 생성 | [prepare_lock_reads.py](../../srcs/kubernetes/ci-cd/argocd/prepare_lock_reads.py) | [입력과 동작](kubernetes/ci-cd/argocd/prepare_lock_reads.py.md) |
 | 중지된 Job의 재개 차단 확인 | [job_guard.py](../../srcs/kubernetes/ci-cd/argocd/job_guard.py) | [입력과 동작](kubernetes/ci-cd/argocd/job_guard.py.md) |
 | Redis 최초 인수와 파일 대조 | [redis_handover.py](../../srcs/kubernetes/ci-cd/argocd/redis_handover.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_handover.py.md) |
 | Redis 이미지 전환 비교 | [redis_transition.py](../../srcs/kubernetes/ci-cd/argocd/redis_transition.py) | [입력과 동작](kubernetes/ci-cd/argocd/redis_transition.py.md) |
