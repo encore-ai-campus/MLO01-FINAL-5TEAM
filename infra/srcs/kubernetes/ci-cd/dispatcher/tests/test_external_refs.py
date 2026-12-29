@@ -49,6 +49,26 @@ class References(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect(obj)
 
+    def test_materials_owned_by_external_training(self):
+        rules = dict(applications={"airflow": "apps/airflow"}, configMaps={"airflow": ["airflow-config"]},
+                     externalConfigMaps={"airflow": ["airflow-training"]})
+        cm = dict(kind="ConfigMap", metadata=dict(name="airflow-config"), data={})
+        obj = pod()
+        base = obj["spec"]["containers"][0]
+        base["envFrom"] = [dict(configMapRef=dict(name="airflow-training"))]
+        rendered = {"airflow": [cm, obj]}
+        self.assertIn(("configmap", "airflow-training", False), refs.requirements(rendered, rules))
+        for target in ({"data": {"ML_REPLAY_MATERIALS_PATH": "shadow"}},
+                       {"binaryData": {"ML_REPLAY_MATERIALS_SHA256": "shadow"}}):
+            with patch.dict(cm, target), self.assertRaisesRegex(ValueError, "airflow-training"):
+                refs.requirements(rendered, rules)
+        with patch.dict(base, env=[dict(name="ML_REPLAY_MATERIALS_SHA256_PATH", value="shadow")]), \
+                self.assertRaisesRegex(ValueError, "airflow-training"):
+            refs.requirements(rendered, rules)
+        for secret in ("airflow-metadata", "airflow-model-access"):
+            with self.assertRaisesRegex(ValueError, "airflow-training"):
+                refs.verify({("secret", secret, False): {"key"}}, lambda *_: {"key", "ML_REPLAY_MATERIALS_PATH"})
+
     def test_managed(self):
         cm = dict(kind="ConfigMap", metadata=dict(name="runtime-abcdefgh12"), data=dict(PORT="8080"))
         obj = pod()

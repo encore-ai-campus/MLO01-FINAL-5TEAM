@@ -1,6 +1,18 @@
 """Airflow ConfigMap ownership shared by offline CI and the CD patch builder."""
+from datetime import datetime, timedelta, timezone
 import json
+from pathlib import PurePosixPath
 import re
+
+
+# GitOps imports these only from the external airflow-training ConfigMap.
+# Keep them out of the legacy Argo patch and ignoreDifferences allowlist.
+MATERIALS = 'ML_REPLAY_MATERIALS_PATH'
+CHECKSUM = 'ML_REPLAY_MATERIALS_SHA256'
+MARKER = 'ML_REPLAY_MATERIALS_SHA256_PATH'
+MATERIAL_KEYS = (MATERIALS, CHECKSUM, MARKER)
+SHARED = PurePosixPath('/opt/airflow/shared')
+TRAINING_ROOT = SHARED / 'retraining'
 
 
 # These fields follow the replay, storage volume or approved input, not the image.
@@ -17,6 +29,41 @@ RUNTIME_FIELDS = {
 
 class PolicyError(ValueError):
     """Only fixed diagnostics, never Application values or the patch body."""
+
+
+def material_file(value, root):
+    """Check the container path lexically. Only the worker can inspect files on the PVC."""
+    path = PurePosixPath(value)
+    return (root in path.parents and '..' not in path.parts and '\\' not in value
+            and value.isprintable() and str(path) == value == value.strip())
+
+
+def material_root(data):
+    # Mirror cutoff_inputs._mount without resolving any agent-local paths.
+    fixed = [data.get(k) for k in ('ML_CONVERSION_RUN_SPEC', 'ML_RECOMMENDATION_INPUT_MANIFEST')]
+    if not all(fixed):
+        return TRAINING_ROOT
+    if not all(material_file(p, SHARED) for p in fixed):
+        return None
+    return TRAINING_ROOT if all(material_file(p, TRAINING_ROOT) for p in fixed) else SHARED
+
+
+def materials_valid(data, schedule):
+    if not set(MATERIAL_KEYS).intersection(data):
+        return True
+    if (schedule.first != datetime(2019, 11, 27, tzinfo=timezone.utc)
+            or schedule.interval != timedelta(hours=6) or (CHECKSUM in data) == (MARKER in data)):
+        return False
+    root = material_root(data)
+    source = data.get(MATERIALS, '')
+    if root is None or not material_file(source, root):
+        return False
+    if CHECKSUM in data:
+        return bool(re.fullmatch('[0-9a-f]{64}', data[CHECKSUM]))
+    marker = data[MARKER]
+    return (material_file(marker, root) and source != marker
+            and PurePosixPath(source) not in PurePosixPath(marker).parents
+            and PurePosixPath(marker) not in PurePosixPath(source).parents)
 
 
 def check_ignore_rules(rules, options):

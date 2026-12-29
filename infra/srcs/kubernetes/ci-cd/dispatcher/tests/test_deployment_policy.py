@@ -197,6 +197,36 @@ class AirflowRuntime(unittest.TestCase):
                 self.assertFalse(checks.runtime_valid({**self.data, **invalid}))
             self.assertTrue(checks.runtime_valid({**self.data, path: 'file', digest: 'a'*64}))
 
+    def test_materials_rechecked_without_exposing_inputs(self):
+        path = '/opt/airflow/shared/retraining/private-fixture/list.json'
+        self.data.update(REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z', ML_REPLAY_MATERIALS_PATH=path,
+                         ML_REPLAY_MATERIALS_SHA256_PATH=path + '.sha256')
+        for env in self.environ.values():
+            env.update(self.data)
+        self.assertEqual(checks.enforce(self.api, plan('ml')), 'ALLOW')
+        self.environ['scheduler']['ML_REPLAY_MATERIALS_SHA256_PATH'] = path + '.old'
+        with self.assertRaisesRegex(RuntimeError, 'blocked'):
+            checks.enforce(self.api, plan('ml'), app='airflow')
+        self.assertIn('unsafe:env_current', str(self.api.audit.call_args_list))
+        self.assertNotIn('private-fixture', str(self.api.audit.call_args_list))
+
+    def test_materials_contract(self):
+        path = '/opt/airflow/shared/retraining/inputs.json'
+        fixed = dict(self.data, REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z',
+                     ML_REPLAY_MATERIALS_PATH=path, ML_REPLAY_MATERIALS_SHA256='a'*64)
+        self.assertTrue(checks.runtime_valid(fixed))
+        for update in (dict(ML_REPLAY_MATERIALS_SHA256_PATH=path + '.sha256'),
+                       dict(ML_REPLAY_MATERIALS_SHA256='F'*64), dict(ML_REPLAY_MATERIALS_PATH=''),
+                       dict(ML_REPLAY_MATERIALS_PATH='/tmp/outside'), dict(REPLAY_INTERVAL_HOURS='12'),
+                       dict(REPLAY_FIRST_CUTOFF_UTC=self.data['REPLAY_FIRST_CUTOFF_UTC'])):
+            with self.subTest(fields=list(update)):
+                self.assertFalse(checks.runtime_valid({**fixed, **update}))
+        for key in ('ML_REPLAY_MATERIALS_PATH', 'ML_REPLAY_MATERIALS_SHA256_PATH', 'ML_REPLAY_MATERIALS_SHA256'):
+            self.assertIn(key, checks.RUNTIME)
+            self.assertFalse(checks.runtime_valid({**self.data, key: ''}))
+            with patch.dict(self.config, {key: 'override'}):
+                self.assertFalse(checks.airflow_runtime(self.api)['runtime_ok'])
+
     def test_missing_or_stale(self):
         for batch in (plan('ml'), plan('airflow-task'), dict(commit=SHA, applications={
                 'airflow': dict(action='sync', images={}, dags={'fixture': 'a'*64})})):

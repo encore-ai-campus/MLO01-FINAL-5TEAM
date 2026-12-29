@@ -1068,6 +1068,28 @@ airflow(본체, 학습 이미지, 일반 DAG 포함) 또는 airflow-task-release
 | output_ok | airflow-config의 ML_RETRAINING_OUTPUT_ROOT가 /opt/airflow/shared/retraining과 일치한다. 이전 리허설 경로는 별도 전환이 필요하다. |
 | env_current | 스케줄러와 DAG 처리기 각각의 선택된 실행별 환경변수 및 출력 루트가 ConfigMap과 일치한다. |
 
+**11-111 재학습 자료 목록**
+
+자료 목록 지원 코드가 들어간 학습 이미지와 외부 `airflow-training` 설정을 함께 확인한다.
+`dev` 병합이나 이미지 게시만으로 실행별 설정과 PVC의 입력 파일이 생성되지는 않는다.
+
+| 사용 방식 | 외부 설정 |
+| --- | --- |
+| 기존 마감별 요청 | 아래 세 키를 모두 생략한다. 기존 재생 일정과 입력 검사를 유지한다. |
+| 자료 목록을 갱신할 때 | `ML_REPLAY_MATERIALS_PATH`와 `ML_REPLAY_MATERIALS_SHA256_PATH`에 목록과 별도 체크섬 파일의 절대 경로를 지정한다. |
+| 목록 내용을 고정할 때 | `ML_REPLAY_MATERIALS_PATH`와 `ML_REPLAY_MATERIALS_SHA256`에 목록 경로와 소문자 16진수 64자리 해시를 지정한다. |
+
+목록 방식은 `scheduled_replay.due_cutoff`의 첫 마감인 2019-11-27 00시 UTC와 6시간 주기를 사용한다.
+기본 경로는 `/opt/airflow/shared/retraining` 아래다. 두 고정 입력 경로가 모두 있으면
+`cutoff_inputs._mount`와 같이 출력 루트와 입력 경로의 공통 범위를 사용하되 `/opt/airflow/shared` 안으로 제한한다.
+경로 이탈, 비어 있는 키, 목록과 체크섬 파일의 경로 중복 및 두 체크섬 방식의 혼용은 차단한다.
+
+CI는 GitOps 렌더링 결과에서 이 키를 직접 지정하는지와 `envFrom` 출처를 검사한다.
+CD는 외부 설정과 실행 환경을 대조하고 Secret 키 이름이 설정과 충돌하는지도 확인한다.
+목록 내용, 실제 체크섬 파일 및 모델 버전의 일치는 목록을 지원하는 학습 코드가 실행 시 확인한다.
+경로를 그대로 두고 목록을 갱신할 때는 기존 체크섬 파일을 먼저 회수하고,
+검토한 목록을 원자적으로 교체한 뒤 새 체크섬 파일을 마지막에 게시한다.
+
 GitOps validation/airflow-ml/check_runtime.py와 같은 기준을 엔코아의 신뢰된 체크아웃에서 검사한다.
 CD 자격 증명으로 외부 저장소의 코드를 실행하지 않는다. 두 검사 기준이 바뀌면 합성 입력으로 다시 대조한다.
 ConfigMap 조회는 허용된 키만 요청하고 컨테이너는 지정한 값의 요약 해시만 반환한다.

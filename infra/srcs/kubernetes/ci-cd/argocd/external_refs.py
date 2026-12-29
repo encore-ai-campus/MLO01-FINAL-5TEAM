@@ -11,6 +11,7 @@ import sys
 
 import yaml
 
+from airflow_policy import MATERIAL_KEYS
 import runtime_code
 
 HERE = Path(__file__).resolve().parent
@@ -78,11 +79,32 @@ def references(pod):
 
 
 def check_templates(rendered):
+    for app in rendered.keys() & {"airflow", "airflow-task-release"}:
+        check_material_sources(app, rendered[app])
     for app in rendered.keys() & JOBS:
         doc, = rendered[app]
         require(doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == app + "-template",
                 "unexpected Job template")
         job_template(app, doc["data"])
+
+
+def check_material_sources(app, docs):
+    """Both CI and CD render these resources. The per-run inputs must remain external."""
+    for doc in docs:
+        fields = set(doc.get("data", {})) | set(doc.get("binaryData", {}))
+        require(fields.isdisjoint(MATERIAL_KEYS), "Materials belong to external airflow-training")
+        for pod in pods(doc):
+            for container in pod.get("initContainers", []) + pod["containers"]:
+                check_material_container(container, app == "airflow")
+
+
+def check_material_container(container, training):
+    direct = {item["name"] for item in container.get("env", [])}
+    require(direct.isdisjoint(MATERIAL_KEYS), "Direct environment overrides airflow-training")
+    sources = [entry for entry in container.get("envFrom", [])
+               if entry.get("configMapRef", {}).get("name") == "airflow-training"]
+    expected = [{"configMapRef": {"name": "airflow-training"}}] if training else []
+    require(sources == expected, "Unexpected airflow-training binding")
 
 
 def effective_pods(doc, defer_publisher):
@@ -138,6 +160,8 @@ def verify(needed, lookup):
         if (kind, name) not in cache:
             cache[kind, name] = lookup(kind, name)
         actual = cache[kind, name]
+        if kind == "secret" and name in ("airflow-metadata", "airflow-model-access"):
+            require(not set(MATERIAL_KEYS).intersection(actual or ()), "Secret shadows airflow-training")
         if not actual or not keys <= actual:
             reason = f"{kind}/{name}: missing object or required keys"
             require(optional, reason)

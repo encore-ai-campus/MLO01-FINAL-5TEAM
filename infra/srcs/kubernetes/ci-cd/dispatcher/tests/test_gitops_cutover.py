@@ -270,6 +270,19 @@ class Cutover(unittest.TestCase):
         pod['containers'][0]['env'] = [dict(name='REPLAY_RUN_ID', value=training['REPLAY_RUN_ID'])]
         self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
 
+    def test_materials_require_external_pair(self):
+        live, pod, rendered = self.airflow_fixture()
+        training = live['items'][-2]['data']
+        training.update(REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z',
+                        ML_REPLAY_MATERIALS_PATH='/opt/airflow/shared/retraining/inputs.json')
+        self.assertIn('airflow.invalid-training', cutover.compare('airflow', live, rendered))
+        training['ML_REPLAY_MATERIALS_SHA256_PATH'] = training['ML_REPLAY_MATERIALS_PATH'] + '.sha256'
+        self.assertEqual(cutover.compare('airflow', live, rendered), [])
+        with patch.dict(rendered[1]['data'], ML_REPLAY_MATERIALS_SHA256='a'*64):
+            self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+        pod['containers'][0]['env'] = [dict(name='ML_REPLAY_MATERIALS_PATH', value='override')]
+        self.assertIn('airflow.runtime-override', cutover.compare('airflow', live, rendered))
+
     def test_replay_id_must_match_job_namespace_rules(self):
         live, _, rendered = self.airflow_fixture()
         training = live['items'][-2]['data']
