@@ -211,6 +211,18 @@ class PendingCD(unittest.TestCase):
         self.assertEqual(payload['published'], {})
         self.assertEqual(pending.read(path)['candidate'], candidate)
 
+    def test_merged_rebuild_requires_every_cause_from_cd(self):
+        script = (ARGO.parent / 'dispatcher/Jenkinsfile').read_text(encoding='utf8')
+        guard = script[script.index('def trustedCarryCauses('):script.index('pipeline {')]
+        self.assertIn('if (!causes)', guard)
+        self.assertIn('for (def cause : causes)', guard)
+        self.assertIn("cause.upstreamProject != 'team5-cd'", guard)
+        self.assertIn("cause._class != 'org.jenkinsci.plugins.workflow.support.steps.build.BuildUpstreamCause'", guard)
+        self.assertIn('cause.upstreamBuild <= 0', guard)
+        gate = script[script.index('if (params.CD_CARRY_JSON)'):script.index("writeFile file: '.cd-carry.json'")]
+        self.assertIn('!trusted || !trustedCarryCauses(currentBuild.getBuildCauses())', gate)
+        self.assertNotIn('causes[0]', gate)
+
     def test_ci_checks_scope_after_storing_full_receipt(self):
         script = (ARGO.parent / 'dispatcher/Jenkinsfile').read_text(encoding='utf8')
         check = script.index('pending_cd.py eligible')

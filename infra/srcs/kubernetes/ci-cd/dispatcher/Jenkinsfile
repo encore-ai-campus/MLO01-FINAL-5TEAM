@@ -19,6 +19,21 @@ def lastStep = '변경 감지'
 def candidateState = '생성 안 됨'
 def ci = 'infra/srcs/kubernetes/ci-cd'
 
+def trustedCarryCauses(causes) {
+    if (!causes) {
+        return false
+    }
+    // Jenkins can fold multiple identical rebuild requests into one queue item.
+    for (def cause : causes) {
+        if (cause._class != 'org.jenkinsci.plugins.workflow.support.steps.build.BuildUpstreamCause' ||
+            cause.upstreamProject != 'team5-cd' ||
+            !(cause.upstreamBuild instanceof Number) || cause.upstreamBuild <= 0) {
+            return false
+        }
+    }
+    return true
+}
+
 pipeline {
     agent none
     options {
@@ -50,10 +65,7 @@ pipeline {
                     env.CI_RESUME_PUBLICATION = trusted && env.CI_PUBLISH_ENABLED == 'true' ? 'true' : 'false'
                     echo "CI ${env.CI_BASE ?: 'bootstrap'} -> ${env.CI_REVISION}"
                     if (params.CD_CARRY_JSON) {
-                        def causes = currentBuild.getBuildCauses()
-                        if (!trusted || causes.size() != 1 || !causes[0].upstreamBuild ||
-                            causes[0].upstreamProject != 'team5-cd' ||
-                            !causes[0]._class?.endsWith('UpstreamCause')) {
+                        if (!trusted || !trustedCarryCauses(currentBuild.getBuildCauses())) {
                             error('Only the trusted CD job can request a rebuild of pending targets.')
                         }
                         writeFile file: '.cd-carry.json', text: params.CD_CARRY_JSON
