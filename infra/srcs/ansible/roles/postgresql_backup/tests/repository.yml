@@ -21,6 +21,29 @@
           - "'repo1-storage-port=9443' in config"
           - "'repo1-s3-uri-style=path' in config"
           - "'repo1-s3-key-type=auto' not in config"
+          - "'repo1-path=/postgresql' in config.splitlines()"
+
+    - name: Render the isolated VM HTTP repository without using real credentials
+      vars:
+        backup_rustfs_host: backup.example.test
+        backup_s3_endpoint: http://backup.example.test:19000
+        backup_s3_allow_http: true
+        backup_s3_bucket: team5-postgres-backups
+        backup_repo_cipher_pass: "{{ inventory_hostname | hash('sha256') }}"
+        backup_s3_access_key: "{{ inventory_hostname }}"
+        backup_s3_secret_key: "{{ inventory_hostname }}"
+        postgresql_data_dir: /tmp/test-postgresql
+        postgresql_port: 5432
+        config: "{{ lookup('ansible.builtin.template', playbook_dir + '/../templates/pgbackrest.conf.j2') }}"
+      ansible.builtin.assert:
+        that:
+          - "'repo1-path=/postgresql/pgbackrest' in config.splitlines()"
+          - "'repo1-s3-endpoint=http://backup.example.test' in config.splitlines()"
+          - "'repo1-storage-port=19000' in config.splitlines()"
+          - "'repo1-cipher-type=aes-256-cbc' in config.splitlines()"
+          - "'repo1-cipher-pass=' ~ backup_repo_cipher_pass in config.splitlines()"
+          - "'repo1-s3-key-type=auto' not in config"
+      no_log: true
 
     - name: Use a different bucket from the deployed environment to catch fixed template values
       ansible.builtin.add_host:
@@ -54,3 +77,5 @@
           - "'repo1-s3-key-type=auto' in config"
           - "'repo1-s3-key=' not in config and 'repo1-s3-key-secret=' not in config"
           - "'repo1-retention-full=2' in config"
+          - "'repo1-path=/postgresql' in config.splitlines()"
+          - "'repo1-cipher-' not in config and 'http://' not in config"

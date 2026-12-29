@@ -1,7 +1,7 @@
 [global]
 repo1-type=s3
-repo1-path=/postgresql
 {% if cloud_pg_validated | default(false) %}
+repo1-path=/postgresql
 repo1-s3-endpoint=s3.{{ cloud_pgbackrest_region }}.amazonaws.com
 repo1-s3-region={{ cloud_pgbackrest_region }}
 repo1-s3-bucket={{ cloud_pgbackrest_bucket }}
@@ -9,13 +9,21 @@ repo1-s3-uri-style=host
 repo1-s3-key-type=auto
 repo1-retention-full=2
 {% else %}
-repo1-s3-endpoint={{ backup_s3_endpoint | urlsplit('hostname') }}
+{% set host = backup_s3_endpoint | urlsplit('hostname') %}
+{% set http = backup_s3_endpoint | urlsplit('scheme') == 'http' %}
+{% set dedicated = backup_s3_bucket == 'team5-postgres-backups' and (http or host == backup_rustfs_host | default(lookup('ansible.builtin.env', 'TEAM5_BACKUP_RUSTFS_HOST'))) %}
+repo1-path={{ '/postgresql/pgbackrest' if dedicated else '/postgresql' }}
+repo1-s3-endpoint={{ 'http://' if http else '' }}{{ host }}
 repo1-storage-port={{ backup_s3_endpoint | urlsplit('port') or 443 }}
 repo1-s3-uri-style=path
 repo1-s3-region={{ backup_s3_region | default('us-east-1') }}
 repo1-s3-bucket={{ backup_s3_bucket }}
 repo1-s3-key={{ backup_s3_access_key }}
 repo1-s3-key-secret={{ backup_s3_secret_key }}
+{% if backup_repo_cipher_pass is defined %}
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass={{ backup_repo_cipher_pass }}
+{% endif %}
 {% if backup_s3_ca_file is defined %}
 repo1-storage-ca-file={{ backup_s3_ca_file }}
 {% endif %}

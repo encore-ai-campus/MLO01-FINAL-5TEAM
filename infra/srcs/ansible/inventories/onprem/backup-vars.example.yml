@@ -1,9 +1,18 @@
 ---
-# Merge into the active inventory's group_vars/postgresql.yml (all three DB nodes).
-postgresql_backup_enabled: true
-# Use the RustFS S3 TLS endpoint. For a private CA, set backup_s3_ca_file
-# to the trusted CA PEM installed on each DB VM.
-backup_s3_endpoint: https://rustfs.example.internal:9443
+# Supply only to the dedicated VM backup playbooks. Keep real inputs in an encrypted Vault.
+# Inspect only from infra/srcs/ansible (no DB admin or replication password required):
+# ansible-playbook -i inventories/onprem/hosts.yml playbooks/postgresql/backup-check.yml -K --ask-vault-pass -e "@$VAULT"
+# Only after checking RustFS capacity and scheduling a possible PostgreSQL restart:
+# ansible-playbook -i inventories/onprem/hosts.yml playbooks/postgresql/backup.yml -K --ask-vault-pass -e "@$VAULT"
+# Do not set postgresql_backup_enabled in VM group_vars. Hybrid training uses the same VM database.
+backup_package_version: 2.60.1-1.pgdg24.04+1
+# HTTP is unencrypted in transit. For a new installation supply the approved host here or
+# through TEAM5_BACKUP_RUSTFS_HOST. Existing matching configurations can use the original Vault.
+backup_s3_endpoint: http://backup.example.test:19000
+backup_rustfs_host: backup.example.test
+backup_s3_allow_http: true
+backup_repo_cipher_pass: "{{ vault_backup_repo_cipher_pass }}"
+# Other repositories use HTTPS, e.g. https://storage.example.test:9443 with backup_s3_ca_file as needed.
 backup_s3_bucket: team5-postgres-backups
 backup_s3_region: us-east-1
 backup_retention_full: 2

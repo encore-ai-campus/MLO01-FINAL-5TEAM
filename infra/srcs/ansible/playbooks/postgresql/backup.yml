@@ -1,5 +1,80 @@
 ---
-# Reuse the cluster rollout, including the Patroni rolling restart for archive_mode.
-- ansible.builtin.import_playbook: postgresql.yml
+# Explicit VM activation only. May restart PostgreSQL, create a full backup and enable timers.
+# Use backup-check.yml for inspection. Confirm available RustFS capacity before activating.
+- ansible.builtin.import_playbook: backup-check.yml
+
+- name: Prepare the VM repository and request only the two archiving parameters
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  vars_files:
+    - ../../roles/postgresql/defaults/main.yml
+    - ../../roles/patroni/defaults/main.yml
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: health
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: vm-activate
+
+- name: Roll pending archive_mode changes through replicas first
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
   vars:
-    postgresql_backup_enabled: true
+    patroni_restart_role: replica
+    patroni_primary_first: false
+    patroni_limits_decreased: []
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: apply
+      when: vm_backup_state.mode == 'off'
+
+- name: Roll the pending archive_mode change on the primary last
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    patroni_restart_role: primary
+    patroni_primary_first: false
+    patroni_limits_decreased: []
+  tasks:
+    - ansible.builtin.import_role:
+        name: patroni
+        tasks_from: apply
+      when: vm_backup_state.mode == 'off'
+
+- name: Enable VM timers only after confirming the baseline
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: vm-inspect
+    - name: Require the approved archive command on every member
+      ansible.builtin.assert:
+        that: vm_backup_state.mode == 'on' and vm_backup_state.repository in ['initialized', 'full']
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: activate
+      vars:
+        postgresql_user: postgres
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: vm-inspect
+    - name: Confirm timers, working WAL archiving and the first full backup
+      ansible.builtin.assert:
+        that:
+          - vm_backup_state.timer == 'active' and vm_backup_state.timer_enabled
+          - vm_backup_state.repository == 'full'
+          - not vm_backup_state.primary or vm_backup_state.wal_ok

@@ -18,11 +18,13 @@
     - name: Create or validate the stanza
       ansible.builtin.command:
         argv: "{{ backup_cmd + ['stanza-create'] }}"
+      when: cloud_pg_validated | default(false)
 
     - name: Check WAL archiving
       ansible.builtin.command:
         argv: "{{ backup_cmd + ['check'] }}"
       changed_when: false
+      when: cloud_pg_validated | default(false) or vm_backup_state.repository != 'full' or not vm_backup_state.wal_ok
 
     - name: Read backup history
       ansible.builtin.command:
@@ -36,6 +38,16 @@
       vars:
         stanza: "{{ (backup_history.stdout | from_json)[0] }}"
       when: stanza.backup | selectattr('database.id', 'equalto', (stanza.db | last).id) | selectattr('type', 'equalto', 'full') | list | length == 0
+
+- name: Confirm the VM baseline on all three members before enabling any timer
+  when: not (cloud_pg_validated | default(false))
+  block:
+    - ansible.builtin.include_tasks: vm-inspect.yml
+    - name: Require a successful full backup and current WAL archiving
+      ansible.builtin.assert:
+        that:
+          - vm_backup_state.repository == 'full'
+          - not vm_backup_state.primary or vm_backup_state.wal_ok
 
 - name: Install backup service and timer
   ansible.builtin.copy:

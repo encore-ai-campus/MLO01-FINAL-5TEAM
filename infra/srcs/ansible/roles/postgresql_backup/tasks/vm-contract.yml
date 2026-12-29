@@ -1,0 +1,49 @@
+---
+- name: Match the three VM identities even when names overlap with Terraform
+  vars:
+    vm_hosts: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children.postgresql.hosts }}"
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in groups.onprem and not cloud_pg_validated | default(false)
+      - ansible_host == vm_hosts[inventory_hostname].ansible_host
+      - ansible_user == vm_hosts[inventory_hostname].ansible_user
+      - cloud_pgbackrest_bucket is undefined and cloud_pgbackrest_region is undefined
+      - postgresql_user == 'postgres' and postgresql_group == 'postgres' and postgresql_port | int == 5432
+      - postgresql_data_dir == '/var/lib/postgresql/18/patroni'
+      - backup_package_version | default('2.60.1-1.pgdg24.04+1') == '2.60.1-1.pgdg24.04+1'
+
+- name: Accept HTTPS or the encrypted VM repository with explicit HTTP consent
+  vars:
+    trusted: "{{ backup_rustfs_host | default(lookup('ansible.builtin.env', 'TEAM5_BACKUP_RUSTFS_HOST')) }}"
+  ansible.builtin.assert:
+    that:
+      - backup_s3_bucket is match('^[a-z0-9][a-z0-9.-]+[a-z0-9]\Z')
+      - backup_s3_region | default('us-east-1') is match('^[a-z0-9-]+\Z')
+      - backup_retention_full | default(2) | string is match('^[1-9][0-9]*\Z')
+      - backup_s3_access_key is match('^[^\r\n]+\Z') and backup_s3_secret_key is match('^[^\r\n]+\Z')
+      - backup_repo_cipher_pass is undefined or backup_repo_cipher_pass is match('^[^\r\n]{32,}\Z')
+      - backup_s3_ca_file is undefined or backup_s3_ca_file is match('^/[^\r\n]+\Z')
+      - >-
+        backup_s3_endpoint is match('^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?\Z')
+        or (backup_s3_allow_http | default(false) is sameas true
+            and backup_s3_endpoint is match('^http://[a-zA-Z0-9.-]+:19000\Z')
+            and (not trusted or trusted == backup_s3_endpoint | urlsplit('hostname'))
+            and backup_s3_bucket == 'team5-postgres-backups'
+            and backup_repo_cipher_pass is defined and backup_s3_ca_file is undefined)
+    fail_msg: Check the encrypted VM backup variables. HTTP is restricted to the dedicated RustFS profile.
+  no_log: true
+
+- name: Keep only a fingerprint of the requested configuration for the remote check
+  ansible.builtin.set_fact:
+    vm_backup_request:
+      digest: "{{ lookup('ansible.builtin.template', 'pgbackrest.conf.j2') | hash('sha256') }}"
+      data_dir: "{{ postgresql_data_dir }}"
+      archive_command: "{{ patroni_backup_config.postgresql.parameters.archive_command }}"
+      encrypted: "{{ backup_repo_cipher_pass is defined }}"
+    patroni_local_api: "http://127.0.0.1:{{ patroni_port }}"
+    patroni_expected_names: "{{ groups.postgresql | sort }}"
+  no_log: true
+
+- name: Require one common VM backup profile on all three nodes
+  ansible.builtin.assert:
+    that: groups.postgresql | map('extract', hostvars, 'vm_backup_request') | map(attribute='digest') | unique | length == 1

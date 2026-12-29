@@ -12,21 +12,15 @@
     fail_msg: Complete cloud.yml without backup activation first. Recover a lost cluster separately.
   when: cloud_pg_validated | default(false)
 
-- name: Validate repository settings
-  ansible.builtin.assert:
-    that:
-      - backup_s3_endpoint is match('^https://[^/]+/?$')
-      - backup_s3_bucket | length > 0
-      - backup_retention_full | default(2) | int >= 1
-      - backup_s3_access_key | length > 0
-      - backup_s3_secret_key | length > 0
-  no_log: true
-  when: not cloud_pg_validated | default(false)
+- name: Prepare the VM only after a successful inspection
+  ansible.builtin.include_tasks: vm-install.yml
+  when: not (cloud_pg_validated | default(false))
 
-- name: Install pgBackRest from the configured PostgreSQL package repository
+- name: Install pgBackRest on the native cloud
   ansible.builtin.apt:
     name: pgbackrest
     state: present
+  when: cloud_pg_validated | default(false)
 
 - name: Prepare the pgBackRest configuration directory
   ansible.builtin.file:
@@ -34,6 +28,7 @@
     state: directory
     owner: root
     mode: '0755'
+  when: cloud_pg_validated | default(false)
 
 - name: Check the AWS repository identity before changing local configuration
   ansible.builtin.include_tasks: cloud-repository.yml
@@ -48,11 +43,13 @@
     mode: '0640'
   no_log: true
   diff: false
+  when: cloud_pg_validated | default(false)
 
 - name: Verify repository access on every potential primary
   ansible.builtin.command:
     argv: [runuser, -u, "{{ postgresql_user }}", --, pgbackrest, --config=/etc/pgbackrest/team5.conf, repo-ls]
   changed_when: false
+  when: cloud_pg_validated | default(false)
 
 - name: Install nightly backup program
   ansible.builtin.template:
