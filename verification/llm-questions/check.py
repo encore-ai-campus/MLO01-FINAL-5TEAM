@@ -14,6 +14,7 @@ MINIMUM = {
     "final_evaluation": dict.fromkeys(("situation", "filter", *FOLLOWS), 20),
     TRAINING: {"situation": 30},
 }
+PARAPHRASES = 10  # 학습용 상황마다 말투만 바꾼 문장의 최소 개수
 sys.path.insert(0, str(HERE.parents[1]))
 
 from ml.llm.generation import Interpretation
@@ -33,6 +34,22 @@ def check_file(contract, questions):
     return score_categories(contract, json.dumps(batch, ensure_ascii=False))["models"]["expected"]["exact_match_rate"]
 
 
+def paraphrase_problems(paraphrases):
+    if not isinstance(paraphrases, list):
+        yield "말투를 바꾼 문장이 목록이 아님"
+        return
+    if len(paraphrases) < PARAPHRASES:
+        yield f"말투를 바꾼 문장이 {PARAPHRASES}개보다 적음"
+    if not all(isinstance(text, str) and text.strip() for text in paraphrases):
+        yield "말투를 바꾼 문장이 비었거나 글이 아님"
+
+
+def paraphrases_of(question):
+    """중복을 셀 문장. 형식이 틀린 것은 paraphrase_problems가 알린다."""
+    paraphrases = question.get("paraphrases")
+    return [text for text in paraphrases if isinstance(text, str)] if isinstance(paraphrases, list) else []
+
+
 def question_problems(question, purpose, category_names):
     if question["kind"] != question["expected"]["intent"]:
         yield "종류와 정답의 의도가 다름"
@@ -44,6 +61,13 @@ def question_problems(question, purpose, category_names):
         yield "사람이 확인하지 않음"
     if question["kind"] not in MINIMUM.get(purpose, {}):
         yield "이 용도에 없는 종류"
+    if purpose == TRAINING:
+        yield from paraphrase_problems(question.get("paraphrases"))
+        checked = question.get("checked_paraphrases")
+        if not checked or not set(checked) <= set(range(1, len(paraphrases_of(question)) + 1)):
+            yield "사람이 확인한 문장의 번호가 없거나 맞지 않음"
+    elif "paraphrases" in question:
+        yield "학습용이 아닌데 말투를 바꾼 문장이 있음"
     for change in question["expected"]["changes"]:
         if change["field"] == "category" and change["value"] and change["value"] not in category_names:
             yield f"분류표에 없는 이름: {change['value']}"
@@ -74,8 +98,9 @@ def main():
         questions = data["questions"]
         problems += find_problems(path.name, data["purpose"], questions, check_file(contract, questions), category_names)
         ids.update(q["id"] for q in questions)
-        texts.update("".join(q["question"].split()) for q in questions)
-        print(path.name, dict(Counter(q["kind"] for q in questions)), dict(Counter(q["source"] for q in questions)))
+        texts.update("".join(text.split()) for q in questions for text in (q["question"], *paraphrases_of(q)))
+        print(path.name, dict(Counter(q["kind"] for q in questions)), dict(Counter(q["source"] for q in questions)),
+              "말투를 바꾼 문장", sum(len(paraphrases_of(q)) for q in questions))
     problems += [f"같은 번호가 두 번 있음: {qid}" for qid, count in ids.items() if count > 1]
     problems += [f"같은 질문이 두 번 있음: {text}" for text, count in texts.items() if count > 1]
     print("\n".join(problems) or "문제 없음")
