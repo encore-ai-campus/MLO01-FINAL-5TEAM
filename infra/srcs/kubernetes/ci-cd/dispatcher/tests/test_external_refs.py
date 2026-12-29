@@ -142,6 +142,20 @@ class JobReferences(unittest.TestCase):
     def check(self, image):
         refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, day_image=image)
 
+    def test_spark_publisher_skips_only_fallback_credentials(self):
+        self.keys.pop("fallback-publisher")
+        with self.assertRaises(RuntimeError):
+            self.check(self.image)
+        for mode in (False, "true", 1, None):
+            with self.subTest(mode=mode), patch.dict(os.environ, CD_JOB_EVIDENCE=json.dumps(
+                    dict(self.proof, spark_publisher=mode))), self.assertRaises(RuntimeError):
+                self.check(self.image)
+        with patch.dict(os.environ, CD_JOB_EVIDENCE=json.dumps(dict(self.proof, spark_publisher=True))):
+            self.check(self.image)
+            for name in ("delta-rustfs-credentials", "fixture-redis"):
+                with patch.dict(self.keys, {name: []}), self.assertRaises(RuntimeError):
+                    self.check(self.image)
+
     def test_promotion_and_legacy_recovery(self):
         self.check(self.image)
         with self.assertRaises(RuntimeError):

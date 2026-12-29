@@ -84,7 +84,17 @@ def check_templates(rendered):
         job_template(app, doc["data"])
 
 
-def requirements(rendered, rules):
+def effective_pods(doc, defer_publisher):
+    for pod in pods(doc):
+        if defer_publisher:
+            # check_templates verified this embedded Job. batch_dependencies
+            # resolves just the publish envFrom against the effective launcher.
+            publisher, = pod["containers"]
+            publisher.pop("envFrom")
+        yield pod
+
+
+def requirements(rendered, rules, *, effective_jobs=False):
     check_templates(rendered)
     secrets = yaml.safe_load((HERE.parent/"config/contracts.yaml").read_bytes())["secrets"]
     external = [n for group in rules["externalConfigMaps"].values() for n in group]
@@ -103,7 +113,7 @@ def requirements(rendered, rules):
     needed = runtime_code.bindings(rendered, rules)
     for app, docs in rendered.items():
         for doc in docs:
-            for pod in pods(doc):
+            for pod in effective_pods(doc, effective_jobs and app == "day-close"):
                 for kind, name, keys, optional in references(pod):
                     require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)
                             and all(re.fullmatch("[a-zA-Z0-9_.-]+", k) for k in keys), "invalid reference")
@@ -258,7 +268,10 @@ def batch_dependencies(needed, evidence, image):
     needed.setdefault(("configmap", "delta-storage", False), set()).update(
         {"DATA06_SILVER_DELTA_URI", "core-site.xml"})
     needed.setdefault(("secret", "delta-rustfs-credentials", False), set()).add("rustfs-spark.jceks")
-    needed.setdefault(("secret", "fallback-publisher", False), set()).update({"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"})
+    spark = evidence.get("spark_publisher", False)
+    require(type(spark) is bool, "invalid spark_publisher evidence")
+    if not spark:
+        needed.setdefault(("secret", "fallback-publisher", False), set()).update({"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"})
     require(re.fullmatch(r"seonghyeonjo2/final-project:daily-batch-(sha-[0-9a-f]{7}|v[0-9]+)@sha256:[0-9a-f]{64}",
                          image), "invalid day-close image")
     if ":daily-batch-v" in image:
@@ -287,7 +300,7 @@ def job_dependencies(images, maps, evidence, run_id, brokers):
 
 def job_snapshot(rendered, maps, evidence, run_id, brokers):
     """Offline cutover uses names of keys only. Never accept a Secret object."""
-    require(isinstance(evidence, dict) and set(evidence) <= {"replay_run_id", "release_template", "workload_path",
+    require(isinstance(evidence, dict) and set(evidence) <= {"replay_run_id", "release_template", "spark_publisher", "workload_path",
             "online_redis_secret", "delta_state_phase", "configmaps", "secret_keys"}, "unexpected Job evidence")
     require(evidence.get("delta_state_phase") == "Bound", "delta-state not bound")
     needed = job_dependencies(job_images(rendered), maps, evidence, run_id, brokers)
@@ -335,7 +348,7 @@ def guard(cd, repo, apps, base, revision, *, day_image=None):
             "argocd", "app", "manifests", app, "--revision", revision)) if doc is not None] for app in apps}
         require(all(any(True for doc in docs for _ in pods(doc)) for docs in rendered.values()),
                 "no workload template found")
-        needed = requirements(rendered, rules)
+        needed = requirements(rendered, rules, effective_jobs=True)
         job_inputs(cd, rendered, needed, day_image)
 
         def lookup(kind, name):

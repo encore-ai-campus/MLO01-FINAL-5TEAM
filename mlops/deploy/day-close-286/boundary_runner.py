@@ -63,20 +63,45 @@ def offsets(value):
     return value
 
 
+def is_full_final(record, cutoff, previous):
+    """Fail closed for partial runs, missing evidence and regressing partitions."""
+    if (record.get('input_end_reason') != 'source_exhausted' or previous is None
+            or previous[0] != cutoff - timedelta(days=1)
+            or cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0)):
+        return False
+    try:
+        last = utc(record['last_emitted_event_time_utc'])
+        end = utc(record['configured_end_utc'])
+        positions = offsets(record['behavior_end_offsets'])
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+    # This replay has second-resolution events. Do not infer a full final day
+    # from a rounded midnight timestamp alone.
+    return (end == cutoff and cutoff - timedelta(seconds=1) <= last < cutoff
+            and positions.keys() == previous[1].keys()
+            and all(pos >= previous[1][key] for key, pos in positions.items())
+            and positions != previous[1])
+
+
 def boundaries(records, run_id, topic):
     """Read continuous replay cutoffs. An incomplete final cutoff never starts a Job."""
-    for field in sorted(records, key=utc):
+    previous = None
+    fields = sorted(records, key=utc)
+    for field in fields:
         record = json.loads(records[field])
-        if record['record_kind'] != 'day_boundary':
-            continue
         cutoff = utc(field)
+        if record['record_kind'] == 'final':
+            if field != fields[-1] or not is_full_final(record, cutoff, previous):
+                continue
+        elif record['record_kind'] != 'day_boundary':
+            continue
         if (record.get('schema_version') != 1 or record['replay_run_id'] != run_id
                 or record['behavior_topic'] != topic or utc(record['boundary_time_utc']) != cutoff
                 or record['offset_semantics'] != 'next_offset_exclusive'
                 or cutoff != cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
                 or not re.fullmatch(r'[a-f0-9]{64}', record['boundary_id'])):
             raise ValueError('Replay boundary identity or format mismatch')
-        offsets(record['behavior_end_offsets'])
+        previous = cutoff, offsets(record['behavior_end_offsets'])
         yield cutoff, record
 
 
@@ -295,6 +320,37 @@ def day_job(args, cutoff, record, receipt, completion, completion_path):
     return manifest
 
 
+def final_submitted(args, manifest, date, record):
+    # Retry attempts can have different Job names for one publication.
+    run_label = manifest['metadata']['labels'][ANNOTATION + 'run']
+    jobs = json.loads(kube(args.namespace, 'get', 'jobs', '-l',
+                           f'{ANNOTATION}run={run_label}', '-o', 'json'))
+    if jobs.get('metadata', {}).get('continue'):
+        raise ValueError('Incomplete final Job list')
+    submitted = False
+    for other in jobs['items']:
+        ann = other['metadata'].get('annotations', {})
+        if ann.get(ANNOTATION + 'run-id') != args.run_id or ann.get(ANNOTATION + 'utc-day') != date:
+            continue
+        if ann.get(ANNOTATION + 'boundary-id') != record['boundary_id']:
+            raise ValueError(f'Conflicting final boundary for {date}')
+        if not any(c['type'] == 'Failed' and c['status'] == 'True'
+                   for c in other.get('status', {}).get('conditions', [])):
+            submitted = True
+    return submitted
+
+
+def existing_states(raw, manifest, name):
+    job = json.loads(raw)
+    wanted = manifest['metadata']['annotations']
+    if any(job['metadata'].get('annotations', {}).get(k) != v for k, v in wanted.items()):
+        raise ValueError(f'Job {name} exists with different inputs')
+    states = {c['type'] for c in job.get('status', {}).get('conditions', []) if c['status'] == 'True'}
+    if 'Failed' in states:
+        raise RuntimeError(f'{name} failed. Inspect the Job and retry this snapshot with a new attempt.')
+    return states
+
+
 def reconcile(args):
     records = pod_json(args, args.redis_pod, args.redis_container, READ_BOUNDARIES, args.run_id)
     for cutoff, record in boundaries(records, args.run_id, args.action_topic):
@@ -320,16 +376,12 @@ def reconcile(args):
         name = manifest['metadata']['name']
         raw = kube(args.namespace, 'get', 'job', name, '--ignore-not-found', '-o', 'json')
         if raw.strip():
-            job = json.loads(raw)
-            wanted = manifest['metadata']['annotations']
-            if any(job['metadata'].get('annotations', {}).get(k) != v for k, v in wanted.items()):
-                raise ValueError(f'Job {name} exists with different inputs')
-            states = {c['type'] for c in job.get('status', {}).get('conditions', []) if c['status'] == 'True'}
-            if 'Failed' in states:
-                raise RuntimeError(f'{name} failed. Inspect the Job and retry this snapshot with a new attempt.')
+            states = existing_states(raw, manifest, name)
             if 'Complete' in states:
                 continue
             break
+        if args.automatic and record['record_kind'] == 'final' and final_submitted(args, manifest, date, record):
+            return
         action = ['create', '-f', '-']
         if not args.submit:
             action.append('--dry-run=server')

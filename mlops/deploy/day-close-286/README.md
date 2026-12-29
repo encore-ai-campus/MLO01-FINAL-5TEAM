@@ -4,6 +4,18 @@
 
 이 폴더는 자동 배포 대상에서 제외돼 있다. 원본에는 당시 VM의 절대 경로, 재생 ID, 노드와 ConfigMap 이름이 고정돼 있다. 기존 서비스와 [Airflow 자동 실행](../airflow/replay.md)이 같은 재생을 동시에 처리하지 않도록 한다. 새 재생에 기존 서비스나 기존 오프셋을 복사해 실행하면 안 된다.
 
+## 실행기 변경 이후의 마감 기준
+
+SHA256SUMS는 당시 VM 원본의 기록이다. 현재 boundary_runner.py는 GitOps Job 템플릿과
+최종일 마감을 함께 지원한다. 마지막 final은 직전 날짜 경계에서 정확히 하루 뒤인 UTC 자정에
+설정한 종료 시각으로 끝나고, source_exhausted와 마지막 1초의 이벤트가 확인돼야 한다.
+파티션 집합은 같고 오프셋은 후퇴 없이 하나 이상 증가해야 한다.
+
+자동 마감은 같은 실행 ID와 UTC 날짜의 다른 시도도 조회한다. 같은 경계의 실패하지 않은
+Job이 있으면 중복 생성을 막고, 다른 경계 또는 불완전한 목록이면 중단한다.
+SSH에서 --release-template을 사용하는 경우 기존 boundary_entry.py 래퍼나 중복 옵션은 거부한다.
+실행기 파일을 갱신해도 기존 실행 계획이나 마감 기록은 자동으로 바뀌지 않는다.
+
 ## 호출 순서와 원본 위치
 
 아래 경로의 `BASE`는 `/home/control-plane/pipeline-releases/replay-resilience-20261211-286/long-replay`다.

@@ -1149,6 +1149,11 @@ Jenkins CD는 GitOps 반영과 복구 직전에 대상별로 다음 실행용 Jo
   같아야 한다. pipeline-config의 Kafka 주소와 redis-consumer의 주소 집합이 일치해야 한다.
   직접 지정한 주소 또는 같은 pipeline-config의 필수 키 참조만 사용한다. 실행 설정 네 항목은
   대조를 마친 두 재생 ConfigMap 중 하나를 참조해야 한다. 읽기 전용 마운트도 확인한다.
+- CD_JOB_EVIDENCE의 spark_publisher는 승인한 최종 명령에 --automatic, --online,
+  --spark-publisher가 모두 있을 때만 JSON true로 지정한다. 이때 publish가 사용하지 않는
+  fallback-publisher의 AWS 키 두 개만 생략한다. 누락 또는 false이면 두 키 모두 필수다.
+  문자열과 숫자는 거부한다. Redis의 REDIS_URL과 delta-rustfs-credentials의 rustfs-spark.jceks는
+  양쪽 모두 필요하다. 증빙은 게시 방식을 변경하지 않으며 Secret 부재로 모드를 추정하지 않는다.
 - 일 배치는 실제 제어 서버의 최종 명령에 --release-template이 한 번 있는 경우에만
   release_template을 JSON 불리언 true로 기록한다. online_redis_secret에는 해당 실행 계획의
   Redis Secret 이름만 넣는다. CD는 REDIS_URL 등 필요한 키 이름만 확인한다. 기존 v 태그로

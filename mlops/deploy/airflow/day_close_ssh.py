@@ -11,6 +11,18 @@ import sys
 PREFIX = "day-close.team5.io/"
 
 
+def single_command(cmd):
+    single = [arg for arg in cmd if arg != "--watch"]
+    if os.getenv("DAY_CLOSE_RELEASE_TEMPLATE") == "true" and "--release-template" not in single:
+        single.append("--release-template")
+    if "--release-template" in single:
+        # The old per-run wrapper assumes a batch-code volume and fixed verifier arguments.
+        if single.count("--release-template") != 1 or any(
+                PurePosixPath(arg).name == "boundary_entry.py" for arg in single):
+            raise ValueError("Release templates cannot use duplicate flags or the legacy boundary wrapper")
+    return single
+
+
 def plan_for(base, request, day):
     run, topic = request["replay_run_id"], request["behavior_topic"]
     plan = json.loads((base / "launch-plan.json").read_text())
@@ -53,9 +65,7 @@ def plan_for(base, request, day):
                 i = cmd.index(flag)
                 del cmd[i:i + 2]
         cmd.extend(["--retry-day", day, "--attempt", str(attempt)])
-    single = [arg for arg in cmd if arg != "--watch"]
-    if os.getenv("DAY_CLOSE_RELEASE_TEMPLATE") == "true" and "--release-template" not in single:
-        single.append("--release-template")
+    single = single_command(cmd)
     return (single + ["--start-offsets", json.dumps(offsets)], attempt, option("--silver-root").rstrip("/"),
             str(receipt), state, {p: [v, ends[p]] for p, v in offsets.items()})
 
