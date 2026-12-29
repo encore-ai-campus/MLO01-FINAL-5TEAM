@@ -1,8 +1,9 @@
-"""Synthetic calls only. Never read questions, credentials or a live endpoint."""
+"""Synthetic calls and read-only input checks. No model or endpoint access."""
+import hashlib
 import json
 import unittest
 from copy import deepcopy
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ml.llm.generation import OutputError, _parse
 from ml.llm.tests.test_selection import _example
@@ -25,10 +26,16 @@ class ComparisonTest(unittest.TestCase):
         self.rows = [_example(k, i) for k in ("situation", "filter", "follow_up", "compare") for i in range(10)]
         self.bank = dict(schema_version="llm-questions.v1", purpose="model_selection", questions=self.rows)
 
+    def synthetic_pin(self):
+        # Keep the semantic validator under test for each synthetic question set.
+        digest = hashlib.sha256(json.dumps(self.bank).encode()).hexdigest()
+        return patch("ml.llm.question_bank.BANK_SHA256", digest)
+
     def prepare(self):
         from ml.llm.comparison import prepare_inputs
 
-        return prepare_inputs(self.contract, json.dumps(self.bank))
+        with self.synthetic_pin():
+            return prepare_inputs(self.contract, json.dumps(self.bank))
 
     def batch(self, count=2):
         self.runs, self.receipts = {}, {}
@@ -48,7 +55,9 @@ class ComparisonTest(unittest.TestCase):
         from ml.llm.comparison import compare
 
         trace = dict(mode=mode, models=self.runs)
-        return compare(self.contract, json.dumps(self.bank), json.dumps(trace), json.dumps(self.receipts))["models"]
+        with self.synthetic_pin():
+            result = compare(self.contract, json.dumps(self.bank), json.dumps(trace), json.dumps(self.receipts))
+        return result["models"]
 
     def test_send_only_question_and_required_context(self):
         inputs = self.prepare()["inputs"]
@@ -127,3 +136,14 @@ class ComparisonTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.report()
         self.assertEqual(self.report("group")["b"]["latency"]["all"]["observed"]["median_ms"], "0.000009")
+
+
+class PinnedComparisonTest(unittest.TestCase):
+    def test_changed_bank_is_rejected_before_inputs_or_score(self):
+        from ml.llm.comparison import BANK, compare, prepare_inputs
+
+        changed = BANK.read_bytes().decode() + " "
+        with self.assertRaisesRegex(ValueError, "selection_sha256 mismatch"):
+            prepare_inputs(None, changed)
+        with self.assertRaisesRegex(ValueError, "selection_sha256 mismatch"):
+            compare(None, changed, "{}", "{}")

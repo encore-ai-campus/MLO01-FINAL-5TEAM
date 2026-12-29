@@ -4,8 +4,10 @@
 
 ## 선정용 40문항 일괄 비교
 
-[비교 명령](comparison.py)은 Git 원본 그대로의 [선정 문항](../../verification/llm-questions/model_selection.json)을 사용한다.
-원본 해시가 달라지면 중단한다. 질문을 내보내기 전에 공용 형식, 유형별 10건, 문맥, 정답과 비교 대상을 검사한다.
+[비교 명령](comparison.py)은 [선정 문항](../../verification/llm-questions/model_selection.json)을 바이트로 읽는다.
+[문항 검사](question_bank.py)는 Git LF 원본과 전체가 CRLF로 변환된 Windows 사본의 SHA-256을 각각 확인한다.
+두 경우 모두 입력·정책·채점 결과의 `selection_sha256`은 Git LF 원본의 값이다.
+혼합 줄바꿈이나 질문·정답·공백 변경은 거절한다. Python 호출 시에도 파일을 `read_bytes().decode("utf-8")`로 읽는다. 질문을 내보내기 전에 공용 형식, 유형별 10건, 문맥, 정답과 비교 대상을 검사한다.
 문항을 별도 위치에 보관한 경우 두 명령 모두 `--bank 파일경로`를 붙인다. 이 경우에도 같은 원본 해시를 검사한다.
 다음 명령은 저장소 루트에서 실행한다. 두 번째 명령에는 응답 묶음 한 개를 UTF-8 표준 입력으로 전달한다.
 

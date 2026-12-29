@@ -6,13 +6,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from .generation import CATALOG_SHA256, Interpretation, OutputError, _parse, _read
+from .generation import CATALOG_SHA256, Interpretation, OutputError, _parse
+from .question_bank import BANK, BANK_SHA256 as BANK_SHA256, verified_selection
 from .scoring import _model_scores, _ratio, _answer
 from .selection import _labels, _score, _summary, _text
 from .timing import _keys, link, summarize
-
-BANK = Path(__file__).resolve().parents[2] / "verification/llm-questions/model_selection.json"
-BANK_SHA256 = "e0c8bf64fa7a467c405f93e0e0e61b3656afda0a230a0d2f4cd6c879bc9f9a70"
 
 
 def _digest(text):
@@ -63,6 +61,7 @@ def _inputs(rows):
 
 
 def prepare_inputs(contract, selection_raw):
+    selection_raw = verified_selection(selection_raw)
     bank = _parse(selection_raw)
     _labels(contract, bank)
     return dict(selection_sha256=_digest(selection_raw), inputs=_inputs(bank["questions"]))
@@ -100,6 +99,7 @@ def _report(contract, bank, labels, rows, policy):
 
 def compare(contract, selection_raw, trace_raw, responses_raw, policy_raw=None):
     """Without a policy, preserve pending judgments for diagnostic use only."""
+    selection_raw = verified_selection(selection_raw)
     bank = _parse(selection_raw)
     labels = _labels(contract, bank)
     digest = _digest(selection_raw)
@@ -127,7 +127,7 @@ def main():
     args = parser.parse_args()
     try:
         contract = Interpretation(catalog_path=args.catalog)
-        bank = _read(args.bank, BANK_SHA256, "selection").decode("utf-8")
+        bank = args.bank.read_bytes()
         if args.action == "inputs":
             report = prepare_inputs(contract, bank)
         else:
