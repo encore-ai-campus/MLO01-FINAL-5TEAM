@@ -82,6 +82,26 @@ def check_training_pods(dags):
         print("training", executor, "credential overrides", sorted(overrides), "retry seconds", delays)
 
 
+def check_catalog_tasks(dags):
+    """Check both the opt-in graph and PVC permissions without starting a worker."""
+    root = "/opt/airflow/shared/retraining/export"
+    with patch.dict(os.environ, ML_REPLAY_CATALOG_ROOT=root):
+        graph = run_path(str(dags / "replay_automation.py"))["dag"]
+    assert graph.get_task("refresh_materials").upstream_task_ids == {"close_day"}
+    trigger = graph.get_task("trigger_training")
+    assert "refresh_materials" in trigger.upstream_task_ids and trigger.trigger_rule == "all_success"
+    for task_id in ("close_day", "refresh_materials", "trigger_training"):
+        config = graph.get_task(task_id).executor_config
+        pod = config["pod_override"].spec.containers[0]
+        mounts = {v.mount_path: (v.sub_path, v.read_only) for v in pod.volume_mounts if v.name == "shared"}
+        expected = {root: ("retraining/export", True)}
+        if task_id == "refresh_materials":
+            assert not config.get("pod_template_file") and not pod.image
+            expected[root + "/_ml"] = ("retraining/export/_ml", False)
+        assert mounts == expected, task_id
+        assert any(v.name == "ML_REPLAY_CATALOG_ROOT" and v.value == root for v in pod.env)
+
+
 def check_daily(dag):
     """Use real Airflow task state and the producer's resume protocol, with local service doubles."""
     from airflow.models.xcom import build_xcom_read_query, select_producers
@@ -174,6 +194,7 @@ def check(home):
     conn = sqlite3.connect(db)
     try:
         check_dag_registration(conn)
+        check_catalog_tasks(dags)
         check_training_pods(dags)
         inputs.setUp()
         conn.execute("update dag set is_paused=0 where dag_id='common_model_retraining'")

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 
 from airflow.sdk.exceptions import AirflowSkipException
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
@@ -24,8 +25,27 @@ def replay_services(*, daily=False):
         yield client, schedule, boto3.client("s3", config=config)
 
 
-def worker(*, daily=False):
+def catalog_mounts(root, writer):
+    """Keep the export read-only. Only the producer may publish beneath _ml."""
+    path = PurePosixPath(root)
+    shared = PurePosixPath("/opt/airflow/shared")
+    if (shared / "retraining" not in path.parents or ".." in path.parts or str(path) != root
+            or "_ml" in path.parts):
+        raise ValueError("Expected a dedicated replay export directory under shared/retraining")
+    mounts = [k8s.V1VolumeMount(name="shared", mount_path=root, sub_path=str(path.relative_to(shared)),
+                                read_only=True)]
+    if writer:
+        writable = path / "_ml"
+        mounts.append(k8s.V1VolumeMount(name="shared", mount_path=str(writable),
+                                        sub_path=str(writable.relative_to(shared)), read_only=False))
+    return mounts
+
+
+def worker(*, daily=False, writer=False):
     volumes, mounts = [], []
+    root = os.environ.get("ML_REPLAY_CATALOG_ROOT")
+    if root:
+        mounts.extend(catalog_mounts(root, writer))
     if daily:
         for name, secret in (("replay-ssh", "airflow-replay-ssh"), ("backup-discord", "airflow-backup-discord")):
             volumes.append(k8s.V1Volume(name=name, secret=k8s.V1SecretVolumeSource(secret_name=secret)))
@@ -34,6 +54,9 @@ def worker(*, daily=False):
         k8s.V1EnvVar(name="REPLAY_REDIS_CLOCK_URL", value_from=k8s.V1EnvVarSource(
             secret_key_ref=k8s.V1SecretKeySelector(name="frontend-env", key="REDIS_URL")))
     ])
+    if root:
+        # Pin all three pods to the directory used to build these mounts.
+        base.env.append(k8s.V1EnvVar(name="ML_REPLAY_CATALOG_ROOT", value=root))
     if daily:
         base.resources = k8s.V1ResourceRequirements(requests={"cpu": "150m", "memory": "512Mi"})
     config = {"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(containers=[base], volumes=volumes))}
@@ -42,19 +65,26 @@ def worker(*, daily=False):
     return config
 
 
+def check_image_release():
+    try:
+        os.stat("/opt/airflow/shared/.ml-image-release")
+    except FileNotFoundError:
+        return
+    raise AirflowSkipException("ML worker image change in progress")
+
+
 class TriggerTraining(TriggerDagRunOperator):
     def execute(self, context):
-        # Skip before reserving the cutoff. The next replay poll can submit it.
-        try:
-            os.stat("/opt/airflow/shared/.ml-image-release")
-        except FileNotFoundError:
-            pass
-        else:
-            raise AirflowSkipException("ML worker image change in progress")
+        check_image_release()
         from mlops.replay_training import next_training
 
+        ti = context["ti"]
         with replay_services() as (client, schedule, s3):
-            spec = next_training(client, schedule, context["ti"], s3)
+            if os.environ.get("ML_REPLAY_CATALOG_ROOT"):
+                ticket = ti.xcom_pull(task_ids="refresh_materials")
+                spec = next_training(client, schedule, ti, s3, ticket=ticket)
+            else:
+                spec = next_training(client, schedule, ti, s3)
         if spec is None:
             raise AirflowSkipException("No eligible replay cutoff")
         self.trigger_run_id = spec["run_id"]
@@ -81,11 +111,28 @@ with DAG(
                 raise AirflowSkipException(str(exc)) from exc
             if result:
                 context["ti"].xcom_push(key="day_close", value=result)
-            return "trigger_training" if due_now(client, schedule, context["ti"]) else None
+            if not due_now(client, schedule, context["ti"]):
+                return None
+            return "refresh_materials" if os.environ.get("ML_REPLAY_CATALOG_ROOT") else "trigger_training"
 
-    close_day() >> TriggerTraining(
+    daily = close_day()
+    trigger = TriggerTraining(
         task_id="trigger_training", trigger_dag_id="common_model_retraining",
         reset_dag_run=False, skip_when_already_exists=True, wait_for_completion=False,
         fail_when_dag_is_paused=True,
         openlineage_inject_parent_info=False, executor_config=worker(),
     )
+    daily >> trigger
+    if os.environ.get("ML_REPLAY_CATALOG_ROOT"):
+        @task(executor_config=worker(writer=True), retries=0)
+        def refresh_materials():
+            check_image_release()
+            from mlops.replay_training import refresh_materials as publish
+
+            with replay_services() as (client, schedule, s3):
+                ticket = publish(client, schedule, get_current_context()["ti"], s3)
+            if ticket is None:
+                raise AirflowSkipException("Replay catalog not ready")
+            return ticket
+
+        daily >> refresh_materials() >> trigger
