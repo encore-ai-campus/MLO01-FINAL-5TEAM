@@ -477,7 +477,8 @@ python -B infra/srcs/kubernetes/ci-cd/argocd/redis_transition.py old.yaml propos
   GitOps에서 기존 마운트를 검토된 한시적 Kustomize 패치로 옮긴 뒤 렌더링 결과가 기존과 같아야 한다.
 - 승인·잠금·복구 조건을 통과한 새 data06 digest로 컨슈머와 감시기 이미지를 함께 갱신한다.
   최초 변경에서만 패치를 함께 제거한다. 이후에는 컨슈머 코드 ConfigMap을 요구하지 않는다.
-  패치 변경은 `redis_transition.PATCH_SHA`의 검토가 필요하다. 해시는 kustomization.yaml 전체를 LF로 정규화한 값이다.
+  `redis_transition.PATCH_SLOTS`는 kustomization.yaml 전체를 LF로 정규화한 해시별로 코드 마운트와 볼륨의 삽입 위치를 고정한다.
+  엔코아에서 기존 순서(인덱스 1)와 운영 순서(인덱스 2)를 모두 지원한 뒤 GitOps 순서를 변경한다. 두 위치가 섞인 패치는 거부한다.
 - 교체 후 세 파드의 이미지와 `redis_kafka.py` 및 `replay_policy.py`를 CI 체크아웃과 비교한다.
   실패하면 기존 Git 트리를 복원한다. 복구 전 기존 외부 코드 내용, 복구 전후 그룹과 파티션별 위치를 확인한다.
   진행 위치가 달라졌거나 원본이 없으면 자동 복구를 중지한다. 기존 ConfigMap은 삭제하거나 덮어쓰지 않는다.
