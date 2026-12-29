@@ -42,6 +42,7 @@ pipelines:
     # team_model은 별도 커밋에 고정되어 있다. 현재 소스와의 호환성만 검사한다.
     checks:
       - web/pg_failover_test_support.py
+      - web/preview323/
       - web/compose.recommendations.yaml
       - web/.env.example
       - ml/rec_model/
