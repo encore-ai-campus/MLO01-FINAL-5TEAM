@@ -351,17 +351,17 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
                and os.getenv("LIVE_VIEW_RECEIPT_LOOKUP") == "1")
     if wire is None:
         wire = proposed_wire
-    if wire is None:
-        pid = payload["product_id"]
-        with bounded_reads(deadline):
-            _stage("catalog")
-            card = cards_for_product_ids(clock.at, [pid]).get(pid)
-        if card is None:
-            return api_error("해당 시점의 상품이 없습니다.", 404)
-        if not card["category_id"] or card["source_price"] is None:
-            return api_error("행동 기록에 필요한 상품 정보가 없습니다.", 422)
-        wire = json.dumps(behavior_message(user_id, payload, clock, card, kind),
-                          ensure_ascii=False, allow_nan=False)
+        if wire is None:
+            pid = payload["product_id"]
+            with bounded_reads(deadline):
+                _stage("catalog")
+                card = cards_for_product_ids(clock.at, [pid]).get(pid)
+            if card is None:
+                return api_error("해당 시점의 상품이 없습니다.", 404)
+            if not card["category_id"] or card["source_price"] is None:
+                return api_error("행동 기록에 필요한 상품 정보가 없습니다.", 422)
+            wire = json.dumps(behavior_message(user_id, payload, clock, card, kind),
+                              ensure_ascii=False, allow_nan=False)
     owner = uuid4().hex
     while True:
         message = json.loads(wire)
