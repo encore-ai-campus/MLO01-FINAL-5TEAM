@@ -6,6 +6,16 @@ metadata:
     app.kubernetes.io/name: jenkins-batch-image-ci
 spec:
   restartPolicy: Never
+  # The build and maintenance daemons must never open the local PV together.
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [jenkins-build-cleanup, jenkins-batch-image-ci]
   serviceAccountName: jenkins-agent
   automountServiceAccountToken: false
   securityContext:
