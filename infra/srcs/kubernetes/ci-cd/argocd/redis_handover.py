@@ -205,6 +205,8 @@ def read_files(cd, read, name, spec):
     require(len(active) == (3 if name == APP else 1), 'unexpected Redis pod count')
     seen, evidence = set(), []
     for p in active:
+        if name == APP:
+            require(code.redis_mode(p['spec']) == code.redis_mode(spec), 'Redis runtime mode mismatch')
         seen.add(running_id(p, spec))
         evidence.append(read(cd, name, name, role, 'files', script='stream_probe.py', pod=p['metadata']['name']))
     require(len(seen) == len(active) and all(record == evidence[0] for record in evidence),

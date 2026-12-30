@@ -17,9 +17,10 @@ def fingerprint(value):
 
 
 def hadoop(*args):
-    result = subprocess.run(['java', '-Xmx96m', '-cp', '/opt/hadoop/conf:/opt/spark/jars/*',
+    feedback = '/feedback/feedback-bronze-1216/checkpoint/' in args[-1]
+    result = subprocess.run(['java', '-Xmx256m' if feedback else '-Xmx96m', '-cp', '/opt/hadoop/conf:/opt/spark/jars/*',
                              'org.apache.hadoop.fs.FsShell', *args],
-                            capture_output=True, check=True, text=True, timeout=20)
+                            capture_output=True, check=True, text=True, timeout=85 if feedback else 20)
     return result.stdout
 
 

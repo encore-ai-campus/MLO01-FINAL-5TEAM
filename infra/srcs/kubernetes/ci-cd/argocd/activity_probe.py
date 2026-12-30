@@ -119,10 +119,12 @@ def caught_up(client, topics, partitions):
 
 
 def spark_offsets(uri, batch):
+    feedback = uri.endswith('/feedback/feedback-bronze-1216/checkpoint')
+
     def read(*args):
-        return subprocess.run(['java', '-Xmx96m', '-cp', '/opt/hadoop/conf:/opt/spark/jars/*',
+        return subprocess.run(['java', '-Xmx256m' if feedback else '-Xmx96m', '-cp', '/opt/hadoop/conf:/opt/spark/jars/*',
                                'org.apache.hadoop.fs.FsShell', *args],
-                              capture_output=True, text=True, timeout=20, check=True).stdout
+                              capture_output=True, text=True, timeout=85 if feedback else 20, check=True).stdout
 
     if not re.fullmatch(r's3a://[a-zA-Z0-9._/-]+', uri) or '..' in uri.split('/'):
         raise ValueError('invalid checkpoint')

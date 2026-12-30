@@ -286,6 +286,10 @@ pipeline {
                                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
                                     if (autoRecheck) {
                                         sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py finish'
+                                        if (fileExists('.ci-results/partial.json')) {
+                                            archiveArtifacts artifacts: '.ci-results/partial.json', fingerprint: true
+                                            unstable('일부 서비스만 배포 완료. 보류 대상은 partial.json 확인')
+                                        }
                                     }
                                     archiveArtifacts artifacts: '.ci-results/cd-success.json', fingerprint: true
                                 }

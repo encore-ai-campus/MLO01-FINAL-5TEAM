@@ -46,6 +46,14 @@ def audit(app, event, **data):
     print(app, event, flush=True)
 
 
+class RemoteFailure(RuntimeError):
+    def __init__(self, result):
+        self.category = ('ssh-transport' if result.returncode == 255 else
+                         'ssh-denied-or-probe-failed' if 'GitOps SSH request denied or failed' in result.stderr
+                         else 'remote-command-failed')
+        super().__init__(self.category)
+
+
 def remote(*args, body='', denied=False):
     env = os.environ
     user = 'team5-recovery' if configmap_recovery.RESTRICTED.get() else env['ARGO_SSH_USER']
@@ -56,8 +64,8 @@ def remote(*args, body='', denied=False):
     if denied:
         need(res.returncode and 'team5-release-in-progress/' + denied in res.stderr,
              'admission not enforced for ' + denied)
-    else:
-        need(not res.returncode, 'remote command failed: ' + ' '.join(args[:3]))
+    elif res.returncode:
+        raise RemoteFailure(res)
     return res.stdout
 
 
@@ -118,6 +126,8 @@ def deployment_images(name, app, spec, expected, desired):
     images = {c['name']: c['image'] for c in containers(spec['template']['spec'])}
     need(all(DIGEST.search(img) for img in images.values()), 'missing immutable image')
     # The companion recovery watcher has its own container and image contract.
+    if name == 'redis-recovery-watcher' and app == 'redis-consumer' and desired is not None:
+        desired = {'watcher': desired['redis-consumer']}
     policy = CONTAINER_POLICY.get(app) if name != 'redis-recovery-watcher' else None
     if policy:
         policy_images(app, images, expected, desired)
