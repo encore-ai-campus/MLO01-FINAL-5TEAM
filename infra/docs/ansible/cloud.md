@@ -1,6 +1,46 @@
 # #432 AWS 서버 구축, 프론트 진입 경로와 서버 모니터링
 
-[VM 배포](onprem.md)는 기존 명령을 유지한다. 아래는 #430의 cloud 환경 전용이다. 신규 환경은 1절의 기반 구축 → 5.1절의 PostgreSQL 앱 DB 준비 → 5.2절의 Secret 생성 순으로 진행한다. 그 뒤 4절의 모니터링을 설치하고 앱별 선행 조건을 확인한다. 2절의 프론트는 DB 마이그레이션과 백엔드 배포 후 실행한다.
+[VM 배포](onprem.md)와 [하이브리드](hybrid.md)는 기존 명령을 유지한다. 신규 AWS 환경에서는 아래 두 단계를 사용한다. 1절 이후의 개별 명령은 특정 작업을 따로 실행하거나 점검할 때 사용한다. 통합 실행에 성공한 작업을 다시 실행할 필요는 없다.
+
+## 신규 클라우드 통합 실행
+
+### 1차 서버 구축과 OIDC 공개키 게시
+
+관리 Linux/WSL에서 1절의 SSH·도구와 1.2절의 AWS CLI 권한을 준비한다. `INV`에는 이번 #430 구축에서 생성한 전체 11대 인벤토리, `OIDC`에는 전용 OIDC 출력 JSON의 절대 경로를 지정한다. `BASE_VAULT`는 Git 외부에 암호화해 둔 Ansible Vault 파일이다. `onprem_db_admin_password`, `onprem_db_replication_password`, `redis_password`에 이번 클라우드용 값을 사용한다.
+
+~~~bash
+cd infra/srcs/ansible
+export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+bootstrap=(ansible-playbook -i "${INV:?}" playbooks/cloud-bootstrap.yml
+           -e "cloud_oidc_file=${OIDC:?}" -e "@${BASE_VAULT:?}" --ask-vault-pass)
+"${bootstrap[@]}" --tags contract &&
+"${bootstrap[@]}"
+~~~
+
+[cloud-bootstrap.yml](../../srcs/ansible/playbooks/cloud-bootstrap.yml)은 `cloud.yml`로 서버·Kubernetes를 구축한 뒤 현재 클러스터의 Discovery와 JWKS를 게시하고 공개 경로를 확인한다. 게시만 재시도할 때는 1.2절을 사용한다. 공개키 회수는 별도 작업이다.
+
+### Terraform에서 IAM 연결
+
+#430에서 `bash infra.sh verify-oidc`로 발급자를 확인한 뒤 `bash infra.sh setup --identity`로 IAM을 구성하거나 기존 연동을 확인한다. Ansible은 Terraform을 실행하지 않는다. 같은 환경의 IAM 출력 JSON과 `ebs-csi-controller`를 포함해 새로 렌더링한 디렉터리를 받아 각각 `IDENTITY`와 `RENDER`에 지정한다.
+
+### 2차 서비스 기반 설정
+
+같은 작업 경로에서 5.1~5.2절의 `cloud_db_passwords`와 `cloud_app_secrets`를 담은 암호화 파일을 `APP_VAULT`에 지정한다. 1차의 Redis 비밀번호를 그대로 사용한다. 아래 오프라인 검사에는 로컬 Helm과 1.4절의 차트 파일 절대 경로 `CHART`가 필요하다.
+
+~~~bash
+setup=(ansible-playbook -i "${INV:?}" playbooks/cloud-setup.yml
+       -e "cloud_oidc_file=${OIDC:?}" -e "cloud_identity_file=${IDENTITY:?}"
+       -e "cloud_identity_dir=${RENDER:?}" -e "cloud_ebs_chart=${CHART:?}"
+       -e "@${BASE_VAULT:?}" -e "@${APP_VAULT:?}" --ask-vault-pass)
+# 8.1절의 백업 활성화와 순차 재시작을 승인한 경우에만 다음 줄의 주석을 해제한다.
+# setup+=(-e '{"cloud_setup_backup":true}')
+"${setup[@]}" --tags contract &&
+"${setup[@]}"
+~~~
+
+[cloud-setup.yml](../../srcs/ansible/playbooks/cloud-setup.yml)은 IAM·ServiceAccount → 앱 DB·pgvector → Kafka 토픽 → Secret 9개 → EBS CSI → NFS·PV/PVC → 모니터링 순으로 진행한다. 모니터링은 `RENDER/prometheus-storage.yaml`을 사용한다. 백업을 선택하면 마지막에 기존 Patroni 배포 절차로 WAL 아카이빙과 pgBackRest를 활성화한다. 기본 실행은 백업 설정을 변경하지 않는다.
+
+두 단계 모두 전체 실행과 `--tags contract` 입력 검사만 지원한다. `--limit`, `--check`, 태그 생략으로 일부 작업만 실행하지 않는다. 실패 시 이미 완료한 작업은 유지된다. 개별 점검과 복원 훈련, 앱 DB 마이그레이션, GitOps 서비스 배포는 별도로 진행한다. 2절의 프론트와 Envoy는 백엔드 준비 후 배포한다.
 
 ## 1. 서버 준비
 
@@ -228,7 +268,7 @@ ansible-playbook "${DB[@]}" --tags verify
 
 신규·기존 클라우드 모두 5.1절을 먼저 실행한다. `rec_writer`는 [관계 적재](../../../ml/rec_model/load_postgres_relations.py) 중 버전 행을 잠그고 성공 또는 실패를 기록한다. 앱 DB 초기화는 `rec.recommendation_relation_version`의 `state`, `source_sha256`, `expected_rows`, `train_cutoff_at`에 필요한 UPDATE 권한을 보완한다.
 
-클라우드 [전용 플레이북](../../srcs/ansible/playbooks/cloud-app-config.yml)은 자동으로 실행되지 않는다. 앱과 모니터링 배포 전에 다음 입력을 준비한다. 값은 Git 외부의 암호화된 Vault에서 읽으며 플레이북이 비밀번호를 임의로 생성하거나 DB·Redis 계정 비밀번호를 변경하지 않는다.
+클라우드 [전용 플레이북](../../srcs/ansible/playbooks/cloud-app-config.yml)은 2차 통합 실행에 포함된다. 앱과 모니터링 배포 전에 다음 입력을 준비한다. 값은 Git 외부의 암호화된 Vault에서 읽으며 플레이북이 비밀번호를 임의로 생성하거나 DB·Redis 계정 비밀번호를 변경하지 않는다.
 
 - `cloud_db_passwords`는 5.1절의 매핑을 그대로 쓴다. 앱에 필요한 로그인 5개만 사용한다. `redis_password`는 1절에서 단일 Redis에 설정한 값과 같아야 한다.
 - `cloud_app_secrets` 매핑에는 아래 표의 세 번째 열에 있는 9개 키만 문자열로 지정한다. Docker Hub는 비공개 이미지를 읽을 수 있는 읽기 전용 사용자와 토큰을 사용한다. `recommendation_token`에는 공백 없는 출력 가능한 ASCII를 사용한다.
@@ -307,7 +347,7 @@ ansible-playbook -i "$INV" playbooks/cloud-pg-failback.yml -e '{"cloud_pg_failba
 
 ## 8. 네이티브 클라우드 pgBackRest 백업과 복원 검증
 
-PostgreSQL 3대에서 기존 Ansible 역할과 systemd 타이머를 사용한다. Jenkins, GitOps, Airflow, 하이브리드 경로에는 새 배포 작업이 없다. 이 절의 명령은 자동으로 실행되지 않는다.
+PostgreSQL 3대에서 기존 Ansible 역할과 systemd 타이머를 사용한다. Jenkins, GitOps, Airflow, 하이브리드 경로에는 새 배포 작업이 없다. 2차에서 백업을 선택한 경우 8.1절의 활성화를 반복하지 않는다. 8.2~8.3절은 항상 수동으로 실행한다.
 
 ### 8.1. 준비와 예약 백업
 

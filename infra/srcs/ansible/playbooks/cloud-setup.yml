@@ -1,0 +1,84 @@
+---
+# Phase 2 after #430 verify-oidc and setup --identity. No application deployment or restore.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Check the complete setup inputs before changing any services
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    # An untagged check also runs when --skip-tags always would remove inventory validation.
+    - name: Require the validated cluster for the full deployment
+      ansible.builtin.assert:
+        that:
+          - not ansible_skip_tags
+          - groups.haproxy | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+      run_once: true
+
+    - name: Require one operation and a single explicit backup choice across the cloud
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode and not ansible_limit | default('') and not ansible_skip_tags
+          - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract']
+          - cloud_oidc_action | default('probe') == 'probe'
+          - cloud_namespace | default('default') == 'default'
+          - cloud_setup_backup | default(false) is boolean
+          - cloud_setup_backup | default(false) == hostvars[groups.controlplane[0]].cloud_setup_backup | default(false)
+          - postgresql_backup_enabled is undefined
+        fail_msg: "Use the complete #430 cloud and cloud_setup_backup as a JSON boolean. Run individual plays for other operations."
+      tags: always
+
+    - name: Require the reviewed identity output, EBS controller and monitoring storage
+      ansible.builtin.assert:
+        that:
+          - cloud_identity_file is defined and cloud_identity_file is abs and cloud_identity_file is file
+          - cloud_identity_dir is defined and cloud_identity_dir is abs and cloud_identity_dir is directory
+          - "'ebs-csi-controller' in (lookup('ansible.builtin.file', cloud_identity_file) | from_json).service_accounts.value"
+          - storage is file
+          - (cloud_prometheus_storage_file | default(storage) | realpath) == storage | realpath
+        fail_msg: "Supply the matching #430 identity JSON and cloud render with EBS CSI and prometheus-storage.yaml."
+      vars:
+        storage: "{{ cloud_identity_dir }}/prometheus-storage.yaml"
+      when: inventory_hostname in groups.controlplane
+      tags: always
+
+    - name: Require the shared Vault inputs and optional database maintenance credentials
+      ansible.builtin.assert:
+        that:
+          - cloud_db_passwords is defined and cloud_db_passwords is mapping
+          - cloud_app_secrets is defined and cloud_app_secrets is mapping
+          - redis_password is defined and redis_password is string and redis_password | length > 0
+          - not (cloud_setup_backup | default(false)) or onprem_db_admin_password | default('') | length > 0
+          - not (cloud_setup_backup | default(false)) or onprem_db_replication_password | default('') | length > 0
+          - not (cloud_setup_backup | default(false)) or onprem_db_admin_password != onprem_db_replication_password
+      no_log: true
+      tags: always
+
+    - name: Check the optional S3 repository before applying any changes
+      ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: cloud-contract
+        public: false
+      vars:
+        postgresql_backup_enabled: true
+      when: inventory_hostname in groups.postgresql and cloud_setup_backup | default(false)
+      tags: always
+
+- ansible.builtin.import_playbook: cloud-identity.yml
+- ansible.builtin.import_playbook: cloud-postgresql-apps.yml
+- ansible.builtin.import_playbook: cloud-kafka-topics.yml
+- ansible.builtin.import_playbook: cloud-app-config.yml
+- ansible.builtin.import_playbook: cloud-ebs-csi.yml
+- ansible.builtin.import_playbook: cloud-storage.yml
+- ansible.builtin.import_playbook: cloud-monitoring.yml
+  vars:
+    cloud_prometheus_storage_file: "{{ cloud_identity_dir }}/prometheus-storage.yaml"
+
+# Use the same Patroni rollout as cloud-postgresql-backup.yml without the interactive
+# onprem.yml wrapper. Ansible processes vars_prompt even on a skipped play.
+- ansible.builtin.import_playbook: postgresql/postgresql.yml
+  vars:
+    postgresql_backup_enabled: true
+    postgresql_superuser_password: "{{ onprem_db_admin_password }}"
+    postgresql_replication_password: "{{ onprem_db_replication_password }}"
+  when: cloud_setup_backup | default(false)

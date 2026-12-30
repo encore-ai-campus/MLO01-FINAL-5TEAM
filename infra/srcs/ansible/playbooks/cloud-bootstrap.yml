@@ -1,0 +1,50 @@
+---
+# Phase 1 of a new #430 cloud. The standalone cloud.yml still never publishes keys.
+- name: Restrict bootstrap to a complete native cloud and publication of its own issuer
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Reject partial provisioning, backup activation and any other OIDC action
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode and not ansible_limit | default('') and not ansible_skip_tags
+          - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract']
+          - inventory_hostname in groups.get('cloud', [])
+          - cloud_oidc_action | default('publish') == 'publish'
+          - cloud_setup_backup | default(false) is false
+          - not (postgresql_backup_enabled | default(false) | bool)
+        fail_msg: "Use the full #430 cloud inventory. Use cloud-oidc.yml for other issuer operations."
+      tags: always
+
+- ansible.builtin.import_playbook: cloud.yml
+  # The shared Kafka, Redis and Kubernetes plays normally gather facts over SSH.
+  when: "'contract' not in ansible_run_tags and not ansible_skip_tags"
+
+- name: Stop before publication if a host failed during the shared installation
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require all cloud hosts to have completed provisioning
+      ansible.builtin.assert:
+        that:
+          - not ansible_skip_tags
+          - ansible_play_hosts | sort == groups.cloud | sort
+      run_once: true
+
+- ansible.builtin.import_playbook: cloud-oidc.yml
+  vars:
+    cloud_oidc_action: publish
+  when: not ansible_skip_tags and cloud_oidc_action == 'publish'
+
+- name: Hand the verified issuer back to Terraform
+  hosts: controlplane
+  gather_facts: false
+  tasks:
+    - name: Report the next steps without running Terraform
+      ansible.builtin.assert:
+        that: cloud_oidc_publication.stdout in ['ok', 'changed']
+        success_msg: >-
+          Run #430 verify-oidc and setup --identity. Pass the matching identity output
+          and reviewed render directory to cloud-setup.yml.
