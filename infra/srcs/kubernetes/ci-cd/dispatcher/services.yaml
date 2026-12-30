@@ -106,7 +106,11 @@ pipelines:
   redis-consumer:
     exclude: [libs/ruff.toml]
     image: data06
-    targets: [redis-consumer, replay]
+    targets: [redis-consumer, replay, live-decision]
+    target_sources:
+      live-decision: [data-pipeline/data06/live_decision.py, data-pipeline/data06/live_recovery.py]
+      redis-consumer: [data-pipeline/data06/redis_kafka.py, data-pipeline/data06/redis_recovery_ready.py]
+      replay: [data-pipeline/reco/replay*.py, data-pipeline/reco/kafka_replay.py, data-pipeline/scripts/start*.sh]
     # Collectors share the consumer image but do not yet have managed deployments.
     sources:
       - data-pipeline/data09/exploration_collector.py
@@ -123,7 +127,11 @@ pipelines:
     checks: [data-pipeline/tests/]
 
   spark:
-    exclude: [libs/ruff.toml]
+    # Kafka live decision runs only in consumer. Shared rules and Docker inputs still fan out.
+    exclude: &skip_live_consumer
+      - libs/ruff.toml
+      - data-pipeline/data06/live_decision.py
+      - data-pipeline/data06/live_recovery.py
     image: spark-stream
     targets: [spark, delta]
     # Legacy uses the dev file. GitOps requires a registered apps/feedback and a rendered Deployment.
@@ -147,7 +155,7 @@ pipelines:
     checks: [infra/srcs/kubernetes/overlays/spark-nov-full/prepare_patch.py]
 
   day-close:
-    exclude: [libs/ruff.toml]
+    exclude: *skip_live_consumer
     image: daily-batch
     targets: [day-close]
     shared: *data06

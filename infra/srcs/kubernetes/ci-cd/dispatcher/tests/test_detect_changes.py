@@ -256,6 +256,16 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["ci"], {"checks": ["airflow"], "builds": {},
                                         "validate_manifests": ["airflow"]})
 
+    def test_live_decision_consumer_only(self):
+        live = "data-pipeline/data06/live_decision.py"
+        recovery = "data-pipeline/data06/live_recovery.py"
+        for paths in ((live,), (recovery,), (live, recovery), (live, "data-pipeline/tests/test_live_recovery.py")):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.select(*paths)["ci"]["builds"], {"redis-consumer": "data06"})
+        for shared in ("spark_decision.py", "Dockerfile", "verify_image_runtime.py", "refined.py"):
+            builds = self.select(live, recovery, "data-pipeline/data06/" + shared)["ci"]["builds"]
+            self.assertTrue({"redis-consumer", "spark", "day-close"} <= set(builds), shared)
+
     def test_shared_features(self):
         result = self.select("libs/features/recommendation_interest.py")
         self.assertEqual(result["ci"]["checks"], ["backend", "day-close", "ml", "redis-consumer", "spark"])

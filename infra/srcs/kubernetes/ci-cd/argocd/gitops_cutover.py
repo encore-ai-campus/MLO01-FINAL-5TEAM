@@ -182,7 +182,7 @@ LIVE_APPS = {'frontend': 'django', 'backend': 'fastapi', 'cloudflared': 'cloudfl
              'airflow': 'scheduler', 'feedback-bronze-1216': 'feedback'}
 
 
-WORKER_APPS = {'cart-worker', 'conversion-request-worker', 'mlflow', 'redis-consumer', 'spark-nov-full', 'delta'}
+WORKER_APPS = {'cart-worker', 'conversion-request-worker', 'mlflow', 'live-decision', 'redis-consumer', 'spark-nov-full', 'delta'}
 CHECKED_APPS = set(LIVE_APPS) | WORKER_APPS | set(release.TEMPLATES)
 
 
@@ -858,6 +858,12 @@ def require_match(args, parser):
     live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
     rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
     issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    if not issues and args.action == 'enable' and args.app == 'live-decision':
+        import live_guard
+        if not args.worker_evidence:
+            raise ValueError('Supply live Kafka journal evidence')
+        proof = json.loads(args.worker_evidence.read_bytes(), object_pairs_hook=release.unique)
+        live_guard.activation(live['items'], proof, args.revision)
     if not issues and args.action == 'enable' and args.app in worker_drain.WORKERS:
         if not args.worker_evidence:
             raise ValueError('Supply --worker-evidence for worker activation')

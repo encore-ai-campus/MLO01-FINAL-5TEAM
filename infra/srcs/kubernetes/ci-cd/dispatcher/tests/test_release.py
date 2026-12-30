@@ -42,9 +42,18 @@ def application(name, sha=SHA):
     return app
 
 
+def persist_scope(case, candidate):
+    import pending_cd
+    root = Path(case.enterContext(tempfile.TemporaryDirectory()))
+    case.enterContext(patch.object(pending_cd, 'CI_ROOT', root))
+    pending_cd.success.update(root, 'ci', 1, pending_cd.success.published(candidate))
+    return root
+
+
 class ReleasePlan(unittest.TestCase):
     def test_gitops_plan_uses_only_main(self):
         candidate = dict(receipt(feedback=True), gitops_revision='b' * 40)
+        persist_scope(self, candidate)
         with patch.dict(os.environ, CD_GITOPS_ENABLED='true'), \
                 patch.object(release, 'application_file', side_effect=AssertionError('read dev registration')):
             plan = release.preview(release.build_plan(candidate, feedback=True,
@@ -109,7 +118,7 @@ class ReleasePlan(unittest.TestCase):
         plan = release.preview(release.build_plan(result, feedback=False))
         apps = plan['applications']
         self.assertEqual(len(result['images']), 11)
-        self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING - {'cloudflared'})
+        self.assertEqual({k for k, v in apps.items() if v['action'] == 'sync'}, set(release.ORDER) - release.PENDING - {'cloudflared', 'live-decision'})
         self.assertNotIn('feedback-bronze-1216', apps)
         self.assertEqual(apps['spark']['action'], 'hold-stream')
         self.assertEqual(apps['spark-nov-full']['action'], 'inactive-profile')

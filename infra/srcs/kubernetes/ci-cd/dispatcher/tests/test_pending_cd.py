@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_release import ARGO, SHA, receipt, release
+from test_release import ARGO, SHA, receipt, release, persist_scope
 from test_success import evidence
 import pending_cd as pending
 import gitops_main as main
@@ -64,6 +64,7 @@ class PendingCD(unittest.TestCase):
     def test_backend_only_first_release_preserves_other_receipts(self):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_BACKEND_ONLY_REVISION=SHA)
         candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         published = pending.success.published(candidate)
         self.assertEqual(pending.allowed_targets(), {'backend'})
         self.assertEqual(pending.intents(candidate), ({'api': {'backend'}}, set()))
@@ -95,6 +96,8 @@ class PendingCD(unittest.TestCase):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_STREAM_ENABLED='true',
                                   CD_GITOPS_IMAGE_APPS=','.join(sorted(apps)))
         candidate = dict(receipt(feedback=True, manifests=['cloudflared']), gitops_revision='b'*40)
+        candidate['images']['data06']['targets'].append('live-decision')
+        persist_scope(self, candidate)
         plan = release.build_plan(candidate, feedback=True, streams=True, profile='spark-nov-full')
         selected, excluded = main.deployment_policy.targets(plan)
         self.assertEqual(set(selected), apps | {'airflow-worker-release'})
@@ -114,6 +117,7 @@ class PendingCD(unittest.TestCase):
     def test_image_scope_restricts_shared_images_and_pending_approval(self):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_GITOPS_IMAGE_APPS='cart-worker,replay')
         candidate = dict(receipt('frontend', 'redis-consumer'), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         settings = pending.settings()
         self.assertEqual(pending.intents(candidate), ({'web': {'cart-worker'}, 'data06': {'replay'}}, set()))
         plan = release.build_plan(candidate, feedback=True, profile='spark-nov-full')
@@ -143,6 +147,7 @@ class PendingCD(unittest.TestCase):
     def test_cutover_filters_only_cd_not_publication_or_checks(self):
         pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
         candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         published = pending.success.published(candidate)
         self.assertIn('cart-worker', published)
         self.assertIn('airflow-worker-release', published)

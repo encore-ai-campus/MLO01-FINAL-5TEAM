@@ -269,7 +269,7 @@ Argo CD에는 전용 저장소를 읽을 수 있는 접근 권한을 별도로 �
 | GitOps 전환 후 | [앱 등록 파일](argocd/gitops-main.yaml)의 전용 저장소 `main` 아래 `apps/...` | 승인된 Git 변경을 Argo CD가 자동 동기화한다. `prune`, `selfHeal`, `allowEmpty`는 꺼 두고 `FailOnSharedResource=true`를 유지한다. 복구도 Git 이력에 남긴다. |
 
 직접 배포는 실행 가능한 앱 전체를 후보 적용 상태 진입과 잠금 전에 조회하고, 잠금 안에서 다시 검사한다.
-GitOps 모드는 등록 파일의 14개 앱을 검사하며 기존 앱 패치를 생성하지 않는다. 이미지와 설정 변경 모두
+GitOps 모드는 등록 파일의 15개 앱을 검사하며 기존 앱 패치를 생성하지 않는다. 이미지와 설정 변경 모두
 대상 앱의 원본·동기화 정책과 기준 커밋을 먼저 확인한다. 다른 방식으로 자동 전환하지 않는다.
 오프라인 단위 검사 프로세스만 Jenkins의 `CD_*`와 `REDEPLOY_SERVICE`를 상속하지 않는다.
 
@@ -294,7 +294,7 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
 ### Argo CD 전용 저장소 연결과 앱별 전환 (#379-10)
 
 [전환 도구](argocd/gitops_cutover.py)는 로컬 입력만 읽는다. 출력은 검토용이며 클러스터에 적용되지 않는다.
-[최종 등록 파일](argocd/gitops-main.yaml)을 통째로 적용하면 앱 14개의 자동 동기화가 동시에 켜질 수 있다.
+[최종 등록 파일](argocd/gitops-main.yaml)을 통째로 적용하면 앱 15개의 자동 동기화가 동시에 켜질 수 있다.
 전환 중에는 Jenkins 직접 배포·설정 반영과 GitOps main 변경을 중지한 상태에서 앱 하나씩 검토한다.
 실제 변경에는 운영 승인이 필요하다.
 
@@ -817,10 +817,36 @@ plan.json의 gitops_validation_files는 검증만 수행한 경로를 앱별로 
 gitops_manual_review는 별도 처리가 필요한 대상이다. 승인·잠금·대기 정책과
 GitOps 비활성 모드의 후보 생성 규칙은 유지한다.
 
+### 실시간 판정기 선택 배포 (#338)
+
+GitOps에서 하나의 `data06` 게시 결과를 아래 범위에만 기록한다. 여러 변경과 대기 후보는 대상의 합집합을 사용한다.
+
+| 변경 | data06 배포 후보 |
+|---|---|
+| live_decision.py, live_recovery.py | live-decision |
+| redis_kafka.py, redis_recovery_ready.py | redis-consumer 및 같은 앱의 복구 워커 |
+| reco/replay*.py, reco/kafka_replay.py, scripts/start*.sh | replay 템플릿 |
+| 나머지 공통 입력, 전체 재빌드 | 세 대상 모두 |
+
+다른 이미지의 빌드 규칙은 별도로 적용한다. 기존 dev 방식은 두 대상 일괄 검사를 유지한다.
+CD는 읽기 전용 CI 성공 기록의 커밋·이미지·digest·빌드 번호와 전체 scope를 확인한 뒤 승인 범위를 좁힌다.
+scope가 없는 이전 data06 후보는 현재 CI에서 재생성해야 한다. 부분 성공 시 검증된 서비스의 CD 기록만 갱신한다.
+
+기존 GitOps 14개 앱 구성도 검사할 수 있다. 판정기를 전환할 때는 소유권 목록과 apps/live-decision의
+Kustomize 진입점, deployment.yaml의 단일 live-decision 컨테이너, Recreate 전략, 고정 digest가 필요하다.
+기존 live-spark-decision은 복제본과 파드가 모두 0이어야 한다. 최초 enable에는 두 Deployment와 파드 목록,
+--worker-evidence에 revision, uid, report(live_probe.py 결과), CD_STREAM_RUN_ID가 필요하다.
+SSH 제한기의 새 조회·파드 검사 허용 여부와 제어 파일 검토 해시를 확인한 뒤 CI와 CD 양쪽에서
+CD_GITOPS_IMAGE_APPS에 명시적으로 추가한다. CD_STREAM_ENABLED, 복구 호환 커밋 쌍, 승인과 잠금은 계속 적용한다.
+
+판정기는 상태 토픽의 커밋된 contract와 cursor만 읽는다. 소비자 그룹에 참여하거나 오프셋을 커밋하지 않는다.
+입력 지연이나 재생 중에는 대기한다. 상태 누락·중복 소유·실행 ID 불일치 시 배포를 차단한다.
+배포 후 처리 위치가 달라졌거나 확인할 수 없으면 자동 복구를 중단하고 수동 확인한다. Kafka 데이터는 되감지 않는다.
+
 ### Argo CD 자체 설정 검토 (#379-2)
 
 저장소 루트에서 `python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py preflight --gitops-root <GitOps 체크아웃>`을 실행한다.
-로컬 검사에서는 앱 14개의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
+로컬 검사에서는 15개 앱 정의와 GitOps에 등록된 앱의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
 실제 CI는 추가로 원격 주소와 origin/main 커밋 일치, 작업 폴더 청결 여부를 검사한다. 로컬 검사만으로 클러스터의 동기화 상태를 확인할 수 없다.
 
 GitOps 모드의 CI는 매번 위 네 파일의 경로와 SHA-256, 이번에 바뀐 경로를

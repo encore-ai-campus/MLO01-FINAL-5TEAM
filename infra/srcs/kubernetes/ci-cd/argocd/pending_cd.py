@@ -189,6 +189,25 @@ def request_rebuild(path, out, record, head, now):
     return 4
 
 
+def published_scope(commit, entry, registered):
+    """A subset is valid only when CI independently recorded that exact publication."""
+    names = entry['targets']
+    if (not isinstance(names, list) or not names or not set(names) <= set(registered)
+            or len(set(names)) != len(names)):
+        raise ValueError('Invalid data06 scope')
+    services = success.read(CI_ROOT / 'success.json', 'ci')['services']
+    expected = success.receipt(commit, entry['image'], 'data06')
+    builds = set()
+    for name in names:
+        receipt = services.get(name, {})
+        if receipt.get('scope') != sorted(names) or any(receipt.get(k) != v for k, v in expected.items()):
+            raise ValueError('Unverified data06 publication scope')
+        builds.add(receipt['build'])
+    if len(builds) != 1:
+        raise ValueError('Mixed data06 publications')
+    return names
+
+
 def collect_missing(root, out, now):
     if not all(os.getenv(flag) == 'true' for flag in ('CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED',
                'CD_RECHECK_ENABLED', 'CD_DISCORD_APPROVAL_ENABLED')):

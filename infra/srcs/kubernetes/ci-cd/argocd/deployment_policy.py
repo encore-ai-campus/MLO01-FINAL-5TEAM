@@ -17,6 +17,7 @@ class Rule:
 WEB = Rule('rolling', ('rolling_safe', 'two_ready', 'config_env_clear'), ('surge_capacity',))
 STREAM = Rule('conditional', ('writer_topology_ok', 'matching_run', 'checkpoint_valid', 'quality_ok'),
               ('replay_idle', 'batches_committed', 'caught_up'))
+LIVE = Rule('conditional', ('journal_valid',), ('replay_idle', 'caught_up'))
 OPERATOR = Rule('suspended-only', ('approved', 'suspended'), ('replay_idle',))
 RULES = {
     'frontend': WEB,
@@ -24,6 +25,7 @@ RULES = {
     'cloudflared': Rule('manual', ('approved', 'tunnel_safe')),
     'cart-worker': Rule('drain', ('single_worker', 'redis_ok', 'drain_supported')),
     'conversion-request-worker': Rule('drain', ('single_worker', 'metrics_valid', 'drain_supported')),
+    'live-decision': LIVE,
     'redis-consumer': STREAM,
     'spark': STREAM,
     'spark-nov-full': STREAM,
@@ -59,7 +61,7 @@ def backend_revision():
 IMAGE_APPS = frozenset({
     'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'mlflow',
     'airflow', 'airflow-task-release', 'replay', 'day-close',
-    'redis-consumer', 'spark-nov-full', 'delta', 'feedback-bronze-1216',
+    'live-decision', 'redis-consumer', 'spark-nov-full', 'delta', 'feedback-bronze-1216',
 })
 
 
@@ -89,7 +91,7 @@ def gitops_targets(streams):
     apps = image_apps()
     return {name for name, rule in RULES.items()
             if APP.get(name, name) in apps and rule is not OPERATOR
-            and name != 'spark' and (streams or rule is not STREAM)}
+            and name != 'spark' and (streams or rule not in (STREAM, LIVE))}
 
 
 def require_cutover(plan, app, item):
@@ -132,7 +134,7 @@ def targets(plan):
         if app not in RULES or RULES[app] is OPERATOR or app == 'airflow-worker-release':
             raise ValueError('unexpected release target')
         require_cutover(plan, app, item)
-        stream = RULES[app] is STREAM
+        stream = RULES[app] in (STREAM, LIVE)
         if action != ('guarded' if stream else 'sync') or (stream and not item['images']):
             raise ValueError('invalid release action')
         selected[app] = RULES[app]

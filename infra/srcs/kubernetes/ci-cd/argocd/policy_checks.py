@@ -446,6 +446,9 @@ def observe(cd, plan, selected):
             facts.update(runtime)
         if rule is policy.WEB:
             facts.update(read(name, web, cd, name, revision))
+        elif rule is policy.LIVE:
+            import live_guard
+            facts.update(read(name, live_guard.snapshot, cd, probe))
         elif rule is policy.STREAM:
             facts.update(read(name, streaming, cd, name))
         elif name in ('cart-worker', 'conversion-request-worker'):

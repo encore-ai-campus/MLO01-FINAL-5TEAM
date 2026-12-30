@@ -624,7 +624,7 @@ class Cutover(unittest.TestCase):
                                     url=release.GITOPS_URL, project='default'))
 
     def test_staged_then_enabled_one_application_at_a_time(self):
-        self.assertEqual(len(self.targets), 14)
+        self.assertEqual(len(self.targets), 15)
         for name, target in self.targets.items():
             with self.subTest(name=name):
                 manual = cutover.operation('stage', target, {}, self.repo)

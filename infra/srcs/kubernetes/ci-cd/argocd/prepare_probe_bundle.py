@@ -12,7 +12,13 @@ FILES = """    if params[1:]==['files']:
         validate_pod(target[4:],app,c)
         return approved
 """
-PROBES = ('activity_probe.py', 'stream_probe.py', 'service_probe.py')
+LIVE = """    if app=='live-decision':
+        require(py=='python3' and params==['live-decision'] and c==app and target.startswith('pod/'))
+        approved=trusted('live_probe.py')
+        validate_pod(target[4:],app,c)
+        return approved
+"""
+PROBES = ('activity_probe.py', 'stream_probe.py', 'service_probe.py', 'live_probe.py')
 
 
 DEV = {
@@ -35,7 +41,7 @@ def render(original, *, bridge=False):
         if original.count(TRUST) != 1:
             raise ValueError('unexpected trusted probe check')
         original = original.replace(TRUST, BRIDGE + TRUST)
-    return original.replace(MARK, FILES + MARK)
+    return original.replace(MARK, FILES + LIVE + MARK)
 
 
 def reviewed_dev(directory):

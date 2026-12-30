@@ -29,6 +29,7 @@ WORKLOADS = {
     'cart-worker': [('cart-worker', ['cart-worker'])],
     'conversion-request-worker': [('conversion-request-worker', ['worker'])],
     'mlflow': [('mlflow', ['mlflow'])],
+    'live-decision': [('live-decision', ['live-decision'])],
     'redis-consumer': [('redis-consumer', ['redis-consumer']), ('redis-recovery-watcher', ['watcher'])],
     'spark': [('spark-decision', ['driver'])],
     'spark-nov-full': [('spark-decision', ['driver'])],
@@ -40,7 +41,7 @@ WORKLOADS = {
 APP = deployment_policy.APP
 # Never sync two Applications owning the same spark-decision Deployment.
 ORDER = ['mlflow', 'airflow-task-release', 'airflow', 'backend', 'conversion-request-worker',
-         'frontend', 'cloudflared', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'spark',
+         'frontend', 'cloudflared', 'cart-worker', 'day-close', 'replay', 'redis-consumer', 'live-decision', 'spark',
          'spark-nov-full', 'delta', 'feedback-bronze-1216']
 EXECUTOR = {'spark': (2, 'SPARK_IMAGE'), 'spark-nov-full': (0, 'SPARK_IMAGE'), 'delta': (2, 'DELTA_IMAGE')}
 
@@ -99,6 +100,13 @@ def validate_candidate(candidate, profile):
     return sha
 
 
+def data_targets(candidate, entry, registered):
+    if 'gitops_revision' not in candidate:
+        return [name for name in registered if name != 'live-decision']
+    import pending_cd
+    return pending_cd.published_scope(candidate['commit'], entry, registered)
+
+
 def select_images(candidate, roles, selected, feedback):
     sha = candidate['commit']
     for role, entry in candidate['images'].items():
@@ -111,6 +119,8 @@ def select_images(candidate, roles, selected, feedback):
         expected = f'{images.REPO}:{role}-sha-{sha[:length]}@sha256:'
         if not re.fullmatch(re.escape(expected) + '[a-f0-9]{64}', image):
             raise ValueError('unexpected registry, image role, commit or digest')
+        if role == 'data06':
+            targets = data_targets(candidate, entry, targets)
         if not isinstance(entry['targets'], list) or sorted(entry['targets']) != sorted(targets):
             raise ValueError('candidate targets differ from this checkout')
         for target in targets:
@@ -142,7 +152,7 @@ def application_actions(selected, profile, streams):
         if name not in selected:
             continue
         action = 'sync'
-        if name in PENDING:
+        if name in PENDING or name == 'live-decision':
             action = 'guarded' if streams and selected[name] else 'hold-stream'
         if name in ('spark', 'spark-nov-full') and name != profile:
             action = 'inactive-profile'

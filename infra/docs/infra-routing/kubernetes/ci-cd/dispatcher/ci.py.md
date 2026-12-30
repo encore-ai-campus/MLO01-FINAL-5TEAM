@@ -14,3 +14,5 @@
 <!-- routing-signature: def gitops_plan(plan, checkout, carry=...) -->
 <!-- routing-signature: def model_pair(tags, root=ROOT, *, apps=...) -->
 <!-- routing-signature: def task_release(result, frozen=...) -->
+
+15개 Application 정의를 검사한다. live-decision 이관 전에는 기존 14개 소유권 목록도 허용한다.
