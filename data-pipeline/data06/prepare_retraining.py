@@ -209,12 +209,13 @@ def read_history(source, run):
 
 def request_windows(schedules, role):
     bounds = {t: split_windows(s, t) for t, s in schedules.items()}
-    if role:
-        for window in bounds.values():
-            for key in list(window):
-                if (key == "evaluation") != (role == "evaluation"):
-                    del window[key]
-    return bounds
+    if role is None:
+        return bounds
+    keys = {"training": ("training", "validation"), "evaluation": ("evaluation",)}
+    return {
+        cutoff: {key: window[key] for key in keys[role]}
+        for cutoff, window in bounds.items()
+    }
 
 
 def split_requests(source, stage, run, schedules, role=None):
