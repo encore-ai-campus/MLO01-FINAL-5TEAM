@@ -437,6 +437,37 @@ class Release(unittest.TestCase):
             with patch.object(cd.os, 'environ', {}), self.assertRaises(RuntimeError):
                 cd.restore('delta', record, 'owner', self.root, 'b' * 40)
 
+    def test_payment_proof_required_for_replacement(self):
+        for name in ('frontend', 'cart-worker'):
+            for refs, result, valid in (({}, 'legacy-verified', True), ({name: 'new'}, 'legacy-verified', False),
+                                        ({name: 'new'}, 'verified', True), ({}, None, False)):
+                self.check_payment_proof(name, refs, result, valid)
+
+    def check_payment_proof(self, name, refs, result, valid):
+        facts = [{'payment_schema': result}]
+        with patch.object(cd, 'inspect_deploy', return_value=({}, facts, {})), patch.object(cd, 'audit'):
+            if valid:
+                cd.inspect_app(name, refs)
+            else:
+                with self.assertRaisesRegex(RuntimeError, 'payment schema'):
+                    cd.inspect_app(name, refs)
+
+    def test_payment_before_first_web_rollout(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        valid = (True, True, True)
+        for row in ((False, True, True), (True, False, False), (True, True, False)):
+            cursor.fetchone.side_effect = [row]
+            with self.assertRaisesRegex(ValueError, 'payment-writer'):
+                probe.legacy_payment_schema(connection)
+        cursor.fetchone.side_effect = [valid, (True, False, True)]
+        with self.assertRaisesRegex(ValueError, 'payment-grants'):
+            probe.legacy_payment_schema(connection)
+        cursor.fetchone.side_effect = [valid, valid]
+        probe.legacy_payment_schema(connection)
+        self.assertTrue(all(call.args[0].startswith('SELECT') for call in cursor.execute.call_args_list))
+
     def test_bad_http_and_fallback(self):
         with patch.object(probe, 'request', side_effect=['<html>Error</html>']), self.assertRaises(ValueError):
             probe.frontend()

@@ -959,7 +959,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--permille", type=int, default=DEFAULT_PERMILLE)
     parser.add_argument("--api-url", default="http://127.0.0.1:8000/internal/recommendations")
     parser.add_argument("--token-file", type=Path, default=Path("/run/secrets/recommendation_token"))
-    parser.add_argument("--output-jsonl", type=Path, required=True)
+    outputs = parser.add_mutually_exclusive_group(required=True)
+    outputs.add_argument("--output-jsonl", type=Path)
+    outputs.add_argument("--retraining-root", type=Path, help="Shared PVC retraining directory")
     parser.add_argument("--summary-output", type=Path)
     parser.add_argument("--output-topic")
     parser.add_argument("--kafka-bootstrap")
@@ -975,8 +977,27 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def generator_args(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.retraining_root is None:
+        return args
+    root = args.retraining_root
+    if (args.summary_output is not None or not re.fullmatch("[a-z0-9-]{1,63}", args.run_id)
+            or not root.is_absolute() or not root.is_dir()):
+        parser.error("Require an existing shared root, safe run ID and managed summary path")
+    directory = root / "requests" / args.run_id
+    if directory.resolve() != directory:
+        parser.error("Redirected replay output")
+    # Creating the run directory exclusively prevents a restart truncating captured data.
+    directory.mkdir(parents=True, exist_ok=False)
+    args.output_jsonl = directory / "responses.jsonl"
+    args.summary_output = directory / "summary.json"
+    return args
+
+
 def main() -> int:
-    args = build_parser().parse_args()
+    args = generator_args()
     return asyncio.run(run_cli(args))
 
 

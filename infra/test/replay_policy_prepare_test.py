@@ -207,3 +207,160 @@ spec:
             self.assertEqual(check['image'], image)
             self.assertEqual(check['volumeMounts'], pod['containers'][0]['volumeMounts'])
             self.assertEqual(check['env'], [dict(name='RUN_ID', value='sample')])
+
+
+class ReplayLink(unittest.TestCase):
+    def setUp(self):
+        import release_lock
+        self.run = dict(RUN_ID='nov-new', DATA06_REPLAY_SPEED='10', ACTION_TOPIC='action',
+                        REFINED_TOPIC='refined', DATA06_DECISION_ID_RETENTION_SECONDS='1800',
+                        DATA06_STARTING_OFFSETS_JSON='{"action":{"0":0},"refined":{"0":21}}')
+        self.training = dict(ML_REQUIRE_CUTOFF_MANIFESTS='1', MLFLOW_EXPERIMENT_ID='1', REPLAY_RUN_ID='old')
+        self.objects = {'jobs': {'items': []}, 'pods': {'items': []},
+                        'redis-consumer': dict(metadata=dict(generation=2), spec=dict(replicas=0),
+                                               status=dict(observedGeneration=2))}
+        slots = dict.fromkeys(release_lock.SLOTS, 'reviewed')
+        for name, data in [('nov-new-run', self.run), (start.SHARED, dict(RUN_ID='old', EXTRA='keep')),
+                           (start.TRAINING, self.training), ('pipeline-config', dict(KAFKA_BOOTSTRAP_SERVERS='k:9092')),
+                           (release_lock.NAME, dict(slots, owner=release_lock.SCHEMA))]:
+            self.objects[name] = dict(metadata=dict(uid=name, resourceVersion='v1'), data=data)
+        base = dict(name='base', envFrom=[dict(configMapRef=dict(name=k)) for k in ('airflow-config', start.TRAINING)])
+        template = yaml.safe_dump(dict(spec=dict(containers=[base])))
+        self.objects['airflow-executor'] = dict(metadata={}, data={'pod_template_file.yaml': template})
+        self.objects['nov-new-run']['immutable'] = True
+        self.enterContext(patch.object(start.subprocess, 'check_output', side_effect=self.read))
+        self.writes = self.enterContext(patch.object(start.subprocess, 'run', side_effect=self.write))
+
+    def read(self, cmd):
+        name = cmd[cmd.index('get')+1]
+        if name not in ('jobs', 'pods'):
+            name = cmd[cmd.index('get')+2]
+        return json.dumps(self.objects[name])
+
+    def write(self, cmd, input, check):
+        self.assertTrue(check)
+        ops = json.loads(input)
+        if 'create' in cmd:
+            self.assertEqual(ops['kind'], 'ConfigMap')
+            key = ops['metadata']['name']
+            self.assertNotIn(key, self.objects)
+            self.objects[key] = ops
+            return
+        self.assertIn('patch', cmd)
+        obj = self.objects[cmd[cmd.index('patch')+2]]
+        self.assertEqual([op['op'] for op in ops[:2]], ['test', 'test'])
+        for op in ops:
+            _, section, key = op['path'].split('/')
+            if op['op'] == 'test':
+                self.assertEqual(obj[section][key], op['value'])
+            else:
+                self.assertEqual(section, 'data')
+                if op['op'] == 'remove':
+                    del obj['data'][key]
+                else:
+                    obj['data'][key] = op['value']
+
+    def sync(self):
+        start.sync_new(start.KUBE, 'nov-new', '10', 'reviewed')
+
+    def rollout(self):
+        dep = start.consumer_patch('nov-new')
+        dep['metadata']['generation'] = 3
+        dep['spec']['replicas'] = 3
+        dep['status'] = dict(observedGeneration=3, replicas=3, availableReplicas=3,
+                             readyReplicas=3, updatedReplicas=3)
+        env = dep['spec']['template']['spec']['containers'][0]['env']
+        env.append(dict(name='KAFKA_BOOTSTRAP_SERVERS', value='k:9092'))
+        self.objects['redis-consumer'] = dep
+        return dep
+
+    def verify(self):
+        start.verify_link(start.KUBE, 'nov-new', self.run, '10')
+
+    def test_new_sync_preserves_other_fields(self):
+        self.sync()
+        self.assertEqual(self.writes.call_count, 3)
+        self.assertEqual(self.objects[start.SHARED]['data']['EXTRA'], 'keep')
+        self.assertEqual(self.training, dict(ML_REQUIRE_CUTOFF_MANIFESTS='1', MLFLOW_EXPERIMENT_ID='1',
+                                             REPLAY_RUN_ID='nov-new', REPLAY_INTERVAL_HOURS='6',
+                                             REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z'))
+        with self.assertRaisesRegex(ValueError, 'Existing'):
+            self.sync()
+        self.assertEqual(self.writes.call_count, 3)
+        self.rollout()
+        self.verify()
+
+    def test_stale_or_partial_rollout(self):
+        self.sync()
+        dep = self.rollout()
+        with patch.dict(dep['status'], readyReplicas=2), self.assertRaises(ValueError):
+            self.verify()
+        with patch.dict(self.training, REPLAY_INTERVAL_HOURS='12'), self.assertRaises(ValueError):
+            self.verify()
+        entry = dep['spec']['template']['spec']['containers'][0]['env'][0]
+        entry['valueFrom']['configMapKeyRef']['name'] = 'nov-full-20261212-run'
+        with self.assertRaisesRegex(ValueError, 'mixed'):
+            self.verify()
+
+    def test_no_writes_during_activity_or_stale_lock(self):
+        with patch.dict(self.objects['redis-consumer']['spec'], replicas=3), self.assertRaises(ValueError):
+            self.sync()
+        pod = dict(status=dict(phase='Running'))
+        with patch.dict(self.objects['pods'], items=[pod]), self.assertRaises(ValueError):
+            self.sync()
+        with self.assertRaises(RuntimeError):
+            start.sync_new(start.KUBE, 'nov-new', '10', 'another')
+        self.writes.assert_not_called()
+
+    def test_history_blocks_reuse(self):
+        job = dict(metadata=dict(name='event-replay-nov-new'), spec=dict(template=dict(spec=dict(containers=[]))),
+                   status=dict(conditions=[dict(type='Complete', status='True')]))
+        self.objects['jobs']['items'].append(job)
+        with self.assertRaisesRegex(ValueError, 'Existing'):
+            self.sync()
+        self.writes.assert_not_called()
+
+    def test_invalid_fresh_inputs(self):
+        for k, v in [('DATA06_STARTING_OFFSETS_JSON', '{}'), ('REFINED_TOPIC', 'action'),
+                     ('RUN_ID', 'other'), ('DATA06_REPLAY_SPEED', '15')]:
+            with patch.dict(self.run, {k: v}), self.assertRaises(ValueError):
+                self.sync()
+        self.writes.assert_not_called()
+
+    def test_rejected_training_write_restores_shared_settings(self):
+        def fail(cmd, input, check):
+            if 'airflow-training' in cmd:
+                raise start.subprocess.CalledProcessError(1, cmd)
+            self.write(cmd, input, check)
+
+        self.writes.side_effect = fail
+        with self.assertRaises(start.subprocess.CalledProcessError):
+            self.sync()
+        self.assertEqual(self.objects[start.SHARED]['data'], dict(RUN_ID='old', EXTRA='keep'))
+        self.assertEqual(self.training['REPLAY_RUN_ID'], 'old')
+
+    def test_timeout_after_training_write_does_not_restore_only_redis(self):
+        def timeout(cmd, input, check):
+            self.write(cmd, input, check)
+            if 'airflow-training' in cmd:
+                raise start.subprocess.TimeoutExpired(cmd, 20)
+
+        self.writes.side_effect = timeout
+        with self.assertRaises(start.subprocess.TimeoutExpired):
+            self.sync()
+        self.assertEqual(self.objects[start.SHARED]['data']['RUN_ID'], 'nov-new')
+        self.assertEqual(self.training['REPLAY_RUN_ID'], 'nov-new')
+
+    def test_linked_start_requires_released_lock(self):
+        self.sync()
+        self.rollout()
+        job = dict(spec=dict(template=dict(spec=dict(containers=[dict(name='producer')]))))
+        with self.assertRaises(RuntimeError):
+            start.submit('nov-new', job, '10', linked=True)
+        import release_lock
+        fields = self.objects[release_lock.NAME]['data']
+        fields.update(dict.fromkeys(release_lock.PIPELINE, ''))
+        with patch.object(start.subprocess, 'run') as create:
+            start.submit('nov-new', job, '10', linked=True)
+            create.assert_called_once()
+            self.assertIn('nov-new', create.call_args.kwargs['input'].decode())

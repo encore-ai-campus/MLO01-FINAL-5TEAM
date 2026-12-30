@@ -131,6 +131,27 @@ class Isolation(TestCase):
 
 
 class ProbeTests(TestCase):
+    def test_feedback_root_is_pinned(self):
+        field = dict(name='DATA06_CHECKPOINT_ROOT', value=bundle.FEEDBACK_ROOT)
+        container = dict(name='feedback', env=[field])
+        obj = dict(spec=dict(template=dict(spec=dict(containers=[container]))))
+        get = Mock(return_value=obj)
+        env = dict(get=get, require=self.assertTrue, c='feedback', dep='feedback-bronze-1216')
+        code = 'def root(app):\n' + bundle.checkpoint_guard(bundle.OLD_ROOT) + '\n    return root'
+        exec(code, env)
+        root = env['root']
+        self.assertEqual(root(env['dep']), bundle.FEEDBACK_ROOT)
+        get.assert_called_once_with('deployment', env['dep'])
+        for fields in ([], [field, field], [dict(field, value='s3a://other')], [dict(field, valueFrom={})]):
+            container['env'] = fields
+            with self.assertRaises((AssertionError, ValueError)):
+                root(env['dep'])
+        get.return_value = dict(data=dict(DATA06_CHECKPOINT_ROOT='s3a://delta/'))
+        self.assertEqual(root('delta'), 's3a://delta')
+        get.assert_called_with('configmap', 'delta-storage')
+        with self.assertRaises(ValueError):
+            bundle.checkpoint_guard(bundle.OLD_ROOT * 2)
+
     def test_training_image_receipt_from_rollout(self):
         candidate = receipt('ml')
         plan = release.build_plan(candidate, feedback=False)

@@ -33,6 +33,17 @@ def wait_for_api():
 
 
 def main():
+    # Verify the published layer without opening live data or enabling the route.
+    from importlib import import_module
+    from importlib.util import find_spec
+    from chat_route import router
+
+    assert any(route.path == "/internal/chat" for route in router.routes)
+    for package in ("onnxruntime", "tokenizers", "jsonschema", "httpx", "data08.name_vectors"):
+        import_module(package)
+    for module in ("libs.llm.evidence_check", "libs.llm.wording",
+                   "resources323", "daily323", "session323", "shopping", "history323", "search323"):
+        assert find_spec(module) is not None, module
     wait_for_api()
     print("GET /metrics → 200")
 

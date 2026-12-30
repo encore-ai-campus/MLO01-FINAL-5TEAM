@@ -64,27 +64,14 @@ docker() {
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(trace[1:], ['builder prune --force --filter until=24h'])
 
-    def test_pressure_rechecks_before_continuing(self):
-        r, trace = self.probe(free='6 15 25')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(trace), 3)
-        self.assertEqual(trace[-1], 'builder prune --all --force')
-
-    def test_next_threshold(self):
-        r, trace = self.probe('next', free='10')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(trace), 1)
-        r, trace = self.probe('next', free='9 10')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(trace[1:], ['builder prune --all --force'])
-
-    def test_insufficient_after_cleanup(self):
-        for phase, free in [('start', '6 8 23'), ('next', '6 9')]:
+    def test_low_space_is_logged_only(self):
+        for phase, free in [('start', '23 22'), ('next', '9'), ('next', '0')]:
             with self.subTest(phase=phase):
                 r, trace = self.probe(phase, free=free)
-                self.assertIn('insufficient space', r.stderr)
-                self.assertNotEqual(r.returncode, 0)
-                self.assertEqual(trace[-1], 'builder prune --all --force')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(f"availableKiB={int(free.split()[-1]) * 1024**2}", r.stdout)
+                self.assertNotIn("requiredKiB", r.stdout)
+                self.assertEqual(trace[1:], ['builder prune --force --filter until=24h'] if phase == 'start' else [])
 
     def test_invalid_environment_never_prunes(self):
         for case in [dict(marker=False), dict(mount='/'), dict(capacity=38), dict(daemon='/other'),
@@ -95,10 +82,8 @@ docker() {
                 self.assertFalse(any('prune' in cmd for cmd in trace))
 
     def test_prune_errors_stop_build(self):
-        for phase in ['start', 'next']:
-            with self.subTest(phase=phase):
-                r, _ = self.probe(phase, failure='prune', free='5')
-                self.assertEqual(r.returncode, 7)
+        r, _ = self.probe(failure='prune', free='5')
+        self.assertEqual(r.returncode, 7)
 
     def test_batch_only_before_credentials_and_build(self):
         job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')

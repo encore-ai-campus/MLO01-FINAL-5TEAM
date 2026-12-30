@@ -20,6 +20,7 @@ import pending_cd
 import dag_bundle
 import pinned_inputs
 import policy_checks
+import live_guard
 import release
 import redis_handover
 import redis_transition
@@ -409,6 +410,8 @@ def revert_commit(repo, base, failed, *, subset=None):
 
 
 def verify_recovered_stream(cd, app, folder):
+    if app == live_guard.APP:
+        live_guard.recovery(cd, policy_checks.probe, folder)
     if app in release.PENDING:
         operator_cd.legacy_guard(cd, app)
         cd.stream_proof(app, folder)
@@ -449,6 +452,8 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
         require(identities[app] == identity, 'application replaced during release')
         if app in worker_drain.WORKERS:
             worker_drain.verify(cd, folder, app)
+        if app == live_guard.APP:
+            live_guard.recovery(cd, policy_checks.probe, folder)
         if app in release.PENDING:
             operator_cd.legacy_guard(cd, app)
             cd.stream_proof(app, folder)
@@ -513,7 +518,7 @@ def record_stream_baseline(folder, app, state, baselines):
     (folder / (app + '.baseline')).write_text(json.dumps(baselines[app]), encoding='utf8')
     if app != 'feedback-bronze-1216':
         for other, previous in baselines.items():
-            if other not in (app, 'feedback-bronze-1216'):
+            if other not in (app, 'feedback-bronze-1216', live_guard.APP):
                 stream_guard.same_input(previous, baselines[app])
 
 
@@ -525,6 +530,9 @@ def check_release_window(cd, folder, apps, plan, baseline):
         worker_drain.wait(cd, folder, app)
     for app, item in apps.items():
         require(check_app(cd, app, base) == identities[app], 'application changed before release')
+        if app == live_guard.APP:
+            baselines[app] = live_guard.verify(cd, policy_checks.probe)
+            (folder / (app + '.baseline')).write_text(json.dumps(baselines[app]), encoding='utf8')
         if app in release.PENDING:
             state = stream(cd, app, base, item['images'][app])
             record_stream_baseline(folder, app, state, baselines)
@@ -577,6 +585,8 @@ def verified_states(cd, repo, apps, revision, baseline):
                     'unplanned backend model change')
         if app in release.PENDING:
             stream(cd, app, revision, item['images'][app], baselines.get(app))
+        if app == live_guard.APP:
+            live_guard.verify(cd, policy_checks.probe, baselines[app])
         yield app, state
 
 
@@ -600,6 +610,13 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     return promote(cd, Promotion(folder, repo, token, apps, plan, revision), config_guard=config_guard)
 
 
+def before_publish(cd, apps, prior, baseline):
+    for app in apps:
+        configmap_guard.before_change(cd, app, prior[app])
+    if live_guard.APP in apps:
+        live_guard.verify(cd, policy_checks.probe, baseline.streams[live_guard.APP])
+
+
 def promote(cd, context, *, config_guard=None, approved=None):
     folder, repo, token, apps, plan, revision = context
     base = plan['gitops_revision']
@@ -609,7 +626,7 @@ def promote(cd, context, *, config_guard=None, approved=None):
     baseline = capture_baseline(cd, repo, apps, base, workers)
     prior = baseline.prior
     ml = None
-    if revision != base:
+    if revision != base or live_guard.APP in apps:
         check_release_window(cd, folder, apps, plan, baseline)
     jobs = external_refs.JobTarget(day_image=apps.get('day-close', {}).get('images', {}).get('day-close'),
                                    templates_only=not config_guard and idle_templates(cd, apps, plan))
@@ -627,8 +644,7 @@ def promote(cd, context, *, config_guard=None, approved=None):
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
         raise policy_checks.Deferred('GitOps main advanced; recheck required')
     if revision != base:
-        for app in apps:
-            configmap_guard.before_change(cd, app, prior[app])
+        before_publish(cd, apps, prior, baseline)
         ml = begin_gate(cd, folder, repo, apps)
         for app in apps:
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])

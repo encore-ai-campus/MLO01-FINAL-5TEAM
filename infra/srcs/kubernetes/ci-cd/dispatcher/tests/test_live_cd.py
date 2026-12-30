@@ -1,0 +1,203 @@
+"""Offline shared-image scope and Kafka journal tests."""
+import os
+import unittest
+from unittest.mock import patch
+
+from test_release import SHA, detect_changes, receipt, release, persist_scope
+import gitops_main
+import live_guard
+import pending_cd
+import success
+
+LIVE = 'live-decision'
+REDIS = 'redis-consumer'
+ALL = [REDIS, 'replay', LIVE]
+
+
+class LiveCD(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, CD_GITOPS_ENABLED='true', CD_STREAM_ENABLED='true',
+                                     CD_STREAM_RUN_ID='demo', CD_GITOPS_IMAGE_APPS=','.join(ALL)))
+        self.candidate = dict(receipt(REDIS), gitops_revision='b'*40)
+        self.entry = self.candidate['images']['data06']
+        self.entry['targets'] = [LIVE]
+
+    def scope(self, *files, carry=None, full=False):
+        apps = {'feedback-bronze-1216': 'apps/feedback'}
+        plan = detect_changes.plan(files, detect_changes.load_rules(), gitops_apps=apps, carry=carry, full=full)
+        return plan['cd_candidates']['images']['data06']
+
+    def test_retained_handoff(self):
+        ends = {'0': 5, '1': 13}
+        check = live_guard.handoff_args(ends)
+        self.assertEqual(check[:2], ['--check-handoff', '--retained-handoff'])
+        log = "LIVE_HANDOFF_CHECKED 18 state_changes 1\nLIVE_HANDOFF_VERIFIED {'1': 13, '0': 5}"
+        self.assertEqual(live_guard.handoff_args(ends, log), check[1:])
+        for invalid in ({}, {'1': 13}, {'0': -1}, {'0': True}, {'0': 0}):
+            with self.assertRaises(ValueError):
+                live_guard.handoff_args(invalid)
+        for bad in (log + '\nLIVE_COMMITTED 1', log.replace('13', '12'), log.replace('CHECKED', 'FAILED')):
+            with self.assertRaises(ValueError):
+                live_guard.handoff_args(ends, bad)
+
+    def test_scope(self):
+        live = 'data-pipeline/data06/live_decision.py'
+        redis = 'data-pipeline/data06/redis_kafka.py'
+        replay = 'data-pipeline/reco/kafka_replay.py'
+        self.assertEqual(self.scope(live), [LIVE])
+        self.assertEqual(self.scope(live.replace('decision', 'recovery')), [LIVE])
+        self.assertEqual(self.scope(redis), [REDIS])
+        self.assertEqual(self.scope(replay), ['replay'])
+        self.assertEqual(self.scope(live, redis), [REDIS, LIVE])
+        self.assertEqual(self.scope(live, replay), ['replay', LIVE])
+        self.assertEqual(self.scope(live, 'data-pipeline/data06/refined.py'), ALL)
+        self.assertEqual(self.scope(full=True), ALL)
+        carry = dict(images={'data06': [LIVE]}, manifests=[])
+        self.assertEqual(self.scope(carry=carry), [LIVE])
+        self.assertEqual(self.scope(redis, carry=carry), [REDIS, LIVE])
+
+    def plan(self, enabled=True):
+        return release.build_plan(self.candidate, feedback=True, streams=enabled, profile='spark-nov-full')
+
+    def test_promotion_and_receipts(self):
+        root = persist_scope(self, self.candidate)
+        plan = self.plan()
+        self.assertEqual(list(plan['applications']), [LIVE])
+        self.assertEqual(self.plan(False)['applications'][LIVE]['action'], 'hold-stream')
+        self.assertEqual(pending_cd.intents(self.candidate), ({'data06': {LIVE}}, set()))
+        self.assertEqual(success.undeployed(root, root / 'cd', SHA, set())['images'], {'data06': [LIVE]})
+        os.environ['CD_GITOPS_IMAGE_APPS'] = REDIS
+        self.assertEqual(self.plan()['applications'][LIVE]['action'], 'hold-cutover')
+        self.assertFalse(pending_cd.eligible(self.candidate))
+
+    def test_scope_tampering(self):
+        persist_scope(self, self.candidate)
+        for bad in ([], [LIVE, LIVE], [LIVE, REDIS], [REDIS], ['backend']):
+            self.entry['targets'] = bad
+            with self.assertRaises(ValueError):
+                self.plan()
+        self.entry['targets'] = [LIVE]
+        self.entry['image'] = self.entry['image'][:-1] + 'a'
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_reject_omission(self):
+        self.entry['targets'] = ALL
+        persist_scope(self, self.candidate)
+        self.entry['targets'] = [LIVE]
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_gitops_patch(self):
+        root = persist_scope(self, self.candidate).resolve()
+        directory = root / 'apps' / LIVE
+        directory.mkdir(parents=True)
+        (directory / 'kustomization.yaml').write_text('resources: [deployment.yaml]')
+        image = self.entry['image']
+        old = image[:-1] + 'b'
+        file = directory / 'deployment.yaml'
+        file.write_text('kind: Deployment\nmetadata: {name: live-decision}\nspec:\n  template:\n'
+                        '    spec:\n      containers:\n      - name: live-decision\n        image: ' + old)
+        self.assertEqual(gitops_main.update(root, self.plan()['applications']), ['apps/live-decision/deployment.yaml'])
+        self.assertIn(image, file.read_text())
+
+    def test_cursor_and_rollback(self):
+        report = dict(contract=['demo', *live_guard.TOPICS, 1, 60000, 'demo-kafka-judge'],
+                      broker='a'*64, run='demo', owner='10.0.0.1', journal='live-judge-demo',
+                      topic=live_guard.TOPICS[0], output=live_guard.TOPICS[1],
+                      bounds=[[0, 10]], cursor=[10, 100, {'0': 10}])
+        current = live_guard.cursor(report, report['owner'])
+        self.assertTrue(current['caught_up'])
+        for change in (dict(run='other'), dict(owner='other'), dict(bounds=[[0, 9]]), dict(bounds=[[11, 12]])):
+            with self.assertRaises(ValueError):
+                live_guard.cursor(dict(report, **change), report['owner'])
+        lag = live_guard.cursor(dict(report, bounds=[[0, 11]]), report['owner'])
+        self.assertFalse(lag['caught_up'])
+        with patch.object(live_guard, 'snapshot', return_value=current):
+            live_guard.verify(None, None, current)
+            with self.assertRaises(ValueError):
+                live_guard.verify(None, None, dict(current, cursor=[9, 100, {'0': 9}]))
+
+    def test_ready_single_writer_and_protected_jobs(self):
+        from unittest.mock import Mock
+        cd = Mock()
+        old = dict(spec=dict(replicas=0))
+        current = dict(spec=dict(replicas=1, strategy={'type': 'Recreate'}))
+        pod = dict(metadata=dict(name='live-abc', uid='001', labels={'app': LIVE}),
+                   spec=dict(containers=[dict(name=LIVE)]),
+                   status=dict(podIP='10.1.2.3', phase='Running', conditions=[dict(type='Ready', status='True')]))
+        report = dict(contract=['demo', *live_guard.TOPICS, 1, 60000, 'demo-kafka-judge'],
+                      broker='a'*64, run='demo', owner='10.1.2.3', journal='live-judge-demo',
+                      topic=live_guard.TOPICS[0], output=live_guard.TOPICS[1],
+                      bounds=[[0, 10]], cursor=[10, 100, {'0': 10}])
+        cd.get.side_effect = [dict(items=[]), old, dict(items=[]), current, dict(items=[pod])]
+        probe = Mock(return_value=report)
+        self.assertTrue(live_guard.verify(cd, probe)['caught_up'])
+        probe.assert_called_once_with(cd, LIVE, LIVE, LIVE, script='live_probe.py', pod='live-abc')
+        cd.get.side_effect = [dict(items=[]), dict(spec=dict(replicas=1))]
+        with self.assertRaises(ValueError):
+            live_guard.verify(cd, probe)
+        image = self.entry['image']
+        pod['spec']['containers'][0]['image'] = image
+        pod['status']['containerStatuses'] = [{'imageID': image}]
+        current['spec']['template'] = {'spec': pod['spec']}
+        items = [dict(old, kind='Deployment', metadata=dict(name='live-spark-decision')),
+                 dict(current, kind='Deployment', metadata=dict(name=LIVE)), dict(pod, kind='Pod')]
+        receipt = dict(run='demo', image=image, broker='a'*64, journal=report['journal'],
+                       redis_lag=0, spark_lag=0, spark_stopped=True, isolation='read_committed', redis_db=1, ingress_paused=True,
+                       checkpoint_preserved=True, spark_next={'0': 10},
+                       check_log="LIVE_HANDOFF_CHECKED 10 state_changes 20\nLIVE_HANDOFF_VERIFIED {'0': 10}")
+        proof = dict(report=report, uid='001', revision=SHA, handoff=receipt)
+        for key, value in [('spark_lag', 1), ('spark_stopped', False), ('redis_lag', 1), ('image', 'other'), ('run', 'other'), ('spark_next', {'0': 9}),
+                           ('isolation', 'read_uncommitted'), ('checkpoint_preserved', False),
+                           ('check_log', ''), ('ingress_paused', False), ('redis_db', 0)]:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                live_guard.activation(items, dict(proof, handoff=dict(receipt, **{key: value})), SHA)
+        live_guard.activation(items, proof, SHA)
+        for field in ('uid', 'revision'):
+            with self.assertRaises(ValueError):
+                live_guard.activation(items, dict(proof, **{field: 'other'}), SHA)
+        with patch.object(live_guard.job_guard, 'blocking', return_value=['job']):
+            cd.get.side_effect = [dict(items=[])]
+            with self.assertRaisesRegex(ValueError, 'Protected'):
+                live_guard.verify(cd, probe)
+
+    def test_read_only_journal(self):
+        from unittest.mock import Mock
+        import live_probe
+        kafka = Mock()
+        kafka.KafkaError._PARTITION_EOF = 2
+        end = Mock()
+        end.error.return_value.code.return_value = 2
+        end.offset.return_value = 4
+        row = Mock()
+        row.error.return_value = None
+        row.key.return_value = b'cursor'
+        row.value.return_value = b'[1,2,{"0":1}]'
+        client = Mock()
+        client.get_watermark_offsets.return_value = (0, 4)
+        client.poll.side_effect = [row, end]
+        rows = live_probe.journal_records(client, 'live-judge-demo', kafka)
+        self.assertEqual(rows[b'cursor'], [1, 2, {'0': 1}])
+        client.commit.assert_not_called()
+        client.subscribe.assert_not_called()
+        end.offset.return_value = 3
+        client.poll.side_effect = [end]
+        with self.assertRaises(ValueError):
+            live_probe.journal_records(client, 'live-judge-demo', kafka)
+
+    def test_partial_cd_retains_only_unapplied_targets(self):
+        self.entry['targets'] = ALL
+        root = persist_scope(self, self.candidate)
+        os.environ['CD_GITOPS_IMAGE_APPS'] = LIVE
+        plan = self.plan()
+        self.assertEqual(pending_cd.discord_approval.approval_fields(plan)[1], LIVE)
+        events = [dict(event='candidate', revision=SHA),
+                  dict(event='verified', app=LIVE, state={LIVE: {LIVE: self.entry['image']}})]
+        deployed = success.deployed(self.candidate, plan, events)
+        self.assertEqual(set(deployed), {LIVE})
+        (root / 'cd').mkdir()
+        success.update(root / 'cd', 'cd', 1, deployed)
+        missing = success.undeployed(root, root / 'cd', SHA, set())
+        self.assertEqual(missing['images'], {'data06': [REDIS, 'replay']})
+        self.assertEqual(self.scope(carry=missing), [REDIS, 'replay'])

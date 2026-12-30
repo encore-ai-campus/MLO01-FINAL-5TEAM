@@ -269,7 +269,7 @@ Argo CD에는 전용 저장소를 읽을 수 있는 접근 권한을 별도로 �
 | GitOps 전환 후 | [앱 등록 파일](argocd/gitops-main.yaml)의 전용 저장소 `main` 아래 `apps/...` | 승인된 Git 변경을 Argo CD가 자동 동기화한다. `prune`, `selfHeal`, `allowEmpty`는 꺼 두고 `FailOnSharedResource=true`를 유지한다. 복구도 Git 이력에 남긴다. |
 
 직접 배포는 실행 가능한 앱 전체를 후보 적용 상태 진입과 잠금 전에 조회하고, 잠금 안에서 다시 검사한다.
-GitOps 모드는 등록 파일의 14개 앱을 검사하며 기존 앱 패치를 생성하지 않는다. 이미지와 설정 변경 모두
+GitOps 모드는 등록 파일의 15개 앱을 검사하며 기존 앱 패치를 생성하지 않는다. 이미지와 설정 변경 모두
 대상 앱의 원본·동기화 정책과 기준 커밋을 먼저 확인한다. 다른 방식으로 자동 전환하지 않는다.
 오프라인 단위 검사 프로세스만 Jenkins의 `CD_*`와 `REDEPLOY_SERVICE`를 상속하지 않는다.
 
@@ -294,7 +294,7 @@ GitOps 전환 대상은 argocd/gitops-main.yaml과 전용 저장소의 migration
 ### Argo CD 전용 저장소 연결과 앱별 전환 (#379-10)
 
 [전환 도구](argocd/gitops_cutover.py)는 로컬 입력만 읽는다. 출력은 검토용이며 클러스터에 적용되지 않는다.
-[최종 등록 파일](argocd/gitops-main.yaml)을 통째로 적용하면 앱 14개의 자동 동기화가 동시에 켜질 수 있다.
+[최종 등록 파일](argocd/gitops-main.yaml)을 통째로 적용하면 앱 15개의 자동 동기화가 동시에 켜질 수 있다.
 전환 중에는 Jenkins 직접 배포·설정 반영과 GitOps main 변경을 중지한 상태에서 앱 하나씩 검토한다.
 실제 변경에는 운영 승인이 필요하다.
 
@@ -817,10 +817,36 @@ plan.json의 gitops_validation_files는 검증만 수행한 경로를 앱별로 
 gitops_manual_review는 별도 처리가 필요한 대상이다. 승인·잠금·대기 정책과
 GitOps 비활성 모드의 후보 생성 규칙은 유지한다.
 
+### 실시간 판정기 선택 배포 (#338)
+
+GitOps에서 하나의 `data06` 게시 결과를 아래 범위에만 기록한다. 여러 변경과 대기 후보는 대상의 합집합을 사용한다.
+
+| 변경 | data06 배포 후보 |
+|---|---|
+| live_decision.py, live_recovery.py | live-decision |
+| redis_kafka.py, redis_recovery_ready.py | redis-consumer 및 같은 앱의 복구 워커 |
+| reco/replay*.py, reco/kafka_replay.py, scripts/start*.sh | replay 템플릿 |
+| 나머지 공통 입력, 전체 재빌드 | 세 대상 모두 |
+
+다른 이미지의 빌드 규칙은 별도로 적용한다. 기존 dev 방식은 두 대상 일괄 검사를 유지한다.
+CD는 읽기 전용 CI 성공 기록의 커밋·이미지·digest·빌드 번호와 전체 scope를 확인한 뒤 승인 범위를 좁힌다.
+scope가 없는 이전 data06 후보는 현재 CI에서 재생성해야 한다. 부분 성공 시 검증된 서비스의 CD 기록만 갱신한다.
+
+기존 GitOps 14개 앱 구성도 검사할 수 있다. 판정기를 전환할 때는 소유권 목록과 apps/live-decision의
+Kustomize 진입점, deployment.yaml의 단일 live-decision 컨테이너, Recreate 전략, 고정 digest가 필요하다.
+기존 live-spark-decision은 복제본과 파드가 모두 0이어야 한다. 최초 enable에는 두 Deployment와 파드 목록,
+--worker-evidence에 revision, uid, report(live_probe.py 결과), CD_STREAM_RUN_ID가 필요하다.
+SSH 제한기의 새 조회·파드 검사 허용 여부와 제어 파일 검토 해시를 확인한 뒤 CI와 CD 양쪽에서
+CD_GITOPS_IMAGE_APPS에 명시적으로 추가한다. CD_STREAM_ENABLED, 복구 호환 커밋 쌍, 승인과 잠금은 계속 적용한다.
+
+판정기는 상태 토픽의 커밋된 contract와 cursor만 읽는다. 소비자 그룹에 참여하거나 오프셋을 커밋하지 않는다.
+입력 지연이나 재생 중에는 대기한다. 상태 누락·중복 소유·실행 ID 불일치 시 배포를 차단한다.
+배포 후 처리 위치가 달라졌거나 확인할 수 없으면 자동 복구를 중단하고 수동 확인한다. Kafka 데이터는 되감지 않는다.
+
 ### Argo CD 자체 설정 검토 (#379-2)
 
 저장소 루트에서 `python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py preflight --gitops-root <GitOps 체크아웃>`을 실행한다.
-로컬 검사에서는 앱 14개의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
+로컬 검사에서는 15개 앱 정의와 GitOps에 등록된 앱의 원본 주소, main 브랜치, 대상 네임스페이스, 동기화 정책, 소유권 목록과 Kustomize 진입 파일을 확인한다.
 실제 CI는 추가로 원격 주소와 origin/main 커밋 일치, 작업 폴더 청결 여부를 검사한다. 로컬 검사만으로 클러스터의 동기화 상태를 확인할 수 없다.
 
 GitOps 모드의 CI는 매번 위 네 파일의 경로와 SHA-256, 이번에 바뀐 경로를
@@ -888,6 +914,17 @@ Jenkins CD는 서비스별로 복구할 버전 조합을 사전에 확인한다.
   복구가 중단될 수 있다. 작업 상태나 실제 복구 결과를 승인 값만으로 보장하지 않는다.
 
 ## GitOps 서비스별 배포와 제한된 상태 조회
+
+일반 GitOps 배포는 최신 dev의 CI 후보에 포함된 대상으로 계획과 승인을 만든다.
+이전 대기 목록에만 있는 대상은 그대로 남긴다. Airflow DAG와 관련 이미지가
+함께 대기할 때는 같은 후보에서 확인한다. 배포와 복구 검증이 끝나면 실제로
+완료한 대상만 대기 목록에서 빼고, 남은 대상은 다음 재검사에서 확인한다.
+
+재검사는 CI 성공 기록에서 최신 dev와 같은 커밋, 이미지, 서비스가 확인된
+게시 결과를 재사용한다. 다른 커밋의 이미지나 확인할 수 없는 조합은 다시
+검증한다. 현재 후보와 계획, GitOps 기준 및 Discord 승인 검사는 그대로 적용한다.
+Jenkins에서 배포가 없거나 재검사로 넘긴 실행은 NOT_BUILT, 일부 대상만 완료한
+실행은 UNSTABLE로 표시한다.
 
 Discord 승인과 대기 티켓은 원래 계획 전체에 바인딩한다. 복수 앱의 일반 GitOps 이미지 배포에서만
 서비스별 정책, 잠금에 필요한 유휴 상태, Argo 기준 버전과 복구 호환성을 확인한다.
@@ -1268,3 +1305,10 @@ ci_pvc, cd_pvc, argo_sources, source_guard, restricted_ssh, recovery_rbac는 각
 앱 원본, 정책 적용, SSH 명령 제한, 복구 최소 권한을 점검해 최상위 불리언으로 기록한다.
 누락·불일치는 1, 입력 대조 성공은 0이다. 이 도구는 Jenkins나 클러스터를 조회하지 않는다.
 [병합 순서와 삭제 보류 사유](GITOPS-CUTOVER.md)를 함께 확인한다.
+
+## 실시간 판정 인계와 결제 스키마
+
+- Consumer 이미지에서 보존 구간 인계 모의 검사를 실행한다. 최초 인계는 GitOps apps/live-decision/README.md의 동결 절차를 따른다. 기존 판정기 정지와 경계 증빙 없이 자동 기동하지 않는다.
+- 웹 이미지의 store 마이그레이션 0010과 check_payment_schema 명령을 검사한다. CI와 CD 검사는 테이블을 생성하지 않는다. 교체 전에 승인된 새 이미지로 Django 쓰기 DB에서 showmigrations store와 migrate store 0010_test_payment_order --plan을 확인한다. 0009까지 적용됐고 계획이 해당 전진 작업 하나일 때만 별도 승인 후 한 번 적용한다. 최신 DB에 이전 번호로 migrate하지 않는다.
+- 같은 쓰기 연결에서 check_payment_schema로 이력, 테이블, 읽기·삽입·갱신 권한과 열을 확인한다. 기존 명령이 없는 구버전은 교체 전과 복구 시에만 읽기 전용 검사를 허용한다. 프론트와 장바구니 교체 후에는 새 명령의 성공 증빙이 필요하다. 앱 복구 시 테이블을 보존한다.
+- 실제 전환 전 SSH 제한기에서 사용하는 service_probe.py 및 live_probe.py 신뢰본과 검토 해시를 대조한다. 증빙이 없으면 배포하지 않는다.

@@ -3,6 +3,7 @@ set -eu
 suite=infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh
 # Local fixtures and loopback HTTP only. Kafka compatibility needs its own broker.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+PYTHONPATH=web/recommendation_api:web/preview323 python -B -m unittest test_daily323
 COMPAT_TEST_LOCAL=1 sh "$suite" test_common_online_features test_ranking_selection test_fallback_popularity \
     test_auth test_bundle_storage test_request_bundle test_paired_selection \
     test_compatibility.FallbackCompatibility test_compatibility.RecommendationCompatibility \

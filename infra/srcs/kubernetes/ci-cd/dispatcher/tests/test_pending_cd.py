@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_release import ARGO, SHA, receipt, release
+from test_release import ARGO, SHA, receipt, release, persist_scope
 from test_success import evidence
 import pending_cd as pending
 import gitops_main as main
@@ -30,6 +30,86 @@ class PendingCD(unittest.TestCase):
         self.enterContext(patch.dict(pending.os.environ, self.env, clear=True))
         self.local = self.enterContext(patch.object(pending, 'revision', return_value=SHA))
         self.remote = self.enterContext(patch.object(pending, 'dev', return_value=SHA))
+
+    def current_gitops_candidate(self):
+        pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
+        pending.os.environ['CD_GITOPS_IMAGE_APPS'] = 'frontend,backend'
+        older = dict(receipt('frontend'), gitops_revision='b'*40)
+        old = pending.make_record(json.dumps(older), 19, self.now)
+        old['approval'] = {'old': True}
+        pending.atomic_write(self.root / pending.PENDING, old)
+        head = 'c'*40
+        self.local.return_value = self.remote.return_value = head
+        incoming = dict(receipt('backend', sha=head), gitops_revision='b'*40)
+        self.plan = release.build_plan(incoming, feedback=True)
+        self.write(self.out, incoming)
+        return head, incoming
+
+    def test_latest_gitops_candidate_reaches_approval_without_unrelated_image(self):
+        head, incoming = self.current_gitops_candidate()
+        self.assertEqual(pending.register(self.root, self.out, self.now, 20), 0)
+        self.assertEqual(pending.prepare(self.root, self.out, self.now), 0)
+        ticket = pending.verify(self.out, self.now)
+        self.assertEqual(ticket['candidate'], incoming)
+        self.assertNotIn('approval', ticket)
+        self.assertEqual(set(ticket['required']['images']), {'web', 'api'})
+        self.remote.return_value = 'd'*40
+        with self.assertRaisesRegex(ValueError, 'current dev'):
+            pending.verify(self.out, self.now)
+        self.remote.return_value = head
+        self.assertTrue(pending.keep_remaining(ticket, self.plan))
+        self.assertEqual(ticket['required']['images'], {'web': ['frontend']})
+        self.assertEqual(ticket['state'], 'waiting')
+        self.assertTrue(ticket['rebuild_only'])
+
+    def test_gitops_partial_keeps_airflow_dag_and_image_together(self):
+        pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_GITOPS_IMAGE_APPS='airflow')
+        candidate = dict(receipt('ml'), gitops_revision='b'*40)
+        with patch.object(pending, 'allowed_targets', return_value={'airflow', 'airflow-worker-release'}):
+            record = pending.make_record(json.dumps(candidate), 19, self.now)
+            record['required'] = {'images': {'ml-train': ['airflow-worker-release']}, 'manifests': ['airflow']}
+            self.assertFalse(pending.candidate_ready(candidate, record))
+            self.assertFalse(pending.candidate_ready(dict(candidate, images={}, manifests=['airflow']), record))
+
+    def test_gitops_finish_with_no_deployment_clears_approval(self):
+        self.current_gitops_candidate()
+        self.assertEqual(pending.register(self.root, self.out, self.now, 20), 0)
+        self.assertEqual(pending.prepare(self.root, self.out, self.now), 0)
+        path = self.root / pending.PENDING
+        record = pending.read(path)
+        pending.atomic_write(path, dict(record, approval={'prior': True}))
+        pending.atomic_write(self.out / 'cd-success.json', pending.success.read(self.root/'success.json', 'cd'))
+        self.audit(self.out, 'nothing-to-deploy')
+        with patch.object(pending.success, 'deployed', return_value={}), patch.object(pending.success, 'dag_receipt', return_value=None):
+            self.assertEqual(pending.finish(self.root, self.out, self.now), 3)
+        saved = pending.read(path)
+        self.assertEqual(saved['required'], record['required'])
+        self.assertEqual(saved['state'], 'review')
+        self.assertNotIn('approval', saved)
+
+    def test_replan_preserves_uncovered_and_reuses_current_ledger_receipt(self):
+        head, _ = self.current_gitops_candidate()
+        self.assertEqual(pending.register(self.root, self.out, self.now, 20), 0)
+        pending.os.environ['CD_TUNNEL_WINDOW'] = 'changed'
+        timer = self.workspace('replan')
+        self.assertEqual(pending.take(self.root, timer, self.now+1), 0)
+        path = self.root / pending.PENDING
+        record = pending.read(path)
+        self.assertEqual(set(record['required']['images']), {'api', 'web'})
+        self.assertTrue(pending.keep_remaining(record, self.plan))
+        pending.atomic_write(path, record)
+        ci_root = self.workspace('ledger')
+        self.enterContext(patch.object(pending, 'CI_ROOT', ci_root))
+        web = receipt('frontend', sha=head)['images']['web']['image']
+        pending.success.update(ci_root, 'ci', 22, {'frontend': pending.success.receipt(head, web, 'web')})
+        retry = self.workspace('remaining')
+        self.assertEqual(pending.take(self.root, retry, self.now+2), 4)
+        payload = pending.read(retry / pending.REBUILD)
+        self.assertEqual(payload['images'], {'web': ['frontend']})
+        self.assertEqual(payload['published'], {'web': web})
+        again = self.workspace('dedup')
+        self.assertEqual(pending.take(self.root, again, self.now+3), 4)
+        self.assertFalse((again / pending.REBUILD).exists())
 
     def workspace(self, name):
         out = self.path / name
@@ -64,6 +144,7 @@ class PendingCD(unittest.TestCase):
     def test_backend_only_first_release_preserves_other_receipts(self):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_BACKEND_ONLY_REVISION=SHA)
         candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         published = pending.success.published(candidate)
         self.assertEqual(pending.allowed_targets(), {'backend'})
         self.assertEqual(pending.intents(candidate), ({'api': {'backend'}}, set()))
@@ -95,6 +176,8 @@ class PendingCD(unittest.TestCase):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_STREAM_ENABLED='true',
                                   CD_GITOPS_IMAGE_APPS=','.join(sorted(apps)))
         candidate = dict(receipt(feedback=True, manifests=['cloudflared']), gitops_revision='b'*40)
+        candidate['images']['data06']['targets'].append('live-decision')
+        persist_scope(self, candidate)
         plan = release.build_plan(candidate, feedback=True, streams=True, profile='spark-nov-full')
         selected, excluded = main.deployment_policy.targets(plan)
         self.assertEqual(set(selected), apps | {'airflow-worker-release'})
@@ -114,6 +197,7 @@ class PendingCD(unittest.TestCase):
     def test_image_scope_restricts_shared_images_and_pending_approval(self):
         pending.os.environ.update(CD_GITOPS_ENABLED='true', CD_GITOPS_IMAGE_APPS='cart-worker,replay')
         candidate = dict(receipt('frontend', 'redis-consumer'), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         settings = pending.settings()
         self.assertEqual(pending.intents(candidate), ({'web': {'cart-worker'}, 'data06': {'replay'}}, set()))
         plan = release.build_plan(candidate, feedback=True, profile='spark-nov-full')
@@ -143,6 +227,7 @@ class PendingCD(unittest.TestCase):
     def test_cutover_filters_only_cd_not_publication_or_checks(self):
         pending.os.environ['CD_GITOPS_ENABLED'] = 'true'
         candidate = dict(receipt(feedback=True), gitops_revision='b'*40)
+        persist_scope(self, candidate)
         published = pending.success.published(candidate)
         self.assertIn('cart-worker', published)
         self.assertIn('airflow-worker-release', published)

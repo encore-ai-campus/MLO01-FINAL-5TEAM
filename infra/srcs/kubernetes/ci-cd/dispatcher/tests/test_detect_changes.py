@@ -256,10 +256,30 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["ci"], {"checks": ["airflow"], "builds": {},
                                         "validate_manifests": ["airflow"]})
 
+    def test_live_decision_consumer_only(self):
+        live = "data-pipeline/data06/live_decision.py"
+        recovery = "data-pipeline/data06/live_recovery.py"
+        for paths in ((live,), (recovery,), (live, recovery), (live, "data-pipeline/tests/test_live_recovery.py")):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.select(*paths)["ci"]["builds"], {"redis-consumer": "data06"})
+        for shared in ("spark_decision.py", "Dockerfile", "verify_image_runtime.py", "refined.py"):
+            builds = self.select(live, recovery, "data-pipeline/data06/" + shared)["ci"]["builds"]
+            self.assertTrue({"redis-consumer", "spark", "day-close"} <= set(builds), shared)
+
     def test_shared_features(self):
         result = self.select("libs/features/recommendation_interest.py")
         self.assertEqual(result["ci"]["checks"], ["backend", "day-close", "ml", "redis-consumer", "spark"])
         self.assertEqual(set(result["ci"]["builds"]), {"day-close", "ml", "redis-consumer", "spark"})
+
+    def test_retraining_export_scope(self):
+        for name in ("prepare_retraining", "export_retraining", "collect_retraining", "retraining_boundary"):
+            result = self.select(f"data-pipeline/data06/{name}.py")
+            self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
+        for name in ("verify_retraining_export", "test_retraining_boundaries", "test_retraining_sources",
+                     "test_retraining_collection", "test_retraining_publisher"):
+            result = self.select(f"data-pipeline/tests/retraining/{name}.py")
+            self.assertIn("ml", result["ci"]["checks"])
+            self.assertFalse(result["ci"]["builds"])
 
     def test_data06_build_inputs(self):
         result = self.select("data-pipeline/data06/online_features/interest.py")

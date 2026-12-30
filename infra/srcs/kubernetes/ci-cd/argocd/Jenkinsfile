@@ -12,6 +12,7 @@ def requestPendingRebuild() {
             string(name: 'CD_CARRY_JSON', value: readFile('.ci-results/pending-rebuild.json'))
         ]
     }
+    currentBuild.result = 'NOT_BUILT'
     currentBuild.description = '배포 대기 · 최신 dev에서 다시 검증'
 }
 
@@ -79,6 +80,7 @@ pipeline {
                                     }
                                 }
                                 if (!available) {
+                                    currentBuild.result = 'NOT_BUILT'
                                     currentBuild.description = '재검사 대상 없음'
                                     return
                                 }
@@ -129,7 +131,8 @@ pipeline {
                                         return
                                     }
                                     if (result == 3) {
-                                        currentBuild.description = '재검사 대상 없음'
+                                        currentBuild.result = 'NOT_BUILT'
+                                        currentBuild.description = '배포 없음 · 예약 재검사 결과 확인'
                                         return
                                     }
                                     if (result != 0) {
@@ -146,6 +149,7 @@ pipeline {
                                         return
                                     }
                                     if (result == 3) {
+                                        currentBuild.result = 'NOT_BUILT'
                                         currentBuild.description = '저장된 배포 후보 유지 · 배포 상태 확인 필요'
                                         return
                                     }
@@ -184,6 +188,7 @@ pipeline {
                                         'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/ci.py check-controls')
                                     if (review == 3) {
                                         notifyRun = false
+                                        currentBuild.result = 'NOT_BUILT'
                                         currentBuild.description = '배포 대기 · Argo CD 설정 검토 필요'
                                         echo 'Review gitops-main.yaml, release-lock.yaml, recovery-access.yaml and gitops-source-guard.yaml before setting CD_ARGOCD_REVIEWED_SHA256.'
                                         return
@@ -285,7 +290,16 @@ pipeline {
                                     noticeStep = 'record'
                                     sh 'python3 -B infra/srcs/kubernetes/ci-cd/dispatcher/success.py cd'
                                     if (autoRecheck) {
-                                        sh 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py finish'
+                                        int finished = sh(returnStatus: true,
+                                            script: 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/pending_cd.py finish')
+                                        if (finished == 3) {
+                                            rolloutVerified = false
+                                            notifyRun = false
+                                            currentBuild.result = 'NOT_BUILT'
+                                            currentBuild.description = '배포 없음 · 처리된 대상 없음'
+                                        } else if (finished != 0) {
+                                            error('배포 성공 기록과 대기 후보를 확인하지 못했습니다.')
+                                        }
                                         if (fileExists('.ci-results/partial.json')) {
                                             archiveArtifacts artifacts: '.ci-results/partial.json', fingerprint: true
                                             unstable('일부 서비스만 배포 완료. 보류 대상은 partial.json 확인')

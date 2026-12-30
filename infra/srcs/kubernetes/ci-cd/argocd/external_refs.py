@@ -43,20 +43,27 @@ def pods(doc):
         yield doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
 
 
+def env_references(container, field, kind):
+    for env in container.get("env", []):
+        ref = env.get("valueFrom", {}).get(field + "KeyRef")
+        if ref is not None:
+            if kind == "secret" and ref["name"] == TOSS_SECRET_RESOURCE_NAME:
+                require(container.get("name") == "django" and env["name"] in TOSS_KEYS
+                        and env["name"] == ref["key"], "unexpected payment key binding")
+            yield kind, ref["name"], {ref["key"]}, ref.get("optional", False)
+    for env in container.get("envFrom", []):
+        ref = env.get(field + "Ref")
+        if ref is not None:
+            yield kind, ref["name"], set(), ref.get("optional", False)
+
+
 def references(pod):
     containers = pod["containers"] + pod.get("initContainers", [])
     for pull in pod.get("imagePullSecrets", []):
         yield "secret", pull["name"], {".dockerconfigjson"}, False
     for container in containers:
         for field, kind in (("configMap", "configmap"), ("secret", "secret")):
-            for env in container.get("env", []):
-                ref = env.get("valueFrom", {}).get(field + "KeyRef")
-                if ref is not None:
-                    yield kind, ref["name"], {ref["key"]}, ref.get("optional", False)
-            for env in container.get("envFrom", []):
-                ref = env.get(field + "Ref")
-                if ref is not None:
-                    yield kind, ref["name"], set(), ref.get("optional", False)
+            yield from env_references(container, field, kind)
     for volume in pod.get("volumes", []):
         paths = {m["subPath"] for c in containers for m in c.get("volumeMounts", [])
                  if m["name"] == volume["name"] and m.get("subPath")}
@@ -66,6 +73,7 @@ def references(pod):
                     continue
                 ref = source[field]
                 name = ref["secretName" if field == "secret" and source is volume else "name"]
+                require(field != "secret" or name != TOSS_SECRET_RESOURCE_NAME, "unexpected payment volume")
                 items = ref.get("items", [])
                 keys = {item["key"] for item in items} if items else paths
                 if not items and field == "configMap":
@@ -117,8 +125,51 @@ def effective_pods(doc, defer_publisher):
         yield pod
 
 
+TOSS_SECRET_RESOURCE_NAME = "frontend-toss-test"
+TOSS_KEYS = {"TOSS_CLIENT_KEY", "TOSS_SECRET_KEY"}
+
+
+def payment_mode(rendered):
+    """Resolve the exact rendered ConfigMap and reject misdirected payment keys."""
+    docs = rendered.get("frontend", [])
+    maps = {d["metadata"]["name"]: d.get("data", {}) for d in docs if d["kind"] == "ConfigMap"}
+    for doc in docs:
+        if doc["kind"] != "Deployment" or doc["metadata"]["name"] != "frontend":
+            continue
+        pod = doc["spec"]["template"]["spec"]
+        django, = [c for c in pod["containers"] if c["name"] == "django"]
+        entries = django.get("env", [])
+        env = {v["name"]: v for v in entries}
+        if not (TOSS_KEYS | {"TOSS_ENABLED"}).intersection(env):
+            return None  # Older rollback revision.
+        require(len(entries) == len(env), "duplicate payment environment")
+        ref = env.get("TOSS_ENABLED", {}).get("valueFrom", {}).get("configMapKeyRef", {})
+        name = ref.get("name")
+        require(name in maps and ref == {"name": name, "key": "TOSS_ENABLED"}, "wrong payment switch")
+        flag = maps[name].get("TOSS_ENABLED")
+        require(flag in ("0", "1"), "invalid payment switch")
+        for key in TOSS_KEYS:
+            expected = dict(name=key, valueFrom=dict(secretKeyRef=dict(name=TOSS_SECRET_RESOURCE_NAME, key=key, optional=True)))
+            require(env.get(key) == expected, "invalid payment Secret reference")
+        if flag == "1":
+            origin = env.get("DJANGO_PUBLIC_ORIGIN", {}).get("valueFrom", {}).get("configMapKeyRef", {})
+            require(origin == {"name": name, "key": "DJANGO_PUBLIC_ORIGIN"}
+                    and re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", maps[name].get("DJANGO_PUBLIC_ORIGIN", ""))
+                    and django.get("startupProbe", {}).get("exec", {}).get("command"), "missing payment safeguards")
+        return flag
+    return None
+
+
+def app_references(rendered, effective_jobs):
+    for app, docs in rendered.items():
+        for doc in docs:
+            for pod in effective_pods(doc, effective_jobs and app == "day-close"):
+                yield from ((app, ref) for ref in references(pod))
+
+
 def requirements(rendered, rules, *, effective_jobs=False):
     check_templates(rendered)
+    payment = payment_mode(rendered)
     secrets = yaml.safe_load((HERE.parent/"config/contracts.yaml").read_bytes())["secrets"]
     external = [n for group in rules["externalConfigMaps"].values() for n in group]
     owners = {n: app for app, group in rules["configMaps"].items() for n in group}
@@ -134,23 +185,27 @@ def requirements(rendered, rules, *, effective_jobs=False):
                 require(owners.get(logical) == app and name not in managed, "invalid ConfigMap owner")
                 managed[name] = set(doc.get("data", {})) | set(doc.get("binaryData", {}))
     needed = runtime_code.bindings(rendered, rules)
-    for app, docs in rendered.items():
-        for doc in docs:
-            for pod in effective_pods(doc, effective_jobs and app == "day-close"):
-                for kind, name, keys, optional in references(pod):
-                    require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)
-                            and all(re.fullmatch("[a-zA-Z0-9_.-]+", k) for k in keys), "invalid reference")
-                    if kind == "secret":
-                        require(name in secrets and keys <= set(secrets[name]), "unknown Secret or Secret key")
-                        keys = keys or set(secrets[name])
-                    elif name in managed:
-                        require(keys <= managed[name], "missing managed ConfigMap key: " + name)
-                        continue
-                    elif name in owners:
-                        require(owners[name] not in rendered, "missing managed ConfigMap: " + name)
-                    else:
-                        require(name in external, "unregistered ConfigMap: " + name)
-                    needed.setdefault((kind, name, optional), set()).update(keys)
+    for app, ref in app_references(rendered, effective_jobs):
+        kind, name, keys, optional = ref
+        require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)
+                and all(re.fullmatch("[a-zA-Z0-9_.-]+", k) for k in keys), "invalid reference")
+        if kind == "secret" and name == TOSS_SECRET_RESOURCE_NAME:
+            require(app == "frontend" and payment is not None and keys and optional,
+                    "unexpected payment Secret consumer")
+            if payment == "0":
+                continue
+            optional = False
+        if kind == "secret":
+            require(name in secrets and keys <= set(secrets[name]), "unknown Secret or Secret key")
+            keys = keys or set(secrets[name])
+        elif name in managed:
+            require(keys <= managed[name], "missing managed ConfigMap key: " + name)
+            continue
+        elif name in owners:
+            require(owners[name] not in rendered, "missing managed ConfigMap: " + name)
+        else:
+            require(name in external, "unregistered ConfigMap: " + name)
+        needed.setdefault((kind, name, optional), set()).update(keys)
     return needed
 
 
@@ -160,6 +215,8 @@ def verify(needed, lookup):
         if (kind, name) not in cache:
             cache[kind, name] = lookup(kind, name)
         actual = cache[kind, name]
+        if kind == "secret" and name == "frontend-env":
+            require(TOSS_KEYS.isdisjoint(actual or ()), "payment keys in shared frontend Secret")
         if kind == "secret" and name in ("airflow-metadata", "airflow-model-access"):
             require(not set(MATERIAL_KEYS).intersection(actual or ()), "Secret shadows airflow-training")
         if not actual or not keys <= actual:
@@ -252,6 +309,20 @@ def broker_set(value):
     return set(hosts)
 
 
+def linked_consumer(deployment, run_id):
+    template = deployment["spec"]["template"]
+    marker = template.get("metadata", {}).get("annotations", {}).get("team5.io/replay-run")
+    if marker is None:
+        return False
+    require(marker == run_id and bool(run_id), "stale consumer rollout")
+    consumer, = [c for c in template["spec"]["containers"] if c["name"] == "redis-consumer"]
+    for key in (*RUN_FIELDS, "DATA06_DECISION_ID_RETENTION_SECONDS", "DATA06_STARTING_OFFSETS_JSON"):
+        item, = [e for e in consumer["env"] if e["name"] == key]
+        ref = dict(configMapKeyRef=dict(name=RUN_MAPS[0], key=key))
+        require(item == dict(name=key, valueFrom=ref), "mixed replay references")
+    return True
+
+
 def consumer_brokers(deployment, maps):
     require(not deployment.get("metadata", {}).get("deletionTimestamp"), "consumer is being deleted")
     consumer, = [c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "redis-consumer"]
@@ -266,12 +337,17 @@ def consumer_brokers(deployment, maps):
     return entry["value"]
 
 
-def run_settings(maps, run_id, evidence):
+def run_settings(maps, run_id, evidence, *, shared_only=False):
     # Use the same run namespace as the fallback publication policy.
     require(isinstance(run_id, str) and re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", run_id)
             and run_id not in {"base", "current"} and evidence.get("replay_run_id") == run_id,
             "missing or stale Job evidence")
     run, active = [maps.get(name, {}) for name in RUN_MAPS]
+    if shared_only:
+        active = run
+        schedule = maps["airflow-training"]
+        require(schedule.get("REPLAY_FIRST_CUTOFF_UTC") == "2019-11-27T00:00:00Z"
+                and schedule.get("REPLAY_INTERVAL_HOURS") == "6", "unexpected rehearsal schedule")
     require(run.get("RUN_ID") == run_id and maps.get("airflow-training", {}).get("REPLAY_RUN_ID") == run_id
             and all(run.get(k) == active.get(k) and isinstance(run.get(k), str) for k in RUN_FIELDS),
             "replay settings differ")
@@ -313,6 +389,10 @@ def job_images(rendered, day_image=None):
 
 def job_dependencies(images, maps, evidence, run_id, brokers):
     run_settings(maps, run_id, evidence)
+    return checked_dependencies(images, maps, evidence, run_id, brokers)
+
+
+def checked_dependencies(images, maps, evidence, run_id, brokers):
     needed = {("secret", "team5-dockerhub", False): {".dockerconfigjson"}}
     if "replay" in images:
         value = maps.get("pipeline-config", {}).get(BROKERS)
@@ -323,12 +403,15 @@ def job_dependencies(images, maps, evidence, run_id, brokers):
     return needed
 
 
-def job_snapshot(rendered, maps, evidence, run_id, brokers):
+def job_snapshot(rendered, maps, evidence, run_id, consumer):
     """Offline cutover uses names of keys only. Never accept a Secret object."""
     require(isinstance(evidence, dict) and set(evidence) <= {"replay_run_id", "release_template", "spark_publisher", "workload_path",
             "online_redis_secret", "delta_state_phase", "configmaps", "secret_keys"}, "unexpected Job evidence")
     require(evidence.get("delta_state_phase") == "Bound", "delta-state not bound")
-    needed = job_dependencies(job_images(rendered), maps, evidence, run_id, brokers)
+    brokers = consumer_brokers(consumer, maps) if "replay" in rendered else None
+    linked = consumer is not None and linked_consumer(consumer, run_id)
+    run_settings(maps, run_id, evidence, shared_only=linked)
+    needed = checked_dependencies(job_images(rendered), maps, evidence, run_id, brokers)
 
     def lookup(kind, name):
         section = "secret_keys" if kind == "secret" else "configmaps"
@@ -365,13 +448,18 @@ def job_inputs(cd, rendered, needed, day_image, *, templates_only=False):
         return template_dependencies(cd, images, needed)
     run_id = os.environ.get("CD_STREAM_RUN_ID", "")
     evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
-    maps = {name: runtime_fields(cd, name, RUN_FIELDS) for name in RUN_MAPS}
-    maps["airflow-training"] = runtime_fields(cd, "airflow-training", ("REPLAY_RUN_ID",))
+    deployment = cd.get("deployment", "redis-consumer")
+    linked = linked_consumer(deployment, run_id)
+    sources = RUN_MAPS[:1] if linked else RUN_MAPS
+    maps = {name: runtime_fields(cd, name, RUN_FIELDS) for name in sources}
+    fields = ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS")
+    maps["airflow-training"] = runtime_fields(cd, "airflow-training", fields if linked else fields[:1])
     brokers = None
     if "replay" in jobs:
         maps["pipeline-config"] = runtime_fields(cd, "pipeline-config", (BROKERS,))
-        brokers = consumer_brokers(cd.get("deployment", "redis-consumer"), maps)
-    for key, keys in job_dependencies(images, maps, evidence, run_id, brokers).items():
+        brokers = consumer_brokers(deployment, maps)
+    run_settings(maps, run_id, evidence, shared_only=linked)
+    for key, keys in checked_dependencies(images, maps, evidence, run_id, brokers).items():
         needed.setdefault(key, set()).update(keys)
 
 

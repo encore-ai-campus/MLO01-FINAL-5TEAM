@@ -417,6 +417,13 @@ def airflow_runtime(cd):
     return facts
 
 
+def stream_observation(cd, name):
+    import live_guard
+    if name == live_guard.APP:
+        return live_guard.snapshot(cd, probe)
+    return streaming(cd, name)
+
+
 def observe(cd, plan, selected):
     # Only collect checks needed for this phase. Exceptions leave the required evidence missing.
     def read(name, fn, *args):
@@ -446,8 +453,8 @@ def observe(cd, plan, selected):
             facts.update(runtime)
         if rule is policy.WEB:
             facts.update(read(name, web, cd, name, revision))
-        elif rule is policy.STREAM:
-            facts.update(read(name, streaming, cd, name))
+        elif rule in (policy.LIVE, policy.STREAM):
+            facts.update(read(name, stream_observation, cd, name))
         elif name in ('cart-worker', 'conversion-request-worker'):
             facts.update(read(name, worker, cd, name))
         elif name == 'mlflow':

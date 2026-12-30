@@ -15,7 +15,7 @@ NGINX_INDEXES = {
 ROLES = {
     'frontend': 'web', 'cart-worker': 'web',
     'backend': 'api', 'conversion-request-worker': 'conversion-worker',
-    'redis-consumer': 'data06', 'event-replay': 'data06',
+    'redis-consumer': 'data06', 'event-replay': 'data06', 'live-decision': 'data06',
     'spark-decision': 'spark-stream', 'delta-loader': 'spark-stream',
     'feedback-bronze-1216': 'spark-stream',
     'day-close': 'daily-batch', 'airflow': 'airflow-control', 'mlflow': 'mlflow',
@@ -30,7 +30,7 @@ def validate_container_image(name, container, image, gitops):
         if image == 'seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8':
             return
         prefix = re.escape(REGISTRY + ':spark-decision-sha-') + r'[0-9a-f]{7}'
-    elif name in ('conversion-request-worker', 'feedback-bronze-1216'):
+    elif name in ('conversion-request-worker', 'feedback-bronze-1216') or (gitops and name == 'live-decision'):
         # Only the audited transition image may use a non-CI tag.
         if name == 'conversion-request-worker' and image == 'seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6':
             return

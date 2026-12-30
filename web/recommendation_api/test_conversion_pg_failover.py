@@ -279,16 +279,17 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         live.assert_awaited_once()
 
     async def test_published_marker_retries_without_republishing_feedback(self):
-        app, body = await self.application(), event_body()
+        # Warm one connection per marker attempt before the HTTP deadline.
+        # Replacing the two discarded sessions may take longer than the request.
+        app, body = await self.application(min_connections=3), event_body()
         original, states = psycopg.AsyncCursor.execute, []
-        attempts = 0
+        sessions = []
 
         async def marker_error(cursor, query, *args, **kwargs):
-            nonlocal attempts
             if query == predictions._PUBLISHED:
-                attempts += 1
+                sessions.append(cursor.connection)
             try:
-                if query == predictions._PUBLISHED and attempts <= 2:
+                if query == predictions._PUBLISHED and len(sessions) <= 2:
                     # The delivery transaction already holds a row lock here.
                     # Raise the server's read-only SQLSTATE at the marker write.
                     await original(cursor, "DO $$ BEGIN RAISE SQLSTATE '25006'; END $$")
@@ -300,7 +301,9 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(psycopg.AsyncCursor, "execute", marker_error):
             status, result = await http_post(app, "/internal/conversion-predictions", body)
         self.assertEqual(status, 200, result)
-        self.assertEqual(attempts, 3)
+        self.assertEqual(len(sessions), 3)
+        self.assertEqual(len({id(conn) for conn in sessions}), 3)
+        self.assertTrue(all(conn.closed for conn in sessions[:2]))
         self.assertEqual(states, ["25006", "25006"])
         self.assertEqual(app.state.publish_feedback.await_count, 1)
         stored = await self.rows(body)

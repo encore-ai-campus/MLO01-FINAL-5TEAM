@@ -126,7 +126,7 @@ def prepare(repo, base, head, *args, gitops_root=None, **options):
 
 
 GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
-APPLICATIONS = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'cloudflared',
+APPLICATIONS = {'live-decision', 'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'cloudflared',
                 'airflow', 'airflow-task-release', 'mlflow', 'redis-consumer', 'spark-nov-full',
                 'delta', 'feedback-bronze-1216', 'replay', 'day-close'}
 
@@ -139,7 +139,8 @@ def validate_cutover(checkout):
     apps = yaml.safe_load(mapping.read_bytes())['applications']
     paths = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
     expected = {name: 'apps/' + paths.get(name, name) for name in APPLICATIONS}
-    if apps != expected:
+    if apps != expected and (apps != {k: v for k, v in expected.items() if k != 'live-decision'}
+                             or (checkout / 'apps/live-decision').exists()):
         raise ValueError('GitOps source mapping differs from Argo CD')
     seen = set()
     for app in yaml.safe_load_all((ROOT / CONTROL_FILES[0]).read_bytes()):
@@ -147,19 +148,21 @@ def validate_cutover(checkout):
         name = meta['name']
         policy = spec.get('syncPolicy', {})
         auto = policy.get('automated')
-        if (name not in apps or name in seen or meta.get('namespace') != 'argocd'
+        if (name not in expected or name in seen or meta.get('namespace') != 'argocd'
                 or app.get('apiVersion') != 'argoproj.io/v1alpha1' or app.get('kind') != 'Application'
                 or spec.get('project') != 'default' or 'sources' in spec
-                or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=apps[name])
+                or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=expected[name])
                 or spec.get('destination') != dict(server='https://kubernetes.default.svc', namespace='default')
                 or not isinstance(auto, dict) or auto.get('enabled', True) is not True
                 or auto.get('prune', False) is not False or auto.get('selfHeal', False) is not False
                 or policy.get('syncOptions') != ['FailOnSharedResource=true']):
             raise ValueError('Unsafe or duplicate GitOps Application: ' + name)
+        seen.add(name)
+        if name not in apps:
+            continue
         file = checkout / apps[name] / 'kustomization.yaml'
         if not file.is_file() or file.resolve() != checkout.resolve() / apps[name] / file.name:
             raise ValueError('Missing or redirected Kustomize entry: ' + name)
-        seen.add(name)
     if seen != APPLICATIONS:
         raise ValueError('Incomplete GitOps applications')
     return apps

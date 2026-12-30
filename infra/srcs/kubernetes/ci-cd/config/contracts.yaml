@@ -1,6 +1,7 @@
 # Names only. Keep Secret objects and values out of the repository.
 secrets:
   team5-dockerhub: [.dockerconfigjson]
+  frontend-toss-test: [TOSS_CLIENT_KEY, TOSS_SECRET_KEY]
   frontend-env: [DJANGO_SECRET_KEY, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, POSTGRES_PORT, REDIS_URL, KAFKA_BOOTSTRAP_SERVERS]
   backend-env: [REC_FEATURE_REDIS_URL, KAFKA_BOOTSTRAP_SERVERS, CONVERSION_DATABASE_DSN, REC_BUNDLE_BUCKET, REC_CURRENT_KEY, REC_RELATION_DSN]
   recommendation-token: [recommendation_token]

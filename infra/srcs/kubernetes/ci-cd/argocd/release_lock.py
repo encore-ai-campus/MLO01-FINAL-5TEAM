@@ -11,7 +11,7 @@ SCOPES = {
     'conversion-request-worker': ('conversion',),
     'airflow-worker-release': ('airflow',),
     'mlflow': ('mlflow', 'airflow'),
-    **dict.fromkeys(('redis-consumer', 'spark', 'spark-nov-full', 'delta', 'feedback-bronze-1216',
+    **dict.fromkeys(('live-decision', 'redis-consumer', 'spark', 'spark-nov-full', 'delta', 'feedback-bronze-1216',
                      'spark-decision', 'spark-delta', 'airflow', 'airflow-task-release',
                      'replay', 'day-close'), PIPELINE),
 }

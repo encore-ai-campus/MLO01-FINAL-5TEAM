@@ -30,6 +30,38 @@ def request(port, path, payload=None, private=False):
         conn.close()
 
 
+def legacy_payment_schema(connection):
+    # Pre-0010 pods do not contain TestPaymentOrder or its management command.
+    # The current Django project uses a single default PostgreSQL connection.
+    with connection.cursor() as cursor:
+        cursor.execute("""SELECT NOT pg_is_in_recovery(),
+            to_regclass('web.test_payment_order') IS NOT NULL,
+            EXISTS (SELECT 1 FROM django_migrations WHERE app='store' AND name='0010_test_payment_order')""")
+        require(cursor.fetchone() == (True, True, True), 'payment-writer-migration')
+        cursor.execute("""SELECT has_table_privilege('web.test_payment_order','SELECT'),
+            has_table_privilege('web.test_payment_order','INSERT'),
+            has_table_privilege('web.test_payment_order','UPDATE')""")
+        require(cursor.fetchone() == (True, True, True), 'payment-grants')
+        cursor.execute("""SELECT checkout_id, cart_id, created_at, status, amount, rate, details, key_hash
+                          FROM web.test_payment_order LIMIT 0""")
+
+
+def payment_schema():
+    import django
+    from django.core.management import call_command, get_commands
+    from django.db import connection
+    from io import StringIO
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cartsite.settings')
+    django.setup()
+    if 'check_payment_schema' in get_commands():
+        call_command('check_payment_schema', stdout=StringIO())
+        return 'verified'
+    require(not Path('/app/store/migrations/0010_test_payment_order.py').exists(), 'missing-payment-check')
+    legacy_payment_schema(connection)
+    return 'legacy-verified'
+
+
 def frontend():
     page = request(8080, '/store/')
     links = re.findall(r'href="(/store/products/[\w-]+/)(?:\?[^"]*)?"', page)
@@ -150,6 +182,9 @@ if __name__ == '__main__':
     try:
         check = {'frontend': frontend, 'backend': backend, 'cart-worker': cart,
                  'conversion-request-worker': conversion, 'airflow': airflow, 'mlflow': mlflow}[sys.argv[1]]
-        print(json.dumps(check()))
+        facts = check()
+        if sys.argv[1] in ('frontend', 'cart-worker'):
+            facts['payment_schema'] = payment_schema()
+        print(json.dumps(facts))
     except Exception as exc:
         sys.exit('probe failed: ' + type(exc).__name__)

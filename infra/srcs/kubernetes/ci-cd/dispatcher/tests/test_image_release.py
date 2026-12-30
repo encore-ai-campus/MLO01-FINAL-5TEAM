@@ -197,6 +197,7 @@ class TrainingStatusTests(unittest.TestCase):
 
     def test_outstanding_work_or_pending_replay_trigger(self):
         for dag, task in [('common_model_retraining', 'rec_model.apply'), ('replay_automation', 'trigger_training'),
+                          ('replay_automation', 'export_retraining'), ('replay_automation', 'refresh_materials'),
                           ('performance_decline_retraining', 'forward_validated_request')]:
             for state in ('scheduled', 'queued', 'running', 'up_for_retry', 'deferred', 'up_for_reschedule'):
                 with self.subTest(task=task, state=state):

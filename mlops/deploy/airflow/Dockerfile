@@ -11,6 +11,7 @@ COPY libs libs
 COPY scripts scripts
 COPY data-pipeline/reco data-pipeline/reco
 COPY data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_connection.py
+COPY data-pipeline/data06/export_retraining.py data-pipeline/data06/prepare_retraining.py data-pipeline/data06/collect_retraining.py data-pipeline/data06/retraining_boundary.py data-pipeline/data06/completion_guard.py data-pipeline/data06/
 COPY data-pipeline/audit_2pct.py data-pipeline/config*.json data-pipeline/
 # Both training and the scheduler validate these exact sources (CHECKER_FILES).
 COPY data-pipeline/data06/event_schema.py data-pipeline/data06/

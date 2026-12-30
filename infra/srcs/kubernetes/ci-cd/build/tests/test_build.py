@@ -67,6 +67,28 @@ class BuildSelectionTests(unittest.TestCase):
         self.assertIn("pull_policy: never", compose)
         self.assertIn("STOREFRONT_TEST_IMAGE", compose)
 
+    def test_chat_image_inputs_select_consumers(self):
+        dockerfile = builder.ROOT / "web/recommendation_api/Dockerfile.chat"
+        sources = [src for line in dockerfile.read_text(encoding="utf8").splitlines()
+                   if line.startswith("COPY ") for src in line.split()[1:-1]]
+        self.assertIn("web/preview323/chat_route.py", sources)
+        changed = [f"infra/srcs/kubernetes/ci-cd/{path}" for path in (
+            "backend/check-image-http.py", "backend/run-tests.sh", "build/docker-bake.hcl",
+            "build/tests/test_build.py", "dispatcher/services.yaml")]
+        self.assertEqual(selection(*changed)["ci"]["builds"], {"backend": "api"})
+        daily = selection("web/preview323/test_daily323.py")["ci"]
+        self.assertIn("backend", daily["checks"])
+        self.assertFalse(daily["builds"])
+        for pattern in sources + ["web/recommendation_api/Dockerfile.chat",
+                                  "web/recommendation_api/Dockerfile.chat.dockerignore"]:
+            paths = list(builder.ROOT.glob(pattern))
+            self.assertTrue(paths, pattern)
+            for path in paths:
+                name = path.relative_to(builder.ROOT).as_posix()
+                self.assertIn("backend", selection(name)["ci"]["builds"], name)
+        self.assertIn("frontend", selection("web/preview323/web_auth323.py")["ci"]["builds"])
+        self.assertNotIn("backend", selection("web/preview323/prepare.py")["ci"]["builds"])
+
     def test_local_named_context_copies_select_consumers(self):
         # Only local Bake contexts. team_model is a pinned Git stage, not a checkout input.
         api = builder.ROOT / "web/recommendation_api/Dockerfile"
@@ -195,7 +217,11 @@ class BakeTests(unittest.TestCase):
         targets = self.bake("backend", "day-close", "airflow", "ml")
         self.assertNotIn("frontend", targets)
         self.assertNotIn("redis-consumer", targets)
-        self.assertEqual(targets["backend"]["contexts"], {
+        self.assertEqual(targets["backend"]["dockerfile"], "web/recommendation_api/Dockerfile.chat")
+        self.assertEqual(targets["backend"]["args"]["API_IMAGE"], "api-base")
+        self.assertEqual(targets["backend"]["contexts"], {"api-base": "target:api-base"})
+        self.assertFalse(targets["api-base"].get("tags"))
+        self.assertEqual(targets["api-base"]["contexts"], {
             "feature_reader": "data-pipeline/data06", "recommendation_model": "ml/rec_model"})
         self.assertEqual(targets["day-close"]["contexts"], {"spark_runtime": "target:spark", "team-dev": "."})
         self.assertEqual(targets["spark"]["contexts"]["data_runtime"], "target:data-runtime")

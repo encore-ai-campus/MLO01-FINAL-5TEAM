@@ -36,6 +36,8 @@ def published(candidate):
     for role, item in candidate['images'].items():
         record = receipt(candidate['commit'], item['image'], role)
         require(item['targets'], 'Missing service')
+        if role == 'data06' and 'gitops_revision' in candidate:
+            record['scope'] = sorted(item['targets'])
         for target in item['targets']:
             require(re.fullmatch('[a-z0-9-]+', target) and target not in entries, 'Invalid service')
             entries[target] = record

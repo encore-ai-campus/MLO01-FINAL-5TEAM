@@ -1,4 +1,4 @@
-"""Prepare RustFS read grants offline. Only explicit --start submits a replay Job."""
+"""Prepare RustFS read grants offline. Only --new-run --sync-owner changes settings. Only --start submits a Job."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 import yaml
+
+KUBE = ['kubectl', '-n', 'default', '--request-timeout=20s']
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci-cd/argocd'))
 
 
 def retraining_end(speed):
@@ -147,7 +150,8 @@ def launch(options):
         revision = 1 if options.revision is None else options.revision
         candidate = extend_daily_policy(current, run_id, options.start_date, options.end_date, revision)
 
-    if not options.start:
+    review_link(options, run_id)
+    if not options.start and options.sync_owner is None:
         _write_review(candidate, options.output)
         return
 
@@ -158,7 +162,20 @@ def launch(options):
 
     if managed_keys(candidate) - managed_keys(current):
         raise ValueError('Generate and review the missing grants before starting the replay')
-    submit(run_id, job, options.retraining_speed, delta_root=options.delta_state_root)
+    if options.sync_owner:
+        sync_new(KUBE, run_id, options.retraining_speed, options.sync_owner)
+        return
+    submit(run_id, job, options.retraining_speed, delta_root=options.delta_state_root,
+           linked=options.new_run)
+
+
+def review_link(options, run_id):
+    if options.new_run and not options.retraining_speed:
+        raise ValueError('New linking requires the November retraining rehearsal')
+    if options.sync_owner is not None and (not options.new_run or not options.sync_owner.strip()):
+        raise ValueError('Supply --new-run and the active lock owner')
+    if options.new_run and options.output:
+        _write_review(consumer_patch(run_id), Path(str(options.output) + '.redis-patch.json'))
 
 
 def workload(root, run_id):
@@ -195,11 +212,15 @@ def checked_template(kube, run, run_id, root):
     data = get('configmap', 'replay-template')['data']
     job = prepare(data, run, run_id)
     refs.job_template('replay', data)
+    consumer = get('deployment', 'redis-consumer')
+    linked = refs.linked_consumer(consumer, run_id)
     maps = {name: get('configmap', name)['data'] for name in
             (*refs.RUN_MAPS, 'airflow-training', 'pipeline-config')}
     if maps['redis-consumer-run'] != run or get('pvc', 'delta-state')['status']['phase'] != 'Bound':
         raise ValueError('Replay settings changed or delta-state not bound')
-    brokers = refs.consumer_brokers(get('deployment', 'redis-consumer'), maps)
+    if linked or run.get('TEAM5_REPLAY_LINK'):
+        raise ValueError('Linked retraining runs require their reviewed long Job')
+    brokers = refs.consumer_brokers(consumer, maps)
     evidence = dict(replay_run_id=run_id, workload_path=workload(root, run_id))
     refs.job_dependencies({'replay': data['image']}, maps, evidence, run_id, brokers)
     # Verify the actual read-only subPath too, before a producer can emit any events.
@@ -213,8 +234,203 @@ def checked_template(kube, run, run_id, root):
     return job
 
 
-def submit(run_id, job, retraining_speed=None, *, delta_root=None):
-    kube = ['kubectl', '-n', 'default', '--request-timeout=20s']
+RUN_KEYS = ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_REPLAY_SPEED',
+            'DATA06_DECISION_ID_RETENTION_SECONDS', 'DATA06_STARTING_OFFSETS_JSON')
+SHARED = 'redis-consumer-run'
+TRAINING = 'airflow-training'
+MARK = 'team5.io/replay-run'
+
+
+def valid_offsets(shared):
+    offsets = json.loads(shared[RUN_KEYS[5]])
+    if not isinstance(offsets, dict):
+        return False
+    for topic in (shared['ACTION_TOPIC'], shared['REFINED_TOPIC']):
+        parts = offsets.get(topic)
+        if not isinstance(parts, dict) or not parts:
+            return False
+        if any(not k.isdecimal() or type(v) is not int or v < 0 for k, v in parts.items()):
+            return False
+    return True
+
+
+def bindings(run_id, run, speed):
+    """One explicit November rehearsal. Never infer an ID from the last completed clock."""
+    if (not re.fullmatch('[a-z0-9][a-z0-9-]{0,48}[a-z0-9]|[a-z0-9]', run_id)
+            or run_id in ('base', 'current', 'nov-full-20261212', 'redis-consumer')
+            or run['RUN_ID'] != run_id or run['DATA06_REPLAY_SPEED'] != speed):
+        raise ValueError('Unexpected new replay identity or speed')
+    retraining_end(speed)
+    shared = {k: run[k] for k in RUN_KEYS}
+    if not all(isinstance(v, str) and v.strip() for v in shared.values()):
+        raise ValueError('Missing new consumer settings')
+    if not re.fullmatch('[1-9][0-9]*', shared[RUN_KEYS[4]]) or not valid_offsets(shared):
+        raise ValueError('Expected retention and starting offsets for the new replay')
+    training = dict(REPLAY_RUN_ID=run_id, REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z',
+                    REPLAY_INTERVAL_HOURS='6')
+    import external_refs
+    maps = {SHARED: shared, TRAINING: training}
+    external_refs.run_settings(maps, run_id, dict(replay_run_id=run_id), shared_only=True)
+    shared['TEAM5_REPLAY_LINK'] = run_id
+    return {SHARED: shared, TRAINING: training}
+
+
+def consumer_patch(run_id):
+    """Strategic merge patch for the approved GitOps rollout, never an in-place restart."""
+    env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name=SHARED, key=k))) for k in RUN_KEYS]
+    template = dict(metadata=dict(annotations={MARK: run_id}),
+                    spec=dict(containers=[dict(name='redis-consumer', env=env)]))
+    return dict(apiVersion='apps/v1', kind='Deployment', metadata=dict(name='redis-consumer'),
+                spec=dict(template=template))
+
+
+def read_object(kube, kind, name):
+    obj = json.loads(subprocess.check_output(kube + ['get', kind, name, '-o', 'json']))
+    if obj['metadata'].get('deletionTimestamp'):
+        raise ValueError('Resource is being deleted')
+    return obj
+
+
+def idle(kube, owner, run_id):
+    import release_lock
+    import job_guard
+    lock = read_object(kube, 'configmap', release_lock.NAME)
+    release_lock.check_owners(lock, release_lock.PIPELINE, owner)
+    tasks = json.loads(subprocess.check_output(kube + ['get', 'pods', '-l', 'app=airflow-task', '-o', 'json']))
+    if tasks.get('metadata', {}).get('continue') or any(
+            p['status']['phase'] not in ('Succeeded', 'Failed') for p in tasks['items']):
+        raise ValueError('Unfinished Airflow task')
+    jobs = json.loads(subprocess.check_output(kube + ['get', 'jobs', '-o', 'json']))
+    if jobs.get('metadata', {}).get('continue') or any(job_guard.pending(jobs['items'])):
+        raise ValueError('Unfinished replay, recovery or batch Job')
+    for job in jobs['items']:
+        meta = job['metadata']
+        if (meta['name'] == 'event-replay-' + run_id or meta.get('annotations', {}).get('team5.io/run-id') == run_id
+                or job['spec']['template'].get('metadata', {}).get('annotations', {}).get('day-close.team5.io/run-id') == run_id):
+            raise ValueError('Existing replay ID')
+
+
+def check_airflow(kube, training):
+    import gitops_cutover
+    import policy_checks
+    executor = read_object(kube, 'configmap', 'airflow-executor')['data']
+    template = yaml.safe_load(executor['pod_template_file.yaml'])
+    base, = template['spec']['containers']
+    if base['name'] != 'base' or not gitops_cutover.airflow_env(base, ('airflow-config', TRAINING)):
+        raise ValueError('Unexpected Airflow worker configuration source')
+    if not policy_checks.runtime_valid(training):
+        raise ValueError('Incomplete Airflow training configuration')
+
+
+def new_plan(kube, run_id, speed):
+    source = read_object(kube, 'configmap', run_id + '-run')
+    if source.get('immutable') is not True:
+        raise ValueError('Use an immutable run-specific ConfigMap')
+    values = bindings(run_id, source['data'], speed)
+    objects = {name: read_object(kube, 'configmap', name) for name in values}
+    for name, key in [(SHARED, 'RUN_ID'), (TRAINING, 'REPLAY_RUN_ID')]:
+        obj = objects[name]
+        if obj.get('immutable') or obj['data'].get(key) == run_id:
+            raise ValueError('Existing or immutable replay configuration')
+    if {'DATA06_REDIS_GROUP_ID', 'PYTHONHOME', 'PYTHONPATH'} & objects[SHARED]['data'].keys():
+        raise ValueError('Unsafe shared Redis override')
+    check_airflow(kube, {**objects[TRAINING]['data'], **values[TRAINING]})
+    return source, objects, values
+
+
+def guarded_patch(kube, name, obj, values):
+    meta = obj['metadata']
+    ops = [dict(op='test', path='/metadata/' + k, value=meta[k]) for k in ('uid', 'resourceVersion')]
+    for key, value in values.items():
+        path = '/data/' + key
+        ops.append(dict(op='remove', path=path) if value is None else dict(op='add', path=path, value=value))
+    subprocess.run(kube + ['patch', 'configmap', name, '--type=json', '--patch-file=/dev/stdin'],
+                   input=json.dumps(ops).encode(), check=True)
+
+
+def sync_new(kube, run_id, speed, owner):
+    """Caller holds the existing exclusive pipeline lock and has verified idle activity."""
+    if not owner.strip() or owner == 'scoped-v1':
+        raise ValueError('Missing deployment lock owner')
+    idle(kube, owner, run_id)
+    source, objects, values = new_plan(kube, run_id, speed)
+    current = read_object(kube, 'deployment', 'redis-consumer')
+    if (current['spec']['replicas'] != 0 or current['status'].get('replicas', 0) != 0
+            or current['status'].get('observedGeneration') != current['metadata']['generation']
+            or current['status'].get('terminatingReplicas')):
+        raise ValueError('Drain and stop the consumer under the approved transition first')
+    # Atomic reservation prevents a second attempt from replacing an existing run.
+    reservation = dict(apiVersion='v1', kind='ConfigMap', immutable=True,
+                       metadata=dict(name='replay-link-' + run_id), data=dict(RUN_ID=run_id))
+    subprocess.run(kube + ['create', '-f', '-'], input=json.dumps(reservation).encode(), check=True)
+    context = (kube, owner, run_id, source, current['metadata']['generation'])
+    apply_link(context, objects, values)
+
+
+def check_transition(context):
+    kube, owner, run_id, source, generation = context
+    idle(kube, owner, run_id)
+    if generation != read_object(kube, 'deployment', 'redis-consumer')['metadata']['generation']:
+        raise ValueError('Consumer changed during preparation')
+    if source != read_object(kube, 'configmap', run_id + '-run'):
+        raise ValueError('New replay source changed')
+
+
+def apply_link(context, objects, values):
+    kube = context[0]
+    check_transition(context)
+    guarded_patch(kube, SHARED, objects[SHARED], values[SHARED])
+    applied = read_object(kube, 'configmap', SHARED)
+    verify_values(applied, values[SHARED])
+    try:
+        check_transition(context)
+        guarded_patch(kube, TRAINING, objects[TRAINING], values[TRAINING])
+    except (ValueError, RuntimeError, subprocess.SubprocessError, OSError):
+        # A timeout does not prove that the second patch failed. Never revert over a newer write.
+        check_transition(context)
+        if read_object(kube, 'configmap', TRAINING) == objects[TRAINING]:
+            before = {k: objects[SHARED]['data'].get(k) for k in values[SHARED]}
+            guarded_patch(kube, SHARED, applied, before)
+        raise
+    for name, expected in values.items():
+        verify_values(read_object(kube, 'configmap', name), expected)
+
+
+def verify_values(obj, expected):
+    if not expected.items() <= obj['data'].items():
+        raise ValueError('Replay settings do not match the new run')
+
+
+def verify_link(kube, run_id, run, speed):
+    import external_refs
+    source = read_object(kube, 'configmap', run_id + '-run')
+    if source.get('immutable') is not True or source['data'] != run:
+        raise ValueError('New replay source changed')
+    reservation = read_object(kube, 'configmap', 'replay-link-' + run_id)
+    if not reservation.get('immutable') or reservation['data'] != dict(RUN_ID=run_id):
+        raise ValueError('Missing new replay reservation')
+    values = bindings(run_id, run, speed)
+    for name, expected in values.items():
+        verify_values(read_object(kube, 'configmap', name), expected)
+    check_airflow(kube, read_object(kube, 'configmap', TRAINING)['data'])
+    consumer = read_object(kube, 'deployment', 'redis-consumer')
+    pipeline = read_object(kube, 'configmap', 'pipeline-config')['data']
+    brokers = external_refs.consumer_brokers(consumer, {'pipeline-config': pipeline})
+    expected = external_refs.broker_set(pipeline[external_refs.BROKERS])
+    if any(external_refs.broker_set(v) != expected for v in (brokers, run.get(external_refs.BROKERS, brokers))):
+        raise ValueError('Kafka broker mismatch')
+    count = consumer['spec']['replicas']
+    if count != 3 or not external_refs.linked_consumer(consumer, run_id):
+        raise ValueError('Expected a linked Redis fleet')
+    status = consumer['status']
+    if (status.get('observedGeneration') != consumer['metadata']['generation']
+            or status.get('terminatingReplicas') or consumer['spec'].get('paused')
+            or any(status.get(k) != count for k in ('replicas', 'updatedReplicas', 'availableReplicas', 'readyReplicas'))):
+        raise ValueError('Wait for the new Redis consumer rollout')
+
+
+def submit(run_id, job, retraining_speed=None, *, delta_root=None, linked=False):
+    kube = KUBE
 
     def read(name):
         return json.loads(subprocess.check_output(kube + ['get', 'configmap', name, '-o', 'json']))['data']
@@ -225,6 +441,11 @@ def submit(run_id, job, retraining_speed=None, *, delta_root=None):
         raise ValueError('Replay ConfigMap ID mismatch')
     if retraining_speed and run.get('DATA06_REPLAY_SPEED') != retraining_speed:
         raise ValueError('Replay ConfigMap speed mismatch')
+    if job and not linked and read(SHARED).get('TEAM5_REPLAY_LINK'):
+        raise ValueError('Linked rehearsals require --new-run')
+    if linked:
+        verify_link(kube, run_id, run, retraining_speed)
+        idle(kube, '', run_id)
     if job is None:
         job = checked_template(kube, run, run_id, delta_root)
     else:
@@ -246,7 +467,9 @@ def parse_args(argv):
     scope.add_argument('--version', action='append', help='Standalone publication version (repeatable)')
     parser.add_argument('--end-date', help='Last UTC day, inclusive')
     parser.add_argument('--revision', type=int)
+    parser.add_argument('--new-run', action='store_true', help='Link a fresh November rehearsal only')
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--sync-owner', help='Prepare new ConfigMaps under an approved exclusive lock, without starting')
     mode.add_argument('--output', type=Path, help='New review JSON file (default: stdout)')
     mode.add_argument('--start', action='store_true', help='Create Job only after separate policy review and application')
     return parser.parse_args(argv)

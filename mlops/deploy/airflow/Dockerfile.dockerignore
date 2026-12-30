@@ -10,6 +10,11 @@
 !data-pipeline/reco/**
 !data-pipeline/data06/
 !data-pipeline/data06/redis_connection.py
+!data-pipeline/data06/export_retraining.py
+!data-pipeline/data06/prepare_retraining.py
+!data-pipeline/data06/collect_retraining.py
+!data-pipeline/data06/retraining_boundary.py
+!data-pipeline/data06/completion_guard.py
 !data-pipeline/data09/
 !data-pipeline/data09/daily_quality_batch.py
 !data-pipeline/data09/quality_gate.py

@@ -12,7 +12,13 @@ FILES = """    if params[1:]==['files']:
         validate_pod(target[4:],app,c)
         return approved
 """
-PROBES = ('activity_probe.py', 'stream_probe.py', 'service_probe.py')
+LIVE = """    if app=='live-decision':
+        require(py=='python3' and params==['live-decision'] and c==app and target.startswith('pod/'))
+        approved=trusted('live_probe.py')
+        validate_pod(target[4:],app,c)
+        return approved
+"""
+PROBES = ('activity_probe.py', 'stream_probe.py', 'service_probe.py', 'live_probe.py')
 
 
 DEV = {
@@ -28,14 +34,39 @@ BRIDGE = """        reviewed=%r
 """ % DEV
 
 
+INSTALLED = '7fbec647ff9b65541c62c598166e4a880b7ec0197d40f97134776cde3db8ef0a'
+OLD_ROOT = "    root=get('configmap','delta-storage')['data']['DATA06_CHECKPOINT_ROOT'].rstrip('/')"
+FEEDBACK_ROOT = 's3a://team5-shop-test/checkpoints/data08-crossvm/feedback-6ac79500'
+ROOT_CHECK = f'''    if app=='feedback-bronze-1216':
+        containers=get('deployment',dep)['spec']['template']['spec']['containers']
+        container,=[item for item in containers if item['name']==c]
+        field,=[item for item in container.get('env',[]) if item['name']=='DATA06_CHECKPOINT_ROOT']
+        require('valueFrom' not in field and field['value'].rstrip('/')=={FEEDBACK_ROOT!r})
+        root={FEEDBACK_ROOT!r}
+    else:
+    {OLD_ROOT}'''
+
+
+def checkpoint_guard(source):
+    if source.count(OLD_ROOT) != 1:
+        raise ValueError('unexpected checkpoint root check')
+    return source.replace(OLD_ROOT, ROOT_CHECK)
+
+
 def render(original, *, bridge=False):
+    if hashlib.sha256(original.encode()).hexdigest() == INSTALLED:
+        if not bridge:
+            raise ValueError('preserve the installed dev bridge')
+        if original.count(MARK) != 1:
+            raise ValueError('unexpected stream dispatcher')
+        return checkpoint_guard(original.replace(MARK, LIVE + MARK))
     if hashlib.sha256(original.encode()).hexdigest() != REVIEWED or original.count(MARK) != 1:
         raise ValueError('unreviewed SSH dispatcher')
     if bridge:
         if original.count(TRUST) != 1:
             raise ValueError('unexpected trusted probe check')
         original = original.replace(TRUST, BRIDGE + TRUST)
-    return original.replace(MARK, FILES + MARK)
+    return checkpoint_guard(original.replace(MARK, FILES + LIVE + MARK))
 
 
 def reviewed_dev(directory):

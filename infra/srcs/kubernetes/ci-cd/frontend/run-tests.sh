@@ -48,6 +48,7 @@ PY
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests \
     store.test_accounts store.test_catalog_cache store.test_screen_reflection \
+    store.test_toss_checkout store.test_coupon_wallet \
     store.test_backend_repairs.CatalogCacheRepairTests store.test_backend_repairs.CartDatabaseRepairTests \
     store.test_product_display.ProductDisplayDatabaseTests store.test_product_display.DetailRecommendationProxyTests \
     store.test_purchase_policy.PurchasePostgresIdempotencyTests store.test_projection_lock.ProjectionLockTests \

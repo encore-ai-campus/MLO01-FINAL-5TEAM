@@ -125,6 +125,32 @@ JSON에는 `export_root`(인계 디렉터리 절대 경로), `verified_hashes`(�
 }
 ```
 
+### #329 월말 원천 내보내기
+
+기본값은 기존 #494 흐름이다. #514와 내보내기 어댑터를 포함한 ml-train 이미지를 먼저 준비한다.
+[원천 명세](../../../data-pipeline/docs/export329.md)에 따라 같은 실행의 입력, 구매 감사, S3 읽기 권한,
+Redis 시계와 하드링크 가능한 공유 PVC를 확인한다. 운영값은 외부 airflow-training에만 설정한다.
+아래의 RUN은 실제 REPLAY_RUN_ID로 치환한다. 고정 해시나 별도 DATA·POLICY 경로는 함께 지정하지 않는다.
+
+```text
+ML_REPLAY_AUTO_EXPORT=1
+ML_REQUIRE_CUTOFF_MANIFESTS=1
+ML_REPLAY_CATALOG_ROOT=/opt/airflow/shared/retraining/exports/RUN
+ML_REPLAY_MATERIALS_PATH=/opt/airflow/shared/retraining/exports/RUN/_ml/RUN/HH/materials.json
+ML_REPLAY_MATERIALS_SHA256_PATH=/opt/airflow/shared/retraining/exports/RUN/_ml/RUN/HH/materials.json.sha256
+```
+
+기존 입력 모드에서 공유 retraining 아래 input/RUN은 읽기 전용이다. prepared/RUN과 exports/RUN, 그 안의 _ml 디렉터리와
+검수된 policy.json 및 policy.json.sha256을 미리 준비한다. 내보내기는 이 실행의 두 출력 디렉터리만 쓰며
+정책 파일과 _ml은 읽기 전용으로 덮어 마운트한다. 기존 목록 생성기만 _ml에 쓴다.
+원천 고정본은 prepared/RUN/.work/RUN에 두고 sources.json을 prepared/RUN에도 하드링크한다.
+다른 실행의 상위 경로에 쓰지 않도록 exports/RUN 내부에서 임시 검증하고 자료, data.json, data.json.sha256 순으로 확정한다.
+
+재생 시계가 2019-12-01 00시 UTC에 도달하고 재생 중이며 미처리 마감이 있을 때만
+close_day → export_retraining → refresh_materials → trigger_training 순으로 진행한다.
+마감·재개 기록이 아직 없으면 건너뛴다. 입력 충돌이나 자료 손상은 실패로 남기고 학습을 요청하지 않는다.
+이미 종료된 재생은 재기동하지 않는다.
+
 **기존 외부 게시자가 직접 목록을 갱신하는 경우** (`ML_REPLAY_CATALOG_ROOT` 미설정)
 
 1. 목록과 체크섬 파일은 ML 공유 마운트 안의 서로 다른 일반 파일로 둔다. 검수자만 체크섬을
@@ -235,3 +261,13 @@ kubectl kustomize infra/srcs/kubernetes/airflow
 ```
 
 `check_replay_dag`는 Kustomize가 생성한 ConfigMap을 읽고 Kubernetes 볼륨의 심볼릭 링크를 재현한다. 세 DAG의 등록, 실행기별 인증 참조 범위와 태스크별 재시도 설정을 확인한다. 임시 SQLite에서 00시와 06시의 공통 학습 요청과 중복 방지를 검증한다. 일 배치는 대기 후 재시도 성공과 XCom, 실패 시 학습 차단, 다음 정기 실행의 건너뛰기를 확인한다. 첫 학습의 완료 상태, 배치 응답과 대기 시간은 모의 처리한다. 공용 VM 호출, 실제 모델 학습, 팀 Discord 발송은 수행하지 않는다.
+
+## #329 월말 원천 수집 선택 절차
+
+기본 동작은 기존 입력을 사용하는 #514 방식이다. #525와 인프라 변경을 포함한 ML 이미지를 검증한 뒤에만 수집 경로를 사용한다. RUN은 실제 REPLAY_RUN_ID로 치환한다.
+
+1. 11/01 00시 UTC부터 12/01 00시 UTC 직전까지 공식 2% 표본의 같은 실행 ID를 유지한다. 예측 발행과 bronze_feedback 적재를 처음부터 확인한다. 다른 실행을 합치거나 ID를 변경하지 않는다.
+2. 추천 요청 생성기의 기존 입력·인증·발행 옵션을 유지한다. --run-id RUN과 --retraining-root /opt/airflow/shared/retraining을 사용한다. 생성기에서도 동일 PVC를 마운트해야 한다. 이 모드에서는 --output-jsonl과 --summary-output을 추가하지 않는다. requests/RUN 디렉터리를 최초 한 번 생성하며 기존 기록은 덮어쓰지 않는다. 이미 있으면 중단하고 원인을 확인한다.
+3. 엔코아 data-pipeline/docs/collect329.md를 따라 plans/RUN.json을 준비한다. responses와 summary는 각각 /opt/airflow/shared/retraining/requests/RUN/responses.jsonl 및 같은 폴더의 summary.json으로 지정한다. 월말 완료 기록, 원본 파티션 범위, 고정된 Delta 버전 또는 해시 검증 Parquet, 관심 배치, 표본 manifest 및 4개 감사 기록이 필요하다. 실제 키는 계획에 기록하지 않는다.
+4. 기존 자동 게시 설정(ML_REPLAY_AUTO_EXPORT=1, ML_REQUIRE_CUTOFF_MANIFESTS=1, 실행별 카탈로그와 목록·체크섬 경로)에 외부 airflow-training의 ML_REPLAY_COLLECT_CONFIG=/opt/airflow/shared/retraining/plans/RUN.json을 추가한다. 워커와 스케줄러에 동일한 값을 제공한다. 하드링크와 충분한 공간을 지원하는 PVC에서 input/RUN, prepared/RUN, exports/RUN과 정책·목록 경로를 먼저 준비한다.
+5. close_day 이후 월말 마감과 재개를 확인한 export_retraining만 input/RUN에 추가로 쓴다. 수집 결과 collection.json과 exports/RUN/data.json.sha256을 확인한다. 실패하면 후속 refresh_materials와 학습을 진행하지 않는다. 이 설정은 재생이나 외부 서비스 실행을 시작하지 않는다.

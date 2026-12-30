@@ -79,6 +79,15 @@ class References(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect(cm, obj)
 
+    def test_payment_keys_are_not_shared(self):
+        with self.assertRaises(ValueError):
+            refs.verify({("secret", "frontend-env", False): set()}, lambda *_: {"TOSS_SECRET_KEY"})
+        for key in refs.TOSS_KEYS:
+            value = dict(secretKeyRef=dict(name=refs.TOSS_SECRET_RESOURCE_NAME, key=key, optional=True))
+            sidecar = dict(name="envoy", env=[dict(name=key, valueFrom=value)])
+            with self.assertRaises(ValueError):
+                list(refs.references(dict(containers=[sidecar])))
+
     def test_optional_cannot_hide_required(self):
         optional = ("secret", "recommendation-token", True)
         required = ("secret", "recommendation-token", False)

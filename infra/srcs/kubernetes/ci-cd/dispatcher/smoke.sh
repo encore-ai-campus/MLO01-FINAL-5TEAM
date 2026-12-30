@@ -18,7 +18,7 @@ case "$target" in
 esac
 # Verify the exact files that legacy streaming and day-close ConfigMaps can shadow.
 case "$target" in
-    redis-consumer) files='data06/redis_kafka.py data06/replay_policy.py data06/stream.py data06/redis_recovery_ready.py' ;;
+    redis-consumer) files='data06/live_decision.py data06/live_recovery.py data06/redis_kafka.py data06/replay_policy.py data06/stream.py data06/redis_recovery_ready.py' ;;
     spark) files='data06/refined.py data06/delta_memory.py data06/feature_history.py' ;;
     day-close) files='data06/online_features/daily_interest.py data09/run.py data09/boundary_coverage.py data09/boundary_evidence.py data09/boundary_publish.py data09/online_commit.py' ;;
     *) files='' ;;
@@ -34,7 +34,20 @@ if not source or source != image:
 ' "$file" < "data-pipeline/$file"
 done
 case "$target" in
-    frontend) run_python -c 'import django; import store' ;;
+    frontend)
+        run_python -c 'import django; import store'
+        for file in store/migrations/0010_test_payment_order.py store/management/commands/check_payment_schema.py; do
+            docker run --rm -i --pull never --network none --entrypoint python3 "$id" -B -c '
+from pathlib import Path
+import sys
+path = Path("/app") / sys.argv[1]
+data = path.read_bytes().replace(b"\r\n", b"\n")
+if not data or data != sys.stdin.buffer.read().replace(b"\r\n", b"\n"):
+    sys.exit("Payment code differs from the tested source")
+compile(data, str(path), "exec")
+' "$file" < "web/$file"
+        done
+        ;;
     backend) run_python -c 'import fastapi, uvicorn' ;;
     conversion-worker)
         run_python -c 'import conversion_request_worker as w; assert w.DRAIN_DIR and callable(w.ConversionRequestWorker.control_fetch)'
@@ -42,6 +55,9 @@ case "$target" in
         ;;
     redis-consumer)
         run_python /opt/data06/verify_image_runtime.py
+        # Use the exact candidate's imports, never mount the host data06 sources.
+        docker run --rm -i --pull never --network none --entrypoint python3 "$id" -B - \
+            < data-pipeline/tests/smoke_retained_handoff.py
         run_python -c '
 import os, sys
 from types import SimpleNamespace
@@ -79,6 +95,9 @@ if group_id(args, None) != "ci-redis-group" or group_id(args, {"generation":"2"}
             ' < "$archive"
         ;;
     day-close)
+        run_python -c 'from pathlib import Path
+if any((Path("/opt/data06") / f).exists() for f in ("live_decision.py", "live_recovery.py")):
+    raise SystemExit("Unexpected live consumer modules in daily batch")'
         run_python -c 'import pyspark, delta, boto3; from soda_core.contracts import verify_contract_locally; from soda_sparkdf import SparkDataFrameDataSource; import sys; sys.path.insert(0, "/opt/data09"); import quality_summary, completion_guard, boundary_coverage, boundary_evidence, boundary_publish, online_commit, online_features.daily_interest'
         docker run --rm --network none --entrypoint sha256sum "$id" -c /opt/data09/day-close.sha256
         run_python /opt/data09/run.py --help

@@ -21,6 +21,15 @@ def validate_list(values):
         raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
 
 
+def validate_target_sources(pipeline):
+    if "target_sources" in pipeline:
+        scopes = pipeline["target_sources"]
+        if not isinstance(scopes, dict) or set(scopes) != set(pipeline["targets"]):
+            raise ValueError("Incomplete deployment scopes")
+        for patterns in scopes.values():
+            validate_list(patterns)
+
+
 def load_rules(path=CONFIG):
     rules = yaml.safe_load(path.read_text(encoding="utf-8"))
     required = {"pipelines", "manifests", "checks"}
@@ -32,7 +41,7 @@ def load_rules(path=CONFIG):
             raise ValueError(f"Expected a mapping of names in {name}")
 
     images = set()
-    fields = {"image", "targets", "sources", "shared", "checks", "exclude", "optional_targets"}
+    fields = {"image", "targets", "sources", "shared", "checks", "exclude", "optional_targets", "target_sources"}
     for name, pipeline in rules["pipelines"].items():
         if not isinstance(pipeline, dict) or set(pipeline) - fields:
             raise ValueError(f"Unknown rule in {name}")
@@ -45,6 +54,7 @@ def load_rules(path=CONFIG):
         for key in ("shared", "checks", "exclude"):
             if key in pipeline:
                 validate_list(pipeline[key])
+        validate_target_sources(pipeline)
         optional = pipeline.get("optional_targets", {})
         if not isinstance(optional, dict):
             raise ValueError(f"Invalid optional targets for {name}")
@@ -173,6 +183,24 @@ def plan(paths, rules, *, bootstrap=False, present=None, **options):
     return select_changes(sorted(set(paths)), rules, bootstrap, present, selection)
 
 
+def image_scope(job, spec, files, selection, available):
+    scopes = spec.get("target_sources")
+    if scopes and selection.gitops_apps is None:
+        return [name for name in available if name != "live-decision"]
+    if not scopes or selection.full:
+        return available
+    chosen = set((selection.carry or {}).get("images", {}).get(spec["image"], []))
+    for path in files:
+        builds = set()
+        if ignored_path(path):
+            continue
+        match_pipeline(path, {job: spec}, set(), builds)
+        if builds:
+            explicit = {name for name, patterns in scopes.items() if matches(path, patterns)}
+            chosen.update(explicit or available)
+    return [name for name in available if name in chosen]
+
+
 def select_changes(files, rules, bootstrap, present, selection):
     pipelines = rules["pipelines"]
     checks, builds, manifests = set(), set(), set()
@@ -210,7 +238,8 @@ def select_changes(files, rules, bootstrap, present, selection):
         },
         "cd_candidates": {
             "images": {} if review else {
-                image: targets[job] for job, image in images.items()
+                image: image_scope(job, pipelines[job], files, selection, targets[job])
+                for job, image in images.items()
             },
             "manifests": [] if review else sorted(manifests - missing),
         },

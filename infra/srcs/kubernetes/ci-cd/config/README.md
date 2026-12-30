@@ -86,7 +86,7 @@ ML 배포 에이전트의 Python 컨테이너에는 Python 3과 SSH 클라이언
 
 먼저 [공통 재학습 DAG](../../airflow/dags/common_model_retraining.py)와 [재생 DAG](../../airflow/dags/replay_automation.py)의 새 버전을 반영한다. 스케줄러와 태스크가 같은 `airflow-shared` 볼륨의 파일을 볼 수 있어야 한다. 제어 서버에서 `flock`, `timeout`, `kubectl` 및 `default`의 Airflow 스케줄러 컨테이너에 대한 exec 권한이 필요하다. 이 권한은 별도 CD 계정에 한정한다. 메타데이터 DB 자격 증명은 컨테이너 안에 둔다.
 
-1. Airflow 3.4 PostgreSQL 메타데이터를 읽기 전용으로 조회한다. `common_model_retraining`의 미완료 실행, 미완료 태스크, `replay_automation.trigger_training`이 있으면 30초 간격으로 기본 60회 재시도한다. `ML_RELEASE_RETRIES=0`은 즉시 보류한다. 대기 한도 도달과 잠금 충돌은 종료 코드 75다. DAG 누락·파싱 오류·상태 조회 실패 시 배포를 중단한다.
+1. Airflow 3.4 PostgreSQL 메타데이터를 읽기 전용으로 조회한다. `common_model_retraining`의 미완료 실행, 미완료 태스크, `replay_automation`의 `export_retraining`·`refresh_materials`·`trigger_training`이 대기 또는 실행 중이면 30초 간격으로 기본 60회 재시도한다. `ML_RELEASE_RETRIES=0`은 즉시 보류한다. 대기 한도 도달과 잠금 충돌은 종료 코드 75다. DAG 누락·파싱 오류·상태 조회 실패 시 배포를 중단한다.
 2. 대기 후 Application을 다시 읽는다. 제어 서버에서 동시 배포를 막고 스케줄러가 `/opt/airflow/shared/.ml-image-release` 파일을 배타적으로 만든 다음 한 번 더 조회한다. 이미 시작한 실행이 있으면 이번에 생성한 파일을 회수하고 패치 전에 끝낸다. 이 파일이 있으면 자동 요청은 마감을 예약하기 전에 건너뛰고, 수동 요청의 첫 태스크는 30초 후로 재예약한다.
 3. 이미지와 커밋을 함께 패치하고 동기화한다. 스케줄러에 마운트된 `pod_template_file.yaml`에서 `base` 이미지 digest 포함 전체 주소와 `ML_TRAINING_GIT_COMMIT`이 모두 일치하면 보류를 해제한다. 이 경로 밖에서 실행하는 직접 패치·동기화에는 이 보호가 적용되지 않는다.
 
