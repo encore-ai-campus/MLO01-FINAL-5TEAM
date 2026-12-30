@@ -15,7 +15,7 @@ from django.db import DatabaseError, InterfaceError, close_old_connections, conn
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
-from kafka import KafkaProducer
+from kafka import KafkaConsumer, KafkaProducer, TopicPartition
 from kafka.errors import KafkaError
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
@@ -249,11 +249,106 @@ def connect_before_send(store, key, owner, deadline):
         raise
 
 
+_receipt_reads = BoundedSemaphore(2)
+RECOVER_VIEW = REDIS_LIMITS + """
+if redis.call('HGET', KEYS[1], 'wire') ~= ARGV[1] then return false end
+local ack = redis.call('HGET', KEYS[1], 'ack')
+if ack then return ack end
+redis.call('HSET', KEYS[1], 'ack', ARGV[2])
+redis.call('HDEL', KEYS[1], 'owner', 'lease_until')
+redis.call('EXPIRE', KEYS[1], retention)
+return ARGV[2]
+"""
+
+
+def find_live_view(message, wire, deadline):
+    """Read only the retry window. Incomplete reads must never authorize a resend."""
+    topic = "rec_behavior_live"
+    servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+    if not servers or not _receipt_reads.acquire(timeout=min(0.55, remaining_seconds(deadline))):
+        raise ScreenUnavailable
+    try:
+        remaining_seconds(deadline)
+        reader = KafkaConsumer(
+            bootstrap_servers=servers, client_id="django-view-receipt",
+            group_id=None, enable_auto_commit=False, allow_auto_create_topics=False,
+            auto_offset_reset="none", isolation_level="read_committed",
+            api_version_auto_timeout_ms=500, request_timeout_ms=800,
+            fetch_max_wait_ms=50, max_poll_records=256, fetch_max_bytes=2**20,
+        )
+        try:
+            return _lookup_view(reader, topic, message, wire, deadline)
+        finally:
+            reader.close(autocommit=False, timeout_ms=100)
+    finally:
+        _receipt_reads.release()
+
+
+def _lookup_view(reader, topic, message, wire, deadline):
+    ids = reader.partitions_for_topic(topic)
+    if not ids:
+        raise ScreenUnavailable
+    parts = [TopicPartition(topic, i) for i in ids]
+    # A live event is timestamped before publication. Include clock skew.
+    produced = datetime.fromisoformat(message["produced_at"].replace("Z", "+00:00"))
+    since = int(produced.timestamp() * 1000) - 5000
+    ends = reader.end_offsets(parts)
+    starts = reader.offsets_for_times({p: since for p in parts})
+    if set(ends) != set(parts) or set(starts) != set(parts):
+        raise ScreenUnavailable
+    positions = {p: start.offset for p, start in starts.items()
+                 if start is not None and start.offset < ends[p]}
+    if not positions:
+        return None
+    reader.assign(list(positions))
+    for p, offset in positions.items():
+        reader.seek(p, offset)
+    key, value = message["raw_session_id"].encode(), wire.encode()
+    return _scan_receipts(reader, {p: ends[p] for p in positions}, key, value, deadline)
+
+
+def _scan_receipts(reader, ends, key, value, deadline):
+    while ends:
+        timeout = min(150, max(1, int(remaining_seconds(deadline) * 1000)))
+        for records in reader.poll(timeout_ms=timeout).values():
+            match = next((rec for rec in records if rec.key == key and rec.value == value), None)
+            if match is not None:
+                return match
+        for p in list(ends):
+            if reader.position(p, timeout_ms=100) >= ends[p]:
+                reader.pause(p)
+                del ends[p]
+    return None
+
+
+def _recover_view(store, key, wire, message, deadline):
+    _stage("kafka_receipt")
+    existing = find_live_view(message, wire, deadline)
+    if existing is None:
+        return None
+    receipt = dict(event_id=message["event_id"], sequence=message["sequence"],
+                   replay_run_id=message["replay_run_id"], topic=existing.topic,
+                   partition=existing.partition, offset=existing.offset)
+    saved = store.eval(RECOVER_VIEW, 1, key, wire, json.dumps(receipt))
+    if not saved:
+        raise ScreenUnavailable
+    return JsonResponse(json.loads(saved))
+
+
+def _pin_action(store, kind, args, deadline):
+    _stage("redis_pin")
+    if kind == "purchase":
+        return purchase_eval(store, PIN_MESSAGE, args, deadline)
+    return store.eval(PIN_MESSAGE, *args)
+
+
 def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
     # Keep the original namespace so a queued view and a new action cannot reuse an ID.
     key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
     _stage("redis_read")
     wire, ack = store.hmget(key, "wire", "ack")
+    recover = (wire is not None and kind == "view" and topic == "rec_behavior_live"
+               and os.getenv("LIVE_VIEW_RECEIPT_LOOKUP") == "1")
     if wire is None:
         wire = proposed_wire
         if wire is None:
@@ -280,12 +375,11 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
             return api_error("다른 로그인 세션에서 시작한 행동입니다.", 409)
         if clock.run_id != message["replay_run_id"]:
             return api_error("행동을 기록할 재생 실행이 변경되었습니다.", 409)
+        recovered = _recover_view(store, key, wire, message, deadline) if recover else None
+        if recovered is not None:
+            return recovered
         remaining_seconds(deadline)
-        _stage("redis_pin")
-        if kind == "purchase":
-            pinned, result = purchase_eval(store, PIN_MESSAGE, (1, key, wire, owner), deadline)
-        else:
-            pinned, result = store.eval(PIN_MESSAGE, 1, key, wire, owner)
+        pinned, result = _pin_action(store, kind, (1, key, wire, owner), deadline)
         if result == "busy":
             raise ScreenUnavailable
         if pinned == wire and result is None:

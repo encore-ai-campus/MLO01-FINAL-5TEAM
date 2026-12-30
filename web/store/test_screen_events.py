@@ -204,6 +204,23 @@ class ScreenViewTests(SimpleTestCase):
         self.assertEqual(self.post_event().json(), retried.json())
         self.assertEqual(self.producer.send.call_count, 2)
 
+    @patch.dict(os.environ, LIVE_VIEW_RECEIPT_LOOKUP="1")
+    def test_live_retry_requires_exact_receipt_and_blocks_on_lookup_failure(self):
+        self.clock_read.return_value = {}
+        self.delivery.get.return_value = SimpleNamespace(topic="rec_behavior_live", partition=1, offset=3)
+        self.assertEqual(self.post_event().status_code, 200)
+        wire = self.producer.send.call_args.kwargs["value"].decode()
+        self.redis.hmget.return_value = (wire, None)
+        with patch("store.screen_events.find_live_view") as find:
+            self.assertEqual(self.post_event(sequence=2).status_code, 409)
+            find.assert_not_called()
+            find.side_effect = KafkaTimeoutError()
+            self.assertEqual(self.post_event().status_code, 503)
+            find.side_effect = None
+            find.return_value = self.delivery.get.return_value
+            self.assertEqual(self.post_event().json()["offset"], 3)
+        self.producer.send.assert_called_once()
+
     def test_reused_event_id_with_a_different_product_or_sequence_returns_conflict(self):
         self.assertEqual(self.post_event().status_code, 200)
         wire = self.producer.send.call_args.kwargs["value"].decode()
@@ -298,3 +315,43 @@ class ScreenViewTests(SimpleTestCase):
         self.assertEqual(self.client.get(reverse("screen-csrf")).status_code, 403)
         response = self.client.post(reverse("screen-csrf"), HTTP_X_CSRFTOKEN=self.token)
         self.assertEqual(response.status_code, 405)
+
+
+@patch.dict(os.environ, KAFKA_BOOTSTRAP_SERVERS="localhost:9092")
+class ReceiptLookupTests(SimpleTestCase):
+    def setUp(self):
+        from . import screen_events as view
+        self.view = view
+        self.message = {"produced_at": "2026-12-30T08:03:24.062Z", "raw_session_id": "sample"}
+        self.factory = self.enterContext(patch("store.screen_events.KafkaConsumer"))
+        self.reader = self.factory.return_value
+        self.partition = view.TopicPartition("rec_behavior_live", 1)
+        self.reader.partitions_for_topic.return_value = {1}
+        self.reader.end_offsets.return_value = {self.partition: 10}
+        self.reader.offsets_for_times.return_value = {self.partition: SimpleNamespace(offset=7)}
+
+    def lookup(self):
+        return self.view.find_live_view(self.message, "wire", self.view.monotonic() + 2)
+
+    def test_requires_both_session_and_exact_body_without_committing(self):
+        matching = SimpleNamespace(key=b"sample", value=b"wire", offset=9)
+        self.reader.poll.return_value = {self.partition: [
+            SimpleNamespace(key=b"other", value=b"wire", offset=7),
+            SimpleNamespace(key=b"sample", value=b"different", offset=8), matching]}
+        self.assertIs(self.lookup(), matching)
+        self.assertIsNone(self.factory.call_args.kwargs["group_id"])
+        self.assertFalse(self.factory.call_args.kwargs["enable_auto_commit"])
+        self.reader.commit.assert_not_called()
+        self.reader.close.assert_called_once_with(autocommit=False, timeout_ms=100)
+
+    def test_partial_offset_response_cannot_authorize_a_resend(self):
+        self.reader.offsets_for_times.return_value = {}
+        with self.assertRaises(self.view.ScreenUnavailable):
+            self.lookup()
+        self.reader.close.assert_called_once()
+
+    def test_absence_requires_consuming_the_snapshot(self):
+        self.reader.poll.return_value = {}
+        self.reader.position.side_effect = [8, 10]
+        self.assertIsNone(self.lookup())
+        self.assertEqual(self.reader.poll.call_count, 2)

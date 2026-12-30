@@ -1892,3 +1892,15 @@ test("테스트 결제 대기 요청은 구매 전송 대기열에 넣지 않는
   assert.equal(app.calls.length, 1);
   tab.close();
 });
+
+test("short view outages reuse the body and bound initial backoff", async () => {
+  const app = browser((event, attempt) => attempt <= 4 ? failedResponse(503) : ack(event, 99));
+  const tab = app.page();
+  for (const delay of [1000, 2000, 2000, 2000]) {
+    await until(() => [...tab.timers.values()].some(t => t.delay === delay));
+    tab.runTimers(delay);
+  }
+  await until(() => app.state().lastAck?.offset === 99);
+  assert.equal(app.calls.length, 5);
+  for (const call of app.calls) assert.deepEqual(call, app.calls[0]);
+});
