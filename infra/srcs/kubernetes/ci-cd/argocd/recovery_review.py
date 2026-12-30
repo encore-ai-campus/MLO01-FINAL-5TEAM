@@ -25,8 +25,13 @@ def review(plan, root):
                 row['approved_pair'] = True
             except RuntimeError:
                 row['approved_pair'] = False
+        row['unchanged_images'] = sorted(
+            name for name, ref in item['images'].items()
+            if name in prior and prior[name]['digest'] == ref.split('@')[-1])
         rows[app] = row
-    return dict(review_only=True, plan_hash=pending_cd.digest(plan), services=rows)
+    blocked = sorted(a for a, row in rows.items() if row.get('approved_pair') is False)
+    return dict(review_only=True, plan_hash=pending_cd.digest(plan), services=rows,
+                recovery_review_required=blocked)
 
 
 if __name__ == '__main__':

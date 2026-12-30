@@ -285,6 +285,18 @@ def expected_source(source, ops):
     return doc['spec']['source']
 
 
+def approved_pair(value, source, base):
+    # Each entry is independently reviewed. Never combine halves of different approvals.
+    if not isinstance(value, list) or not value:
+        return False
+    if isinstance(value[0], str):
+        return value == [source, base]
+    pairs = value
+    valid = all(isinstance(pair, list) and len(pair) == 2 and
+                all(isinstance(v, str) and re.fullmatch('[0-9a-f]{40}', v) for v in pair) for pair in pairs)
+    return valid and [source, base] in pairs
+
+
 def require_recovery(apps, source, base):
     """The whole changed batch must be reversible with the approved revisions."""
     required = sorted(set(apps) - SAFE)
@@ -295,7 +307,7 @@ def require_recovery(apps, source, base):
     except ValueError:
         raise RuntimeError('invalid CD_RECOVERY_PAIRS') from None
     need(isinstance(pairs, dict), 'invalid CD_RECOVERY_PAIRS')
-    missing = [name for name in required if pairs.get(name) != [source, base]]
+    missing = [name for name in required if not approved_pair(pairs.get(name), source, base)]
     need(not missing, 'missing recovery compatibility: ' + ', '.join(missing))
 
 

@@ -2,7 +2,15 @@
 
 [통합 CI](dispatcher/Jenkinsfile)는 `dev` 변경을 한 번 감지하고 서비스별 검사와 이미지 빌드를 선택한다. 게시가 활성화되면 Docker Hub의 `seonghyeonjo2/final-project`에 게시하고 검증된 digest를 배포 후보로 저장한다. Argo CD 실행은 별도 단계로 분리한다.
 
-프론트·백엔드·Airflow의 Argo CD Application은 `dev`에서 배포 YAML을 읽는다. Jenkins의 CD 잡은 검증된 이미지 버전을 Application에 지정하며 Git에 다시 커밋하지 않는다.
+GitOps 모드에서는 Jenkins CD가 승인된 변경을 GitOps main에 기록하고 Argo CD가 동기화한다. 기존 dev 직접 배포 모드는 GitOps 전환 대상과 혼용하지 않는다.
+
+## 게시한 이미지 재사용과 수동 반영 대조
+
+- CI는 이미지 전용 후보를 CI PVC의 `last-publication.json`에 보관한다. CD는 자동 트리거가 켜져 있고 대기 후보가 없을 때 미배포 목록 전체와 CI 성공 기록의 빌드 번호·커밋·digest가 일치해야 복원한다. 자료가 없거나 다른 빌드가 섞이면 기존 재검사 절차를 따른다.
+- 대기 중 dev가 바뀌면 조상 관계와 변경 경로를 확인한다. 문서와 정리 정책 등 이미지에 영향이 없는 변경만 허용하고 새 승인을 요청한다. DAG, 배포 설정, 공통 코드, 미분류 변경, GitOps 기준 변경은 재사용을 제한한다.
+- 서비스별 복구 기준은 기존 [소스 커밋, GitOps 커밋] 한 쌍 또는 검토된 쌍의 목록으로 등록한다. 두 쌍을 혼합할 수 없다. 대기·차단 사유는 분리해서 표시한다.
+- 사전 검사 실패 후 별도로 반영한 서비스는 관리자가 GitOps 모드에서 CD_TRIGGER_ENABLED와 CD_APPLY_ENABLED를 모두 false로 두고 BASELINE_CD에 `manual-preview`를 지정해 대조한다. `cd-baseline.json`의 대상과 제외 사유를 검토하고 출력된 `manual-<SHA256>`을 다시 입력해야 기록한다. 후보와 성공 기록, GitOps 기준이 바뀌면 재검토한다.
+- 기존 후보와 대조 결과는 CD PVC의 `manual-<빌드번호>.json`에 보관한다. 부분 반영 시 남은 이미지와 매니페스트는 계속 검토 대상으로 둔다. 이 작업은 서비스를 배포하거나 이전 실패를 성공으로 바꾸지 않는다.
 
 [Spark Operator 전환 절차](../spark-operator/README.md)에 따라 컨트롤러와 두 앱의 최초 등록은 수동으로 진행한다. 기존 클러스터에서는 apps 폴더 전체를 다시 적용하지 않는다.
 

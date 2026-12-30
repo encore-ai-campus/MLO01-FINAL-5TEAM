@@ -284,12 +284,12 @@ def unit(app):
 
 def readiness(cd, plan, group, observations):
     scope = dict(plan, applications=group)
-    report = deployment_policy.evaluate(scope, observations)
-    for name, item in report['services'].items():
-        cd.audit(name, 'policy', phase='selection', **item)
-    if report['decision'] != 'ALLOW':
-        return report['decision'], 'policy'
     try:
+        report = deployment_policy.evaluate(scope, observations)
+        for name, item in report['services'].items():
+            cd.audit(name, 'policy', phase='selection', **item)
+        if report['decision'] != 'ALLOW':
+            return report['decision'], 'policy'
         for app in group:
             check_app(cd, app, plan['gitops_revision'])
         cd.require_recovery(group, plan['commit'], plan['gitops_revision'])
