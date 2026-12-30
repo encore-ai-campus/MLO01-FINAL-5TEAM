@@ -2,6 +2,7 @@
 import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -43,14 +44,15 @@ def local_inputs(path):
 
 
 def live_decision(docs):
-    # Initial import is deliberately dormant until a verified writer handoff.
+    # Remain dormant until the reviewed activation contract is installed outside GitOps.
     require(len(docs) == 1 and docs[0].get('kind') == 'Deployment'
             and docs[0].get('apiVersion') == 'apps/v1'
             and docs[0]['metadata']['name'] == 'live-decision', 'Unexpected live owner')
     spec = docs[0]['spec']
     template = spec['template']
     labels = {'app': 'live-decision'}
-    require(type(spec.get('replicas')) is int and spec['replicas'] == 0
+    require(docs[0]['metadata'].get('namespace') == 'default' and not spec.get('paused')
+            and type(spec.get('replicas')) is int and spec['replicas'] in (0, 1)
             and spec['strategy'] == {'type': 'Recreate'}
             and spec['selector'] == {'matchLabels': labels}
             and template['metadata']['labels'] == labels, 'Live handoff not approved')
@@ -64,6 +66,10 @@ def live_decision(docs):
             'Invalid live entrypoint')
     validate_images('live-decision', pod, gitops=True)
     live_environment(container['env'])
+    if spec['replicas'] == 1:
+        import live_guard
+        require(os.environ.get('CI_LIVE_ACTIVATION_SHA256') == live_guard.active_contract(docs[0]),
+                'Live handoff not approved')
 
 
 def live_environment(entries):

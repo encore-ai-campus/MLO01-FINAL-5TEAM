@@ -858,12 +858,15 @@ def require_match(args, parser):
     live = json.loads(args.live.read_bytes(), object_pairs_hook=release.unique)
     rendered = [doc for doc in yaml.safe_load_all(args.rendered.read_bytes()) if doc]
     issues = compare(args.app, live, rendered, check_refs=args.check_refs or args.action == 'enable')
+    activation_pin = None
     if not issues and args.action == 'enable' and args.app == 'live-decision':
         import live_guard
         if not args.worker_evidence:
             raise ValueError('Supply live Kafka journal evidence')
         proof = json.loads(args.worker_evidence.read_bytes(), object_pairs_hook=release.unique)
         live_guard.activation(live['items'], proof, args.revision)
+        writer, = rendered
+        activation_pin = live_guard.active_contract(writer)
     if not issues and args.action == 'enable' and args.app in worker_drain.WORKERS:
         if not args.worker_evidence:
             raise ValueError('Supply --worker-evidence for worker activation')
@@ -879,6 +882,7 @@ def require_match(args, parser):
     blocked = [key for key in issues if not (args.action == 'reconcile' and key in projections)]
     if blocked:
         raise ValueError('Review runtime differences: ' + ', '.join(blocked))
+    return activation_pin
 
 
 def audit_targets(targets, apps):
@@ -978,8 +982,9 @@ def review_redis(args, parser):
 def plan_operation(args, parser):
     targets = registrations()
     activating = args.app == 'mlflow' and args.action == 'enable'
+    activation_pin = None
     if args.action in ('compare', 'reconcile', 'enable') and not activating:
-        require_match(args, parser)
+        activation_pin = require_match(args, parser)
         if args.action == 'compare':
             print(args.app, 'matched checked settings')
             return
@@ -993,6 +998,8 @@ def plan_operation(args, parser):
         mlflow_handover.activation(current, mlflow_proof(args), apps['mlflow'])
     result = operation(args.action, targets[args.app], apps, json.loads(args.repo.read_bytes()),
                        args.revision, args.reviewed)
+    if activation_pin:
+        print('CI_LIVE_ACTIVATION_SHA256=' + activation_pin, file=sys.stderr)
     print(json.dumps(result, indent=2))
 
 

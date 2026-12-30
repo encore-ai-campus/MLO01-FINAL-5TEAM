@@ -1,4 +1,6 @@
 """Check the live writer separately from Redis consumer offsets and Spark HDFS checkpoints."""
+from copy import deepcopy
+import hashlib
 import json
 import os
 import re
@@ -83,6 +85,39 @@ def retained_evidence(proof, image):
         raise ValueError('First writer must match the frozen Spark and Redis boundary')
 
 
+def active_contract(doc):
+    """Pin the reviewed writer layout and run. Image promotion has separate digest and approval gates."""
+    run = os.environ.get('CD_STREAM_RUN_ID', '')
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]+', run):
+        raise ValueError('Missing live run identity')
+    spec = doc['spec']
+    if (doc['kind'] != 'Deployment' or doc['metadata']['name'] != APP
+            or doc['metadata']['namespace'] != 'default' or type(spec['replicas']) is not int
+            or spec['replicas'] != 1 or spec['strategy'] != {'type': 'Recreate'} or spec.get('paused')):
+        raise ValueError('Invalid active writer layout')
+    layout = deepcopy(doc)
+    container, = layout['spec']['template']['spec']['containers']
+    if (container['name'] != APP or container.get('args')
+            or not re.fullmatch(re.escape(release.images.REPO) + r':data06-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}',
+                                container.pop('image'))):
+        raise ValueError('Invalid active writer image or persistent handoff arguments')
+    raw = json.dumps([run, layout], sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def first_start(window, transcript, staged):
+    """Check the offline rehearsal against the exact dormant deployment before printing start arguments."""
+    spec = staged['spec']
+    container, = spec['template']['spec']['containers']
+    if (staged['kind'] != 'Deployment' or staged['metadata']['name'] != APP
+            or staged['metadata']['namespace'] != 'default' or spec['strategy'] != {'type': 'Recreate'}
+            or type(spec['replicas']) is not int or spec['replicas'] != 0 or spec.get('paused')
+            or container['name'] != APP or container['image'] != window['image'] or container.get('args')
+            or container['command'] != ['python3', '-u', '/opt/data06/live_decision.py']):
+        raise ValueError('Unexpected staged writer or handoff image')
+    return handoff_args(frozen_window(window), transcript)
+
+
 def activation(items, proof, revision):
     deployments = {o['metadata']['name']: o for o in items if o['kind'] == 'Deployment'}
     old = 'live-spark-decision'
@@ -94,7 +129,7 @@ def activation(items, proof, revision):
             or current['spec']['containers'][0]['image'] != image
             or not current['status']['containerStatuses'][0]['imageID'].endswith(image.split('@')[1])):
         raise ValueError('Unexpected live image')
-    if (deployments[old]['spec']['replicas'] != 0 or any(p['metadata']['labels'].get('app') == old for p in pods)
+    if (deployments[old]['spec'].get('replicas', 1) != 0 or any(p['metadata']['labels'].get('app') == old for p in pods)
             or spec['replicas'] != 1 or spec['strategy']['type'] != 'Recreate'
             or not release.pod_ready(current) or current['metadata'].get('deletionTimestamp')
             or not revision or proof['revision'] != revision or proof['uid'] != current['metadata']['uid']
@@ -144,7 +179,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Print one-time live writer arguments as a JSON array')
     parser.add_argument('window', type=Path)
     parser.add_argument('--verified-log', type=Path)
+    parser.add_argument('--staged', type=Path, help='Rendered dormant Deployment for first start')
     options = parser.parse_args()
     window = json.loads(options.window.read_bytes(), object_pairs_hook=release.unique)
     transcript = options.verified_log.read_text(encoding='utf8') if options.verified_log else None
-    print(json.dumps(handoff_args(frozen_window(window), transcript)))
+    if options.verified_log and not options.staged:
+        parser.error('--verified-log requires --staged')
+    if options.staged:
+        import yaml
+        staged, = yaml.safe_load_all(options.staged.read_bytes())
+        print(json.dumps(first_start(window, transcript, staged)))
+    else:
+        print(json.dumps(handoff_args(frozen_window(window))))
