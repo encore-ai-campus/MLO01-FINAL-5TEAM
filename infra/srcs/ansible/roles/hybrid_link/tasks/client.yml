@@ -16,7 +16,7 @@
     mode: '0644'
     validate: /usr/bin/ssh -G -F %s hybrid-ec2
 
-- name: Install a manually started tunnel unit
+- name: Install the on-demand VM tunnel unit
   ansible.builtin.template:
     src: hybrid-training-tunnel.service.j2
     dest: /etc/systemd/system/hybrid-training-tunnel.service

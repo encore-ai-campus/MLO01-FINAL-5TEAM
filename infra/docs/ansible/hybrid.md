@@ -1,6 +1,10 @@
 # #432 하이브리드 학습 EC2와 VM의 SSH 역방향 터널
 
-온프레미스 VM 한 대가 배스천을 거쳐 프라이빗 학습 EC2로 SSH 연결을 연다. 학습 서버는 이 연결이 유지되는 동안에만 아래 세 포트를 통해 내부 서비스에 접근한다. **터널은 VM에서 직접 시작하고 중지한다.** Ansible은 설정을 설치하고 점검한다. **Airflow가 학습·비교를 AWS에 보내는 경우 3절의 기본 설치 명령 대신 5.2절을 실행한다.** 웹 서비스, 기존 Airflow, MLflow, PostgreSQL, RustFS는 이전하지 않는다.
+온프레미스 워커 VM 한 대가 배스천을 거쳐 프라이빗 학습 EC2로 SSH 연결을 연다. Ansible은 최초 설치와 변경을 맡는다. 웹 서비스, 기존 Airflow, MLflow, PostgreSQL, RustFS는 VM에 유지한다.
+
+- 터널만 수동으로 사용하면 2~4절을 따른다.
+- Airflow에서 학습·비교만 보내면 2절과 3절의 변수 준비 후 5.2절부터 진행한다.
+- **Airflow가 전원과 터널까지 제어하려면 5.5절을 먼저 읽고 5.2절과 5.3절의 옵션을 함께 적용한다.** 매 회차 Ansible을 실행할 필요는 없다.
 
 ~~~text
 연결 시작    온프레미스 워커 VM ── TCP 22 ──▶ 배스천 ── TCP 22 ──▶ 학습 EC2
@@ -57,7 +61,7 @@ ansible-playbook -i "$INV" playbooks/hybrid-link.yml -e "@$SITE" -K
 | `127.0.0.1:5000` | `hybrid_mlflow_ip:5000` | [MLflow 허용 Host](../../srcs/kubernetes/mlflow/components.yaml) 유지 |
 | `127.0.0.1:5500` | `hybrid_haproxy_ip:5000` | PostgreSQL HAProxy 쓰기 경로 |
 
-## 4. 학습할 때만 연결
+## 4. 터널 수동 제어
 
 1. #430에서 배스천과 학습 EC2를 켠다. 주소나 호스트 키가 바뀌었으면 인벤토리를 갱신하고 3절을 재적용한다. 서버가 새로 만들어졌다면 2절도 다시 실행한다.
 2. **선택한 VM**에서 시작한다. 설치나 VM 부팅만으로 연결되지 않는다.
@@ -82,7 +86,7 @@ sudo systemctl is-active hybrid-training-tunnel   # inactive
 
 연결은 자동으로 재시작하지 않는다. 장애 시 VM에서 `sudo journalctl -u hybrid-training-tunnel -n 50`으로 원인을 확인한 뒤 다시 시작하고 점검한다. TCP가 일시적인 손실을 재전송해도 긴 단절이나 프로세스 종료는 작업 실패로 이어질 수 있다. 쓰기 성공 여부가 불명확하면 실행 ID로 먼저 확인한다.
 
-5. EC2 전원은 #430에서 별도로 관리한다. 터널을 끊어도 서버는 켜져 있다. 예약 중지는 기존 인스턴스의 Stop/Start를 사용한다. 시험용 `down`은 인스턴스와 루트 디스크까지 삭제한다. 중지는 디스크를 보존하므로 임시 데이터는 별도로 정리한다.
+5. 수동 운영에서는 터널을 끊어도 서버는 켜져 있다. 운영자가 기존 인스턴스를 중지한다. 시험용 `down`은 인스턴스를 삭제하므로 중지 용도로 사용하지 않는다.
 
 ## 5. Airflow에서 학습과 비교만 보내기
 
@@ -94,14 +98,15 @@ sudo systemctl is-active hybrid-training-tunnel   # inactive
 | `conversion_model.train`, `conversion_model.compare` | VM 워커 | AWS에서 구매 전환 재학습·비교 |
 | 나머지 단계 | VM | VM에서 입력 준비, 조건 확인, 관계 적재, 등록·검증·적용 |
 
-VM의 Airflow 태스크 파드는 원격 실행 중에도 입력과 결과를 주고받으며 기다린다. [Airflow 정책](../../srcs/ansible/roles/hybrid_link/files/airflow/airflow_local_settings.py)은 실행별 태스크 인스턴스를 만들 때 `common_model_retraining`의 위 네 태스크만 구분한다.
+VM의 Airflow 태스크 파드는 원격 실행 중에도 입력과 결과를 주고받으며 기다린다. [Airflow 정책](../../srcs/ansible/roles/hybrid_link/files/airflow/airflow_local_settings.py)은 `common_model_retraining`의 전달 파드와 선택적으로 추가한 전원 제어 파드를 구분한다.
 
 | 대상 | CPU 요청 | 메모리 요청 | 메모리 상한 |
 |---|---|---|---|
 | `hybrid`의 두 모델 학습·비교 전달 파드 | 1500m | **1Gi** | 10Gi |
+| `hybrid`에서 `--power`로 추가한 시작·종료 파드 | 1500m | **1Gi** | 10Gi |
 | `local` 또는 미지정, `hybrid`의 나머지 13개 태스크 | 1500m | 7Gi | 10Gi |
 
-메모리 요청량은 Kubernetes가 스케줄링에 사용하는 값이다. 로컬 데이터 준비와 관계 적재는 과거 VM 실행에서 각각 최대 5,926Mi와 5,661Mi를 기록했다. 해당 파드와 기존 등록·적용 자원 설정은 그대로 유지한다. 전용 SSH Secret과 전송 모듈은 하이브리드 네 태스크에만 마운트한다. 정책이나 코드가 없으면 원격 실행은 실패한다. 등록 시 VM이 비교 증거를 다시 확인할 수 있다. 같은 태스크가 원격 오류로 실패해도 로컬 학습을 자동으로 호출하지 않는다. 재시도는 같은 실행 위치를 사용한다. 별도 수동 실행이나 별도 관리하는 #283 DAG의 중복은 이 분기의 제어 범위 밖이다.
+메모리 요청량은 Kubernetes가 스케줄링에 사용하는 값이다. 로컬 데이터 준비와 관계 적재는 과거 VM 실행에서 각각 최대 5,926Mi와 5,661Mi를 기록했다. 해당 파드와 기존 등록·적용 자원 설정은 그대로 유지한다. 전송 모듈은 네 전달 태스크에만 마운트한다. 시작 태스크도 준비 확인용으로 전달 SSH 키를 사용한다. 정책이나 코드가 없으면 원격 실행은 실패한다. 같은 태스크가 원격 오류로 실패해도 로컬 학습을 자동으로 호출하지 않는다. 재시도는 같은 실행 위치를 사용한다. 별도 수동 실행이나 별도 관리하는 #283 DAG의 중복은 이 분기의 제어 범위 밖이다.
 
 ### 5.1. 학습 주기와 전원
 
@@ -118,7 +123,7 @@ VM의 Airflow 태스크 파드는 원격 실행 중에도 입력과 결과를 �
 kubectl -n default get configmap airflow-training -o jsonpath='{.data.REPLAY_INTERVAL_HOURS}{"\n"}{.data.REPLAY_TRAINING_LOCATION}{"\n"}'
 ~~~
 
-#430의 전원 일정은 별도다. 배스천과 EC2를 먼저 기동하고 VM에서 연결한 뒤 마지막 원격 결과가 VM으로 돌아올 때까지 유지한다. 재생 정지나 작업 지연이 있으므로 고정 시각만으로 종료를 판단하지 않는다. Docker 컨테이너는 태스크 종료 시 삭제된다. VM에서 터널을 닫아도 EC2 전원은 유지된다.
+전원 자동 제어를 사용하면 학습 입력이 준비된 회차에만 Airflow가 기동을 요청하고, 결과를 회수한 뒤 정리한다. #430의 최대 가동 시간은 장애 시 안전장치다. 별도의 고정 시각 중지 작업을 겹쳐 두면 재시도나 결과 회수가 중단될 수 있다. 수동 운영에서는 먼저 배스천과 학습 EC2를 켜고 VM에서 터널을 연다.
 
 ### 5.2. Ansible 설치
 
@@ -158,7 +163,7 @@ docker run --rm --network=none --pull=never -v "$out:/check:ro" --entrypoint pyt
   -B /check/verify_pods.py /check/base.yaml /check/candidate.yaml --preserve-trial-279
 ~~~
 
-[파드 검사](../../srcs/ansible/roles/hybrid_link/files/airflow/verify_pods.py)는 고정한 제어 이미지에서 실제 Airflow 정책과 Kubernetes PodGenerator를 불러온다. 기본·로컬·하이브리드 세 모드에서 각각 17개 태스크의 요청량, 상한, 워커 이미지와 하이브리드 마운트를 검사한다. 기본 CPU·메모리 정책 또는 제어 이미지 경로가 바뀌면 검사 결과를 확인한다.
+[파드 검사](../../srcs/ansible/roles/hybrid_link/files/airflow/verify_pods.py)는 고정한 제어 이미지에서 실제 Airflow 정책과 Kubernetes PodGenerator를 불러온다. 기본·로컬·하이브리드 세 모드에서 17개 태스크의 요청량, 상한, 워커 이미지와 마운트를 검사한다. `--power`로 생성하면 19개 태스크의 구성과 전원 함수 호출도 확인한다.
 
 **운영 반영 전 확인할 사항**
 
@@ -186,6 +191,59 @@ kubectl -n default create secret generic airflow-hybrid-ssh \
 관리 PC에서는 Python 3.11 이상으로 `python3 -B "$HYBRID/test_hybrid.py" -v`를 실행해 분기, 전송 손상, 파일 범위, 결과 불일치 처리를 확인할 수 있다.
 
 #432 로컬 검증에서는 GitOps의 `36bd858` 워커 이미지와 소량의 합성 입력을 사용했다. 두 모델 모두 로컬과 모의 SSH 경로에서 후보 파일과 비교 결과를 만들었다. 교체 판정은 모두 보류(`defer`)였다. 모의 원격에서 비교 재시도와 터널 차단 시 오류도 확인했다. 전달용 컨테이너의 메모리 상한을 시험에서만 1Gi로 제한했으며 최대 약 119.4Mi를 기록했다. 운영 입력 전체에 대한 측정값은 아니다. 실제 AWS, 운영 PVC의 재생 입력, 전체 스케줄러와 MLflow 등록·배포는 검증하지 않았다.
+
+### 5.5. 재학습 DAG에서 전원과 SSH 터널 제어
+
+#### 최초 구성
+
+1. #430에서 같은 환경의 최신 hybrid 인벤토리와 **전체 JSON 출력 두 개**를 받는다. 아래 예시는 관리 WSL의 저장소 밖에 저장한다. 권한을 제한하고 Terraform 상태 파일은 전달하지 않는다.
+
+~~~bash
+umask 077
+POWER="$HOME/.config/team5/hybrid-power"
+CONTROL="$POWER/control"
+install -d -m 700 "$POWER" "$CONTROL"
+test -e "$CONTROL/id_ed25519" || ssh-keygen -q -t ed25519 -N '' -f "$CONTROL/id_ed25519"
+(cd "$ROOT/infra-430/infra/srcs/terraform" && bash infra.sh output --mode hybrid) > "$POWER/hybrid.json"
+(cd "$ROOT/infra-430/infra/srcs/terraform" && bash infra.sh output --mode bastion) > "$POWER/bastion.json"
+~~~
+
+2. 5.2절의 `LINK` 배열을 만든 직후, 두 `ansible-playbook` 명령을 실행하기 **전**에 아래 인자를 추가한다. 재설치나 점검 때도 같은 설정을 사용한다.
+
+~~~bash
+LINK+=(-e hybrid_power=true -e "hybrid_power_file=$POWER/hybrid.json"
+       -e "hybrid_bastion_file=$POWER/bastion.json" -e "hybrid_control_client_dir=$CONTROL")
+~~~
+
+   - hybrid의 `power_control.value`가 필수다. [계약 검사](../../srcs/ansible/roles/hybrid_link/files/airflow/power.py)는 학습 ID와 사설 IP, 배스천의 고정 EIP와 ProxyJump를 대조한다. 두 역할은 서울 리전의 같은 계정과 동일한 Airflow 인증 주체를 사용한다.
+   - bastion의 `power_control.value`가 있으면 전용 배스천이다. 출력이 없거나 null이면 공유 배스천으로 처리하며 운영자가 켜 둔다. 배스천 파일 자체를 생략해도 공유로 동작하지만 이때는 EIP 대조가 생략된다. 배스천의 자동 공인 IP 할당이나 재할당은 사용하지 않는다.
+   - 설치 중에는 양쪽 EC2가 켜져 있어야 한다. [VM 제어 계정](../../srcs/ansible/roles/hybrid_link/tasks/control.yml)은 지정한 터널의 시작·중지 권한만 갖는다. 터널 키와 작업 전달 키, 제어 키는 분리한다. 5.2절 점검 후 수동 터널을 닫고 최초 1회 학습 EC2와 전용 배스천을 중지한다. 공유 배스천은 유지한다.
+
+3. `default` 네임스페이스에 5.3절의 `airflow-hybrid-ssh`와 아래 두 Secret을 준비한다. `$POWER/aws`는 별도로 준비한 0700 디렉터리다. #430의 `principal_arn`에 해당하는 인증 정보 파일만 넣는다. 임시 자격 증명에는 `AWS_SESSION_TOKEN`도 필요하다. 정리 시점까지 유효한 자격 증명을 공급하고 만료 전에 갱신한다. 기존 RustFS 키를 복사하지 않는다.
+
+~~~bash
+kubectl -n default create secret generic airflow-hybrid-control \
+  --from-file="$CONTROL/id_ed25519" --from-file="$CONTROL/known_hosts" \
+  --from-file="$CONTROL/config" --from-file="$CONTROL/power.json" \
+  --dry-run=client -o yaml | kubectl -n default apply -f -
+AUTH=(--from-file="$POWER/aws/AWS_ACCESS_KEY_ID" --from-file="$POWER/aws/AWS_SECRET_ACCESS_KEY")
+if test -f "$POWER/aws/AWS_SESSION_TOKEN"; then
+  AUTH+=(--from-file="$POWER/aws/AWS_SESSION_TOKEN")
+fi
+kubectl -n default create secret generic airflow-hybrid-aws "${AUTH[@]}" \
+  --dry-run=client -o yaml | kubectl -n default apply -f -
+~~~
+
+4. 5.3절의 `render.py` 명령에만 `--power`를 추가한다. 검증한 후보를 GitOps의 단일 배포 경로로 반영하고, 다음 회차부터 `training_location=hybrid`를 선택한다. 기존 설치에 Ansible만 실행하면 DAG는 바뀌지 않는다. 시작·종료 파드에만 제어용 Secret 두 개가 연결된다. 온프레미스 워커에서 AWS STS·EC2 서울 리전 API로 HTTPS 연결이 가능해야 한다.
+
+#### 회차별 동작과 장애 확인
+
+1. [기존 DAG에 추가한 시작 태스크](../../srcs/ansible/roles/hybrid_link/files/airflow/power_dag.py)가 두 모델의 준비와 추천 관계 적재 성공을 기다린다. 기본·로컬 회차에서는 시작과 종료 태스크가 AWS·SSH 호출 없이 반환한다. 자동화 오버레이에서는 로컬도 두 비교와 종료 태스크가 모두 성공해야 등록한다.
+2. [전원 제어 코드](../../srcs/ansible/roles/hybrid_link/files/airflow/lifecycle.py)가 대상별 IAM 역할을 맡고 ID·태그·주소와 중지 상태를 확인한다. [VM의 실행 예약](../../srcs/ansible/roles/hybrid_link/files/control.py)을 확보한 뒤 전용 배스천, 학습 EC2 순으로 기동한다. 이미 켜져 있는 제어 대상이나 수동 터널은 인수하지 않는다. EC2 상태 검사, SSH, 승인한 Docker 이미지, RustFS·MLflow·HAProxy 응답을 확인한다.
+3. 두 모델의 학습·비교 결과를 VM으로 회수한다. 성공·실패 모두 `hybrid_stop`이 원격 태스크의 종료를 기다린 뒤 터널, 학습 EC2, 전용 배스천 순으로 정리한다. 중지 상태를 확인하고 앞 단계가 실패해도 다음 대상의 정리를 시도한다. 시작 도중 실패해도 즉시 같은 순서로 정리한다. 종료 태스크는 최대 두 번 재시도한다.
+4. 실패하면 Airflow 실행 ID와 `hybrid_start`·`hybrid_stop` 로그, VM의 터널 상태와 저널, 각 EC2의 시작 시각·상태, #430의 `log_group`을 대조한다. 전원 인증이나 Airflow 자체에 장애가 있으면 #430의 독립적인 시간 초과 중지 결과까지 확인한다. 배스천의 상한은 먼저 도달할 수 있다. 준비·재시도·회수를 포함해 상한을 정한다.
+5. 연결이 끊기면 시작 단계에서 재연결을 시도한다. 학습 도중 끊긴 경우에는 결과 무결성과 운영 모델 버전을 확인하고, 남은 작업과 수동 터널이 없는지 점검한 후 새 회차로 재실행한다. 로컬에서 자동으로 같은 학습을 반복하지 않는다. 다른 실행이 이미 새로 기동한 서버나 교체한 터널은 임의로 중지하지 않는다.
+6. 해제 시 다음 회차를 로컬로 전환하고 실행 중인 작업을 모두 마친다. 전원 제어 없는 오버레이로 바꾼 다음 동일한 설치 설정에서 `hybrid_power=false`를 명시해 VM 제어 키와 권한을 회수한다. 제어 전용 Secret 두 개는 사용처를 확인한 후 정리한다.
 
 ## 6. 하이브리드 학습 EC2 모니터링
 

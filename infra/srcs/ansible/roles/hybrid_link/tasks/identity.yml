@@ -5,6 +5,19 @@
   changed_when: false
   failed_when: hybrid_active.stdout not in ['inactive', 'failed', 'unknown']
 
+- name: Keep existing Airflow control from being silently disabled or left on a different target
+  ansible.builtin.stat:
+    path: /etc/ssh/hybrid-control.pub
+  register: hybrid_control_keyfile
+  failed_when: hybrid_control_keyfile.stat.exists and hybrid_power is not defined
+
+- name: Guard the reservation between claiming a run and opening its tunnel
+  ansible.builtin.stat:
+    path: /run/hybrid-control/session.json
+  register: hybrid_reservation
+  failed_when: hybrid_reservation.stat.exists
+  when: hybrid_control_keyfile.stat.exists
+
 - name: Protect an existing monitoring setup if the site file was omitted
   ansible.builtin.stat:
     path: /etc/systemd/system/hybrid-training-metrics.service

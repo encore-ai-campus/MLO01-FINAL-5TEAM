@@ -1,0 +1,135 @@
+---
+- name: Revoke the controller key and systemd permission when explicitly disabled
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/ssh/hybrid-control.pub
+    - /etc/sudoers.d/team5-hybrid-control
+  when: not (hybrid_power | bool)
+
+- name: Allow one SSH identity to operate only the existing tunnel
+  when: hybrid_power | bool
+  vars:
+    train: "{{ hostvars['training'] }}"
+    plan: "{{ train.hybrid_power_plan.stdout | from_json }}"
+    command_path: /usr/bin/python3 -I /usr/local/lib/team5-hybrid-control.py
+  block:
+    - name: Check for an existing control account
+      ansible.builtin.command: getent passwd hybrid-control
+      register: control_passwd
+      changed_when: false
+      failed_when: >-
+        control_passwd.rc not in [0, 2] or
+        (control_passwd.rc == 0 and control_passwd.stdout.split(':')[5] != '/var/lib/hybrid-control')
+
+    - name: Keep the tunnel client key separate from the Airflow control key
+      ansible.builtin.assert:
+        that: hybrid_vm_key.stdout.split()[1] != train.hybrid_control_key.split()[1]
+
+    - name: Reserve an isolated control account without Docker access
+      ansible.builtin.user:
+        name: hybrid-control
+        system: true
+        home: /var/lib/hybrid-control
+        create_home: true
+        shell: /bin/sh
+        groups: ''
+        password_lock: true
+
+    - name: Install the fixed controller for the VM Python interpreter
+      ansible.builtin.copy:
+        src: control.py
+        dest: /usr/local/lib/team5-hybrid-control.py
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Bind VM control to the reviewed training target
+      ansible.builtin.copy:
+        content: "{{ {'instance_id': plan.instance_id, 'max_minutes': plan.max_minutes} | to_json }}\n"
+        dest: /etc/hybrid-control.json
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Recreate the volatile lease directory on VM boot
+      ansible.builtin.copy:
+        content: "d /run/hybrid-control 0700 hybrid-control - -\n"
+        dest: /etc/tmpfiles.d/team5-hybrid-control.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Create the same private lease directory for this boot
+      ansible.builtin.file:
+        path: /run/hybrid-control
+        state: directory
+        owner: hybrid-control
+        mode: '0700'
+
+    - name: Limit control to starting and stopping the named tunnel
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/team5-hybrid-control
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+        content: |
+          Cmnd_Alias T5_LINK = /usr/bin/systemctl start hybrid-training-tunnel.service, /usr/bin/systemctl stop hybrid-training-tunnel.service
+          hybrid-control ALL=(root) NOPASSWD: T5_LINK
+
+    - name: Constrain SSH control sessions to the fixed program
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} Ansible hybrid-training-control"
+        block: "{{ lookup('ansible.builtin.template', 'control-sshd.conf.j2') }}"
+        validate: /usr/sbin/sshd -t -f %s
+      register: control_sshd
+
+    - name: Inspect the effective VM control policy
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, 'user=hybrid-control,host=localhost,addr=127.0.0.1']
+      changed_when: false
+      register: effective
+      failed_when: >-
+        effective.rc != 0 or 'disableforwarding yes' not in effective.stdout_lines or
+        'permittty no' not in effective.stdout_lines or
+        ('forcecommand ' + command_path) not in effective.stdout_lines or
+        'authorizedkeysfile /etc/ssh/hybrid-control.pub' not in effective.stdout_lines
+
+    - name: Reload the validated control configuration
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+      when: control_sshd.changed
+
+    - name: Authorize only the control public key
+      ansible.builtin.copy:
+        content: |
+          restrict,command="{{ command_path }}" ssh-ed25519 {{ train.hybrid_control_key.split()[1] }}
+        dest: /etc/ssh/hybrid-control.pub
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Write the client files on the operator machine without reading any private key
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Pin the VM public key and training target
+          ansible.builtin.copy:
+            content: "{{ item.data }}\n"
+            dest: "{{ hybrid_control_client_dir }}/{{ item.name }}"
+            mode: '0600'
+          loop:
+            - {name: known_hosts, data: "hybrid-control {{ hybrid_dispatch_vm_key.content | b64decode | trim }}"}
+            - {name: power.json, data: "{{ plan | to_json }}"}
+          no_log: true
+
+        - name: Write the VM-only SSH client configuration
+          ansible.builtin.template:
+            src: control-client.conf.j2
+            dest: "{{ hybrid_control_client_dir }}/config"
+            mode: '0600'
+            validate: /usr/bin/ssh -G -F %s hybrid-control

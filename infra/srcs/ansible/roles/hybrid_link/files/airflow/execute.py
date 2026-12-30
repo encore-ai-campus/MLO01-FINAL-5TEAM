@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """SSH forced command. A single request runs one approved DAG task without a daemon."""
 import fcntl
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -63,10 +64,32 @@ def execute(request, base, release):
     return {"task": task, "run": args[0]["run_id"], "commit": commit, "result": result}, files
 
 
+def check_ready(release):
+    if sys.stdin.read(41) != release["gitCommit"]:
+        raise ValueError("Hybrid worker release mismatch")
+    subprocess.run(["docker", "image", "inspect", release["image"]], check=True,
+                   stdout=subprocess.DEVNULL, timeout=10)
+    for port, path in ((9000, "/health/ready"), (5000, "/health")):
+        service = HTTPConnection("127.0.0.1", port, timeout=4)
+        try:
+            service.request("GET", path)
+            if service.getresponse().status != 200:
+                raise RuntimeError("Hybrid data path unavailable")
+        finally:
+            service.close()
+    subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", "5500", "-t", "5"],
+                   check=True, stdout=subprocess.DEVNULL, timeout=7)
+    print("ok")
+
+
 def main():
-    if os.environ.get("SSH_ORIGINAL_COMMAND"):
-        raise ValueError("This account accepts a single training request on stdin only")
     release = json.loads(Path("/etc/hybrid-training.json").read_text())
+    command = os.environ.get("SSH_ORIGINAL_COMMAND")
+    if command == "ready":
+        check_ready(release)
+        return
+    if command:
+        raise ValueError("Only the readiness probe and fixed training protocol are allowed")
     with Path("/etc/hybrid-training.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with TemporaryDirectory(prefix="hybrid-", dir="/var/tmp") as tmp:

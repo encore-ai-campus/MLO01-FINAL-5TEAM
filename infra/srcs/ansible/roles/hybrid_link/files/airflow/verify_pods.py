@@ -1,11 +1,13 @@
 """Offline check in the pinned Airflow control image. Inputs are two kustomize outputs."""
 from copy import deepcopy
+from graphlib import TopologicalSorter
 import os
 from pathlib import Path
 import runpy
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import yaml
@@ -69,17 +71,62 @@ def _load_dag(configs, work):
     return dag
 
 
-def _check_mounts(pod, configs, remote):
+def _check_graph(dag, configs):
+    graph = {op.task_id: op.upstream_task_ids for op in dag.tasks}
+    assert len(list(TopologicalSorter(graph).static_order())) == len(dag.tasks)
+    if "airflow-hybrid-power" not in configs:
+        assert not {"hybrid_start", "hybrid_stop"}.intersection(dag.task_ids)
+        return
+    start, stop = dag.get_task("hybrid_start"), dag.get_task("hybrid_stop")
+    assert start.retries == 0 and stop.retries == 2 and stop.trigger_rule == "all_done"
+    assert {"rec_model.prepare", "conversion_model.prepare", "rec_model.relations"} <= start.upstream_task_ids
+    for model in ("rec_model", "conversion_model"):
+        assert model + ".train" in start.downstream_task_ids
+        assert {model + ".train", model + ".compare"} <= stop.upstream_task_ids
+        register = dag.get_task(model + ".register")
+        assert register.trigger_rule == "all_success"
+        assert {"hybrid_stop", "rec_model.compare", "conversion_model.compare"} <= register.upstream_task_ids
+    assert all(op.task_id != "hybrid_stop" for op in dag.leaves)
+    _check_power_calls(start, stop)
+
+
+def _check_power_calls(start, stop):
+    lifecycle = Mock()
+    run = SimpleNamespace(conf={}, run_id="offline")
+    context = {"dag_run": run, "ti": Mock()}
+    with patch.dict(sys.modules, {"lifecycle": lifecycle}), patch.object(sys, "path", sys.path.copy()), \
+         patch.dict(start.python_callable.__globals__, get_current_context=lambda: context), \
+         patch("airflow.sdk.get_current_context", return_value=context), patch("os.path.isfile", return_value=True):
+        start.python_callable()
+        stop.python_callable()
+        assert not lifecycle.mock_calls
+        run.conf["training_location"] = "hybrid"
+        start.python_callable()
+        stop.python_callable()
+        lifecycle.begin.assert_called_once_with(context["ti"], run.run_id)
+        lifecycle.finish.assert_called_once_with(context["ti"], run.run_id)
+
+
+def _check_mounts(pod, configs, selected):
     c = pod.spec.containers[0]
     mounts = {m.name: m.mount_path for m in c.volume_mounts if m.name.startswith("hybrid-")}
-    if remote:
-        assert mounts == {"hybrid-ssh": "/run/hybrid-ssh", "hybrid-code": "/run/airflow-hybrid"}
-        v = {x.name: x for x in pod.spec.volumes}
-        assert v["hybrid-ssh"].secret.secret_name == "airflow-hybrid-ssh"
-        files = v["hybrid-code"].config_map
-        assert {i.path for i in files.items} == set(configs[files.name])
-    else:
+    v = {x.name: x for x in pod.spec.volumes if x.name.startswith("hybrid-")}
+    assert set(v) == set(mounts)
+    if not selected:
         assert not mounts
+        return
+    expected = {"hybrid-code": "/run/airflow-hybrid"}
+    power = selected in {"hybrid_start", "hybrid_stop"}
+    if power:
+        expected.update({"hybrid-aws": "/run/hybrid-aws", "hybrid-control": "/run/hybrid-control"})
+    if selected != "hybrid_stop":
+        expected["hybrid-ssh"] = "/run/hybrid-ssh"
+    assert mounts == expected
+    for name in expected.keys() - {"hybrid-code"}:
+        assert v[name].secret.secret_name == "airflow-" + name
+    files = v["hybrid-code"].config_map
+    assert files.name == ("airflow-hybrid-power" if power else "airflow-hybrid")
+    assert {i.path for i in files.items} == set(configs[files.name])
 
 
 def _check_mode(dag, configs, template, mode):
@@ -90,6 +137,8 @@ def _check_mode(dag, configs, template, mode):
     standard = template["spec"]["containers"][0]["resources"]
     assert standard == {"requests": {"cpu": "1500m", "memory": "7Gi"}, "limits": {"memory": "10Gi"}}
     selected = {"rec_model.train", "rec_model.compare", "conversion_model.train", "conversion_model.compare"}
+    if "airflow-hybrid-power" in configs:
+        selected.update({"hybrid_start", "hybrid_stop"})
     assert selected <= set(dag.task_ids)
     lightweight = set()
     run = SimpleNamespace(conf={"training_location": mode} if mode else {})
@@ -112,7 +161,7 @@ def _check_mode(dag, configs, template, mode):
         assert c.image == configs["airflow-worker-release"]["image"]
         assert c.resources.limits == standard["limits"]
         assert c.resources.requests == {"cpu": "1500m", "memory": "1Gi" if remote else "7Gi"}
-        _check_mounts(pod, configs, remote)
+        _check_mounts(pod, configs, op.task_id if remote else None)
         if remote:
             lightweight.add(op.task_id)
     assert lightweight == (selected if mode == "hybrid" else set())
@@ -123,6 +172,7 @@ def check(base, candidate, work, *, preserve_trial_279):
     configs = _check_base(base, candidate)
     _install_policy(base, candidate, configs, work, preserve_trial_279=preserve_trial_279)
     dag = _load_dag(configs, work)
+    _check_graph(dag, configs)
     template = yaml.safe_load(configs["airflow-executor"]["pod_template_file.yaml"])
     for mode in ("hybrid", "local", None):
         _check_mode(dag, configs, template, mode)

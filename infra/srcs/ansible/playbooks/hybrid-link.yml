@@ -1,5 +1,5 @@
 ---
-# Prepare a VM-controlled SSH tunnel. Opening it is an explicit operation on the VM.
+# The VM opens the tunnel manually or on an explicitly authorized Airflow request.
 - ansible.builtin.import_playbook: hybrid-inventory.yml
 
 - name: Resolve the bastion and one on-premises worker
@@ -34,6 +34,8 @@
       ansible.builtin.assert:
         that:
           - (hybrid_dispatch | default(false) | string | lower) in ['true', 'false']
+          - (hybrid_power | default(false) | string | lower) in ['true', 'false']
+          - not (hybrid_power | default(false) | bool) or (hybrid_dispatch | default(false) | bool)
           - (hybrid_monitoring | default(false) | string | lower) in ['true', 'false']
           - >-
             not (hybrid_monitoring | default(false) | bool) or
@@ -94,6 +96,13 @@
               - hybrid_task_key is match('^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}( [^\r\n]*)?$')
             fail_msg: Invalid worker-release.yaml or dispatch public key.
           no_log: true
+
+    - name: Validate the optional Airflow power integration locally
+      ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: power-contract
+      when: hybrid_power | default(false) | bool
+      tags: always
 
     - name: Select only the bastion from the verified SSH jump and the requested local worker
       ansible.builtin.add_host:
@@ -176,7 +185,7 @@
         tasks_from: dispatch
       when: hybrid_dispatch | default(false) | bool
 
-- name: Install the manually controlled service on the VM
+- name: Install the VM tunnel and optional restricted Airflow control path
   hosts: hybrid_vm_peer
   gather_facts: false
   become: true
@@ -185,6 +194,11 @@
     - ansible.builtin.import_role:
         name: hybrid_link
         tasks_from: client
+
+    - ansible.builtin.import_role:
+        name: hybrid_link
+        tasks_from: control
+      when: hybrid_power is defined
 
     - ansible.builtin.import_role:
         name: hybrid_link

@@ -1,0 +1,49 @@
+---
+- name: Require a separate SSH identity for the VM tunnel controller
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode and not ansible_skip_tags
+      - hybrid_power_file is defined and hybrid_power_file is abs and hybrid_power_file is file
+      - hybrid_bastion_file is not defined or (hybrid_bastion_file is abs and hybrid_bastion_file is file)
+      - hybrid_control_client_dir is defined and hybrid_control_client_dir is abs
+      - hybrid_control_client_dir is directory and not (hybrid_control_client_dir is link)
+      - (hybrid_control_client_dir | realpath) not in ['/', lookup('ansible.builtin.env', 'HOME'), hybrid_dispatch_client_dir | realpath]
+      - (hybrid_control_client_dir | realpath | basename) != '.ssh'
+      - not (hybrid_control_client_dir | realpath).startswith((playbook_dir + '/../../../..') | realpath)
+      - (hybrid_control_client_dir + '/id_ed25519.pub') is file
+    fail_msg: Supply the hybrid output JSON and a dedicated private control directory outside the repository.
+
+- name: Inspect the control directory on the Ansible controller
+  ansible.builtin.stat:
+    path: "{{ hybrid_control_client_dir }}"
+    follow: false
+  delegate_to: localhost
+  register: control_dir
+
+- name: Read only the public key for lifecycle tasks
+  ansible.builtin.set_fact:
+    hybrid_control_key: "{{ lookup('ansible.builtin.file', hybrid_control_client_dir + '/id_ed25519.pub') | trim }}"
+  no_log: true
+
+- name: Require a private directory and a controller key distinct from the dispatch identity
+  ansible.builtin.assert:
+    that:
+      - control_dir.stat.mode == '0700'
+      - hybrid_control_key is match('^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}( [^\r\n]*)?$')
+      - hybrid_control_key.split()[1] != hybrid_task_key.split()[1]
+  no_log: true
+
+- name: Match the Terraform hybrid power output with the current training address
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - "{{ role_path }}/files/airflow/power.py"
+      - "{{ hybrid_power_file }}"
+      - "{{ hostvars['training'].ansible_host }}"
+      - "{{ hybrid_bastion_file | default('') }}"
+      - "{{ hostvars['training'].ansible_ssh_common_args.split('@') | last }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  register: hybrid_power_plan
+  changed_when: false
