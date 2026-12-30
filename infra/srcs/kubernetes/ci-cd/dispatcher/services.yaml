@@ -12,6 +12,7 @@ pipelines:
       - web/.dockerignore
       - web/requirements.txt
       - web/manage.py
+      - web/preview323/web_auth323.py
       - web/cartsite/
       - web/store/
       - web/static/
@@ -27,6 +28,8 @@ pipelines:
 
   backend:
     image: api
+    # A changed image contract must run against a newly built final API layer.
+    shared: [infra/srcs/kubernetes/ci-cd/backend/check-image-http.py]
     targets: [backend]
     exclude:
       - web/recommendation_api/ruff.toml
@@ -35,6 +38,17 @@ pipelines:
       - web/recommendation_api/Dockerfile.worker
     sources:
       - web/recommendation_api/
+      - web/preview323/chat_route.py
+      - web/preview323/daily323.py
+      - web/preview323/history323.py
+      - web/preview323/resources323.py
+      - web/preview323/search323.py
+      - web/preview323/session323.py
+      - web/preview323/shopping.py
+      - libs/llm/evidence_check.py
+      - libs/llm/wording.py
+      - libs/llm/*.schema.json
+      - data-pipeline/data08/name_vectors.py
       - data-pipeline/data06/online_features/
       - data-pipeline/data06/redis_connection.py
       # Local recommendation_model COPY inputs in web/recommendation_api/Dockerfile.
@@ -77,6 +91,11 @@ pipelines:
       - scripts/
       - data-pipeline/reco/
       - data-pipeline/data06/redis_connection.py
+      - data-pipeline/data06/export_retraining.py
+      - data-pipeline/data06/prepare_retraining.py
+      - data-pipeline/data06/completion_guard.py
+      - data-pipeline/data06/collect_retraining.py
+      - data-pipeline/data06/retraining_boundary.py
       - data-pipeline/audit_2pct.py
       - data-pipeline/config*.json
       - mlops/deploy/airflow/Dockerfile
@@ -100,11 +119,25 @@ pipelines:
       - data-pipeline/data09/local-limits.json
       - data-pipeline/data09/verify_tools.py
       - data-pipeline/data06/event_schema.py
-    checks: [mlops/test_*.py, infra/srcs/kubernetes/ci-cd/ml/, mlops/checks/verify*.py, mlops/checks/version*]
+    checks:
+      - mlops/test_*.py
+      - infra/srcs/kubernetes/ci-cd/ml/
+      - mlops/checks/verify*.py
+      - mlops/checks/version*
+      - data-pipeline/tests/retraining/verify_retraining_export.py
+      - data-pipeline/tests/retraining/test_retraining_boundaries.py
+      - data-pipeline/tests/retraining/test_retraining_sources.py
+      - data-pipeline/tests/retraining/test_retraining_collection.py
+      - data-pipeline/tests/retraining/test_retraining_publisher.py
 
   # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
   redis-consumer:
-    exclude: [libs/ruff.toml]
+    exclude:
+      - libs/ruff.toml
+      - data-pipeline/data06/export_retraining.py
+      - data-pipeline/data06/prepare_retraining.py
+      - data-pipeline/data06/collect_retraining.py
+      - data-pipeline/data06/retraining_boundary.py
     image: data06
     targets: [redis-consumer, replay, live-decision]
     target_sources:
@@ -129,6 +162,10 @@ pipelines:
   spark:
     # Kafka live decision runs only in consumer. Shared rules and Docker inputs still fan out.
     exclude: &skip_live_consumer
+      - data-pipeline/data06/export_retraining.py
+      - data-pipeline/data06/prepare_retraining.py
+      - data-pipeline/data06/collect_retraining.py
+      - data-pipeline/data06/retraining_boundary.py
       - libs/ruff.toml
       - data-pipeline/data06/live_decision.py
       - data-pipeline/data06/live_recovery.py

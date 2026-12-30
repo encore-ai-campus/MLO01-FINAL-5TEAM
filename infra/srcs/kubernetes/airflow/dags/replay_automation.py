@@ -1,6 +1,7 @@
 """Watch replay time and dispatch the shared training DAG from validated ML inputs."""
 from contextlib import contextmanager
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
@@ -41,11 +42,57 @@ def catalog_mounts(root, writer):
     return mounts
 
 
-def worker(*, daily=False, writer=False):
-    volumes, mounts = [], []
+def export_run():
+    """Only the explicitly configured monthly publisher gets a write mount."""
+    flag = os.environ.get("ML_REPLAY_AUTO_EXPORT", "0")
+    if "ML_REPLAY_COLLECT_CONFIG" in os.environ:
+        expected = "/opt/airflow/shared/retraining/plans/" + os.environ.get("REPLAY_RUN_ID", "") + ".json"
+        if flag != "1" or os.environ["ML_REPLAY_COLLECT_CONFIG"] != expected:
+            raise ValueError("Invalid monthly collection plan")
+    if flag == "0":
+        return None
+    run = os.environ.get("REPLAY_RUN_ID", "")
+    root = f"/opt/airflow/shared/retraining/exports/{run}"
+    if (flag != "1" or not re.fullmatch("[a-z0-9-]{1,63}", run)
+            or os.environ.get("ML_REPLAY_CATALOG_ROOT") != root
+            or os.environ.get("ML_REQUIRE_CUTOFF_MANIFESTS") != "1"):
+        raise ValueError("Invalid monthly export settings")
+    return run
+
+
+def export_mounts(run):
+    shared = PurePosixPath("/opt/airflow/shared")
+    catalog = f"retraining/exports/{run}"
+    # Shadow the template's writable shared PVC, then reopen only this run's outputs.
+    paths = [("retraining", True), (f"retraining/prepared/{run}", False),
+             (catalog, False), (catalog + "/_ml", True),
+             (catalog + "/policy.json", True), (catalog + "/policy.json.sha256", True)]
+    if "ML_REPLAY_COLLECT_CONFIG" in os.environ:
+        paths.append((f"retraining/input/{run}", False))
+    return [k8s.V1VolumeMount(name="shared", mount_path=str(shared / path),
+                              sub_path=path, read_only=locked) for path, locked in paths]
+
+
+def task_mounts(root, run, publisher, writer):
+    if publisher:
+        if not run:
+            raise ValueError("Missing monthly export run")
+        return export_mounts(run)
+    if not run:
+        return catalog_mounts(root, writer) if root else []
+    mounts = []
+    for folder in ("input", "prepared", "exports"):
+        mounts.extend(catalog_mounts(f"/opt/airflow/shared/retraining/{folder}", False))
+    if writer:
+        mounts.extend(catalog_mounts(root, True)[1:])
+    return mounts
+
+
+def worker(*, daily=False, writer=False, publisher=False):
+    volumes = []
     root = os.environ.get("ML_REPLAY_CATALOG_ROOT")
-    if root:
-        mounts.extend(catalog_mounts(root, writer))
+    run = export_run()
+    mounts = task_mounts(root, run, publisher, writer)
     if daily:
         for name, secret in (("replay-ssh", "airflow-replay-ssh"), ("backup-discord", "airflow-backup-discord")):
             volumes.append(k8s.V1Volume(name=name, secret=k8s.V1SecretVolumeSource(secret_name=secret)))
@@ -54,8 +101,15 @@ def worker(*, daily=False, writer=False):
         k8s.V1EnvVar(name="REPLAY_REDIS_CLOCK_URL", value_from=k8s.V1EnvVarSource(
             secret_key_ref=k8s.V1SecretKeySelector(name="frontend-env", key="REDIS_URL")))
     ])
+    if publisher:
+        base.env.append(k8s.V1EnvVar(name="ML_EXPECTED_COLLECT_CONFIG",
+                                     value=os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")))
+    if run:
+        base.env.append(k8s.V1EnvVar(name="ML_REPLAY_AUTO_EXPORT", value="1"))
+        if daily:
+            base.env.append(k8s.V1EnvVar(name="ML_REQUIRE_CUTOFF_MANIFESTS", value="1"))
     if root:
-        # Pin all three pods to the directory used to build these mounts.
+        # Pin the pods to the directory used to build these mounts.
         base.env.append(k8s.V1EnvVar(name="ML_REPLAY_CATALOG_ROOT", value=root))
     if daily:
         base.resources = k8s.V1ResourceRequirements(requests={"cpu": "150m", "memory": "512Mi"})
@@ -63,6 +117,17 @@ def worker(*, daily=False, writer=False):
     if daily:
         config["pod_template_file"] = "/opt/airflow/executor/daily-task.yaml"
     return config
+
+
+def training_branch(client, schedule):
+    if not export_run():
+        return "refresh_materials" if os.environ.get("ML_REPLAY_CATALOG_ROOT") else "trigger_training"
+    from ml.retraining.steps import utc
+
+    clock = schedule.clock(client)
+    if not clock or clock["status"] != "replaying" or utc(clock["replay_time_utc"]) < utc("2019-12-01T00:00:00Z"):
+        return None
+    return "export_retraining"
 
 
 def check_image_release():
@@ -113,7 +178,7 @@ with DAG(
                 context["ti"].xcom_push(key="day_close", value=result)
             if not due_now(client, schedule, context["ti"]):
                 return None
-            return "refresh_materials" if os.environ.get("ML_REPLAY_CATALOG_ROOT") else "trigger_training"
+            return training_branch(client, schedule)
 
     daily = close_day()
     trigger = TriggerTraining(
@@ -135,4 +200,17 @@ with DAG(
                 raise AirflowSkipException("Replay catalog not ready")
             return ticket
 
-        daily >> refresh_materials() >> trigger
+        upstream = daily
+        if export_run():
+            @task(executor_config=worker(publisher=True), retries=0, do_xcom_push=False)
+            def export_retraining():
+                check_image_release()
+                from mlops.replay_export import publish_month
+
+                with replay_services() as (client, schedule, _):
+                    if not publish_month(client, schedule.run):
+                        raise AirflowSkipException("Month-end close or resume still pending")
+
+            upstream = export_retraining()
+            daily >> upstream
+        upstream >> refresh_materials() >> trigger

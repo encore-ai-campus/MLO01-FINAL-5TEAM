@@ -155,6 +155,29 @@ def covers(candidate, record):
     return names <= manifests and all(targets <= actual.get(role, set()) for role, targets in images.items())
 
 
+def missing_intents(candidate, record):
+    images, manifests = required(record)
+    present, names = intents(candidate)
+    remaining = {role: sorted(targets - present.get(role, set()))
+                 for role, targets in images.items() if targets - present.get(role, set())}
+    return dict(images=remaining, manifests=sorted(manifests - names))
+
+
+def can_use_partial(candidate, record):
+    if 'gitops_revision' not in candidate or record.get('state', 'waiting') != 'waiting':
+        return False
+    missing = missing_intents(candidate, record)
+    # Keep a pending DAG and its scheduler/training image in the same release.
+    present, manifests = intents(candidate)
+    airflow_images = {'airflow-control', 'airflow-task', 'ml-train'}
+    return not (('airflow' in missing['manifests'] and airflow_images & present.keys())
+                or ('airflow' in manifests and airflow_images & missing['images'].keys()))
+
+
+def candidate_ready(candidate, record):
+    return covers(candidate, record) or can_use_partial(candidate, record)
+
+
 def make_record(candidate_text, source_build, now):
     candidate = json.loads(candidate_text)
     record = dict(schema=1, candidate=candidate, candidate_text=candidate_text,
@@ -177,6 +200,7 @@ def request_rebuild(path, out, record, head, now):
                 ref = payload['published'].setdefault(role, entry['image'])
                 if ref != entry['image']:
                     raise ValueError('Conflicting verified digests for the same commit')
+    add_published_receipts(payload)
     key = digest(payload)
     last = record.get('rebuild', {})
     send = last.get('key') != key or now - last['time'] >= REBUILD_INTERVAL
@@ -185,8 +209,24 @@ def request_rebuild(path, out, record, head, now):
     atomic_write(path, record)
     if send:
         atomic_write(out / REBUILD, payload)
-    print('Pending CD intent retained; a current dev candidate must cover all pending targets.')
+    print('Pending targets retained. CI revalidation requested or already queued.')
     return 4
+
+
+def add_published_receipts(payload):
+    """Reuse a matching publication on the current commit, even across CI runs."""
+    ledger = success.read(CI_ROOT / 'success.json', 'ci')
+    for role, names in payload['images'].items():
+        matching = [ledger['services'].get(name, {}) for name in names]
+        if not matching or not all(row.get('commit') == payload['commit'] for row in matching):
+            continue
+        refs = {row['image'] for row in matching}
+        if len(refs) != 1:
+            raise ValueError('Conflicting CI publications for pending targets')
+        ref, = refs
+        success.receipt(payload['commit'], ref, role)
+        if payload['published'].setdefault(role, ref) != ref:
+            raise ValueError('Candidate receipt differs from CI ledger')
 
 
 def published_scope(commit, entry, registered):
@@ -262,21 +302,24 @@ def take(root, out, now):
         return 3
     head = dev()
     if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
-            or candidate['commit'] != head or not covers(candidate, record)
+            or candidate['commit'] != head or not candidate_ready(candidate, record)
             or record.get('rebuild_only') is True):
         return request_rebuild(path, out, record, head, now)
     if revision() != head:
         raise ValueError('Scheduled checkout has not caught up with dev')
     if expired(record, now) or record['settings'] != settings():
-        # Replan and request a fresh approval for these same already verified images.
-        renewed = make_record(record['candidate_text'], record['source_build'], now)
-        renewed['attempts'] = record['attempts']
-        if 'waiting' in record:
-            renewed['waiting'] = record['waiting']
-        record = renewed
+        record = renew(record, now)
         atomic_write(path, record)
     (out / 'candidate.json').write_bytes(record['candidate_text'].encode())
     return 0
+
+
+def renew(record, now):
+    # Keep the unprocessed target set, but request approval again.
+    renewed = make_record(record['candidate_text'], record['source_build'], now)
+    retained = ('attempts', 'required', 'waiting', 'rebuild', 'seed', 'seed_source_build')
+    renewed.update({key: record[key] for key in retained if key in record})
+    return renewed
 
 
 def carry_waiting(record, previous, now):
@@ -312,7 +355,7 @@ def register(root, out, now, source_build):
             return 3
         if previous['source_build'] > source_build:
             atomic_write(path, previous)
-            if covers(previous['candidate'], previous):
+            if candidate_ready(previous['candidate'], previous):
                 return 3
             return request_rebuild(path, out, previous, dev(), now)
         if source_build >= previous.get('seed_source_build', previous['source_build']):
@@ -320,10 +363,11 @@ def register(root, out, now, source_build):
             previous['seed_source_build'] = source_build
         atomic_write(path, previous)
         head = dev()
-        if candidate['commit'] != head or not covers(candidate, previous):
-            previous['state'] = 'waiting'
+        if candidate['commit'] != head or not candidate_ready(candidate, previous):
             return request_rebuild(path, out, previous, head, now)
         record['required'] = combined
+        if 'rebuild' in previous:
+            record['rebuild'] = previous['rebuild']
         carry_waiting(record, previous, now)
     else:
         atomic_write(path, record)
@@ -339,7 +383,7 @@ def prepare(root, out, now):
     record = read(path)
     candidate = validate(record)
     plan = read(out / 'plan.json')
-    if (record.get('state', 'waiting') != 'waiting' or not covers(candidate, record)
+    if (record.get('state', 'waiting') != 'waiting' or not candidate_ready(candidate, record)
             or candidate['commit'] != plan['commit'] or candidate['commit'] != revision()
             or record['candidate_text'].encode() != (out / 'candidate.json').read_bytes()
             or record['settings'] != settings() or expired(record, now)):
@@ -442,16 +486,43 @@ def finish(root, out, now):
             remember_held(record, effective, events)
             atomic_write(root / PENDING, record)
             atomic_write(out / 'partial.json', record['required'])
-        elif retain_blocked(record, plan):
+        elif keep_remaining(record, plan):
             atomic_write(root / PENDING, record)
+            atomic_write(out / 'partial.json', record['required'])
         else:
             (root / PENDING).unlink()
     elif events and events[-1]['event'] == 'nothing-to-deploy':
         retain_blocked(record, plan)
         record['state'] = 'review'
+        record.pop('approval', None)
         atomic_write(root / PENDING, record)
+        return 3
     else:
         raise ValueError('Missing deployment attempt')
+    return 0
+
+
+def keep_remaining(record, plan):
+    if 'gitops_revision' not in record['candidate']:
+        return retain_blocked(record, plan)
+    missing = missing_intents(record['candidate'], record)
+    if not any(missing.values()):
+        return retain_blocked(record, plan)
+    waiting = record.get('waiting', {'images': {}, 'manifests': []})
+    # Keep both uncovered work and earlier policy holds across a partial release.
+    record['waiting'] = combine_intents(waiting, missing)
+    if not retain_blocked(record, plan):
+        return False
+    if record['required'] == missing:
+        record['state'] = 'waiting'
+    return True
+
+
+def combine_intents(left, right):
+    return dict(images={role: sorted(set(left['images'].get(role, [])) |
+                                     set(right['images'].get(role, [])))
+                        for role in left['images'].keys() | right['images'].keys()},
+                manifests=sorted(set(left['manifests']) | set(right['manifests'])))
 
 
 def remember_held(record, effective, events):
@@ -466,7 +537,7 @@ def remember_held(record, effective, events):
     record['waiting'] = record['required']
     held = next((row['held'] for row in events if row['event'] == 'service-scope'), {})
     record['last_reason'] = 'partial-release'
-    if set(held.values()) == {'WAIT'} and not any(e['event'] == 'service-recovery' for e in events):
+    if held and set(held.values()) == {'WAIT'} and not any(e['event'] == 'service-recovery' for e in events):
         record['state'] = 'waiting'
 
 

@@ -49,7 +49,11 @@ def inspect():
     count = len(topics[topic].partitions)
     resource = ConfigResource('TOPIC', journal)
     settings = admin.describe_configs([resource])[resource].result(timeout=6)
+    partition = topics[journal].partitions[0]
     if (not count or len(topics[output].partitions) != count or len(topics[journal].partitions) != 1
+            or len(partition.replicas) < 3 or len(partition.isrs) < 2
+            or int(settings['min.insync.replicas'].value) < 2
+            or len(partition.isrs) < int(settings['min.insync.replicas'].value)
             or settings['cleanup.policy'].value != 'compact'):
         raise ValueError('Unexpected live topology')
     host = owner(admin, topic, journal)

@@ -27,13 +27,21 @@ target "conversion-worker" {
   tags = [image("conversion-worker")]
 }
 
-target "backend" {
+target "api-base" {
   inherits = ["_common"]
   context = "web/recommendation_api"
   contexts = {
     feature_reader = "data-pipeline/data06"
     recommendation_model = "ml/rec_model"
   }
+}
+
+target "backend" {
+  inherits = ["_common"]
+  context = "."
+  dockerfile = "web/recommendation_api/Dockerfile.chat"
+  contexts = { api-base = "target:api-base" }
+  args = { API_IMAGE = "api-base" }
   tags = [image("api")]
 }
 

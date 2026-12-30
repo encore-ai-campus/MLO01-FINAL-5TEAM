@@ -828,10 +828,10 @@ def job_evidence(args, live, rendered):
     index = resources(live['items'])
     maps = {n: doc.get('data', {}) for (kind, n), doc in index.items()
             if kind == 'ConfigMap' and not doc['metadata'].get('deletionTimestamp')}
-    brokers = None
-    if args.app == 'replay':
-        brokers = external_refs.consumer_brokers(index['Deployment', 'redis-consumer'], maps)
-    external_refs.job_snapshot({args.app: rendered}, maps, proof, args.run_id, brokers)
+    consumer = index.get(('Deployment', 'redis-consumer'))
+    if args.app == 'replay' and consumer is None:
+        raise ValueError('Missing replay consumer')
+    external_refs.job_snapshot({args.app: rendered}, maps, proof, args.run_id, consumer)
 
 
 def check_runtime_inputs(args, live, rendered):

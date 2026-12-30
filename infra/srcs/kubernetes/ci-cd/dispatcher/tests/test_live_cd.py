@@ -27,6 +27,19 @@ class LiveCD(unittest.TestCase):
         plan = detect_changes.plan(files, detect_changes.load_rules(), gitops_apps=apps, carry=carry, full=full)
         return plan['cd_candidates']['images']['data06']
 
+    def test_retained_handoff(self):
+        ends = {'0': 5, '1': 13}
+        check = live_guard.handoff_args(ends)
+        self.assertEqual(check[:2], ['--check-handoff', '--retained-handoff'])
+        log = "LIVE_HANDOFF_CHECKED 18 state_changes 1\nLIVE_HANDOFF_VERIFIED {'1': 13, '0': 5}"
+        self.assertEqual(live_guard.handoff_args(ends, log), check[1:])
+        for invalid in ({}, {'1': 13}, {'0': -1}, {'0': True}, {'0': 0}):
+            with self.assertRaises(ValueError):
+                live_guard.handoff_args(invalid)
+        for bad in (log + '\nLIVE_COMMITTED 1', log.replace('13', '12'), log.replace('CHECKED', 'FAILED')):
+            with self.assertRaises(ValueError):
+                live_guard.handoff_args(ends, bad)
+
     def test_scope(self):
         live = 'data-pipeline/data06/live_decision.py'
         redis = 'data-pipeline/data06/redis_kafka.py'
@@ -130,7 +143,16 @@ class LiveCD(unittest.TestCase):
         current['spec']['template'] = {'spec': pod['spec']}
         items = [dict(old, kind='Deployment', metadata=dict(name='live-spark-decision')),
                  dict(current, kind='Deployment', metadata=dict(name=LIVE)), dict(pod, kind='Pod')]
-        proof = dict(report=report, uid='001', revision=SHA)
+        receipt = dict(run='demo', image=image, broker='a'*64, journal=report['journal'],
+                       redis_lag=0, spark_lag=0, spark_stopped=True, isolation='read_committed', redis_db=1, ingress_paused=True,
+                       checkpoint_preserved=True, spark_next={'0': 10},
+                       check_log="LIVE_HANDOFF_CHECKED 10 state_changes 20\nLIVE_HANDOFF_VERIFIED {'0': 10}")
+        proof = dict(report=report, uid='001', revision=SHA, handoff=receipt)
+        for key, value in [('spark_lag', 1), ('spark_stopped', False), ('redis_lag', 1), ('image', 'other'), ('run', 'other'), ('spark_next', {'0': 9}),
+                           ('isolation', 'read_uncommitted'), ('checkpoint_preserved', False),
+                           ('check_log', ''), ('ingress_paused', False), ('redis_db', 0)]:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                live_guard.activation(items, dict(proof, handoff=dict(receipt, **{key: value})), SHA)
         live_guard.activation(items, proof, SHA)
         for field in ('uid', 'revision'):
             with self.assertRaises(ValueError):

@@ -181,8 +181,52 @@ def check_performance_worker(training, intake):
         dispatch.assert_called_once()
 
 
+def check_export_tasks(dags):
+    for collect in (False, True):
+        with patch.dict(os.environ):
+            os.environ.pop("ML_REPLAY_COLLECT_CONFIG", None)
+            if collect:
+                os.environ["ML_REPLAY_COLLECT_CONFIG"] = "/opt/airflow/shared/retraining/plans/nov-replay.json"
+            check_export_mode(dags, collect)
+
+
+def check_export_mode(dags, collect):
+    from mlops.replay_export import publish_month
+
+    if not callable(publish_month):
+        raise ValueError("ML image must include the monthly exporter")
+    run = "nov-replay"
+    root = "/opt/airflow/shared/retraining/exports/" + run
+    with patch.dict(os.environ, ML_REPLAY_CATALOG_ROOT=root, REPLAY_RUN_ID=run,
+                    ML_REPLAY_AUTO_EXPORT="1", ML_REQUIRE_CUTOFF_MANIFESTS="1"):
+        module = runpy.run_path(str(dags / "replay_automation.py"))
+        graph = module["dag"]
+        assert graph.get_task("export_retraining").upstream_task_ids == {"close_day"}
+        assert graph.get_task("refresh_materials").upstream_task_ids == {"export_retraining"}
+        assert "refresh_materials" in graph.get_task("trigger_training").upstream_task_ids
+        expected = {"export_retraining": {"retraining/prepared/" + run, "retraining/exports/" + run},
+                    "refresh_materials": {"retraining/exports/" + run + "/_ml"}}
+        if collect:
+            expected["export_retraining"].add("retraining/input/" + run)
+        for task_id in ("close_day", "export_retraining", "refresh_materials", "trigger_training"):
+            config = graph.get_task(task_id).executor_config
+            pod = config["pod_override"].spec.containers[0]
+            writable = {m.sub_path for m in pod.volume_mounts if m.name == "shared" and not m.read_only}
+            assert writable == expected.get(task_id, set()), task_id
+            if task_id == "export_retraining":
+                pinned = [v.value for v in pod.env if v.name == "ML_EXPECTED_COLLECT_CONFIG"]
+                assert pinned == [os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")]
+                assert not config.get("pod_template_file") and not pod.image
+                assert any(m.sub_path == "retraining" and m.read_only for m in pod.volume_mounts)
+            if task_id == "close_day":
+                assert any(v.name == "ML_REQUIRE_CUTOFF_MANIFESTS" and v.value == "1" for v in pod.env)
+
+
 def check_worker(training):
-    import pyarrow, sklearn
+    import pyarrow, sklearn, deltalake
+    from data06.collect_retraining import collect
+    if not callable(collect) or deltalake.__version__ != "1.7.0":
+        raise ValueError("Missing monthly collector or Delta reader")
     from ml.retraining import conversion_worker, recommendation_worker
     from mlops import replay_clock, replay_training
 
@@ -223,6 +267,7 @@ def main(role):
                 if "pod_override" not in training.get_task(f"{model}.{stage}").executor_config:
                     raise ValueError(f"Missing Kubernetes override for {model}.{stage}")
     else:
+        check_export_tasks(Path("/opt/team-dags"))
         check_worker(training)
         check_performance_worker(training, intake)
 

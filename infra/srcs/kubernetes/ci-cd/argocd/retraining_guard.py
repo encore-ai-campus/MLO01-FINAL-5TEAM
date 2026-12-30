@@ -18,7 +18,8 @@ SELECT is_stale, has_import_errors,
        EXISTS (
            SELECT 1 FROM task_instance
            WHERE (dag_id IN ('common_model_retraining', 'performance_decline_retraining')
-                  OR (dag_id = 'replay_automation' AND task_id = 'trigger_training'))
+                  OR (dag_id = 'replay_automation' AND task_id IN
+                      ('export_retraining', 'refresh_materials', 'trigger_training')))
              AND ((dag_id = 'performance_decline_retraining' AND state IS NULL)
                   OR state NOT IN ('success', 'failed', 'removed', 'skipped', 'upstream_failed'))
        )

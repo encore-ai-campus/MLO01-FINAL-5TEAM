@@ -10,7 +10,8 @@ import re
 MATERIALS = 'ML_REPLAY_MATERIALS_PATH'
 CHECKSUM = 'ML_REPLAY_MATERIALS_SHA256'
 MARKER = 'ML_REPLAY_MATERIALS_SHA256_PATH'
-MATERIAL_KEYS = (MATERIALS, CHECKSUM, MARKER)
+EXPORT_KEYS = ('ML_REPLAY_COLLECT_CONFIG', 'ML_REPLAY_AUTO_EXPORT', 'ML_REPLAY_CATALOG_ROOT', 'ML_REPLAY_DATA_PATH', 'ML_REPLAY_POLICY_PATH')
+MATERIAL_KEYS = (MATERIALS, CHECKSUM, MARKER, *EXPORT_KEYS)
 SHARED = PurePosixPath('/opt/airflow/shared')
 TRAINING_ROOT = SHARED / 'retraining'
 
@@ -48,8 +49,26 @@ def material_root(data):
     return TRAINING_ROOT if all(material_file(p, TRAINING_ROOT) for p in fixed) else SHARED
 
 
+def export_valid(data, run):
+    flag = data.get('ML_REPLAY_AUTO_EXPORT', '0')
+    if 'ML_REPLAY_COLLECT_CONFIG' in data:
+        plan = f'/opt/airflow/shared/retraining/plans/{run}.json'
+        if flag != '1' or data['ML_REPLAY_COLLECT_CONFIG'] != plan:
+            return False
+    if flag == '0':
+        return True
+    root = f'/opt/airflow/shared/retraining/exports/{run}'
+    paths = {f'{root}/_ml/{run}/{hour}/materials.json' for hour in ('00', 'HH')}
+    source = data.get(MATERIALS)
+    return (flag == '1' and data.get('ML_REPLAY_CATALOG_ROOT') == root
+            and source in paths and data.get(MARKER) == source + '.sha256'
+            and 'ML_REPLAY_DATA_PATH' not in data and 'ML_REPLAY_POLICY_PATH' not in data)
+
+
 def materials_valid(data, schedule):
-    if not set(MATERIAL_KEYS).intersection(data):
+    if not export_valid(data, schedule.run):
+        return False
+    if not {MATERIALS, CHECKSUM, MARKER}.intersection(data):
         return True
     if (schedule.first != datetime(2019, 11, 27, tzinfo=timezone.utc)
             or schedule.interval != timedelta(hours=6) or (CHECKSUM in data) == (MARKER in data)):

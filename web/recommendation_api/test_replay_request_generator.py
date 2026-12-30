@@ -30,6 +30,26 @@ with patch.object(Path, "read_bytes", return_value=b"replay-test-token"):
     _MAIN_SPEC.loader.exec_module(rec_main)
 
 
+
+class RetrainingCaptureTests(unittest.TestCase):
+    def test_run_directory_is_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            argv = ["--run-id", "nov-1", "--retraining-root", str(root)]
+            args = gen.generator_args(argv)
+            self.assertEqual(args.output_jsonl, root / "requests/nov-1/responses.jsonl")
+            self.assertEqual(args.summary_output, args.output_jsonl.with_name("summary.json"))
+            args.output_jsonl.write_text("saved", encoding="utf8")
+            with self.assertRaises(FileExistsError):
+                gen.generator_args(argv)
+            self.assertEqual(args.output_jsonl.read_text(encoding="utf8"), "saved")
+
+    def test_explicit_output_unchanged(self):
+        args = gen.generator_args(["--run-id", "before", "--output-jsonl", "before.jsonl"])
+        self.assertEqual(args.output_jsonl, Path("before.jsonl"))
+        self.assertIsNone(args.summary_output)
+
+
 class _InMemoryRedisPipeline:
     def __init__(self, store: "_InMemoryAsyncRedis"):
         self._store = store

@@ -12,7 +12,7 @@ python3 -m venv "$test_env"
 "$test_env/bin/python" -m pip install --disable-pip-version-check \
     -r ml/conversion_model/requirements-training.txt \
     -r ml/requirements-trial-registry.txt \
-    pandas==2.2.3 pyarrow==26.0.1 PyYAML==6.0.3 \
+    pandas==2.2.3 pyarrow==26.0.1 deltalake==1.7.0 PyYAML==6.0.3 \
     redis==7.4.1 'fakeredis[lua]==2.41.0' lupa==2.9
 
 export PYTHONPATH="$PWD:$PWD/data-pipeline"
@@ -20,6 +20,11 @@ export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 
 export AWS_EC2_METADATA_DISABLED=true
+
+if [ "$#" -eq 0 ]; then
+    "$test_env/bin/python" -B data-pipeline/tests/retraining/verify_retraining_export.py
+    "$test_env/bin/python" -B -m unittest discover -s data-pipeline/tests/retraining
+fi
 
 "$test_env/bin/python" -B - "$@" <<'PY'
 from pathlib import Path

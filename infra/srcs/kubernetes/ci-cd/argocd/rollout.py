@@ -211,6 +211,9 @@ def inspect_app(app, refs, *, desired=None, previous=None):
             need(all(f['worker'] == data['image'] and f['commit'] == data['gitCommit'] for f in facts)
                  and refs.get('airflow-worker-release', data['image']) == data['image'], 'worker mismatch')
             result['training'] = data['image']
+        if app in ('frontend', 'cart-worker'):
+            allowed = {'verified'} if refs.get(app) else {'verified', 'legacy-verified'}
+            need(facts and all(f.get('payment_schema') in allowed for f in facts), 'payment schema not verified')
         if facts:
             audit(app, 'probed', observations=facts)
     return result

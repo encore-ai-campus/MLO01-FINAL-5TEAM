@@ -3,7 +3,7 @@ import json,os,sys,time,unittest
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace as Row
 from unittest.mock import patch
 
@@ -37,7 +37,7 @@ class WorkerRecoveryTests(unittest.TestCase):
         import redis_kafka as sink
         from redis.exceptions import ConnectionError
         from redis_connection import connect_redis
-        from redis_recovery_ready import verify_and_publish
+        from redis_recovery_ready import is_ready, verify_and_publish
         from user_state_storage import load_user_state
         client=connect_redis(os.environ['DATA09_TEST_REDIS_URL'],db=0)
         self.addCleanup(client.close);client.flushdb()
@@ -75,9 +75,19 @@ class WorkerRecoveryTests(unittest.TestCase):
               'batch_publication_manifest':'/outside/batch.json','expected':{},
               'empty_snapshot_verified':True,'feature_history_rows':0}
         if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
-        with isolated_worker_metrics(), patch.object(sink, failure_point or 'apply_redis_pipeline', side_effect=flaky):
+        waiting = Event()
+
+        def observe_ready(*args, **kwargs):
+            ready = is_ready(*args, **kwargs)
+            if not ready:
+                waiting.set()
+            return ready
+
+        # Wait until the actual Redis readiness gate has blocked the consumed batch.
+        with isolated_worker_metrics(), patch('redis_recovery_ready.is_ready', new=observe_ready), \
+                patch.object(sink, failure_point or 'apply_redis_pipeline', side_effect=flaky):
             thread=Thread(target=target,daemon=True);thread.start()
-            self.wait_for_pending_batch(thread, lambda: calls if initially_ready else source.calls, errors)
+            self.wait_for_pending_batch(thread, waiting.is_set, errors)
             self.assertEqual(commits,[])
             self.assertEqual(source.calls,1)  # Already consumed batch is not discarded/repolled.
             if not initially_ready:
