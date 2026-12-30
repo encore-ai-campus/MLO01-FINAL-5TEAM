@@ -21,7 +21,13 @@ from data06.export_retraining import (
     json_rows,
     read_audit,
 )
-from data06.prepare_retraining import MONTH_END, same_run, stamp
+from data06.prepare_retraining import (
+    MONTH_END,
+    SHORT_START,
+    TRAINING_RUN,
+    same_run,
+    stamp,
+)
 from libs.features.purchase_sequence import sequence_inputs
 from ml.conversion_model.data_prep.import_prediction_truth import import_truth
 from ml.conversion_model.data_prep.team_data import TeamSnapshot
@@ -111,10 +117,12 @@ def actions(plan, boundary, root):
     )
     if (
         not len(passed)
-        or utc(stamp(passed["event_time_utc"][0].as_py())).date() != utc(START).date()
+        or not utc(plan["start"])
+        <= utc(stamp(passed["event_time_utc"][0].as_py()))
+        < utc(plan["start"]) + timedelta(days=1)
         or utc(stamp(passed["event_time_utc"][-1].as_py())) >= utc(MONTH_END)
     ):
-        raise ValueError("Full November replay required from November 1")
+        raise ValueError("Missing first day of replay")
     pq.write_table(passed, root / "events.parquet")
     return passed, late
 
@@ -410,7 +418,7 @@ def snapshot(plan, root, cutoff, evidence, fetch):
         source="replay",
         replay_run_id=run,
         complete_before_utc=cutoff,
-        observation_start_utc=START,
+        observation_start_utc=plan["start"],
         sample=sample,
         snapshot_id=ref["snapshot_id"],
         delta_versions=plan["delta_versions"],
@@ -432,7 +440,7 @@ def collect_into(root, plan, fetch):
     if (
         completed["replay_run_id"] != run
         or utc(completed["complete_before_utc"]) != utc(MONTH_END)
-        or plan["start"] != START
+        or plan["start"] != (SHORT_START if "training_source" in plan else START)
         or "silver_behavior" not in completed["delta_versions"]
         or completed.get("fixture_only", False) is not False
         or any(
@@ -457,7 +465,15 @@ def collect_into(root, plan, fetch):
     table, late = actions(plan, completed["source_end_offsets"], root)
     sessions, observed = collect_events(plan, root, table, late)
     del table
-    for cutoff in (*_TIMES, MONTH_END):
+    cutoffs = (*_TIMES, MONTH_END)
+    if "training_source" in plan:
+        from data06.split_retraining import stage_training
+
+        if plan["training_replay_run_id"] != TRAINING_RUN or run == TRAINING_RUN:
+            raise ValueError("Invalid replay pair")
+        stage_training(plan, root)
+        cutoffs = (MONTH_END,)
+    for cutoff in cutoffs:
         snapshot(plan, root, cutoff, (sample, sessions, observed), fetch)
 
 
@@ -472,6 +488,10 @@ def counts(root):
             bucket[row["split"]] += 1
             if row["split"] == "evaluation" and row["eligible_purchase_ids"]:
                 bucket["evaluation_with_purchase"] += 1
+        if (root / "training").is_dir():
+            training = root / "training" / path.name
+            for row in json_rows(training, {"split"}):
+                bucket[row["split"]] += 1
         if not all(bucket[key] for key in ("training", "validation", "evaluation")):
             raise ValueError("Missing training, validation or evaluation requests")
         result[t] = bucket

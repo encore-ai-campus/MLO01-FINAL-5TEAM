@@ -90,10 +90,12 @@ def eligible_split(row, bounds):
     final = utc(row["truth_final_at_utc"])
     if read > final:
         raise ValueError("Final truth precedes recommendation request")
-    return next((name for name, (lo, hi) in bounds.items() if lo <= read <= final < hi), None)
+    return next(
+        (name for name, (lo, hi) in bounds.items() if lo <= read <= final < hi), None
+    )
 
 
-def check_splits(path, schedule, cutoff, *, layout_only=False):
+def check_splits(path, schedule, cutoff, *, layout_only=False, role=None):
     bounds = split_windows(schedule, cutoff)
     counts = {"training": 0, "validation": 0}
     required = {"split", "read_at_utc", "truth_final_at_utc", "request_id"}
@@ -107,6 +109,12 @@ def check_splits(path, schedule, cutoff, *, layout_only=False):
         if not expected or row["split"] != expected:
             raise ValueError("Request and final truth must share one split")
         counts[expected] = counts.get(expected, 0) + 1
+    if role == "evaluation":
+        if counts["training"] or counts["validation"] or not counts.get("evaluation"):
+            raise ValueError("Expected only evaluation requests")
+        return counts
+    if role == "training" and counts.get("evaluation"):
+        raise ValueError("Evaluation requests in training input")
     if not layout_only and not (counts["training"] and counts["validation"]):
         raise ValueError("Both training and validation requests required")
     return counts
@@ -165,6 +173,12 @@ class Export:
     def __init__(self, root, source, spec):
         self.root, self.source, self.spec = root, source, spec
         self.replay = identifier(spec["replay_run_id"])
+        self.training_run = identifier(spec.get("training_replay_run_id", self.replay))
+        self.dual = "training_replay_run_id" in spec
+        if self.dual and (
+            self.training_run != "nov-full-20261212" or self.training_run == self.replay
+        ):
+            raise ValueError("Invalid training replay")
         self.files = {}
 
     def copy(self, name):
@@ -196,12 +210,13 @@ class Export:
     def purchase(self, folder, sample):
         from ml.conversion_model.workflows.train_october import SNAPSHOT_FILES
 
+        owner = self.replay if folder == "evaluation" else self.training_run
         snapshot = folder + "/snapshot/"
         meta = decode(self.copy(snapshot + "snapshot.json").read_bytes())
         check_versions(meta)
         if (
             meta["source"] != "replay"
-            or meta["replay_run_id"] != self.replay
+            or meta["replay_run_id"] != owner
             or not meta["snapshot_id"]
         ):
             raise ValueError("Purchase snapshot belongs to another replay")
@@ -212,9 +227,7 @@ class Export:
             raise ValueError("Different shared sample")
         for filename in SNAPSHOT_FILES:
             if filename != "snapshot.json":
-                check_scope(
-                    self.copy(snapshot + filename), self.replay, "source user_id"
-                )
+                check_scope(self.copy(snapshot + filename), owner, "source user_id")
         for filename in ("team_labels.parquet", "confirmations.jsonl"):
             fields = "source prediction_id user_id "
             fields += (
@@ -224,30 +237,40 @@ class Export:
             )
             check_scope(
                 self.copy(folder + "/" + filename),
-                self.replay,
+                owner,
                 fields,
                 meta["snapshot_id"],
             )
         return meta
 
-    def recommendation(self, hour, schedule, cutoff):
+    def recommendation(self, hour, schedule, cutoff, evaluation=False):
         prefix = f"{hour}/recommendation/{hour}-"
+        owner = self.replay if evaluation else self.training_run
+        if evaluation:
+            prefix += "evaluation-"
         events = self.copy(prefix + "events.parquet")
         requests = self.copy(prefix + "requests.review.jsonl")
         check_scope(
             events,
-            self.replay,
+            owner,
             "event_id event_time_utc source_file source_row session_id "
             "raw_session_id user_id product_id event_type price",
         )
         check_scope(
             requests,
-            self.replay,
+            owner,
             "request_id event_id user_id session_id split visible_event_count "
             "read_at_utc truth_final_at_utc eligible_purchase_ids last_raw_session_event_utc "
             "browser_purchase_ids retriever_version",
         )
-        check_splits(requests, schedule, cutoff, layout_only=self.replay.startswith("FORMAT_ONLY_"))
+        role = ("evaluation" if evaluation else "training") if self.dual else None
+        check_splits(
+            requests,
+            schedule,
+            cutoff,
+            role=role,
+            layout_only=not self.dual and self.replay.startswith("FORMAT_ONLY_"),
+        )
 
     def training(self, cutoff, sample, monthly, fetch):
         from ml.retraining.replay_catalog import _schedule
@@ -259,7 +282,7 @@ class Export:
         meta = self.purchase(hour + "/purchase", sample)
         if (
             monthly["snapshot_id"] == meta["snapshot_id"]
-            or delta_versions(monthly) != delta_versions(meta)
+            or (not self.dual and delta_versions(monthly) != delta_versions(meta))
             or utc(monthly["complete_before_utc"])
             < utc(windows(cutoff)["conversion_model"][1])
         ):
@@ -269,11 +292,25 @@ class Export:
         if times != sorted(times):
             raise ValueError("Interest batches must be in cutoff order")
         raw = fetch(row["audit_uri"])
-        if run == self.replay or hashlib.sha256(raw).hexdigest() != row["audit_sha256"]:
+        if (
+            run in (self.replay, self.training_run)
+            or hashlib.sha256(raw).hexdigest() != row["audit_sha256"]
+        ):
             raise ValueError("Invalid training audit reference")
         check_audit(meta, decode(raw), run, row["audit_attempt"])
-        self.recommendation(hour, _schedule(meta, cutoff, row), cutoff)
-        return {k: row[k] for k in ("run_id", "audit_attempt", "interest_batches")}
+        schedule = _schedule(meta, cutoff, row)
+        self.recommendation(hour, schedule, cutoff)
+        result = {k: row[k] for k in ("run_id", "audit_attempt", "interest_batches")}
+        if self.dual:
+            from ml.retraining.recommendation_inputs import interest_batches
+
+            batches = row["evaluation_interest_batches"]
+            order = [utc(item["cutoff_utc"]) for item in batches]
+            if order != sorted(order) or not interest_batches(batches):
+                raise ValueError("Invalid evaluation interest batches")
+            result["evaluation_interest_batches"] = batches
+            self.recommendation(hour, schedule, cutoff, evaluation=True)
+        return result
 
     def build(self, until, fetch):
         from ml.retraining.replay_handoff import _TIMES
@@ -292,7 +329,12 @@ class Export:
         ReplayMaterials(
             self.root, self.files, {"replay_run_id": self.replay}
         ).verify_files()
-        return dict(replay_run_id=self.replay, verified_hashes=self.files, cutoffs=cuts)
+        inventory = dict(
+            replay_run_id=self.replay, verified_hashes=self.files, cutoffs=cuts
+        )
+        if self.dual:
+            inventory["training_replay_run_id"] = self.training_run
+        return inventory
 
 
 def install_files(stage, target, files, committed):
