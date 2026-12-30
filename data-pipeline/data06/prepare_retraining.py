@@ -346,6 +346,7 @@ def require_month_end(client, replay):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--collect-config", help="Pinned replay sources to gather before export")
     for key in ("source", "work", "destination", "replay"):
         parser.add_argument("--" + key, required=True)
     args = parser.parse_args()
@@ -353,4 +354,9 @@ if __name__ == "__main__":
 
     with clock_client(os.environ["REPLAY_REDIS_CLOCK_URL"]) as client:
         require_month_end(client, args.replay)
+    config = vars(args).pop("collect_config")
+    if config:
+        from data06.collect_retraining import collect
+
+        collect(config, args.source, args.replay)
     print(prepare(**vars(args)))
