@@ -33,6 +33,8 @@ from data06.export_retraining import (
     split_windows,
 )
 
+TRAINING_RUN = "nov-full-20261212"
+SHORT_START = "2019-11-26T23:50:00Z"
 MONTH_END = "2019-12-01T00:00:00Z"
 REQUEST = set(
     "request_id event_id user_id session_id visible_event_count read_at_utc "
@@ -187,7 +189,7 @@ def write_request(item, sinks, bounds):
             sink.write(json.dumps(dict(item, split=split), allow_nan=False) + "\n")
 
 
-def split_requests(source, stage, run, schedules):
+def split_requests(source, stage, run, schedules, role=None):
     from ml.rec_model.input_contract import team_users
 
     users = set(team_users(child(source, "sample/manifest.json"))[0])
@@ -210,6 +212,11 @@ def split_requests(source, stage, run, schedules):
     if raw.exists() == reviewed.exists():
         raise ValueError("Expected exactly one raw or ML-reviewed request stream")
     bounds = {t: split_windows(s, t) for t, s in schedules.items()}
+    if role:
+        for window in bounds.values():
+            for key in list(window):
+                if (key == "evaluation") != (role == "evaluation"):
+                    del window[key]
     seen = set()
     paths = {t: stage / (t[11:13] + "-requests.review.jsonl") for t in schedules}
     with ExitStack() as stack:
@@ -228,6 +235,12 @@ def split_requests(source, stage, run, schedules):
             ):
                 raise ValueError("Missing request evidence or repeated request")
             seen.add(key)
+            if (
+                role == "training"
+                and sessions is None
+                and not any(eligible_split(row, window) for window in bounds.values())
+            ):
+                continue
             item = history.resolve(row, sessions)
             if item:
                 write_request(item, sinks, bounds)
@@ -276,6 +289,10 @@ def upstream_files(source):
 
 
 def freeze(source, stage, run, fetch):
+    if child(source, "training").exists():
+        from data06.split_retraining import freeze_pair
+
+        return freeze_pair(source, stage, run, fetch)
     inputs = list(upstream_files(source))
     evidence = ["events.parquet", "interest_batches.json", *inputs]
     evidence.extend(t[11:13] + "/purchase/audit_uri.txt" for t in _TIMES)
@@ -347,7 +364,9 @@ def require_month_end(client, replay):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--collect-config", help="Pinned replay sources to gather before export")
+    mode.add_argument(
+        "--collect-config", help="Pinned replay sources to gather before export"
+    )
     mode.add_argument("--auto-plan", help="Shared directory containing daily outputs")
     for key in ("source", "work", "destination", "replay"):
         parser.add_argument("--" + key, required=True)

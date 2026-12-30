@@ -20,15 +20,17 @@ def published_requests(inputs, run, env, fetch, s3):
     existing = sorted(child(inputs, "incoming").glob("*/common-request.json"))
     if existing:
         for file in existing:
-            yield decode(
+            doc = decode(
                 child(inputs, file.relative_to(inputs).as_posix()).read_bytes()
             )
+            if not env.get("TRAINING_SOURCE") or stamp(doc["cutoff_utc"]) == MONTH_END:
+                yield doc
         return
     if s3 is None:
         import boto3
 
         s3 = boto3.client("s3", endpoint_url=env.get("AWS_ENDPOINT_URL_S3"))
-    for cutoff in (*_TIMES, MONTH_END):
+    for cutoff in (MONTH_END,) if env.get("TRAINING_SOURCE") else (*_TIMES, MONTH_END):
         train = (
             run
             if cutoff == MONTH_END
@@ -81,6 +83,10 @@ def build_plan(directory, replay, env, fetch=read_audit, s3=None):
         "interest_batches": str(child(inputs, "interest_batches.json")),
         "permille": int(env["REPLAY_GENERATOR_PERMILLE"]),
     }
+    if env.get("TRAINING_SOURCE"):
+        from data06.split_retraining import plan_training
+
+        plan.update(plan_training(env, run, fetch))
     if not 1 <= plan["permille"] <= 1000:
         raise ValueError("Invalid generator sample")
     return save_plan(root, run, line(plan).encode())
@@ -213,7 +219,9 @@ def audited_versions(inputs, run, env, fetch, s3):
             raise ValueError("Different Delta pins across cutoffs")
         versions = pins
         audits[cutoff] = ref
-    if set(audits) != {*_TIMES, MONTH_END}:
+    if set(audits) != (
+        {MONTH_END} if env.get("TRAINING_SOURCE") else {*_TIMES, MONTH_END}
+    ):
         raise ValueError("Missing cutoff request")
     return audits, versions
 
