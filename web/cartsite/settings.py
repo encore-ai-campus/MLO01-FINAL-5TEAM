@@ -61,6 +61,13 @@ SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 SESSION_COOKIE_NAME = "deskroom_session"
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 CSRF_COOKIE_NAME = "local_cart_csrf"
+# Exact public HTTPS origin for TLS termination without trusted proxy headers.
+PAYMENT_PUBLIC_ORIGIN = os.getenv("DJANGO_PUBLIC_ORIGIN", "").strip().rstrip("/").lower()
+if PAYMENT_PUBLIC_ORIGIN:
+    import re
+    if not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", PAYMENT_PUBLIC_ORIGIN):
+        raise ValueError("DJANGO_PUBLIC_ORIGIN requires one HTTPS origin without a path")
+    CSRF_TRUSTED_ORIGINS = [PAYMENT_PUBLIC_ORIGIN]
 CSRF_FAILURE_VIEW = "store.views.csrf_failure"
 RECOMMENDATION_API_HOST = os.environ.get("RECOMMENDATION_API_HOST", "recommendation-api:8000")
 REC_REQUEST_TIMEOUT_S = float(os.environ.get("REC_REQUEST_TIMEOUT_S", "4.5"))
