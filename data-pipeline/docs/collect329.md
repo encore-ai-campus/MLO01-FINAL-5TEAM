@@ -1,4 +1,22 @@
-# 재생 종료 후 원천 수집 (7주 데이터 04)
+# 12월 1일 경계에서 재생 원천 수집 (7주 데이터 04)
+
+## 재생 중 자동 계획과 수집
+
+일 배치 성공과 재개 신호가 있는 12/01 00시 UTC 경계에서 아래 명령을 실행한다. 생성기 종료를 기다리지 않는다. DAG에서 이 명령을 호출하도록 연결해야 하며 공용 DAG나 이미지 배포는 이 변경에 포함되지 않는다.
+
+```sh
+set -eu
+root="${ML_RETRAINING_OUTPUT_ROOT:?}"
+python -m data06.prepare_retraining --auto-plan "$root" \
+  --source "$root/input" --work "$root/prepared" --destination "$root/exports" --replay "$REPLAY_RUN_ID"
+```
+
+- 공유 경로 `$root/<재생 ID>/`에 처리 완료 문서 completion.json, sample/manifest.json과 사용자 목록, interest_batches.json, 생성기가 한 줄씩 flush하는 responses.jsonl을 연결한다. 원천 자료와 실행별 경로는 신뢰하는 배치에서 제공한다.
+- ML_QUALITY_BUCKET, SILVER_BEHAVIOR_URI, BRONZE_FEEDBACK_URI, REPLAY_GENERATOR_PERMILLE(생성기 --permille과 동일), REPLAY_REDIS_CLOCK_URL을 설정한다. 표 URI의 {run}은 재생 ID로 치환된다. 이미지에 data06/retraining_boundary.py도 포함한다.
+- 독립적으로 게시된 감사 JSON을 quality/<학습 ID>/<스냅샷 ID>/<시도>.json에서 조회한다. 학습 ID 기본값은 `{run}-{hour}`이고 hour는 UTC YYYYMMDDHH이다. 발행 규칙에 따라 TRAIN_RUN_TEMPLATE을 설정한다. 월말은 재생 ID를 쓴다. 해당 접두사의 목록 조회와 읽기가 필요하다. 기존 명세를 쓰려면 실행 폴더의 incoming/*/common-request.json 네 건을 모두 제공한다. ML 후속 단계의 명세 생성을 기다릴 필요는 없다.
+- 세 마감과 월말의 실제 통과 감사, 동일 표별 버전, 완료 문서를 대조한 뒤 plans/<재생 ID>.json을 원자적으로 생성한다. 감사 부재·복수 통과·불일치 시 중단한다. 일일 silver_behavior 단독 검사로 두 표의 감사를 대신하지 않는다.
+- 파일을 열었을 때의 길이까지만 읽고 미완성 마지막 줄은 제외한다. 12월 이전 표본 조회 ID와 완료 응답을 전수 대조한다. 누락 시 같은 명령을 재시도하며 중복·오류 응답은 차단한다. 월말 이후 기록은 제외한다. 월말 이전 예측은 input_time_utc 기준이다. 대체 응답은 대조만 하고 학습에서 뺀다.
+- 과거 실행과 새 실행의 자료 혼합은 허용하지 않는다. 아래는 종료 요약과 기존 계획을 사용하는 호환 방식이다.
 
 ## 시작 전
 

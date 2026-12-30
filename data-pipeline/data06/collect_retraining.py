@@ -53,6 +53,8 @@ def pinned(plan, name):
     filters = [("source", "=", "replay"), ("replay_run_id", "=", plan["replay_run_id"])]
     if name == "bronze_feedback":
         filters.append(("log_type", "=", "prediction"))
+        if "permille" in plan:
+            cols.append("input_time_utc")
     if "parquet" in ref:
         path = Path(ref["parquet"])
         if digest(path) != ref["sha256"]:
@@ -71,6 +73,19 @@ def pinned(plan, name):
 
 def actions(plan, boundary, root):
     table = pinned(plan, "silver_behavior")
+    if "permille" in plan:
+        times = table["event_time_utc"]
+        if times.null_count:
+            raise ValueError("Missing event timestamp")
+        if pa.types.is_timestamp(times.type):
+            table = table.filter(
+                pc.less(times, pa.scalar(utc(MONTH_END), type=times.type))
+            )
+        else:
+            end = utc(MONTH_END)
+            table = table.filter(
+                pa.array([utc(stamp(t.as_py())) < end for t in times], type=pa.bool_())
+            )
     coverage = []
     for part in table["behavior_partition"].unique().to_pylist():
         offsets = table.filter(pc.equal(table["behavior_partition"], part))[
@@ -109,11 +124,13 @@ def stream(table):
         yield from batch.to_pylist()
 
 
-def outputs(plan):
+def outputs(plan, root, table):
     run = plan["replay_run_id"]
     predictions = defaultdict(list)
     for row in stream(pinned(plan, "bronze_feedback")):
         same_run(row, run)
+        if "permille" in plan and utc(stamp(row["input_time_utc"])) >= utc(MONTH_END):
+            continue
         if (
             not row["prediction_id"]
             or not row["input_event_id"]
@@ -122,7 +139,13 @@ def outputs(plan):
             raise ValueError("Unlinked prediction")
         predictions[row["input_event_id"]].append(row)
     requests = {}
-    receipt = decode(Path(plan["summary"]).read_bytes())
+    if "permille" in plan:
+        from data06.retraining_boundary import reconcile_prefix
+
+        path, receipt = reconcile_prefix(plan, table, root)
+    else:
+        path = Path(plan["responses"])
+        receipt = decode(Path(plan["summary"]).read_bytes())
     summary = receipt["reconciliation"]
     if (
         summary["reconciled"] is not True
@@ -131,9 +154,7 @@ def outputs(plan):
         raise ValueError("Replay generator incomplete")
     count = 0
     seen = set()
-    for row in json_rows(
-        Path(plan["responses"]), {"request_id", "event_id", "status", "replay_run_id"}
-    ):
+    for row in json_rows(path, {"request_id", "event_id", "status", "replay_run_id"}):
         same_run(row, run)
         count += 1
         if row["record_type"] != "replay_recommendation" or row["event_id"] in seen:
@@ -212,7 +233,7 @@ def observe(row, logs, recent):
 
 
 def collect_events(plan, root, table, late):
-    requests, predictions = outputs(plan)
+    requests, predictions = outputs(plan, root, table)
     sessions, observed = {}, []
     recent = defaultdict(lambda: deque(maxlen=5))
     purchases = defaultdict(set)
@@ -366,6 +387,11 @@ def snapshot(plan, root, cutoff, evidence, fetch):
     sample, sessions, observed = evidence
     ref = plan["audits"][cutoff]
     raw = fetch(ref["uri"])
+    if "sha256" in ref:
+        import hashlib
+
+        if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+            raise ValueError("Audit changed after planning")
     audit = decode(raw)
     validate_quality_audit(audit, ref["run_id"], ref["snapshot_id"])
     if (
