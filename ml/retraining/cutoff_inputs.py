@@ -183,6 +183,13 @@ def _check_replay_coverage(request, specs):
                      "no successful paired input check")
 
 
+def _binding(context, fields):
+    bound = {key: context[key] for key in fields}
+    if "replay_sources" in context:
+        bound["replay_sources"] = context["replay_sources"]
+    return bound
+
+
 def _identity(request, *, service_model=None):
     from ml.retraining.model_inputs import checked_manifest
     refs = request.get("input_manifests")
@@ -199,9 +206,12 @@ def _identity(request, *, service_model=None):
         ref = refs[model]
         path = artifact_path(ref)
         spec = checked_manifest(ref)
+        from ml.retraining.replay_sources import validate_source
+        validate_source(request, spec, model)
         source = spec["request" if model == "conversion_model" else "binding"]
         keys = IDENTITY if model == "conversion_model" else IDENTITY[1:]
         if (not isinstance(source, dict) or "frozen_input" in source or "input_format" in source
+                or source.get("replay_sources") != request.get("replay_sources")
                 or source.get("run_id", request["run_id"]) != request["run_id"]
                 or any(source.get(k) != request[k] for k in keys)
                 or delta_versions(source) != request["delta_versions"]):
@@ -226,7 +236,7 @@ def _identity(request, *, service_model=None):
             verify_pinned_request(request, original, specs["rec_model"])
         if "models" in request and "input_check" not in request:
             _check_replay_coverage(request, specs)
-    return {key: request[key] for key in (*IDENTITY, "audit_attempt", "input_manifests")}
+    return _binding(request, (*IDENTITY, "audit_attempt", "input_manifests"))
 
 
 def service_manifest(context):
@@ -375,7 +385,7 @@ def prepare_cutoff_request(request, sources, s3, bucket, *, targets=None):
             match = {"request": projected, "quality_audit": audit}
         else:
             recommendation_window(context, period)
-            match = {"binding": {key: context[key] for key in (*IDENTITY[1:], "current_version")}}
+            match = {"binding": _binding(context, (*IDENTITY[1:], "current_version"))}
         specs[model] = {**source, **match, "evaluation_period_utc": period}
 
     if "performance_input" in request:

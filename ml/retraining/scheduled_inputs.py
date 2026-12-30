@@ -48,8 +48,13 @@ def _check_training(training, cutoff):
 
 
 def _coverage(buy, meta, replay, cutoff, period):
+    from ml.retraining.replay_sources import development, evaluation_matches
+    context = dict(replay_run_id=replay, mode="demo", cutoff_utc=cutoff, snapshot_id=meta["snapshot_id"],
+                   delta_versions=delta_versions(meta))
+    if "replay_sources" in buy:
+        context["replay_sources"] = buy["replay_sources"]
     _check_training(buy["training"], cutoff)
-    if meta["source"] != "replay" or meta["replay_run_id"] != replay:
+    if meta["source"] != "replay" or meta["replay_run_id"] != development(context):
         raise ValueError("Purchase snapshot belongs to another replay")
     start, end = conversion_window(cutoff, period)
     if end - start != timedelta(days=REQUIRED_CANDIDATE_DAYS):
@@ -62,9 +67,10 @@ def _coverage(buy, meta, replay, cutoff, period):
         raise ValueError("Separate training snapshot must end at the cutoff")
     ref = buy["evaluation_snapshot"]
     other = _snapshot(ref["snapshot"], ref["export_sha256"])
-    keys = ("source", "replay_run_id", "sample", "input_version", "label_version")
+    keys = ("source", "sample", "input_version", "label_version")
     if (other["snapshot_id"] != ref["snapshot_id"] or other["snapshot_id"] == meta["snapshot_id"]
-            or any(other[k] != meta[k] for k in keys) or delta_versions(other) != delta_versions(meta)
+            or any(other[k] != meta[k] for k in keys) or other["replay_run_id"] != replay
+            or not evaluation_matches(context, other)
             or not utc(other["observation_start_utc"]) <= start < end <= utc(other["complete_before_utc"])):
         raise ValueError("Incompatible purchase evaluation snapshot")
     _require_refs(ref, ("quality_audit",))
@@ -101,8 +107,14 @@ def _request(replay, cutoff, plan, settings, sources):
                    evaluation_mode="replay", cutoff_utc=cutoff, previous_cutoff_utc=plan["previous_cutoff_utc"],
                    sample_version=meta["sample"]["version"], snapshot_id=meta["snapshot_id"],
                    delta_versions=delta_versions(meta), audit_attempt=plan["audit_attempt"], models=settings)
+    from ml.retraining.replay_sources import development, validate_source
+    if "replay_sources" in buy:
+        request["replay_sources"] = buy["replay_sources"]
+    for model in MODELS:
+        validate_source(request, sources[model], model)
     selection = rec["selection"]
-    if (any(selection[k] != request[k] for k in ("snapshot_id", "replay_run_id", "sample_version"))
+    if (selection["replay_run_id"] != development(request)
+            or any(selection[k] != request[k] for k in ("snapshot_id", "sample_version"))
             or delta_versions(selection) != request["delta_versions"]
             or selection["sample_user_list_sha256"] != meta["sample"]["user_list_sha256"]
             or rec["current_bundle"]["version"] != settings["rec_model"]["current_version"]):

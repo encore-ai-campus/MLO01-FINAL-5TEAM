@@ -85,7 +85,8 @@ class DemoTests(unittest.TestCase):
             periods = windows(self.cutoffs[i])
             start = self.cutoffs[i + 1]
             self.assertEqual(periods["conversion_model"], [start, start.replace("11-27", "11-30")])
-            self.assertEqual(periods["rec_model"], [start, (self.first + timedelta(hours=(i + 2)*6)).strftime("%Y-%m-%dT%H:%M:%SZ")])
+            end = (self.first + timedelta(hours=i * 6 + 24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual(periods["rec_model"], [start, end])
 
     def test_only_read_live_versions_when_due(self):
         from ml.retraining.scheduled_replay import generate_demo_incoming

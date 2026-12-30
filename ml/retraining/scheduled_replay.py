@@ -9,7 +9,7 @@ import re
 
 from ml.retraining.cutoff_inputs import MODELS
 from ml.retraining.scheduled_inputs import _validated_pair, _publish
-from ml.retraining.steps import utc
+from ml.retraining.steps import monthly_recommendation_period, utc
 from reco.replay_resume import boundary_context, canonical, unique_object, validate_signal
 
 _STEP = timedelta(hours=6)
@@ -20,9 +20,11 @@ def _stamp(time):
 
 
 def windows(cutoff_utc):
-    start = utc(cutoff_utc) + _STEP
+    cutoff = utc(cutoff_utc)
+    start = cutoff + _STEP
+    period = monthly_recommendation_period(cutoff) or (start, start + _STEP)
     return {"conversion_model": [_stamp(start), _stamp(start + timedelta(days=3))],
-            "rec_model": [_stamp(start), _stamp(start + _STEP)]}
+            "rec_model": [_stamp(t) for t in period]}
 
 
 def _closed(client, run, boundary):
