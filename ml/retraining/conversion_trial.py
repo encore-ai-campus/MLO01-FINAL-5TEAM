@@ -180,6 +180,7 @@ def _check_cutoff_source(source, cutoff, replay):
 
 
 def _evaluation_source(ref, context, source, sample, start, end, basis):
+    from ml.retraining.replay_sources import evaluation_matches
     folder, files = _evaluation_files(ref)
     replay = context["replay_run_id"]
     snapshot_id = ref["snapshot_id"]
@@ -187,12 +188,12 @@ def _evaluation_source(ref, context, source, sample, start, end, basis):
     if (not isinstance(snapshot_id, str) or not snapshot_id.strip() or snapshot_id == context["snapshot_id"]
             or meta.get("snapshot_id") != snapshot_id or meta.get("source") != "replay"
             or meta.get("replay_run_id") != replay or meta.get("sample") != sample.identity()
-            or delta_versions(meta) != context["delta_versions"]):
+            or not evaluation_matches(context, meta)):
         raise ValueError("Evaluation snapshot identity differs from replay, sample or Delta versions")
     audit = read_json(files["quality_audit"])
     # The monthly audit belongs to the source replay, never to the scheduled training run.
     validate_quality_audit(audit, replay, snapshot_id)
-    if delta_versions(audit) != context["delta_versions"]:
+    if delta_versions(audit) != delta_versions(meta):
         raise ValueError("Evaluation audit has different Delta versions")
     evaluation = TeamSnapshot.load(folder)
     if (evaluation.input_version != source.input_version or evaluation.label_version != source.label_version
@@ -204,6 +205,20 @@ def _evaluation_source(ref, context, source, sample, start, end, basis):
                         "reference_sha256": object_sha(ref),
                         "quality_audit_sha256": ref["quality_audit"]["sha256"],
                         "prediction_truth_import": receipt, "period_utc": context["evaluation_period_utc"]}
+
+
+def _training_source(spec, context, snapshot, team_labels, confirmations):
+    fingerprints = snapshot_hashes(snapshot)
+    if spec["export_sha256"] != fingerprints:
+        raise ValueError("Team export differs from pinned snapshot")
+    from ml.retraining.replay_sources import development
+    replay_run = development(context)
+    if "replay_sources" in context and "evaluation_snapshot" not in spec:
+        raise ValueError("Separate evaluation snapshot required for archived training")
+    if ((replay_run is None) != (team_labels is None)
+            or (confirmations is not None and team_labels is None)):
+        raise ValueError("The team labels Parquet and request.replay_run_id must be supplied together")
+    return fingerprints, replay_run
 
 
 def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations=None, visit_close_basis='deadline'):
@@ -246,13 +261,7 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
         return prepared
     if 'official_preparation' in spec:
         raise ValueError('Official preparation requires the separately audited demo frozen_input contract')
-    fingerprints = snapshot_hashes(snapshot)
-    if spec["export_sha256"] != fingerprints:
-        raise ValueError("Team export differs from pinned snapshot")
-    replay_run = context.get("replay_run_id")
-    if ((replay_run is None) != (team_labels is None)
-            or (confirmations is not None and team_labels is None)):
-        raise ValueError("The team labels Parquet and request.replay_run_id must be supplied together")
+    fingerprints, replay_run = _training_source(spec, context, snapshot, team_labels, confirmations)
     truth_import = None
     scope = None
     snapshot_data = TeamSnapshot.load(snapshot)
@@ -297,7 +306,8 @@ def prepare(spec, snapshot, samples, targets, *, team_labels=None, confirmations
     if separate:
         evaluation_source, evaluation_proof = _evaluation_source(
             spec["evaluation_snapshot"], context, snapshot_data, sample, eval_start, eval_end, visit_close_basis)
-    evaluated, evaluation_counts = evaluation_source.rows(sample, eval_start, eval_end, scope=scope)
+    eval_scope = ("replay", context["replay_run_id"]) if separate else scope
+    evaluated, evaluation_counts = evaluation_source.rows(sample, eval_start, eval_end, scope=eval_scope)
     evaluated = [row for row in evaluated if row["logistic_valid"] and row["lightgbm_valid"]]
     if separate and any(row["event_id"] in snapshot_data.observations for row in evaluated):
         raise ValueError("Evaluation prediction already present in the cutoff snapshot")
