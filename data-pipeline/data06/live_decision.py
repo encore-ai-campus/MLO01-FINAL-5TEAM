@@ -15,7 +15,7 @@ from confluent_kafka import TopicPartition as TP
 from confluent_kafka.admin import AdminClient, ConfigResource
 from delta_contract import batch_replay_time
 from live_recovery import ordered_records, restore_bound
-from replay_policy import DEFAULT_RETENTION_SECONDS
+from replay_policy import DEFAULT_RETENTION_SECONDS, WEB_QUEUE_MAX_SECONDS
 from spark_decision import ActionDecisions, EventOwners, Row, decision_metadata
 
 
@@ -98,12 +98,53 @@ def parse(record, run):
                decision_group=group, cross_key_duplicate=False)
 
 
+LATE_MS = 60_000
+QUEUE_MS = WEB_QUEUE_MAX_SECONDS * 1000
+
+
+def queued_view_window(row, previous, prior):
+    """Allow bounded publication delay only for the next ordered live view."""
+    event = row.event
+    if (previous is None or row.input_rejection or row.valid_time_ms is None
+            or event.get('source') != 'web' or event.get('schema_version') != '2'
+            or event.get('event_type') != 'view' or event.get('replay_run_id') is not None
+            or event.get('replay_clock_at') != event.get('occurred_at')
+            or row.partition != previous[3] or row.offset <= previous[4]
+            or event['sequence'] != previous[2] + 1 or row.event_ms < previous[0]
+            or prior - row.event_ms <= LATE_MS or prior - row.event_ms > QUEUE_MS):
+        return LATE_MS
+    try:
+        produced = datetime.fromisoformat(event['produced_at'])
+        if produced.tzinfo is None:
+            return LATE_MS
+        produced_ms = int(produced.timestamp() * 1000)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return LATE_MS
+    # Production must be contemporaneous with the view. Never rewrite event time.
+    if not (row.event_ms <= produced_ms <= row.event_ms + LATE_MS
+            and produced_ms <= row.broker_ms <= row.event_ms + QUEUE_MS):
+        return LATE_MS
+    return min(QUEUE_MS, LATE_MS + row.broker_ms - produced_ms)
+
+
 def judge(row, state, changes, prior, retention):
-    owner = EventOwners(retention)
+    """Historical Spark handoff must reproduce the original verdicts."""
+    return _judge(row, state, changes, prior, ActionDecisions(LATE_MS, retention))
+
+
+def judge_live(row, state, changes, prior, retention):
+    window = LATE_MS
+    if row.valid_time_ms is not None and prior - row.valid_time_ms > LATE_MS:
+        previous = Table(state, changes, row.decision_group, 'last_order').get()
+        window = queued_view_window(row, previous, prior)
+    return _judge(row, state, changes, prior, ActionDecisions(window, retention))
+
+
+def _judge(row, state, changes, prior, rule):
+    owner = EventOwners(rule.seen_retention_ms)
     bucket = hashlib.sha256(str(row.event.get('event_id')).encode()).hexdigest()[:3]
     owner.init(Handle(state, changes, 'owner-' + bucket))
     rows = list(owner.handleInputRows(None, [row], None))
-    rule = ActionDecisions(60000, retention)
     rule.init(Handle(state, changes, row.decision_group))
     # Both generators flush buffered state after their final yield.
     timer = SimpleNamespace(getCurrentWatermarkInMs=lambda: prior)
@@ -237,7 +278,6 @@ def retained_handoff(c, args, count, state, owner):
 
 
 def rebuild_suffix(parts, args, state, owner):
-    from replay_policy import WEB_QUEUE_MAX_SECONDS
     from recent_actions import SESSION_GAP_MS
     previous = max(p[0][0].timestamp()[1] for p in parts)
     guard = max(args.retention_ms, SESSION_GAP_MS) + 2 * WEB_QUEUE_MAX_SECONDS * 1000
@@ -339,14 +379,14 @@ def process(c, p, owner, args, count):
     for record in ordered_records(Reader(c, owner), ends, args.topic, TP, KafkaError):
         changes = {}
         row = parse(record, args.run_id)
-        verdict = judge(row, state, changes, clock, args.retention_ms)
+        verdict = judge_live(row, state, changes, clock, args.retention_ms)
         event = json.loads(verdict.event_json)
         batch += 1
         key, value, part, offset = refined.decision_message(
             args, batch, verdict, event, verdict.status, verdict.rejection_reason,
             verdict.session_id, batch_replay_time([(event, verdict.status)]))
         ends[str(part)] = offset + 1
-        boundary = {'origin_end_offsets': ends, 'cutoff_ms': clock - 60000}
+        boundary = {'origin_end_offsets': ends, 'cutoff_ms': clock - QUEUE_MS}
         output = (key, json.dumps({**json.loads(value), 'session_cleanup_boundary': boundary}), part)
         clock = max(clock, row.valid_time_ms or 0)
         commit(writer, changes, [batch, clock, ends], output)

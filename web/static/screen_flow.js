@@ -38,6 +38,8 @@
   let active = true;
   let retryTimer;
   let retryDelay = 1000;
+  let retryViewId;
+  let viewFailures = 0;
   let purchaseWait;
   let opening;
   let visit = 0;
@@ -421,7 +423,19 @@
         if (head.kind === "cart") preserveCart(state, finished, true);
         save(state);
       });
-      if (retry) throw failure;
+      if (retry) {
+        const isView = head.kind === undefined || head.kind === "view";
+        if (isView && (failure.status === 503 || !failure.status)) {
+          if (retryViewId !== head.body.event_id) viewFailures = 0;
+          retryViewId = head.body.event_id;
+          viewFailures += 1;
+          // Recover quickly from brief outages without polling rapidly for the entire queue lifetime.
+          if (viewFailures <= 10) retryDelay = Math.min(retryDelay, 2000);
+        }
+        throw failure;
+      }
+      retryViewId = undefined;
+      viewFailures = 0;
       if (head.kind === "purchase" && (receipts || completionSaved)) {
         // 다른 탭의 구매를 대신 보낸 현재 문서에는 storage/BroadcastChannel 알림이 오지 않는다.
         if (completionSaved) window.Deskroom.showPurchaseCompleted?.(completion);
