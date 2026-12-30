@@ -51,6 +51,25 @@ exec "$IMAGE_TEST_PYTHON" "$@"
                 'bounded_window': True, 'actual_producer_started': False}
 
 
+def check_entrypoints(consumer=True):
+    expected = {
+        'stream': ('spark_session',),
+        'refined': ('main', 'decision_worker', 'spark_decision_worker'),
+        'spark_decision': ('decisions',),
+        'redis_kafka': ('consume',),
+    }
+    if consumer:
+        expected.update(live_recovery=('restore_state', 'ordered_records'), live_decision=('main', 'run_once'))
+    elif any((ROOT / filename).exists() for filename in ('live_recovery.py', 'live_decision.py')):
+        raise RuntimeError('Consumer-only modules leaked into Spark image')
+    for name, functions in expected.items():
+        module = importlib.import_module(name)
+        for function in functions:
+            if not callable(getattr(module, function, None)):
+                raise RuntimeError(f'Missing image entry point: {name}.{function}')
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--spark-delta', action='store_true')
@@ -58,8 +77,9 @@ def main():
     result = {'imports': [], 'versions': {}, 'external_service_connections': 0,
               'actual_replay_started': False, 'launcher': check_launcher()}
     for module in MODULES:
-        imported = importlib.import_module(module)
+        importlib.import_module(module)
         result['imports'].append(module)
+    result['entrypoints'] = check_entrypoints(not args.spark_delta)
     for name, expected in EXPECTED.items():
         actual = importlib.metadata.version(name)
         assert actual == expected, (name, actual, expected)

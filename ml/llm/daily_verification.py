@@ -34,7 +34,17 @@ def verify_saved(batch: DailyResult, saved: Iterable[Sentence]) -> None:
 
 def verify_selection(receipts: Iterable[tuple[Sentence, datetime]], read: HomeRead,
                      selected: Sentence | None) -> None:
-    """Check the observed version against all verified, readable releases for that replay."""
+    """Compare wall-clock read receipts, including publication at observation time."""
+    _verify_selection(receipts, read, selected, replay_clock=False)
+
+
+def verify_replay_selection(receipts: Iterable[tuple[Sentence, datetime]], read: HomeRead,
+                            selected: Sentence | None) -> None:
+    """Compare replay available_at values, strictly before the request's replay clock."""
+    _verify_selection(receipts, read, selected, replay_clock=True)
+
+
+def _verify_selection(receipts, read, selected, *, replay_clock):
     eligible = {}
     key = read.replay_run_id, read.product_id, read.kind
     for row, published_at in receipts:
@@ -42,7 +52,12 @@ def verify_selection(receipts: Iterable[tuple[Sentence, datetime]], read: HomeRe
         if (row.day.replay_run_id, row.product_id, row.kind) != key:
             continue
         cutoff = row.day.cutoff_utc
-        if cutoff >= read.replay_at or published_at > read.observed_at:
+        if cutoff >= read.replay_at:
+            continue
+        if replay_clock:
+            if not cutoff <= published_at < read.replay_at:
+                continue
+        elif published_at > read.observed_at:
             continue
         if cutoff in eligible:
             raise ValueError("Ambiguous release at one cutoff")

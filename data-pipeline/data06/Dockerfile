@@ -51,5 +51,6 @@ COPY data-pipeline/data06/web_analysis.py /opt/data06/
 ENV PYTHONDONTWRITEBYTECODE=1
 
 FROM data_runtime AS consumer
+COPY data-pipeline/data06/live_recovery.py data-pipeline/data06/live_decision.py /opt/data06/
 COPY data-pipeline/data09/exploration_collector.py data-pipeline/data09/bandit_counts.py data-pipeline/data09/recommendation_metrics.py /opt/data09/
 COPY infra/srcs/kubernetes/prometheus/redis_lag.py /opt/monitoring/redis_lag.py

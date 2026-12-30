@@ -207,6 +207,21 @@ def prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *,
     )
 
 
+def _priced_items(payload, cards):
+    items = [item for item in payload["items"]
+             if ((cards.get(item["product_id"]) or {}).get("price") or 0) > 0]
+    if not items:
+        raise PurchaseError("결제할 수 있는 상품이 없습니다.", 422)
+    payload["items"] = items
+    return items
+
+
+def _preflight(store, keys, signature, mode):
+    if keys is None:
+        return ["missing"]
+    return reserve(store, keys, signature, mode)
+
+
 def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *, publish=True):
     items, mode = payload["items"], payload["mode"]
     ids = [item["product_id"] for item in items]
@@ -229,7 +244,7 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *
             # The committed actions prove completion, not the lost broker ACKs or receipt.
             return ["completed"]
         # Another request for this exact checkout may have finished while we waited.
-        state = reserve(store, keys, signature, mode)
+        state = _preflight(store, keys, signature, mode)
         if state[0] not in ("missing", "recheck"):
             return state
         if cart is None or (mode == "cart" and cart.revision != payload["cart_revision"]):
@@ -249,26 +264,36 @@ def _prepare(payload, guest, user_id, clock, store, keys, signature, deadline, *
 
         cards = cards_for_product_ids(clock.at, ids)
         cursor = actions.order_by("-pk").values_list("pk", flat=True).first() or 0
-        frozen = []
-        for item in items:
-            pid = item["product_id"]
-            card = cards.get(pid)
-            if not card or not card["historical"]:
-                raise PurchaseError("해당 시점의 구매 가능한 상품이 없습니다.", 404)
-            if not card["category_id"] or card["source_price"] is None:
-                raise PurchaseError("구매 기록에 필요한 상품 정보가 없습니다.", 422)
-            wire = None
-            if publish:
-                event = screen_event(item, payload["raw_session_id"])
-                wire = json.dumps(behavior_message(user_id, event, clock, card, "purchase"),
-                                  ensure_ascii=False, allow_nan=False)
-            pk, count = rows.get(pid, (None, 0))
-            frozen.append({"card": card, "line_id": pk, "start_quantity": count,
-                           "quantity": item["quantity"], "wire": wire})
+        context = (user_id, clock, cards, rows, publish)
+        if keys is None:
+            _priced_items(payload, cards)
+            return json.loads(_freeze(payload, cursor, context))
+        bundle = _freeze(payload, cursor, context)
         remaining_seconds(deadline)
-        bundle = json.dumps({"cursor": cursor, "items": frozen, "order": coupon_wallet.terms(payload, clock)}, cls=DjangoJSONEncoder,
-                            ensure_ascii=False, allow_nan=False)
         return reserve(store, keys, signature, mode, bundle)
+
+
+def _freeze(payload, cursor, context):
+    user_id, clock, cards, rows, publish = context
+    items = payload["items"]
+    frozen = []
+    for item in items:
+        pid = item["product_id"]
+        card = cards.get(pid)
+        if not card or not card["historical"]:
+            raise PurchaseError("해당 시점의 구매 가능한 상품이 없습니다.", 404)
+        if not card["category_id"] or card["source_price"] is None:
+            raise PurchaseError("구매 기록에 필요한 상품 정보가 없습니다.", 422)
+        wire = None
+        if publish:
+            event = screen_event(item, payload["raw_session_id"])
+            wire = json.dumps(behavior_message(user_id, event, clock, card, "purchase"),
+                              ensure_ascii=False, allow_nan=False)
+        pk, count = rows.get(pid, (None, 0))
+        frozen.append({"card": card, "line_id": pk, "start_quantity": count,
+                       "quantity": item["quantity"], "wire": wire})
+    return json.dumps({"cursor": cursor, "items": frozen, "order": coupon_wallet.terms(payload, clock)}, cls=DjangoJSONEncoder,
+                        ensure_ascii=False, allow_nan=False)
 
 
 def apply_purchase(guest, items, bundle, store, group, token, deadline):
@@ -507,6 +532,15 @@ def _checkout_signature(payload):
     return sha256(json.dumps(checkout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def initial_state(store, keys, signature, payload):
+    bundle = payload.get("_approved_bundle", "")
+    if bundle and not store.exists(keys[0]):
+        from .models import CheckoutAmount
+        if CheckoutAmount.objects.filter(checkout_id=payload["checkout_id"]).exists():
+            return ["completed"]
+    return reserve(store, keys, signature, payload["mode"], bundle)
+
+
 def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     checkout_id, raw, items = payload["checkout_id"], payload["raw_session_id"], payload["items"]
     group = checkout_key(guest, raw, checkout_id)
@@ -517,7 +551,7 @@ def publish_purchase(payload, user_id, guest, clock, topic, store, deadline):
     token = None
     try:
         remaining_seconds(deadline)
-        state = reserve(store, keys, signature, payload["mode"])
+        state = initial_state(store, keys, signature, payload)
         if state[0] in ("missing", "recheck"):
             state = prepare(payload, guest, user_id, clock, store, keys, signature, deadline,
                             publish=topic is not None)

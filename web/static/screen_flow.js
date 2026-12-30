@@ -541,6 +541,11 @@
           sequence: ++state.sequence, quantity: row.quantity })) };
     }
     if (archived) state.purchases = previous.filter(old => old !== archived);
+    if (document.body.dataset.tossEnabled === "1") {
+      if (pending.length || restore) throw new Error(purchaseFailure);
+      save(state);
+      return { body, payment: true };
+    }
     const item = { kind: "purchase", queuedAt: Date.now(), body };
     const before = state.pending.findIndex(other => firstSequence(other) > firstSequence(item));
     state.pending.splice(before < 0 ? state.pending.length : before, 0, item);
@@ -579,6 +584,12 @@
     await opening;
     if (!active || !queueScopeCurrent() || cookieSession() !== session || !purchaseUrl || purchaseWait) throw new Error(purchaseFailure);
     const group = await lock("state", () => reservePurchase(mode, revision, lines, restore, reviewId));
+    if (group.payment) {
+      const result = await post(purchaseUrl, group.body, 6000);
+      const url = "/store/payment/" + group.body.checkout_id + "/";
+      if (result.payment_url !== url || !queueScopeCurrent()) throw new Error(purchaseFailure);
+      return url;
+    }
     history.replaceState({ ...history.state, deskroomPurchase: group.body,
       deskroomPurchaseScopeGeneration: window.Deskroom.queueScopeGeneration() }, "");
     const result = await waitForPurchase(group);

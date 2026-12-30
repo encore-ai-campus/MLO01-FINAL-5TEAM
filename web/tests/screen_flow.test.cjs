@@ -1882,3 +1882,13 @@ test("로그인 상태를 확인할 수 없는 화면은 이전 로그인 대기
   assert.equal(app.scope().auth_state, "auth");
   outage.close();
 });
+
+test("테스트 결제 대기 요청은 구매 전송 대기열에 넣지 않는다", async () => {
+  const app = sharedBrowser(body => ({payment_url: "/store/payment/" + body.checkout_id + "/"}));
+  const tab = app.page({screen: "cart", dataset: {tossEnabled: "1"}});
+  const url = await tab.behavior.purchase("cart", 1, [{product_id: "1003461", quantity: 1}]);
+  assert.equal(url, "/store/payment/" + app.calls[0].body.checkout_id + "/");
+  assert.equal(app.state().pending.length, 0);
+  assert.equal(app.calls.length, 1);
+  tab.close();
+});
