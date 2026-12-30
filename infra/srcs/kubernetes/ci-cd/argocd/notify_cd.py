@@ -21,6 +21,11 @@ STEPS = {
     "record": "배포 성공 기록 저장",
 }
 REASONS = {
+    "ssh-transport": "SSH 연결 지연 또는 연결 실패",
+    "ssh-denied-or-probe-failed": "서버의 검사 허용 목록 또는 서비스 검사 실패",
+    "remote-command-failed": "원격 검사 명령 실패",
+    "recovery-pair": "검토한 복구 버전 조합 필요",
+    "argo-sync": "Argo CD 동기화 대기",
     "training busy": "재학습 진행 중",
     "protected job active": "보호 대상 작업 실행 중",
     "Airflow task active": "Airflow 태스크 실행 중",
@@ -71,7 +76,7 @@ def outcomes(plan, events):
                     "restored": restored, "manual-recovery": manual}
     for row in events:
         event, app = row["event"], row.get("app")
-        if event in ("failed", "error", "manual-recovery"):
+        if event in ("failed", "error", "manual-recovery", "probe-failed", "service-held", "observation-unavailable"):
             reason = row.get("reason")
             if isinstance(reason, str) and reason in REASONS:
                 reasons.add(REASONS[reason])
@@ -81,6 +86,13 @@ def outcomes(plan, events):
             destinations[event].add(app)
 
     return verified, suspended, started, restored, manual, held, reasons
+
+
+def held_details(events, held, decision):
+    labels = dict(REASONS, policy="서비스 보호 조건", preflight="배포 사전 검사")
+    return sorted({row["app"] + " · " + labels.get(str(row.get("reason")), "검사 결과 확인")
+                   for row in events if row.get("event") == "service-held"
+                   and row.get("app") in held and row.get("decision") == decision})
 
 
 def payload(env, plan, approval, events, incomplete):
@@ -114,6 +126,9 @@ def payload(env, plan, approval, events, incomplete):
     field("이전 버전 복구 확인", ", ".join(sorted(restored - manual)))
     field("수동 확인 대상", ", ".join(sorted(unresolved)))
     field("배포 보류", ", ".join(sorted(held)))
+    for decision, label in (("WAIT", "대기 후 재검사"), ("BLOCK", "조치 후 재검토")):
+        lines = held_details(events, held, decision)
+        field(label, "\n".join(lines))
     if rollout_ok and result != "SUCCESS" and not held and not restored:
         field("동기화 결과", "서비스 동기화는 끝났습니다. 이후 단계를 확인하세요.")
     if "lock-retained" in kinds:

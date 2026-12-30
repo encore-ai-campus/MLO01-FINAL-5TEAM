@@ -349,6 +349,24 @@ def require_mount():
     require(any(line.split()[4] == str(ROOT) for line in mounts), 'Missing persistent success volume')
 
 
+def remember_publication(root, candidate, build):
+    """Optional pointer only. Readers must still prove every digest against success.json."""
+    if not candidate.get('gitops_revision') or not candidate.get('images'):
+        return
+    if candidate.get('manifests') or candidate.get('dags'):
+        return
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            tmp.write(json.dumps(dict(candidate=candidate, build=build), sort_keys=True).encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            os.replace(path, root / 'last-publication.json')
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=['ci', 'cd', 'ci-preflight', 'ci-defer', 'preflight'])
@@ -373,6 +391,7 @@ def main():
     if phase == 'ci':
         changes = published(candidate)
         dags = dag_receipt(candidate)
+        remember_publication(ROOT, candidate, build)
     else:
         plan = json.loads((OUT / 'plan.json').read_bytes())
         events = [json.loads(line) for line in (OUT / 'deployment.jsonl').read_bytes().splitlines()]

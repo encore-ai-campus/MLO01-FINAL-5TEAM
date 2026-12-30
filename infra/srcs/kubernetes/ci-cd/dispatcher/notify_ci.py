@@ -47,7 +47,7 @@ def failure_mentions(env, sha):
     step = env["NOTICE_STEP"]
     if (env["NOTICE_RESULT"] != "FAILURE" or
             not (step == "공통 검사" or step.startswith(("소스 테스트 ", "이미지 검사 "))) or
-            step in env["NOTICE_PASSED"].split(", ")):
+            step in env.get("NOTICE_PASSED", "").split(", ")):
         return recipients, None
     recipients.append(owner)
     try:
@@ -85,10 +85,11 @@ def payload(env, plan):
         field("검사 대상", ", ".join(plan["ci"]["checks"]))
     else:
         field("변경 파일", "계획 생성 전 종료")
-    field("통과한 검사", env["NOTICE_PASSED"])
+    # Jenkins withEnv removes variables when an empty list is joined.
+    field("통과한 검사", env.get("NOTICE_PASSED", ""))
     field("마지막 단계", env["NOTICE_STEP"])
     published = []
-    for key in env["NOTICE_PUSHED"].split():
+    for key in env.get("NOTICE_PUSHED", "").split():
         tag = plan["tags"][key].split(":")[-1]
         if not re.fullmatch(r"[a-z0-9-]+-sha-(?:[0-9a-f]{7}|[0-9a-f]{40})", tag):
             raise ValueError("Invalid tag")
@@ -118,15 +119,24 @@ def send(url, card):
     try:
         conn.request("POST", match[2] + "?wait=true", json.dumps(card).encode(),
                      {"Content-Type": "application/json"})
-        if conn.getresponse().status not in (200, 204):
-            raise RuntimeError("Discord rejected notification")
+        status = conn.getresponse().status
+        if status not in (200, 204):
+            raise RuntimeError(f"Discord HTTP {status:d}")
     finally:
         conn.close()
 
 
 if __name__ == "__main__":
+    stage = "plan"
     try:
         plan = json.loads(Path(".ci-results/plan.json").read_bytes()) if os.environ["NOTICE_PLAN"] == "true" else {}
-        send(os.environ["CI_DISCORD_WEBHOOK"], payload(os.environ, plan))
-    except Exception:
-        sys.exit("CI notification failed. Check credential, summary and Discord availability.")
+        stage = "summary"
+        card = payload(os.environ, plan)
+        stage = "webhook"
+        send(os.environ["CI_DISCORD_WEBHOOK"], card)
+    except Exception as exc:
+        # Never log request paths, payloads, credentials or raw exception text.
+        reason = type(exc).__name__
+        if isinstance(exc, RuntimeError) and re.fullmatch(r"Discord HTTP [1-5][0-9]{2}", str(exc)):
+            reason = str(exc)
+        sys.exit(f"CI notification failed. stage={stage} reason={reason}")

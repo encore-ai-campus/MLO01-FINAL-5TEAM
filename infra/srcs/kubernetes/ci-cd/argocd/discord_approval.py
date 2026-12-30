@@ -27,6 +27,13 @@ def load_request(out, *, display=False):
     # Display metadata comes from the same candidate bytes bound to this decision.
     if display:
         plan = dict(plan, ci_checks=candidate.get("checks", []))
+        report = out / "recovery-review.json"
+        if report.is_file():
+            review = json.loads(report.read_bytes())
+            digest = sha256(json.dumps(json.loads(plan_bytes), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            if review["plan_hash"] != digest:
+                raise ValueError("Recovery review does not match approval")
+            plan["recovery_review_required"] = review["recovery_review_required"]
     return plan, {
         "commit": revision,
         "candidate_sha256": sha256(candidate_bytes).hexdigest(),
@@ -150,6 +157,15 @@ def approval_fields(plan):
             "\\n".join("✅ " + label for label in passed) or "CI 검사 기록 없음")
 
 
+def add_fields(embed, plan):
+    label, targets, passed = approval_fields(plan)
+    embed.add_field(name=label, value=targets, inline=False)
+    embed.add_field(name="통과한 검사", value=passed, inline=False)
+    held = plan.get("recovery_review_required", [])
+    if held:
+        embed.add_field(name="복구 조합 확인 전 배포 보류", value=", ".join(held)[:1024], inline=False)
+
+
 async def ask(discord, env, plan, binding):
     channel_id, = ids(env["CD_DISCORD_CHANNEL_ID"])
     guild_id, = ids(env["CD_DISCORD_GUILD_ID"])
@@ -172,9 +188,7 @@ async def ask(discord, env, plan, binding):
             if plan.get("kind") == "config-release":
                 purpose = "설정 배포 승인 요청"
             embed = discord.Embed(title=purpose, color=0xF0AB00)
-            label, targets, passed = approval_fields(plan)
-            embed.add_field(name=label, value=targets, inline=False)
-            embed.add_field(name="통과한 검사", value=passed, inline=False)
+            add_fields(embed, plan)
             view = make_view(discord, guild_id, channel_id, approvers)
             if plan.get("kind") == "config-review":
                 for button in view.children:

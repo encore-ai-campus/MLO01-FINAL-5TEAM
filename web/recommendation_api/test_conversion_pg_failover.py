@@ -101,6 +101,23 @@ class RetryPolicyTests(unittest.IsolatedAsyncioTestCase):
             await pg_retry.retry_database(permanent, deadline=asyncio.get_running_loop().time() + 1)
         self.assertEqual(permanent.await_count, 1)
 
+    async def test_coupon_timeout_is_bounded_without_a_second_claim(self):
+        app = FastAPI()
+        app.include_router(screen_state.router)
+        app.state.request_timeout = 0.05
+        request = SimpleNamespace(app=app, state=SimpleNamespace())
+        blocked = AsyncMock(side_effect=asyncio.Event().wait)
+
+        async def stalled_claim(*_):
+            return await blocked()
+
+        with patch.object(screen_state, "_claim_coupon", stalled_claim):
+            with self.assertRaises(screen_state.HTTPException) as error:
+                await asyncio.wait_for(screen_state.screen_coupon(request, None), timeout=2)
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual(request.state.failure_error, "TimeoutError")
+        blocked.assert_awaited_once()
+
     async def test_expired_and_short_deadlines_stop_new_attempts(self):
         operation = AsyncMock(side_effect=PoolTimeout("injected"))
         before = asyncio.get_running_loop().time()
@@ -326,6 +343,9 @@ class ConversionPgFailoverTests(unittest.IsolatedAsyncioTestCase):
         # Warm one session per attempt before starting the HTTP deadline. Two
         # read-only sessions must be discarded even if pool refill is slow.
         app, body, prediction, query, state = await self.coupon(min_connections=3)
+        # This test checks session replacement and a single claim. The separate
+        # timeout test covers the deadline, independently of CI database latency.
+        app.state.request_timeout = 10.0
         original = psycopg.AsyncConnection.execute
         sessions = []
 

@@ -21,11 +21,18 @@ def fingerprint(item):
 
 def lookup(cd, names, *, reject_deleting=False):
     """Read only named ConfigMaps. Never return the payload to the audit writer."""
-    if not names:
-        return {}
     if not all(re.fullmatch('[a-z0-9][a-z0-9.-]*', n) for n in names):
         raise ValueError('invalid ConfigMap name')
-    raw = cd.kube('get', 'configmap', *sorted(names), '--ignore-not-found', '-o', 'json')
+    # The SSH guard caps each request at 80 names. Check all retained revisions.
+    ordered = sorted(names)
+    result = {}
+    for start in range(0, len(ordered), 80):
+        result.update(_lookup_batch(cd, ordered[start:start + 80], reject_deleting))
+    return result
+
+
+def _lookup_batch(cd, names, reject_deleting):
+    raw = cd.kube('get', 'configmap', *names, '--ignore-not-found', '-o', 'json')
     # kubectl --ignore-not-found can return no object for one absent name.
     if not raw.strip() and len(names) == 1:
         return {}

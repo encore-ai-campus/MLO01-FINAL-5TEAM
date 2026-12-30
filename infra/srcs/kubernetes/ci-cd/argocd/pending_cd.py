@@ -13,6 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'dispatcher'))
 import success
+import receipt_scope
 import discord_approval
 import deployment_policy
 
@@ -241,6 +242,26 @@ def published_scope(commit, entry, registered):
     return names
 
 
+def recall(payload, now):
+    """No synthesis, role substitution, partial bundles or mixed CI builds."""
+    cached = CI_ROOT / 'last-publication.json'
+    if not cached.is_file() or payload['manifests'] or os.getenv('CD_TRIGGER_ENABLED') != 'true':
+        return None
+    try:
+        saved = read(cached)
+        candidate = saved['candidate']
+        record = make_record(json.dumps(candidate, sort_keys=True), saved['build'], now)
+        images = {role: sorted(item['targets']) for role, item in candidate['images'].items()}
+        if images != payload['images'] or not eligible(candidate) or candidate['manifests'] or candidate.get('dags'):
+            return None
+        ledger = success.read(CI_ROOT / 'success.json', 'ci')
+        if receipt_scope.matches(record, ledger) and receipt_scope.compatible(record, payload['commit'], CI_ROOT):
+            return dict(record, checkout=payload['commit'], state='waiting')
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
 def collect_missing(root, out, now):
     if not all(os.getenv(flag) == 'true' for flag in ('CD_GITOPS_ENABLED', 'CD_APPLY_ENABLED',
                'CD_RECHECK_ENABLED', 'CD_DISCORD_APPROVAL_ENABLED')):
@@ -262,6 +283,15 @@ def collect_missing(root, out, now):
         return 3
     if dev() != payload['commit']:
         raise ValueError('Wait for the current dev checkout before collecting images')
+    record = recall(payload, now)
+    if record:
+        atomic_write(root / PENDING, record)
+        (out / 'candidate.json').write_bytes(record['candidate_text'].encode())
+        return 0
+    return request_catchup(root, out, now, payload)
+
+
+def request_catchup(root, out, now, payload):
     # This marker only rate-limits requests. The two success volumes remain authoritative.
     marker = root / 'catchup-request.json'
     last = read(marker) if marker.exists() else {}
@@ -295,13 +325,14 @@ def take(root, out, now):
         return 3
     head = dev()
     if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
-            or candidate['commit'] != head or not candidate_ready(candidate, record)
+            or not receipt_scope.compatible(record, head, CI_ROOT) or not candidate_ready(candidate, record)
             or record.get('rebuild_only') is True):
         return request_rebuild(path, out, record, head, now)
     if revision() != head:
         raise ValueError('Scheduled checkout has not caught up with dev')
-    if expired(record, now) or record['settings'] != settings():
+    if expired(record, now) or record['settings'] != settings() or record.get('checkout', candidate['commit']) != head:
         record = renew(record, now)
+        record['checkout'] = head
         atomic_write(path, record)
     (out / 'candidate.json').write_bytes(record['candidate_text'].encode())
     return 0
@@ -356,7 +387,7 @@ def register(root, out, now, source_build):
             previous['seed_source_build'] = source_build
         atomic_write(path, previous)
         head = dev()
-        if candidate['commit'] != head or not candidate_ready(candidate, previous):
+        if not receipt_scope.compatible(record, head, CI_ROOT) or not candidate_ready(candidate, previous):
             return request_rebuild(path, out, previous, head, now)
         record['required'] = combined
         if 'rebuild' in previous:
@@ -365,8 +396,11 @@ def register(root, out, now, source_build):
     else:
         atomic_write(path, record)
         head = dev()
-    if candidate['commit'] != head:
+    if not receipt_scope.compatible(record, head, CI_ROOT):
         return request_rebuild(path, out, record, head, now)
+    if candidate['commit'] != head:
+        record = renew(record, now)
+        record['checkout'] = head
     atomic_write(path, record)
     return 0
 
@@ -377,12 +411,12 @@ def prepare(root, out, now):
     candidate = validate(record)
     plan = read(out / 'plan.json')
     if (record.get('state', 'waiting') != 'waiting' or not candidate_ready(candidate, record)
-            or candidate['commit'] != plan['commit'] or candidate['commit'] != revision()
+            or candidate['commit'] != plan['commit'] or not receipt_scope.bound(record, revision(), CI_ROOT)
             or record['candidate_text'].encode() != (out / 'candidate.json').read_bytes()
             or record['settings'] != settings() or expired(record, now)):
         raise ValueError('Candidate, plan, checkout or CD settings changed')
     head = dev()
-    if candidate['commit'] != head:
+    if record.get('checkout', candidate['commit']) != head:
         return request_rebuild(path, out, record, head, now)
     plan_hash = digest(plan)
     if record['plan_hash'] not in (None, plan_hash):
@@ -396,11 +430,11 @@ def prepare(root, out, now):
 def verify(out, now, *, current=True):
     record = read(out / TICKET)
     validate(record)
-    if ((current and (expired(record, now) or record['candidate']['commit'] != dev()))
+    if ((current and (expired(record, now) or record.get('checkout', record['candidate']['commit']) != dev()))
             or record['settings'] != settings()
             or record['candidate_text'].encode() != (out / 'candidate.json').read_bytes()
             or record['plan_hash'] != digest(read(out / 'plan.json'))
-            or record['candidate']['commit'] != revision()):
+            or not receipt_scope.bound(record, revision(), CI_ROOT)):
         raise ValueError('Candidate, plan, current dev or CD settings changed')
     return record
 
@@ -410,7 +444,8 @@ def active(root, out, now, *, current=True):
     record = read(root / PENDING)
     validate(record)
     if any(record[key] != ticket[key] for key in
-           ('candidate_text', 'plan_hash', 'settings', 'source_build', 'created')):
+           ('candidate_text', 'plan_hash', 'settings', 'source_build', 'created')) or (
+            record.get('checkout') != ticket.get('checkout')):
         raise ValueError('Pending CD ticket was replaced')
     return record
 

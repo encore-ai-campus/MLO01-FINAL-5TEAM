@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 import pending_cd as pending
 import release
+import rollout
 
 HOME = Path('/var/lib/jenkins-ci')
 ROOT = HOME.parent / 'team5-cd-success'
@@ -84,7 +85,7 @@ def replan(candidate, prior, block):
     require(block['reason'].startswith(prefix), 'Unknown block')
     missing = set(block['reason'][len(prefix):].split(', '))
     pairs = json.loads(os.environ['CD_RECOVERY_PAIRS'], object_pairs_hook=release.unique)
-    require('delta' in missing and all(pairs.get(app) == pair for app in missing - {'delta'}),
+    require('delta' in missing and all(rollout.approved_pair(pairs.get(app), *pair) for app in missing - {'delta'}),
             'Missing recovery pair')
     return plan
 

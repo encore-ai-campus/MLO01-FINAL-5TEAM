@@ -97,6 +97,34 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("operator-inputs.json", stages)
         self.assertLess(stages.index("success.py ci"), stages.index("build job: 'team5-cd'"))
 
+    def test_missing_empty_jenkins_variables(self):
+        import runpy
+        env = dict(self.env, NOTICE_RESULT="FAILURE", NOTICE_PLAN="false",
+                   NOTICE_STEP="변경 감지", NOTICE_CANDIDATE="생성 안 됨",
+                   CI_DISCORD_WEBHOOK="https://discord.com/api/webhooks/123/example")
+        del env["NOTICE_PUSHED"], env["NOTICE_PASSED"]
+        with patch.dict("os.environ", env, clear=True), patch("http.client.HTTPSConnection") as conn:
+            client = conn.return_value
+            client.getresponse.return_value.status = 204
+            runpy.run_path(notify_ci.__file__, run_name="__main__")
+            client.request.assert_called_once()
+            card = json.loads(client.request.call_args.args[2])
+        fields = {f["name"]: f["value"] for f in card["embeds"][0]["fields"]}
+        self.assertEqual(fields["통과한 검사"], "없음")
+        self.assertEqual(fields["Docker Hub 게시 확인"], "게시 확인된 이미지 없음")
+        self.assertEqual(card["allowed_mentions"], {"parse": []})
+
+    @patch.object(notify_ci, "merged_pr", return_value=None)
+    def test_failed_test_before_publication(self, lookup):
+        contact = "112345678901234567"
+        env = dict(self.env, NOTICE_RESULT="FAILURE", NOTICE_STEP="소스 테스트 backend",
+                   NOTICE_PASSED="공통 검사", CI_DISCORD_TEST_FAILURE_CONTACT_ID=contact)
+        del env["NOTICE_PUSHED"]
+        result = notify_ci.payload(env, self.plan)
+        lookup.assert_called_once_with(env["CI_REVISION"])
+        self.assertEqual(result["allowed_mentions"], {"parse": [], "users": [contact]})
+        self.assertIn("게시 확인된 이미지 없음", json.dumps(result, ensure_ascii=False))
+
     def test_entrypoint_redacts_failure(self):
         import runpy
         with patch("http.client.HTTPSConnection") as connection, patch.dict("os.environ", self.env):
@@ -105,6 +133,7 @@ class NoticeTests(unittest.TestCase):
                             CI_DISCORD_WEBHOOK="https://discord.com/api/webhooks/123/secret-marker"):
                 with self.assertRaises(SystemExit) as error:
                     runpy.run_path(notify_ci.__file__, run_name="__main__")
+            self.assertIn("stage=webhook reason=Discord HTTP 403", str(error.exception))
             self.assertNotIn("secret-marker", str(error.exception))
             connection.return_value.request.assert_called_once()
             connection.return_value.close.assert_called_once()

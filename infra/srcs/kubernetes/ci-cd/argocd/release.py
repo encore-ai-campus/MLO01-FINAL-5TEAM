@@ -356,6 +356,13 @@ def unique(entries):
     return result
 
 
+def validate_checkout(candidate, sha, action):
+    if candidate['commit'] != sha:
+        import pending_cd
+        if action != 'plan' or not pending_cd.receipt_scope.verify_checkout(candidate, sha):
+            raise ValueError('candidate and CD checkout differ')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
@@ -366,8 +373,7 @@ def main():
     args = parser.parse_args()
     candidate = json.loads(args.candidate.read_bytes(), object_pairs_hook=unique)
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    if candidate['commit'] != sha:
-        raise ValueError('candidate and CD checkout differ')
+    validate_checkout(candidate, sha, args.action)
     feedback = 'gitops_revision' in candidate or subprocess.check_output(
         ['git', 'ls-tree', '--name-only', sha, '--', 'infra/srcs/kubernetes/feedback/deployment.yaml'], cwd=ROOT)
     plan = preview(build_plan(candidate, feedback=bool(feedback), profile=args.profile,

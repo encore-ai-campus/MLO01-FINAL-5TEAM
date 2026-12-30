@@ -427,6 +427,7 @@ class PendingCD(unittest.TestCase):
         mock(main.worker_drain, 'check_spec')
         mock(main.worker_drain, 'wait')
         mock(main.worker_drain, 'verify')
+        mock(cd, 'validate_probe')  # Separate protocol tests exercise the SSH allowlist.
         mock(cd, 'remote', side_effect=AssertionError('offline only'))
         mock(cd, 'verify', return_value={})
         mock(cd, 'rendered_images')

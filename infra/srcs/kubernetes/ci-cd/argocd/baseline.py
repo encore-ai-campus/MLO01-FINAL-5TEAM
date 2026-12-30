@@ -162,7 +162,13 @@ def main(mode):
         return ci.fetch_gitops('main-head')
 
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-    result = initialize(pending_cd.CI_ROOT, success.ROOT, mode, int(os.environ['BUILD_NUMBER']), head, main_ref)
+    import manual_sync
+    args = pending_cd.CI_ROOT, success.ROOT, mode, int(os.environ['BUILD_NUMBER'])
+    if mode.startswith('manual-'):
+        require(head == pending_cd.dev(), 'Check out current dev before manual inventory')
+        result = manual_sync.reconcile(*args, (head, main_ref))
+    else:
+        result = initialize(*args, head, main_ref)
     (success.OUT / 'cd-baseline.json').write_text(json.dumps(result, indent=2), encoding='utf8')
     print('CD baseline', len(result['services']), 'verified,', len(result['skipped']), 'excluded,', result['approval'])
 
