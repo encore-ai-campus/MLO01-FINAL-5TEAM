@@ -66,6 +66,18 @@ approved = result.approved
 - Qwen3용 vLLM 설정에 맞춰 `chat_template_kwargs.enable_thinking=false`를 요청하고 이 옵션을 생성 판에도 포함한다. 요청마다 허용한 이유 종류와 표현·숫자만 JSON으로 전달한다. 개인화 빈칸을 채우거나 상품 번호·사용자 정보를 보내지 않는다. 응답마다 고유한 ID와 동일한 모델명, 한 개의 정상 종료된 답변을 확인한다. 시간 초과·잘림·거부·도구 호출·응답 ID 중복은 재시도 없이 배치 전체를 중단한다.
 - `message.content`의 원문을 그대로 기존 공용 검사기에 넘긴다. 빈 문자열과 내용 위반은 해당 문장만 제외하고 탈락 건수에 넣는다. 저장 담당에게는 한 배치가 끝난 뒤 `approved`만 넘긴다. 저장과 조회 대조는 아래 절차를 이용한다.
 
+## 저장 담당이 문장 생성 함수를 받는 경우
+
+저장 담당이 내부에서 `prepare_home_reasons`를 호출하면 위의 `prepare_chat_reasons`를 별도로 실행하지 않는다. 같은 날짜와 생성 판으로 아래 함수를 한 번 만들어 그 배치의 `generate` 인자에 전달한다.
+
+```python
+from ml.llm.home_chat import make_chat_generator
+
+generate = make_chat_generator(day, plan=plan, complete=complete)
+```
+
+이 함수는 검증된 이유 입력 한 건으로 모델을 호출해 응답 형식과 모델명, 종료 상태, 배치 내 응답 ID 중복을 검사한다. 반환값은 빈칸을 채우기 전 문장이다. 저장 단계에서는 반드시 `prepare_home_reasons`가 공용 근거와 빈칸을 검사한 후 반환하는 `approved`만 사용한다. 배치마다 새 함수를 만들고, 생성이 끝난 뒤 재생 시계에서 공개 시각을 기록한다.
+
 ## 일반 콜백으로 시험하는 경우
 
 아래 예시는 호출자가 이미 준비한 입력과 함수를 연결한다. 두 콜백의 인자는 ML 내부에서 사용하며, 공용 검사기와 저장소의 외부 규격은 각 담당자의 구현에 맞춰 연결한다.
@@ -109,7 +121,8 @@ result = prepare_price_drops(day, products, generate=generate, check_reason_text
 | 확인 | 검수 방법 |
 |---|---|
 | 저장 결과 | 저장 담당이 다시 읽은 한 배치의 판과 원문을 `Sentence`로 대조한다. `verify_saved(result, saved)`는 순서와 무관하게 누락·추가·중복·변경을 확인한다. |
-| 선택한 판 | `verify_selection(receipts, read, selected)`에 검수된 문장과 실제 읽기 가능 시각의 쌍, `HomeRead`, 실제로 고른 빈칸 채우기 전 문장을 넘긴다. 같은 실행·상품·이유 종류에서 마감이 요청 재생 시각보다 엄격히 앞서고, 실제 관측 시각까지 공개된 최신 판과 대조한다. 재생을 되감은 요청도 독립적으로 검수한다. 유효한 판이 없을 때의 기대값은 `None`이다. |
+| 재생 시계의 공개 기록 | `verify_replay_selection(receipts, read, selected)`에 검수된 문장과 재생 UTC 공개 시각 `available_at`의 쌍, `HomeRead`, 선택한 원문을 넘긴다. 같은 실행·상품·이유 종류에서 `마감 <= 공개 < 요청 재생 시각`인 가장 최근 마감을 고른다. 공개 정각이나 재생을 되감은 경우에도 이전 유효 판을 확인한다. 유효한 판이 없으면 고정 문구 경로이며 기대값은 `None`이다. |
+| 실제 시계의 관측 기록 | 기존 `verify_selection(receipts, read, selected)`은 실제 읽기 가능 시각이 `read.observed_at` 이하이고 집계 마감이 `read.replay_at`보다 앞선 판을 대조한다. 이 경로에 재생 시계의 공개 시각을 넣지 않는다. |
 | 홈 표시 시간 | 배치 도중 시작한 방문 원장과 화면 관측을 방문별로 먼저 맞춘다. `home_display`에 총 방문 수, 새 개인화 목록을 표시한 시간 목록(ms), 시간 초과·미표시·이전 목록만 표시한 방문 수를 겹치지 않게 전달한다. 이 세 실패는 모두 2,500ms 초과로 센다. 95% 순번은 전체 방문 수의 95%를 올림한다. 실패의 정확한 시간이 없어 순번의 지연값을 정할 수 없으면 `p95_ms`는 `None`으로 남기고 목표 충족 여부만 판정한다. |
 
 검수 함수는 선택된 판을 비교할 뿐 실제 추천 응답을 만들지 않는다. 기존 [화면](../../web/static/screen_recommendations.js)의 고정 문구를 바꾸지 않는다. 자동 실행, 실제 게시, 사용자별 빈칸 채우기와 고정 문구 표시, 재생 되감기 전후 화면 및 배치 중 p95는 팀 실행 기록이 필요하다.
@@ -124,4 +137,5 @@ python -B -m unittest -v ml.llm.tests.daily_contract_checks
 python -B -m unittest -v ml.llm.tests.home_reason_checks
 python -B -m unittest -v ml.llm.tests.home_batch_checks
 python -B -m unittest -v ml.llm.tests.home_chat_checks
+python -B -m unittest -v ml.llm.tests.test_home_publication
 ```
