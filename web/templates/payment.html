@@ -37,6 +37,12 @@ if (!sessionStorage.getItem(flag)) {
 <script src="https://js.tosspayments.com/v2/standard"></script>
 <script>
 const options = JSON.parse(document.getElementById("options").textContent);
+// TLS may terminate before Django. Keep both returns on the actual browser origin.
+for (const key of ["successUrl", "failUrl"]) {
+  const target = new URL(options[key]);
+  if (target.host !== location.host) throw new Error("결제 복귀 주소를 확인해 주세요.");
+  if (location.protocol === "https:") options[key] = location.origin + target.pathname;
+}
 const button = document.getElementById("open");
 button.onclick = async () => {
   button.disabled = true;

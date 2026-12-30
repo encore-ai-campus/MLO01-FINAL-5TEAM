@@ -2,6 +2,7 @@ import os
 from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.test import RequestFactory, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -99,6 +100,83 @@ class CheckoutTests(TransactionTestCase):
         self.assertEqual(self.callback().status_code, 302)
         self.confirm.assert_called_once()
         self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+
+    def test_back_or_closed_tab_allows_new_checkout(self):
+        old = self.start()
+        new_id = str(uuid4())
+        self.payload["checkout_id"] = new_id
+        self.payload["items"][0]["event_id"] = "web:" + str(uuid4())
+        new = self.start()
+        old.refresh_from_db()
+        self.assertEqual(old.status, "superseded")
+        self.assertEqual(new.status, "pending")
+        self.assertEqual(self.callback().url, "/store/cart/")
+        self.confirm.assert_not_called()
+        self.assertFalse(self.sent)
+        self.key = new_id
+        self.assertEqual(self.callback().status_code, 302)
+        self.assertEqual(self.callback().status_code, 302)
+        self.confirm.assert_called_once()
+        self.assertEqual(len(self.sent), 1)
+        self.assert_single_purchase()
+
+    def test_other_owner_cannot_replace_pending_order(self):
+        old = self.start()
+        self.payload["checkout_id"] = str(uuid4())
+        self.owner = "user:12345"
+        with self.assertRaises(self.pay.purchase.PurchaseError) as error:
+            self.start()
+        self.assertEqual(error.exception.status, 409)
+        old.refresh_from_db()
+        self.assertEqual(old.status, "pending")
+
+    def test_retry_cannot_replace_claimed_order(self):
+        old = self.start()
+        self.payload["checkout_id"] = str(uuid4())
+        for status in ("confirming", "paid"):
+            old.status = status
+            old.save()
+            with self.assertRaises(self.pay.purchase.PurchaseError) as error:
+                self.start()
+            self.assertEqual(error.exception.status, 409)
+
+    def test_replacement_failure_keeps_previous_pending(self):
+        old = self.start()
+        self.payload["checkout_id"] = str(uuid4())
+        with patch.object(self.pay, "quote", side_effect=ValueError), self.assertRaises(ValueError):
+            self.start()
+        old.refresh_from_db()
+        self.assertEqual(old.status, "pending")
+
+    @override_settings(ALLOWED_HOSTS=["shop.example.test"], SECURE_PROXY_SSL_HEADER=None,
+                       PAYMENT_PUBLIC_ORIGIN="https://shop.example.test",
+                       CSRF_TRUSTED_ORIGINS=["https://shop.example.test"])
+    def test_public_https_return_with_http_upstream(self):
+        from django.test import Client
+        from django.urls import reverse
+        self.start()
+        browser = Client(enforce_csrf_checks=True, HTTP_HOST="shop.example.test")
+        session = browser.session
+        session["guest_id"] = str(self.guest)
+        session.save()
+        browser.cookies["deskroom_session"] = session.session_key
+        browser.cookies["web_session_id"] = self.payload["raw_session_id"][4:]
+        window = browser.get(reverse("pay-window", args=[self.key]))
+        origin = "https://shop.example.test"
+        for name in ("pay-return", "pay-fail"):
+            self.assertContains(window, origin + reverse(name, args=[self.key]))
+        data = dict(orderId=self.key, paymentKey="test-only", amount=28000)
+        callback = browser.get(reverse("pay-return", args=[self.key]), data)
+        self.assertEqual(callback.status_code, 200)
+        finish = reverse("pay-finish", args=[self.key])
+        data["csrfmiddlewaretoken"] = browser.cookies["local_cart_csrf"].value
+        self.assertEqual(browser.post(finish, data, HTTP_ORIGIN="https://wrong.example.test").status_code, 403)
+        self.confirm.assert_not_called()
+        result = browser.post(finish, data, HTTP_ORIGIN=origin)
+        self.assertEqual(result.url, reverse("store-complete", args=[self.key]))
+        self.assertEqual(browser.get(result.url).status_code, 200)
+        self.confirm.assert_called_once()
         self.assert_single_purchase()
 
     def test_retry_after_broker_error(self):

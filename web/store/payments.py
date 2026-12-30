@@ -78,7 +78,7 @@ def quote(bundle, grant):
     return amount
 
 
-def check_active(guest, grant):
+def check_active(guest, grant, payload):
     orders = TestPaymentOrder.objects.filter(status__in=["pending", "confirming", "paid"])
     if grant:
         from django.db.models import Q
@@ -86,6 +86,12 @@ def check_active(guest, grant):
     else:
         orders = orders.filter(cart_id=guest)
     orders.filter(status="pending", created_at__lte=timezone.now()-timedelta(minutes=10)).update(status="expired")
+    # A closed tab cannot notify us. Retire only this browser's unclaimed order.
+    # The conditional UPDATE serializes with claim()'s row lock. A later error
+    # in begin() rolls this change back along with the replacement order.
+    orders.filter(cart_id=guest, status="pending", key_hash="",
+                  details__original___owner=payload["_owner"],
+                  details__original__raw_session_id=payload["raw_session_id"]).update(status="superseded")
     if orders.exists():
         raise purchase.PurchaseError("진행 중인 결제를 먼저 확인해 주세요.", 409)
 
@@ -102,7 +108,7 @@ def begin(payload, guest, clock, user_id, topic):
             raise purchase.PurchaseError("다른 주문에 사용한 번호입니다.", 409)
         return existing
     grant = coupon_wallet.active(owner, clock.run_id, clock.at)
-    check_active(guest, grant)
+    check_active(guest, grant, payload)
     original = payload.copy()
     bundle = purchase.prepare(payload, guest, user_id, clock, None, None, None, monotonic()+3,
                               publish=topic is not None)
@@ -150,6 +156,14 @@ def expired(order):
     return timezone.now() >= order.created_at + timedelta(minutes=10)
 
 
+def payment_url(request, name, order):
+    path = reverse(name, args=[order.pk])
+    origin = settings.PAYMENT_PUBLIC_ORIGIN
+    if origin and origin == "https://" + request.get_host().lower():
+        return origin + path
+    return request.build_absolute_uri(path)
+
+
 @never_cache
 @require_GET
 def window(request, checkout_id):
@@ -162,8 +176,8 @@ def window(request, checkout_id):
         return back(order)
     params = dict(method="CARD", amount={"currency": "KRW", "value": order.amount},
                   orderName="쇼핑몰 테스트 구매", orderId=str(order.pk),
-                  successUrl=request.build_absolute_uri(reverse("pay-return", args=[order.pk])),
-                  failUrl=request.build_absolute_uri(reverse("pay-fail", args=[order.pk])))
+                  successUrl=payment_url(request, "pay-return", order),
+                  failUrl=payment_url(request, "pay-fail", order))
     return render(request, "payment.html", dict(order=order, params=params, client=credentials()[0]))
 
 
