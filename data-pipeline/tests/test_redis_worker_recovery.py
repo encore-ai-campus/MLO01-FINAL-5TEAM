@@ -55,9 +55,11 @@ class WorkerRecoveryTests(unittest.TestCase):
         if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
         with patch.object(sink,failure_point or 'apply_redis_pipeline',side_effect=flaky):
             thread=Thread(target=target,daemon=True);thread.start()
-            deadline=time.monotonic()+2
-            while initially_ready and not calls and time.monotonic()<deadline:time.sleep(.01)
-            time.sleep(.08)
+            # Worker startup can be slow on a busy CI node. Wait for the state under test, not a fixed time.
+            deadline=time.monotonic()+30
+            while thread.is_alive() and time.monotonic()<deadline and not (calls if initially_ready else source.calls):
+                time.sleep(.01)
+            time.sleep(.08)  # Leave time for a wrong early write or commit to show up.
             self.assertEqual(commits,[])
             self.assertEqual(source.calls,1)  # Already consumed batch is not discarded/repolled.
             if not initially_ready:
@@ -71,7 +73,7 @@ class WorkerRecoveryTests(unittest.TestCase):
               'batch_publication_manifest':'/outside/batch.json','expected':expected,
               'empty_snapshot_verified':not expected,'feature_history_rows':1 if expected else 0}
             self.assertTrue(verify_and_publish(client,manifest)['ready'])
-            thread.join(3)
+            thread.join(30)
         self.assertFalse(thread.is_alive())
         self.assertEqual(errors,[])
         self.assertEqual(commits,[{'0':1}])
