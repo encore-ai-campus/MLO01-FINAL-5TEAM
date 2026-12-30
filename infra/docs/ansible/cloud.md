@@ -40,7 +40,7 @@ setup+=(-e "cloud_frontend_release_file=${RELEASE:?}")
 "${setup[@]}"
 ~~~
 
-[cloud-setup.yml](../../srcs/ansible/playbooks/cloud-setup.yml)은 IAM·ServiceAccount → 앱 DB·pgvector → Kafka 토픽 → Secret 9개 → EBS CSI → NFS·PV/PVC → 모니터링 순으로 진행한다. 모니터링은 `RENDER/prometheus-storage.yaml`을 사용한다. 백업을 선택하면 마지막에 기존 Patroni 배포 절차로 WAL 아카이빙과 pgBackRest를 활성화한다. 기본 실행은 백업 설정을 변경하지 않는다.
+[cloud-setup.yml](../../srcs/ansible/playbooks/cloud-setup.yml)은 IAM·ServiceAccount → 앱 DB·pgvector → Secret 9개 → Kafka 토픽과 Python Live Decision → 선택적 Django 마이그레이션 → EBS CSI → NFS·PV/PVC → 모니터링 순으로 진행한다. 6절의 최초 기동 조건을 먼저 확인한다. 모니터링은 `RENDER/prometheus-storage.yaml`을 사용한다. 백업을 선택하면 마지막에 기존 Patroni 배포 절차로 WAL 아카이빙과 pgBackRest를 활성화한다. 기본 실행은 백업 설정을 변경하지 않는다.
 
 두 단계 모두 전체 실행과 `--tags contract` 입력 검사만 지원한다. `--limit`, `--check`, 태그 생략으로 일부 작업만 실행하지 않는다. 실패 시 이미 완료한 작업은 유지된다. 개별 점검과 복원 훈련, GitOps 서비스 배포는 별도로 진행한다. 2절의 프론트와 Envoy는 백엔드 준비 후 배포한다.
 
@@ -132,7 +132,7 @@ identity=(ansible-playbook -i "$INV" playbooks/cloud-identity.yml
 | 기본 실행 | 위 검사 후 누락된 업무 ServiceAccount와 선택된 Spark Driver의 권한만 생성하고 다시 읽는다. 기존 객체가 다르면 중단한다. 목록에서 제외된 계정이나 권한은 자동 삭제하지 않는다. |
 | `verify` | 컨트롤 플레인에서 업무 계정별 10분짜리 STS 전용 토큰을 받아 서울 리전의 [AssumeRoleWithWebIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html)를 호출한다. 반환된 Role ARN, 주체, 대상이 일치해야 한다. 15분 세션의 인증 정보와 토큰은 저장하거나 출력하지 않는다. |
 
-전체 선택 시 `default`에 업무용 11개와 Spark Executor 전용 3개를 만든다. Driver와 Executor는 서비스별 AWS Role을 공유한다. Kubernetes Pod 관리 Role은 Driver만 받는다. Spark를 선택하면 클러스터 범위의 ValidatingAdmissionPolicy와 Binding을 함께 만든다. 적용 조건은 `default`의 지정된 세 Driver 사용자가 Pod를 생성하거나 수정하는 요청이다. 각 Driver는 자기 서비스의 Executor 계정만 지정할 수 있다.
+Spark Driver와 Executor 계정은 `delta-loader`와 `spark-decision`에만 사용한다. Driver와 Executor는 서비스별 AWS Role을 공유한다. Kubernetes Pod 관리 Role은 Driver만 받는다. Spark를 선택하면 클러스터 범위의 ValidatingAdmissionPolicy와 Binding을 함께 만든다. 적용 조건은 `default`의 지정된 두 Driver 사용자가 Pod를 생성하거나 수정하는 요청이다. 각 Driver는 자기 서비스의 Executor 계정만 지정할 수 있다. Python Live Decision은 S3 권한이나 전용 IAM·Executor 계정을 사용하지 않는다.
 
 실제 Pod에는 #430에서 생성한 `serviceAccountName`, 읽기 전용 [projected token](https://kubernetes.io/docs/concepts/storage/projected-volumes/), `AWS_ROLE_ARN`과 `AWS_WEB_IDENTITY_TOKEN_FILE`이 함께 들어가야 한다. 이 단계에서는 앱과 데이터 작업을 시작하지 않는다. 이후 서비스별로 승인된 매니페스트를 배포하고 실제 Pod의 STS 호출자와 S3 허용·거부 경로를 확인한다.
 
@@ -328,13 +328,31 @@ ansible-playbook "${SECRETS[@]}" --tags verify
 |---|---:|---|
 | `rec_behavior` | 6 | zstd |
 | `rec_behavior_clean` | 6 | zstd, 30일 보관 |
-| `rec_behavior_live`, `rec_behavior_live_clean` | 각각 6 | 브로커 기본값 사용 |
+| `rec_behavior_live`, `rec_behavior_live_clean` | 각각 6 | LogAppendTime |
+| `live-judge-<RUN_ID>` | 1 | compact, 복제 3, 최소 ISR 2. 최신 렌더 디렉터리 지정 시 생성 |
 | `rec_conversion_request` | 6 | 7일 보관 |
 | `rec_conversion_request_failed` | 6 | 브로커 기본값 사용 |
 | `rec_feedback` | 3 | 브로커 기본값 사용 |
 | 선택 사항인 `<실행 ID>-replay-progress` | 1 | compact, retention.ms=-1 |
 
-[공통 설정](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py)은 복제 계수 3, 최소 동기 복제본 2, LogAppendTime이다. 재생 진행 토픽을 사용하는 경우에만 아래 배열에 `-e "cloud_kafka_replay_run_id=$RUN_ID"`를 추가한다. 실행 ID는 소문자·숫자 묶음을 하이픈으로 연결하며 접미사를 제외한 최대 길이는 233자다. 실제 재생 작업의 DATA06_REPLAY_PROGRESS_TOPIC과 생성될 이름을 대조한다.
+[업무 토픽](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py)은 복제 계수 3, 최소 동기 복제본 2를 사용한다. 상태 토픽 외에는 LogAppendTime을 지정한다. 재생 진행 토픽을 사용하는 경우에만 아래 배열에 `-e "cloud_kafka_replay_run_id=$RUN_ID"`를 추가한다. 재생 ID는 소문자·숫자 묶음을 하이픈으로 연결하며 최대 길이는 233자다. 실제 재생 작업의 DATA06_REPLAY_PROGRESS_TOPIC과 생성될 이름을 대조한다. 토픽만 준비할 때도 실시간 상태 토픽이 필요하면 `-e "cloud_identity_dir=$RENDER"`를 추가한다.
+
+### Python Live Decision
+
+최신 #430의 `live-decision.yaml`을 사용한다. 최종 `RUN_ID`는 Terraform의 `CLOUD_LIVE_RUN_ID` 지정값 또는 `identity_scope.run`이다. 발행자와 Redis 소비자의 실행 ID가 이 값과 일치하고 소비자가 `isolation.level=read_committed`를 사용하는지 배포 전에 확인한다. 응용 서비스의 입력은 기동 완료 전까지 중지한다.
+
+~~~bash
+live=(ansible-playbook -i "$INV" playbooks/cloud-live-decision.yml -e "cloud_identity_dir=$RENDER")
+"${live[@]}" --tags contract
+# cloud-setup.yml에 포함되어 있다. 개별 기동 시에는 team5-dockerhub Secret이 필요하다.
+"${live[@]}"
+# 실제 이벤트가 처리된 뒤에만 실행한다.
+"${live[@]}" --tags verify
+~~~
+
+최초 생성은 입력·출력·상태 토픽의 모든 끝 오프셋이 0이고 기존 Live Spark Deployment·ReplicaSet과 Driver·Executor Pod가 정지한 상태에서만 진행한다. 기존 데이터가 있거나 다른 배포가 관리 중이라면 입력을 멈춘 채 GitOps `apps/live-decision/README.md`의 인계 절차를 따른다. 자동으로 오프셋을 초기화하거나 기존 판정기를 삭제하지 않는다. 동시 배포를 피하고 이전 Spark 자동 동기화도 중지한다.
+
+승인된 `data06-sha-1ad9384`의 digest와 Kafka 주소 3개, Recreate 1개를 확인한다. 재실행은 같은 관리 대상의 기동 상태를 확인한다. 기본 실행은 현재 Pod의 `LIVE_READY`를 기다린다. `verify`는 리소스를 생성하지 않고 그 뒤의 `LIVE_COMMITTED`까지 확인한다. 입력이 없으면 검증이 실패할 수 있다.
 
 ~~~bash
 TOPICS=(-i "${INV:?cloud hosts.generated.json 필요}" playbooks/cloud-kafka-topics.yml)

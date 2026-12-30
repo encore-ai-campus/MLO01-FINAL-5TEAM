@@ -1,0 +1,25 @@
+---
+- name: Require a reviewed native cloud render for this inventory
+  ansible.builtin.assert:
+    that:
+      - not ansible_skip_tags and not ansible_limit | default('')
+      - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract', 'preflight', 'verify']
+      - cloud_identity_dir is defined and cloud_identity_dir is abs
+      - (cloud_identity_dir + '/live-decision.yaml') is file
+      - groups.postgresql | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+
+- name: Use the rendered RUN_ID including any Terraform CLOUD_LIVE_RUN_ID override
+  ansible.builtin.set_fact:
+    live_manifest: "{{ lookup('ansible.builtin.file', cloud_identity_dir + '/live-decision.yaml') | from_yaml }}"
+    live_brokers: "{{ (groups.kafka | sort | map('extract', hostvars, 'ansible_host') | join(':9092,')) + ':9092' }}"
+
+- name: Reject a mismatched deployment before provisioning its topic
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, -B, "{{ role_path }}/files/live.py", contract, "{{ live_brokers }}"]
+    stdin: "{{ live_manifest | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  register: live_contract

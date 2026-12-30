@@ -25,7 +25,7 @@ GitOps 앱별로 AWS 배포 버전을 명시하고, #430 렌더 결과는 AWS �
 | mlflow | 객체 저장소와 리전 변경 | S3·아티팩트 경로 반영 | mlflow-env, 메타데이터 DB, S3 읽기·쓰기 확인 |
 | airflow | GitOps airflow-managed-dags와 #430 airflow-dag·airflow-training 소유권 차이. #430은 RustFS 백업 DAG 제거 | DAG 구성과 executor 템플릿 일치, AWS에서 RustFS 백업 제외, IAM 인증 반영 | airflow-login·airflow-metadata, DB·공유 PVC, 모델 접근 확인 |
 | airflow-task-release | 기본 출력 없음. CLOUD_DAILY_IMAGE 지정 시 airflow-task 추가 | 별도 태스크 설정과 승인 digest 대조 | 태스크 ConfigMap 선행 준비와 마운트 확인 |
-| spark | GitOps spark-nov-full은 Deployment. #430은 suspended SparkApplication과 별도 live-spark-decision | 처리 경로별 실행 주체 확정. 동일 스트림 이중 실행 방지 | Operator·CRD·RBAC, 실행 설정·체크포인트 확인 후 시작을 별도 승인 |
+| spark | GitOps spark-nov-full은 Deployment. #430은 suspended SparkApplication과 별도 Python live-decision | 실시간 Spark와 Python의 이중 실행 방지 | 신규 클라우드의 Python 판정기는 빈 토픽에서 기동하고 별도 Spark 작업은 Operator·CRD·RBAC과 체크포인트 확인 후 시작 |
 | delta | delta 출력은 delta-storage ConfigMap. 로더는 spark-operator 묶음에 있음 | 기존 delta-loader와 Operator 로더의 중복 실행 방지. S3A 적용 | delta-state, delta-storage, IAM 및 체크포인트 확인 |
 | feedback | VM Kafka와 RustFS를 AWS 환경으로 치환 | feedback-bronze-1216 이름 매핑과 배포 파라미터 유지 검토 | 실행 설정 및 공유 경로 확인 |
 | redis-consumer | #430은 복구 CronJob·RBAC. GitOps는 consumer와 watcher | AWS용 consumer·watcher를 유지하고 복구 리소스와 합쳐 검증 | Redis URL, Kafka, 실행 ConfigMap, 복구 도구와 delta-state 확인 |

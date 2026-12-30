@@ -41,6 +41,15 @@ def sa(name="team5-quality-read", api=False):
 
 
 class Contract(unittest.TestCase):
+    def test_live_kafka_has_no_spark_identity(self):
+        import binding
+
+        self.assertEqual(binding.SPARK, {"delta-loader", "spark-decision"})
+        self.assertNotIn("live-decision", binding.SUPPORTED)
+        with self.assertRaises(ValueError):
+            binding.accounts(outputs("live-decision"), context())
+        self.assertNotIn("live-decision", str(binding.guard()))
+
     def test_reject_cross_environment(self):
         import binding
 

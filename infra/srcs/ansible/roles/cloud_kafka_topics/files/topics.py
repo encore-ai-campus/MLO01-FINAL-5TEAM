@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def desired(run_id):
+def desired(run_id, live_id=""):
     common = {"min.insync.replicas": "2", "message.timestamp.type": "LogAppendTime"}
     compressed = {**common, "compression.type": "zstd"}
     topics = {
@@ -24,7 +24,29 @@ def desired(run_id):
         if len(run_id) > 233 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", run_id):
             raise ValueError("Invalid replay run ID")
         topics[run_id + "-replay-progress"] = (1, {**common, "cleanup.policy": "compact", "retention.ms": "-1"})
+    if live_id:
+        if live_id.startswith("REPLACE_") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,232}", live_id):
+            raise ValueError("Invalid live run ID")
+        topics["live-judge-" + live_id] = (1, {"cleanup.policy": "compact", "min.insync.replicas": "2"})
     return topics
+
+
+def live_counts(live_id):
+    return {"rec_behavior_live": 6, "rec_behavior_live_clean": 6, "live-judge-" + live_id: 1}
+
+
+def empty_live(run, live_id):
+    counts = live_counts(live_id)
+    pattern = "^(" + "|".join(re.escape(name) for name in counts) + ")$"
+    rows = run("get-offsets", "--topic", pattern, "--time", "-1").splitlines()
+    expected = {(name, i) for name, count in counts.items() for i in range(count)}
+    offsets = {}
+    for row in rows:
+        name, part, offset = row.split(":")
+        offsets[name, int(part)] = int(offset)
+    if set(offsets) != expected or len(rows) != len(expected):
+        raise ValueError("Cannot verify all Live Decision partitions")
+    return all(offset == 0 for offset in offsets.values())
 
 
 def kafka_cli(directory, brokers):
@@ -108,12 +130,17 @@ def reconcile(run, topics, ids, action):
     raise ValueError(f"Topics not ready: {missing + unhealthy}")
 
 
-def main(action, directory, cluster, mapping, run_id):
+def main(action, directory, cluster, mapping, runs):
+    run_id, live_id = runs
     brokers = json.loads(mapping)
     run = kafka_cli(directory, brokers)
     check_cluster(run, cluster, brokers)
-    print(json.dumps(reconcile(run, desired(run_id), brokers.keys(), action)))
+    result = reconcile(run, desired(run_id, live_id), brokers.keys(), action)
+    if live_id and action != "preflight":
+        result["live_empty"] = empty_live(run, live_id)
+        result["live_id"] = live_id
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main(*sys.argv[1:5], sys.argv[5:])

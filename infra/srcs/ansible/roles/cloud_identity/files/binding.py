@@ -8,7 +8,7 @@ import yaml
 
 import workloads
 
-SPARK = {"delta-loader", "spark-decision", "live-decision"}
+SPARK = {"delta-loader", "spark-decision"}
 CSI = "ebs-csi-controller"
 SUPPORTED = SPARK | workloads.AIRFLOW | set(workloads.DEPLOYMENTS) | {CSI, "redis-rebuild", "day-close"}
 RBAC = "rbac.authorization.k8s.io"
@@ -65,7 +65,7 @@ def service_account(item):
 
 
 def guard():
-    # Only the three #430 driver identities creating/updating default namespace pods match.
+    # Only the remaining Spark driver identities in the default namespace match.
     name = "team5-cloud-spark-executors"
     users = ["system:serviceaccount:default:team5-" + key for key in sorted(SPARK)]
     scope = dict(apiGroups=[""], apiVersions=["v1"], operations=["CREATE", "UPDATE"],

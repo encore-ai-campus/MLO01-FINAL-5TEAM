@@ -2,11 +2,24 @@
 # Explicit second step after cloud.yml. Never run from the shared broker installer.
 - ansible.builtin.import_playbook: cloud-inventory.yml
 
+- name: Validate the Python worker on the controller when rendering live topics
+  hosts: controlplane
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_live_decision
+        tasks_from: contract
+      when: cloud_live_required | default(false) or cloud_identity_dir is defined
+      tags: always
+
 - name: Prepare native cloud business topics once per Kafka cluster
   hosts: kafka
   gather_facts: false
   any_errors_fatal: true
   vars_files:
     - ../roles/kafka/defaults/main.yml
+  vars:
+    cloud_live_run: "{{ hostvars[groups.controlplane[0]].live_contract.stdout | default('') }}"
   roles:
     - cloud_kafka_topics

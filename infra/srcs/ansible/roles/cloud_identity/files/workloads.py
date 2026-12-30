@@ -6,7 +6,7 @@ import re
 import yaml
 
 DEPLOYMENTS = {"backend-read": "backend", "mlflow-artifact": "mlflow",
-               "live-decision": "live-spark-decision", "feedback-loader": "feedback"}
+               "feedback-loader": "feedback"}
 AIRFLOW = {"training-register", "model-promote", "quality-read"}
 OPERATOR = {"delta-loader", "spark-decision"}
 EXECUTOR = "spark.kubernetes.authenticate.executor.serviceAccountName"
@@ -69,15 +69,11 @@ def pod(spec, sa, *, api=False, executor=False):
         check_container(container, sa)
 
 
-def deployment(docs, key, sa):
+def deployment(docs, sa):
     obj = one(docs, "Deployment")
     require(obj["metadata"].get("namespace", "default") == sa["namespace"], "Wrong Deployment namespace")
     spec = obj["spec"]["template"]["spec"]
-    pod(spec, sa, api=key == "live-decision")
-    if key == "live-decision":
-        driver, = [c for c in spec["containers"] if c["name"] == "driver"]
-        require(EXECUTOR + "=" + sa["executor_service_account"] in driver["args"], "Wrong live executor")
-        pod(nested(docs, "decision-executor.yaml")["spec"], sa, executor=True)
+    pod(spec, sa)
 
 
 def operator(docs, services):
@@ -128,7 +124,7 @@ def auxiliary(folder, services):
 def validate(folder, services):
     for key, name in DEPLOYMENTS.items():
         if key in services:
-            deployment(read(folder / (name + ".yaml")), key, services[key])
+            deployment(read(folder / (name + ".yaml")), services[key])
     if services.keys() & OPERATOR:
         operator(read(folder / "spark-operator.yaml"), services)
     if AIRFLOW <= services.keys():

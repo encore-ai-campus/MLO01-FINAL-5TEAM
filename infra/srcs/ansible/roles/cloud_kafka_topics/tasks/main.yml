@@ -36,6 +36,7 @@
       - "{{ kafka_cluster_id }}"
       - "{{ brokers | to_json }}"
       - "{{ cloud_kafka_replay_run_id | default('') }}"
+      - "{{ cloud_live_run | default('') }}"
     expand_argument_vars: false
   register: business_topics
   check_mode: false

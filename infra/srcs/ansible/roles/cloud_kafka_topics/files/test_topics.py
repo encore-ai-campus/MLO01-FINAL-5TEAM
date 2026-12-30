@@ -7,6 +7,27 @@ import topics
 
 
 class TopicTests(unittest.TestCase):
+    def test_live_state_is_independent_of_replay(self):
+        specs = topics.desired("replay-1", "Live.2_A")
+        self.assertEqual(specs["live-judge-Live.2_A"], (1, {"cleanup.policy": "compact", "min.insync.replicas": "2"}))
+        self.assertIn("replay-1-replay-progress", specs)
+        for name in ("rec_behavior_live", "rec_behavior_live_clean"):
+            self.assertEqual(specs[name], (6, {"min.insync.replicas": "2", "message.timestamp.type": "LogAppendTime"}))
+        for invalid in ("bad/id", "REPLACE_ME", "a" * 234):
+            with self.assertRaises(ValueError):
+                topics.desired("", invalid)
+
+    def test_empty_requires_all_thirteen_watermarks(self):
+        run = Mock()
+        rows = [f"{name}:{i}:0" for name, count in topics.live_counts("x").items() for i in range(count)]
+        run.return_value = "\n".join(rows)
+        self.assertTrue(topics.empty_live(run, "x"))
+        run.return_value = "\n".join(rows[:-1])
+        with self.assertRaises(ValueError):
+            topics.empty_live(run, "x")
+        run.return_value += "\nlive-judge-x:0:1"
+        self.assertFalse(topics.empty_live(run, "x"))
+
     def test_scope(self):
         base = topics.desired("")
         self.assertEqual(len(base), 7)
