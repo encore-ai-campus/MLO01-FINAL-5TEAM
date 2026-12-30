@@ -34,6 +34,7 @@ import unittest
 groups = {
     "Airflow": [
         "mlops.checks.test_replay_training",
+        "mlops.checks.test_replay_export",
         "mlops.checks.test_replay_daily",
         "mlops.checks.test_replay_automation",
         "mlops.checks.test_replay_vm",

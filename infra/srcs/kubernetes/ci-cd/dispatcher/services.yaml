@@ -96,6 +96,7 @@ pipelines:
       - data-pipeline/data06/completion_guard.py
       - data-pipeline/data06/collect_retraining.py
       - data-pipeline/data06/retraining_boundary.py
+      - data-pipeline/data06/split_retraining.py
       - data-pipeline/audit_2pct.py
       - data-pipeline/config*.json
       - mlops/deploy/airflow/Dockerfile
@@ -129,6 +130,8 @@ pipelines:
       - data-pipeline/tests/retraining/test_retraining_sources.py
       - data-pipeline/tests/retraining/test_retraining_collection.py
       - data-pipeline/tests/retraining/test_retraining_publisher.py
+      - data-pipeline/tests/retraining/test_retraining_pair.py
+      - mlops/checks/test_replay_export.py
 
   # 통합 Jenkins 잡에서 같은 커밋의 변경 범위에 따라 선택한다.
   redis-consumer:
@@ -138,6 +141,7 @@ pipelines:
       - data-pipeline/data06/prepare_retraining.py
       - data-pipeline/data06/collect_retraining.py
       - data-pipeline/data06/retraining_boundary.py
+      - data-pipeline/data06/split_retraining.py
     image: data06
     targets: [redis-consumer, replay, live-decision]
     target_sources:
@@ -166,6 +170,7 @@ pipelines:
       - data-pipeline/data06/prepare_retraining.py
       - data-pipeline/data06/collect_retraining.py
       - data-pipeline/data06/retraining_boundary.py
+      - data-pipeline/data06/split_retraining.py
       - libs/ruff.toml
       - data-pipeline/data06/live_decision.py
       - data-pipeline/data06/live_recovery.py
