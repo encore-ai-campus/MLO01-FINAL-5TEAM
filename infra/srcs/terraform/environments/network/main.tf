@@ -36,8 +36,37 @@ resource "aws_vpc_endpoint" "s3" {
   service_name      = "com.amazonaws.${var.region}.s3"
   route_table_ids   = [module.network.route_table_ids.private_a]
 }
+variable "bastion_eip_allocation_id" {
+  description = "Existing operator-owned Seoul Elastic IP. Never release this allocation on network teardown."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.bastion_eip_allocation_id == null || can(regex("^eipalloc-([0-9a-f]{8}|[0-9a-f]{17})$", var.bastion_eip_allocation_id))
+    error_message = "Supply an Elastic IP allocation ID (eipalloc-...), not the IPv4 address."
+  }
+}
+
+data "aws_eip" "existing" {
+  count = var.bastion_eip_allocation_id == null ? 0 : 1
+  id    = var.bastion_eip_allocation_id
+}
+
+# Keep the SSH endpoint through a standalone bastion replacement.
+resource "aws_eip" "bastion" {
+  count  = var.bastion_eip_allocation_id == null ? 1 : 0
+  domain = "vpc"
+  tags   = { Name = "mlo430-bastion", Role = "bastion" }
+}
+
 output "network" {
   value = {
+    bastion_eip = var.bastion_eip_allocation_id == null ? {
+      allocation_id = aws_eip.bastion[0].id
+      public_ip     = aws_eip.bastion[0].public_ip
+      } : {
+      allocation_id = var.bastion_eip_allocation_id
+      public_ip     = data.aws_eip.existing[0].public_ip
+    }
     account_id     = var.account_id
     region         = var.region
     az             = var.az

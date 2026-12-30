@@ -20,7 +20,7 @@ def estimate(hours, scenario, options: argparse.Namespace):
     return {
         "ec2": hours * (PRIVATE + bastion * 0.0117),
         "gp3": (DISKS + bastion * 30) * 0.0912 * disk_fraction,
-        "ipv4": (runtime + bastion * hours) * 0.005,
+        "ipv4": 2 * runtime * 0.005,
         "nat": (runtime + nat_gb + options.extra_nat_gb) * 0.059,
         "nlb": runtime * 0.0225 + hours * nlcu * 0.006,
         "s3": s3,

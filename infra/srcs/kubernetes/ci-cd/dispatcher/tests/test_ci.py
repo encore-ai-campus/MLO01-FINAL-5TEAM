@@ -699,6 +699,50 @@ class Plans(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'verified receipt'):
             ci.prepare(self.repo, first, first, carry=bad)
 
+    def test_dequeued_retry_reads_newer_ledger_and_collects_without_rebuilding(self):
+        head = self.commit('web/recommendation_api/main.py')
+        carry = dict(commit=head, images={'api': ['backend']}, manifests=[], published={})
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request = folder / 'carry.json'
+        request.write_text(json.dumps(carry))
+        image = f'{ci.REPO}:api-sha-{head[:7]}@{DIGEST}'
+        success.update(folder, 'ci', 100, {'backend': success.receipt(head, image, 'api')})
+        out = folder / 'out'
+        with patch.object(ci, 'ROOT', self.repo), patch.object(ci, 'OUT', out), \
+                patch.object(success, 'ROOT', folder), patch.object(success, 'require_mount'), \
+                patch.object(sys, 'argv', ['ci.py', 'plan', '--base', head, '--head', head,
+                                           '--carry', str(request), '--resume-unpublished']):
+            ci.main()
+            self.assertEqual((out / 'builds').read_text(), '')
+            self.assertEqual((out / 'reuse-backend').read_text(), DIGEST)
+            self.assertEqual((out / 'leaders').read_text(), 'backend')
+            self.assertIn('backend', (out / 'checks').read_text())
+            with patch.object(sys, 'argv', ['ci.py', 'collect', '--publish', '--head', head]):
+                ci.main()
+        recorded = json.loads((out / 'candidate.json').read_text())
+        self.assertEqual(recorded['images'], {'api': dict(image=image, targets=['backend'])})
+
+    def test_refresh_keeps_scope_and_rejects_conflicting_receipts(self):
+        head = self.base
+        image = f'{ci.REPO}:web-sha-{head[:7]}@{DIGEST}'
+        row = success.receipt(head, image, 'web')
+        ledger = dict(services={'frontend': row, 'cart-worker': row})
+        carry = dict(commit=head, images={'web': ['frontend', 'cart-worker']}, manifests=[], published={})
+        plan = ci.prepare(self.repo, head, head, carry=carry)
+        ci.refresh_reuse(plan, dict(services={'frontend': row}))
+        self.assertFalse(plan['reused'])
+        ci.refresh_reuse(plan, ledger)
+        self.assertEqual(plan['reused'], {'frontend': image})
+        other = image.replace(DIGEST, 'sha256:' + 'c'*64)
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            ci.refresh_reuse(dict(plan, reused={'frontend': other}), ledger)
+        with self.assertRaisesRegex(ValueError, 'Conflicting'):
+            ci.refresh_reuse(plan, dict(services={'frontend': row, 'cart-worker': dict(row, image=other)}))
+        for extra in [dict(full=True), dict(resumed_publications={'frontend': {'role': 'web'}})]:
+            fresh = dict(plan, reused={}, **extra)
+            ci.refresh_reuse(fresh, ledger)
+            self.assertFalse(fresh['reused'])
+
     def test_carried_optional_target_cannot_silently_disappear(self):
         carry = dict(commit=self.base, images={'spark-stream': ['spark', 'delta', 'feedback-bronze-1216']},
                      manifests=[], published={})
@@ -852,9 +896,10 @@ FAKE = """#!/bin/sh
 set -eu
 echo "$1" >> trace
 case "$1" in
+  info) exit 0 ;;
   image)
     case "$4" in
-      *Labels*) echo "$SHA" ;;
+      *Labels*) if [ "$MODE" = wrongsha ]; then echo wrong; else echo "$SHA"; fi ;;
       *RepoDigests*) echo "seonghyeonjo2/final-project@$DIGEST" ;;
       *) if [ "$MODE" = conflict ] && [ -f pulled ]; then echo different; else echo tested; fi ;;
     esac ;;
@@ -862,7 +907,7 @@ case "$1" in
   pull)
     if [ "$MODE" = missing ] && [ ! -f pushed ]; then echo 'manifest unknown' >&2; exit 1; fi
     if [ "$MODE" = denied ]; then echo 'unauthorized' >&2; exit 1; fi
-    touch pulled ;;
+    echo "Digest: $DIGEST"; touch pulled ;;
   push) touch pushed ;;
   *) exit 2 ;;
 esac
@@ -928,15 +973,27 @@ class PublishTests(unittest.TestCase):
             shell = str(Path(os.environ['ProgramFiles']) / 'Git/bin/bash.exe') if os.name == 'nt' else 'sh'
             result = subprocess.run([shell, '-c', 'PATH="$PWD:/usr/bin:/bin"; export PATH; '
                                       'test "$(command -v docker)" = "$PWD/docker" || exit 99; '
-                                      'sh publish.sh "$TAG" "$SHA" "$TESTED" ' + ('--check-only' if check else '')], cwd=root,
+                                      'sh publish.sh "$TAG" "$SHA" "$TESTED" ' + (check if isinstance(check, str) else '--check-only' if check else '')], cwd=root,
                                     env=dict(os.environ, MODE=mode, SHA=SHA, DIGEST=digest, TESTED=tested,
                                              DOCKERHUB_USERNAME='fixture', DOCKERHUB_TOKEN='dummy',
+                                             PULL_USER='reader', PULL_TOKEN='dummy',
                                              TAG=tag or f'{ci.REPO}:web-sha-{SHA[:7]}'),
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 99)
             self.assertNotIn('dummy', result.stdout + result.stderr)
             trace = root / 'trace'
             return result, trace.read_text().splitlines() if trace.exists() else []
+
+    def test_verified_reuse_never_pushes(self):
+        for mode, expected in [('existing', DIGEST), ('denied', DIGEST), ('missing', DIGEST),
+                               ('wrongsha', DIGEST), ('existing', 'sha256:' + 'c'*64)]:
+            with self.subTest(mode=mode, expected=expected):
+                result, calls = self.attempt(mode, tested=expected, check='--verify-reuse')
+                self.assertEqual(result.returncode == 0, mode == 'existing' and expected == DIGEST, result.stderr)
+                self.assertNotIn('push', calls)
+        job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
+        self.assertLess(job.index('--verify-reuse'), job.index('dockerhub-push'))
+        self.assertIn('!leaders && !(publish && reused)', job)
 
     def test_batch_preflight_blocks_every_push_on_last_mismatch(self):
         commands = []

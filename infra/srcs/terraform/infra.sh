@@ -12,6 +12,15 @@ fi
 usage='bash infra.sh setup [--mode cloud|hybrid] [--identity] [--preview]
 bash infra.sh up [--mode cloud|hybrid] [--preview] [--no-bastion] [--identity] [--size small]
 bash infra.sh down [--mode cloud|hybrid] [--preview]
+  Default: KEEP EBS, OIDC, IAM and S3. Retained EBS is billed and not automatically reattached.
+bash infra.sh record-ebs [--preview]
+  Save attached Cloud volume IDs locally before stopping monitoring pods. No AWS changes.
+bash infra.sh down|destroy --mode ebs|cloud-all|iam|oidc|s3|all [--preview]
+  ebs: recorded, detached volumes. cloud-all: this Cloud trial and its disks only.
+  iam (identity): service roles, policies and IAM OIDC Provider.
+  oidc: issuer CloudFront and OAC. s3 (storage): BOTH buckets including backups and versions.
+  all: every managed local stack, including Hybrid and standalone stacks, plus recorded EBS.
+  Preview first. Permanent deletion requires separate confirmations.
 bash infra.sh verify-oidc
 bash infra.sh doctor [--mode MODE] [--suggest] [--no-bastion] [--size small]
   --size small: Cloud deployment test only. Omit for normal sizes. Existing nodes are never resized by up.
@@ -23,7 +32,7 @@ action=${1:-help}
 mode=cloud
 case "$action" in
   help|-h|--help) echo "$usage"; exit 0 ;;
-  verify-oidc|setup|up|down|inspect|doctor|init|validate|plan|apply|destroy|output|inventory|render) ;;
+  verify-oidc|setup|up|down|record-ebs|inspect|doctor|init|validate|plan|apply|destroy|output|inventory|render) ;;
   *) die "$usage" ;;
 esac
 shift
@@ -46,8 +55,18 @@ if [[ $action != validate && $(uname -s) == Linux ]]; then
   fi
   flock -n 9 || die 'Another infrastructure operation is running'
 fi
-case "$action" in
-  setup|up|down)
+case "$action:$mode" in
+  record-ebs:cloud)
+    [[ $(uname -s) == Linux ]] || die 'Use WSL/Linux for EBS identification'
+    exec python3 -B -m scripts.retire record-ebs "$@" ;;
+  record-ebs:*) die "$usage" ;;
+  down:ebs|down:cloud-all|down:iam|down:identity|down:oidc|down:s3|down:storage|down:all|\
+  destroy:ebs|destroy:cloud-all|destroy:iam|destroy:identity|destroy:oidc|destroy:s3|destroy:storage|destroy:all)
+    [[ $(uname -s) == Linux ]] || die 'Use WSL/Linux for teardown'
+    [[ ${TF_WORKSPACE:-default} == default && -z ${TF_DATA_DIR:-} && -z ${!TF_CLI_ARGS*} ]] ||
+      die 'Use default workspace and unset TF_DATA_DIR and TF_CLI_ARGS*'
+    exec python3 -B -m scripts.retire "$mode" "$@" ;;
+  setup:*|up:*|down:*)
     [[ $(uname -s) == Linux ]] || die 'Use WSL/Linux for trial commands'
     exec python3 -B -m scripts.trial "$action" --mode "$mode" "$@" ;;
 esac
@@ -65,7 +84,7 @@ case "$mode" in
 esac
 case "$action:$mode" in
   inventory:cloud|inventory:hybrid|render:cloud) ;;
-  render:*|inventory:*|destroy:storage|destroy:oidc|destroy:identity) die "Unsupported operation: $action $mode" ;;
+  render:*|inventory:*) die "Unsupported operation: $action $mode" ;;
 esac
 [[ ${TF_WORKSPACE:-default} == default ]] || die 'Only the default workspace is supported'
 [[ -z ${TF_DATA_DIR:-} && -z ${!TF_CLI_ARGS*} ]] || die 'Unset TF_DATA_DIR and TF_CLI_ARGS*'
@@ -185,6 +204,9 @@ case "$mode" in
     : "${TF_VAR_identity_scope:?Supply approved identity scope in .env}"
     verify_issuer ;;
   cloud|hybrid|bastion)
+    if [[ $action == plan || $action == apply ]]; then
+      python3 -B -m scripts.power "$mode" "$account"
+    fi
     if [[ $mode == cloud && $action != destroy ]]; then
       if [[ -f states/storage/terraform.tfstate ]]; then
         initialize storage
@@ -210,9 +232,12 @@ if [[ $action == destroy ]]; then
         bastion_owner=$(python3 -B -m scripts.local_state "$account" bastion --check-bastion-destroy)
       fi ;;
   esac
-  printf 'Destroy %s including any associated EC2 root disks. Type %s to review the destroy plan: ' "$mode" "$mode" >&2
+  printf 'Destroy %s and KEEP EBS. Type %s to review the destroy plan: ' "$mode" "$mode" >&2
   read -r confirmation || die 'Cancelled'
   [[ $confirmation == "$mode" ]] || die 'Cancelled'
+  case "$mode" in
+    cloud|hybrid|bastion) python3 -B -m scripts.local_state "$account" "$mode" --retain-ebs ;;
+  esac
 fi
 # Terraform displays the actual diff and asks for its own approval.
 tf "$mode" "$action" -lock-timeout=60s

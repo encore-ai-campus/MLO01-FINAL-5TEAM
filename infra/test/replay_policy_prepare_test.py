@@ -11,6 +11,10 @@ from infra.srcs.kubernetes.replay import start
 from infra.srcs.support.rustfs.fallback_read_policy import SID, ROOT
 
 
+def backlog(run, passed=True):
+    return json.dumps(dict(run_id=run, check='simultaneous-batch-backlog', speed=15, passed=passed))
+
+
 class ReplayPolicyPreparation(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -92,6 +96,34 @@ spec:
         producer.update(command=command, args=args)
         self.job.write_text(yaml.safe_dump(data))
 
+    def test_split_start_matches_short_window(self):
+        for command, args in [(['python3', '-m', 'reco.replay_parquet'], ['events.parquet', '--remote-control']),
+                              (['bash', '/opt/data06/scripts/start_replay.sh'], ['rehearsal'])]:
+            self.make_job(command, args)
+            job = start.long_job(self.job, 'sample')
+            start.configure_retraining(job, '10')
+            start.split_producer(job)
+            container = job['spec']['template']['spec']['containers'][0]
+            if 'python3' in command:
+                self.assertEqual(container['args'][-2:], ['--start', '2019-11-26T23:50:00Z'])
+            else:
+                self.assertNotIn('--start', container['args'])
+            container['env'].append(dict(name='DATA06_REPLAY_START_UTC', value='other'))
+            with self.assertRaises(ValueError):
+                start.split_producer(job)
+
+    def test_split_plan_offline(self):
+        self.make_job(['python3', '-m', 'reco.replay_parquet'], ['events.parquet', '--remote-control'])
+        args = ['--long-job', str(self.job), '--start-date', '2019-11-26', '--split-training']
+        with self.assertRaises(ValueError):
+            self.render(*args)
+        self.render(*args, '--new-run')
+        def load(suffix):
+            return json.loads(Path(str(self.output) + suffix).read_bytes())
+        self.assertEqual(load('.plan.json'), dict(replay_run_id='sample', start='2019-11-26T23:50:00Z', auto_plan=True))
+        self.assertEqual(load('.run-settings.json')['TEAM5_SPLIT_TRAINING'], '1')
+        self.assertTrue(load('.airflow-settings.json')['ML_REPLAY_MATERIALS_PATH'].endswith('/_ml/sample/HH/materials.json'))
+
     def test_retraining_direct_producer_ends_five_hours_after_boundary(self):
         self.make_job(['python3', '-u', '-m', 'reco.replay_parquet'],
                       ['events.parquet', '--remote-control', '--replay-run-id', '$(RUN_ID)'])
@@ -113,6 +145,37 @@ spec:
             env = job['spec']['template']['spec']['containers'][0]['env']
             self.assertIn({'name': 'DATA06_REPLAY_END_UTC', 'value': end}, env)
             self.assertIn({'name': 'DATA06_REPLAY_SPEED', 'value': speed}, env)
+
+    def test_new_review_selects_speed_and_daily_coverage_offline(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        options = ['--new-run', '--long-job', str(self.job), '--start-date', '2019-11-27']
+        report = self.policy.with_name('backlog.json')
+        for flag, speed, day in [(None, '10', '03'), (False, '10', '03'), (True, '15', '04')]:
+            self.output = self.policy.with_name(f'review-{flag}.json')
+            report.write_text(backlog('sample', flag))
+            extra = [] if flag is None else ['--backlog-report', str(report)]
+            keys = self.render(*options, *extra)
+            self.assertIn(ROOT + f'sample/pop-201912{day}T000000Z-r1/popular.json', keys)
+            settings = json.loads(Path(str(self.output) + '.run-settings.json').read_bytes())
+            self.assertEqual(start.replay_speed('sample', settings.get(start.BACKLOG)), speed)
+            self.assertEqual(settings['DATA06_REPLAY_SPEED'], speed)
+            self.assertEqual(settings['RUN_ID'], 'sample')
+            self.assertTrue(Path(str(self.output) + '.redis-patch.json').exists())
+
+    def test_manual_boost_and_wrong_evidence_refused(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        options = ['--new-run', '--long-job', str(self.job), '--start-date', '2019-11-27']
+        with self.assertRaisesRegex(ValueError, 'speed'):
+            self.render(*options, '--retraining-speed', '15')
+        for invalid in [backlog('other'), backlog('sample', 'true'), backlog('sample', 1),
+                        backlog('sample').replace('15', '10'), '{"passed":true,"passed":false}', '{}']:
+            with self.assertRaises(ValueError):
+                start.replay_speed('sample', invalid)
+        self.assertFalse(self.output.exists())
+
+    def test_report_not_allowed_on_existing_replay(self):
+        with self.assertRaisesRegex(ValueError, 'new-run'):
+            self.render('--backlog-report', str(self.policy), '--version', 'v1')
 
     def test_retraining_review_requires_all_daily_grants_and_explicit_long_job(self):
         self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
@@ -213,7 +276,7 @@ class ReplayLink(unittest.TestCase):
     def setUp(self):
         import release_lock
         self.run = dict(RUN_ID='nov-new', DATA06_REPLAY_SPEED='10', ACTION_TOPIC='action',
-                        REFINED_TOPIC='refined', DATA06_DECISION_ID_RETENTION_SECONDS='1800',
+                        REFINED_TOPIC='refined', DATA06_DECISION_ID_RETENTION_SECONDS='10800',
                         DATA06_STARTING_OFFSETS_JSON='{"action":{"0":0},"refined":{"0":21}}')
         self.training = dict(ML_REQUIRE_CUTOFF_MANIFESTS='1', MLFLOW_EXPERIMENT_ID='1', REPLAY_RUN_ID='old')
         self.objects = {'jobs': {'items': []}, 'pods': {'items': []},
@@ -277,6 +340,55 @@ class ReplayLink(unittest.TestCase):
     def verify(self):
         start.verify_link(start.KUBE, 'nov-new', self.run, '10')
 
+    def test_split_jenkins_contract(self):
+        import policy_checks
+        self.run.update(TEAM5_SPLIT_TRAINING='1', DATA06_REPLAY_START_UTC=start.SHORT_START)
+        data = {**self.training, **start.bindings('nov-new', self.run, '10')[start.TRAINING]}
+        self.assertTrue(policy_checks.runtime_valid(data))
+        for bad in (dict(TRAINING_SOURCE='/other'), dict(ML_EXPECTED_TRAINING_SOURCE='fake'),
+                    dict(ML_REPLAY_COLLECT_CONFIG=''), dict(ML_REPLAY_AUTO_EXPORT='0')):
+            self.assertFalse(policy_checks.runtime_valid({**data, **bad}))
+
+    def test_new_split_link(self):
+        self.run.update(TEAM5_SPLIT_TRAINING='1', DATA06_REPLAY_START_UTC='2019-11-26T23:50:00Z')
+        self.objects['airflow-config'] = dict(metadata={}, data=dict(ML_RETRAINING_OUTPUT_ROOT='/opt/airflow/shared/retraining'))
+        self.sync()
+        self.assertEqual(self.training['TRAINING_SOURCE'], '/opt/airflow/shared/retraining/input/nov-full-20261212')
+        self.assertTrue(self.training['ML_REPLAY_COLLECT_CONFIG'].endswith('/plans/nov-new.json'))
+        self.assertEqual(self.training['ML_REPLAY_AUTO_EXPORT'], '1')
+        self.assertEqual(self.training['ML_REPLAY_MATERIALS_SHA256_PATH'],
+                         self.training['ML_REPLAY_MATERIALS_PATH'] + '.sha256')
+        self.rollout()
+        self.verify()
+        with patch.dict(self.training, TRAINING_SOURCE='/other'), self.assertRaises(ValueError):
+            self.verify()
+
+    def test_split_mode_is_pinned(self):
+        self.run.update(TEAM5_SPLIT_TRAINING='1', DATA06_REPLAY_START_UTC=start.SHORT_START)
+        args = start.parse_args(['nov-new', '--new-run', '--policy', 'unused', '--long-job', 'job',
+                                 '--start-date', '2019-11-26', '--sync-owner', 'reviewed'])
+        with self.assertRaisesRegex(ValueError, 'mode differs'):
+            start.select_new_run(args)
+        args.split_training = True
+        start.select_new_run(args)
+        args.start_date = '2019-11-27'
+        with self.assertRaisesRegex(ValueError, 'first split'):
+            start.select_new_run(args)
+        self.writes.assert_not_called()
+
+    def test_split_conflicts_before_reservation(self):
+        self.run.update(TEAM5_SPLIT_TRAINING='1', DATA06_REPLAY_START_UTC='2019-11-26T23:50:00Z')
+        config = dict(ML_RETRAINING_OUTPUT_ROOT='/old')
+        self.objects['airflow-config'] = dict(metadata={}, data=config)
+        with self.assertRaises(ValueError):
+            self.sync()
+        config['ML_RETRAINING_OUTPUT_ROOT'] = '/opt/airflow/shared/retraining'
+        with patch.dict(self.training, ML_REPLAY_CATALOG_ROOT='/old'), self.assertRaises(ValueError):
+            self.sync()
+        with patch.dict(self.run, DATA06_REPLAY_START_UTC='other'), self.assertRaises(ValueError):
+            self.sync()
+        self.writes.assert_not_called()
+
     def test_new_sync_preserves_other_fields(self):
         self.sync()
         self.assertEqual(self.writes.call_count, 3)
@@ -289,6 +401,50 @@ class ReplayLink(unittest.TestCase):
         self.assertEqual(self.writes.call_count, 3)
         self.rollout()
         self.verify()
+
+    def test_new_link_does_not_touch_trial_or_existing_run_settings(self):
+        protected = ('trial-279-templates', 'trial-279-dag-source', 'airflow-dag', 'nov-full-20261212-run')
+        for name in protected:
+            self.objects[name] = dict(data={'keep': name})
+        self.sync()
+        for name in protected:
+            self.assertEqual(self.objects[name], dict(data={'keep': name}))
+        with self.assertRaisesRegex(ValueError, 'Reserved'):
+            start.select_new_run(start.parse_args(['nov-full-20261212', '--new-run', '--policy', 'unused',
+                                                  '--start-date', '2019-11-27']))
+
+    def test_no_manual_bypass_of_new_run_preflight(self):
+        self.run.update(DATA06_REPLAY_SPEED='15', TEAM5_BATCH_BACKLOG_CHECK=backlog('nov-new', False))
+        with self.assertRaisesRegex(ValueError, 'new-run'):
+            start.submit('nov-new', {'spec': {}}, '15')
+        self.writes.assert_not_called()
+
+    def test_approved_fast_run_links_and_preserves_source(self):
+        self.run.update(DATA06_REPLAY_SPEED='15', TEAM5_BATCH_BACKLOG_CHECK=backlog('nov-new'))
+        source = self.run.copy()
+        args = start.parse_args(['nov-new', '--new-run', '--policy', 'unused', '--long-job', 'job',
+                                 '--start-date', '2019-11-27', '--sync-owner', 'reviewed'])
+        start.select_new_run(args)
+        self.assertEqual((args.retraining_speed, args.end_date), ('15', '2019-12-03'))
+        start.sync_new(start.KUBE, 'nov-new', args.retraining_speed, 'reviewed')
+        self.assertEqual(self.objects[start.SHARED]['data']['DATA06_REPLAY_SPEED'], '15')
+        self.assertEqual(self.training['REPLAY_RUN_ID'], 'nov-new')
+        self.assertEqual(self.run, source)
+        self.rollout()
+        start.verify_link(start.KUBE, 'nov-new', self.run, '15')
+        self.objects['nov-new-run']['metadata']['uid'] = 'replaced'
+        with self.assertRaisesRegex(ValueError, 'reservation'):
+            start.verify_link(start.KUBE, 'nov-new', self.run, '15')
+
+    def test_fast_run_requires_matching_pass_and_sufficient_retention(self):
+        self.run.update(DATA06_REPLAY_SPEED='15')
+        for evidence in [None, backlog('other'), backlog('nov-new', False), backlog('nov-new')]:
+            changes = {} if evidence is None else {start.BACKLOG: evidence}
+            if evidence == backlog('nov-new'):
+                changes['DATA06_DECISION_ID_RETENTION_SECONDS'] = '9000'
+            with patch.dict(self.run, changes), self.assertRaises(ValueError):
+                start.sync_new(start.KUBE, 'nov-new', '15', 'reviewed')
+        self.writes.assert_not_called()
 
     def test_stale_or_partial_rollout(self):
         self.sync()

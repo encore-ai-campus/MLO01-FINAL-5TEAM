@@ -47,7 +47,15 @@ def published_requests(inputs, run, env, fetch, s3):
 
 
 def build_plan(directory, replay, env, fetch=read_audit, s3=None):
-    from data06.collect_retraining import START, line
+    from data06.collect_retraining import line
+
+    plan = auto_plan(directory, replay, env, fetch, s3)
+    return save_plan(Path(directory).resolve(), plan["replay_run_id"], line(plan).encode())
+
+
+def auto_plan(directory, replay, env, fetch=read_audit, s3=None):
+    """Build the same pinned plan for the CLI and a read-only Airflow source mount."""
+    from data06.collect_retraining import START
 
     root = Path(directory).resolve()
     run = identifier(replay)
@@ -89,7 +97,7 @@ def build_plan(directory, replay, env, fetch=read_audit, s3=None):
         plan.update(plan_training(env, run, fetch))
     if not 1 <= plan["permille"] <= 1000:
         raise ValueError("Invalid generator sample")
-    return save_plan(root, run, line(plan).encode())
+    return plan
 
 
 def sampled(uid, permille):

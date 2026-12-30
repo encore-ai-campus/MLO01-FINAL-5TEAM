@@ -271,3 +271,35 @@ kubectl kustomize infra/srcs/kubernetes/airflow
 3. 엔코아 data-pipeline/docs/collect329.md를 따라 plans/RUN.json을 준비한다. responses와 summary는 각각 /opt/airflow/shared/retraining/requests/RUN/responses.jsonl 및 같은 폴더의 summary.json으로 지정한다. 월말 완료 기록, 원본 파티션 범위, 고정된 Delta 버전 또는 해시 검증 Parquet, 관심 배치, 표본 manifest 및 4개 감사 기록이 필요하다. 실제 키는 계획에 기록하지 않는다.
 4. 기존 자동 게시 설정(ML_REPLAY_AUTO_EXPORT=1, ML_REQUIRE_CUTOFF_MANIFESTS=1, 실행별 카탈로그와 목록·체크섬 경로)에 외부 airflow-training의 ML_REPLAY_COLLECT_CONFIG=/opt/airflow/shared/retraining/plans/RUN.json을 추가한다. 워커와 스케줄러에 동일한 값을 제공한다. 하드링크와 충분한 공간을 지원하는 PVC에서 input/RUN, prepared/RUN, exports/RUN과 정책·목록 경로를 먼저 준비한다.
 5. close_day 이후 월말 마감과 재개를 확인한 export_retraining만 input/RUN에 추가로 쓴다. 수집 결과 collection.json과 exports/RUN/data.json.sha256을 확인한다. 실패하면 후속 refresh_materials와 학습을 진행하지 않는다. 이 설정은 재생이나 외부 서비스 실행을 시작하지 않는다.
+
+### #525 실행 중 월말 수집과 평가 전용 재생
+
+기존 #279·#283의 계획 파일과 설정은 유지한다. 신규 실행에서만 위와 같은
+`ML_REPLAY_COLLECT_CONFIG` 경로에 다음 JSON을 준비한다. RUN은 실제 신규 재생 ID로 바꾼다.
+
+```json
+{"replay_run_id":"RUN","start":"2019-11-26T23:50:00Z","auto_plan":true}
+```
+
+- 모든 시각은 UTC다. 전체 월간 수집은 시작값을 `2019-11-01T00:00:00Z`로 지정한다.
+  기존 수동 계획은 계속 `summary.json`을 요구한다.
+- 공유 루트 `/opt/airflow/shared/retraining` 기준 `RUN/` 아래에 #525의 completion.json,
+  sample/manifest.json, interest_batches.json 및 감사 근거를 준비한다. 감사 조회에는
+  ML_QUALITY_BUCKET, Delta에는 SILVER_BEHAVIOR_URI와 BRONZE_FEEDBACK_URI,
+  표본에는 생성기와 같은 REPLAY_GENERATOR_PERMILLE을 사용한다.
+  12월 1일 00시 마감과 재개 확인 후 requests/RUN/responses.jsonl의 완성된 11월 응답을
+  대조한다. 누락이나 중복이 있으면 게시하지 않는다.
+
+#### #529 학습·평가 분리 모드
+
+- [두 재생의 자료 계약](../../../data-pipeline/docs/collect329-pair.md)에 따라 이전 학습·검증 자료를 준비한다.
+  신규 재생에만 스케줄러에서 `TRAINING_SOURCE=/opt/airflow/shared/retraining/input/nov-full-20261212`를 설정한다.
+  이 위치는 공유 PVC 아래의 읽기 전용 입력 경로로 정했다. 이전 시험 폴더나 산출물은 이동하거나 변경하지 않는다.
+  전체 월간 수집에서는 이 변수를 비워 둔다.
+- 게시 태스크에만 해당 변수를 전달하고 이전 입력 폴더를 읽기 전용으로 마운트한다.
+  기존 실행과 같은 ID, 다른 경로, 시작 시각 불일치, 스케줄러와 워커 간 값 불일치는 차단한다.
+  기존 세 마감별 스냅샷에 대한 새 학습 ID의 정식 감사와 신규 월말 감사가 필요하다.
+- 수집기는 #525와 동일한 자동 계획을 태스크 임시 경로에 작성하고 #529의 분리 수집을 호출한다.
+  exports/RUN/data.json에서 training_replay_run_id는 nov-full-20261212, replay_run_id는 RUN이며
+  00·06·12시 마감별 학습·검증과 평가 자료를 구분한다. data.json.sha256과 verified_hashes를 확인한다.
+  ML 입력 판정과 실제 학습에는 별도 검수가 필요하다.

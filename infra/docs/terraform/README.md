@@ -8,6 +8,8 @@
 
 ## Hybrid 학습 EC2 한 대
 
+[Airflow 전원 제어와 #432 인계](hybrid-power.md) · `TF_VAR_hybrid_power`로 가동 상한과 전원 제어 주체를 지정한다. 배스천은 기본 공유이며 전용으로 지정할 때만 자동 중지한다. 아래 `--no-bastion` 예시는 별도 접속 경로가 있을 때 사용한다.
+
 관리 PC의 WSL에서 `infra/srcs/terraform`으로 이동한다. [입력값](#2-실제-배포-전에-입력할-값) 중 AWS 프로필·계정, VPC 대역, 가용영역, AMI, 키 페어를 준비한다. Hybrid는 별도 `setup` 없이 시작할 수 있다. 모드를 생략하면 Cloud가 선택되므로 매번 `--mode hybrid`를 지정한다.
 
 **생성 없이 확인**
@@ -23,11 +25,11 @@ bash infra.sh up --mode hybrid --no-bastion --preview
 bash infra.sh up --mode hybrid --no-bastion
 ~~~
 
-- 기존 공통 네트워크가 있으면 재사용한다. 처음 실행하면 VPC, 서브넷, NAT Gateway, EIP 등 네트워크 리소스도 생성한다. NAT Gateway와 공인 IPv4에는 비용이 발생한다.
+- 기존 공통 네트워크가 있으면 재사용한다. 처음 실행하면 VPC, 서브넷, NAT Gateway, NAT용 EIP와 배스천 고정 EIP를 생성한다. 배스천 고정 주소는 `--no-bastion`에도 예약된다. network 삭제 시 새로 만든 EIP만 반환한다. NAT Gateway와 공인 IPv4에는 비용이 발생한다.
 - 학습 서버는 프라이빗 서브넷의 `m5a.xlarge` 한 대와 30 GiB 루트 EBS를 쓴다. Cloud 서비스, OIDC, 데이터 버킷을 만들지 않는다. 공통 network의 S3 Gateway Endpoint는 S3로 가는 경로만 제공한다.
 - `--no-bastion`은 새 배스천과 Ansible 인벤토리 생성을 생략한다. 별도 관리 경로가 없으면 PC에서 프라이빗 EC2로 직접 SSH 접속할 수 없다. 배스천이 필요하면 `TF_VAR_admin_cidr`에 관리자의 공인 IPv4 /32를 설정하고 `--no-bastion`을 뺀다. 온프레미스 RustFS와 MLflow 연결은 별도 사설 경로와 방화벽 설정이 필요하다.
 
-**종료** · 루트 디스크에서 필요한 결과를 먼저 내보내고 삭제 대상을 확인한다.
+**종료** · 필요한 결과를 먼저 내보낸다. 기본 종료 후에도 30 GiB 루트 EBS가 남아 과금된다. [EBS 별도 정리](#5-종료와-비용-정리)를 확인한다.
 
 ~~~bash
 bash infra.sh down --mode hybrid --preview
@@ -43,6 +45,7 @@ bash infra.sh down --mode hybrid
 | `states/account_id` | 로컬 상태를 관리하는 AWS 계정 확인 |
 | `states/<스택>/terraform.tfstate` | network, bastion, hybrid, cloud, storage, oidc, identity 각각의 리소스와 출력 |
 | `states/trials/<모드>.json` | 통합 실행이 생성한 스택의 상태 파일 SHA-256. 독립 생성 리소스와 시험용 리소스를 구분한다. |
+| `states/retained-ebs.json` | 종료 전 식별한 루트·CSI 볼륨 ID, 생성 시각, 계정, 리전과 원래 EC2. 디스크 별도 삭제 시 필요한 로컬 기록이다. |
 
 - Cloud와 Hybrid는 같은 `states/network/terraform.tfstate`와 `states/bastion/terraform.tfstate`를 참조한다. 다른 체크아웃에서는 이 파일들이 보이지 않는다.
 - 상태 파일에는 민감한 정보가 포함될 수 있다. Git에 커밋하거나 메신저에 첨부하지 않는다. 변경이 끝나고 실행 중인 명령이 없을 때 `states/` 전체를 암호화된 보관 위치에 백업한다. 특히 워크트리를 지우거나 PC를 교체하기 전에 확인한다.
@@ -114,7 +117,7 @@ bash infra.sh down --mode cloud --preview
 | `bash infra.sh up --mode hybrid` | network → bastion → hybrid 학습 EC2와 inventory. TF_VAR_onprem 지정 시 경로 포함. Cloud와 데이터 S3는 생성하지 않는다. |
 | `bash infra.sh up --no-bastion` | 배스천과 inventory 생성을 생략한다. Hybrid에도 사용 가능하다. 새 배스천을 포함하려면 TF_VAR_admin_cidr에 관리자 공인 IPv4 /32가 필요하다. |
 | `bash infra.sh setup --identity` | #432 공개 문서 게시 후 Provider와 서비스 Role을 최초 생성한다. 이후 재사용한다. Cloud up에도 --identity를 지정할 수 있다. |
-| `bash infra.sh down` 또는 `bash infra.sh down --mode hybrid` | 시험용 서버 및 서비스 배포 → 미사용 배스천 → 미사용 네트워크. 인증 인프라와 버킷을 유지한다. |
+| `bash infra.sh down` 또는 `bash infra.sh down --mode hybrid` | 시험용 서버 및 서비스 배포 → 미사용 배스천 → 미사용 네트워크. EBS와 인증 인프라, 버킷을 유지한다. |
 
 Cloud Web Identity 설정은 로컬 파일로 생성한다. Ansible 플레이북과 kubectl 배포는 자동 실행하지 않는다. [OIDC](oidc.md), [IAM과 9100 수집 경로](identity.md) 인계를 따른다. Hybrid와 Cloud는 별도 명령으로 관리한다. 기존 network, bastion, 관리 중인 storage는 재사용한다. 독립 Cloud/Hybrid 또는 storage 상태가 없는 외부 데이터 버킷을 임의로 인수하지 않는다.
 
@@ -153,6 +156,8 @@ done
 | AWS_PROFILE, TF_VAR_account_id | 서울 리전 계정과 권한. AWS CLI v2로 계정 일치를 확인한다. |
 | TF_VAR_vpc_cidr, TF_VAR_az | 온프레미스·Calico Pod·Service 대역과 겹치지 않는 사설 /16, 기본 서울 A. 해당 AZ에서 배치도 인스턴스 타입과 할당량을 확인한다. |
 | TF_VAR_ami_id, TF_VAR_key_name | 서울 Ubuntu 24.04 x86_64 AMI, 등록된 키 페어 이름. 관리 PC의 SSH agent에 일치하는 키를 로드한다. |
+| TF_VAR_bastion_eip_allocation_id | 선택. 서울 리전의 기존 미연결 EIP 할당 ID를 지정하면 network 삭제 후에도 유지한다. |
+| TF_VAR_hybrid_power | [하이브리드 IAM·가동 시간 상한](hybrid-power.md). 미설정 시 비활성화. |
 | TF_VAR_admin_cidr | 배스천을 생성할 때 관리자의 공인 IPv4 /32만 허용한다. |
 | TF_VAR_data_bucket | Cloud 통합 실행에 필요한 전용 S3 이름. Hybrid에서는 생략한다. oidc 출력에서 identity에 전달한다. |
 | TF_VAR_identity_services, TF_VAR_identity_scope | identity 전용 서비스 목록과 승인된 실행·모델 범위. [입력 예시](../../srcs/terraform/.env.example)를 참고한다. |
@@ -230,7 +235,7 @@ Terraform은 보안 그룹 ID로 대상을 지정한다. #432는 최신 Cloud �
 
 1. #432에서 `cloud.yml` 완료 후 Airflow·Spark 배포 전에 `cloud-storage.yml`을 실행한다. `--tags contract`와 `--tags preflight`로 사전 점검한 뒤 기본 실행과 `--tags verify`로 워커 4대의 마운트 및 읽기·쓰기를 확인한다.
 2. `airflow-shared`와 `delta-state` 두 PV·PVC 쌍의 `Bound` 상태와 루트 디스크 여유 공간을 확인한다. 두 공유 경로는 `k8s-01`의 기존 50 GiB 루트 EBS를 OS와 함께 사용한다.
-3. **Cloud 종료 전 필요한 공유 파일을 내보낸다.** `k8s-01`이 중단되면 두 공유 경로 모두 영향을 받는다. PV의 `Retain` 설정과 관계없이 Terraform이 인스턴스를 삭제할 때 루트 EBS도 삭제된다.
+3. **Cloud 종료 전 필요한 공유 파일을 내보낸다.** `k8s-01`이 중단되면 두 공유 경로 모두 영향을 받는다. 기본 종료 후 루트 EBS는 남지만 새 EC2에 자동 연결되지 않는다.
 
 ### 배스천 및 인벤토리
 
@@ -241,7 +246,7 @@ bash infra.sh inventory
 ansible-inventory -i ../ansible/inventories/cloud/hosts.generated.json --graph
 ~~~
 
-`inventory`는 배스천이 실행 중일 때 사용한다. SSH ProxyJump, 사설 주소, 역할별 그룹, CPU·메모리 기대값 및 노드 이름을 Git 제외 파일로 만든다. 새 주소가 할당되면 인벤토리를 다시 생성하고 호스트 키를 신뢰할 수 있는 경로로 확인한다. Kafka ID는 서브넷에서 파생하며 복구 시 이전 CLOUD_KAFKA_CLUSTER_ID를 유지한다. 기존 onprem 통합 플레이북에는 현장 전용 가정이 있으므로 그대로 실행하지 않는다. [환경별 플레이북](../infra-layout.md)을 검토한다.
+`inventory`는 배스천이 실행 중일 때 사용한다. SSH ProxyJump, 사설 주소, 역할별 그룹, CPU·메모리 기대값 및 노드 이름을 Git 제외 파일로 만든다. 배스천 교체 시 동일한 EIP여도 인벤토리를 다시 생성하고 호스트 키를 신뢰할 수 있는 경로로 확인한다. Kafka ID는 서브넷에서 파생하며 복구 시 이전 CLOUD_KAFKA_CLUSTER_ID를 유지한다. 기존 onprem 통합 플레이북에는 현장 전용 가정이 있으므로 그대로 실행하지 않는다. [환경별 플레이북](../infra-layout.md)을 검토한다.
 
 ### 하이브리드
 
@@ -266,9 +271,25 @@ bash infra.sh inventory --mode hybrid
 
 ## 5. 종료와 비용 정리
 
-Prometheus PV는 Terraform 관리 밖에 있다. 보존이 필요하면 먼저 백업한다. 정리할 때는 CSI 컨트롤러가 동작하는 동안 소비자를 종료하고 PVC 삭제 시 실제 볼륨도 삭제되는 정책(Delete)을 확인한다. 클러스터 제거 전에 남은 PV와 EBS를 점검한다.
+**기본 `down`은 EC2를 종료하고 EBS를 보존한다.** 서비스용 CloudFront는 Cloud와 함께 내려간다. OIDC 전용 CloudFront와 IAM, 앱·백업 S3는 남는다. 보존된 EBS는 계속 과금되고 다음 `up`은 새 루트 디스크를 사용한다. 데이터와 복구 절차는 따로 검증한다.
 
-**cloud 삭제 시 PostgreSQL·Redis·Kafka를 포함한 인스턴스의 루트 EBS도 삭제된다.** 필요한 상태는 별도로 백업하고 복구 가능성을 검증한다. `destroy`는 모드명을 직접 입력한 뒤 Terraform 삭제 계획에서 다시 확인해야 한다. 기본 대상은 cloud다. 아래 명령 중 생성한 대상만 선택한다.
+1. Prometheus·Grafana를 쓴다면 **Pod가 실행 중일 때** `bash infra.sh record-ebs`로 현재 Cloud 워커에 연결된 CSI 볼륨을 기록한다. 종료할 때도 연결된 볼륨을 자동으로 확인한다. 기록 전에 분리된 볼륨은 추정해서 지우지 않는다. 기존 `cloud-gp3`는 회수 정책이 `Delete`이므로 보존할 PVC를 직접 삭제하지 않는다.
+2. 종료 전 필요한 데이터를 백업하고 쓰기 작업을 중단한다. 기존 EC2에 자동 삭제가 켜진 디스크가 있으면 실행기가 중단된다. 해당 연결에서 `Delete on termination`을 끄고 다시 확인한다.
+3. 아래 명령으로 대상을 미리 본다. 실행할 때만 `--preview`를 빼고 단계별 계획을 확인한다. 선택 삭제는 `down`과 `destroy` 모두 지원한다.
+
+| 미리보기 | 실제 실행 범위 |
+|---|---|
+| `bash infra.sh down --preview` | Cloud 시험만 종료하고 EBS 유지. Hybrid는 `--mode hybrid` 추가 |
+| `bash infra.sh down --mode cloud-all --preview` | 이번 Cloud 시험과 해당 디스크만 정리. 공유 네트워크·배스천과 공용 인증·버킷, 이전 시험 디스크는 유지 |
+| `bash infra.sh down --mode ebs --preview` | Cloud·Hybrid·배스천을 통틀어 기록된 EBS 정리. 원본 EC2가 남았거나 연결된 디스크가 있으면 중단 |
+| `bash infra.sh down --mode iam --preview` | 서비스 역할·정책·IAM OIDC Provider 정리. `identity`와 동일 |
+| `bash infra.sh down --mode oidc --preview` | 앱 버킷의 OAC 읽기 허용 제거 후 OIDC 전용 CloudFront·OAC 등 정리 |
+| `bash infra.sh down --mode s3 --preview` | 앱 데이터·이전 버전과 PostgreSQL 백업·WAL을 포함한 관리 버킷 영구 삭제. `storage`와 동일 |
+| `bash infra.sh down --mode all --preview` | **이 워크트리의 독립 스택까지 포함**. Cloud → Hybrid → 배스천 → 네트워크 → 기록된 EBS → IAM → OIDC → S3 |
+
+선택 삭제는 사용 중인 의존 대상이 있으면 중단한다. Cloud를 먼저 종료하고 IAM → OIDC → S3 순서를 따른다. [삭제 실행기](../../srcs/terraform/scripts/retire_stack.py)는 임시 폴더에서 기존 로컬 백엔드를 사용한다. 일반 설정의 삭제 보호는 유지한다. S3는 버킷 이름 입력 후 데이터 삭제 허용 변경과 삭제 계획을 따로 검토한다. 허용 변경 뒤 취소했다면 `plan --mode storage`에서 `force_destroy = false` 복귀를 확인하고 일반 설정을 적용한다. 중간에 실패하면 남은 상태를 확인하고 다시 미리 본다.
+
+**독립적으로 생성한 시험 스택**은 아래에서 해당 명령만 선택한다. 이때도 EBS는 남는다.
 
 ~~~bash
 bash infra.sh destroy --mode bastion
@@ -280,4 +301,4 @@ bash infra.sh destroy --mode network
 
 공통 network는 의존하는 스택에 관리 대상 리소스가 남았거나 로컬 상태가 잠겼거나 손상된 경우 삭제를 중단한다. 별도 수동 리소스 및 연결도 확인한다. CloudFront 배포 비활성화와 VPC Origin ENI 해제에는 시간이 걸릴 수 있다. 실패 시 실제 상태와 diff를 다시 확인한다. 강제로 State를 제거하지 않는다.
 
-**network를 남기면 NAT Gateway와 공인 IPv4가 계속 과금된다.** EC2·EBS·NLB·NAT·EIP·CloudFront의 잔여 리소스와 S3 보유량을 확인한다. oidc, identity, storage는 통합 명령에서 삭제할 수 없다.
+**network를 남기면 NAT Gateway와 공인 IPv4가 계속 과금된다.** EC2·EBS·NLB·NAT·EIP·CloudFront의 잔여 리소스와 S3 보유량을 확인한다. 외부 생성 리소스, 스냅샷, 기록되지 않은 볼륨, 로컬 상태 파일은 전체 삭제에 포함되지 않는다.

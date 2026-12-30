@@ -17,13 +17,15 @@ from ml.retraining.steps import delta_versions, utc
 
 
 def _check_meta(result, replay, cutoff):
+    from ml.retraining.replay_sources import evaluation_matches
     buy = result["conversion_model"]
     other = _load({"path": str(Path(buy["evaluation_snapshot"]["snapshot"]) / "snapshot.json"),
                    "sha256": buy["evaluation_snapshot"]["export_sha256"]["snapshot.json"]})
     selected = result["rec_model"]["selection"]
     if (other["source"] != "replay" or other["replay_run_id"] != replay
             or other["snapshot_id"] == selected["snapshot_id"]
-            or delta_versions(other) != selected["delta_versions"]
+            or not evaluation_matches(dict(selected, mode="demo", cutoff_utc=cutoff, replay_run_id=replay,
+                                           **{k: buy[k] for k in ("replay_sources",) if k in buy}), other)
             or other["sample"]["user_list_sha256"] != selected["sample_user_list_sha256"]
             or utc(other["complete_before_utc"]) < utc(windows(cutoff)["conversion_model"][1])):
         raise ValueError("Wrong monthly evaluation export")
@@ -155,6 +157,8 @@ class ReplayCatalog:
         previous = next(reversed(history.values())) if history else policy
         item.update(publication=_publication(policy, cutoff, live), relations=deepcopy(previous["relations"]),
                     candidate_relation_ready_at_utc=ready, data_sha256=self.data_ref["sha256"])
+        from ml.retraining.replay_sources import bind_inventory
+        bind_inventory(inventory, data, cutoff, item)
         for version, times in timing.get("relations", {}).items():
             if version not in policy["relations"] or times["data_cutoff_utc"] != policy["relations"][version]["data_cutoff_utc"]:
                 raise ValueError("Only initial relation readiness may vary by cutoff")

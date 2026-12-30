@@ -391,6 +391,7 @@ class Workflow(unittest.TestCase):
         for f in (
             "infra.sh",
             "scripts/trial.py",
+            "scripts/power.py",
             "scripts/doctor.py",
             "scripts/identity_bridge.py",
             "scripts/pgbackrest.py",

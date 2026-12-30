@@ -1,6 +1,7 @@
 variable "network" {
   description = "Injected by infra.sh from the network state."
   type = object({
+    bastion_eip    = optional(object({ allocation_id = string, public_ip = string }))
     account_id     = string
     region         = string
     vpc_id         = string
@@ -29,6 +30,7 @@ module "access" {
 }
 module "bastion" {
   source        = "../../modules/bastion"
+  eip           = var.network.bastion_eip
   name          = "bastion"
   ami_id        = var.ami_id
   key_name      = var.key_name

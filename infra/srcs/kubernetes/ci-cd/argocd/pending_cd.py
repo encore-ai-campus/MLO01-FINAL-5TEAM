@@ -203,7 +203,8 @@ def request_rebuild(path, out, record, head, now):
                 if ref != entry['image']:
                     raise ValueError('Conflicting verified digests for the same commit')
     add_published_receipts(payload)
-    key = digest(payload)
+    # CI refreshes receipts on dequeue. New evidence alone is not new work.
+    key = digest(dict(payload, published={}))
     last = record.get('rebuild', {})
     send = last.get('key') != key or now - last['time'] >= REBUILD_INTERVAL
     if send:
@@ -218,17 +219,7 @@ def request_rebuild(path, out, record, head, now):
 def add_published_receipts(payload):
     """Reuse a matching publication on the current commit, even across CI runs."""
     ledger = success.read(CI_ROOT / 'success.json', 'ci')
-    for role, names in payload['images'].items():
-        matching = [ledger['services'].get(name, {}) for name in names]
-        if not matching or not all(row.get('commit') == payload['commit'] for row in matching):
-            continue
-        refs = {row['image'] for row in matching}
-        if len(refs) != 1:
-            raise ValueError('Conflicting CI publications for pending targets')
-        ref, = refs
-        success.receipt(payload['commit'], ref, role)
-        if payload['published'].setdefault(role, ref) != ref:
-            raise ValueError('Candidate receipt differs from CI ledger')
+    success.add_matching_receipts(payload, ledger)
 
 
 def published_scope(commit, entry, registered):

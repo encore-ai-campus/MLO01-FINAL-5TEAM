@@ -14,8 +14,18 @@ variables {
 run "topology" {
   command = plan
   assert {
-    condition     = length(module.nodes.instances) == 1 && !output.onprem_route_configured
+    condition     = length(module.nodes.instances) == 1 && !output.onprem_route_configured && length(module.power) == 0
     error_message = "Unexpected hybrid topology."
+  }
+}
+run "training_power" {
+  command = plan
+  variables {
+    hybrid_power = { principal_arn = "arn:aws:iam::123456789012:role/airflow", max_minutes = 90 }
+  }
+  assert {
+    condition     = length(module.power) == 1 && output.power_control.max_minutes == 90
+    error_message = "Hybrid training must have its own guard."
   }
 }
 run "attach_onprem" {

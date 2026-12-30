@@ -120,7 +120,9 @@ refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
 - `client`와 `schedule`은 공용 재생의 Redis 연결과 일정이다. 재생 시계, 12월 1일 00시 UTC의 일 배치 완료 기록, 관심·인기·품질 결과와 같은 경계의 재개 확인을 대조한다. 앞 마감의 예약이 성공으로 확인되지 않았거나 해당 마감이 이미 예약됐으면 새 입력을 생성하지 않는다.
 - `plan_for(replay_run_id, cutoff_utc, live)`는 호출 측이 해당 실행의 확정된 원천과 설정을 돌려주는 함수다. 반환값은 아래 `plan`에서 직전 마감과 두 모델의 기준 버전·평가 구간을 생략할 수 있다. 이 값은 실행 직전 정보로 채우며, 이미 전달된 값이 다르면 거절한다. `live`는 모델별 서비스 버전, 묶음 경로와 해시, 구매 모델 해시·보정값 또는 추천 관계표 버전·순위 모델 해시다. 원본이나 감사가 없으면 과거 재생으로 채우지 않는다.
 - 서비스의 버전 응답과 게시 파일, 실제 묶음의 해시를 대조한다. 두 모델의 기준 파일·검증 자료와 추천 관계표 버전이 현재 서비스와 일치해야 한다. 저장 직전 일정과 두 모델을 다시 조회한다. 중간에 상태가 바뀌면 이번 입력을 게시하지 않는다.
-- 학습 스냅샷의 종료 경계는 해당 마감과 같다. 월말 평가 스냅샷은 같은 재생 ID·표본·표 버전으로 분리한다. 구매는 마감 6시간 뒤부터 72시간, 추천은 같은 시작 시각부터 6시간이다. 종료 시각은 포함하지 않는다.
+- 학습 스냅샷의 종료 경계는 해당 마감과 같다. 기본 모드에서 월말 평가 스냅샷은 같은 재생 ID·표본·표 버전으로 분리한다. 11월 27일 00·06·12시 UTC 정기 마감에서는 마감 6시간 뒤부터 구매 72시간, 추천 18시간을 평가한다. 종료 시각은 포함하지 않는다. 마감 간격은 6시간으로 유지한다.
+- [두 재생의 입력 구분](replay_sources.py)은 위 세 정기 시연 마감에서만 사용한다. 자료 목록의 `replay_run_id`는 신규 평가 재생, 선택 항목인 `training_replay_run_id`는 지정된 이전 학습 재생이다. 신규 평가 재생의 시작은 11월 26일 23시 50분 UTC다. 각 마감의 `run_id`는 이번 학습 실행이다. 이전 재생의 학습 스냅샷과 이번 실행에 대응하는 정식 품질 감사가 필요하다. 평가 스냅샷의 품질 감사는 신규 재생 기준이다. 두 재생은 동일한 공식 2% 사용자 목록을 쓰며 스냅샷 ID와 Delta 버전은 출처별로 검증한다. 분리 항목을 생략하면 기존 단일 재생 검사를 적용한다.
+- 마감 시각을 두 자리 UTC로 쓴 `HH/purchase/`와 `HH/recommendation/HH-events.parquet`, `HH-requests.review.jsonl`에는 이전 재생의 학습·검증 자료를 둔다. 마감 전 마지막 6일은 검증 구간이다. 구매 평가는 `evaluation/`에서, 추천 평가는 같은 추천 폴더의 `HH-evaluation-events.parquet`와 `HH-evaluation-requests.review.jsonl`에서 읽는다. 행동과 요청에 원래 재생 ID가 있어야 한다. 각 요청의 `visible_event_count`는 해당 재생 이력의 순번을 따른다. `interest_batches`와 `evaluation_interest_batches`도 나누고 원본 파일은 모두 `verified_hashes`로 고정한다. 출처나 시각, 해시가 맞지 않으면 입력을 승인하지 않는다.
 
 | 학습 마감 UTC | 구매 평가 UTC | 추천 평가 UTC |
 |---|---|---|
@@ -146,6 +148,58 @@ refs = generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for)
 - `baselines[model][bundle_sha256]`에 해당 서비스의 `version`과 `service_validation`을 둔다. 추천에는 `retriever_version`, `mode`, `ready_at_utc`가 필요하다. 구매 보정 파일이 있으면 `calibration`에 인계 폴더 기준 상대 경로를 명시한다. 모델 폴더를 바꿀 때는 `folder`에 해당 상대 경로를 지정한다. 서비스 전환 후 새 묶음의 증빙이 없으면 중단한다.
 - 마감별 `HH/purchase/`와 월말 `evaluation/`에서 각각 `snapshot/`의 원본 네 파일, `team_labels.parquet`, `confirmations.jsonl`을 사용한다. 월말 감사는 `evaluation/quality-audit.json`이다. 학습 감사는 기존 `load_audit`로 조회한다. 추천 입력은 `HH/recommendation/HH-events.parquet`, `HH/recommendation/HH-requests.review.jsonl`이다. 표본은 `sample/manifest.json`, 기준 모델은 `baselines/`, 관계표는 `relations/<version>/neighbors.json`에서 읽는다.
 - 워커 이미지의 `ML_TRAINING_GIT_COMMIT`을 신규 요청의 모델별 코드 버전에 고정한다. 기존 명세는 변경하지 않는다. 이 공급 함수는 원천 행동, 정답, 추천 요청, 품질 감사나 서비스 검증 자료를 만들지 않는다. 확정 자료와 설정을 전달하는 운영 경로, 공용 예약 처리는 호출 측에서 연결한다.
+
+### 월말 추천 요청 자동 생성
+
+12월 1일 00시 UTC 일 배치 완료와 같은 재생의 월말 정답 확정을 확인한다.
+데이터 처리기가 실제 성공 요청을 수집해 `requests.jsonl`을 만들면 그 경로를 사용한다.
+세션 정답이 확정되고 늦은 행동이 없는 요청만 분리한다.
+행동 이력으로 요청을 재구성하는 경우에만 세 마감 분리 및 내보내기 전에
+[생성기](replay_requests.py)를 한 번 호출한다. 실제 요청 수집 실패를 재구성본으로 자동 대체하지 않는다.
+기존 ML 작업 환경에서 저장소 루트와 `data-pipeline`을 모듈 경로에 넣고,
+기존 `ML_RETRAINING_OUTPUT_ROOT` 기준의 허용 경로에서 실행한다. 기존 추천 처리기의
+NumPy·LightGBM·psutil과 Parquet 입력 시 PyArrow가 필요하다. 모델 학습이나 API 호출은 하지 않는다.
+
+```sh
+python -m ml.retraining.replay_requests --manifest "$MANIFEST" --sha256 "$MANIFEST_SHA256" \
+  --replay-run-id "$REPLAY_RUN_ID" --output "$NEW_POOL_DIR"
+```
+
+명세 JSON은 다음 항목을 가진다. 경로 참조는 절대 경로 `path`와 원본 `sha256`의 쌍이다.
+
+| 항목 | 내용 |
+|---|---|
+| `replay_run_id`, `snapshot_id` | 이번 재생과 월말 확정 스냅샷 ID |
+| `snapshot`, `sample_manifest` | 11월 1일부터 12월 1일 직전까지 이력을 포함한 월말 메타데이터와 공식 2% 표본 명세 참조. 입력은 `sequence-input-v1`, 정답은 `purchase-label-v3` |
+| `events` | 기존 추천 판독기 형식의 정제 행동 Parquet 또는 JSONL 참조. 10월 이전 이력용 표본과 11월 행동을 시간·원본 순으로 연결한 파일을 세 마감에 같은 순서로 제공한다. 10월은 문맥에만 사용한다. |
+| `sessions`, `purchases` | 같은 실행의 세션 확정 표와 구매 이벤트 표 참조. 각각 세션 ID·사용자·시작·마지막 행동·확정 시각·건수·지각·구매 판정, 세션 ID·사용자·이벤트 ID·구매 시각을 대조한다. |
+| `neighbors`, `relation_ready_at_utc`, `purchase_exclusion_days` | 이력용 관계표 참조, 해당 표가 사용 가능해진 UTC 시각, 구매 제외 기간 30일. 판정 시 비교할 관계표는 각 마감의 실제 서비스 버전으로 별도 연결한다. |
+
+원천 행동만 있거나 이전 재생의 확정 표만 있으면 새 실행으로 변환하지 않는다. 호출 측은 같은 실행의
+정제 이력과 처리 완료 경계를 제공한다. [요청 선별](request_pool.py)은 팀 `query_plan`을 사용한다.
+확정 세션의 첫 조회·장바구니 이후 60초 이상 지난 조회 또는 장바구니를 최대 세 건까지 선택한다.
+실제 구매 여부로 요청을 뽑지 않는다. 정답은 같은 세션에서 요청 뒤 구매한 상품 중 해당 시점까지
+알려진 상품으로 제한하고, 현재 조회 상품과 최근 30일 내 구매 상품을 제외한다.
+
+출력은 `requests.review.jsonl`과 입력 지문·건수·출력 지문을 담은 `receipt.json`이다.
+동일 명세의 재호출은 원본과 결과의 해시를 다시 확인하며 충돌하면 중단한다.
+재구성 경로에서는 늦음 제외 방문과 월말 미확정 방문을 건너뛴다. 확정 표시와 늦음 표시가 모순되면 중단한다.
+재구성 결과를 같은 재생의 데이터 분리기에 연결할 때는 해시를 확인한 원본을 `reviewed.jsonl`로 제공한다.
+입력 폴더에 `requests.jsonl`과 `reviewed.jsonl`이 함께 있거나 둘 다 없으면 중단한다.
+
+| 11월 27일 학습 마감 (UTC) | 추천 평가 시작 (포함) | 추천 평가 종료 (제외) |
+| --- | --- | --- |
+| 00시 | 11월 27일 06시 | 11월 28일 00시 |
+| 06시 | 11월 27일 12시 | 11월 28일 06시 |
+| 12시 | 11월 27일 18시 | 11월 28일 12시 |
+
+요청과 정답 확정이 모두 해당 구간 안에 있어야 한다. 세 구간은 일부 겹치므로 건수를 합산하지 않는다.
+재학습 최소 간격을 정하는 `T-RET-07.demo_replay_hours`는 6시간 그대로 둔다.
+이전 12시간 명세와 검사 기록은 보존하고, 18시간으로 다시 분리한 입력은 별도 경로에서 해시와 명세를 새로 검사한다.
+각 구간의 구매 정답 보유 요청 100건 기준은 기존 입력 검사에서 유지한다.
+공용 실행기에서의 호출과 데이터 분리·내보내기는 별도 연결이 필요하다.
+
+### 첫 마감 검토
 
 첫 마감에 한해 공용 입력 검사를 통과한 `inputs/request.json`을 다음과 같이 검토한다. 호출 환경은 기존 ML 작업 이미지, 읽기 전용 원본 및 모델 저장소 조회 권한과 임시 저장 공간을 사용한다. 추가 패키지는 필요 없다.
 
@@ -380,7 +434,7 @@ python -m ml.retraining.replay_approval --legacy-key "$LEGACY_KEY" \
 | `publication` | 새 배포 버전, 입력 정의 버전, 공통 학습·호출 정책. |
 | `relations` | 당시 사용한 상품 관계 테이블 버전별 `neighbors` 파일과 SHA-256, `data_cutoff_utc`, `ready_at_utc`가 필요하다. 준비 시각은 재생 기준 UTC 초 단위로 기록한다. 시각이 누락되거나 읽기 시각과 같거나 늦으면 요청을 거절한다. |
 | `interest_batches` | 각 항목의 `cutoff_utc`는 중복 없는 UTC 자정, `available_at_utc`는 실제 게시 시각(UTC, 소수점 아래 최대 6자리)이다. 게시 시각이 읽기 시각보다 이른 배치만 사용한다. 배치가 없었다고 확인한 경우에만 빈 배열 `[]`을 쓴다. 필드 누락, 빈 객체, 문자열과 `null`은 거절한다. |
-| `validation_start_utc`, `evaluation_period_utc` | 학습·조기종료 경계와 독립 평가 구간. 기존 단계의 마감·12월 제외·시연 6시간 검사를 그대로 적용한다. |
+| `validation_start_utc`, `evaluation_period_utc` | 학습·조기종료 경계와 독립 평가 구간. 마감·12월 제외·시연별 구간 길이를 검사한다. |
 | `candidate_relation_ready_at_utc` | 고정 평가에서 비교할 새 상품 관계 테이블의 재생 시각상 사용 가능 시각. 실제 PostgreSQL ready 확인 시각과 별개이며 임의로 마감 시각을 복사하지 않는다. |
 | `current_bundle` | 현재 `version`, `mode`, `retriever_version`, `ready_at_utc`. `hybrid`이면 `ranker`의 경로·SHA-256도 필요하다. |
 | `serving_check_path` | 등록 후 서비스 검수 결과 파일의 위치. 미지정·파일 없음이면 통과하지 않는다. `run_id`, `rec_model_version`, `retriever_version`, `live_feature_version`, `status`, `checked_at_utc`를 대조한다. 실제 서비스 검수 수행 자체를 대신하지 않는다. |
@@ -410,7 +464,7 @@ ML 처리 작업에서 `RecommendationStages(run_directory, provider, layout="de
 | `sample_users(context)` | 고정한 공용 2% 사용자 ID 문자열 집합. 입력 준비 단계가 준 `sample_user_list_sha256`과 실제 명단을 대조한다. |
 | `fit_queries(context, selected)` | 순위 학습 형식의 학습·조기종료 요청 묶음과 둘을 나누는 UTC 시각. 아래 `team_input`과 `session_id`, 후보별 `sources`도 필수다. 각 요청은 당시 사용 가능했던 상품 관계 테이블 버전과 준비 시각, 실제 가격 0 결측 정책의 순서 있는 float32 입력 18개, 구매 정답과 이용 가능 시각을 담는다. 학습과 조기종료는 각각 자기 구간 종료 전에 확보한 정답만 쓴다. |
 | `current_bundle(context)` | 현재 버전, 준비 시각, 상품 관계 테이블 버전, 규칙 또는 혼합 순위. 혼합 순위에는 현재 모델 파일과 SHA-256도 필요하다. |
-| `evaluation_period(context)`, `evaluation_queries(context, old_relation, new_relation)` | 공급자가 판정 종료 시각을 정한다. 시연에서는 그 시각 직전 한 주기(T-RET-07, 현재 6시간)를 사용하며 구간의 시작은 학습 마감 이후 또는 정각이다. 이전·새 상품 관계 테이블의 요청 번호·사용자·구매 정답·시각을 대조하고 종료 전 정답이 확정된 요청을 평가한다. |
+| `evaluation_period(context)`, `evaluation_queries(context, old_relation, new_relation)` | 월말 세 정기 마감에는 위 18시간 구간을 적용한다. 그 외 일반 시연은 한 주기(T-RET-07, 현재 6시간)를 사용하며 구간의 시작은 학습 마감 이후 또는 정각이다. 이전·새 상품 관계 테이블의 요청 번호·사용자·구매 정답·시각을 대조하고 종료 전 정답이 확정된 요청을 평가한다. |
 
 공급자는 각 학습·조기종료·평가 요청에 `team_input`을 제공한다. `rows`는 요청 당시 보이는 `(Event, session_id)` 목록 또는 공유 이력 범위이며 과거 관심·구매 이력을 포함한다. `config`는 고정 정책, `neighbors`는 해당 버전의 상품 관계 테이블 내용, `browser_purchases`는 당시 브라우저 구매 목록, `interest_batches`는 명시한 `InterestBatch(cutoff, available_at)` 목록이다. 홈 읽기라면 `feature_read_at`도 전달한다. 게시 시각을 임의로 UTC 자정으로 채우지 않는다. 고정 파일 어댑터는 `event_id`로 기준 행동을 찾고 요청 ID와 구분한다. 기존 직접 공급자에서 행동 ID를 요청 ID로 사용한 형식만 생략 시 호환한다. `as_of`는 행동 시각 또는 홈의 피처 읽기 시각이다.
 

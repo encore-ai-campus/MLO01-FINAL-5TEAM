@@ -272,11 +272,12 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(result["ci"]["builds"]), {"day-close", "ml", "redis-consumer", "spark"})
 
     def test_retraining_export_scope(self):
-        for name in ("prepare_retraining", "export_retraining", "collect_retraining", "retraining_boundary"):
+        for name in ("prepare_retraining", "export_retraining", "collect_retraining", "retraining_boundary",
+                     "split_retraining"):
             result = self.select(f"data-pipeline/data06/{name}.py")
             self.assertEqual(result["ci"]["builds"], {"ml": "ml-train"})
         for name in ("verify_retraining_export", "test_retraining_boundaries", "test_retraining_sources",
-                     "test_retraining_collection", "test_retraining_publisher"):
+                     "test_retraining_collection", "test_retraining_publisher", "test_retraining_pair"):
             result = self.select(f"data-pipeline/tests/retraining/{name}.py")
             self.assertIn("ml", result["ci"]["checks"])
             self.assertFalse(result["ci"]["builds"])

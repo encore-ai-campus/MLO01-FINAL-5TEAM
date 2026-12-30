@@ -105,6 +105,39 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.cd.swap.call_count, 2)
         self.cd.swap.assert_called_with(('backend',), self.folder.name, '')
 
+    def partial_plan(self):
+        self.app, = [d for d in yaml.safe_load_all((ARGO / 'gitops-main.yaml').read_bytes())
+                     if d['metadata']['name'] == 'backend']
+        os.environ['CD_GITOPS_ENABLED'] = 'true'
+        self.application(BASE)
+        self.app['spec']['syncPolicy']['automated']['prune'] = False
+        self.plan['applications']['frontend'] = dict(action='sync', images={'frontend': 'held'})
+        return copy.deepcopy(self.plan)
+
+    def test_partial_recovery_uses_full_approval_and_skips_held_service(self):
+        approved = self.partial_plan()
+        self.approved.side_effect = lambda plan: plan == approved
+        with patch.object(recovery, 'missing', wraps=recovery.missing) as missing:
+            self.run_check(authorize=self.authorize, only=frozenset({'backend'}))
+        missing.assert_called_once_with(self.cd, 'backend')
+        self.assertEqual(self.created, [NAME])
+        self.assertEqual(self.approved.call_count, 2)
+        self.assertEqual(self.authorize.call_count, 2)
+
+    def test_partial_approval_expired_under_lock(self):
+        self.partial_plan()
+        self.approved.side_effect = [True, False]
+        with self.assertRaisesRegex(RuntimeError, 'authorization or source changed'):
+            self.run_check(authorize=self.authorize, only=frozenset({'backend'}))
+        self.assertFalse(self.created)
+        self.cd.swap.assert_called_with(('backend',), self.folder.name, '')
+
+    def test_partial_recovery_rejects_unselected_target(self):
+        self.partial_plan()
+        with self.assertRaisesRegex(RuntimeError, 'invalid ConfigMap recovery scope'):
+            self.run_check(authorize=self.authorize, only=frozenset({'cloudflared'}))
+        self.cd.swap.assert_not_called()
+
     def test_gitops_base_and_fresh_authorization(self):
         self.app, = [d for d in yaml.safe_load_all((ARGO / 'gitops-main.yaml').read_bytes())
                      if d['metadata']['name'] == 'backend']

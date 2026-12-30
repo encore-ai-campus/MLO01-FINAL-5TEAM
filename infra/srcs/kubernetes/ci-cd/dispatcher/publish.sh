@@ -7,7 +7,7 @@ revision=$2
 tested=$3
 case "$#" in
     3) ;;
-    4) [ "$4" = --check-only ] || exit 2 ;;
+    4) [ "$4" = --check-only ] || [ "$4" = --verify-reuse ] || exit 2 ;;
     *) exit 2 ;;
 esac
 repo=seonghyeonjo2/final-project
@@ -24,6 +24,28 @@ case "$ref" in
         esac ;;
     *) exit 2 ;;
 esac
+if [ "${4:-}" = --verify-reuse ]; then
+    printf '%s\n' "$tested" | grep -Eq '^sha256:[a-f0-9]{64}$' && [ "${#tested}" = 71 ] || exit 2
+    DOCKER_CONFIG=$(mktemp -d)
+    export DOCKER_CONFIG
+    trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+    printf '%s' "$PULL_TOKEN" | docker login --username "$PULL_USER" --password-stdin >&2
+    unset PULL_TOKEN PULL_USER
+    for attempt in $(seq 1 45); do
+        if docker info >/dev/null 2>&1; then break; fi
+        if [ "$attempt" -eq 45 ]; then echo 'Docker daemon is unavailable.' >&2; exit 1; fi
+        sleep 2
+    done
+    result=$(docker pull "$ref" 2>&1) || {
+        echo "Cannot verify published tag $ref. Check registry access and the CI receipt." >&2
+        exit 1
+    }
+    digest=$(printf '%s\n' "$result" | awk '$1=="Digest:" {print $2}')
+    [ "$digest" = "$tested" ] || { echo "Registry digest mismatch for $ref" >&2; exit 1; }
+    actual=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$repo@$tested")
+    [ "$actual" = "$revision" ] || { echo "Revision mismatch for $ref" >&2; exit 1; }
+    exit 0
+fi
 id=$(docker image inspect --format '{{.Id}}' "$ref")
 [ -n "$tested" ] && [ "$id" = "$tested" ] || {
     echo 'Local image changed since verification.' >&2
@@ -48,7 +70,7 @@ if ! result=$(docker pull "$ref" 2>&1); then
     docker pull "$ref" >&2
 fi
 if [ "$(docker image inspect --format '{{.Id}}' "$ref")" != "$id" ]; then
-    echo 'Registry image differs from the verified image. Refusing to replace the tag.' >&2
+    echo "Registry image differs from the verified image. Refusing to replace the tag. Verify CI receipt for $ref." >&2
     exit 1
 fi
 digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" |
