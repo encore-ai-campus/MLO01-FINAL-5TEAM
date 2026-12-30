@@ -146,6 +146,21 @@ class CouponGrant(models.Model):
         indexes = [models.Index(fields=["owner", "run", "expires_at"], name="coupon_by_owner")]
 
 
+class TestPaymentOrder(models.Model):
+    checkout_id = models.UUIDField(primary_key=True)
+    cart_id = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=16, default="pending")
+    amount = models.PositiveBigIntegerField()
+    rate = models.PositiveIntegerField()
+    details = models.JSONField()
+    key_hash = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        db_table = '"web"."test_payment_order"'
+        indexes = [models.Index(fields=["cart_id", "status"], name="payment_cart_status")]
+
+
 class CheckoutAmount(models.Model):
     cart_id = models.UUIDField()
     checkout_id = models.UUIDField()

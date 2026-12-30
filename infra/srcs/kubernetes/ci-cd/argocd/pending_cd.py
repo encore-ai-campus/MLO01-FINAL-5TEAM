@@ -418,7 +418,12 @@ def finish(root, out, now):
                    for name, receipt in changes.items())):
         raise ValueError('Verified deployment ledger was not persisted')
     if record.get('state') == 'applying' and events and events[-1]['event'] == 'release-complete':
-        if retain_blocked(record, plan):
+        effective = success.effective_plan(plan, events)
+        if effective is not plan:
+            remember_held(record, effective, events)
+            atomic_write(root / PENDING, record)
+            atomic_write(out / 'partial.json', record['required'])
+        elif retain_blocked(record, plan):
             atomic_write(root / PENDING, record)
         else:
             (root / PENDING).unlink()
@@ -428,6 +433,22 @@ def finish(root, out, now):
         atomic_write(root / PENDING, record)
     else:
         raise ValueError('Missing deployment attempt')
+
+
+def remember_held(record, effective, events):
+    images, manifests = required(record)
+    waiting = record.get('waiting', {'images': {}, 'manifests': []})
+    for role, names in waiting['images'].items():
+        images.setdefault(role, set()).update(names)
+    record['waiting'] = dict(images={k: sorted(v) for k, v in images.items()},
+                             manifests=sorted(manifests | set(waiting['manifests'])))
+    if not retain_blocked(record, effective):
+        raise ValueError('Missing held candidate targets')
+    record['waiting'] = record['required']
+    held = next((row['held'] for row in events if row['event'] == 'service-scope'), {})
+    record['last_reason'] = 'partial-release'
+    if set(held.values()) == {'WAIT'} and not any(e['event'] == 'service-recovery' for e in events):
+        record['state'] = 'waiting'
 
 
 def retain_blocked(record, plan):

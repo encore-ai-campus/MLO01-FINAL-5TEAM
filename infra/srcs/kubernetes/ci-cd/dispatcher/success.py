@@ -1,5 +1,6 @@
 """Persistent per-target receipts. CI and CD each own a separate local PVC."""
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
 import os
@@ -58,7 +59,59 @@ def observed(app, state):
     return images.pop()
 
 
+def effective_plan(plan, events):
+    scope = admitted_plan(plan, events)
+    rows = [row for row in events if row['event'] == 'service-recovery']
+    if not rows:
+        require(not any(row['event'] in ('restored', 'verification-failed') for row in events),
+                'Unsuccessful rollout')
+        return scope
+    row, = rows
+    restored, kept, final = row['restored'], row['kept'], row['gitops']
+    apps = {a: i for a, i in scope['applications'].items() if i['action'] in ('sync', 'guarded')}
+    evidence = events[:events.index(row)]
+    failures = {e['app'] for e in evidence if e['event'] == 'verification-failed'}
+    require(plan.get('gitops_revision') and COMMIT.fullmatch(final) and failures and failures <= set(restored)
+            and restored and kept and restored == sorted(set(restored)) and set(restored) < apps.keys()
+            and kept == sorted(apps.keys() - set(restored)) and events[-1]['event'] == 'release-complete'
+            and events[-1]['gitops'] == final, 'Invalid partial recovery')
+    require(sorted(e['app'] for e in events if e['event'] == 'restored') == restored
+            and sorted(e['app'] for e in evidence if e['event'] == 'restored' and e['revision'] == final) == restored
+            and sorted(e['app'] for e in evidence if e['event'] == 'verified' and e['gitops'] == final) == kept
+            and sorted(e['app'] for e in evidence if e['event'] == 'started') == sorted(apps),
+            'Incomplete partial recovery')
+    return dict(plan, applications={name: apps[name] for name in kept})
+
+
+def admitted_plan(plan, events):
+    rows = [row for row in events if row['event'] == 'service-scope']
+    if not rows:
+        return plan
+    row, = rows
+    apps = plan['applications']
+    eligible = {name for name, item in apps.items() if item['action'] in ('sync', 'guarded')}
+    held, released = row['held'], row['released']
+    digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    require(row['plan_hash'] == digest and plan.get('gitops_revision') and not plan.get('redeploy')
+            and held and released and released == sorted(eligible - held.keys()) and held.keys() <= eligible
+            and set(held.values()) <= {'WAIT', 'BLOCK'} and events[-1]['event'] == 'release-complete',
+            'Invalid service scope')
+    evidence = [e for e in events[:events.index(row)] if e['event'] == 'service-held']
+    require(len(evidence) == len(held) and {e['app']: e['decision'] for e in evidence} == held
+            and not any(e['event'] in ('started', 'verified', 'dag-projection') and e['app'] in held
+                        for e in events), 'Invalid service exclusion')
+    return dict(plan, applications={name: apps[name] for name in released})
+
+
+def deployed_image(app, state, target):
+    if target != 'airflow-worker-release':
+        return observed(app, state)
+    training = state['training']
+    return training['worker'] if isinstance(training, dict) else training
+
+
 def deployed(candidate, plan, events):
+    plan = effective_plan(plan, events)
     commit = candidate['commit']
     require(plan['commit'] == commit, 'Plan mismatch')
     expected = published(candidate)
@@ -76,7 +129,7 @@ def deployed(candidate, plan, events):
             'Missing rollout start')
     entries = {}
     for row in events:
-        require(row['event'] not in ('failed', 'error', 'restored', 'manual-recovery', 'lock-retained'),
+        require(row['event'] not in ('failed', 'error', 'manual-recovery', 'lock-retained'),
                 'Unsuccessful rollout')
         if row['event'] != 'verified':
             continue
@@ -91,7 +144,7 @@ def deployed(candidate, plan, events):
             continue
         # The scheduler and the training template share one Argo Application.
         for target, image in (item['images'] or {app: None}).items():
-            actual = state['training']['worker'] if target == 'airflow-worker-release' else observed(app, state)
+            actual = deployed_image(app, state, target)
             if image is not None:
                 require(image == actual == expected[target]['image'], 'Unexpected deployed digest')
             # For a configuration-only sync, commit identifies the manifest, not the image source.
@@ -120,7 +173,7 @@ def dag_receipt(candidate, plan=None, events=None):
             'Unverified Airflow DAG candidate')
     if plan is None:
         return record
-    item = plan['applications'].get('airflow', {})
+    item = effective_plan(plan, events)['applications'].get('airflow', {})
     if item.get('action') not in ('sync', 'guarded'):
         return None
     rows = [row for row in events if row.get('app') == 'airflow'

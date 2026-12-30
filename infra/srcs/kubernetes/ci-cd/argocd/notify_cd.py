@@ -57,14 +57,18 @@ def audit_rows(path):
     return rows, incomplete
 
 
-def payload(env, plan, approval, events, incomplete):
+def outcomes(plan, events):
     verified = set()
     suspended = set()
     started = set()
     restored = set()
     manual = set()
+    held = set()
     reasons = set()
     names = set(plan.get("applications", {})) | set(plan.get("suspended_operator") or {})
+    destinations = {"started": started, "staging-suspended": started, "service-held": held,
+                    "verified": verified, "verified-suspended": suspended,
+                    "restored": restored, "manual-recovery": manual}
     for row in events:
         event, app = row["event"], row.get("app")
         if event in ("failed", "error", "manual-recovery"):
@@ -73,21 +77,20 @@ def payload(env, plan, approval, events, incomplete):
                 reasons.add(REASONS[reason])
         if not isinstance(app, str) or app not in names or not re.fullmatch("[a-z0-9-]{1,63}", app):
             continue
-        if event in ("started", "staging-suspended"):
-            started.add(app)
-        elif event == "verified":
-            verified.add(app)
-        elif event == "verified-suspended":
-            suspended.add(app)
-        elif event == "restored":
-            restored.add(app)
-        elif event == "manual-recovery":
-            manual.add(app)
+        if event in destinations:
+            destinations[event].add(app)
 
+    return verified, suspended, started, restored, manual, held, reasons
+
+
+def payload(env, plan, approval, events, incomplete):
+    verified, suspended, started, restored, manual, held, reasons = outcomes(plan, events)
     kinds = {row["event"] for row in events}
     result = env["CD_NOTICE_RESULT"]
     rollout_ok = env["CD_NOTICE_ROLLOUT_OK"] == "true"
     status, color = RESULTS.get(result, ("배포 확인 필요", 0xF0AB00))
+    if rollout_ok and result == "UNSTABLE" and (held or "service-recovery" in kinds):
+        status = "일부 서비스 배포 완료"
     if result == "SUCCESS":
         if rollout_ok and not incomplete and "nothing-to-deploy" in kinds:
             status, color = "배포 대상 없음", 0x87909F
@@ -110,7 +113,8 @@ def payload(env, plan, approval, events, incomplete):
     field("Spark 중지 상태에서 변경 확인", ", ".join(sorted(suspended - restored - unresolved)))
     field("이전 버전 복구 확인", ", ".join(sorted(restored - manual)))
     field("수동 확인 대상", ", ".join(sorted(unresolved)))
-    if rollout_ok and result != "SUCCESS":
+    field("배포 보류", ", ".join(sorted(held)))
+    if rollout_ok and result != "SUCCESS" and not held and not restored:
         field("동기화 결과", "서비스 동기화는 끝났습니다. 이후 단계를 확인하세요.")
     if "lock-retained" in kinds:
         field("배포 잠금", "복구 확인 전까지 유지됩니다.")
