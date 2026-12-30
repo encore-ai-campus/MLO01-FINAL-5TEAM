@@ -33,7 +33,7 @@ def active(owner, run, at):
 @transaction.atomic
 def issue(owner, run, session, at, claim):
     percent = int(os.getenv("STORE_COUPON_PERCENT", "10"))
-    hours = int(os.getenv("STORE_COUPON_HOURS", "24"))
+    hours = 72
     if not 1 <= percent <= 100 or not 1 <= hours <= 8760:
         raise ValueError("Invalid coupon terms")
     _lock(owner, run)
@@ -70,7 +70,10 @@ def settle(guest, bundle, *, retry=False):
     else:
         owner, run, at = order["owner"], order["run"], datetime.fromisoformat(order["at"])
         _lock(owner, run)
-        grant = active(owner, run, at)
+        if "grant_id" in order:
+            grant = CouponGrant.objects.get(pk=order["grant_id"]) if order["grant_id"] else None
+        else:
+            grant = active(owner, run, at)
         amount = sum(Decimal(str(x["card"].get("price", x["card"].get("source_price")))) * x["quantity"]
                      for x in bundle["items"])
         reduction = discount(amount, grant.percent) if grant else Decimal(0)

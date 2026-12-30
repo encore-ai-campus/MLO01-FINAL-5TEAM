@@ -140,7 +140,7 @@ class CouponPurchaseTests(TransactionTestCase):
 
     def test_expired_coupon_no_discount(self):
         owner = "browser:" + self.payload["raw_session_id"]
-        issue(owner, "expired", self.clock.at - timedelta(hours=24), self.clock.run_id)
+        issue(owner, "expired", self.clock.at - timedelta(hours=72), self.clock.run_id)
         self.assertEqual(self.publish().status_code, 200)
         order = CheckoutAmount.objects.get(cart_id=self.guest, checkout_id=self.payload["checkout_id"])
         self.assertEqual((order.coupon_id, order.discount, order.total), (None, 0, 20))

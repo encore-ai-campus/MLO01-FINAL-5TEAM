@@ -4,6 +4,8 @@ from functools import wraps
 from urllib.parse import urlencode
 
 from django.conf import settings
+
+from . import payments
 from django.db import DatabaseError, InterfaceError
 from django.http import Http404, HttpResponseBadRequest, HttpResponse
 from django.shortcuts import render, redirect
@@ -101,6 +103,7 @@ def base_context(request, screen, product=None, *, departments=()):
         "analysis_disabled": not realtime_allowed(request),
         "chat_enabled": settings.CHAT_ENABLED and screen == "home" and not request.GET.get("at"),
         "login_unavailable": getattr(user, "is_unavailable", False),
+        "toss_enabled": payments.enabled(),
         "purchase_timeout_ms": settings.PURCHASE_TIMEOUT_MS,
     }
 
