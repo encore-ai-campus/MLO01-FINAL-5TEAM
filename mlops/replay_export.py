@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from data06.export_retraining import child, decode, digest, identifier, install_files
+from data06.export_retraining import child, decode, digest, identifier, install_files, read_audit
 from data06.prepare_retraining import MONTH_END, prepare, require_month_end
 from ml.retraining.scheduled_replay import _closed
 from ml.retraining.steps import utc
@@ -44,34 +44,77 @@ def _collection_plan(root, run, config):
     return paths
 
 
-def _collect(root, run, config):
-    from data06.collect_retraining import collect
+def _install_collection(stage, target, marker):
+    files = {p.relative_to(stage).as_posix(): digest(p) for p in stage.rglob("*") if p.is_file()}
+    proof = files.pop(marker)
+    committed = child(target, marker).exists()
+    for name, sha in {**files, marker: proof}.items():
+        path = child(target, name)
+        if path.exists() and digest(path) != sha:
+            raise FileExistsError("Conflicting collected inputs")
+    install_files(stage, target, files, committed)
+    install_files(stage, target, {marker: proof}, committed)
 
-    paths = _collection_plan(root, run, config)
+
+def _live_plan(root, run, settings, fetch):
+    from data06.collect_retraining import START
+    from data06.prepare_retraining import SHORT_START, TRAINING_RUN
+    from data06.retraining_boundary import auto_plan
+
+    source = os.environ.get("TRAINING_SOURCE", "")
+    start = SHORT_START if source else START
+    expected = dict(replay_run_id=run, start=start, auto_plan=True)
+    if run == TRAINING_RUN or settings != expected or settings["auto_plan"] is not True:
+        raise ValueError("Unexpected automatic collection settings")
+    if source and source != str(child(root, f"input/{TRAINING_RUN}")):
+        raise ValueError("Unexpected training source")
+    log = child(root, f"requests/{run}/responses.jsonl")
+    if not log.is_file() or not log.stat().st_size:
+        raise ValueError("Missing live generator output")
+    plan = auto_plan(root, run, os.environ, fetch)
+    if plan["start"] != start:
+        raise ValueError("Inconsistent replay start")
+    plan["responses"] = str(log)
+    return plan
+
+
+def _stage(root, run, config, folder, fetch):
+    from data06.collect_retraining import collect, line
+
+    path = child(root, f"plans/{identifier(run)}.json")
+    if config != str(path) or not path.is_file():
+        raise ValueError("Missing run-specific collection plan")
+    settings = decode(path.read_bytes())
+    if "auto_plan" in settings:
+        paths = [path]
+        pinned = folder / "auto-plan.json"
+        plan = _live_plan(root, run, settings, fetch)
+        pinned.write_bytes(line(plan).encode())
+    else:
+        if os.environ.get("TRAINING_SOURCE") or "training_source" in settings:
+            raise ValueError("Split replay requires auto-plan")
+        paths = _collection_plan(root, run, config)
+        pinned = path
     before = [digest(p) for p in paths]
-    target = child(root, f"input/{run}")
-    # Keep staging and final links on the same run-specific volume mount.
+    stage = collect(pinned, folder, run) if fetch is read_audit else collect(pinned, folder, run, fetch)
+    if before != [digest(p) for p in paths] or decode(path.read_bytes()) != settings:
+        raise ValueError("Collection inputs changed")
+    return stage
+
+
+def _collect(root, run, config, fetch=read_audit):
+    target = child(root, f"input/{identifier(run)}")
     with TemporaryDirectory(dir=target) as tmp:
-        stage = collect(paths[0], Path(tmp), run)
-        if before != [digest(p) for p in paths]:
-            raise ValueError("Collection inputs changed")
-        files = {p.relative_to(stage).as_posix(): digest(p) for p in stage.rglob("*") if p.is_file()}
-        marker = "collection.json"
-        proof = files.pop(marker)
-        committed = child(target, marker).exists()
-        for name, sha in {**files, marker: proof}.items():
-            path = child(target, name)
-            if path.exists() and digest(path) != sha:
-                raise FileExistsError("Conflicting collected inputs")
-        install_files(stage, target, files, committed)
-        install_files(stage, target, {marker: proof}, committed)
+        stage = _stage(root, run, config, Path(tmp), fetch)
+        _install_collection(stage, target, "collection.json")
 
 
-def _publish(root, run):
+def _publish(root, run, fetch=read_audit):
     work = child(root / "prepared", run)
     output = child(root / "exports", run)
     with TemporaryDirectory(dir=output) as tmp:
-        stage = prepare(root / "input", child(work, ".work"), Path(tmp), run)
+        args = root / "input", child(work, ".work"), Path(tmp), run
+        stage = prepare(*args) if fetch is read_audit else prepare(*args, fetch=fetch)
         frozen = child(work / ".work", run)
         install_files(frozen, work, {"sources.json": digest(frozen / "sources.json")}, False)
         _commit(stage, output)
@@ -92,6 +135,9 @@ def publish_month(client, run):
     config = os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")
     if config != os.environ.get("ML_EXPECTED_COLLECT_CONFIG", config):
         raise ValueError("Scheduler and worker collection plans differ")
+    source = os.environ.get("TRAINING_SOURCE", "")
+    if source != os.environ.get("ML_EXPECTED_TRAINING_SOURCE", "") or (source and not config):
+        raise ValueError("Scheduler and worker training sources differ")
     if config:
         _collect(root, run, config)
     _publish(root, run)

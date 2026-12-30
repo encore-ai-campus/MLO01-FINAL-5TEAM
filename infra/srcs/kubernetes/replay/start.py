@@ -11,6 +11,7 @@ import yaml
 
 KUBE = ['kubectl', '-n', 'default', '--request-timeout=20s']
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ci-cd/argocd'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'data-pipeline/data06'))
 
 
 def retraining_end(speed):
@@ -120,6 +121,119 @@ def _write_review(candidate, path):
         sys.stdout.write(output)
 
 
+BACKLOG = 'TEAM5_BATCH_BACKLOG_CHECK'
+SPLIT = 'TEAM5_SPLIT_TRAINING'
+SHORT_START = '2019-11-26T23:50:00Z'
+ROOT = '/opt/airflow/shared/retraining'
+
+
+def split_settings(run_id):
+    if (not re.fullmatch('[a-z0-9][a-z0-9-]{0,48}[a-z0-9]|[a-z0-9]', run_id)
+            or run_id in RESERVED):
+        raise ValueError('Invalid split replay identity')
+    catalog = f'{ROOT}/exports/{run_id}'
+    materials = f'{catalog}/_ml/{run_id}/HH/materials.json'
+    return dict(TRAINING_SOURCE=ROOT + '/input/nov-full-20261212',
+                ML_REPLAY_AUTO_EXPORT='1', ML_REQUIRE_CUTOFF_MANIFESTS='1',
+                ML_REPLAY_COLLECT_CONFIG=f'{ROOT}/plans/{run_id}.json',
+                ML_REPLAY_CATALOG_ROOT=catalog, ML_REPLAY_MATERIALS_PATH=materials,
+                ML_REPLAY_MATERIALS_SHA256_PATH=materials + '.sha256')
+
+
+def split_producer(job):
+    producer = job['spec']['template']['spec']['containers'][0]
+    tokens = producer.get('command', []) + producer.get('args', [])
+    if (any(arg.split('=', 1)[0] == '--start' for arg in tokens)
+            or any(v['name'] == 'DATA06_REPLAY_START_UTC' for v in producer['env'])):
+        raise ValueError('Conflicting split replay start')
+    if 'reco.replay_parquet' in tokens:
+        producer['args'].extend(['--start', SHORT_START])
+
+
+def check_split(kube, current, expected):
+    if 'TRAINING_SOURCE' not in expected:
+        if current.get('TRAINING_SOURCE'):
+            raise ValueError('Existing training history must not carry over')
+        return
+    config = read_object(kube, 'configmap', 'airflow-config')['data']
+    if config.get('ML_RETRAINING_OUTPUT_ROOT') != ROOT:
+        raise ValueError('Confirm the shared retraining output root first')
+    managed = set(expected) - {'REPLAY_RUN_ID', 'REPLAY_FIRST_CUTOFF_UTC', 'REPLAY_INTERVAL_HOURS'}
+    if any(current[k] != expected[k] for k in managed.intersection(current)):
+        raise ValueError('Existing export settings conflict with the new run')
+    if {'ML_EXPECTED_TRAINING_SOURCE', 'ML_EXPECTED_COLLECT_CONFIG'} & current.keys():
+        raise ValueError('Publisher pins belong to the DAG')
+
+
+RESERVED = ('base', 'current', 'nov-full-20261212', 'redis-consumer')
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('Duplicate backlog report field')
+    return result
+
+
+def replay_speed(run_id, report):
+    """Read only the reviewed, run-specific simultaneous-batch measurement."""
+    if report is None:
+        return '10'
+    record = json.loads(report, object_pairs_hook=unique_fields)
+    expected = {'run_id': run_id, 'check': 'simultaneous-batch-backlog', 'speed': 15}
+    if not isinstance(record, dict) or not expected.items() <= record.items():
+        raise ValueError('Unexpected backlog report scope')
+    if type(record.get('passed')) is not bool or set(record) != set(expected) | {'passed'}:
+        raise ValueError('Invalid backlog result')
+    return '15' if record['passed'] else '10'
+
+
+def pinned_report(options, report):
+    source = read_object(KUBE, 'configmap', options.run_id + '-run')
+    if source.get('immutable') is not True or source['data']['RUN_ID'] != options.run_id:
+        raise ValueError('Expected an immutable matching new run')
+    if source['data'].get(SPLIT) != ('1' if options.split_training else None):
+        raise ValueError('Split training mode differs from reviewed source')
+    pinned = source['data'].get(BACKLOG)
+    if report is not None and replay_speed(options.run_id, report) != replay_speed(options.run_id, pinned):
+        raise ValueError('Reviewed backlog result changed')
+    return pinned
+
+
+def validate_split_options(options):
+    if not options.split_training:
+        return
+    if not (options.output or options.sync_owner or options.start):
+        raise ValueError('Use --output to review split settings and plan')
+    if not options.new_run:
+        raise ValueError('Split training requires --new-run')
+    if not options.start_date or options.start_date > '2019-11-26':
+        raise ValueError('Cover the first split replay day in the policy')
+    split_settings(options.run_id)
+
+
+def select_new_run(options):
+    validate_split_options(options)
+    if not options.new_run:
+        if options.backlog_report:
+            raise ValueError('Backlog report requires --new-run')
+        return
+    if options.run_id in RESERVED:
+        raise ValueError('Reserved replay identity')
+    if not options.long_job or not options.start_date:
+        raise ValueError('New linking requires the November retraining rehearsal')
+    report = options.backlog_report.read_text(encoding='utf-8-sig') if options.backlog_report else None
+    if options.start or options.sync_owner is not None:
+        report = pinned_report(options, report)
+    speed = replay_speed(options.run_id, report)
+    if options.retraining_speed not in (None, speed):
+        raise ValueError('Explicit speed conflicts with the new run backlog check')
+    options.retraining_speed = speed
+    if options.end_date is None:
+        options.end_date = (retraining_end(speed).date() - timedelta(days=1)).isoformat()
+    return report
+
+
 def _review_job(options):
     job = long_job(options.long_job, options.run_id) if options.long_job else None
     if options.retraining_speed:
@@ -128,6 +242,8 @@ def _review_job(options):
                 or options.end_date != end_day.isoformat()):
             raise ValueError(f'Retraining requires --long-job and daily coverage from Nov 30 through {end_day}')
         configure_retraining(job, options.retraining_speed)
+        if options.split_training:
+            split_producer(job)
     return job
 
 
@@ -136,6 +252,7 @@ def launch(options):
     from infra.srcs.support.rustfs.fallback_read_policy import SID, extend_daily_policy, extend_policy
 
     run_id = options.run_id
+    report = select_new_run(options)
     job = _review_job(options)
     current = json.loads(options.policy.read_text(encoding='utf-8-sig'))
     if not isinstance(current, dict) or not current.get('Statement'):
@@ -150,7 +267,7 @@ def launch(options):
         revision = 1 if options.revision is None else options.revision
         candidate = extend_daily_policy(current, run_id, options.start_date, options.end_date, revision)
 
-    review_link(options, run_id)
+    review_link(options, run_id, report)
     if not options.start and options.sync_owner is None:
         _write_review(candidate, options.output)
         return
@@ -169,12 +286,19 @@ def launch(options):
            linked=options.new_run)
 
 
-def review_link(options, run_id):
-    if options.new_run and not options.retraining_speed:
-        raise ValueError('New linking requires the November retraining rehearsal')
+def review_link(options, run_id, report):
     if options.sync_owner is not None and (not options.new_run or not options.sync_owner.strip()):
         raise ValueError('Supply --new-run and the active lock owner')
     if options.new_run and options.output:
+        settings = dict(RUN_ID=run_id, DATA06_REPLAY_SPEED=options.retraining_speed)
+        if options.split_training:
+            settings.update(TEAM5_SPLIT_TRAINING='1', DATA06_REPLAY_START_UTC=SHORT_START)
+            _write_review(split_settings(run_id), Path(str(options.output) + '.airflow-settings.json'))
+            plan = dict(replay_run_id=run_id, start=SHORT_START, auto_plan=True)
+            _write_review(plan, Path(str(options.output) + '.plan.json'))
+        if report is not None:
+            settings[BACKLOG] = json.dumps(json.loads(report), sort_keys=True)
+        _write_review(settings, Path(str(options.output) + '.run-settings.json'))
         _write_review(consumer_patch(run_id), Path(str(options.output) + '.redis-patch.json'))
 
 
@@ -257,18 +381,25 @@ def valid_offsets(shared):
 def bindings(run_id, run, speed):
     """One explicit November rehearsal. Never infer an ID from the last completed clock."""
     if (not re.fullmatch('[a-z0-9][a-z0-9-]{0,48}[a-z0-9]|[a-z0-9]', run_id)
-            or run_id in ('base', 'current', 'nov-full-20261212', 'redis-consumer')
+            or run_id in RESERVED
             or run['RUN_ID'] != run_id or run['DATA06_REPLAY_SPEED'] != speed):
         raise ValueError('Unexpected new replay identity or speed')
-    retraining_end(speed)
+    if speed != replay_speed(run_id, run.get(BACKLOG)):
+        raise ValueError('Unverified replay speed')
     shared = {k: run[k] for k in RUN_KEYS}
     if not all(isinstance(v, str) and v.strip() for v in shared.values()):
         raise ValueError('Missing new consumer settings')
     if not re.fullmatch('[1-9][0-9]*', shared[RUN_KEYS[4]]) or not valid_offsets(shared):
         raise ValueError('Expected retention and starting offsets for the new replay')
+    from replay_policy import validate_replay_speed
+    validate_replay_speed(int(speed), int(shared[RUN_KEYS[4]]))
     training = dict(REPLAY_RUN_ID=run_id, REPLAY_FIRST_CUTOFF_UTC='2019-11-27T00:00:00Z',
                     REPLAY_INTERVAL_HOURS='6')
     import external_refs
+    if SPLIT in run:
+        if run[SPLIT] != '1' or run.get('DATA06_REPLAY_START_UTC') != SHORT_START:
+            raise ValueError('Unexpected split replay start')
+        training.update(split_settings(run_id))
     maps = {SHARED: shared, TRAINING: training}
     external_refs.run_settings(maps, run_id, dict(replay_run_id=run_id), shared_only=True)
     shared['TEAM5_REPLAY_LINK'] = run_id
@@ -334,6 +465,7 @@ def new_plan(kube, run_id, speed):
             raise ValueError('Existing or immutable replay configuration')
     if {'DATA06_REDIS_GROUP_ID', 'PYTHONHOME', 'PYTHONPATH'} & objects[SHARED]['data'].keys():
         raise ValueError('Unsafe shared Redis override')
+    check_split(kube, objects[TRAINING]['data'], values[TRAINING])
     check_airflow(kube, {**objects[TRAINING]['data'], **values[TRAINING]})
     return source, objects, values
 
@@ -361,7 +493,8 @@ def sync_new(kube, run_id, speed, owner):
         raise ValueError('Drain and stop the consumer under the approved transition first')
     # Atomic reservation prevents a second attempt from replacing an existing run.
     reservation = dict(apiVersion='v1', kind='ConfigMap', immutable=True,
-                       metadata=dict(name='replay-link-' + run_id), data=dict(RUN_ID=run_id))
+                       metadata=dict(name='replay-link-' + run_id),
+                       data=dict(RUN_ID=run_id, SOURCE_UID=source['metadata']['uid'], SPEED=speed))
     subprocess.run(kube + ['create', '-f', '-'], input=json.dumps(reservation).encode(), check=True)
     context = (kube, owner, run_id, source, current['metadata']['generation'])
     apply_link(context, objects, values)
@@ -407,12 +540,16 @@ def verify_link(kube, run_id, run, speed):
     if source.get('immutable') is not True or source['data'] != run:
         raise ValueError('New replay source changed')
     reservation = read_object(kube, 'configmap', 'replay-link-' + run_id)
-    if not reservation.get('immutable') or reservation['data'] != dict(RUN_ID=run_id):
+    expected = dict(RUN_ID=run_id, SOURCE_UID=source['metadata']['uid'], SPEED=speed)
+    if not reservation.get('immutable') or reservation['data'] != expected:
         raise ValueError('Missing new replay reservation')
     values = bindings(run_id, run, speed)
     for name, expected in values.items():
         verify_values(read_object(kube, 'configmap', name), expected)
-    check_airflow(kube, read_object(kube, 'configmap', TRAINING)['data'])
+    training = read_object(kube, 'configmap', TRAINING)
+    verify_values(training, values[TRAINING])
+    check_split(kube, training['data'], values[TRAINING])
+    check_airflow(kube, training['data'])
     consumer = read_object(kube, 'deployment', 'redis-consumer')
     pipeline = read_object(kube, 'configmap', 'pipeline-config')['data']
     brokers = external_refs.consumer_brokers(consumer, {'pipeline-config': pipeline})
@@ -441,7 +578,7 @@ def submit(run_id, job, retraining_speed=None, *, delta_root=None, linked=False)
         raise ValueError('Replay ConfigMap ID mismatch')
     if retraining_speed and run.get('DATA06_REPLAY_SPEED') != retraining_speed:
         raise ValueError('Replay ConfigMap speed mismatch')
-    if job and not linked and read(SHARED).get('TEAM5_REPLAY_LINK'):
+    if job and not linked and (SPLIT in run or BACKLOG in run or read(SHARED).get('TEAM5_REPLAY_LINK')):
         raise ValueError('Linked rehearsals require --new-run')
     if linked:
         verify_link(kube, run_id, run, retraining_speed)
@@ -467,6 +604,9 @@ def parse_args(argv):
     scope.add_argument('--version', action='append', help='Standalone publication version (repeatable)')
     parser.add_argument('--end-date', help='Last UTC day, inclusive')
     parser.add_argument('--revision', type=int)
+    parser.add_argument('--backlog-report', type=Path,
+                        help='Reviewed 15x simultaneous-batch result for a fresh rehearsal only')
+    parser.add_argument('--split-training', action='store_true', help='Use #529 history only for a fresh evaluation')
     parser.add_argument('--new-run', action='store_true', help='Link a fresh November rehearsal only')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--sync-owner', help='Prepare new ConfigMaps under an approved exclusive lock, without starting')

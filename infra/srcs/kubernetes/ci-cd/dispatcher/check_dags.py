@@ -182,12 +182,29 @@ def check_performance_worker(training, intake):
 
 
 def check_export_tasks(dags):
-    for collect in (False, True):
+    for collect, split in ((False, False), (True, False), (True, True)):
         with patch.dict(os.environ):
+            os.environ.pop("TRAINING_SOURCE", None)
+            if split:
+                os.environ["TRAINING_SOURCE"] = "/opt/airflow/shared/retraining/input/nov-full-20261212"
             os.environ.pop("ML_REPLAY_COLLECT_CONFIG", None)
             if collect:
                 os.environ["ML_REPLAY_COLLECT_CONFIG"] = "/opt/airflow/shared/retraining/plans/nov-replay.json"
             check_export_mode(dags, collect)
+
+
+def check_publisher(pod, config):
+    pinned = [v.value for v in pod.env if v.name == "ML_EXPECTED_COLLECT_CONFIG"]
+    assert pinned == [os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")]
+    source = os.environ.get("TRAINING_SOURCE", "")
+    env = {v.name: v.value for v in pod.env}
+    assert env["ML_EXPECTED_TRAINING_SOURCE"] == source
+    assert env.get("TRAINING_SOURCE", "") == source
+    if source:
+        assert any(m.mount_path == source and m.read_only and
+                   m.sub_path == "retraining/input/nov-full-20261212" for m in pod.volume_mounts)
+    assert not config.get("pod_template_file") and not pod.image
+    assert any(m.sub_path == "retraining" and m.read_only for m in pod.volume_mounts)
 
 
 def check_export_mode(dags, collect):
@@ -214,10 +231,7 @@ def check_export_mode(dags, collect):
             writable = {m.sub_path for m in pod.volume_mounts if m.name == "shared" and not m.read_only}
             assert writable == expected.get(task_id, set()), task_id
             if task_id == "export_retraining":
-                pinned = [v.value for v in pod.env if v.name == "ML_EXPECTED_COLLECT_CONFIG"]
-                assert pinned == [os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")]
-                assert not config.get("pod_template_file") and not pod.image
-                assert any(m.sub_path == "retraining" and m.read_only for m in pod.volume_mounts)
+                check_publisher(pod, config)
             if task_id == "close_day":
                 assert any(v.name == "ML_REQUIRE_CUTOFF_MANIFESTS" and v.value == "1" for v in pod.env)
 
@@ -225,7 +239,8 @@ def check_export_mode(dags, collect):
 def check_worker(training):
     import pyarrow, sklearn, deltalake
     from data06.collect_retraining import collect
-    if not callable(collect) or deltalake.__version__ != "1.7.0":
+    from data06.split_retraining import plan_training
+    if not callable(plan_training) or not callable(collect) or deltalake.__version__ != "1.7.0":
         raise ValueError("Missing monthly collector or Delta reader")
     from ml.retraining import conversion_worker, recommendation_worker
     from mlops import replay_clock, replay_training

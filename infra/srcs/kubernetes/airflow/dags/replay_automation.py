@@ -49,6 +49,11 @@ def export_run():
         expected = "/opt/airflow/shared/retraining/plans/" + os.environ.get("REPLAY_RUN_ID", "") + ".json"
         if flag != "1" or os.environ["ML_REPLAY_COLLECT_CONFIG"] != expected:
             raise ValueError("Invalid monthly collection plan")
+    source = os.environ.get("TRAINING_SOURCE")
+    if source and (not os.environ.get("ML_REPLAY_COLLECT_CONFIG")
+                   or source != "/opt/airflow/shared/retraining/input/nov-full-20261212"
+                   or os.environ.get("REPLAY_RUN_ID") == "nov-full-20261212"):
+        raise ValueError("Expected separate, read-only training history")
     if flag == "0":
         return None
     run = os.environ.get("REPLAY_RUN_ID", "")
@@ -69,6 +74,8 @@ def export_mounts(run):
              (catalog + "/policy.json", True), (catalog + "/policy.json.sha256", True)]
     if "ML_REPLAY_COLLECT_CONFIG" in os.environ:
         paths.append((f"retraining/input/{run}", False))
+        if os.environ.get("TRAINING_SOURCE"):
+            paths.append(("retraining/input/nov-full-20261212", True))
     return [k8s.V1VolumeMount(name="shared", mount_path=str(shared / path),
                               sub_path=path, read_only=locked) for path, locked in paths]
 
@@ -88,6 +95,15 @@ def task_mounts(root, run, publisher, writer):
     return mounts
 
 
+def publisher_env(base):
+    source = os.environ.get("TRAINING_SOURCE", "")
+    base.env.append(k8s.V1EnvVar(name="ML_EXPECTED_TRAINING_SOURCE", value=source))
+    if source:
+        base.env.append(k8s.V1EnvVar(name="TRAINING_SOURCE", value=source))
+    base.env.append(k8s.V1EnvVar(name="ML_EXPECTED_COLLECT_CONFIG",
+                                 value=os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")))
+
+
 def worker(*, daily=False, writer=False, publisher=False):
     volumes = []
     root = os.environ.get("ML_REPLAY_CATALOG_ROOT")
@@ -102,8 +118,7 @@ def worker(*, daily=False, writer=False, publisher=False):
             secret_key_ref=k8s.V1SecretKeySelector(name="frontend-env", key="REDIS_URL")))
     ])
     if publisher:
-        base.env.append(k8s.V1EnvVar(name="ML_EXPECTED_COLLECT_CONFIG",
-                                     value=os.environ.get("ML_REPLAY_COLLECT_CONFIG", "")))
+        publisher_env(base)
     if run:
         base.env.append(k8s.V1EnvVar(name="ML_REPLAY_AUTO_EXPORT", value="1"))
         if daily:

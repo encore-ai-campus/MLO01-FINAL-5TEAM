@@ -10,7 +10,7 @@ import re
 MATERIALS = 'ML_REPLAY_MATERIALS_PATH'
 CHECKSUM = 'ML_REPLAY_MATERIALS_SHA256'
 MARKER = 'ML_REPLAY_MATERIALS_SHA256_PATH'
-EXPORT_KEYS = ('ML_REPLAY_COLLECT_CONFIG', 'ML_REPLAY_AUTO_EXPORT', 'ML_REPLAY_CATALOG_ROOT', 'ML_REPLAY_DATA_PATH', 'ML_REPLAY_POLICY_PATH')
+EXPORT_KEYS = ('TRAINING_SOURCE', 'ML_REPLAY_COLLECT_CONFIG', 'ML_REPLAY_AUTO_EXPORT', 'ML_REPLAY_CATALOG_ROOT', 'ML_REPLAY_DATA_PATH', 'ML_REPLAY_POLICY_PATH')
 MATERIAL_KEYS = (MATERIALS, CHECKSUM, MARKER, *EXPORT_KEYS)
 SHARED = PurePosixPath('/opt/airflow/shared')
 TRAINING_ROOT = SHARED / 'retraining'
@@ -50,6 +50,12 @@ def material_root(data):
 
 
 def export_valid(data, run):
+    if {'ML_EXPECTED_TRAINING_SOURCE', 'ML_EXPECTED_COLLECT_CONFIG'} & data.keys():
+        return False
+    history = data.get('TRAINING_SOURCE')
+    if history and (history != str(TRAINING_ROOT / 'input/nov-full-20261212')
+                    or run == 'nov-full-20261212' or not data.get('ML_REPLAY_COLLECT_CONFIG')):
+        return False
     flag = data.get('ML_REPLAY_AUTO_EXPORT', '0')
     if 'ML_REPLAY_COLLECT_CONFIG' in data:
         plan = f'/opt/airflow/shared/retraining/plans/{run}.json'
