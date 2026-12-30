@@ -6,8 +6,10 @@ import unittest
 
 from data06.collect_retraining import collect, START, line
 from data06.prepare_retraining import MONTH_END, prepare
-from data06.export_retraining import digest
+from data06.export_retraining import digest, eligible_split
 from ml.retraining.replay_handoff import _TIMES
+from ml.retraining.scheduled_replay import windows
+from ml.retraining.steps import utc
 import test_retraining_sources as fixtures
 
 
@@ -129,7 +131,15 @@ class Collector(unittest.TestCase):
         self.assertEqual(target, self.gather())
         receipt = json.loads((target / "collection.json").read_bytes())
         self.assertEqual(receipt["requests"][_TIMES[-1]]["evaluation_with_purchase"], 1)
-        self.assertEqual(receipt["requests"][_TIMES[0]]["evaluation_with_purchase"], 0)
+        read = utc(self.requests[-1]["read_at_utc"])
+        final = utc(self.sessions[-1]["confirmed_at_utc"])
+        for cutoff in _TIMES:
+            start, end = map(utc, windows(cutoff)["rec_model"])
+            self.assertEqual(
+                receipt["requests"][cutoff]["evaluation_with_purchase"],
+                int(start <= read <= final < end),
+                cutoff,
+            )
         prepare(
             self.out,
             self.root / "prepared",
@@ -343,6 +353,13 @@ class Collector(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gather()
         self.assertFalse((self.out / self.run).exists())
+
+    def test_final_at_evaluation_end_is_excluded(self):
+        for cutoff in _TIMES:
+            start, end = windows(cutoff)["rec_model"]
+            row = dict(read_at_utc=start, truth_final_at_utc=end)
+            bounds = {"evaluation": (utc(start), utc(end))}
+            self.assertIsNone(eligible_split(row, bounds))
 
     def test_missing_requests(self):
         Path(self.plan["responses"]).write_text("", encoding="utf8")
