@@ -157,6 +157,19 @@ class TriggerTraining(TriggerDagRunOperator):
         return super().execute(context)
 
 
+def monthly_export_task():
+    @task(executor_config=worker(publisher=True), retries=0, do_xcom_push=False)
+    def export_retraining():
+        check_image_release()
+        from mlops.replay_export import publish_month
+
+        with replay_services() as (client, schedule, _):
+            if not publish_month(client, schedule.run):
+                raise AirflowSkipException("Month-end close or resume still pending")
+
+    return export_retraining()
+
+
 with DAG(
     dag_id="replay_automation", schedule="* * * * *", catchup=False,
     max_active_runs=1, is_paused_upon_creation=True,
@@ -202,15 +215,6 @@ with DAG(
 
         upstream = daily
         if export_run():
-            @task(executor_config=worker(publisher=True), retries=0, do_xcom_push=False)
-            def export_retraining():
-                check_image_release()
-                from mlops.replay_export import publish_month
-
-                with replay_services() as (client, schedule, _):
-                    if not publish_month(client, schedule.run):
-                        raise AirflowSkipException("Month-end close or resume still pending")
-
-            upstream = export_retraining()
+            upstream = monthly_export_task()
             daily >> upstream
         upstream >> refresh_materials() >> trigger

@@ -43,23 +43,27 @@ def pods(doc):
         yield doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
 
 
+def env_references(container, field, kind):
+    for env in container.get("env", []):
+        ref = env.get("valueFrom", {}).get(field + "KeyRef")
+        if ref is not None:
+            if kind == "secret" and ref["name"] == TOSS_SECRET_RESOURCE_NAME:
+                require(container.get("name") == "django" and env["name"] in TOSS_KEYS
+                        and env["name"] == ref["key"], "unexpected payment key binding")
+            yield kind, ref["name"], {ref["key"]}, ref.get("optional", False)
+    for env in container.get("envFrom", []):
+        ref = env.get(field + "Ref")
+        if ref is not None:
+            yield kind, ref["name"], set(), ref.get("optional", False)
+
+
 def references(pod):
     containers = pod["containers"] + pod.get("initContainers", [])
     for pull in pod.get("imagePullSecrets", []):
         yield "secret", pull["name"], {".dockerconfigjson"}, False
     for container in containers:
         for field, kind in (("configMap", "configmap"), ("secret", "secret")):
-            for env in container.get("env", []):
-                ref = env.get("valueFrom", {}).get(field + "KeyRef")
-                if ref is not None:
-                    if kind == "secret" and ref["name"] == TOSS_SECRET_RESOURCE_NAME:
-                        require(container.get("name") == "django" and env["name"] in TOSS_KEYS
-                                and env["name"] == ref["key"], "unexpected payment key binding")
-                    yield kind, ref["name"], {ref["key"]}, ref.get("optional", False)
-            for env in container.get("envFrom", []):
-                ref = env.get(field + "Ref")
-                if ref is not None:
-                    yield kind, ref["name"], set(), ref.get("optional", False)
+            yield from env_references(container, field, kind)
     for volume in pod.get("volumes", []):
         paths = {m["subPath"] for c in containers for m in c.get("volumeMounts", [])
                  if m["name"] == volume["name"] and m.get("subPath")}
@@ -156,6 +160,13 @@ def payment_mode(rendered):
     return None
 
 
+def app_references(rendered, effective_jobs):
+    for app, docs in rendered.items():
+        for doc in docs:
+            for pod in effective_pods(doc, effective_jobs and app == "day-close"):
+                yield from ((app, ref) for ref in references(pod))
+
+
 def requirements(rendered, rules, *, effective_jobs=False):
     check_templates(rendered)
     payment = payment_mode(rendered)
@@ -174,29 +185,27 @@ def requirements(rendered, rules, *, effective_jobs=False):
                 require(owners.get(logical) == app and name not in managed, "invalid ConfigMap owner")
                 managed[name] = set(doc.get("data", {})) | set(doc.get("binaryData", {}))
     needed = runtime_code.bindings(rendered, rules)
-    for app, docs in rendered.items():
-        for doc in docs:
-            for pod in effective_pods(doc, effective_jobs and app == "day-close"):
-                for kind, name, keys, optional in references(pod):
-                    require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)
-                            and all(re.fullmatch("[a-zA-Z0-9_.-]+", k) for k in keys), "invalid reference")
-                    if kind == "secret" and name == TOSS_SECRET_RESOURCE_NAME:
-                        require(app == "frontend" and payment is not None and keys and optional,
-                                "unexpected payment Secret consumer")
-                        if payment == "0":
-                            continue
-                        optional = False
-                    if kind == "secret":
-                        require(name in secrets and keys <= set(secrets[name]), "unknown Secret or Secret key")
-                        keys = keys or set(secrets[name])
-                    elif name in managed:
-                        require(keys <= managed[name], "missing managed ConfigMap key: " + name)
-                        continue
-                    elif name in owners:
-                        require(owners[name] not in rendered, "missing managed ConfigMap: " + name)
-                    else:
-                        require(name in external, "unregistered ConfigMap: " + name)
-                    needed.setdefault((kind, name, optional), set()).update(keys)
+    for app, ref in app_references(rendered, effective_jobs):
+        kind, name, keys, optional = ref
+        require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)
+                and all(re.fullmatch("[a-zA-Z0-9_.-]+", k) for k in keys), "invalid reference")
+        if kind == "secret" and name == TOSS_SECRET_RESOURCE_NAME:
+            require(app == "frontend" and payment is not None and keys and optional,
+                    "unexpected payment Secret consumer")
+            if payment == "0":
+                continue
+            optional = False
+        if kind == "secret":
+            require(name in secrets and keys <= set(secrets[name]), "unknown Secret or Secret key")
+            keys = keys or set(secrets[name])
+        elif name in managed:
+            require(keys <= managed[name], "missing managed ConfigMap key: " + name)
+            continue
+        elif name in owners:
+            require(owners[name] not in rendered, "missing managed ConfigMap: " + name)
+        else:
+            require(name in external, "unregistered ConfigMap: " + name)
+        needed.setdefault((kind, name, optional), set()).update(keys)
     return needed
 
 

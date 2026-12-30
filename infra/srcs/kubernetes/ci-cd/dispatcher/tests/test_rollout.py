@@ -441,13 +441,16 @@ class Release(unittest.TestCase):
         for name in ('frontend', 'cart-worker'):
             for refs, result, valid in (({}, 'legacy-verified', True), ({name: 'new'}, 'legacy-verified', False),
                                         ({name: 'new'}, 'verified', True), ({}, None, False)):
-                facts = [{'payment_schema': result}]
-                with patch.object(cd, 'inspect_deploy', return_value=({}, facts, {})), patch.object(cd, 'audit'):
-                    if valid:
-                        cd.inspect_app(name, refs)
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, 'payment schema'):
-                            cd.inspect_app(name, refs)
+                self.check_payment_proof(name, refs, result, valid)
+
+    def check_payment_proof(self, name, refs, result, valid):
+        facts = [{'payment_schema': result}]
+        with patch.object(cd, 'inspect_deploy', return_value=({}, facts, {})), patch.object(cd, 'audit'):
+            if valid:
+                cd.inspect_app(name, refs)
+            else:
+                with self.assertRaisesRegex(RuntimeError, 'payment schema'):
+                    cd.inspect_app(name, refs)
 
     def test_payment_before_first_web_rollout(self):
         from unittest.mock import MagicMock

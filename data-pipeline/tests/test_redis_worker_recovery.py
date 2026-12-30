@@ -20,6 +20,18 @@ def isolated_worker_metrics():
         yield
 
 
+def readiness_observer(waiting):
+    from redis_recovery_ready import is_ready
+
+    def observe_ready(*args, **kwargs):
+        ready = is_ready(*args, **kwargs)
+        if not ready:
+            waiting.set()
+        return ready
+
+    return observe_ready
+
+
 @unittest.skipUnless(os.getenv('DATA09_TEST_REDIS_URL') and sys.platform!='win32',
                      'Dedicated Redis and the Linux Kafka sink runtime required')
 class WorkerRecoveryTests(unittest.TestCase):
@@ -37,7 +49,7 @@ class WorkerRecoveryTests(unittest.TestCase):
         import redis_kafka as sink
         from redis.exceptions import ConnectionError
         from redis_connection import connect_redis
-        from redis_recovery_ready import is_ready, verify_and_publish
+        from redis_recovery_ready import verify_and_publish
         from user_state_storage import load_user_state
         client=connect_redis(os.environ['DATA09_TEST_REDIS_URL'],db=0)
         self.addCleanup(client.close);client.flushdb()
@@ -77,14 +89,8 @@ class WorkerRecoveryTests(unittest.TestCase):
         if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
         waiting = Event()
 
-        def observe_ready(*args, **kwargs):
-            ready = is_ready(*args, **kwargs)
-            if not ready:
-                waiting.set()
-            return ready
-
         # Wait until the actual Redis readiness gate has blocked the consumed batch.
-        with isolated_worker_metrics(), patch('redis_recovery_ready.is_ready', new=observe_ready), \
+        with isolated_worker_metrics(), patch('redis_recovery_ready.is_ready', new=readiness_observer(waiting)), \
                 patch.object(sink, failure_point or 'apply_redis_pipeline', side_effect=flaky):
             thread=Thread(target=target,daemon=True);thread.start()
             self.wait_for_pending_batch(thread, waiting.is_set, errors)
