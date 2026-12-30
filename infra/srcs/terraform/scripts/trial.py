@@ -18,6 +18,7 @@ from scripts.local_state import (
     state_version,
 )
 from scripts.pgbackrest import repository
+from scripts.power import check_config, check_reuse
 from scripts.sizes import cloud_types, select_size
 
 
@@ -35,6 +36,26 @@ def run_stack(action, mode, *extra, capture=False):
         stdout=subprocess.PIPE if capture else None,
     )
     return result.stdout
+
+
+def teardown_steps(mode, owned, deployed):
+    """Include only this trial's resources that other workloads no longer need."""
+    steps = [mode] if mode in owned else []
+    if "bastion" in owned:
+        other = "hybrid" if mode == "cloud" else "cloud"
+        if deployed(other):
+            print("KEEP shared bastion (EC2/EBS/public IPv4):", other)
+        else:
+            steps.append("bastion")
+    if "network" in owned:
+        users = [
+            s for s in ("cloud", "hybrid", "bastion") if s not in steps and deployed(s)
+        ]
+        if users:
+            print("KEEP shared network (NAT/EIP charges):", *users)
+        else:
+            steps.append("network")
+    return steps
 
 
 class Trial:
@@ -307,7 +328,33 @@ class Trial:
             ip = ipaddress.IPv4Network(cidr).network_address
             require(ip.is_global and not ip.is_multicast, "Invalid admin address")
 
+    def check_power(self, skip_jump):
+        existing = {key: self.outputs[key] for key in self.current}
+        try:
+            power = check_config(self.cfg.get("TF_VAR_hybrid_power"), self.account)
+            check_reuse(self.mode, power, existing, skip_jump)
+        except ValueError as error:
+            raise SystemExit(f"Hybrid power settings: {error}") from None
+        if power.get("dedicated_bastion") and self.inspect("cloud")[0]:
+            raise SystemExit("Cloud is active. Keep the bastion shared.")
+        allocation = self.cfg.get("TF_VAR_bastion_eip_allocation_id")
+        if "network" not in self.current:
+            print("Network uses 2 billed EIPs (NAT and bastion), even with --no-bastion.")
+        elif allocation:
+            network = existing["network"].get("network", {})
+            require(
+                network.get("bastion_eip", {}).get("allocation_id") == allocation,
+                "Existing network uses a different bastion EIP. up does not change it.",
+            )
+        if self.mode == "hybrid" and power:
+            print("Hybrid EC2 power guard (minutes):", power["max_minutes"])
+            print(
+                "Airflow controls dedicated bastion:",
+                power.get("dedicated_bastion", False),
+            )
+
     def up(self, preview, skip_jump, identity=False):
+        self.check_power(skip_jump)
         missing = self._missing_stacks(skip_jump)
         if preview:
             if self.mode == "cloud":
@@ -327,7 +374,6 @@ class Trial:
             print("Review manifests and verify current cluster JWKS and STS with #432.")
 
     def _teardown_targets(self):
-        steps = []
         if self.mode == "cloud":
             print(
                 "KEEP persistent pgBackRest S3 bucket and backups; remove the profile with Cloud."
@@ -335,25 +381,9 @@ class Trial:
             print(
                 "KEEP persistent OIDC CloudFront, OAC, IAM Provider, policies and roles. Retire old JWKS via #432."
             )
-        if self.mode in self.owned:
-            steps.append(self.mode)
-        if "bastion" in self.owned:
-            other = "hybrid" if self.mode == "cloud" else "cloud"
-            if self.inspect(other)[0]:
-                print("KEEP shared bastion (EC2/EBS/public IPv4):", other)
-            else:
-                steps.append("bastion")
-        if "network" in self.owned:
-            users = [
-                s
-                for s in ("cloud", "hybrid", "bastion")
-                if s not in steps and self.inspect(s)[0]
-            ]
-            if users:
-                print("KEEP shared network (NAT/EIP charges):", *users)
-            else:
-                steps.append("network")
-        return steps
+        return teardown_steps(
+            self.mode, self.owned, lambda stack: self.inspect(stack)[0]
+        )
 
     def down(self, preview):
         steps = self._teardown_targets()
@@ -363,8 +393,11 @@ class Trial:
             "KEEP local state and unowned stacks. Remaining stacks may incur charges:",
             sorted(set(self.current) - set(steps)),
         )
-        print("Review EC2 root disks and backups before teardown.")
+        print("KEEP EC2 root disks. Retained EBS incurs charges.")
         if self.mode == "cloud":
+            print(
+                "KEEP CSI EBS. Run bash infra.sh record-ebs before stopping monitoring pods. Do not delete PVCs."
+            )
             print(
                 "Review PVCs and #432 JWKS retirement. S3 versions and CloudFront may incur charges."
             )

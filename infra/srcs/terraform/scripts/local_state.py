@@ -70,6 +70,23 @@ def active(stack):
     )
 
 
+def managed(stack, resource_type):
+    return [
+        instance["attributes"]
+        for item in _read(stack)[1]
+        if item["mode"] == "managed" and item.get("type") == resource_type
+        for instance in item["instances"]
+    ]
+
+
+def remember_disks(stack):
+    nodes = managed(stack, "aws_instance")
+    if nodes:
+        from scripts.ebs import remember
+
+        remember(stack, nodes)
+
+
 def read_trial(path):
     safe(path.parent)
     safe(path)
@@ -149,7 +166,11 @@ def ensure_account(account, create=False):
         if marker.read_text(encoding="ascii").strip() != account:
             raise SystemExit("Local Terraform state belongs to a different AWS account")
         return
-    if any(ROOT.rglob("*.tfstate*")) or any((ROOT / "trials").glob("*.json")):
+    if (
+        any(ROOT.rglob("*.tfstate*"))
+        or any((ROOT / "trials").glob("*.json"))
+        or safe(ROOT / "retained-ebs.json").exists()
+    ):
         raise SystemExit(
             "Missing local account marker. Restore the matching states/ directory."
         )
@@ -171,11 +192,15 @@ def main():
     parser.add_argument("stack", choices=STACKS)
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--guard", nargs="+", choices=STACKS, default=[])
-    bastion = parser.add_mutually_exclusive_group()
-    bastion.add_argument("--check-bastion-destroy", action="store_true")
-    bastion.add_argument("--release-bastion")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--retain-ebs", action="store_true")
+    operation.add_argument("--check-bastion-destroy", action="store_true")
+    operation.add_argument("--release-bastion")
     args = parser.parse_args()
     ensure_account(args.account, create=args.create)
+    if args.retain_ebs:
+        remember_disks(args.stack)
+        return
     if args.check_bastion_destroy or args.release_bastion is not None:
         if args.stack != "bastion" or args.create or args.guard:
             parser.error("Bastion ownership checks require the bastion stack alone")

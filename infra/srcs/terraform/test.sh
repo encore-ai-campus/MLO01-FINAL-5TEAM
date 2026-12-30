@@ -5,7 +5,7 @@ mkdir -p .cache
 tmp=$(mktemp -d .cache/test.XXXXXX)
 tmp=$(cd "$tmp" && pwd)
 cleanup() {
-  rm -f "$tmp/scripts/pgbackrest.py" "$tmp/states/storage/terraform.tfstate" "$tmp/environments/storage/pgbackrest.json"
+  rm -f "$tmp/scripts/power.py" "$tmp/scripts/pgbackrest.py" "$tmp/states/storage/terraform.tfstate" "$tmp/environments/storage/pgbackrest.json"
   rmdir "$tmp/environments/storage" "$tmp/environments"
   rm -f "$tmp/infra.sh" "$tmp/aws" "$tmp/terraform" "$tmp/log" "$tmp/scripts/verify_oidc.py" "$tmp/scripts/local_state.py"
   rm -f "$tmp/states/account_id" "$tmp/states/cloud/.terraform.tfstate.lock.info" "$tmp/states/"{cloud,identity}/terraform.tfstate
@@ -46,7 +46,7 @@ chmod +x "$tmp/terraform" "$tmp/aws"
 # No installed Terraform or real backend in the fixture directory.
 cp infra.sh "$tmp/infra.sh"
 mkdir "$tmp/scripts"
-cp scripts/local_state.py "$tmp/scripts/"
+cp scripts/local_state.py scripts/power.py "$tmp/scripts/"
 cp scripts/pgbackrest.py "$tmp/scripts/"
 mkdir -p "$tmp/environments/storage"
 cp environments/storage/pgbackrest.json "$tmp/environments/storage/"
