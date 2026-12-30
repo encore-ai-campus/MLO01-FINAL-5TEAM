@@ -832,14 +832,29 @@ GitOps에서 하나의 `data06` 게시 결과를 아래 범위에만 기록한�
 CD는 읽기 전용 CI 성공 기록의 커밋·이미지·digest·빌드 번호와 전체 scope를 확인한 뒤 승인 범위를 좁힌다.
 scope가 없는 이전 data06 후보는 현재 CI에서 재생성해야 한다. 부분 성공 시 검증된 서비스의 CD 기록만 갱신한다.
 
-판정기 최초 인계 전에는 복제본 0을 유지한다. `argocd/live_guard.py window.json`으로 읽기 전용 검사용 인자를 확인한다.
+판정기 최초 인계 전에는 복제본 0을 유지한다. 인계 검사와 Jenkins CI·CD에는 실제 판정기 RUN_ID를
+`CD_LIVE_DECISION_RUN_ID`로 지정한다. 재생용 `CD_STREAM_RUN_ID`를 대신 사용하지 않는다.
+판정기 ID가 없으면 최초 인계와 활성 상태 검사를 차단한다. 재생 ID만 바뀌면 판정기 승인 해시는 유지한다.
+대기 중인 CD 후보는 기존 설정 변경 보호에 따라 다시 검토한다.
+
+`argocd/live_guard.py window.json`으로 읽기 전용 검사용 인자를 확인한다.
 실제 인계 전에는 같은 명령에 `--staged staged.yaml --verified-log check.log`를 추가해 대기 이미지와 동결 위치를 대조한다.
 인계 검증과 최초 기동 절차는 GitOps의 apps/live-decision/README.md를 따른다.
 
+Kafka 소유자 주소는 단일 Ready 판정기 파드의 `status.podIP` 또는 주소 변환 시 같은 파드의
+`status.hostIP`와 대조한다. 파드 IP가 누락되거나 다른 노드 주소가 보고되면 차단한다.
+호스트 주소만으로 같은 노드의 다른 프로세스를 구별할 수 없으므로 단일 그룹 멤버와 저널 파티션,
+파드 UID 및 이미지 검사를 유지한다.
+
+최초 인계 로그는 동결한 Spark 위치와 정확히 일치해야 한다. 이후 활성화 검사에서 처리 위치가
+전진했다면 파티션 집합과 위치 합계, 보존 하한 및 최신 끝 위치를 확인한다. 한 파티션이라도
+인계 위치보다 뒤처지거나 인계 위치가 보존 범위를 벗어나면 중단한다. 배포와 복구 전후의
+저널 비교는 계속 동일한 위치를 요구한다.
+
 최초 기동 후 `gitops_cutover.py enable` 계획이 승인 대상 리비전, 단일 파드, 기존 Spark 종료, Kafka 증빙을 확인하면
-표준 오류에 CI_LIVE_ACTIVATION_SHA256을 출력한다. 검토 후 Jenkins CI의 보호된 설정에서만 CD_STREAM_RUN_ID와 함께 지정한다.
+표준 오류에 CI_LIVE_ACTIVATION_SHA256을 출력한다. 검토 후 Jenkins CI의 보호된 설정에서만 CD_LIVE_DECISION_RUN_ID와 함께 지정한다.
 해시는 실행 ID와 렌더링한 배포 구성을 묶는다. 이미지 버전은 기존 digest 검사와 CD 승인 절차로 별도 검증한다.
-실행 ID나 배포 구조가 달라지면 재검토한다. 이전 판정기로 복귀할 때는 승인값도 제거한다.
+판정기 실행 ID나 배포 구조가 달라지면 재검토한다. 이전 판정기로 복귀할 때는 승인값도 제거한다.
 검사 명령 자체는 배포, 승인값 등록, Argo CD 설정 변경을 수행하지 않는다.
 
 기존 GitOps 14개 앱 구성도 검사할 수 있다. 판정기를 전환할 때는 소유권 목록과 apps/live-decision의

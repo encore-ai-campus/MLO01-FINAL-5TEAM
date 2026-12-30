@@ -43,6 +43,8 @@ def settings():
         values['cutover_targets'] = sorted(allowed_targets())
         if pin := deployment_policy.backend_revision():
             values['backend_revision'] = pin
+        if 'CD_LIVE_DECISION_RUN_ID' in os.environ:
+            values['CD_LIVE_DECISION_RUN_ID'] = os.environ['CD_LIVE_DECISION_RUN_ID']
         if 'CD_REDIS_LEGACY_SHA256' in os.environ:
             values['CD_REDIS_LEGACY_SHA256'] = os.environ['CD_REDIS_LEGACY_SHA256']
         if 'CD_JOB_EVIDENCE' in os.environ:
