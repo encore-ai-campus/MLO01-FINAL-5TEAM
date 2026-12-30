@@ -234,6 +234,21 @@ def purchase_eval(store, script, args, deadline):
         return store.eval(script, *args)
 
 
+def connect_before_send(store, key, owner, deadline):
+    try:
+        producer = behavior_producer()
+        remaining_seconds(deadline)
+        return producer
+    except (KafkaError, ScreenUnavailable):
+        # send() has not yet been called. Never release an ambiguous in-flight send.
+        store.eval("""
+            if redis.call('HGET', KEYS[1], 'owner') == ARGV[1] then
+                redis.call('HDEL', KEYS[1], 'owner', 'lease_until')
+            end
+        """, 1, key, owner)
+        raise
+
+
 def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
     # Keep the original namespace so a queued view and a new action cannot reuse an ID.
     key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
@@ -278,8 +293,7 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
         # 경합 중 먼저 고정된 본문과 수신 확인을 같은 검증 순서로 다시 읽는다.
         wire, ack = pinned, result
     _stage("kafka_connect")
-    producer = behavior_producer()
-    remaining_seconds(deadline)
+    producer = connect_before_send(store, key, owner, deadline)
     _stage("kafka_send")
     delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
     # HTTP가 먼저 종료돼도 이미 전송한 레코드의 실제 ACK는 저장할 수 있다.
@@ -301,6 +315,10 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
 def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadline):
     try:
         if kind == "purchase":
+            from .payments import start_if_enabled
+            pending = start_if_enabled(payload, guest, clock, user_id, topic)
+            if pending is not None:
+                return pending
             from .purchase import publish_purchase
             _stage("purchase")
             return publish_purchase(payload, user_id, guest, clock, topic, store, deadline)

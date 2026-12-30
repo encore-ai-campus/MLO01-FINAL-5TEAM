@@ -24,7 +24,7 @@
 </head>
 <body class="store-page{% if screen == 'home' %} picks-home{% endif %}" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-default-category-icon="{{ default_category_icon }}"
-      data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-purchase-url="{% url 'screen-purchase' %}"
+      data-view-url="{% url 'screen-view' %}" data-cart-behavior-url="{% url 'screen-cart' %}" data-toss-enabled="{{ toss_enabled|yesno:'1,0' }}" data-purchase-url="{% url 'screen-purchase' %}"
       {% if not analysis_disabled %}data-impression-url="{% url 'screen-impression' %}" data-click-url="{% url 'screen-click' %}"{% endif %}
       data-analysis-disabled="{{ analysis_disabled|yesno:'true,false' }}"
       data-historical-catalog="{{ historical_catalog|yesno:'true,false' }}" data-catalog-path="{% url 'store-catalog' %}" data-catalog-at="{{ catalog_at }}" data-context="{{ recommendation_context }}"

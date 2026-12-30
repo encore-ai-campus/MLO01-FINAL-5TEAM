@@ -3,7 +3,7 @@ from django.urls import path
 from django.views.generic import RedirectView
 from django.views.static import serve
 
-from store import accounts, storefront, views
+from store import accounts, payments, storefront, views
 from store.recommendations import recommendations
 from store.screen_events import record_behavior
 from store.screen_feedback import record_feedback
@@ -11,6 +11,10 @@ from store.screen_reflection import coupon, reflection
 
 
 urlpatterns = [
+    path("store/payment/<uuid:checkout_id>/", payments.window, name="pay-window"),
+    path("store/payment/<uuid:checkout_id>/return/", payments.returned, name="pay-return"),
+    path("store/payment/<uuid:checkout_id>/finish/", payments.finish, name="pay-finish"),
+    path("store/payment/<uuid:checkout_id>/fail/", payments.failed, name="pay-fail"),
     path("store/login/", accounts.login, name="store-login"),
     path("store/logout/", accounts.logout, name="store-logout"),
     path("store/home/", storefront.home, name="store-home"),
