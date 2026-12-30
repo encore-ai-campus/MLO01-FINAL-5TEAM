@@ -254,14 +254,20 @@ def restore(cd, app, revision, obj, **options):
     cd.audit(app, 'configmap-restored', configmap=name, revision=revision, sha256=expected[1])
 
 
-def preflight(cd, folder, plan, *, authorize=None):
+def preflight(cd, folder, plan, *, authorize=None, only=None):
     if not all(os.getenv(k) == 'true' for k in ('CD_APPLY_ENABLED', 'CD_DISCORD_APPROVAL_ENABLED')):
         return
     selected, _ = deployment_policy.targets(plan)
     gitops = authorize is not None
     if gitops != (os.getenv('CD_GITOPS_ENABLED') == 'true'):
         raise RuntimeError('ConfigMap recovery mode mismatch')
-    for app in sorted(selected.keys() & GENERATORS.keys()):
+    # Always reverify the original Discord plan. Restrict recovery to ready services.
+    scope = selected.keys()
+    if only is not None:
+        if not gitops or not only <= scope:
+            raise RuntimeError('invalid ConfigMap recovery scope')
+        scope = only
+    for app in sorted(scope & GENERATORS.keys()):
         if gitops and app == 'redis-consumer':
             continue  # GitOps treats the Redis scripts as external runtime mounts.
         token = RESTRICTED.set(app in WEB)

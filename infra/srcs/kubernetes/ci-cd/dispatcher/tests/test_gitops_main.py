@@ -252,6 +252,40 @@ class GitOpsMain(unittest.TestCase):
                 main.prepare(client, self.folder, self.plan, 'fake')
             git.assert_not_called()
 
+    def test_partial_prepare_keeps_original_approval_for_recovery(self):
+        base = 'b' * 40
+        ready = {'backend': dict(action='sync', images={'backend': 'api'})}
+        plan = dict(self.plan, gitops_revision=base,
+                    applications=dict(ready, frontend=dict(action='sync', images={'frontend': 'web'})))
+        candidate = dict(manifests=[], gitops_revision=base)
+        with patch.dict(os.environ, CD_MANAGE_PENDING='true'), patch.object(main, 'authorize') as auth, \
+                patch.object(main.pending_cd, 'read', return_value=candidate), \
+                patch.object(main, 'git', return_value=base), patch.object(main, 'commit', return_value=base), \
+                patch.object(main, 'select_ready', return_value=ready), \
+                patch.object(main.configmap_recovery, 'preflight') as maps, \
+                patch.object(main.policy_checks, 'enforce', return_value='BLOCK') as enforce:
+            with self.assertRaisesRegex(RuntimeError, 'policy did not allow'):
+                main.prepare(Mock(), self.folder, plan, 'fake')
+            self.assertEqual(maps.call_args.args[2], plan)
+            self.assertEqual(maps.call_args.kwargs['only'], {'backend'})
+            maps.call_args.kwargs['authorize']()
+            auth.assert_called_with(plan)
+            self.assertEqual(enforce.call_args.args[1]['applications'], ready)
+
+    def test_partial_scope_rejects_changed_content_or_extra_services(self):
+        apps = {'backend': {'images': {'backend': 'approved'}}}
+        original = dict(commit=SHA, applications=dict(apps, frontend={}), gitops_revision='b'*40)
+        plan = dict(original, applications=apps)
+        main.require_scope(original, plan, apps)
+        for change in (dict(commit='c'*40), dict(gitops_revision='d'*40),
+                       dict(applications={'backend': {'images': {'backend': 'changed'}}}),
+                       dict(applications=dict(apps, other={}))):
+            altered = dict(plan, **change)
+            with self.assertRaisesRegex(RuntimeError, 'unapproved service change'):
+                main.require_scope(original, altered, altered['applications'])
+        with self.assertRaisesRegex(RuntimeError, 'unapproved service change'):
+            main.require_scope(original, plan, original['applications'])
+
     def test_recovery_requires_every_selected_application(self):
         policy = main.deployment_policy
         self.enterContext(patch.object(policy, 'CUTOVER_APPS', policy.CUTOVER_APPS | {'airflow', 'mlflow'}))

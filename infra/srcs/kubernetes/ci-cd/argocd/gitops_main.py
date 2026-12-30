@@ -329,6 +329,14 @@ def select_ready(cd, plan, apps):
     return ready
 
 
+def require_scope(original, plan, apps):
+    """Only removal of whole applications is allowed after approval."""
+    allowed = original['applications']
+    require(plan['applications'] == apps and dict(plan, applications=allowed) == original
+            and all(app in allowed and item == allowed[app] for app, item in apps.items()),
+            'unapproved service change')
+
+
 def prepare(cd, folder, plan, token):
     authorize(plan)
     selected, _ = deployment_policy.targets(plan)
@@ -356,15 +364,21 @@ def prepare(cd, folder, plan, token):
     approved = plan
     if len(apps) > 1 and os.getenv('CD_MANAGE_PENDING') == 'true':
         apps = select_ready(cd, approved, apps)
-        plan = dict(approved, applications=apps)
     else:
         for app in apps:
             check_app(cd, app, base)
+    plan = dict(approved, applications=apps)
     # Stage only in the disposable clone. No new main revision means no rollback.
     revision = commit(repo, apps, plan['commit'])
     if revision != base:
         cd.check_recovery(approved, apps, base)
-    configmap_recovery.preflight(cd, folder, plan, authorize=lambda: authorize(approved))
+
+    def authorize_scope():
+        authorize(approved)
+        require_scope(approved, plan, apps)
+
+    require_scope(approved, plan, apps)
+    configmap_recovery.preflight(cd, folder, approved, authorize=authorize_scope, only=frozenset(apps))
     require(policy_checks.enforce(cd, plan) == 'ALLOW', 'policy did not allow promotion')
     cd.audit('batch', 'gitops-plan', base=base, target=revision, source=plan['commit'])
     pending_cd.success.require_mount()
@@ -636,9 +650,7 @@ def promote(cd, context, *, config_guard=None, approved=None):
     else:
         original = approved if approved is not None else plan
         authorize(original)
-        require(dict(plan, applications=original['applications']) == original
-                and all(item == original['applications'][app] for app, item in apps.items()),
-                'unapproved service change')
+        require_scope(original, plan, apps)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     if head.split() != [base, 'refs/heads/main']:
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
