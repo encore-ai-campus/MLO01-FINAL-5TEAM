@@ -26,13 +26,11 @@ ROLES = {
 def validate_container_image(name, container, image, gitops):
     role = 'api' if (name, container) == ('redis-consumer', 'provide-prometheus-client') else ROLES[name]
     prefix = re.escape(REGISTRY + ':' + role) + r'-(?:sha-[0-9a-f]{7}|v[0-9]+)'
-    if gitops and name == 'live-decision':
-        prefix = re.escape(REGISTRY + ':data06-sha-') + r'[0-9a-f]{7}'
-    elif gitops and name == 'spark-decision':
+    if gitops and name == 'spark-decision':
         if image == 'seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8':
             return
         prefix = re.escape(REGISTRY + ':spark-decision-sha-') + r'[0-9a-f]{7}'
-    elif name in ('conversion-request-worker', 'feedback-bronze-1216'):
+    elif name in ('conversion-request-worker', 'feedback-bronze-1216') or (gitops and name == 'live-decision'):
         # Only the audited transition image may use a non-CI tag.
         if name == 'conversion-request-worker' and image == 'seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6':
             return

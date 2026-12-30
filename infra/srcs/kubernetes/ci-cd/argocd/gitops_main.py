@@ -610,6 +610,13 @@ def publish(cd, folder, repo, token, apps, plan, revision, *, config_guard=None)
     return promote(cd, Promotion(folder, repo, token, apps, plan, revision), config_guard=config_guard)
 
 
+def before_publish(cd, apps, prior, baseline):
+    for app in apps:
+        configmap_guard.before_change(cd, app, prior[app])
+    if live_guard.APP in apps:
+        live_guard.verify(cd, policy_checks.probe, baseline.streams[live_guard.APP])
+
+
 def promote(cd, context, *, config_guard=None, approved=None):
     folder, repo, token, apps, plan, revision = context
     base = plan['gitops_revision']
@@ -637,10 +644,7 @@ def promote(cd, context, *, config_guard=None, approved=None):
         cd.audit('batch', 'gitops-baseline-changed', expected=base)
         raise policy_checks.Deferred('GitOps main advanced; recheck required')
     if revision != base:
-        for app in apps:
-            configmap_guard.before_change(cd, app, prior[app])
-        if live_guard.APP in apps:
-            live_guard.verify(cd, policy_checks.probe, baseline.streams[live_guard.APP])
+        before_publish(cd, apps, prior, baseline)
         ml = begin_gate(cd, folder, repo, apps)
         for app in apps:
             cd.audit(app, 'started', gitops=revision, images=apps[app]['images'])

@@ -21,6 +21,15 @@ def validate_list(values):
         raise ValueError(f"Expected a non-empty list of strings, got {values!r}")
 
 
+def validate_target_sources(pipeline):
+    if "target_sources" in pipeline:
+        scopes = pipeline["target_sources"]
+        if not isinstance(scopes, dict) or set(scopes) != set(pipeline["targets"]):
+            raise ValueError("Incomplete deployment scopes")
+        for patterns in scopes.values():
+            validate_list(patterns)
+
+
 def load_rules(path=CONFIG):
     rules = yaml.safe_load(path.read_text(encoding="utf-8"))
     required = {"pipelines", "manifests", "checks"}
@@ -45,12 +54,7 @@ def load_rules(path=CONFIG):
         for key in ("shared", "checks", "exclude"):
             if key in pipeline:
                 validate_list(pipeline[key])
-        if "target_sources" in pipeline:
-            scopes = pipeline["target_sources"]
-            if not isinstance(scopes, dict) or set(scopes) != set(pipeline["targets"]):
-                raise ValueError("Incomplete deployment scopes")
-            for patterns in scopes.values():
-                validate_list(patterns)
+        validate_target_sources(pipeline)
         optional = pipeline.get("optional_targets", {})
         if not isinstance(optional, dict):
             raise ValueError(f"Invalid optional targets for {name}")
