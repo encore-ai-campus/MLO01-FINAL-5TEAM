@@ -637,7 +637,11 @@ class PendingCD(unittest.TestCase):
         self.assertEqual(request, dict(commit='c' * 40, images={'web': ['cart-worker', 'frontend']},
                                        manifests=[], published={}))
         retry = self.workspace('retry')
-        self.assertEqual(pending.take(self.root, retry, self.now + 600), 4)
+        def enrich(payload):
+            payload['published']['web'] = receipt('frontend', sha='c'*40)['images']['web']['image']
+
+        with patch.object(pending, 'add_published_receipts', side_effect=enrich):
+            self.assertEqual(pending.take(self.root, retry, self.now + 600), 4)
         self.assertFalse((retry / pending.REBUILD).exists())
         self.assertEqual(pending.read(path)['candidate']['commit'], SHA)
 

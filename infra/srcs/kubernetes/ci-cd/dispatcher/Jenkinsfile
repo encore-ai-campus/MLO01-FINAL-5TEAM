@@ -3,6 +3,7 @@ def pods = [:]
 def checks = []
 def builds = []
 def reused = []
+def reuseDigests = [:]
 def tags = [:]
 def modelImages = [:]
 def leaders = []
@@ -110,7 +111,10 @@ pipeline {
                     leaders = readFile('.ci-results/leaders').tokenize()
                     reused = readFile('.ci-results/reused').tokenize()
                     mode = readFile('.ci-results/mode').trim()
-                    for (target in builds) {
+                    for (target in reused) {
+                        reuseDigests[target] = readFile(".ci-results/reuse-${target}").trim()
+                    }
+                    for (target in builds + reused) {
                         tags[target] = readFile(".ci-results/${target}.tag").trim()
                     }
                     if ((builds + reused).any { it in ['backend', 'ml'] }) {
@@ -229,7 +233,7 @@ pipeline {
         stage('선택 이미지 빌드 및 실행 검사') {
             steps {
                 script {
-                    if (!leaders) {
+                    if (!leaders && !(publish && reused)) {
                         if (builds || modelImages) {
                             error('Image checks are missing from the plan.')
                         }
@@ -238,9 +242,9 @@ pipeline {
                     def kind = 'ml/ml-build-agent'
                     if (leaders.size() > 1) {
                         kind = 'dispatcher/batch-agent'
-                    } else if (leaders[0] == 'frontend') {
+                    } else if (leaders && leaders[0] == 'frontend') {
                         kind = 'frontend/web-browser-agent'
-                    } else if (leaders[0] == 'backend') {
+                    } else if (leaders && leaders[0] == 'backend') {
                         kind = 'backend/api-build-agent'
                     }
                     def verified = new HashMap()
@@ -328,6 +332,23 @@ pipeline {
                             }
                             if (verified.size() != builds.size() || !verified.keySet().containsAll(builds) || (modelImages && !modelPairChecked)) {
                                 error('Incomplete image verification. Publication blocked.')
+                            }
+                            if (publish && reused) {
+                                lastStep = '재사용 이미지 digest 및 커밋 검증'
+                                dir('check-reuse') {
+                                    unstash 'source'
+                                    container('docker') {
+                                        sh 'tar -xf .ci-source.tar infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh'
+                                        for (target in reused) {
+                                            withEnv(["IMAGE=${tags[target]}", "RECEIPT=${reuseDigests[target]}"]) {
+                                                withCredentials([usernamePassword(credentialsId: 'dockerhub-pull',
+                                                    usernameVariable: 'PULL_USER', passwordVariable: 'PULL_TOKEN')]) {
+                                                    sh 'sh infra/srcs/kubernetes/ci-cd/dispatcher/publish.sh "$IMAGE" "$CI_REVISION" "$RECEIPT" --verify-reuse'
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if (publish && builds) {
                                 stage('전체 검사 통과 이미지 일괄 게시') {

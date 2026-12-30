@@ -30,6 +30,21 @@ def receipt(commit, image, role=None):
     return dict(commit=commit, image=image, digest=match[2])
 
 
+def add_matching_receipts(payload, ledger):
+    """Join complete, same-revision receipts without expanding deployment scope."""
+    for role, names in payload['images'].items():
+        matching = [ledger['services'].get(name, {}) for name in names]
+        if not matching or not all(row.get('commit') == payload['commit'] for row in matching):
+            continue
+        refs = {row['image'] for row in matching}
+        if len(refs) != 1:
+            raise ValueError('Conflicting CI publications for pending targets')
+        ref, = refs
+        receipt(payload['commit'], ref, role)
+        if payload['published'].setdefault(role, ref) != ref:
+            raise ValueError('Candidate receipt differs from CI ledger')
+
+
 def published(candidate):
     entries = {}
     require(candidate['schema'] == 1, 'Unknown candidate')

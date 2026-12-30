@@ -87,7 +87,7 @@ def assign_images(plan, head, request):
             raise ValueError('Invalid image role')
         sha = head if job == 'ml' else head[:7]
         plan['tags'][job] = f'{REPO}:{role}-sha-{sha}'
-    if request.carry is not None:
+    if request.carry is not None and not request.full:
         plan['reused'] = reuse_receipts(plan, request.carry)
         # A deferred role needs a fresh check and publication, even on a CD retry.
         pending = {item['role'] for item in (request.unpublished or {}).values()}
@@ -384,19 +384,39 @@ def task_release(result, frozen=None):
             'data': {'daily-task.yaml': pod.replace('__TASK_IMAGE__', image['image'])}}
 
 
+def refresh_reuse(plan, ledger):
+    """A queued CD request can predate the previous CI publication."""
+    import success
+    if plan['full'] or plan['review_required'] or plan['unmapped']:
+        return
+    deferred = {v['role'] for v in plan.get('resumed_publications', {}).values()}
+    images = {role: names for role, names in plan['cd_candidates']['images'].items()
+              if role not in deferred}
+    published = {role: plan['reused'][job] for job, role in plan['ci']['builds'].items()
+                 if job in plan.get('reused', {}) and role in images}
+    payload = dict(commit=plan['head'], images=images, published=published)
+    success.add_matching_receipts(payload, ledger)
+    plan['reused'] = reuse_receipts(plan, payload)
+
+
 def write_plan(args):
     carry = read_carry(args.carry) if args.carry is not None else None
     unpublished = {}
     if args.resume_unpublished:
         import success
         success.require_mount()
-        unpublished = success.read(success.ROOT / 'success.json', 'ci').get('unpublished', {})
+        ledger = success.read(success.ROOT / 'success.json', 'ci')
+        unpublished = ledger.get('unpublished', {})
     plan = prepare(ROOT, args.base, args.head, args.full, carry, unpublished, gitops_root=args.gitops_root)
+    if args.resume_unpublished:
+        refresh_reuse(plan, ledger)
     reused = plan.get('reused', {})
     apps = gitops_plan(plan, args.gitops_root, carry) if args.gitops_root else None
     plan['model_pair'] = model_pair(plan['tags'], apps=apps)
     plan['model_pair'].update({job: reused[job] for job in plan['model_pair'] if job in reused})
     OUT.mkdir(exist_ok=False)
+    for job, ref in reused.items():
+        (OUT / ('reuse-' + job)).write_text(ref.split('@')[1], encoding='ascii')
     for job, ref in plan['model_pair'].items():
         (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
     (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
