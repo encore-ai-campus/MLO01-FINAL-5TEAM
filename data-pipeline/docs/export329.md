@@ -1,15 +1,34 @@
-# 7주 데이터 04 · 재학습 자료 내보내기
+# 7주 데이터 04 · 재학습 입력 게시
 
-FORMAT_ONLY_329는 구조 검수용이다. 학습·배포에 사용하지 않는다. verification.json의 hour는 기존 75분 시험 중 첫 1시간을 대조한 결과다. 예시 목록은 이 구간의 시각, 상품, 행동 유형과 요청 연결을 이용했다. 사용자·세션·가격·정답·관심 공개 시각·감사 등은 모의 값이다. 마감 세 곳에 같은 표본을 썼다. separate_historical_checks는 별도 장기 재생의 보관 감사 사본과 정답 파일 대조 결과다. 두 실행을 합치지 않았다.
+## 실행 순서
 
-## 실행 준비
-
-저장소 루트와 data-pipeline을 PYTHONPATH에 추가한다. ML 실행 환경과 boto3, pyarrow가 필요하다. 로컬 형식 시험은 python data-pipeline/scripts/verify_retraining_export.py 로 실행한다.
-실제 작업은 UTC 12월 1일 00시 경계 일 배치 성공 후 실행한다. 실행별 원천 디렉터리의 sources.json은 sources.example.json 형식으로 준비한다. files의 키는 내보낼 상대 경로, path는 원천 디렉터리 기준 실제 상대 경로다. sha256은 확정한 원본 해시다. 컷별 audit_uri와 audit_sha256은 객체 저장소에 게시한 학습 감사 경로와 해시를 쓴다. interest_batches에는 확인된 공개 시각만 시간순으로 넣는다. 원천 정답·스냅샷·추천 검토 자료를 이 명령이 새로 생성하지 않는다.
+재학습용 ml-train 이미지(mlops/deploy/airflow/Dockerfile 기반)에서 실행한다. 저장소 루트와 data-pipeline을 PYTHONPATH에 포함한다. REPLAY_RUN_ID는 원천과 같은 재생 ID로 지정한다. REPLAY_REDIS_CLOCK_URL과 S3 읽기 인증은 실행 환경에서 주입한다. S3 호환 저장소에서는 AWS_ENDPOINT_URL_S3도 지정한다.
 
 ```sh
-export ML_RETRAINING_OUTPUT_ROOT=/opt/airflow/shared/retraining
-python -m data06.export_retraining --source "$SOURCE_DIR" --destination "$ML_RETRAINING_OUTPUT_ROOT/exports" --replay "$REPLAY_RUN_ID" --until 2019-11-27T12:00:00Z
+set -eu
+root="${ML_RETRAINING_OUTPUT_ROOT:-/opt/airflow/shared/retraining}"
+python -m data06.prepare_retraining --source "$root/input" --work "$root/prepared" \
+    --destination "$root/exports" --replay "${REPLAY_RUN_ID:?}"
 ```
 
-00·06·12시 마감을 한 번에 내보낸다. 부분 마감을 시험할 때는 별도 목적지를 쓴다. 완료된 목록을 변경하거나 기존 파일을 덮어쓰지 않는다. 동일 입력 재시도는 가능하다. 내보내기 경로는 동일 파일시스템 내 하드링크를 지원해야 한다. 모든 원천 파일과 data.json 검증 뒤 data.json.sha256을 마지막으로 게시한다. ML의 policy.json과 _ml은 수정하지 않는다. 공유 경로 권한, 원천 고정 목록 생성, 실자료 전 마감 검증과 DAG 호출은 별도 확인이 필요하다.
+2019-12-01 00시 UTC 경계의 일 배치 완료와 재개 확인 기록을 검사한다. 처리 도중 원천이 바뀌거나 기존 게시물과 다르면 중단한다. 같은 입력은 재시도할 수 있다. prepared/<run>/sources.json에 마감별 감사와 입력 해시를 기록하고 exports/<run>/data.json과 33개 자료를 검증한다. 완료 표시 data.json.sha256은 맨 마지막에 게시한다. 내보내기 경로는 하드링크를 지원해야 한다. 이미 고정된 목록을 옮기는 data06.export_retraining 단독 실행에는 경계 검사가 없으므로 자동화에는 위 명령을 사용한다.
+
+## 원천 계약
+
+input/<run>/에 다음 자료를 먼저 고정한다. 시각은 UTC다. 다른 실행의 자료에 ID만 바꿔 넣지 않는다.
+
+- sample/manifest.json과 200 basis points 사용자 파일, 시간·원본 파일·행 순으로 정렬한 events.parquet. 행동 열은 replay_run_id, source(replay), event_id, event_time_utc, source_file, source_row, session_id, raw_session_id, user_id, product_id, event_type, price다.
+- requests.jsonl은 replay_run_id, request_id, event_id, user_id, session_id, visible_event_count, read_at_utc, browser_purchase_ids, retriever_version, excluded_ids를 담는다. sessions.parquet은 source, replay_run_id, session_id, user_id, last_event_at_utc, confirmed_at_utc, label_status, has_late를 제공한다. 확정되지 않았거나 늦은 기록이 있는 세션은 제외한다.
+- 대신 ML 재구성 자료 reviewed.jsonl을 쓸 수 있다. 요청의 excluded_ids 대신 eligible_purchase_ids, truth_final_at_utc, last_raw_session_event_utc가 필요하다. 두 요청 파일을 동시에 넣지 않는다. 실제 요청이나 구매 자료가 없으면 임의로 생성하지 않는다.
+- interest_batches.json에 replay_run_id와 batches 배열을 넣는다. 각 항목에는 cutoff_utc와 available_at_utc를 기록한다.
+- 00/purchase, 06/purchase, 12/purchase, evaluation 각각에 snapshot/{snapshot.json,observations.jsonl,truth.jsonl,visits.jsonl}, team_labels.parquet, confirmations.jsonl을 둔다. 각 purchase 폴더의 audit_uri.txt에는 해당 학습 감사 S3 URI를 넣는다. 월말 평가는 evaluation/quality-audit.json을 사용한다.
+
+생성기는 원천 요청과 행동을 대조하고 11월 27일 00·06·12시 마감별로 학습·검증·평가 시각을 검사해 HH-requests.review.jsonl을 만든다. 구매 스냅샷·감사와 재생 로그 수집은 선행 작업이다.
+
+## Airflow 연동 요청
+
+replay_automation의 월말 close_day 성공 뒤 refresh_materials 앞에 전용 쓰기 작업을 연결한다. 분기 반환값과 의존성을 함께 갱신하고 기존 trigger_training 순서를 유지한다. 입력은 읽기 전용으로 두고 전용 작업에만 prepared와 exports의 해당 실행 쓰기 권한을 준다. 기존 워커의 읽기 권한과 _ml 쓰기 범위를 유지한다. ML_REPLAY_CATALOG_ROOT는 exports/<run>의 절대 경로로, ML_REQUIRE_CUTOFF_MANIFESTS는 1로 지정한다. 첫 실행 때 원천 생성 완료, 동일 볼륨 가시성, 재시도 및 완료 표시 확인 후 다음 단계 진행을 검증한다. 이 PR은 DAG와 운영 권한을 변경하지 않는다.
+
+## 검증
+
+저장소 루트에서 python data-pipeline/tests/retraining/verify_retraining_export.py 및 python -m unittest discover -s data-pipeline/tests/retraining를 실행한다. FORMAT_ONLY_329는 모의 감사·정답을 사용하는 형식 시험 전용이다. 실자료 학습 결과로 사용하지 않는다.

@@ -115,6 +115,8 @@ def make_sample(run, add, audits, cuts, records):
         folder = "evaluation" if monthly else hour + "/purchase"
         snapshot = "demo-" + folder.split("/")[0]
         meta = dict(
+            input_version="sequence-input-v1",
+            label_version="purchase-label-v3",
             source="replay",
             replay_run_id=run,
             snapshot_id=snapshot,

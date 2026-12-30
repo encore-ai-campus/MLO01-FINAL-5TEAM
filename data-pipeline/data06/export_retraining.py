@@ -4,9 +4,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
@@ -53,10 +53,63 @@ def rows(path, required):
         with pq.ParquetFile(path) as source:
             if not required <= set(source.schema_arrow.names):
                 raise ValueError(f"Missing fields in {path.name}")
-            for batch in source.iter_batches(columns=sorted(required), batch_size=8192):
+            columns = required | ({"fixture_only"} & set(source.schema_arrow.names))
+            for batch in source.iter_batches(columns=sorted(columns), batch_size=8192):
                 yield from batch.to_pylist()
     else:
         yield from json_rows(path, required)
+
+
+def check_versions(meta):
+    from ml.conversion_model.data_prep.labels import CURRENT_LABEL_VERSION
+
+    versions = meta.get("input_version"), meta.get("label_version")
+    if versions != ("sequence-input-v1", CURRENT_LABEL_VERSION):
+        raise ValueError("Missing or incompatible purchase input/label versions")
+    return versions
+
+
+def split_windows(schedule, cutoff):
+    from ml.retraining.scheduled_replay import windows
+    from ml.retraining.steps import utc
+
+    start = utc(schedule["training"]["training_period_utc"][0])
+    split = utc(schedule["validation_start_utc"])
+    end = utc(cutoff)
+    return {
+        "training": (start, split),
+        "validation": (split, end),
+        "evaluation": tuple(map(utc, windows(cutoff)["rec_model"])),
+    }
+
+
+def eligible_split(row, bounds):
+    from ml.retraining.steps import utc
+
+    read = utc(row["read_at_utc"])
+    final = utc(row["truth_final_at_utc"])
+    if read > final:
+        raise ValueError("Final truth precedes recommendation request")
+    return next((name for name, (lo, hi) in bounds.items() if lo <= read <= final < hi), None)
+
+
+def check_splits(path, schedule, cutoff, *, layout_only=False):
+    bounds = split_windows(schedule, cutoff)
+    counts = {"training": 0, "validation": 0}
+    required = {"split", "read_at_utc", "truth_final_at_utc", "request_id"}
+    seen = set()
+    for row in json_rows(path, required):
+        key = row["request_id"]
+        if not isinstance(key, str) or not key or key in seen:
+            raise ValueError("Empty or repeated recommendation request")
+        seen.add(key)
+        expected = eligible_split(row, bounds)
+        if not expected or row["split"] != expected:
+            raise ValueError("Request and final truth must share one split")
+        counts[expected] = counts.get(expected, 0) + 1
+    if not layout_only and not (counts["training"] and counts["validation"]):
+        raise ValueError("Both training and validation requests required")
+    return counts
 
 
 def check_scope(path, replay, fields, snapshot=None):
@@ -145,6 +198,7 @@ class Export:
 
         snapshot = folder + "/snapshot/"
         meta = decode(self.copy(snapshot + "snapshot.json").read_bytes())
+        check_versions(meta)
         if (
             meta["source"] != "replay"
             or meta["replay_run_id"] != self.replay
@@ -176,7 +230,7 @@ class Export:
             )
         return meta
 
-    def recommendation(self, hour):
+    def recommendation(self, hour, schedule, cutoff):
         prefix = f"{hour}/recommendation/{hour}-"
         events = self.copy(prefix + "events.parquet")
         requests = self.copy(prefix + "requests.review.jsonl")
@@ -193,6 +247,7 @@ class Export:
             "read_at_utc truth_final_at_utc eligible_purchase_ids last_raw_session_event_utc "
             "browser_purchase_ids retriever_version",
         )
+        check_splits(requests, schedule, cutoff, layout_only=self.replay.startswith("FORMAT_ONLY_"))
 
     def training(self, cutoff, sample, monthly, fetch):
         from ml.retraining.replay_catalog import _schedule
@@ -217,8 +272,7 @@ class Export:
         if run == self.replay or hashlib.sha256(raw).hexdigest() != row["audit_sha256"]:
             raise ValueError("Invalid training audit reference")
         check_audit(meta, decode(raw), run, row["audit_attempt"])
-        _schedule(meta, cutoff, row)
-        self.recommendation(hour)
+        self.recommendation(hour, _schedule(meta, cutoff, row), cutoff)
         return {k: row[k] for k in ("run_id", "audit_attempt", "interest_batches")}
 
     def build(self, until, fetch):
