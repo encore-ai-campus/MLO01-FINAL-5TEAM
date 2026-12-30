@@ -1,0 +1,47 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: jenkins-cleanup-check
+  namespace: ci-cd
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Asia/Seoul
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: jenkins-cleanup-check
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: check
+              image: python:3.12-alpine
+              command: [python3, -I, -B, -u, /scripts/launch.py]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: ci, mountPath: /ledger/ci, readOnly: true}
+                - {name: cd, mountPath: /ledger/cd, readOnly: true}
+          volumes:
+            - name: scripts
+              configMap: {name: jenkins-cleanup-scripts}
+            - name: ci
+              persistentVolumeClaim: {claimName: team5-ci-success, readOnly: true}
+            - name: cd
+              persistentVolumeClaim: {claimName: team5-cd-success, readOnly: true}

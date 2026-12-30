@@ -1,0 +1,40 @@
+# Install before granting jobs.create. The launcher cannot substitute another pod spec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: team5-jenkins-cleanup}
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: batch/v1, kind: CronJob}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        resources: [jobs]
+        operations: [CREATE]
+  matchConditions:
+    - name: cleanup-account
+      expression: "request.userInfo.username == 'system:serviceaccount:ci-cd:jenkins-cleanup-check'"
+  validations:
+    - expression: >-
+        request.namespace == 'ci-cd' && object.metadata.name.matches('^jenkins-build-cleanup-[0-9]{8}$')
+        && params.spec.suspend && object.spec.template.spec == params.spec.jobTemplate.spec.template.spec
+      message: Only the suspended Jenkins cleanup template is allowed.
+    - expression: >-
+        object.spec.backoffLimit == 0 && object.spec.activeDeadlineSeconds == 900
+        && object.spec.ttlSecondsAfterFinished == 259200
+        && object.spec.parallelism == 1 && object.spec.completions == 1
+        && object.spec.template.metadata.labels['app.kubernetes.io/name'] == 'jenkins-build-cleanup'
+        && size(object.spec.template.metadata.annotations) == 1
+        && object.spec.template.metadata.annotations['cleanup.team5/pins'].matches('^sha256:[0-9a-f]{64}(,sha256:[0-9a-f]{64})*$')
+      message: Expected a bounded single worker and pinned receipt list.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: team5-jenkins-cleanup}
+spec:
+  policyName: team5-jenkins-cleanup
+  paramRef:
+    name: jenkins-cleanup-template
+    namespace: ci-cd
+    parameterNotFoundAction: Deny
+  validationActions: [Deny]

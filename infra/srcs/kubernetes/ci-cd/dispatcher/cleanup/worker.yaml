@@ -1,0 +1,92 @@
+# Suspended template. Only the 02:00 gate submits its Job.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: jenkins-cleanup-template
+  namespace: ci-cd
+spec:
+  suspend: true
+  schedule: "0 2 * * *"
+  timeZone: Asia/Seoul
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 60
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 259200
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: jenkins-build-cleanup
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 45
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchExpressions:
+                      - key: app.kubernetes.io/name
+                        operator: In
+                        values: [jenkins-batch-image-ci, jenkins-build-cleanup]
+          initContainers:
+            - name: engine
+              image: docker:29-dind
+              restartPolicy: Always
+              securityContext:
+                privileged: true
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 2Gi}
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  test -f /var/lib/docker/.team5-jenkins-build
+                  awk '$5=="/var/lib/docker" && $4=="/docker-data"{ok=1} END{exit !ok}' /proc/self/mountinfo
+                  exec dockerd-entrypoint.sh dockerd --host=unix:///run/engine/docker.sock
+              startupProbe:
+                exec:
+                  command: [docker, -H, unix:///run/engine/docker.sock, info]
+                periodSeconds: 3
+                failureThreshold: 30
+              volumeMounts:
+                - {name: disk, mountPath: /var/lib/docker}
+                - {name: socket, mountPath: /run/engine}
+          containers:
+            - name: prune
+              image: python:3.12-alpine
+              command: [python3, -I, -B, -u, /scripts/prune.py]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              env:
+                - name: PROTECTED_DIGESTS
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: "metadata.annotations['cleanup.team5/pins']"
+              volumeMounts:
+                - {name: socket, mountPath: /run/engine}
+                - {name: disk, mountPath: /var/lib/docker, readOnly: true}
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: registry, mountPath: /registry, readOnly: true}
+          volumes:
+            - name: disk
+              persistentVolumeClaim: {claimName: team5-jenkins-build}
+            - name: socket
+              emptyDir: {}
+            - name: scripts
+              configMap: {name: jenkins-cleanup-scripts}
+            - name: registry
+              secret:
+                secretName: jenkins-cleanup-hub-read
+                defaultMode: 256
+                items:
+                  - {key: username, path: username}
+                  - {key: token, path: token}
