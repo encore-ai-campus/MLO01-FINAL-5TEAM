@@ -293,15 +293,24 @@ def readiness(cd, plan, group, observations):
         for app in group:
             check_app(cd, app, plan['gitops_revision'])
         cd.require_recovery(group, plan['commit'], plan['gitops_revision'])
+        for app in group:
+            cd.validate_probe(app)
         if 'redis-consumer' in group:
             redis_handover.running(cd, policy_checks.probe)
     except policy_checks.Deferred:
         return 'WAIT', 'argo-sync'
     except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-        if str(exc).startswith('missing recovery compatibility:'):
-            return 'BLOCK', 'recovery-pair'
-        return 'BLOCK', getattr(exc, 'category', 'preflight')
+        return readiness_failure(exc)
     return 'ALLOW', 'ready'
+
+
+def readiness_failure(exc):
+    if str(exc).startswith('missing recovery compatibility:'):
+        return 'BLOCK', 'recovery-pair'
+    reason = getattr(exc, 'category', 'preflight')
+    if reason == 'ssh-transport' or isinstance(exc, subprocess.TimeoutExpired):
+        return 'WAIT', 'ssh-transport'
+    return 'BLOCK', reason
 
 
 def select_ready(cd, plan, apps):
@@ -367,6 +376,8 @@ def prepare(cd, folder, plan, token):
     else:
         for app in apps:
             check_app(cd, app, base)
+            if os.getenv('CD_MANAGE_PENDING') == 'true':
+                cd.validate_probe(app)
     plan = dict(approved, applications=apps)
     # Stage only in the disposable clone. No new main revision means no rollback.
     revision = commit(repo, apps, plan['commit'])

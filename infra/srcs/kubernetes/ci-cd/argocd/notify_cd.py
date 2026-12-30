@@ -21,6 +21,11 @@ STEPS = {
     "record": "배포 성공 기록 저장",
 }
 REASONS = {
+    "ssh-transport": "SSH 연결 지연 또는 연결 실패",
+    "ssh-denied-or-probe-failed": "서버의 검사 허용 목록 또는 서비스 검사 실패",
+    "remote-command-failed": "원격 검사 명령 실패",
+    "recovery-pair": "검토한 복구 버전 조합 필요",
+    "argo-sync": "Argo CD 동기화 대기",
     "training busy": "재학습 진행 중",
     "protected job active": "보호 대상 작업 실행 중",
     "Airflow task active": "Airflow 태스크 실행 중",
@@ -71,7 +76,7 @@ def outcomes(plan, events):
                     "restored": restored, "manual-recovery": manual}
     for row in events:
         event, app = row["event"], row.get("app")
-        if event in ("failed", "error", "manual-recovery"):
+        if event in ("failed", "error", "manual-recovery", "probe-failed", "service-held", "observation-unavailable"):
             reason = row.get("reason")
             if isinstance(reason, str) and reason in REASONS:
                 reasons.add(REASONS[reason])

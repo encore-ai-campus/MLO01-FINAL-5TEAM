@@ -219,6 +219,34 @@ def inspect_app(app, refs, *, desired=None, previous=None):
     return result
 
 
+def validate_probe(app):
+    # Retry only the read-only protocol. Never replay a mutation on a lost connection.
+    for attempt in range(3):
+        try:
+            return check_probe_targets(app)
+        except (RemoteFailure, subprocess.TimeoutExpired) as exc:
+            reason = getattr(exc, 'category', 'ssh-transport')
+            retry = reason == 'ssh-transport' and attempt < 2
+            audit(app, 'probe-retry' if retry else 'probe-failed', reason=reason, attempt=attempt + 1)
+            if not retry:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def check_probe_targets(app):
+    if app not in CHECK:
+        return
+    label = 'airflow-control' if app == 'airflow' else app
+    pods = get('pods', '-l', 'app=' + label)['items']
+    running = [p for p in release.non_evicted_pods(pods)
+               if p['status']['phase'] == 'Running' and not p['metadata'].get('deletionTimestamp')]
+    need(running, 'no running probe target')
+    script = (HERE / 'service_probe.py').read_text(encoding='utf8')
+    for pod in running:
+        result = remote('team5-probe-check', app, pod['metadata']['name'], CHECK[app], body=script)
+        need(result.strip() == 'accepted', 'probe protocol mismatch')
+
+
 def verify(app, refs, prior=None, *, desired=None, baseline=None):
     for attempt in range(6):
         try:
@@ -226,6 +254,12 @@ def verify(app, refs, prior=None, *, desired=None, baseline=None):
             if prior is not None:
                 need(state == prior, 'recovery differs from original')
             return state
+        except RemoteFailure as exc:
+            retry = exc.category == 'ssh-transport' and attempt < 2
+            audit(app, 'probe-retry' if retry else 'probe-failed', reason=exc.category, attempt=attempt + 1)
+            if not retry:
+                raise
+            time.sleep(2 ** attempt)
         except Exception:
             if attempt == 5:
                 raise
@@ -451,7 +485,7 @@ def apply(candidate, folder, revision, plan, *, gitops=None, on_preflight_failur
             isinstance(failure, subprocess.CalledProcessError) and failure.returncode == 75)
         if deferred and not journal.exists():
             raise policy_checks.Deferred('activity detected before first change') from failure
-        audit('batch', 'failed', reason=type(failure).__name__)
+        audit('batch', 'failed', reason=getattr(failure, 'category', type(failure).__name__))
         if on_preflight_failure is not None and isinstance(failure, Exception) and not journal.exists():
             preflight_failure = type(failure).__name__
         if journal.exists():
@@ -562,6 +596,6 @@ if __name__ == '__main__':
         audit('batch', 'deferred', reason=str(exc))
         sys.exit(75)
     except Exception as exc:
-        reason = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+        reason = str(exc) if type(exc) is RuntimeError else getattr(exc, 'category', type(exc).__name__)
         audit('batch', 'error', reason=reason)
         sys.exit('Release failed: ' + reason)

@@ -197,6 +197,10 @@ pipeline {
                                         error('Argo CD 설정 파일 검증 실패')
                                     }
                                 }
+                                if (applying && env.CD_GITOPS_ENABLED == 'true') {
+                                    sh '/tmp/release-venv/bin/python -B infra/srcs/kubernetes/ci-cd/argocd/recovery_review.py'
+                                    archiveArtifacts artifacts: '.ci-results/recovery-review.json', fingerprint: true
+                                }
                                 candidateReady = true
                             }
                         }
