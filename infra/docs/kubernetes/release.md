@@ -149,6 +149,10 @@ docker @streamCompose --profile verify down --volumes
 
   독립 게시는 `--version`별 목록·체크섬과 manifest를 포함한다. 일 마감은 UTC 대상일 양 끝을 포함하며 다음 날 00시 기준 목록·체크섬만 생성한다. 기본 판본은 r1이고 다른 판본에는 `--revision`을 지정한다. 긴 재생은 검토된 `event-replay-<실행 ID>` Job과 `<실행 ID>-run` ConfigMap 참조를 확인한다.
 
+  **신규 재학습 시험**은 [신규 재생 연결 절차](../infra-routing/kubernetes/replay/start.py.md)대로 `--new-run`을 사용한다. `--backlog-report`로 전달한 해당 실행의 동시 배치 적체 점검이 통과하면 15배속, 미통과 또는 기록이 없으면 10배속이다. 배속과 마지막 대상일은 자동 계산한다. 별도 승인, 잠금, 유휴 검사와 Redis 전환은 그대로 필요하다.
+
+  **기존 실행**은 아래 수동 지정 방식을 유지한다.
+
   [11월 자동 재학습 시험](../../../mlops/deploy/airflow/replay.md#11월-시연-입력-자동-생성-494)에서는 위 긴 재생 명령의 마지막 대상일을 바꾸고 배속을 지정한다. 10배속은 `--retraining-speed 10 --end-date 2019-12-02`, 15배속은 `--retraining-speed 15 --end-date 2019-12-03`을 쓴다. 일 배치 대상에 11월 30일을 포함한다. 이 옵션을 생략하면 기존 동작을 유지한다.
 
   시험용 Job은 `/opt/data06/scripts/start_rehearsal.sh`, `/opt/data06/scripts/start_replay.sh rehearsal` 또는 `python3 -u -m reco.replay_parquet`의 `--remote-control` 모드를 사용한다. 별도 배속·종료 인자는 제거한다. 실행기가 새 Job에만 배속과 종료 시각을 지정하고, 실행별 ConfigMap의 `DATA06_REPLAY_SPEED`가 다르면 생성을 중단한다. 검토용 JSON은 권한안만 담으므로 시작 시 같은 시험 옵션을 다시 지정한다.
