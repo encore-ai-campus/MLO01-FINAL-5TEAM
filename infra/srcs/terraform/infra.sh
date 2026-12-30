@@ -204,6 +204,9 @@ case "$mode" in
     : "${TF_VAR_identity_scope:?Supply approved identity scope in .env}"
     verify_issuer ;;
   cloud|hybrid|bastion)
+    if [[ $action == plan || $action == apply ]]; then
+      python3 -B -m scripts.power "$mode" "$account"
+    fi
     if [[ $mode == cloud && $action != destroy ]]; then
       if [[ -f states/storage/terraform.tfstate ]]; then
         initialize storage

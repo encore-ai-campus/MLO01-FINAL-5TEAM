@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from scripts.pgbackrest import repository
+from scripts.power import check_config
 from scripts.sizes import cloud_types, select_size
 
 REGION = "ap-northeast-2"
@@ -383,9 +384,10 @@ class Doctor:
         )
         eips = len(self.query("ec2", "describe-addresses")["Addresses"])
         limit = self.quota("L-0263D0A3")
+        needed = 1 if self.cfg.get("TF_VAR_bastion_eip_allocation_id") else 2
         self.report(
-            "WARN" if eips >= limit else "OK",
-            f"Elastic IPs {eips}/{limit}; new NAT requires one",
+            "WARN" if eips + needed > limit else "OK",
+            f"Elastic IPs {eips}/{limit}; new network needs {needed} additional EIP(s)",
         )
 
     def quota(self, code):
@@ -544,7 +546,37 @@ class Doctor:
                 f"with new t3a.micro bastion: {need + 2} vCPU",
             )
 
+    def power_actions(self):
+        if self.mode not in COMPUTE:
+            return ""
+        actions = (
+            "" if self.no_bastion else " ec2:AssociateAddress ec2:DisassociateAddress"
+        )
+        try:
+            power = check_config(self.cfg.get("TF_VAR_hybrid_power"), self.account)
+        except ValueError:
+            self.report("FAIL", "Invalid TF_VAR_hybrid_power")
+            return actions
+        dedicated = power.get("dedicated_bastion", False)
+        if dedicated and (self.mode == "cloud" or self.no_bastion):
+            self.report(
+                "FAIL", "Dedicated hybrid bastion conflicts with Cloud or --no-bastion"
+            )
+        if power and (self.mode == "hybrid" or dedicated):
+            self.report(
+                "OK", f"Hybrid guard configured for {power['max_minutes']} minutes"
+            )
+            actions += (
+                " iam:CreateRole iam:TagRole iam:PassRole iam:PutRolePolicy iam:DeleteRolePolicy iam:DeleteRole"
+                " lambda:CreateFunction lambda:UpdateFunctionCode lambda:UpdateFunctionConfiguration"
+                " lambda:AddPermission lambda:RemovePermission lambda:DeleteFunction lambda:TagResource"
+                " events:PutRule events:PutTargets events:RemoveTargets events:DeleteRule events:TagResource"
+                " logs:CreateLogGroup logs:PutRetentionPolicy logs:DeleteLogGroup logs:TagResource"
+            )
+        return actions
+
     def permissions(self, arn):
+        power_actions = self.power_actions()
         if not arn.startswith("arn:aws:iam::" + self.account + ":user/"):
             self.report(
                 "UNKNOWN", "IAM simulation requires an IAM user in this profile"
@@ -553,7 +585,7 @@ class Doctor:
         groups = {"cloud": list(ACTIONS), "hybrid": ["network"]}.get(
             self.mode, [self.mode]
         )
-        actions = " ".join(ACTIONS.get(group, "") for group in groups)
+        actions = " ".join(ACTIONS.get(group, "") for group in groups) + power_actions
         if self.mode in COMPUTE:
             actions += " ec2:RunInstances ec2:TerminateInstances ec2:CreateTags ec2:CreateVolume ec2:AttachVolume ec2:DeleteVolume"
         if self.mode in ("cloud", "storage", "oidc", "identity"):

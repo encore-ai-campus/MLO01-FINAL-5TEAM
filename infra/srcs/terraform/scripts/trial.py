@@ -18,6 +18,7 @@ from scripts.local_state import (
     state_version,
 )
 from scripts.pgbackrest import repository
+from scripts.power import check_config, check_reuse
 from scripts.sizes import cloud_types, select_size
 
 
@@ -327,7 +328,33 @@ class Trial:
             ip = ipaddress.IPv4Network(cidr).network_address
             require(ip.is_global and not ip.is_multicast, "Invalid admin address")
 
+    def check_power(self, skip_jump):
+        existing = {key: self.outputs[key] for key in self.current}
+        try:
+            power = check_config(self.cfg.get("TF_VAR_hybrid_power"), self.account)
+            check_reuse(self.mode, power, existing, skip_jump)
+        except ValueError as error:
+            raise SystemExit(f"Hybrid power settings: {error}") from None
+        if power.get("dedicated_bastion") and self.inspect("cloud")[0]:
+            raise SystemExit("Cloud is active. Keep the bastion shared.")
+        allocation = self.cfg.get("TF_VAR_bastion_eip_allocation_id")
+        if "network" not in self.current:
+            print("Network uses 2 billed EIPs (NAT and bastion), even with --no-bastion.")
+        elif allocation:
+            network = existing["network"].get("network", {})
+            require(
+                network.get("bastion_eip", {}).get("allocation_id") == allocation,
+                "Existing network uses a different bastion EIP. up does not change it.",
+            )
+        if self.mode == "hybrid" and power:
+            print("Hybrid EC2 power guard (minutes):", power["max_minutes"])
+            print(
+                "Airflow controls dedicated bastion:",
+                power.get("dedicated_bastion", False),
+            )
+
     def up(self, preview, skip_jump, identity=False):
+        self.check_power(skip_jump)
         missing = self._missing_stacks(skip_jump)
         if preview:
             if self.mode == "cloud":

@@ -8,6 +8,8 @@
 
 ## Hybrid 학습 EC2 한 대
 
+[Airflow 전원 제어와 #432 인계](hybrid-power.md) · `TF_VAR_hybrid_power`로 가동 상한과 전원 제어 주체를 지정한다. 배스천은 기본 공유이며 전용으로 지정할 때만 자동 중지한다. 아래 `--no-bastion` 예시는 별도 접속 경로가 있을 때 사용한다.
+
 관리 PC의 WSL에서 `infra/srcs/terraform`으로 이동한다. [입력값](#2-실제-배포-전에-입력할-값) 중 AWS 프로필·계정, VPC 대역, 가용영역, AMI, 키 페어를 준비한다. Hybrid는 별도 `setup` 없이 시작할 수 있다. 모드를 생략하면 Cloud가 선택되므로 매번 `--mode hybrid`를 지정한다.
 
 **생성 없이 확인**
@@ -23,7 +25,7 @@ bash infra.sh up --mode hybrid --no-bastion --preview
 bash infra.sh up --mode hybrid --no-bastion
 ~~~
 
-- 기존 공통 네트워크가 있으면 재사용한다. 처음 실행하면 VPC, 서브넷, NAT Gateway, EIP 등 네트워크 리소스도 생성한다. NAT Gateway와 공인 IPv4에는 비용이 발생한다.
+- 기존 공통 네트워크가 있으면 재사용한다. 처음 실행하면 VPC, 서브넷, NAT Gateway, NAT용 EIP와 배스천 고정 EIP를 생성한다. 배스천 고정 주소는 `--no-bastion`에도 예약된다. network 삭제 시 새로 만든 EIP만 반환한다. NAT Gateway와 공인 IPv4에는 비용이 발생한다.
 - 학습 서버는 프라이빗 서브넷의 `m5a.xlarge` 한 대와 30 GiB 루트 EBS를 쓴다. Cloud 서비스, OIDC, 데이터 버킷을 만들지 않는다. 공통 network의 S3 Gateway Endpoint는 S3로 가는 경로만 제공한다.
 - `--no-bastion`은 새 배스천과 Ansible 인벤토리 생성을 생략한다. 별도 관리 경로가 없으면 PC에서 프라이빗 EC2로 직접 SSH 접속할 수 없다. 배스천이 필요하면 `TF_VAR_admin_cidr`에 관리자의 공인 IPv4 /32를 설정하고 `--no-bastion`을 뺀다. 온프레미스 RustFS와 MLflow 연결은 별도 사설 경로와 방화벽 설정이 필요하다.
 
@@ -154,6 +156,8 @@ done
 | AWS_PROFILE, TF_VAR_account_id | 서울 리전 계정과 권한. AWS CLI v2로 계정 일치를 확인한다. |
 | TF_VAR_vpc_cidr, TF_VAR_az | 온프레미스·Calico Pod·Service 대역과 겹치지 않는 사설 /16, 기본 서울 A. 해당 AZ에서 배치도 인스턴스 타입과 할당량을 확인한다. |
 | TF_VAR_ami_id, TF_VAR_key_name | 서울 Ubuntu 24.04 x86_64 AMI, 등록된 키 페어 이름. 관리 PC의 SSH agent에 일치하는 키를 로드한다. |
+| TF_VAR_bastion_eip_allocation_id | 선택. 서울 리전의 기존 미연결 EIP 할당 ID를 지정하면 network 삭제 후에도 유지한다. |
+| TF_VAR_hybrid_power | [하이브리드 IAM·가동 시간 상한](hybrid-power.md). 미설정 시 비활성화. |
 | TF_VAR_admin_cidr | 배스천을 생성할 때 관리자의 공인 IPv4 /32만 허용한다. |
 | TF_VAR_data_bucket | Cloud 통합 실행에 필요한 전용 S3 이름. Hybrid에서는 생략한다. oidc 출력에서 identity에 전달한다. |
 | TF_VAR_identity_services, TF_VAR_identity_scope | identity 전용 서비스 목록과 승인된 실행·모델 범위. [입력 예시](../../srcs/terraform/.env.example)를 참고한다. |
@@ -242,7 +246,7 @@ bash infra.sh inventory
 ansible-inventory -i ../ansible/inventories/cloud/hosts.generated.json --graph
 ~~~
 
-`inventory`는 배스천이 실행 중일 때 사용한다. SSH ProxyJump, 사설 주소, 역할별 그룹, CPU·메모리 기대값 및 노드 이름을 Git 제외 파일로 만든다. 새 주소가 할당되면 인벤토리를 다시 생성하고 호스트 키를 신뢰할 수 있는 경로로 확인한다. Kafka ID는 서브넷에서 파생하며 복구 시 이전 CLOUD_KAFKA_CLUSTER_ID를 유지한다. 기존 onprem 통합 플레이북에는 현장 전용 가정이 있으므로 그대로 실행하지 않는다. [환경별 플레이북](../infra-layout.md)을 검토한다.
+`inventory`는 배스천이 실행 중일 때 사용한다. SSH ProxyJump, 사설 주소, 역할별 그룹, CPU·메모리 기대값 및 노드 이름을 Git 제외 파일로 만든다. 배스천 교체 시 동일한 EIP여도 인벤토리를 다시 생성하고 호스트 키를 신뢰할 수 있는 경로로 확인한다. Kafka ID는 서브넷에서 파생하며 복구 시 이전 CLOUD_KAFKA_CLUSTER_ID를 유지한다. 기존 onprem 통합 플레이북에는 현장 전용 가정이 있으므로 그대로 실행하지 않는다. [환경별 플레이북](../infra-layout.md)을 검토한다.
 
 ### 하이브리드
 
