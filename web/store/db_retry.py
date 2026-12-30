@@ -33,7 +33,7 @@ def remaining_seconds(deadline):
     return remaining
 
 
-def run_db_retry(operation, *, deadline=None):
+def run_db_retry(operation, *, deadline=None, retry_delays=None):
     """The callback must finish its transaction before returning or raising.
 
     Never replay inside a caller-owned transaction. A fresh attempt must read
@@ -57,7 +57,8 @@ def run_db_retry(operation, *, deadline=None):
                     [f"{milliseconds}ms"], False, context)
             return execute(sql, params, many, context)
 
-    for attempt in range(len(RETRY_DELAYS) + 1):
+    delays = RETRY_DELAYS if retry_delays is None else retry_delays
+    for attempt in range(len(delays) + 1):
         remaining_seconds(deadline)
         try:
             with connection.execute_wrapper(bounded):
@@ -67,10 +68,10 @@ def run_db_retry(operation, *, deadline=None):
                 raise
             # A demoted primary can still answer SELECT 1. Discard its socket too.
             connection.close()
-            if attempt == len(RETRY_DELAYS):
+            if attempt == len(delays):
                 raise
             remaining = deadline - monotonic()
-            delay = RETRY_DELAYS[attempt]
+            delay = delays[attempt]
             if remaining <= delay:
                 raise
             logger.warning("database_retry operation=%s attempt=%s error=%s",

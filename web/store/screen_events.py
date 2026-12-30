@@ -20,6 +20,7 @@ from kafka.errors import KafkaError
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .catalog_history import cards_for_product_ids
+from .db_retry import run_db_retry
 from .failure_log import Failure
 from .models import CartAction
 from .projection import redis_client
@@ -34,6 +35,7 @@ RETRY_SECONDS = 600
 PUBLISH_LEASE_MS = 10_000
 RESPONSE_SECONDS = 2
 DELIVERY_SECONDS = 3
+VIEW_DELIVERY_SECONDS = 5
 # The browser stops waiting at 6s. Reserve time for persisting the receipt
 # and returning it, without extending admission or catalog lookup deadlines.
 VIEW_RECEIPT_SECONDS = DELIVERY_SECONDS + 0.5
@@ -41,6 +43,9 @@ VIEW_RESPONSE_LIMIT = 5.5
 PUBLISH_WORKERS = max(1, int(os.environ.get("BEHAVIOR_PUBLISH_WORKERS", "32")))
 _slots = BoundedSemaphore(PUBLISH_WORKERS)
 _workers = ThreadPoolExecutor(max_workers=PUBLISH_WORKERS, thread_name_prefix="screen-behavior")
+# Django connections are thread-local. Keep catalog readers independent of
+# the much larger set of workers waiting for Kafka acknowledgements.
+_view_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="view-catalog")
 _producer_lock = Lock()
 
 REDIS_LIMITS = f"local retention = {RETRY_SECONDS}\nlocal lease = {PUBLISH_LEASE_MS}\n"
@@ -126,9 +131,10 @@ def _record_failure(error, kind, payload, trace, acknowledged=None):
                 acknowledged=acknowledged, total=len(payload["items"]))
         return
     _log.warning(
-        "behavior_failed status=503 kind=%s stage=%s reason=%s error=%s event_id=%s elapsed_ms=%d",
+        "behavior_failed status=503 kind=%s stage=%s reason=%s error=%s event_id=%s elapsed_ms=%d sqlstate=%s",
         kind, stage, _failure_reason(error, stage), type(error).__name__,
         payload.get("event_id", "-"), round((monotonic() - trace["start"]) * 1000),
+        getattr(error.__cause__, "sqlstate", None) or "-",
     )
 
 
@@ -156,8 +162,8 @@ def wire_time(at):
     return at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-@lru_cache(maxsize=1)
-def _create_producer():
+@lru_cache(maxsize=2)
+def _create_producer(view=False):
     servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
     if not servers:
         raise ScreenUnavailable
@@ -166,15 +172,15 @@ def _create_producer():
         acks="all", enable_idempotence=True, allow_auto_create_topics=False,
         linger_ms=max(0, int(os.environ.get("KAFKA_PRODUCER_LINGER_MS", "5"))),
         batch_size=max(1024, int(os.environ.get("KAFKA_PRODUCER_BATCH_SIZE", "65536"))),
-        api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=1500,
-        delivery_timeout_ms=DELIVERY_SECONDS * 1000,
+        api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=4000 if view else 1500,
+        delivery_timeout_ms=(VIEW_DELIVERY_SECONDS if view else DELIVERY_SECONDS) * 1000,
     )
 
 
-def behavior_producer():
+def behavior_producer(*, view=False):
     # lru_cache alone can construct multiple clients on simultaneous first calls.
     with _producer_lock:
-        return _create_producer()
+        return _create_producer(view)
 
 
 def valid_view(payload):
@@ -234,9 +240,34 @@ def purchase_eval(store, script, args, deadline):
         return store.eval(script, *args)
 
 
-def connect_before_send(store, key, owner, deadline):
+def _read_view(at, pid, deadline):
+    remaining_seconds(deadline)
+    close_old_connections()
     try:
-        producer = behavior_producer()
+        def lookup():
+            return cards_for_product_ids(at, [pid]).get(pid)
+        return run_db_retry(lookup, deadline=deadline, retry_delays=(0.05,))
+    finally:
+        close_old_connections()
+
+
+def _event_product(kind, at, pid, deadline):
+    _stage("catalog")
+    if kind != "view":
+        with bounded_reads(deadline):
+            return cards_for_product_ids(at, [pid]).get(pid)
+    budget = remaining_seconds(deadline)
+    pending = _view_reads.submit(_read_view, at, pid, deadline)
+    try:
+        return pending.result(timeout=budget)
+    except FutureTimeout:
+        pending.cancel()
+        raise
+
+
+def connect_before_send(store, key, owner, deadline, view=False):
+    try:
+        producer = behavior_producer(view=view)
         remaining_seconds(deadline)
         return producer
     except (KafkaError, ScreenUnavailable):
@@ -353,9 +384,7 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
         wire = proposed_wire
         if wire is None:
             pid = payload["product_id"]
-            with bounded_reads(deadline):
-                _stage("catalog")
-                card = cards_for_product_ids(clock.at, [pid]).get(pid)
+            card = _event_product(kind, clock.at, pid, deadline)
             if card is None:
                 return api_error("해당 시점의 상품이 없습니다.", 404)
             if not card["category_id"] or card["source_price"] is None:
@@ -387,12 +416,12 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
         # 경합 중 먼저 고정된 본문과 수신 확인을 같은 검증 순서로 다시 읽는다.
         wire, ack = pinned, result
     _stage("kafka_connect")
-    producer = connect_before_send(store, key, owner, deadline)
+    producer = connect_before_send(store, key, owner, deadline, view=kind == "view")
     _stage("kafka_send")
     delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
     # HTTP가 먼저 종료돼도 이미 전송한 레코드의 실제 ACK는 저장할 수 있다.
     _stage("kafka_ack")
-    record = delivery.get(timeout=DELIVERY_SECONDS)
+    record = delivery.get(timeout=VIEW_DELIVERY_SECONDS if kind == "view" else DELIVERY_SECONDS)
     receipt = {
         "event_id": message["event_id"], "sequence": message["sequence"], "replay_run_id": clock.run_id,
         "topic": record.topic, "partition": record.partition, "offset": record.offset,
