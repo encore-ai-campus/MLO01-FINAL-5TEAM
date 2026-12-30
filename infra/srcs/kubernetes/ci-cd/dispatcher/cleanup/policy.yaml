@@ -17,7 +17,7 @@ spec:
   validations:
     - expression: >-
         request.namespace == 'ci-cd' && object.metadata.name.matches('^jenkins-build-cleanup-[0-9]{8}$')
-        && params.spec.suspend && object.spec.template.spec == params.spec.jobTemplate.spec.template.spec
+        && params.spec.suspend && dyn(object.spec.template.spec) == params.spec.jobTemplate.spec.template.spec
       message: Only the suspended Jenkins cleanup template is allowed.
     - expression: >-
         object.spec.backoffLimit == 0 && object.spec.activeDeadlineSeconds == 900
