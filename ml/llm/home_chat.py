@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 from math import isfinite
+import re
 from typing import Callable
 
 from libs.llm.reason_check import MAX_LENGTH, REASONS
@@ -85,16 +86,38 @@ def _response(raw, model, seen):
     return _content(choices[0])
 
 
-def prepare_chat_reasons(day: Day, rows, *, plan: ChatPlan, sources: DailySources,
-                         complete: Callable[[dict], str]) -> HomeResult:
-    """complete returns the raw successful response body or raises on transport failure."""
+def _check_prompt(prompt):
+    if type(prompt) is not ReasonPrompt or prompt.kind not in REASONS:
+        raise ValueError("Expected a verified reason prompt")
+    if (prompt.claims, prompt.extras) != REASONS[prompt.kind]:
+        raise ValueError("Unexpected reason terms")
+    if prompt.numbers == ():
+        return
+    pattern = {"price_drop": r"[0-9]+(?:\.[0-9]+)?[원%]", "view_to_purchase": r"(?:[1-9][0-9]?|100)%"}
+    if prompt.kind not in pattern or type(prompt.numbers) is not tuple or len(prompt.numbers) != 1:
+        raise ValueError("Unexpected reason numbers")
+    if type(prompt.numbers[0]) is not str or not re.fullmatch(pattern[prompt.kind], prompt.numbers[0]):
+        raise ValueError("Unexpected number format")
+
+
+def make_chat_generator(day: Day, *, plan: ChatPlan,
+                        complete: Callable[[dict], str]) -> Callable[[ReasonPrompt], str]:
+    """Make a single-batch callback for prepare_home_reasons. Text still needs its evidence check."""
     if not isinstance(plan, ChatPlan) or not isinstance(day, Day) or day.generation_version != plan.version:
         raise ValueError("Model or template version differs from the selected day")
     if not callable(complete):
         raise ValueError("Expected a chat transport")
     seen = set()
 
-    def generate(prompt):
+    def generate(prompt: ReasonPrompt) -> str:
+        _check_prompt(prompt)
         return _response(complete(plan._request(prompt)), plan.model, seen)
 
+    return generate
+
+
+def prepare_chat_reasons(day: Day, rows, *, plan: ChatPlan, sources: DailySources,
+                         complete: Callable[[dict], str]) -> HomeResult:
+    """complete returns the raw successful response body or raises on transport failure."""
+    generate = make_chat_generator(day, plan=plan, complete=complete)
     return prepare_home_reasons(day, rows, generate=generate, sources=sources)
