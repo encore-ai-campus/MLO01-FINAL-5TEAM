@@ -114,14 +114,22 @@ def judge(row, state, changes, prior, retention):
 def validate_topics(config, args):
     admin = AdminClient(config)
     topics = admin.list_topics(timeout=10).topics
-    names = (args.topic, args.refined_topic, args.journal)
+    names = (args.topic, args.refined_topic) if args.check_handoff else (args.topic, args.refined_topic, args.journal)
     if not args.journal.startswith('live-judge-') or not args.run_id.strip():
         raise ValueError('Use a dedicated live-judge-* journal and a non-empty run ID')
-    if len(set(names)) != 3 or any(not n or n not in topics or topics[n].error for n in names):
+    if len({args.topic, args.refined_topic, args.journal}) != 3 or any(not n or n not in topics or topics[n].error for n in names):
         raise ValueError('Three distinct pre-created topics required')
     count = len(topics[args.topic].partitions)
-    if not count or len(topics[args.refined_topic].partitions) != count or len(topics[args.journal].partitions) != 1:
+    if not count or len(topics[args.refined_topic].partitions) != count or (
+            not args.check_handoff and len(topics[args.journal].partitions) != 1):
         raise ValueError('Input/output partitions must match and journal must have one partition')
+    if args.retained_handoff:
+        source = ConfigResource('TOPIC', args.topic)
+        config = admin.describe_configs([source])[source].result(timeout=10)
+        if config['message.timestamp.type'].value != 'LogAppendTime':
+            raise ValueError('Retained bootstrap requires broker append times')
+    if args.check_handoff:
+        return count
     resource = ConfigResource('TOPIC', args.journal)
     settings = admin.describe_configs([resource])[resource].result(timeout=10)
     if settings['cleanup.policy'].value != 'compact':
@@ -175,6 +183,92 @@ class Reader:
     def poll(self, timeout):
         self.owner.check()
         return self.source.poll(timeout)
+
+
+def frozen_rows(c, owner, topic, i, bounds):
+    from live_recovery import _entries
+    low, high = bounds
+    c.assign([TP(topic, i, low)])
+    for m in _entries(Reader(c, owner), high, time, KafkaError):
+        if m.partition() != i or not low <= m.offset() < high:
+            raise ValueError('Live topic moved during handoff')
+        yield m
+
+
+def match_partition(c, owner, args, i, bounds):
+    source, clean = bounds
+    raw = list(frozen_rows(c, owner, args.topic, i, source))
+    if len(raw) != source[1] - source[0] or any(m.offset() != n for n, m in enumerate(raw, source[0])):
+        raise ValueError('Gap in retained live input')
+    pairs = []
+    for m in frozen_rows(c, owner, args.refined_topic, i, clean):
+        d = json.loads(m.value())
+        off = d['origin_offset']
+        if (d['run_id'] != args.run_id or d['origin_partition'] != i or type(off) is not int
+                or not source[0] <= off < source[1] or (pairs and off != pairs[-1][0].offset() + 1)):
+            raise ValueError('Foreign, missing or duplicate Spark origin')
+        r = raw[off - source[0]]
+        if r.timestamp()[1] != d['origin_broker_ms'] or r.timestamp()[1] < 0:
+            raise ValueError('Origin timestamp mismatch')
+        pairs.append((r, d))
+    if not pairs or pairs[-1][0].offset() + 1 != source[1]:
+        raise ValueError('Spark has not drained the input')
+    if pairs[0][0].offset() > source[0] and clean[0] == 0:
+        raise ValueError('Missing prefix without retention evidence')
+    if any(a.timestamp()[1] > b.timestamp()[1] for a, b in zip(raw, raw[1:])):
+        raise ValueError('Broker clock moved backwards')
+    return pairs
+
+
+def retained_handoff(c, args, count, state, owner):
+    def snapshot():
+        return [(c.get_watermark_offsets(TP(args.topic, i), timeout=10),
+                 c.get_watermark_offsets(TP(args.refined_topic, i), timeout=10)) for i in range(count)]
+
+    bounds = snapshot()
+    ends = {str(i): pair[0][1] for i, pair in enumerate(bounds)}
+    if ends != args.handoff or sum(hi - lo for pair in bounds for lo, hi in pair) > 50000:
+        raise ValueError('Stale handoff or bootstrap size limit exceeded')
+    parts = [match_partition(c, owner, args, i, pair) for i, pair in enumerate(bounds)]
+    changes, clock = rebuild_suffix(parts, args, state, owner)
+    if snapshot() != bounds:
+        raise ValueError('Live boundaries moved during recovery')
+    return sum(ends.values()), clock, ends, changes
+
+
+def rebuild_suffix(parts, args, state, owner):
+    from replay_policy import WEB_QUEUE_MAX_SECONDS
+    from recent_actions import SESSION_GAP_MS
+    previous = max(p[0][0].timestamp()[1] for p in parts)
+    guard = max(args.retention_ms, SESSION_GAP_MS) + 2 * WEB_QUEUE_MAX_SECONDS * 1000
+    records = sorted((pair for p in parts for pair in p),
+                     key=lambda pair: (pair[0].timestamp()[1], pair[0].partition(), pair[0].offset()))
+    start = None
+    for index, (m, _) in enumerate(records):
+        stamp = m.timestamp()[1]
+        if stamp - previous > guard:
+            start = index
+        previous = max(previous, stamp)
+    if start is None:
+        raise ValueError('No proven idle window across retained partitions')
+    changes, clock = {}, 0
+    for m, data in records:
+        owner.check()
+        row = parse(m, args.run_id)
+        if row.valid_time_ms is None or abs(row.valid_time_ms - row.broker_ms) > WEB_QUEUE_MAX_SECONDS * 1000:
+            raise ValueError('Cannot verify retained live clock')
+        replay = row.event.get('replay_time_utc')
+        if replay and abs(datetime.fromisoformat(replay).timestamp() * 1000 - row.broker_ms) > WEB_QUEUE_MAX_SECONDS * 1000:
+            raise ValueError('Unverified live replay clock')
+        verdict = judge(row, state, changes, clock, args.retention_ms)
+        if (row.event['event_id'], verdict.status, verdict.session_id) != (
+                data['event_id'], data['status'], data['session_id']):
+            raise ValueError('Cannot reproduce retained Spark decision')
+        clock = max(clock, row.valid_time_ms)
+    if len(changes) > 50000:
+        raise ValueError('Snapshot exceeds initial transaction budget')
+    print('LIVE_HANDOFF_CHECKED', len(records), 'state_changes', len(changes), flush=True)
+    return changes, clock
 
 
 def handoff(c, args, count, state, owner):
@@ -231,7 +325,8 @@ def process(c, p, owner, args, count):
     writer = (p, owner, args, contract)
     state, batch, clock, ends, _ = restore_bound(c, args.journal, count, ((TP, KafkaError), time), contract)
     if batch is None and args.handoff:
-        batch, clock, ends, changes = handoff(c, args, count, state, owner)
+        bootstrap = retained_handoff if args.retained_handoff else handoff
+        batch, clock, ends, changes = bootstrap(c, args, count, state, owner)
         check_positions(c, args, ends, batch)
         commit(writer, changes, [batch, clock, ends])
     check_positions(c, args, ends, batch)
@@ -268,6 +363,13 @@ def run_once(args):
     identity = 'live-judge-' + args.topic
     options = {**config, 'enable.auto.commit': False, 'enable.auto.offset.store': False,
                'isolation.level': 'read_committed', 'fetch.wait.max.ms': 20}
+    if args.check_handoff:
+        with closing(Consumer({**options, 'group.id': identity + '-audit', 'auto.offset.reset': 'error',
+                               'enable.partition.eof': True})) as reader:
+            bootstrap = retained_handoff if args.retained_handoff else handoff
+            result = bootstrap(reader, args, count, {}, SimpleNamespace(check=lambda: None))
+            print('LIVE_HANDOFF_VERIFIED', result[2], flush=True)
+        return
     with closing(Consumer({**options, 'group.id': identity, 'auto.offset.reset': 'latest',
                            'partition.assignment.strategy': 'cooperative-sticky',
                            'session.timeout.ms': 10000, 'heartbeat.interval.ms': 2000})) as election:
@@ -290,7 +392,11 @@ def main():
         parser.add_argument('--' + name.lower().replace('_', '-'), default=os.getenv(name),
                             required=not os.getenv(name))
     parser.add_argument('--handoff', type=json.loads, help='Frozen Spark origin end offsets as JSON')
+    parser.add_argument('--retained-handoff', action='store_true')
+    parser.add_argument('--check-handoff', action='store_true', help='Read only, no election or producer')
     args = parser.parse_args()
+    if (args.retained_handoff or args.check_handoff) and not args.handoff:
+        parser.error('Frozen origin ends are required')
     args.topic, args.kafka, args.journal = args.action_topic, args.kafka_bootstrap_servers, args.live_state_topic
     if (args.topic, args.refined_topic) != ('rec_behavior_live', 'rec_behavior_live_clean'):
         parser.error('Only the dedicated live topic pair is supported')
@@ -301,7 +407,11 @@ def main():
     while True:
         try:
             run_once(args)
+            if args.check_handoff:
+                return
         except (KafkaException, RuntimeError, TimeoutError) as exc:
+            if args.check_handoff:
+                raise
             print('LIVE_RESTORE_RETRY', type(exc).__name__, str(exc)[:200], flush=True)
             time.sleep(2)
 

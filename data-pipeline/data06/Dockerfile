@@ -36,7 +36,6 @@ COPY data-pipeline/data06/user_state_storage.py data-pipeline/data06/rewrite_sto
 COPY data-pipeline/data06/replay_policy.py data-pipeline/data06/redis_connection.py data-pipeline/data06/redis_sample.py /opt/data06/
 COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
-COPY data-pipeline/data06/live_recovery.py data-pipeline/data06/live_decision.py /opt/data06/
 COPY data-pipeline/data06/delta_paths.py /opt/data06/
 COPY data-pipeline/data06/feedback_storage.py data-pipeline/data06/migrate_feedback.py /opt/data06/
 COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
@@ -52,5 +51,6 @@ COPY data-pipeline/data06/web_analysis.py /opt/data06/
 ENV PYTHONDONTWRITEBYTECODE=1
 
 FROM data_runtime AS consumer
+COPY data-pipeline/data06/live_recovery.py data-pipeline/data06/live_decision.py /opt/data06/
 COPY data-pipeline/data09/exploration_collector.py data-pipeline/data09/bandit_counts.py data-pipeline/data09/recommendation_metrics.py /opt/data09/
 COPY infra/srcs/kubernetes/prometheus/redis_lag.py /opt/monitoring/redis_lag.py

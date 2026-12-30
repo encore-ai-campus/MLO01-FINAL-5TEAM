@@ -1,6 +1,6 @@
 """Single-owner live consumer recovery. Requires a read_committed consumer
 with partition EOF enabled, a single compacted state journal and contiguous
-input offsets starting at zero. Advance ends in place after each decision.
+input offsets from zero or a verified Spark handoff. Advance ends in place after each decision.
 On timeout discard the consumer and retry with a fresh state.
 """
 import json
