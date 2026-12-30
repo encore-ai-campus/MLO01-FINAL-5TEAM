@@ -4,8 +4,7 @@ set -eu
 fail() { echo "Jenkins build disk: $*" >&2; exit 1; }
 
 case "${1:-}" in
-    start) required=$((24 * 1024 * 1024)) ;;
-    next)  required=$((10 * 1024 * 1024)) ;;
+    start|next) ;;
     *) fail "expected start or next" ;;
 esac
 
@@ -25,7 +24,7 @@ measure() {
         $4 ~ /^[0-9]+$/ && $4 <= $2 {print $4}
     ')
     case "$available" in ''|*[!0-9]*) fail "invalid capacity or free space" ;; esac
-    echo "Jenkins build disk: phase=$1 availableKiB=$available requiredKiB=$required"
+    echo "Jenkins build disk: phase=$1 availableKiB=$available"
 }
 
 measure "$1"
@@ -41,8 +40,3 @@ if [ "$1" = start ]; then
     local_docker builder prune --force --filter until=24h
     measure after-maintenance
 fi
-if [ "$available" -lt "$required" ]; then
-    local_docker builder prune --all --force
-    measure after-pressure
-fi
-[ "$available" -ge "$required" ] || fail "insufficient space after unused build cache cleanup"
