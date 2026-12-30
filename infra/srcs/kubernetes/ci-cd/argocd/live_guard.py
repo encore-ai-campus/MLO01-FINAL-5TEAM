@@ -1,6 +1,7 @@
 """Check the live writer separately from Redis consumer offsets and Spark HDFS checkpoints."""
 from copy import deepcopy
 import hashlib
+from ipaddress import ip_address
 import json
 import os
 import re
@@ -12,12 +13,33 @@ APP = 'live-decision'
 TOPICS = ('rec_behavior_live', 'rec_behavior_live_clean')
 
 
+def live_run():
+    run = os.environ.get('CD_LIVE_DECISION_RUN_ID', '')
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]+', run):
+        raise ValueError('Missing or invalid live run identity')
+    return run
+
+
+def pod_cursor(report, pod):
+    """Use only the single Ready writer's own addresses, including source NAT."""
+    status = pod['status']
+    ip = status.get('podIP')
+    owner = report['owner']
+    if not isinstance(ip, str) or not isinstance(owner, str) or owner not in (ip, status.get('hostIP')):
+        raise ValueError('Live journal identity mismatch')
+    for address in (ip, owner):
+        parsed = ip_address(address)
+        if parsed.is_unspecified or parsed.is_multicast or parsed.is_loopback:
+            raise ValueError('Invalid live writer address')
+    return cursor(report, owner)
+
+
 def cursor(report, ip):
     run = report['run']
     bounds = report['bounds']
     count = len(bounds)
     retention = report['contract'][4]
-    if (not run or run != os.environ['CD_STREAM_RUN_ID'] or not ip or report['owner'] != ip
+    if (not run or run != live_run() or not ip or report['owner'] != ip
             or report['journal'] != 'live-judge-' + run or not re.fullmatch('[a-zA-Z0-9_.-]+', run)
             or not re.fullmatch('[a-f0-9]{64}', report['broker'])
             or (report['topic'], report['output']) != TOPICS or not count
@@ -64,13 +86,26 @@ def frozen_window(receipt):
             or receipt['checkpoint_preserved'] is not True or receipt['isolation'] != 'read_committed'
             or type(receipt['redis_db']) is not int or receipt['redis_db'] != 1
             or any(type(receipt[key]) is not int or receipt[key] != 0 for key in ('spark_lag', 'redis_lag'))
-            or receipt['journal'] != 'live-judge-' + os.environ['CD_STREAM_RUN_ID']
-            or receipt['run'] != os.environ['CD_STREAM_RUN_ID']
+            or receipt['journal'] != 'live-judge-' + live_run()
+            or receipt['run'] != live_run()
             or not re.fullmatch('[a-f0-9]{64}', receipt['broker'])
             or not re.fullmatch(re.escape(release.images.REPO) + r':data06-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}',
                                 receipt['image'])):
         raise ValueError('Unverified frozen window')
     return frozen_positions(receipt['spark_next'])
+
+
+def check_progress(report, ends):
+    """Allow a caught-up writer to advance from the verified handoff, never across a gap."""
+    batch, _, current = report['cursor']
+    if current == ends:
+        return
+    if current.keys() != ends.keys() or batch != sum(current.values()):
+        raise ValueError('Live partition set or batch differs from committed positions')
+    for key, start in ends.items():
+        low, high = report['bounds'][int(key)]
+        if not low <= start <= current[key] == high:
+            raise ValueError('Live handoff gap, regression or pending input')
 
 
 def retained_evidence(proof, image):
@@ -80,16 +115,14 @@ def retained_evidence(proof, image):
         raise ValueError('Missing check log')
     handoff_args(ends, receipt['check_log'])
     if (receipt['run'] != report['run'] or receipt['image'] != image
-            or receipt['broker'] != report['broker'] or receipt['journal'] != report['journal']
-            or report['cursor'][2] != ends):
+            or receipt['broker'] != report['broker'] or receipt['journal'] != report['journal']):
         raise ValueError('First writer must match the frozen Spark and Redis boundary')
+    check_progress(report, ends)
 
 
 def active_contract(doc):
     """Pin the reviewed writer layout and run. Image promotion has separate digest and approval gates."""
-    run = os.environ.get('CD_STREAM_RUN_ID', '')
-    if not re.fullmatch(r'[a-zA-Z0-9_.-]+', run):
-        raise ValueError('Missing live run identity')
+    run = live_run()
     spec = doc['spec']
     if (doc['kind'] != 'Deployment' or doc['metadata']['name'] != APP
             or doc['metadata']['namespace'] != 'default' or type(spec['replicas']) is not int
@@ -133,7 +166,7 @@ def activation(items, proof, revision):
             or spec['replicas'] != 1 or spec['strategy']['type'] != 'Recreate'
             or not release.pod_ready(current) or current['metadata'].get('deletionTimestamp')
             or not revision or proof['revision'] != revision or proof['uid'] != current['metadata']['uid']
-            or not cursor(proof['report'], current['status']['podIP'])['caught_up']):
+            or not pod_cursor(proof['report'], current)['caught_up']):
         raise ValueError('Unverified live writer activation')
     retained_evidence(proof, image)
 
@@ -156,7 +189,7 @@ def snapshot(cd, probe):
                    for v in container.get('volumeMounts', []))):
         raise ValueError('Unexpected live workload or code mount')
     evidence = probe(cd, APP, APP, APP, script='live_probe.py', pod=pod['metadata']['name'])
-    return cursor(evidence, pod['status']['podIP'])
+    return pod_cursor(evidence, pod)
 
 
 def verify(cd, probe, previous=None):
