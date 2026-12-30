@@ -15,7 +15,7 @@ NGINX_INDEXES = {
 ROLES = {
     'frontend': 'web', 'cart-worker': 'web',
     'backend': 'api', 'conversion-request-worker': 'conversion-worker',
-    'redis-consumer': 'data06', 'event-replay': 'data06',
+    'redis-consumer': 'data06', 'event-replay': 'data06', 'live-decision': 'data06',
     'spark-decision': 'spark-stream', 'delta-loader': 'spark-stream',
     'feedback-bronze-1216': 'spark-stream',
     'day-close': 'daily-batch', 'airflow': 'airflow-control', 'mlflow': 'mlflow',
@@ -26,7 +26,9 @@ ROLES = {
 def validate_container_image(name, container, image, gitops):
     role = 'api' if (name, container) == ('redis-consumer', 'provide-prometheus-client') else ROLES[name]
     prefix = re.escape(REGISTRY + ':' + role) + r'-(?:sha-[0-9a-f]{7}|v[0-9]+)'
-    if gitops and name == 'spark-decision':
+    if gitops and name == 'live-decision':
+        prefix = re.escape(REGISTRY + ':data06-sha-') + r'[0-9a-f]{7}'
+    elif gitops and name == 'spark-decision':
         if image == 'seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8':
             return
         prefix = re.escape(REGISTRY + ':spark-decision-sha-') + r'[0-9a-f]{7}'

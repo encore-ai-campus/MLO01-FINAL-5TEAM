@@ -42,6 +42,44 @@ def local_inputs(path):
                     and item.resolve() == item and item.is_file(), 'Non-local Kustomize input')
 
 
+def live_decision(docs):
+    # Initial import is deliberately dormant until a verified writer handoff.
+    require(len(docs) == 1 and docs[0].get('kind') == 'Deployment'
+            and docs[0].get('apiVersion') == 'apps/v1'
+            and docs[0]['metadata']['name'] == 'live-decision', 'Unexpected live owner')
+    spec = docs[0]['spec']
+    template = spec['template']
+    labels = {'app': 'live-decision'}
+    require(type(spec.get('replicas')) is int and spec['replicas'] == 0
+            and spec['strategy'] == {'type': 'Recreate'}
+            and spec['selector'] == {'matchLabels': labels}
+            and template['metadata']['labels'] == labels, 'Live handoff not approved')
+    pod = template['spec']
+    require(len(pod['containers']) == 1 and not pod.get('initContainers') and not pod.get('volumes')
+            and pod.get('automountServiceAccountToken') is False, 'Unexpected live pod')
+    container = pod['containers'][0]
+    require(container['name'] == 'live-decision' and not container.get('args')
+            and not container.get('envFrom') and not container.get('volumeMounts')
+            and container.get('command') == ['python3', '-u', '/opt/data06/live_decision.py'],
+            'Invalid live entrypoint')
+    validate_images('live-decision', pod, gitops=True)
+    live_environment(container['env'])
+
+
+def live_environment(entries):
+    run = 'live-web-20261214-run'
+    names = {key: run for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC')}
+    names['DATA06_DECISION_ID_RETENTION_SECONDS'] = 'nov-full-20261212-run'
+    expected = {key: dict(name=key, valueFrom=dict(configMapKeyRef=dict(name=cm, key=key)))
+                for key, cm in names.items()}
+    expected['KAFKA_BOOTSTRAP_SERVERS'] = dict(name='KAFKA_BOOTSTRAP_SERVERS',
+        value='192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092')
+    expected['LIVE_STATE_TOPIC'] = dict(name='LIVE_STATE_TOPIC', value='live-judge-$(RUN_ID)')
+    keys = [entry['name'] for entry in entries]
+    require(len(keys) == len(expected) and dict(zip(keys, entries)) == expected
+            and keys.index('RUN_ID') < keys.index('LIVE_STATE_TOPIC'), 'Invalid live Kafka bindings')
+
+
 def inventory(root):
     apps = ci.validate_cutover(root)
     rules = check.read(root / 'migration/ownership/sources.yaml')
@@ -58,6 +96,8 @@ def inventory(root):
         raw = subprocess.run(['kubectl', 'kustomize', str(path)], capture_output=True, check=True, timeout=45).stdout
         docs = list(yaml.safe_load_all(raw))
         require(docs, 'Empty app ' + app)
+        if app == 'live-decision':
+            live_decision(docs)
         rendered[app] = docs
         for obj in docs:
             meta, kind = obj['metadata'], obj['kind']
@@ -67,6 +107,7 @@ def inventory(root):
                     'Unexpected or duplicate resource in ' + app)
             seen.add((kind, name))
             if kind == 'Deployment':
+                require(name != 'live-decision' or app == name, 'Unexpected live owner')
                 pods[name] = obj['spec']['template']['spec']
             if kind == 'ConfigMap':
                 key = name if name in owners else re.sub(r'-[a-z0-9]{10}$', '', name)
@@ -168,6 +209,8 @@ def validate(root):
     require(all(len(streams[key]) == 1 for key in ('brokers', 'run')), 'Inconsistent stream inputs')
     validate_images('cloudflared', pods.pop('cloudflared'))
     validate_images('redis-consumer', pods.pop('redis-recovery-watcher'))
+    # inventory checked the complete staged Deployment, including replicas and strategy.
+    pods.pop('live-decision', None)
     require(not pods, 'Unrecognized Deployment')
     daily = inputs.daily((root/'apps'/policy['task']/inputs.DAILY).read_text(encoding='utf8'))
     task = maps[policy['task']]
