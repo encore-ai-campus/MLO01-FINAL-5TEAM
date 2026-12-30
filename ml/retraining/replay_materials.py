@@ -61,10 +61,11 @@ class ReplayMaterials:
 
     def _purchase(self, item, cutoff, current):
         replay = self.settings["replay_run_id"]
-        inputs, hashes, meta = self._purchase_files(cutoff[11:13] + "/purchase", replay)
+        training = item.get("replay_sources", {}).get("training_replay_run_id", replay)
+        inputs, hashes, meta = self._purchase_files(cutoff[11:13] + "/purchase", training)
         evaluation, other, monthly = self._purchase_files("evaluation", replay)
         choice = item["selection"]
-        if (choice["replay_run_id"] != replay or choice["snapshot_id"] != meta["snapshot_id"]
+        if (choice["replay_run_id"] != training or choice["snapshot_id"] != meta["snapshot_id"]
                 or utc(meta["complete_before_utc"]) != utc(cutoff)):
             raise ValueError("Recommendation or purchase data differs from the scheduled replay")
         worker = dict(snapshot=inputs.pop("snapshot"), samples=self._ref("sample/manifest.json"), **inputs)
@@ -105,6 +106,8 @@ class ReplayMaterials:
             current = {m: _active(item, m, live[m]) for m in ("conversion_model", "rec_model")}
             sources = {"conversion_model": self._purchase(item, cutoff, current["conversion_model"]),
                        "rec_model": self._recommendation(item, cutoff[11:13], current["rec_model"])}
+            from ml.retraining.replay_sources import attach_evaluation
+            attach_evaluation(self, item, sources, cutoff[11:13])
             _bind_runtime(sources, item, current)
             return deepcopy(dict(run_id=item["run_id"], audit_attempt=item["audit_attempt"], **sources))
         except (KeyError, TypeError) as exc:

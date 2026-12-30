@@ -115,9 +115,10 @@ def replay_identity(context, evidence):
     """Use a replay identity only when both the request and frozen input supply it."""
     if "replay_run_id" not in context and "replay_run_id" not in evidence:
         return None
+    from ml.retraining.replay_sources import development
     replay = context.get("replay_run_id")
     if (not isinstance(replay, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", replay)
-            or evidence.get("replay_run_id") != replay):
+            or evidence.get("replay_run_id") != development(context)):
         raise ValueError("Matching replay_run_id required in the request and training input")
     return replay
 
@@ -157,6 +158,26 @@ def validate_training_input(context, evidence):
     return evidence
 
 
+def monthly_recommendation_period(cutoff):
+    """Delay six hours and hold out 18 hours only for the three month-end cutoffs."""
+    first = utc("2019-11-27T00:00:00Z")
+    if cutoff - first in (timedelta(0), timedelta(hours=6), timedelta(hours=12)):
+        start = cutoff + timedelta(hours=6)
+        return start, start + timedelta(hours=18)
+    return None
+
+
+def _check_demo_period(context, start, end):
+    policy = context["targets"] if "targets" in context else load_targets()
+    hours = policy["T-RET-07"]["demo_replay_hours"]
+    expected = monthly_recommendation_period(utc(context["cutoff_utc"]))
+    if expected and context.get("trigger", "scheduled") == "scheduled":
+        if type(hours) is not int or hours != 6 or (start, end) != expected:
+            raise ValueError("Expected exactly one demo replay cycle delay and an 18-hour recommendation window")
+    elif type(hours) is not int or hours <= 0 or end - start != timedelta(hours=hours):
+        raise ValueError("Expected exactly one demo replay cycle ending at the evaluation boundary")
+
+
 def recommendation_window(context, period):
     """Validate the held-out window; the provider supplies its decision boundary."""
     start, end = development_window(*map(utc, period))
@@ -175,10 +196,7 @@ def recommendation_window(context, period):
             raise ValueError("Fixed official evaluation must match the pinned demo period and input manifest")
         return start, end
     if context["mode"] == "demo":
-        policy = context["targets"] if "targets" in context else load_targets()
-        hours = policy["T-RET-07"]["demo_replay_hours"]
-        if type(hours) is not int or hours <= 0 or end - start != timedelta(hours=hours):
-            raise ValueError("Expected exactly one demo replay cycle ending at the evaluation boundary")
+        _check_demo_period(context, start, end)
     return start, end
 
 

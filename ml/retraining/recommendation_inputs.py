@@ -227,12 +227,13 @@ class FrozenRecommendationInputs:
         self.bound(context)
         return self.spec["publication"]
 
-    def event_rows(self, context):
+    def event_rows(self, context, *, evaluation=False):
+        from ml.retraining.replay_sources import event_stream
         from reco.core import Event
         from ml.rec_model.data_prep.team_sessions import prepare_team_sessions
         users = self.sample_users(context)
         rows, seen = [], set()
-        for row in self.records(self.spec["events"]):
+        for row in event_stream(self, context, evaluation):
             required = {"event_id", "event_time_utc", "source_file", "source_row", "session_id",
                         "raw_session_id", "user_id", "product_id", "event_type", "price"}
             if missing := required.difference(row):
@@ -264,7 +265,8 @@ class FrozenRecommendationInputs:
         required = {"request_id", "event_id", "user_id", "session_id", "split", "visible_event_count",
                     "read_at_utc", "truth_final_at_utc", "eligible_purchase_ids",
                     "last_raw_session_event_utc", "browser_purchase_ids", "retriever_version"}
-        for row in self.records(self.spec["requests"]):
+        from ml.retraining.replay_sources import request_stream
+        for row in request_stream(self):
             if missing := required.difference(row):
                 raise ValueError(f"Missing ML request evidence: {sorted(missing)}")
             if (not isinstance(row["request_id"], str) or not row["request_id"] or row["request_id"] in seen
@@ -326,7 +328,8 @@ class FrozenRecommendationInputs:
         neighbors, ready = self.relation(relation, context)
         if ready >= clock:
             raise ValueError("Relation was not available before the request")
-        batches = interest_batches(self.spec.get("interest_batches"))
+        source = self.spec.get("evaluation_source", self.spec) if row.get("split") == "evaluation" else self.spec
+        batches = interest_batches(source.get("interest_batches"))
         purchased = [identifier(p, "product_id") for p in row["browser_purchase_ids"]]
         replay = replay or RequestReplay(history, policy)
         prior, query = replay.prepare(prefix, row["event_id"], neighbors,
@@ -405,11 +408,18 @@ class FrozenRecommendationInputs:
             raise ValueError("Selected training input changed")
         return self._fit_queries(context, rows, preflight=preflight)
 
+    def _evaluation_history(self, context):
+        if "evaluation_source" not in self.spec:
+            return self.history(context)
+        from ml.retraining.request_replay import EventHistory
+        self.verify_inputs(context)
+        return EventHistory(self.event_rows(context, evaluation=True))
+
     def _fit_replay(self, context, rows, preflight):
         from ml.retraining.request_replay import RequestReplay
-        events = self.history(context)
         if preflight:
-            self._check_comparison(context, events, rows)
+            self._check_comparison(context, self._evaluation_history(context), rows)
+        events = self.history(context)
         rows = [row for row in rows if row["split"] in ("training", "validation")]
         return rows, events, RequestReplay(events, self.spec["publication"]["policy"])
 
@@ -474,7 +484,7 @@ class FrozenRecommendationInputs:
 
     def evaluation_queries(self, context, previous, proposed):
         from ml.retraining.request_replay import RequestReplay
-        events = self.history(context)
+        events = self._evaluation_history(context)
         replay = RequestReplay(events, self.spec["publication"]["policy"])
         # Keep export order, but retain only the current pair of candidate matrices.
         # RequestReplay resets safely if a supplied prefix moves backwards.

@@ -14,7 +14,8 @@
 |---|---|
 | State 보호 | [local_state.py](../../../srcs/terraform/scripts/local_state.py)에서 로컬 계정 기록, 사용 중인 하위 리소스, 잠금과 상태 손실 징후를 확인한다. [저장 및 복구 경로](../../terraform/README.md#로컬-상태-관리) |
 | 공통 VPC | [network](../../../srcs/terraform/environments/network/main.tf) → [network 모듈](../../../srcs/terraform/modules/network/main.tf), [그룹](../../../srcs/terraform/modules/security-groups/main.tf), [규칙](../../../srcs/terraform/modules/security-rules/main.tf). network 출력은 cloud·hybrid·bastion의 입력이다. |
-| 관리 접속 | [bastion](../../../srcs/terraform/environments/bastion/main.tf) → [배스천 EC2](../../../srcs/terraform/modules/bastion/main.tf) |
+| 하이브리드 전원 | [hybrid](../../../srcs/terraform/environments/hybrid/power.tf)와 [전용 배스천](../../../srcs/terraform/environments/bastion/power.tf) → [IAM](../../../srcs/terraform/modules/power/main.tf), [EventBridge·Lambda](../../../srcs/terraform/modules/power/guard.tf), [가동 시간 검사](../../../srcs/terraform/modules/power/watchdog.py). [실행 전 검사 및 ZIP 생성](../../../srcs/terraform/scripts/power.py) · [#432·Airflow 연동](../../terraform/hybrid-power.md) |
+| 관리 접속 | [bastion](../../../srcs/terraform/environments/bastion/main.tf) → [배스천 EC2](../../../srcs/terraform/modules/bastion/main.tf)가 network의 고정 EIP를 연결한다. |
 | 학습 | [hybrid](../../../srcs/terraform/environments/hybrid/main.tf) → [공통 EC2](../../../srcs/terraform/modules/compute/main.tf)와 선택형 TGW 경로 |
 | 워커와 서비스 | [cloud](../../../srcs/terraform/environments/cloud/main.tf) → [노드 규격](../../../srcs/terraform/environments/cloud/inputs.tf), [서비스 포트](../../../srcs/terraform/environments/cloud/security.tf), [NLB](../../../srcs/terraform/modules/nlb/main.tf), [CloudFront](../../../srcs/terraform/modules/cloudfront/main.tf) |
 | S3 | [storage](../../../srcs/terraform/environments/storage/main.tf)는 버킷을 보호한다. [OIDC 출력](../../../srcs/terraform/environments/oidc/main.tf)은 데이터 버킷과 도메인을 identity에 전달한다. |
