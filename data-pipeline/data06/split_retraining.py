@@ -144,7 +144,7 @@ def training_prefix(events, cutoff, target):
     return target
 
 
-def freeze_pair(source, stage, run, fetch):
+def pair_paths(source, run):
     old = child(source, "training")
     if run == TRAINING_RUN:
         raise ValueError("Identical training and evaluation replay")
@@ -179,6 +179,10 @@ def freeze_pair(source, stage, run, fetch):
     extra.extend(t[11:13] + "/purchase/audit_uri.txt" for t in _TIMES)
     paths.update({"training/" + k: child(old, k) for k in extra})
     before = {k: digest(v) for k, v in paths.items()}
+    return old, inputs, paths, before
+
+
+def pair_schedules(paths, old, run, fetch):
     monthly = decode(paths["evaluation/snapshot/snapshot.json"].read_bytes())
     same_run(monthly, run)
     if utc(monthly["complete_before_utc"]) != utc(MONTH_END) or utc(
@@ -197,12 +201,12 @@ def freeze_pair(source, stage, run, fetch):
         ):
             raise ValueError("Training audit changed")
         row["evaluation_interest_batches"] = batch["batches"]
+    return cuts, schedules
+
+
+def recommendation_files(source, stage, run, schedules, before):
+    old = child(source, "training")
     files = {}
-    for name in inputs:
-        target = child(stage, name)
-        target.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(paths[name], target)
-        files[name] = dict(path=name, sha256=before[name])
     for role, owner, src, directory, label in (
         ("training", TRAINING_RUN, old, stage / "training", ""),
         ("evaluation", run, source, stage, "evaluation-"),
@@ -229,6 +233,19 @@ def freeze_pair(source, stage, run, fetch):
             files[prefix + "requests.review.jsonl"] = dict(
                 path=path.relative_to(stage).as_posix(), sha256=digest(path)
             )
+    return files
+
+
+def freeze_pair(source, stage, run, fetch):
+    old, inputs, paths, before = pair_paths(source, run)
+    cuts, schedules = pair_schedules(paths, old, run, fetch)
+    files = {}
+    for name in inputs:
+        target = child(stage, name)
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(paths[name], target)
+        files[name] = dict(path=name, sha256=before[name])
+    files.update(recommendation_files(source, stage, run, schedules, before))
     if any(digest(path) != before[k] for k, path in paths.items()):
         raise ValueError("Inputs changed during preparation")
     spec = dict(

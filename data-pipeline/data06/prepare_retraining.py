@@ -189,7 +189,7 @@ def write_request(item, sinks, bounds):
             sink.write(json.dumps(dict(item, split=split), allow_nan=False) + "\n")
 
 
-def split_requests(source, stage, run, schedules, role=None):
+def read_history(source, run):
     from ml.rec_model.input_contract import team_users
 
     users = set(team_users(child(source, "sample/manifest.json"))[0])
@@ -204,6 +204,21 @@ def split_requests(source, stage, run, schedules, role=None):
         }:
             raise ValueError("Invalid action or user outside shared sample")
         history.observe(row, run)
+    return history
+
+
+def request_windows(schedules, role):
+    bounds = {t: split_windows(s, t) for t, s in schedules.items()}
+    if role:
+        for window in bounds.values():
+            for key in list(window):
+                if (key == "evaluation") != (role == "evaluation"):
+                    del window[key]
+    return bounds
+
+
+def split_requests(source, stage, run, schedules, role=None):
+    history = read_history(source, run)
     raw = child(source, "requests.jsonl")
     sessions = (
         read_sessions(child(source, "sessions.parquet"), run) if raw.exists() else None
@@ -211,12 +226,7 @@ def split_requests(source, stage, run, schedules, role=None):
     reviewed = child(source, "reviewed.jsonl")
     if raw.exists() == reviewed.exists():
         raise ValueError("Expected exactly one raw or ML-reviewed request stream")
-    bounds = {t: split_windows(s, t) for t, s in schedules.items()}
-    if role:
-        for window in bounds.values():
-            for key in list(window):
-                if (key == "evaluation") != (role == "evaluation"):
-                    del window[key]
+    bounds = request_windows(schedules, role)
     seen = set()
     paths = {t: stage / (t[11:13] + "-requests.review.jsonl") for t in schedules}
     with ExitStack() as stack:

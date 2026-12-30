@@ -72,10 +72,11 @@ class Pair(unittest.TestCase):
             p = Path(table["parquet"])
             rows = pq.read_table(p).to_pylist()
             for r in rows:
-                if r["event_id"] in times:
-                    r["event_time_utc"] = times[r["event_id"]]
-                    if "input_time_utc" in r:
-                        r["input_time_utc"] = r["event_time_utc"]
+                if r["event_id"] not in times:
+                    continue
+                r["event_time_utc"] = times[r["event_id"]]
+                if "input_time_utc" in r:
+                    r["input_time_utc"] = r["event_time_utc"]
             write(p, rows)
             table["sha256"] = digest(p)
         path = Path(f.plan["responses"])
