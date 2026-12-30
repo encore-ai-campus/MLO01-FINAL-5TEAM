@@ -124,7 +124,7 @@ def stream(table):
         yield from batch.to_pylist()
 
 
-def outputs(plan, root, table):
+def prediction_groups(plan):
     run = plan["replay_run_id"]
     predictions = defaultdict(list)
     for row in stream(pinned(plan, "bronze_feedback")):
@@ -138,6 +138,12 @@ def outputs(plan, root, table):
         ):
             raise ValueError("Unlinked prediction")
         predictions[row["input_event_id"]].append(row)
+    return predictions
+
+
+def outputs(plan, root, table):
+    run = plan["replay_run_id"]
+    predictions = prediction_groups(plan)
     requests = {}
     if "permille" in plan:
         from data06.retraining_boundary import reconcile_prefix

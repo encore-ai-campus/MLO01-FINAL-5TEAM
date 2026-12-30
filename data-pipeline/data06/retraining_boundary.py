@@ -13,7 +13,8 @@ from data06.export_retraining import check_audit, child, decode, identifier, rea
 from data06.prepare_retraining import MONTH_END, same_run, stamp
 
 
-def published_requests(inputs, run, env, bucket, fetch, s3):
+def published_requests(inputs, run, env, fetch, s3):
+    bucket = env["ML_QUALITY_BUCKET"]
     # The scheduled ML worker creates incoming/ only AFTER reading the export.
     # Discover the independently published quality receipts first.
     existing = sorted(child(inputs, "incoming").glob("*/common-request.json"))
@@ -37,35 +38,7 @@ def published_requests(inputs, run, env, bucket, fetch, s3):
                 )
             )
         )
-        prefix = f"quality/{train}/"
-        matches = []
-        for page in s3.get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=prefix
-        ):
-            for item in page.get("Contents", []):
-                key = item["Key"]
-                if not key.startswith(prefix) or not key.endswith(".json"):
-                    continue
-                audit = decode(fetch(f"s3://{bucket}/{key}"))
-                if audit.get("status") != "pass":
-                    continue
-                snapshot = identifier(audit["snapshot_id"])
-                attempt = audit["attempt"]
-                if (
-                    key != f"{prefix}{snapshot}/{attempt}.json"
-                    or audit["run_id"] != train
-                ):
-                    raise ValueError("Unexpected audit object")
-                matches.append(
-                    {
-                        "replay_run_id": run,
-                        "run_id": train,
-                        "cutoff_utc": cutoff,
-                        "snapshot_id": snapshot,
-                        "audit_attempt": attempt,
-                        "delta_versions": delta_versions(audit),
-                    }
-                )
+        matches = matching_audits(s3, bucket, fetch, train, (run, cutoff))
         if len(matches) != 1:
             raise ValueError(f"Expected one passing quality audit at {cutoff}")
         yield matches[0]
@@ -82,48 +55,7 @@ def build_plan(directory, replay, env, fetch=read_audit, s3=None):
     same_run(closed, run)
     if utc(closed["complete_before_utc"]) != utc(MONTH_END):
         raise ValueError("Expected a completed November boundary")
-    audits = {}
-    versions = None
-    bucket = env["ML_QUALITY_BUCKET"]
-    if not bucket or any(c in bucket for c in "/?#@:"):
-        raise ValueError("Invalid audit bucket")
-    for doc in published_requests(inputs, run, env, bucket, fetch, s3):
-        same_run(doc, run)
-        cutoff = stamp(doc["cutoff_utc"])
-        if cutoff in audits or cutoff not in (*_TIMES, MONTH_END):
-            raise ValueError("Unexpected or duplicate cutoff")
-        train = identifier(doc["run_id"])
-        snapshot = identifier(doc["snapshot_id"])
-        if (train == run) != (cutoff == MONTH_END) or any(
-            a["run_id"] == train or a["snapshot_id"] == snapshot
-            for a in audits.values()
-        ):
-            raise ValueError("Reused audit identity")
-        attempt = doc["audit_attempt"]
-        if type(attempt) is not int or attempt <= 0:
-            raise ValueError("Bad audit attempt")
-        uri = f"s3://{bucket}/quality/{train}/{snapshot}/{attempt}.json"
-        raw = fetch(uri)
-        audit = decode(raw)
-        if (
-            audit.get("replay_run_id", run) != run
-            or stamp(audit.get("cutoff_utc", cutoff)) != cutoff
-        ):
-            raise ValueError("Foreign audit or cutoff")
-        check_audit(doc, audit, train, attempt)
-        pins = delta_versions(doc)
-        if versions is not None and versions != pins:
-            raise ValueError("Different Delta pins across cutoffs")
-        versions = pins
-        audits[cutoff] = {
-            "run_id": train,
-            "snapshot_id": snapshot,
-            "attempt": attempt,
-            "uri": uri,
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        }
-    if set(audits) != {*_TIMES, MONTH_END}:
-        raise ValueError("Missing cutoff request")
+    audits, versions = audited_versions(inputs, run, env, fetch, s3)
     if (
         not {"silver_behavior", "bronze_feedback"} <= versions.keys()
         or "silver_behavior" not in closed["delta_versions"]
@@ -151,19 +83,7 @@ def build_plan(directory, replay, env, fetch=read_audit, s3=None):
     }
     if not 1 <= plan["permille"] <= 1000:
         raise ValueError("Invalid generator sample")
-    folder = child(root, "plans")
-    folder.mkdir(exist_ok=True)
-    target = child(folder, run + ".json")
-    content = line(plan).encode()
-    with TemporaryDirectory(dir=folder) as tmp:
-        staged = Path(tmp) / "plan"
-        staged.write_bytes(content)
-        try:
-            os.link(staged, target)
-        except FileExistsError:
-            if target.read_bytes() != content:
-                raise FileExistsError("Conflicting replay plan") from None
-    return target
+    return save_plan(root, run, line(plan).encode())
 
 
 def sampled(uid, permille):
@@ -176,34 +96,15 @@ def sampled(uid, permille):
 
 
 def reconcile_prefix(plan, table, root):
-    from data06.collect_retraining import line, request_for, stream
+    from data06.collect_retraining import line, request_for
 
-    permille = plan["permille"]
-    if type(permille) is not int or not 1 <= permille <= 1000:
-        raise ValueError("Invalid generator sample")
-    pending = {}
-    for event in stream(table):
-        if event["event_type"] == "view" and sampled(event["user_id"], permille):
-            if event["event_id"] in pending:
-                raise ValueError("Duplicate eligible event")
-            pending[event["event_id"]] = event
+    pending = sampled_views(plan, table)
     expected = len(pending)
     target = root / "month-responses.jsonl"
     personal = 0
     seen = set()
     with Path(plan["responses"]).open("rb") as src, target.open("xb") as dst:
-        remaining = os.fstat(src.fileno()).st_size
-        while remaining:
-            raw = src.readline(remaining)
-            if not raw:
-                raise ValueError("Generator file truncated")
-            remaining -= len(raw)
-            if not raw.endswith(b"\n"):
-                break  # In-flight append. All expected November IDs must still match.
-            record = decode(raw)
-            same_run(record, plan["replay_run_id"])
-            if utc(record["occurred_at"]) >= utc(MONTH_END):
-                continue
+        for raw, record in complete_lines(src, plan["replay_run_id"]):
             event = pending.pop(record["event_id"], None)
             if (
                 event is None
@@ -234,3 +135,130 @@ def reconcile_prefix(plan, table, root):
     }
     (root / "month-reconciliation.json").write_text(line(receipt), encoding="utf8")
     return target, receipt
+
+
+def matching_audits(s3, bucket, fetch, train, context):
+    run, cutoff = context
+    prefix = f"quality/{train}/"
+    matches = []
+    for page in s3.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=prefix
+    ):
+        for item in page.get("Contents", []):
+            key = item["Key"]
+            if not key.startswith(prefix) or not key.endswith(".json"):
+                continue
+            audit = decode(fetch(f"s3://{bucket}/{key}"))
+            if audit.get("status") != "pass":
+                continue
+            snapshot = identifier(audit["snapshot_id"])
+            attempt = audit["attempt"]
+            if key != f"{prefix}{snapshot}/{attempt}.json" or audit["run_id"] != train:
+                raise ValueError("Unexpected audit object")
+            matches.append(
+                {
+                    "replay_run_id": run,
+                    "run_id": train,
+                    "cutoff_utc": cutoff,
+                    "snapshot_id": snapshot,
+                    "audit_attempt": attempt,
+                    "delta_versions": delta_versions(audit),
+                }
+            )
+    return matches
+
+
+def audit_ref(doc, run, audits, bucket, fetch):
+    same_run(doc, run)
+    cutoff = stamp(doc["cutoff_utc"])
+    if cutoff in audits or cutoff not in (*_TIMES, MONTH_END):
+        raise ValueError("Unexpected or duplicate cutoff")
+    train = identifier(doc["run_id"])
+    snapshot = identifier(doc["snapshot_id"])
+    if (train == run) != (cutoff == MONTH_END) or any(
+        a["run_id"] == train or a["snapshot_id"] == snapshot for a in audits.values()
+    ):
+        raise ValueError("Reused audit identity")
+    attempt = doc["audit_attempt"]
+    if type(attempt) is not int or attempt <= 0:
+        raise ValueError("Bad audit attempt")
+    uri = f"s3://{bucket}/quality/{train}/{snapshot}/{attempt}.json"
+    raw = fetch(uri)
+    audit = decode(raw)
+    if (
+        audit.get("replay_run_id", run) != run
+        or stamp(audit.get("cutoff_utc", cutoff)) != cutoff
+    ):
+        raise ValueError("Foreign audit or cutoff")
+    check_audit(doc, audit, train, attempt)
+    return cutoff, {
+        "run_id": train,
+        "snapshot_id": snapshot,
+        "attempt": attempt,
+        "uri": uri,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def audited_versions(inputs, run, env, fetch, s3):
+    audits = {}
+    versions = None
+    bucket = env["ML_QUALITY_BUCKET"]
+    if not bucket or any(c in bucket for c in "/?#@:"):
+        raise ValueError("Invalid audit bucket")
+    for doc in published_requests(inputs, run, env, fetch, s3):
+        cutoff, ref = audit_ref(doc, run, audits, bucket, fetch)
+        pins = delta_versions(doc)
+        if versions is not None and versions != pins:
+            raise ValueError("Different Delta pins across cutoffs")
+        versions = pins
+        audits[cutoff] = ref
+    if set(audits) != {*_TIMES, MONTH_END}:
+        raise ValueError("Missing cutoff request")
+    return audits, versions
+
+
+def save_plan(root, run, content):
+    folder = child(root, "plans")
+    folder.mkdir(exist_ok=True)
+    target = child(folder, run + ".json")
+    with TemporaryDirectory(dir=folder) as tmp:
+        staged = Path(tmp) / "plan"
+        staged.write_bytes(content)
+        try:
+            os.link(staged, target)
+        except FileExistsError:
+            if target.read_bytes() != content:
+                raise FileExistsError("Conflicting replay plan") from None
+    return target
+
+
+def sampled_views(plan, table):
+    from data06.collect_retraining import stream
+
+    permille = plan["permille"]
+    if type(permille) is not int or not 1 <= permille <= 1000:
+        raise ValueError("Invalid generator sample")
+    pending = {}
+    for event in stream(table):
+        if event["event_type"] == "view" and sampled(event["user_id"], permille):
+            if event["event_id"] in pending:
+                raise ValueError("Duplicate eligible event")
+            pending[event["event_id"]] = event
+    return pending
+
+
+def complete_lines(src, run):
+    remaining = os.fstat(src.fileno()).st_size
+    while remaining:
+        raw = src.readline(remaining)
+        if not raw:
+            raise ValueError("Generator file truncated")
+        remaining -= len(raw)
+        if not raw.endswith(b"\n"):
+            break  # In-flight append. All expected November IDs must still match.
+        record = decode(raw)
+        same_run(record, run)
+        if utc(record["occurred_at"]) >= utc(MONTH_END):
+            continue
+        yield raw, record
