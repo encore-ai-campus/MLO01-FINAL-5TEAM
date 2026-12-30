@@ -27,6 +27,23 @@ class LiveCD(unittest.TestCase):
         plan = detect_changes.plan(files, detect_changes.load_rules(), gitops_apps=apps, carry=carry, full=full)
         return plan['cd_candidates']['images']['data06']
 
+    def test_first_start_is_bound_to_dormant_image_and_frozen_offsets(self):
+        container = dict(name=LIVE, image=self.entry['image'], command=['python3', '-u', '/opt/data06/live_decision.py'])
+        spec = dict(replicas=0, strategy={'type': 'Recreate'}, template=dict(spec=dict(containers=[container])))
+        doc = dict(kind='Deployment', metadata=dict(name=LIVE, namespace='default'), spec=spec)
+        window = dict(run='demo', image=container['image'], broker='a'*64, journal='live-judge-demo',
+                      redis_lag=0, spark_lag=0, spark_stopped=True, isolation='read_committed', redis_db=1,
+                      ingress_paused=True, checkpoint_preserved=True, spark_next={'0': 10})
+        log = "LIVE_HANDOFF_CHECKED 10 state_changes 20\nLIVE_HANDOFF_VERIFIED {'0': 10}"
+        self.assertEqual(live_guard.first_start(window, None, doc)[0], '--check-handoff')
+        self.assertEqual(live_guard.first_start(window, log, doc)[0], '--retained-handoff')
+        for change in (dict(image='other'), dict(spark_next={'0': 11}), dict(spark_stopped=False), dict(redis_lag=1)):
+            with self.assertRaises(ValueError):
+                live_guard.first_start(dict(window, **change), log, doc)
+        spec['replicas'] = 1
+        with self.assertRaises(ValueError):
+            live_guard.first_start(window, log, doc)
+
     def test_retained_handoff(self):
         ends = {'0': 5, '1': 13}
         check = live_guard.handoff_args(ends)
@@ -154,6 +171,12 @@ class LiveCD(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 live_guard.activation(items, dict(proof, handoff=dict(receipt, **{key: value})), SHA)
         live_guard.activation(items, proof, SHA)
+        with patch.dict(old['spec'], replicas=1), self.assertRaises(ValueError):
+            live_guard.activation(items, proof, SHA)
+        with self.assertRaises(ValueError):
+            live_guard.activation(items + [dict(kind='Pod', metadata=dict(labels=dict(app='live-spark-decision')))], proof, SHA)
+        with self.assertRaises(ValueError):
+            live_guard.activation(items + [items[-1]], proof, SHA)
         for field in ('uid', 'revision'):
             with self.assertRaises(ValueError):
                 live_guard.activation(items, dict(proof, **{field: 'other'}), SHA)
