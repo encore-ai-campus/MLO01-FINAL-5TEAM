@@ -32,6 +32,8 @@ setup=(ansible-playbook -i "${INV:?}" playbooks/cloud-setup.yml
        -e "cloud_oidc_file=${OIDC:?}" -e "cloud_identity_file=${IDENTITY:?}"
        -e "cloud_identity_dir=${RENDER:?}" -e "cloud_ebs_chart=${CHART:?}"
        -e "@${BASE_VAULT:?}" -e "@${APP_VAULT:?}" --ask-vault-pass)
+# 신규 쇼핑몰은 승인된 GitOps apps/frontend/deployment.yaml의 절대 경로를 RELEASE에 지정한다.
+setup+=(-e "cloud_frontend_release_file=${RELEASE:?}")
 # 8.1절의 백업 활성화와 순차 재시작을 승인한 경우에만 다음 줄의 주석을 해제한다.
 # setup+=(-e '{"cloud_setup_backup":true}')
 "${setup[@]}" --tags contract &&
@@ -40,7 +42,23 @@ setup=(ansible-playbook -i "${INV:?}" playbooks/cloud-setup.yml
 
 [cloud-setup.yml](../../srcs/ansible/playbooks/cloud-setup.yml)은 IAM·ServiceAccount → 앱 DB·pgvector → Kafka 토픽 → Secret 9개 → EBS CSI → NFS·PV/PVC → 모니터링 순으로 진행한다. 모니터링은 `RENDER/prometheus-storage.yaml`을 사용한다. 백업을 선택하면 마지막에 기존 Patroni 배포 절차로 WAL 아카이빙과 pgBackRest를 활성화한다. 기본 실행은 백업 설정을 변경하지 않는다.
 
-두 단계 모두 전체 실행과 `--tags contract` 입력 검사만 지원한다. `--limit`, `--check`, 태그 생략으로 일부 작업만 실행하지 않는다. 실패 시 이미 완료한 작업은 유지된다. 개별 점검과 복원 훈련, 앱 DB 마이그레이션, GitOps 서비스 배포는 별도로 진행한다. 2절의 프론트와 Envoy는 백엔드 준비 후 배포한다.
+두 단계 모두 전체 실행과 `--tags contract` 입력 검사만 지원한다. `--limit`, `--check`, 태그 생략으로 일부 작업만 실행하지 않는다. 실패 시 이미 완료한 작업은 유지된다. 개별 점검과 복원 훈련, GitOps 서비스 배포는 별도로 진행한다. 2절의 프론트와 Envoy는 백엔드 준비 후 배포한다.
+
+### 쇼핑몰 초기화와 이미지 일치 확인
+
+클라우드 PostgreSQL 역할은 기존 관리 대상에도 `catalog.product_display_names`를 추가하고 `rec_web`과 `rec_api`에 조회 권한을 준다. 구조나 소유자가 다르면 중단한다. 상품 행을 적재하거나 기존 표시명을 바꾸지 않는다.
+
+`cloud_frontend_release_file`을 제공하면 2차에서 Secret 생성 직후 [Django Job](../../srcs/ansible/playbooks/cloud-django.yml)을 실행한다. 변수를 생략하면 기존 인프라 전용 절차를 유지한다. 승인된 GitOps 릴리스의 Django 이미지 다이제스트와 클라우드의 `frontend-env`, `team5-dockerhub`만 사용한다. 웹과 장바구니 워커를 시작하기 전에 작업을 끝낸다.
+
+~~~bash
+# 이미 기반 구축을 마쳤다면 Job만 실행할 수 있다.
+job=(ansible-playbook -i "${INV:?}" playbooks/cloud-django.yml -e "cloud_frontend_release_file=${RELEASE:?}")
+"${job[@]}" --tags contract && "${job[@]}"
+~~~
+
+입력 검사는 이미지 참조와 템플릿을 검사하며 실제 이미지의 내용은 Job에서 확인한다. Job은 클라우드 쓰기 DB, `web` 스키마, 마이그레이션 0010 및 결제 검사 명령을 확인하고, 계획 조회 → 미적용분 적용 → 미적용 여부와 결제 스키마 검사 순으로 실행한다. VM 방식의 `public.django_migrations` 이력이 남아 있으면 이력 분리를 막기 위해 중단한다. 실행마다 새 Job이 생성되며 동시 적용은 PostgreSQL 잠금으로 차단한다. 실패하면 출력된 Job 이름으로 `kubectl -n default logs job/<이름>`을 확인한다. 완료된 Job은 하루 뒤 정리된다.
+
+2절의 `cloud-frontend.yml`에도 동일한 `-e "cloud_frontend_release_file=$RELEASE"`를 전달한다. 렌더링된 `django`나 `copy-static` 이미지가 다르면 배포 전에 중단하므로 #430의 프론트 렌더와 장바구니 워커가 승인된 릴리스를 사용하는지 확인한다.
 
 ## 1. 서버 준비
 
@@ -262,7 +280,7 @@ ansible-playbook "${DB[@]}" --tags verify
 - [패키지 준비](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml)는 VM과 동일한 `postgresql-18-pgvector=0.8.7-1.pgdg24.04+1`을 사용한다. 이 빌드가 없거나 추가 설치·업그레이드·제거가 필요하면 중단한다. 서버 설정과 재시작은 다루지 않는다.
 - [초기화 코드](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py)는 Patroni의 Python과 psycopg2로 주 서버를 다시 확인하고 실행한다. 비밀번호는 표준 입력으로만 전달한다. 기존 DB나 역할에 이 도구의 관리 표시가 없으면 중단한다. DB 생성은 트랜잭션 밖에서 실행되므로 중단된 경우 소유자와 관리 표시를 확인한다. 기존 DB를 자동 삭제하거나 인수하지 않는다.
 - [추천](../../../ml/rec_model/sql/postgres.sql), [상품 이력](../../../data-pipeline/data08/catalog.sql), [구매 전환](../../../web/recommendation_api/sql/conversion_predictions.sql), [상품 검색](../../../data-pipeline/data08/init_product_search.sql) SQL을 최초 한 번 적용한다. 검색 테이블 두 개는 적재 계정에 조회·삽입만 허용한다. `verify`는 DB 3대에서 계정·소유자, 주요 권한과 벡터 연산을 확인한다.
-- Django·Airflow·MLflow 마이그레이션, 상품명·장바구니 등 추가 테이블과 제외 뷰의 권한, 데이터 적재, 앱에서의 실제 로그인은 해당 서비스 배포 단계에서 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.
+- Django 테이블은 상단의 쇼핑몰 초기화 절차로 생성한다. Airflow·MLflow 마이그레이션, 데이터 적재와 앱 로그인은 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.
 
 ### 5.2. 앱과 모니터링용 Kubernetes Secret 9개
 

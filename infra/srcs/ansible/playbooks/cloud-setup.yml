@@ -54,6 +54,14 @@
       no_log: true
       tags: always
 
+    - name: Check the optional frontend release before applying any changes
+      ansible.builtin.import_role:
+        name: cloud_django
+        tasks_from: contract
+        public: false
+      when: inventory_hostname in groups.controlplane and cloud_frontend_release_file is defined
+      tags: always
+
     - name: Check the optional S3 repository before applying any changes
       ansible.builtin.import_role:
         name: postgresql_backup
@@ -68,6 +76,8 @@
 - ansible.builtin.import_playbook: cloud-postgresql-apps.yml
 - ansible.builtin.import_playbook: cloud-kafka-topics.yml
 - ansible.builtin.import_playbook: cloud-app-config.yml
+- ansible.builtin.import_playbook: cloud-django.yml
+  when: cloud_frontend_release_file is defined
 - ansible.builtin.import_playbook: cloud-ebs-csi.yml
 - ansible.builtin.import_playbook: cloud-storage.yml
 - ansible.builtin.import_playbook: cloud-monitoring.yml

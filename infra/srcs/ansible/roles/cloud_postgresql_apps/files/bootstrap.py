@@ -126,7 +126,51 @@ def writer_can_finish(cur):
     return cur.fetchone()[0]
 
 
+def display_access(cur):
+    cur.execute("""
+        SELECT c.relkind = 'r' AND pg_get_userbyid(c.relowner) = 'team5_shop',
+               (SELECT array_agg(a.attname::text || ':' || a.atttypid::regtype::text ||
+                                 ':' || a.attnotnull::text ORDER BY a.attnum)
+                FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),
+               EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype='p' AND conkey=ARRAY[1]::smallint[]),
+               EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype='c' AND convalidated
+                       AND pg_get_expr(conbin,conrelid) = '(btrim(display_name) <> ''''::text)'),
+               has_table_privilege('rec_web', c.oid, 'SELECT'),
+               has_table_privilege('rec_api', c.oid, 'SELECT'),
+               NOT EXISTS (SELECT FROM unnest(ARRAY['rec_web','rec_api','rec_catalog_writer']) AS r(name)
+                           WHERE has_table_privilege(r.name,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+        FROM pg_class c WHERE c.oid=to_regclass('catalog.product_display_names')
+    """)
+    row = cur.fetchone()
+    columns = ['product_id:bigint:true', 'display_name:text:true', 'brand:text:false',
+               'category_code:text:false', 'method:text:false']
+    require(row and row[0] and row[1] == columns and row[2] and row[3] and row[6],
+            "Review incompatible catalog.product_display_names or unexpected write access")
+    return row[4] and row[5]
+
+
+def ensure_display_names(cur):
+    # Existing v1 clusters already have the shop marker. Never replace their catalog.
+    cur.execute("SELECT to_regclass('catalog.product_display_names') IS NULL")
+    missing = cur.fetchone()[0]
+    if missing:
+        cur.execute("""
+            SET LOCAL ROLE team5_shop;
+            CREATE TABLE catalog.product_display_names (
+                product_id bigint PRIMARY KEY,
+                display_name text NOT NULL CHECK (btrim(display_name) <> ''),
+                brand text, category_code text, method text
+            );
+            RESET ROLE
+        """)
+    grant = not display_access(cur)
+    if grant:
+        cur.execute("GRANT SELECT ON catalog.product_display_names TO rec_web, rec_api")
+    return missing or grant
+
+
 def verify_shop(cur):
+    require(display_access(cur), "Missing display name reader grants")
     require(writer_can_finish(cur), "Missing rec_writer relation status grants")
     cur.execute("""SELECT extversion, vector_dims('[1,2]'::public.vector),
         has_schema_privilege('rec_web','web','CREATE'),
@@ -146,7 +190,7 @@ def verify_shop(cur):
 
 def prepare(cur, payload):
     roles, databases = inventory(cur)
-    ddl = payload["ddl"]
+    ddl = list(payload["ddl"])
     require(len(ddl) == 4, "Missing source SQL")
     ddl[-1] = product_sql(ddl[-1])
     create_roles(cur, ROLES - roles, payload["passwords"])
@@ -158,12 +202,13 @@ def prepare(cur, payload):
         with shop:
             if not ready:
                 install_shop(target, ddl)
+            display_changed = ensure_display_names(target)
             grant_needed = not writer_can_finish(target)
             if grant_needed:
                 target.execute("""GRANT UPDATE (state, source_sha256, expected_rows, train_cutoff_at)
                                   ON rec.recommendation_relation_version TO rec_writer""")
             verify_shop(target)
-    unchanged = ready and not grant_needed and roles == ROLES and databases == OWNERS.keys()
+    unchanged = ready and not display_changed and not grant_needed and roles == ROLES and databases == OWNERS.keys()
     return "unchanged" if unchanged else "created"
 
 

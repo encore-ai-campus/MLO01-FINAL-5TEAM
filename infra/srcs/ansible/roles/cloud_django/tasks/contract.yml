@@ -1,0 +1,30 @@
+---
+- name: Require an approved frontend release for this cloud only
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode and not ansible_limit | default('') and not ansible_skip_tags
+      - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract']
+      - inventory_hostname in groups.cloud and inventory_hostname in groups.controlplane
+      - not groups.get('onprem') and not groups.get('hybrid')
+      - cloud_namespace | default('default') == 'default'
+      - cloud_frontend_release_file is defined and cloud_frontend_release_file is abs and cloud_frontend_release_file is file
+    fail_msg: Supply the absolute path to the approved GitOps apps/frontend/deployment.yaml.
+
+- name: Select exactly the pinned Django image without importing VM settings
+  vars:
+    release: "{{ lookup('ansible.builtin.file', cloud_frontend_release_file) | from_yaml }}"
+    django: "{{ release.spec.template.spec.containers | selectattr('name','equalto','django') | list }}"
+  block:
+    - name: Reject stale tags, unpinned images and unrelated deployments
+      ansible.builtin.assert:
+        that:
+          - release.kind == 'Deployment' and release.metadata.name == 'frontend'
+          - django | length == 1
+          - django[0].image is match('^seonghyeonjo2/final-project:web-sha-[0-9a-f]{7,40}@sha256:[0-9a-f]{64}\Z')
+    - name: Keep only the approved image for the migration Job
+      ansible.builtin.set_fact:
+        cloud_django_image: "{{ django[0].image }}"
+
+- name: Validate the rendered Job locally before connecting
+  ansible.builtin.set_fact:
+    cloud_django_job: "{{ lookup('ansible.builtin.template', 'job.yml.j2') | from_yaml }}"

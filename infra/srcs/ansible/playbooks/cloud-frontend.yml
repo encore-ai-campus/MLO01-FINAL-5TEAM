@@ -48,6 +48,21 @@
         upstream: "{{ (services | selectattr('metadata.name','equalto','frontend-headless') | first).spec }}"
       tags: always
 
+    - name: Check release parity when a Django migration release was supplied
+      ansible.builtin.assert:
+        that:
+          - approved | length == 1 and deployed | length == 1 and static_copy | length == 1
+          - deployed[0].image == approved[0].image and static_copy[0].image == approved[0].image
+        fail_msg: Review the cloud frontend render. Django and copy-static must use the migration image.
+      vars:
+        release: "{{ lookup('ansible.builtin.file', cloud_frontend_release_file) | from_yaml }}"
+        approved: "{{ release.spec.template.spec.containers | selectattr('name','equalto','django') | list }}"
+        pod: "{{ (frontend_docs | selectattr('kind','equalto','Deployment') | first).spec.template.spec }}"
+        deployed: "{{ pod.containers | selectattr('name','equalto','django') | list }}"
+        static_copy: "{{ pod.initContainers | selectattr('name','equalto','copy-static') | list }}"
+      when: cloud_frontend_release_file is defined
+      tags: always
+
     - name: Render the standalone Envoy on the Ansible controller
       ansible.builtin.command:
         argv: [kubectl, kustomize, "{{ envoy_dir }}"]

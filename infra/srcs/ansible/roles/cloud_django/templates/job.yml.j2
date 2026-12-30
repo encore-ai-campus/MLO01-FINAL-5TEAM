@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: cloud-django-migrate-
+  namespace: default
+  labels:
+    app.kubernetes.io/name: cloud-django-migrate
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: migrate
+          image: {{ cloud_django_image | to_json }}
+          command: ["python", "-B", "-c"]
+          args:
+            - |
+{{ lookup('ansible.builtin.file', role_path + '/files/migrate_cloud.py') | indent(14, true) }}
+          envFrom:
+            - secretRef:
+                name: frontend-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
