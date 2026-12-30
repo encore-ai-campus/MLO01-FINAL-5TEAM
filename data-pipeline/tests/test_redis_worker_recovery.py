@@ -1,5 +1,7 @@
 """Exercise the real Kafka sink loop's pending-batch/commit ordering on Redis."""
 import json,os,sys,time,unittest
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace as Row
@@ -8,9 +10,29 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'data06'))
 
 
+@contextmanager
+def isolated_worker_metrics():
+    """Each worker normally owns its process. Isolate metrics in a shared test process."""
+    from prometheus_client import CollectorRegistry, Histogram
+
+    histogram = partial(Histogram, registry=CollectorRegistry())
+    with patch('prometheus_client.start_http_server'), patch('prometheus_client.Histogram', histogram):
+        yield
+
+
 @unittest.skipUnless(os.getenv('DATA09_TEST_REDIS_URL') and sys.platform!='win32',
                      'Dedicated Redis and the Linux Kafka sink runtime required')
 class WorkerRecoveryTests(unittest.TestCase):
+    def wait_for_pending_batch(self, thread, reached, errors):
+        deadline = time.monotonic() + 30
+        while thread.is_alive() and time.monotonic() < deadline and not reached():
+            time.sleep(.01)
+        self.assertEqual(errors, [])
+        self.assertTrue(reached(), "Worker did not reach the pending batch within 30 seconds")
+        time.sleep(.08)  # Allow a premature write or commit to surface.
+        self.assertEqual(errors, [])
+        self.assertTrue(thread.is_alive())
+
     def exercise(self,failure_point,initially_ready=True):
         import redis_kafka as sink
         from redis.exceptions import ConnectionError
@@ -53,13 +75,9 @@ class WorkerRecoveryTests(unittest.TestCase):
               'batch_publication_manifest':'/outside/batch.json','expected':{},
               'empty_snapshot_verified':True,'feature_history_rows':0}
         if initially_ready:self.assertTrue(verify_and_publish(client,initial_manifest)['ready'])
-        with patch.object(sink,failure_point or 'apply_redis_pipeline',side_effect=flaky):
+        with isolated_worker_metrics(), patch.object(sink, failure_point or 'apply_redis_pipeline', side_effect=flaky):
             thread=Thread(target=target,daemon=True);thread.start()
-            # Worker startup can be slow on a busy CI node. Wait for the state under test, not a fixed time.
-            deadline=time.monotonic()+30
-            while thread.is_alive() and time.monotonic()<deadline and not (calls if initially_ready else source.calls):
-                time.sleep(.01)
-            time.sleep(.08)  # Leave time for a wrong early write or commit to show up.
+            self.wait_for_pending_batch(thread, lambda: calls if initially_ready else source.calls, errors)
             self.assertEqual(commits,[])
             self.assertEqual(source.calls,1)  # Already consumed batch is not discarded/repolled.
             if not initially_ready:
