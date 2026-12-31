@@ -38,3 +38,17 @@
 .ch-input input{padding:0 8px;flex:1;min-width:0;background:transparent;outline:none;border:none}
 #shopping-chat .ch-input button{background:var(--button);color:white;font-size:22px;width:36px;height:36px;border-radius:50%}
 @media(max-width:600px){#shopping-chat{bottom:12px;right:12px;height:min(650px,calc(100dvh - 86px))}.ch-input input{font-size:16px}}
+
+#shopping-chat .ch-choose{border-radius:12px;background:var(--tint);color:var(--green);font-weight:700;padding:12px 16px;margin:12px 0 3px;border:1px solid var(--line)}
+#shopping-chat .ch-note{font-size:11px}
+#shopping-chat .ch-camera{display:grid;place-items:center;background:var(--tint);color:var(--green);flex:none}
+#shopping-chat .ch-preview{display:block;width:64px;height:64px;object-fit:contain;background:white;border-radius:9px;margin-top:4px}
+#shopping-chat .ch-file{display:none}
+#shopping-chat button:disabled{opacity:.55;cursor:wait}
+#shopping-chat .ch-input input{width:0}
+#shopping-chat .ch-product div{min-width:0;overflow-wrap:anywhere}
+.night #shopping-chat{--paper:#14251e;--soft:#243e33;--line:#405e52;--ink:#eff6f2;--dim:#b4c9bf;--tint:#254e3d;--green:#88e4bc}
+.ch-photo-mode:not([hidden]){display:flex;justify-content:space-between;align-items:center;margin:3px 16px;color:var(--dim);font-size:12px}
+#shopping-chat .ch-photo-mode button{color:var(--green);font-weight:700;padding:5px}
+#shopping-chat .ch-reason{display:block;font-size:11px;color:var(--dim)}
+#shopping-chat .ch-answer p{color:var(--green);font-weight:600;font-size:13px}

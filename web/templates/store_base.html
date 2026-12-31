@@ -2,6 +2,8 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
+  {% url 'photo-search' as photo_search_url %}
+  {% if photo_search_url %}<meta name="photo-search" content="{{ photo_search_url }}">{% endif %}
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{% endblock %} · LOUPANG</title>
   <meta name="theme-color" content="#f5f5f6">
