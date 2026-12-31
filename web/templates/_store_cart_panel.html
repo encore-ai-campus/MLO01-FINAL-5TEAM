@@ -93,7 +93,7 @@
       <a class="back-link" href="{% url 'store-cart' %}">현재 장바구니로 이동</a>
       {% else %}
       <button type="button" id="store-guest-checkout" class="guest-checkout-btn" data-buy-cart{% if cart_unavailable %} disabled{% endif %}>
-        구매하기 (결제 없음)
+        구매하기{% if not toss_enabled %} (결제 없음){% endif %}
       </button>
       {% endif %}
       <p id="store-checkout-status" class="checkout-status" role="status" hidden></p>
