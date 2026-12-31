@@ -101,6 +101,8 @@ def rebuild_index(client, run_id, users):
 
 DELETE_SESSION = '''
 local key = KEYS[1]
+if redis.call('HGET', 'data06:live:verification_session', 'member') == ARGV[3] and
+   redis.call('HGET', 'data06:live:verification_session', 'run') == ARGV[1] then return 0 end
 local owner = redis.call('HGET', key, 'run_id')
 if not owner then
     if redis.call('HGET', KEYS[2], 'session_id') == ARGV[2] then redis.call('DEL', KEYS[2]) end

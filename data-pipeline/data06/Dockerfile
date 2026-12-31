@@ -38,7 +38,7 @@ COPY libs/ /opt/data06/libs/
 COPY data-pipeline/data06/checkpoint_paths.py /opt/data06/
 COPY data-pipeline/data06/delta_paths.py /opt/data06/
 COPY data-pipeline/data06/feedback_storage.py data-pipeline/data06/migrate_feedback.py /opt/data06/
-COPY data-pipeline/data06/session_lifecycle.py /opt/data06/
+COPY data-pipeline/data06/session_lifecycle.py data-pipeline/data06/verification_session.py /opt/data06/
 COPY data-pipeline/data06/delta_memory.py data-pipeline/data06/spark_memory.py /opt/data06/
 COPY data-pipeline/data06/redis_recovery_ready.py data-pipeline/data06/verify_redis_restart.py /opt/data06/
 COPY data-pipeline/reco/__init__.py data-pipeline/reco/replay_status.py data-pipeline/reco/replay_parquet.py data-pipeline/reco/kafka_replay.py data-pipeline/reco/replay_resume.py data-pipeline/reco/replay_boundaries.py data-pipeline/reco/replay_control.py data-pipeline/reco/replay_reader.py data-pipeline/reco/replay_redis.py /opt/data06/reco/
