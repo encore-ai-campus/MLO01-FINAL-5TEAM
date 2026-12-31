@@ -405,9 +405,10 @@ def _filter_prices(query, historical):
     return fields
 
 
-def _filter_sql(conditions, params, brand, low, high, terms, won_filter):
+def _filter_sql(conditions, params, filters, terms, won_filter):
     from .payments import FIXED_KRW_PER_USD
 
+    brand, low, high = filters
     for expr, value in (("brand = %s", brand),
                         ("price >= %s", low), ("price <= %s", high)):
         if value is not None and value != "":
@@ -471,7 +472,7 @@ def catalog_page(at, query):
             category_params.append(category)
         brand_scope = " AND " + " AND ".join(category_conditions) if category_conditions else ""
         where, params = _filter_sql(list(category_conditions), list(category_params),
-                                    brand, low, high, terms, won_filter)
+                                    (brand, low, high), terms, won_filter)
         # 카테고리·브랜드 선택지와 필터를 통과한 총수를 동일한 스냅샷에서 집계한다.
         with connection.cursor() as cursor:
             cursor.execute(f"""
