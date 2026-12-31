@@ -4,6 +4,7 @@ from collections import OrderedDict
 from datetime import UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import logging
 from math import isfinite
 import os
 from threading import Lock
@@ -443,6 +444,44 @@ def _filter_samples(samples, brand, low, high, won_filter):
     return result
 
 
+def _catalog_facets(cursor, source, department_filter, category_filter, product_filter):
+    snapshot, snapshot_params = source
+    department_where, department_params = department_filter
+    brand_scope, category_params = category_filter
+    where, params = product_filter
+    started = time.monotonic()
+    try:
+        if not where:
+            # With no filters the department and category choices are identical.
+            # Aggregate first so the temporary result contains groups, not all cards.
+            cursor.execute(f"""
+                WITH facets AS MATERIALIZED (
+                    SELECT category, brand, grouping(category, brand) AS kind, count(*) AS qty
+                    FROM ({snapshot}) AS visible
+                    GROUP BY GROUPING SETS ((category), (brand), ())
+                )
+                SELECT ARRAY(SELECT category FROM facets WHERE kind = 1 ORDER BY category),
+                       ARRAY(SELECT brand FROM facets WHERE kind = 2 AND NULLIF(brand, '') IS NOT NULL ORDER BY brand),
+                       (SELECT qty FROM facets WHERE kind = 3)
+            """, snapshot_params)
+            categories, brands, total = cursor.fetchone()
+            return categories, brands, total, categories
+        cursor.execute(f"""
+            WITH snapshot AS MATERIALIZED ({snapshot})
+            SELECT ARRAY(SELECT DISTINCT category FROM snapshot {department_where} ORDER BY category),
+                   ARRAY(SELECT DISTINCT brand FROM snapshot WHERE NULLIF(brand, '') IS NOT NULL
+                         {brand_scope} ORDER BY brand),
+                   (SELECT count(*) FROM snapshot {where}),
+                   ARRAY(SELECT DISTINCT category FROM snapshot ORDER BY category)
+        """, [*snapshot_params, *department_params, *category_params, *params])
+        return cursor.fetchone()
+    finally:
+        elapsed = time.monotonic() - started
+        if elapsed >= 1:
+            logging.getLogger(__name__).warning(
+                "stage=catalog_facets filtered=%s elapsed_ms=%.0f", bool(where), elapsed * 1000)
+
+
 def catalog_page(at, query):
     category, brand, low, high, sort, requested_page, department = catalog_filters(query)
     search_query = " ".join(query.get("q", "").replace("\x00", " ").split())[:100]
@@ -475,15 +514,9 @@ def catalog_page(at, query):
                                     (brand, low, high), terms, won_filter)
         # 카테고리·브랜드 선택지와 필터를 통과한 총수를 동일한 스냅샷에서 집계한다.
         with connection.cursor() as cursor:
-            cursor.execute(f"""
-                WITH snapshot AS MATERIALIZED ({snapshot})
-                SELECT ARRAY(SELECT DISTINCT category FROM snapshot {department_where} ORDER BY category),
-                       ARRAY(SELECT DISTINCT brand FROM snapshot WHERE NULLIF(brand, '') IS NOT NULL
-                             {brand_scope} ORDER BY brand),
-                       (SELECT count(*) FROM snapshot {where}),
-                       ARRAY(SELECT DISTINCT category FROM snapshot ORDER BY category)
-            """, [*snapshot_params, *department_params, *category_params, *params])
-            categories, brands, total, available_categories = cursor.fetchone()
+            categories, brands, total, available_categories = _catalog_facets(
+                cursor, (snapshot, snapshot_params), (department_where, department_params),
+                (brand_scope, category_params), (where, params))
             last_page = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(requested_page, last_page)
             cursor.execute(f"""
