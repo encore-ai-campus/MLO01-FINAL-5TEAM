@@ -580,7 +580,9 @@ class FrozenInputTests(unittest.TestCase):
         root = self.output / "parity"
         first = RecommendationStages(root / "compact", self.inputs, repeats=20)
         first.train(self.context, selected, "candidate-relation")
-        with patch.object(self.inputs, "fit_queries", return_value=(legacy_training, legacy_validation, split)):
+        rows = [("training", i, q) for i, q in enumerate(legacy_training)]
+        rows += [("validation", i, q) for i, q in enumerate(legacy_validation)]
+        with patch.object(self.inputs, "stream_fit_queries", return_value=(split, rows)):
             second = RecommendationStages(root / "legacy", self.inputs, repeats=20)
             second.train(self.context, selected, "candidate-relation")
         self.assertEqual(file_sha(first.directory / "candidate/ranker.txt"),

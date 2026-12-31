@@ -128,6 +128,11 @@ class PolicyInputs:
         training, validation, split = self.source.fit_queries(context, selected)
         return ([self.checked(q) for q in training], [self.checked(q) for q in validation], split)
 
+    def stream_fit_queries(self, context, selected):
+        from ml.retraining.recommendation_stages import fit_stream
+        split_utc, rows = fit_stream(self.source, context, selected)
+        return split_utc, ((split, index, self.checked(q)) for split, index, q in rows)
+
     def evaluation_queries(self, context, old_relation, new_relation):
         for base, trial in self.source.evaluation_queries(context, old_relation, new_relation):
             yield self.checked(base), self.checked(trial)

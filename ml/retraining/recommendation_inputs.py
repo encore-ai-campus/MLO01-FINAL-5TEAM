@@ -408,6 +408,12 @@ class FrozenRecommendationInputs:
             raise ValueError("Selected training input changed")
         return self._fit_queries(context, rows, preflight=preflight)
 
+    def stream_fit_queries(self, context, selected):
+        rows = self.requests()
+        if selected != self._selected_input(context, rows):
+            raise ValueError("Selected training input changed")
+        return self.spec["validation_start_utc"], self._stream_fit_queries(context, rows, preflight=False)
+
     def _evaluation_history(self, context):
         if "evaluation_source" not in self.spec:
             return self.history(context)

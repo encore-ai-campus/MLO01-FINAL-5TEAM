@@ -79,6 +79,41 @@ questions_sha256 = hashlib.sha256(raw).hexdigest()
 
 이 도구는 입력 기록 사이의 일치 여부를 확인한다. 승인 주체와 원본 자료의 진위, 작업자가 실제로 사용한 구성, 자동 교체·복구 실행 사실은 원본 증빙으로 대조해야 한다.
 
+## 학습과 비교를 연결하는 ML 호출부
+
+[run_cycle](adapter_cycle.py)은 한 번의 호출에서 학습 입력 조립, 외부 학습 함수 호출, 비교 계획 보존, 기본 모델과 후보의 응답 수집, 공용 판정을 차례대로 수행한다. 작업 실행자가 승인된 환경과 함수를 제공한다. 이 모듈은 GPU를 생성하거나 레지스트리에 쓰지 않는다.
+
+```python
+from ml.llm.adapter_cycle import run_cycle
+
+result = run_cycle(contract, catalog_bytes, spec_raw, expected_sha256, ops)
+```
+
+1. spec_raw는 UTF-8 JSON 원문이다. 실행 전에 검토한 원문의 해시를 expected_sha256으로 별도 제공한다. selection, base_review_sha256, approval, previous_bundle_sha256, probe_questions_sha256은 위 PLAN 형식과 같다. 첫 학습의 승인 폭은 0.2다. base에는 model, revision, files를 넣고 training에는 seed 등 학습기가 읽는 고정 설정을 담는다.
+2. settings.engine에는 model, revision, candidate와 동일 GPU·실행 설정을 기록한다. candidate는 후보용 별칭이다. settings.parameters에는 기본 model, 공용 structured_outputs, temperature 0, n 1, stream false를 담는다. 선택 항목은 빈 chat_template_kwargs와 양의 정수 max_tokens다. messages는 [지시문](focused_prompt.py)과 선정 문항으로 구성한다.
+3. ops.now()는 UTC 시각 문자열을 제공한다. ops.train(payload)는 학습용 원본에서 지시문 예시 다섯 그룹을 뺀 275건과 고정 설정의 UTF-8 바이트를 받아 training_sha256과 adapter_sha256을 반환한다. 학습 실행자는 실제 모델 파일과 설정을 대조하고 제한 시간 및 종료 처리를 맡는다.
+4. ops.freeze(plan_raw)는 PLAN 원문을 먼저 보존한 뒤 저장본의 SHA-256을 반환한다. 반환값이 다르면 추론을 호출하지 않는다. ops.complete(문항 ID, 요청 객체, 어댑터 해시)는 기본 모델에 None, 후보에 학습된 해시를 받는다. 실제 응답 본문의 message.content 원문 또는 채점 규격의 실패 객체를 반환한다. TimeoutError는 timeout으로 남긴다. 전송 계층은 실제 사용한 모델·리비전과 요청·응답을 별도로 기록한다.
+5. 결과의 plan, run, report와 bundle을 보존한다. 비교 원문 재생 시 JSON을 UTF-8, ensure_ascii=False, separators=(",", ":")로 키 순서 변경 없이 직렬화한다. bundle은 기본 모델·어댑터·지시문·생성 규격의 해시 네 개를 담는다. hold와 keep은 전환하지 않는다. eligible_for_review도 전환 전 확인이 필요하다.
+
+등록 시스템과 작업자에서 각각 독립적으로 읽은 version 문자열, bundle_sha256, scope 세 필드를 verify_readback(bundle, registration, worker)에 전달한다. 두 기록 모두 동일한 버전과 묶음 해시 및 situation 범위여야 한다. 등록·전환 권한을 부여하는 함수는 아니다. 실제 전환·복원 관측은 위 PROBES 절차로 확인한다.
+
+[중복 억제 지시문 후보](distinct_prompt.py)는 예시를 유지하고 마지막 사용자 차례에만 지시를 추가한다. 기존 실측 입력에는 사용하지 않는다. 별도 비교 전에는 품질 개선으로 집계하지 않는다.
+
+## 내려받은 기본 모델과 어댑터 검증
+
+[모델 파일 검사](model_snapshot.py)는 원본을 읽기만 한다. 검증된 저장 경로와 별도로 보존한 원문 해시를 전달한다. 검수 중에는 파일을 변경하지 않는다.
+
+```python
+from ml.llm.model_snapshot import verify_base, verify_adapter
+
+base = verify_base(snapshot_dir, base_bytes, base_sha256)
+adapter_sha256 = verify_adapter(adapter_dir, receipt_bytes, candidate_adapter_sha256)
+```
+
+- base_bytes는 model, revision, files를 담은 JSON의 원본 바이트다. revision은 전체 커밋 ID다. files는 파일 이름을 키로, bytes 정수와 sha256을 값으로 갖는 객체다. 모델 설정·생성 설정·토크나이저 3개·가중치 색인과 모든 분할 파일을 대조한다. 모델은 일반 파일로 준비한다. 결과 base를 위 학습 명세의 base와 대조한다.
+- receipt_bytes는 어댑터의 원래 설정 및 가중치 두 파일 이름을 각각 해시로 연결한 JSON 원본이다. 어댑터 자체가 아닌 이 JSON의 해시를 후보 식별자로 쓴다. 원래 학습 영수증과 경로를 수정한 이동용 설정을 섞지 않는다.
+- 원본만 실행할 때는 verify_base만 사용한다. 이유 문장에는 어댑터를 지정하지 않는다. 파일 검증은 GPU 로딩이나 배포 승인 절차를 대체하지 않는다.
+
 ## 시험
 
 가상 점수의 경계는 [단위 시험](tests/test_adapter_gate.py)으로 확인한다. 실제 공용 스키마와 PM 원본 CSV를 사용할 수 있으면 `ML_CATEGORY_GROUPS`에 CSV 경로를 지정해 [가상 응답 연동 시험](tests/adapter_checks.py)도 실행한다. `AdapterCheck`는 세 문항의 가상 입력을 이용해 판정·복구 분기를 검사한다. `SelectionCheck`와 명령행은 저장소의 고정 선정 원본을 읽는다. 원본 파일의 줄바꿈을 포함한 바이트가 달라지면 중단한다.
@@ -88,4 +123,6 @@ questions_sha256 = hashlib.sha256(raw).hexdigest()
 ```text
 python -B -X utf8 -m unittest -v ml.llm.tests.test_adapter_gate
 python -B -X utf8 -m unittest -v ml.llm.tests.adapter_checks
+python -B -X utf8 -m unittest -v ml.llm.tests.adapter_cycle_checks
+python -B -X utf8 -m unittest -v ml.llm.tests.test_model_snapshot
 ```
