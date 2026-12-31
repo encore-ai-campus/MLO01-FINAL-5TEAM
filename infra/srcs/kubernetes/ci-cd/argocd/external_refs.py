@@ -310,18 +310,30 @@ def broker_set(value):
     return set(hosts)
 
 
+CONSUMER_FIELDS = (*RUN_FIELDS, "DATA06_DECISION_ID_RETENTION_SECONDS", "DATA06_STARTING_OFFSETS_JSON")
+
+
+def replay_marker(deployment):
+    meta = deployment["spec"]["template"].get("metadata", {})
+    return meta.get("annotations", {}).get("team5.io/replay-run")
+
+
 def linked_consumer(deployment, run_id):
-    template = deployment["spec"]["template"]
-    marker = template.get("metadata", {}).get("annotations", {}).get("team5.io/replay-run")
+    marker = replay_marker(deployment)
     if marker is None:
         return False
     require(marker == run_id and bool(run_id), "stale consumer rollout")
+    require_consumer_refs(deployment)
+    return True
+
+
+def require_consumer_refs(deployment):
+    template = deployment["spec"]["template"]
     consumer, = [c for c in template["spec"]["containers"] if c["name"] == "redis-consumer"]
-    for key in (*RUN_FIELDS, "DATA06_DECISION_ID_RETENTION_SECONDS", "DATA06_STARTING_OFFSETS_JSON"):
+    for key in CONSUMER_FIELDS:
         item, = [e for e in consumer["env"] if e["name"] == key]
         ref = dict(configMapKeyRef=dict(name=RUN_MAPS[0], key=key))
         require(item == dict(name=key, valueFrom=ref), "mixed replay references")
-    return True
 
 
 def consumer_brokers(deployment, maps):

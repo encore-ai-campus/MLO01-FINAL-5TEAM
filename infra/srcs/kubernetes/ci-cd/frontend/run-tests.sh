@@ -9,10 +9,19 @@ python -m venv .venv-storefront
 py=.venv-storefront/bin/python
 "$py" -m pip install --disable-pip-version-check -r requirements.txt
 "$py" manage.py check
+# Optional pixel tests require numpy/Pillow. Failover needs two disposable database servers.
 # No database or Redis. Select classes explicitly in mixed integration modules.
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontCatalogViewTests \
     store.test_cart_payment_label store.test_payment_labels store.test_shop_renewal store.test_view_rotation \
+    store.test_behavior_failure_log store.test_view_ack store.test_view_delivery \
+    store.test_product_photos store.test_receipt_recommendations store.test_category_cache.CategoryLoadTests \
+    store.test_photo_search store.test_photo_followup store.test_photo_dialog_contract \
+    store.test_photo_accent.AccentSearchTests.test_explicit_roles \
+    store.test_photo_accent.AccentSearchTests.test_continuation \
+    store.test_photo_accent.AccentSearchTests.test_reject_ambiguous_or_repeated \
+    store.test_photo_shade.ShadeTests.test_refine_by_shade \
+    store.test_photo_shade.ShadeTests.test_switch_to_black \
     store.test_cart_history store.test_cart_and_deploy \
     store.test_product_display.CategoryDisplayTests \
     store.test_purchase_policy.PurchasePolicyTests store.test_purchase_policy.StoreScopeContextTests \
@@ -48,6 +57,7 @@ for attempt in range(30):
 PY
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests \
+    store.test_category_cache.CategoryMenuTests \
     store.test_accounts store.test_catalog_cache store.test_screen_reflection \
     store.test_toss_checkout store.test_coupon_wallet \
     store.test_backend_repairs.CatalogCacheRepairTests store.test_backend_repairs.CartDatabaseRepairTests \

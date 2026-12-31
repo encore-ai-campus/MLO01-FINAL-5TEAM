@@ -231,7 +231,8 @@ class ServiceRunTests(unittest.TestCase):
     def test_unset_keeps_shared_run_but_invalid_never_falls_back(self):
         del os.environ['CD_REPLAY_RUN_ID']
         self.assertEqual(guard.expected_run('redis-consumer', None), 'previous')
-        for value in ('', '  ', 'bad/id', 'current!', 'base', 'a' * 64):
+        for value in ('', '  ', 'bad/id', 'current!', 'base', 'current', 'redis-consumer',
+                      'nov-full-20261212', 'a' * 51, 'a' * 64):
             with patch.dict(os.environ, CD_REPLAY_RUN_ID=value), self.assertRaises(ValueError):
                 guard.expected_run('redis-consumer', self.get)
 
@@ -264,6 +265,68 @@ class ServiceRunTests(unittest.TestCase):
         env[-1]['valueFrom']['configMapKeyRef']['name'] = 'nov-full-20261212-run'
         with self.assertRaisesRegex(ValueError, 'mixed replay references'):
             policy_checks.stream_run(client, 'redis-consumer', live)
+
+    def test_linked_run_length_boundary(self):
+        with patch.dict(os.environ, CD_REPLAY_RUN_ID='a' * 50):
+            self.assertEqual(guard.expected_run('replay', self.get), 'a' * 50)
+
+    def image_evidence(self):
+        data = dict(RUN_ID='eval-1', ACTION_TOPIC='raw', REFINED_TOPIC='refined', DATA06_REPLAY_SPEED='10',
+                    DATA06_DECISION_ID_RETENTION_SECONDS='10800', DATA06_STARTING_OFFSETS_JSON='{}')
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='redis-consumer-run', key=k))) for k in data]
+        template = dict(metadata={}, spec=dict(containers=[dict(name='redis-consumer', env=env)]))
+        live = dict(metadata=dict(generation=1, name='redis-consumer'),
+                    spec=dict(replicas=3, strategy=dict(type='Recreate'), template=template),
+                    status=dict(observedGeneration=1, replicas=3, readyReplicas=3, availableReplicas=3, updatedReplicas=3))
+        state = dict(group_verified=True, run='eval-1', positions={'0': 0, '1': 20, '2': 40},
+                     identity=['eval-1-redis-group', 'refined'], env={k: guard.fingerprint(v) for k, v in data.items()})
+
+        def get(kind, name, *args):
+            if kind == 'configmap':
+                if args:
+                    return dict(items=[])
+                self.assertEqual(name, 'redis-consumer-run')
+                return dict(data=data)
+            return live if name == 'redis-consumer' else self.get(kind, name)
+
+        return Mock(get=get), live, state, data
+
+    def test_unmarked_image_requires_unchanged_verified_fleet(self):
+        client, live, state, data = self.image_evidence()
+        self.assertEqual(policy_checks.stream_run(client, 'redis-consumer', live, state), 'eval-1')
+        client.kube.assert_not_called()
+        for obj, change in [(data, {'TEAM5_REPLAY_LINK': 'eval-1'}), (data, {'RUN_ID': 'another'}),
+                            (live['status'], {'updatedReplicas': 2}), (state, {'group_verified': False}),
+                            (state, {'positions': {}}), (state, {'positions': {'0': -1}}),
+                            (state, {'run': 'unapproved'}), (state, {'identity': ['wrong', 'refined']})]:
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaises(ValueError):
+                policy_checks.stream_run(client, 'redis-consumer', live, state)
+        for key in data:
+            with patch.dict(state['env'], {key: 'changed'}), self.assertRaises(ValueError):
+                policy_checks.stream_run(client, 'redis-consumer', live, state)
+
+    def test_fleet_evidence_cannot_override_stale_marker_or_mixed_sources(self):
+        client, live, state, _ = self.image_evidence()
+        template = live['spec']['template']
+        with patch.dict(template['metadata'], annotations={'team5.io/replay-run': 'old'}):
+            with self.assertRaisesRegex(ValueError, 'stale consumer rollout'):
+                policy_checks.stream_run(client, 'redis-consumer', live, state)
+        env = template['spec']['containers'][0]['env']
+        env[1]['valueFrom']['configMapKeyRef']['name'] = 'nov-full-20261212-run'
+        with self.assertRaisesRegex(ValueError, 'mixed replay references'):
+            policy_checks.stream_run(client, 'redis-consumer', live, state)
+
+    def test_image_change_may_not_add_a_replay_marker(self):
+        import gitops_main
+        client, live, state, _ = self.image_evidence()
+        desired = deepcopy(live)
+        desired['kind'] = 'Deployment'
+        desired['spec']['template']['metadata']['annotations'] = {'team5.io/replay-run': 'eval-1'}
+        client.remote.return_value = yaml.safe_dump(desired)
+        with (patch.object(gitops_main.redis_handover, 'running'),
+              patch.object(policy_checks, 'stream_state', return_value=state),
+              self.assertRaisesRegex(RuntimeError, 'cannot change the replay marker')):
+            gitops_main.stream(client, 'redis-consumer', 'revision', 'image')
 
     def test_replay_id_is_part_of_pending_approval(self):
         import pending_cd

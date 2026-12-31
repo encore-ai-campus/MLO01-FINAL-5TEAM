@@ -37,8 +37,9 @@ def expected_run(app, get):
     if 'CD_REPLAY_RUN_ID' not in os.environ:
         return shared
     run = os.environ['CD_REPLAY_RUN_ID']
-    require(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', run)
-            and run not in ('base', 'current'), 'invalid replay run ID')
+    # Dedicated linked runs follow replay/start.py bindings(), not the generic Job name limit.
+    require(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?', run)
+            and run not in ('base', 'current', 'nov-full-20261212', 'redis-consumer'), 'invalid replay run ID')
     if run != shared:
         require(os.getenv('CD_GITOPS_ENABLED') == 'true' and get is not None, 'unverified replay split')
         for name in ('spark-decision', 'delta-loader'):
