@@ -6,7 +6,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from functools import lru_cache
+from contextlib import suppress
 from threading import BoundedSemaphore, Lock
 from time import monotonic, perf_counter
 from uuid import UUID, uuid4
@@ -16,7 +16,7 @@ from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from kafka import KafkaConsumer, KafkaProducer, TopicPartition
-from kafka.errors import KafkaError
+from kafka.errors import KafkaError, KafkaTimeoutError
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .catalog_history import cards_for_product_ids
@@ -162,7 +162,10 @@ def wire_time(at):
     return at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-@lru_cache(maxsize=2)
+_clients = {}
+_retire = ThreadPoolExecutor(max_workers=1, thread_name_prefix='view-retire')
+
+
 def _create_producer(view=False):
     servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
     if not servers:
@@ -178,9 +181,44 @@ def _create_producer(view=False):
 
 
 def behavior_producer(*, view=False):
-    # lru_cache alone can construct multiple clients on simultaneous first calls.
     with _producer_lock:
-        return _create_producer(view)
+        if view not in _clients:
+            _clients[view] = [_create_producer(view), 0]
+        return _clients[view][0]
+
+
+def _drain(producer):
+    with suppress(KafkaError, OSError):
+        producer.close(timeout=VIEW_DELIVERY_SECONDS + 1)
+
+
+def _view_result(producer, success):
+    with _producer_lock:
+        slot = _clients.get(True)
+        if not slot or slot[0] is not producer:
+            return
+        slot[1] = 0 if success else slot[1] + 1
+        if slot[1] < 2:
+            return
+        del _clients[True]
+    logging.getLogger(__name__).warning("stage=kafka_ack operation=rotate_view_producer")
+    _retire.submit(_drain, producer)
+
+
+def _send_once(producer, topic, key, value, kind):
+    try:
+        _stage("kafka_send")
+        delivery = producer.send(topic, key=key, value=value)
+        _stage("kafka_ack")
+        record = delivery.get(timeout=VIEW_DELIVERY_SECONDS if kind == "view" else DELIVERY_SECONDS)
+    except KafkaTimeoutError:
+        if kind == "view":
+            _view_result(producer, False)
+        # The first send may yet commit. Leave ownership and receipt recovery intact.
+        raise
+    if kind == "view":
+        _view_result(producer, True)
+    return record
 
 
 def valid_view(payload):
@@ -417,11 +455,7 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
         wire, ack = pinned, result
     _stage("kafka_connect")
     producer = connect_before_send(store, key, owner, deadline, view=kind == "view")
-    _stage("kafka_send")
-    delivery = producer.send(topic, key=payload["raw_session_id"].encode(), value=wire.encode())
-    # HTTP가 먼저 종료돼도 이미 전송한 레코드의 실제 ACK는 저장할 수 있다.
-    _stage("kafka_ack")
-    record = delivery.get(timeout=VIEW_DELIVERY_SECONDS if kind == "view" else DELIVERY_SECONDS)
+    record = _send_once(producer, topic, payload["raw_session_id"].encode(), wire.encode(), kind)
     receipt = {
         "event_id": message["event_id"], "sequence": message["sequence"], "replay_run_id": clock.run_id,
         "topic": record.topic, "partition": record.partition, "offset": record.offset,
