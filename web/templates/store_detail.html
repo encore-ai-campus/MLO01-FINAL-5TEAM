@@ -24,7 +24,7 @@
       <a class="buy-now-link" href="{% url 'store-product' product.id %}">현재 상품 정보로 이동</a>
       <p class="detail-status">과거 시각의 상품 정보입니다. 현재 상품 화면에서 구매해 주세요.</p>
       {% else %}
-      <button type="button" class="buy-now-link" data-buy-product="{{ product.id }}" value="{{ product.id }}"{% if cart_unavailable %} disabled{% endif %}>바로 구매 (결제 없음)</button>
+      <button type="button" class="buy-now-link" data-buy-product="{{ product.id }}" value="{{ product.id }}"{% if cart_unavailable %} disabled{% endif %}>바로 구매{% if not toss_enabled %} (결제 없음){% endif %}</button>
       {% endif %}
     </div>
     <p id="add-status" class="detail-status" role="status" data-product-id="{{ product.id }}" data-cart-url="{% url 'store-cart' %}{{ time_query }}"></p>

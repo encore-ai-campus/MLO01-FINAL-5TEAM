@@ -4,7 +4,7 @@
 <header class="receipt-header">
   <span class="receipt-check" aria-hidden="true"></span>
   <h1 class="page-heading">구매가 완료되었습니다</h1>
-  <p>결제 없이 진행된 구매입니다.</p>
+  <p>{% if toss_enabled %}테스트 결제가 완료되었습니다. 실제 금액은 출금되지 않습니다.{% else %}결제 없이 진행된 구매입니다.{% endif %}</p>
 </header>
 {% if receipt.total %}
 <section aria-label="주문 금액">
