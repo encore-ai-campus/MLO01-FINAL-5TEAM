@@ -165,6 +165,11 @@
       }
       if(response.mode!=='photo'&&response.ids.length)choices(['그중에 싼 순','가격은 상관없어','비싼 순']);
     }catch(error){
+      if(!photo&&!photoId&&[400,422].includes(error.status)){
+        answer.textContent='질문을 350자 이내로 다시 입력해 주세요.';
+        if(!input.value)input.value=q;
+        return;
+      }
       if(error.status===410){exitPhoto();answer.textContent='사진 검색이 만료됐어요. 사진을 다시 선택해 주세요.';return;}
       if(error.status===422){answer.textContent='주색·보조색과 가격을 확인해 주세요. 예: 검정 바탕에 파란 포인트';return;}
       answer.textContent=({400:'사진을 읽을 수 없어요. 다른 사진을 선택해 주세요.',403:'화면을 새로고침하고 다시 시도해 주세요.',413:'5MB 이하 사진을 선택해 주세요.',415:'JPG, PNG, WebP 사진만 가능해요.',429:'다른 사진을 분석 중이에요. 잠시 후 다시 시도해 주세요.'})[error.status] || (error.status===409?'행동을 반영하고 있어요. 잠시 후 다시 질문해 주세요.':'연결이 지연됐어요. 잠시 후 다시 질문해 주세요.');}
