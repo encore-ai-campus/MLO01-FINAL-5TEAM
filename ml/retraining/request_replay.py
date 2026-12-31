@@ -225,18 +225,19 @@ def _shared_replay(replays, query):
     return replays[key]
 
 
-def reconstruct_fit_rows(rows, layout):
-    """Verify one fitted request at a time and keep only what the ranker and its digest read.
+# What the ranker, its input checks and its digest read. Everything else is dropped after comparison.
+FIT_FIELDS = ("request_id", "event_id", "session_id", "user", "as_of", "truth_final_at", "truth", "items", "features",
+              "feature_names", "price_policy", "retriever_version", "retriever_ready_at",
+              "last_raw_session_event_utc", "team_input_sha256", "team_input_digest_version")
 
-    The candidate sources and context values are compared here, then dropped with the provider row.
-    """
+
+def reconstruct_fit_rows(rows, layout):
+    """Verify one fitted request at a time and keep only FIT_FIELDS of it."""
     from ml.retraining.recommendation_stages import reconstructed_query
     replays, partitions = {}, {"training": [], "validation": []}
     for split, index, query in rows:
         checked = reconstructed_query(query, layout, replay=_shared_replay(replays, query))
-        for name in ("sources", "extra_features", "team_input"):
-            checked.pop(name, None)
-        partitions[split].append((index, checked))
+        partitions[split].append((index, {name: checked[name] for name in FIT_FIELDS if name in checked}))
         del query, checked
     # Rows arrive in replay order; fitting keeps the exact export order.
     return tuple([query for _, query in sorted(partitions[split], key=lambda pair: pair[0])]

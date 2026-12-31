@@ -177,8 +177,10 @@ def fit_stream(provider, context, selected):
     if stream is not None:
         return stream(context, selected)
     training, validation, split_utc = provider.fit_queries(context, selected)
-    return split_utc, ((split, index, q) for split, part in (("training", training), ("validation", validation))
-                       for index, q in enumerate(part))
+    rows = [(split, index, q) for split, part in (("training", training), ("validation", validation))
+            for index, q in enumerate(part)]
+    # Growing event prefixes let one replay serve every request.
+    return split_utc, sorted(rows, key=lambda row: len(row[2].get("team_input", {}).get("rows", ())))
 
 
 def checked_fit_timing(training, validation, split, cutoff, names, policy, users, *, input_hash=None):

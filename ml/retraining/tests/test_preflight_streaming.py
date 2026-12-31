@@ -8,7 +8,7 @@ from unittest.mock import patch
 import weakref
 
 from ml.retraining import recommendation_stages as stages
-from ml.retraining.request_replay import reconstruct_many
+from ml.retraining.request_replay import FIT_FIELDS, reconstruct_fit_rows, reconstruct_many
 from ml.retraining.tests import test_recommendation_inputs as fixtures
 
 
@@ -71,6 +71,22 @@ class StreamingPreparationTests(unittest.TestCase):
             buffered = stages.RecommendationStages(Path(folder) / "old", provider, repeats=20)
             self.assertEqual(buffered.train(ctx, selected, "candidate-relation"), version)
         self.assertEqual(fitted, expected)
+
+    def test_fit_rows_restore_export_order_and_keep_only_fitted_fields(self):
+        provider, ctx, rows = self.rows()
+        rows.reverse()
+        train, valid, _ = provider._fit_queries(ctx, rows, preflight=False)
+        expected = reconstruct_many(train + valid, "dev")
+        parts = reconstruct_fit_rows(provider._stream_fit_queries(ctx, rows, preflight=False), "dev")
+        self.assertEqual([len(part) for part in parts], [len(train), len(valid)])
+        actual = [*parts[0], *parts[1]]
+        self.assertEqual([q["request_id"] for q in actual], [q["request_id"] for q in expected])
+        old, new = sha256(), sha256()
+        for left, right in zip(expected, actual):
+            self.assertLessEqual(right.keys(), set(FIT_FIELDS))
+            stages.update_query_digest(old, left)
+            stages.update_query_digest(new, right)
+        self.assertEqual(new.digest(), old.digest())
 
     def rows(self):
         provider = self.case.inputs
