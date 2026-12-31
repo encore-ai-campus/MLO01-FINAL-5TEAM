@@ -1,11 +1,14 @@
 {% load humanize %}<!doctype html>
 <html lang="ko">
 <head>
+  {% load static shop_display %}
+  <script>try { if(localStorage.getItem('shopTheme')==='dark') document.documentElement.classList.add('night'); } catch {}</script>
 <meta charset="utf-8">
 <meta name="referrer" content="{% if callback or retry %}strict-origin{% else %}no-referrer{% endif %}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>테스트 결제 | Deskroom</title>
+<title>테스트 결제 | LOUPANG</title>
 <style>body{font:16px system-ui;background:#f6f7fa;color:#172637}main{max-width:440px;background:white;padding:36px;margin:12vh auto;border-radius:18px}button,a{display:block;padding:14px;margin-top:16px}button{border:none;border-radius:10px;background:#16463f;color:white;width:100%;font:inherit;cursor:pointer}a{color:#16463f;text-align:center}</style>
+  <link rel="stylesheet" href="{% static 'renewal.css' %}">
 </head>
 <body><main>
 <h1>테스트 결제</h1>

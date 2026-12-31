@@ -1,0 +1,62 @@
+body.store-page, body.picks-home {
+  --paper:#f7f9f7; --surface:#fff; --surface-subtle:#edf4f1; --ink:#102923;
+  --ink-secondary:#425d55; --muted:#52655f; --line:#dce6e0; --primary:#124a39;
+  --forest:#124a39; --primary-dark:#0c3026; --accent:#126447; --primary-soft:#e3f3ea;
+  background:var(--paper); color:var(--ink);
+}
+.store-page .site-header { background:var(--surface); border-bottom:1px solid var(--line) }
+#theme-toggle,.edit-controls button {
+  border:1px solid var(--line); border-radius:50%; width:36px; height:36px;
+  background:var(--surface); color:var(--ink); cursor:pointer; font:22px/1 system-ui;
+}
+#theme-toggle:hover,.edit-controls button:hover { background:var(--primary-soft) }
+.shop-edit { position:relative; margin:24px auto; overflow:hidden; border-radius:24px;
+  background:linear-gradient(115deg,#e4f5ea,#bde3d5); color:#103d31; isolation:isolate }
+.shop-edit[data-slide="1"] { background:linear-gradient(120deg,#eeeefe,#c5d6ef); color:#222957 }
+.shop-edit[data-slide="2"] { background:linear-gradient(120deg,#fff2de,#f3dac0); color:#55381f }
+.edit-slide { padding:48px 7% 64px; letter-spacing:-.04em }
+.edit-slide span { font:700 12px system-ui; letter-spacing:.17em }
+.edit-slide h2 { margin:16px 0; font-size:clamp(32px,4vw,56px); line-height:1.12; letter-spacing:-.055em }
+.edit-slide p { margin:0 0 24px; font-size:16px }
+.edit-slide a { display:inline-block; border-radius:30px; background:#123f33; color:white;
+  padding:14px 24px; text-decoration:none; font-size:14px; font-weight:700 }
+.edit-slide img { position:absolute; right:4%; top:1%; width:50%; height:98%; object-fit:contain; mix-blend-mode:multiply; z-index:-1 }
+.edit-controls { position:absolute; bottom:16px; right:24px; display:flex; gap:8px; align-items:center }
+.edit-controls output { margin-right:8px; font:600 13px system-ui }
+.category-thumbnail.has-photo { position:relative; overflow:hidden; background:white }
+.has-photo.category-thumbnail > :not(.shop-photo) { visibility:hidden }
+.category-thumbnail > img.shop-photo { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:white; z-index:3 }
+#shopping-chat .ch-product.has-photo { display:grid; grid-template-columns:58px 1fr auto; gap:10px }
+.ch-product .shop-photo { width:58px; height:58px; border-radius:10px; object-fit:contain; background:white }
+.night { color-scheme:dark }
+.night body,.night body.store-page,.night body.picks-home {
+  --paper:#101917; --surface:#192722; --surface-subtle:#21352d; --ink:#f3faf5;
+  --ink-secondary:#c6dcd3; --muted:#adcbc0; --line:#364942; --forest:#1a5243;
+  --primary:#23624f; --primary-dark:#144437; --primary-soft:#263f34; --accent:#96eac2;
+  --highlight:#a1e5c4;
+  background:var(--paper); color:var(--ink);
+}
+.night .site-header .brand-logo { filter:brightness(0) invert(1) }
+.night #shopping-chat {
+  --button:#23624f; --green:#a3ebc5; --line:#364942; --dim:#bfd4c9;
+  --ink:#f3faf5; --paper:#192722; --soft:#21352d; --tint:#263f34;
+}
+.night .category-menu summary { color:var(--ink); border-color:var(--line) }
+.night .shop-edit { filter:saturate(.85) brightness(.88) }
+.night #theme-toggle span { font-size:0 }
+.night #theme-toggle span:after { content:'☀'; font-size:19px }
+.night body :is(.site-header,.category-bar,.store-nav,.header-inner,.product-card,.detail-info,.cart-panel,.login-card,#shopping-chat, input, select),
+.night body:not(.store-page) main { background-color:var(--surface);color:var(--ink) }
+.night .store-nav a,.night .category-nav a,.night body:not(.store-page) a { color:var(--ink) }
+::view-transition-old(root),::view-transition-new(root) { animation:none; mix-blend-mode:normal }
+@media (max-width:760px) {
+  .shop-edit { border-radius:16px; margin:12px auto }
+  .edit-slide { padding:28px 5% 70px }
+  .edit-slide img { width:49%; right:0; height:85% }
+  .edit-slide p { display:none }
+  .edit-slide h2 { font-size:clamp(23px,6vw,34px) }
+  .edit-slide span { font-size:9px }
+  .edit-slide a { font-size:12px; padding:10px 13px }
+  body.picks-home .header-inner .store-nav { gap:8px }
+  #theme-toggle { height:30px; width:30px }
+}

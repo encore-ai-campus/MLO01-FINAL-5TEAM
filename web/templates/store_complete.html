@@ -1,15 +1,16 @@
-{% extends "store_base.html" %}{% load humanize static %}
+{% extends "store_base.html" %}{% load shop_display %}{% load humanize static %}
 {% block title %}구매 완료{% endblock %}
 {% block content %}
 <header class="receipt-header">
   <span class="receipt-check" aria-hidden="true"></span>
   <h1 class="page-heading">구매가 완료되었습니다</h1>
-  <p>결제 없이 진행된 구매입니다.</p>
+  <p>{% if toss_enabled %}테스트 결제가 완료되었습니다. 실제 금액은 출금되지 않습니다.{% else %}결제 없이 진행된 구매입니다.{% endif %}</p>
 </header>
 {% if receipt.total %}
 <section aria-label="주문 금액">
-  <p>상품 합계 ${{ receipt.subtotal }} · 쿠폰 할인 −${{ receipt.discount }}</p>
-  <strong>주문 합계 ${{ receipt.total }}</strong>
+  <p>상품 합계 {{ receipt.subtotal|shop_won }} · 쿠폰 할인 −{{ receipt.discount|shop_won }}</p>
+  <strong>주문 합계 {{ receipt.total|shop_won }}</strong>
+  <p>원화 환산 전 주문 합계 USD {{ receipt.total }} · 1 USD = {% usd_rate %}원</p>
 </section>
 {% endif %}
 <ul class="receipt-items" aria-label="구매한 상품">
@@ -19,7 +20,7 @@
     <div class="receipt-item-info">
       <strong>{% firstof item.label item.brand_display item.brand '상품' %}</strong>
       <span class="product-meta">{{ item.category_display }}</span>
-      <span>{% if item.price != None %}{% if item.price_unit != '원' %}${% endif %}{{ item.price|intcomma }}{% if item.price_unit == '원' %}원{% endif %}{% else %}가격 정보 없음{% endif %} · {{ item.quantity }}개</span>
+      <span>{% with unit=item.price_unit|default:"$" %}{% if item.price != None %}{{ item.price|shop_won:unit }}{% else %}가격 정보 없음{% endif %}{% endwith %} · {{ item.quantity }}개</span>
     </div>
   </li>
   {% endfor %}

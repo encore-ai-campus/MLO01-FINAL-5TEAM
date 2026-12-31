@@ -1,6 +1,8 @@
 {% load static %}<!doctype html>
 <html lang="ko">
 <head>
+  {% load static shop_display %}
+  <script>try { if(localStorage.getItem('shopTheme')==='dark') document.documentElement.classList.add('night'); } catch {}</script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% if retry_logout %}로그아웃{% else %}로그인{% endif %} · LOUPANG</title>
@@ -10,6 +12,7 @@
   <link rel="icon" type="image/png" href="{% static 'logos/loupang-symbol-light.png' %}">
   <link rel="icon" media="(prefers-color-scheme: dark)" type="image/png" href="{% static 'logos/loupang-symbol-dark.png' %}">
   <link rel="stylesheet" href="{% static 'storefront.css' %}?v=loupang-account-257">
+  <link rel="stylesheet" href="{% static 'renewal.css' %}">
 </head>
 <body class="login-page">
   <main class="login-panel">

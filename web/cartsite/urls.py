@@ -8,6 +8,7 @@ from store.recommendations import recommendations
 from store.screen_events import record_behavior
 from store.screen_feedback import record_feedback
 from store.screen_reflection import coupon, reflection
+from store.product_photos import product_photo
 
 
 urlpatterns = [
@@ -38,6 +39,7 @@ urlpatterns = [
     path("api/cart/remove/", views.cart_remove, name="cart-remove"),
     path("api/cart/clear/", views.cart_clear, name="cart-clear"),
     # 로컬에서 실행하는 이 화면의 정적 파일은 static 디렉터리에서만 제공합니다.
+    path("static/products/<int:product_id>.webp", product_photo, name="product-photo"),
     path("static/<path:path>", serve, {"document_root": settings.BASE_DIR / "static"}),
 ]
 

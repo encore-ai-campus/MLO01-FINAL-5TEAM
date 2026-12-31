@@ -1,7 +1,8 @@
-{% load static humanize %}<!doctype html>
+{% load static humanize shop_display %}<!doctype html>
 <html lang="ko">
 <head>
   <meta charset="utf-8">
+  <script>try { if(localStorage.getItem('shopTheme')==='dark') document.documentElement.classList.add('night'); } catch {}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{% endblock %} · LOUPANG</title>
   <meta name="theme-color" content="#f5f5f6">
@@ -11,16 +12,19 @@
   <link rel="icon" media="(prefers-color-scheme: dark)" type="image/png" href="{% static 'logos/loupang-symbol-dark.png' %}">
   <link rel="stylesheet" href="{% static 'storefront.css' %}?v=home-reasons-260">
   {% block structured_data %}{% endblock %}
-  <link rel="stylesheet" href="{% static 'product-art.css' %}?v=loupang-1">
-  <script src="{% static 'product-art.js' %}?v=loupang-1" defer></script>
+  <link rel="stylesheet" href="{% static 'product-art.css' %}?v=loupang-renewal-1">
+  <script src="{% static 'shop-photos.js' %}" defer></script>
+  <script src="{% static 'renewal.js' %}" data-rate="{% usd_rate %}" defer></script>
+  <script src="{% static 'product-art.js' %}?v=loupang-renewal-1" defer></script>
   <script src="{% static 'cart_common.js' %}?v=257-login-expiry-3" defer></script>
-  <script src="{% static 'storefront.js' %}?v=cart-coupon-298-v2" defer></script>
-  <script src="{% static 'screen_recommendations.js' %}?v=receipt-299-coupon-298-home-296-v4" defer></script>
+  <script src="{% static 'storefront.js' %}?v=cart-coupon-298-v3" defer></script>
+  <script src="{% static 'screen_recommendations.js' %}?v=receipt-299-coupon-298-home-296-v5" defer></script>
   <script src="{% static 'screen_flow.js' %}?v=323-chat" defer></script>
   {% if chat_enabled and not analysis_disabled and recommendation_context %}
   <link rel="stylesheet" href="{% static 'store_chat.css' %}">
-  <script defer src="{% static 'store_chat.js' %}"></script>
+  <script defer src="{% static 'store_chat.js' %}?v=renewal-1"></script>
   {% endif %}
+  <link rel="stylesheet" href="{% static 'renewal.css' %}">
 </head>
 <body class="store-page{% if screen == 'home' %} picks-home{% endif %}" data-screen="{{ screen }}" data-session="{{ raw_session_id }}" data-product-id="{{ product_id|default:'' }}"
       data-default-category-icon="{{ default_category_icon }}"
@@ -69,6 +73,7 @@
       {% endif %}
       <nav class="store-nav" aria-label="상점 메뉴">
         {% if screen != 'home' %}<a href="{% url 'store-catalog' %}{{ time_query }}">상품 목록</a>{% endif %}
+        <button type="button" id="theme-toggle" aria-label="다크 모드" aria-pressed="false"><span aria-hidden="true">☾</span></button>
         <a href="{% url 'store-cart' %}{{ time_query }}" class="cart-shortcut">
           <span class="bag-icon" aria-hidden="true"></span><span>장바구니</span>
           <span id="store-nav-qty" class="nav-quantity">{{ cart_quantity|intcomma }}</span>
