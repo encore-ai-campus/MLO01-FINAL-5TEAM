@@ -25,6 +25,7 @@ OFFLINE = (
     'test_exploration_collector',
     'test_feedback_contract_atomic',
     'test_feedback_storage',
+    'test_guard_contract',
     'test_home_publisher',
     'test_interest_storage',
     'test_kafka_gc_profile',
@@ -81,6 +82,7 @@ REDIS = (
     'test_session_lifecycle.SessionLifecycleTests',
     'test_storage_rollback',
     'test_session_safety_ttl.ActualSafetyTTLTests',
+    'test_verification_session',
 )
 
 

@@ -26,9 +26,10 @@ class SignalTest(unittest.TestCase):
 class GuardTest(unittest.TestCase):
     def setUp(self):
         from redis import Redis
-        self.db = Redis.from_url(os.environ['DATA01_TEST_REDIS_URL'].rsplit('/', 1)[0] + '/1',
+        self.db = Redis.from_url(os.environ['DATA01_TEST_REDIS_URL'], db=1,
                                  decode_responses=True)
         self.addCleanup(self.db.close)
+        self.assertEqual(self.db.connection_pool.connection_kwargs['db'], 1)
         self.db.flushdb()
         self.db.hset('data06:live:session_gc_applied', '0', 5)
         for name in ['one', 'two']:
