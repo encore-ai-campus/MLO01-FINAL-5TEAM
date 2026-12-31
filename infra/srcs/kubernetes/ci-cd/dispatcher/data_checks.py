@@ -25,6 +25,7 @@ OFFLINE = (
     'test_exploration_collector',
     'test_feedback_contract_atomic',
     'test_feedback_storage',
+    'test_home_publisher',
     'test_interest_storage',
     'test_kafka_gc_profile',
     'test_kafka_replay',

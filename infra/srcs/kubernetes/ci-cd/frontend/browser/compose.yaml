@@ -59,6 +59,7 @@ services:
     shm_size: 256m
     command: ["python", "-u", "/checks/test_storefront_browser.py"]
     volumes:
+      - ../price_contract.py:/checks/price_contract.py:ro
       - ./test_storefront_browser.py:/checks/test_storefront_browser.py:ro
       - ${STOREFRONT_BROWSER_OUTPUT:?}/results:/results
 

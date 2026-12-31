@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 from time import monotonic_ns
 
-from .daily_bridge import DailyCallbacks, publish_day
+from .daily_bridge import DailyCallbacks, _verify_receipt, publish_day
+from .day_guard import digest, publish_once
+from .day_inputs import check_day
 from .generation import _parse
 from .home_chat import ChatPlan
 from .replay_input import from_day_close
@@ -86,16 +88,62 @@ def _transport(events):
     return send
 
 
+def _text_field(value):
+    return value.decode("utf-8") if isinstance(value, bytes) else value
+
+
+@dataclass(frozen=True)
+class _Publisher:
+    client: object
+    available_at: object
+    module: object
+
+    def edition(self, day):
+        """Read the data08 v1 edition and index without writing any shared keys."""
+        if self.client.connection_pool.connection_kwargs.get("db", 0) != 0:
+            raise ValueError("Replay DB 0 required")
+        prefix = "rec:home-reason:v1:" + _hash(day.replay_run_id)
+        cutoff = str(int(day.cutoff_utc.timestamp()))
+        fields = self.client.hgetall(prefix + ":" + cutoff)
+        score = self.client.zscore(prefix + ":index", cutoff)
+        if not fields and score is None:
+            return None
+        if not fields or score != int(cutoff):
+            raise RuntimeError("Incomplete publication or cutoff index")
+        values = {_text_field(k): _text_field(v) for k, v in fields.items()}
+        meta = _parse(values.pop("_meta", ""))
+        fingerprint = values.pop("_sha256", "")
+        grouped = {k: _parse(v) for k, v in values.items()}
+        metrics = {k: v for k, v in meta.items() if k not in ("available_at", "schema")}
+        if meta.get("schema") != 1 or _hash(self.module.encode([metrics, grouped])) != fingerprint:
+            raise RuntimeError("Damaged publication")
+        _verify_receipt(day, dict(meta, published=True), meta.get("generated"))
+        return digest([meta, fingerprint])
+
+    def __call__(self, day, rows, *, sources, generate):
+        batch = self.module.Batch(generate, self.available_at)
+        return self.module.publish(self.client, day, rows, sources=sources, batch=batch)
+
+
 def publisher(client, available_at):
     """Use the data owner's publisher and its replay-time clock after generation."""
     from data08 import publish_home_reasons as pub
 
-    def send(day, rows, *, sources, generate):
-        return pub.publish(client, day, rows, sources=sources, batch=pub.Batch(generate, available_at))
-    return send
+    return _Publisher(client, available_at, pub)
+
+
+def preflight_day(source, rows, plan, sources):
+    """Validate the input without a model, Redis publisher, or attempt directory."""
+    return check_day(source, rows, plan, sources).report
 
 
 def execute(source, rows, plan, sources, publish):
+    """A single attempt without durable retry handling. Batch jobs use run_day."""
+    if isinstance(publish, _Publisher):
+        checked = check_day(source, rows, plan, sources)
+        rows, sources = checked.rows, checked.sources
+        if publish.edition(checked.day) is not None:
+            raise RuntimeError("Day already published")
     return _execute(source, rows, plan, sources, (publish, []))
 
 
@@ -111,15 +159,37 @@ def _execute(source, rows, plan, sources, output):
     return dict(receipt=receipt, calls=events, summary_sha256=source.summary_sha256)
 
 
+def _guarded(source, checked, plan, publish, attempt):
+    root, status = attempt
+    report = checked.report
+    status["preflight"] = report
+    key = digest([report["replay_run_id"], report["cutoff_utc"]])
+    fingerprint = digest([report["input_sha256"], status["version_sha256"]])
+    if not callable(getattr(publish, "edition", None)):
+        raise ValueError("A verifiable publisher is required")
+
+    def send():
+        result = _execute(source, checked.rows, plan, checked.sources, (publish, status["calls"]))
+        return result["receipt"]
+
+    def read():
+        return publish.edition(checked.day)
+
+    receipt = publish_once(root.parent, key, fingerprint, read, send)
+    _verify_receipt(checked.day, receipt, len(checked.rows))
+    return dict(receipt=receipt, calls=status["calls"], summary_sha256=source.summary_sha256)
+
+
 def run_day(source, rows, sources, publish, directory):
-    """Use a new per-attempt directory, including when recovering from a timeout."""
+    """Use a new attempt directory under the same durable parent, including on retries."""
     root = Path(directory)
     root.mkdir(exist_ok=False)
     pin = os.environ["ML_HOME_VERSION_SHA256"]
     plan = load_plan(Path(os.environ["ML_HOME_VERSION_FILE"]).read_bytes(), pin)
     status = dict(generation=plan.version, version_sha256=pin, status="unconfirmed", calls=[])
     try:
-        result = _execute(source, rows, plan, sources, (publish, status["calls"]))
+        checked = check_day(source, rows, plan, sources)
+        result = _guarded(source, checked, plan, publish, (root, status))
         status.update(result, status="confirmed")
         return result
     except Exception as exc:

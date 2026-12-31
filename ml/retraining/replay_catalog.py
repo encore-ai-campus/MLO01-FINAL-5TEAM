@@ -148,6 +148,11 @@ class ReplayCatalog:
             raise ValueError("Invalid training run or audit attempt")
         meta = _load(inventory._ref(cutoff[11:13] + "/purchase/snapshot/snapshot.json"))
         item = _schedule(meta, cutoff, row)
+        if not history and "first_cutoff_claims" in policy:
+            from ml.retraining.replay_review import validate_claim_pins
+            pins = policy["first_cutoff_claims"]
+            validate_claim_pins(pins, item["run_id"], replay, cutoff)
+            item["first_cutoff_claims"] = deepcopy(pins)
         timing = policy["cutoffs"][cutoff]
         ready = timing["candidate_relation_ready_at_utc"]
         if not utc(cutoff) <= utc(ready) < utc(windows(cutoff)["rec_model"][0]):

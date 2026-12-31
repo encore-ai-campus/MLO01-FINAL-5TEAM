@@ -24,6 +24,7 @@ def load_rows():
     import numpy as np
 
     from store.photo_search import MODEL, encoder
+    from store.photo_shade import palette
 
     manifest = Path(__file__).with_name("photo_manifest.json").read_text("utf8")
     if hashlib.sha256(manifest.encode()).hexdigest() != MANIFEST_SHA:
@@ -42,6 +43,7 @@ def load_rows():
             raw = archive.read(str(row["product_id"]) + ".webp")
             if hashlib.sha256(raw).hexdigest() != row["sha256"]:
                 raise ValueError("Unexpected photo")
+            row["color"], row["accent"] = palette(raw, row["color"])
             if i in (0, COUNT // 2, COUNT - 1):
                 _check_sample(raw, vectors[i])
     return list(zip(rows, vectors, strict=True))

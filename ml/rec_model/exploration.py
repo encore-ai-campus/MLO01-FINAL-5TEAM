@@ -12,18 +12,17 @@ def _pair(pair):
     return type(shown) is int and type(clicked) is int and 0 <= clicked <= shown
 
 
-def _initial_counts(counts, strength):
-    if strength is None:
-        return 1, 1
-    if type(strength) not in (int, float) or not isfinite(strength) or strength <= 0:
+def _initial_counts(counts, strength, id_type):
+    if strength is not None and (
+            type(strength) not in (int, float) or not isfinite(strength) or strength <= 0):
         return None
     total = clicks = 0
     for product, pair in counts.items():
-        if not str(product).strip() or not _pair(pair):
+        if type(product) is not id_type or not str(product).strip() or not _pair(pair):
             return None
         total += pair[0]
         clicks += pair[1]
-    if clicks == 0:
+    if strength is None or clicks == 0:
         return 1, 1
     return strength * (clicks / total), strength * ((total - clicks) / total)
 
@@ -45,6 +44,7 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None, prior_strength
     if the lookup failed and an empty mapping for a successful first lookup.
     With an explicit positive prior strength, use the same window prior for all
     items. Without clicks or an explicit strength, start from Beta(1, 1).
+    Reject a malformed snapshot even if the bad item is outside the draw.
     The caller owns I/O and impression logging.
     """
     if type(slot) is not int or not 1 <= slot <= 10 or not isinstance(counts, Mapping):
@@ -57,13 +57,12 @@ def home_exploration_item(ordered_ids, counts, *, slot, rng=None, prior_strength
     id_type = type(items[0])
     if (id_type not in (int, str)
             or any(type(i) is not id_type or not str(i).strip() for i in items)
-            or len(set(items)) != len(items)
-            or any(type(key) is not id_type for key in counts)):
+            or len(set(items)) != len(items)):
         return None
     # Keep the other nine products in their original positions. The incumbent
     # competes with eligible products beyond the visible top ten.
     choices = [items[slot - 1], *items[10:]]
-    initial = _initial_counts(counts, prior_strength)
+    initial = _initial_counts(counts, prior_strength, id_type)
     if initial is None:
         return None
     parameters = []
