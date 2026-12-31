@@ -109,6 +109,11 @@ class ReplayMaterials:
             from ml.retraining.replay_sources import attach_evaluation
             attach_evaluation(self, item, sources, cutoff[11:13])
             _bind_runtime(sources, item, current)
+            if "first_cutoff_claims" in item:
+                from ml.retraining.replay_review import validate_claim_pins
+                pins = item["first_cutoff_claims"]
+                validate_claim_pins(pins, item["run_id"], replay, cutoff)
+                sources["first_cutoff_claims"] = pins
             return deepcopy(dict(run_id=item["run_id"], audit_attempt=item["audit_attempt"], **sources))
         except (KeyError, TypeError) as exc:
             raise ValueError("Incomplete cutoff metadata or missing active model evidence") from exc
