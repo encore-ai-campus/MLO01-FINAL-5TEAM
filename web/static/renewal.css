@@ -63,3 +63,15 @@ body.store-page, body.picks-home {
 .night .store-page :is(.detail-final-price,.buy-now-link,.cart-line-price,.product-price strong,.category-links > a) {
   color:#a3ebc5;
 }
+.night .store-page .category-menu > summary,
+.night .store-page .cart-quantity,
+.night .store-page .qty-input {
+  background:#234538;
+  color:#f3fff7;
+  border-color:#668c7b;
+}
+.night .store-page .cart-total,
+.night .store-page .cart-total strong,
+.night .store-page .cart-continue-row .back-link {
+  color:#b5f5d3;
+}

@@ -15,7 +15,7 @@ def usd_rate():
 
 @register.filter
 def shop_won(amount, unit="$"):
-    if amount is None:
+    if amount is None or amount == "":
         return "가격 정보 없음"
     value = Decimal(str(amount))
     if unit in ("$", "USD", "", None):
