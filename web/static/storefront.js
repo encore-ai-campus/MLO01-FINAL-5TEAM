@@ -22,6 +22,7 @@
   }
 
   function displayPrice(price, unit) {
+    if (window.shopDisplay && (!unit || unit === "USD" || unit === "$")) return window.shopDisplay.won(price);
     const value = won.format(price);
     return unit === "" || unit === "USD" || unit === "$" ? "$" + value : value + unit;
   }
@@ -214,6 +215,8 @@
       ? priceUnits.every(unit => unit === "" || unit === "USD" || unit === "$") : historicalCatalog;
     const summaryUnit = applyKrwShipping ? "원" : "";
     const summaryPrefix = dollarTotal ? "$" : "";
+    const amountText = value => dollarTotal && window.shopDisplay
+      ? window.shopDisplay.won(value) : summaryPrefix + won.format(value);
     const remaining = applyKrwShipping ? Math.max(0, FREE_SHIPPING_THRESHOLD - total) : 0;
     const pct = applyKrwShipping ? Math.min(100, Math.round((total / FREE_SHIPPING_THRESHOLD) * 100)) : 0;
     const isFree = applyKrwShipping && total >= FREE_SHIPPING_THRESHOLD;
@@ -255,14 +258,14 @@
         : shippingFee === 0 ? "무료 (0원)" : "+" + won.format(shippingFee) + "원";
     }
     const finalTotalNode = byId("store-final-total");
-    if (finalTotalNode) finalTotalNode.textContent = summaryPrefix + won.format(finalTotal);
+    if (finalTotalNode) finalTotalNode.textContent = amountText(finalTotal);
     const cartTotalNode = byId("store-cart-total");
-    if (cartTotalNode) cartTotalNode.textContent = summaryPrefix + won.format(total);
+    if (cartTotalNode) cartTotalNode.textContent = amountText(total);
 
     const stickyQty = byId("store-sticky-qty");
     if (stickyQty) stickyQty.textContent = won.format(quantity);
     const stickyTotal = byId("store-sticky-total");
-    if (stickyTotal) stickyTotal.textContent = summaryPrefix + won.format(total) + summaryUnit;
+    if (stickyTotal) stickyTotal.textContent = amountText(total) + summaryUnit;
     const stickyShip = byId("store-sticky-shipping");
     if (stickyShip) {
       stickyShip.hidden = !applyKrwShipping;

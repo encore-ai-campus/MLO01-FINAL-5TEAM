@@ -85,7 +85,8 @@
         const item=response.products[index];if(!item)continue;
         const link=node(list,'a','ch-product');
         link.href='/store/products/'+encodeURIComponent(item.id)+'/';link.onclick=hide;
-        const info=node(link,'div','');node(info,'span','',(index+1)+'. '+[item.brand,item.label].filter(Boolean).join(' · '));node(info,'b','',price(item.price));
+        window.shopDisplay?.picture(link,item.id);
+        const info=node(link,'div','');node(info,'span','',(index+1)+'. '+[item.brand,item.label].filter(Boolean).join(' · '));node(info,'b','',window.shopDisplay && item.price != null ? window.shopDisplay.won(item.price) : price(item.price));
         node(info,'small','ch-reason',response.reasons?.[id]);
         node(link,'span','','›');
       }

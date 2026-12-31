@@ -1905,7 +1905,10 @@
     const product = products.get(id);
     const category = thumbnail.dataset.category || product?.category_display ||
       card.querySelector(".product-meta, .shelf-card-category")?.textContent.trim();
-    if (!category) return;
+    if (!category) {
+      globalThis.shopDisplay?.picture(thumbnail, id);
+      return;
+    }
     const rawBrand = thumbnail.dataset.brand || card.dataset.brand || product?.brand ||
       card.querySelector(".product-info")?.dataset.brand || card.querySelector(".brand-name")?.textContent;
     const brand = (rawBrand || "").trim().toLowerCase().replace(/^unknown$/, "");
@@ -1940,6 +1943,7 @@
     }
     thumbnail.querySelector(".category-icon")?.remove();
     thumbnail.append(stage);
+    globalThis.shopDisplay?.picture(thumbnail, id);
   }
 
   function renderArt(root) {

@@ -1,4 +1,4 @@
-{% load humanize static %}
+{% load humanize static %}{% load shop_display %}
 <div id="catalog-results" aria-label="상품 검색 결과">
   <nav class="breadcrumb catalog-breadcrumb" aria-label="현재 상품 카테고리">
     <a href="{% url 'store-home' %}{{ time_query }}">홈</a><span aria-hidden="true">›</span>
@@ -51,8 +51,9 @@
             <label>브랜드 <select name="brand"><option value="">전체</option>
               {% for option in brand_options %}<option value="{{ option }}"{% if option == brand %} selected{% endif %}>{{ option }}</option>{% endfor %}
             </select></label>
-            <label>최저 가격 <input type="number" name="min_price" min="0" step="any" inputmode="decimal" value="{{ min_price }}"></label>
-            <label>최고 가격 <input type="number" name="max_price" min="0" step="any" inputmode="decimal" value="{{ max_price }}"></label>
+            <input type="hidden" name="price_currency" value="KRW">
+            <label>최저 가격(원) <input type="number" name="min_price" min="0" step="1" inputmode="numeric" value="{{ min_price }}"></label>
+            <label>최고 가격(원) <input type="number" name="max_price" min="0" step="1" inputmode="numeric" value="{{ max_price }}"></label>
             <button class="filter-submit" type="submit">필터 적용</button>
           </form>
           <p id="catalog-filter-status" class="store-error" role="status" hidden></p>
@@ -79,7 +80,7 @@
                 <div class="product-info"{% if product.brand and product.brand != 'unknown' %} data-brand="{{ product.brand }}"{% endif %}>
                   <p class="product-meta">{{ product.category_display }}</p>
                   <h3>{{ product.label }}</h3>
-                  <p class="product-price">{% if product.price != None %}<strong>{% if product.price_unit != '원' %}${% endif %}{{ product.price|intcomma }}</strong>{% if product.price_unit == '원' %}<span class="currency">원</span>{% endif %}{% else %}가격 정보 없음{% endif %}</p>
+                  <p class="product-price"><strong>{{ product.price|shop_won:product.price_unit }}</strong></p>
                 </div>
               </a>
             </article>

@@ -1,0 +1,24 @@
+<section class="shop-edit store-shell" aria-label="기획전">
+  <div class="edit-slide">
+    <span>THE SNEAKER EDIT</span><h2>가볍게 내딛는<br>새로운 일상</h2>
+    <p>산뜻한 한 걸음을 위한 스니커즈 컬렉션</p>
+    <a href="{% url 'store-catalog' %}?q=스니커즈{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">스니커즈 보러가기　→</a>
+    <img data-id="28704074" alt="메시 스니커즈">
+  </div>
+  <div class="edit-slide" hidden>
+    <span>SOUND EDIT</span><h2>나만의 리듬을<br>찾는 시간</h2>
+    <p>몰입을 위한 오디오 컬렉션</p>
+    <a href="{% url 'store-catalog' %}?q=헤드폰{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">헤드폰 보러가기　→</a>
+    <img data-id="4800415" alt="오버이어 헤드폰">
+  </div>
+  <div class="edit-slide" hidden>
+    <span>LIVING EDIT</span><h2>머물고 싶은<br>나만의 공간</h2>
+    <p>하루의 끝을 편안하게 만드는 가구</p>
+    <a href="{% url 'store-catalog' %}?q=의자{% if catalog_at %}&amp;at={{ catalog_at|urlencode }}{% endif %}">의자 보러가기　→</a>
+    <img data-id="6900002" alt="라운지체어">
+  </div>
+  <div class="edit-controls"><output aria-live="polite"></output>
+    <button type="button" value="-1" aria-label="이전 기획전">‹</button>
+    <button type="button" value="1" aria-label="다음 기획전">›</button>
+  </div>
+</section>
