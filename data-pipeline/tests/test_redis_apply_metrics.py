@@ -1,5 +1,6 @@
 """Exercise the real polling function with an isolated registry and controlled sink."""
 import ast
+import sys
 from collections import defaultdict
 from itertools import count
 from contextlib import redirect_stdout
@@ -8,7 +9,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import urlopen
 
 import prometheus_client as prom
@@ -154,5 +155,56 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(before["commits"],after["commits"])
             self.assertEqual(before["log"],after["log"])
             self.assertEqual(after["registry"].get_sample_value(NAME + "_count"),3)
+
+DELIVERY_ROOT = ROOT / "data06"
+
+def assigned(source):
+    path = DELIVERY_ROOT / "redis_kafka.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_AssignedSource")
+    scope = {}
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), scope)
+    return scope["_AssignedSource"](source)
+
+
+class DeliveryTests(unittest.TestCase):
+    def test_buffered_batch_returns_without_waiting_for_more(self):
+        source = Mock()
+        source.consume.return_value = [1, 2, 3]
+        self.assertEqual(assigned(source).consume(num_messages=64, timeout=0.05), [1, 2, 3])
+        source.consume.assert_called_once_with(num_messages=64, timeout=0)
+
+    def test_empty_queue_blocks_once_with_bounded_wait(self):
+        source = Mock()
+        source.consume.side_effect = [[], [4]]
+        self.assertEqual(assigned(source).consume(num_messages=64, timeout=0.05), [4])
+        wait = source.consume.call_args.kwargs["timeout"]
+        self.assertGreater(wait, 0)
+        self.assertLessEqual(wait, 0.01)
+
+    def test_assignment_loss_stops_before_polling_again(self):
+        source = Mock()
+        reader = assigned(source)
+        reader.lost = True
+        with self.assertRaises(SystemExit) as error:
+            reader.consume(num_messages=2, timeout=0.05)
+        self.assertEqual(error.exception.code, 75)
+        source.consume.assert_not_called()
+
+    def test_prediction_does_not_delay_single_confirmed_record(self):
+        producer = Mock()
+        args = SimpleNamespace(prediction_input_calculator="json:loads", kafka="test",
+                               prediction_topic="prediction", prediction_input_version="1",
+                               replay_prediction_permille=1000)
+        with patch.object(sys, "path", [str(DELIVERY_ROOT), *sys.path]), patch.dict(sys.modules, {
+            "confluent_kafka": SimpleNamespace(Producer=producer),
+            "tool_kafka": SimpleNamespace(send_record=Mock()),
+        }):
+            from recent_actions import ConversionRequests
+            ConversionRequests(args)
+        config = producer.call_args.args[0]
+        self.assertEqual(config.get("linger.ms"), 0)
+        self.assertEqual(config["acks"], "all")
+        self.assertTrue(config["enable.idempotence"])
 
 if __name__ == "__main__": unittest.main()
