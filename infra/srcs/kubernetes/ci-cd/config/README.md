@@ -36,7 +36,11 @@ kubectl kustomize infra/srcs/kubernetes/backend
 
 ## 재생 실행 선택
 
-[redis-consumer-run](../../onprem/redis-consumer-run.yaml)은 새 샘플 실행용이다. 공용 재생을 이어갈 때에는 실행 전용 ConfigMap을 사용한다. 실행 ID, 원본·정제 토픽, 배속, 이벤트 ID 보존 시간과 토픽별 시작 오프셋을 같은 파일에서 관리한다. 두 토픽의 파티션 번호는 0부터 연속이고 동일해야 한다. 보존 시간(초)을 배속으로 나눈 값이 600초를 초과해야 한다.
+GitOps 렌더링 검사에서 Spark 판정과 Delta 적재는 `nov-full-20261212-run`을 참조한다. Redis도 해당 설정을 쓸 수 있다. Redis만 외부 `redis-consumer-run`을 쓸 때는 두 드라이버 모두 명시적으로 `replicas: 0`이어야 한다. 세 서비스의 Kafka 브로커가 같아야 하며, 각 서비스의 실행 ID·두 토픽·배속·보존 시간·시작 오프셋은 모두 같은 설정에서 읽어야 한다.
+
+CI는 참조 구조만 확인한다. 정지된 드라이버의 이전 실행 ID와 시작 오프셋을 현재 Redis 값으로 덮어쓰지 않는다. 실제 전환 시에는 CD의 실행 ID, 소비자 그룹, Kafka 처리 위치 및 체크포인트 검사를 그대로 거친다.
+
+기존 저장소의 [redis-consumer-run](../../onprem/redis-consumer-run.yaml)은 새 샘플 실행용이다. 공용 재생을 이어갈 때에는 실행 전용 ConfigMap을 사용한다. 실행 ID, 원본·정제 토픽, 배속, 이벤트 ID 보존 시간과 토픽별 시작 오프셋을 같은 파일에서 관리한다. 두 토픽의 파티션 번호는 0부터 연속이고 동일해야 한다. 보존 시간(초)을 배속으로 나눈 값이 600초를 초과해야 한다.
 
 다음 명령은 기존 실행의 공개 설정 파일을 확인하고 세 Deployment용 Kustomize 전략적 병합 패치를 **표준 출력에만** 만든다. `run.yaml`은 해당 실행의 ConfigMap 파일로 지정한다.
 
