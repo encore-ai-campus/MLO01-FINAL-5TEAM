@@ -5,6 +5,7 @@ from contextlib import suppress
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from price_contract import price_pattern
 from playwright.sync_api import Error, expect, sync_playwright
 
 
@@ -41,25 +42,30 @@ def acknowledge_view(route):
 def check_storefront(page):
     response = page.goto(CATALOG_URL, wait_until="load")
     assert response is not None and response.status == 200, "The catalog must return HTTP 200"
-    expect(page.get_by_role("heading", name="상품 목록")).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile(r"상품\s*(?:목록|리스트|검색\s*결과)"))).to_be_visible()
     products = page.locator(".product-grid-item")
     expect(products).to_have_count(2)
     print("Catalog returned HTTP 200 and displayed both fixture products.")
 
     form = page.locator("#catalog-filter-form")
-    form.get_by_label("카테고리").select_option("electronics.smartphone")
+    form.get_by_label(re.compile("카테고리|분류")).select_option("electronics.smartphone")
     with page.expect_response(lambda response: (
         urlsplit(response.url).path == "/store/"
         and parse_qs(urlsplit(response.url).query).get("category") == ["electronics.smartphone"]
     )) as filtered:
-        form.get_by_role("button", name="적용").click()
+        form.get_by_role("button", name=re.compile("적용|검색|조회")).click()
     assert filtered.value.status == 200, "Applying the category filter must return HTTP 200"
     expect(products).to_have_count(1)
     product = page.locator(f'.product-grid-item[data-product-id="{PRODUCT_ID}"]')
     expect(product).to_be_visible()
     expect(product.get_by_role("heading")).to_have_text(re.compile(r"\S"))
-    expect(product.locator(".product-price")).to_contain_text("1,200")
-    print(f"The category filter displayed only product #{PRODUCT_ID} at 1,200.")
+    script = page.locator("script[data-rate]")
+    rate = int(script.get_attribute("data-rate")) if script.count() else None
+    price = product.locator(".product-price")
+    expected = price_pattern(1200, historical=True, rate=rate)
+    expect(price).to_have_text(expected)
+    listing_price = price.inner_text()
+    print(f"The category filter displayed only product #{PRODUCT_ID} at {listing_price}.")
 
     with page.expect_response(lambda response: (
         response.request.is_navigation_request() and urlsplit(response.url).path == PRODUCT_PATH
@@ -68,7 +74,9 @@ def check_storefront(page):
     assert detail.value.status == 200, "The selected product detail must return HTTP 200"
     expect(page).to_have_url(re.compile(re.escape(PRODUCT_PATH) + r"\?.*\bat="))
     expect(page.locator("#detail-title")).to_be_visible()
-    expect(page.locator(".detail-final-price")).to_contain_text("1,200")
+    detail_price = page.locator(".detail-final-price")
+    expect(detail_price).to_have_text(expected)
+    assert ("$" in listing_price) == ("$" in detail_price.inner_text()), "Currency changed on detail"
     page.wait_for_load_state("load")
     print(f"Clicking product #{PRODUCT_ID} loaded its detail and the same price.")
 

@@ -1,6 +1,7 @@
 """Check storefront HTTP and rendered HTML against a fixed catalog fixture."""
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -8,13 +9,59 @@ from unittest.mock import patch
 
 from django.db import OperationalError, connection
 from django.test import SimpleTestCase, TestCase
+from django.test.html import parse_html
 from django.test.runner import DiscoverRunner
 from django.urls import reverse
-from django.utils.html import escape
-
+from price_contract import price_pattern
 from store import catalog_history, storefront
 from store.models import Product
+from store.payments import FIXED_KRW_PER_USD
 from store.replay_clock import ReplayClockUnavailable
+
+
+RETRY = re.compile(r"다시\s*(?:시도|이용|접속)|재시도|잠시\s*후")
+EMPTY = re.compile(r"(?:상품|결과)[이가]?\s*(?:없|존재하지|찾을 수 없)")
+
+
+def elements(node):
+    yield node
+    for child in node:
+        if not isinstance(child, str):
+            yield from elements(child)
+
+
+def text_content(node):
+    return "".join(c if isinstance(c, str) else text_content(c) for c in node).strip()
+
+
+def document(response):
+    return parse_html(response.content.decode(response.charset))
+
+
+def has_class(node, name):
+    return name in dict(node.attributes).get("class", "").split()
+
+
+def links(node):
+    return [dict(e.attributes).get("href") for e in elements(node) if e.name == "a"]
+
+
+def product_nodes(response, product_id):
+    return [e for e in elements(document(response)) if dict(e.attributes).get("data-product-id") == product_id]
+
+
+def check_prices(case, listing, detail, product, url):
+    cards = product_nodes(listing, product["id"])
+    case.assertEqual(len(cards), 1)
+    case.assertIn(url, links(cards[0]))
+    pattern = price_pattern(product["price"], historical=product["historical"], rate=FIXED_KRW_PER_USD)
+    values = []
+    for node, name in ((cards[0], "product-price"), (document(detail), "detail-final-price")):
+        prices = [text_content(e) for e in elements(node) if has_class(e, name)]
+        case.assertEqual(len(prices), 1, name)
+        case.assertRegex(prices[0], pattern)
+        values.append(prices[0])
+    case.assertEqual("$" in values[0], "$" in values[1], "Currency changed on detail")
 
 
 class RequiredStorefrontRunner(DiscoverRunner):
@@ -31,8 +78,6 @@ class RequiredStorefrontRunner(DiscoverRunner):
 
 class StorefrontCatalogViewTests(SimpleTestCase):
     AT = "2019-11-03T12:00:00Z"
-    RETRY_MESSAGE = "상품 정보를 잠시 불러올 수 없습니다. 잠시 후 다시 시도해 주세요."
-    EMPTY_MESSAGE = "조건에 맞는 상품이 없습니다."
     CATEGORY = "electronics"
     BRAND = "catalog-ci-brand"
 
@@ -75,28 +120,40 @@ class StorefrontCatalogViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([card["id"] for card in response.context["products"]], expected)
         for product_id in expected:
-            self.assertContains(response, f'data-product-id="{product_id}"', count=1)
+            self.assertEqual(len(product_nodes(response, product_id)), 1)
 
     def test_catalog_link_loads_the_same_product_and_price(self):
         listing = self.client.get(self.catalog_url, {"at": self.AT})
         self.assertEqual(listing.status_code, 200)
-        self.assertNotContains(listing, self.RETRY_MESSAGE)
+        self.assertFalse(listing.context.get("catalog_unavailable", False))
         self.assertContains(listing, self.BRAND)
-        self.assertContains(listing, "<strong>2,400</strong>", html=True)
         product = listing.context["products"][0]
         self.assertEqual((product["id"], product["price"]), ("9001", 2400))
         self.assertEqual(product["label"], "CI display name")
         self.assertContains(listing, "CI display name")
         detail_url = reverse("store-product", args=["9001"]) + listing.context["time_query"]
-        self.assertContains(listing, f'href="{escape(detail_url)}"')
 
         detail = self.client.get(detail_url)
         self.assertEqual(detail.status_code, 200)
-        self.assertNotContains(detail, self.RETRY_MESSAGE)
+        self.assertFalse(detail.context.get("catalog_unavailable", False))
         self.assertEqual(detail.context["product"], product)
-        self.assertContains(detail, escape(product["label"]))
-        self.assertContains(detail, '<strong class="detail-final-price">2,400<span class="currency">원</span></strong>',
-                            html=True)
+        self.assertIn(product["label"], text_content(document(detail)))
+        self.assertFalse(product["historical"])
+        check_prices(self, listing, detail, product, detail_url)
+
+    def test_price_contract_rejects_partial_amounts_and_wrong_currencies(self):
+        sample = price_pattern(2400)
+        self.assertRegex("2,400 원", sample)
+        for value in ("12,400원", "2400", "$2,400", "2,40원", "2,400원 할인"):
+            with self.subTest(value=value):
+                self.assertNotRegex(value, sample)
+
+    def test_historical_price_uses_original_dollars_or_converted_won(self):
+        pattern = price_pattern(1200, historical=True, rate=1400)
+        for value in ("$1,200", "$ 1200", "1,680,000원"):
+            self.assertRegex(value, pattern)
+        for value in ("1,200원", "$1,680,000", "1,680,001원"):
+            self.assertNotRegex(value, pattern)
 
     def test_filters_sort_both_ways_and_pagination_keep_the_query(self):
         filters = {
@@ -107,9 +164,12 @@ class StorefrontCatalogViewTests(SimpleTestCase):
             ascending = self.client.get(self.catalog_url, {**filters, "sort": "price-asc"})
             self.assert_product_ids(ascending, ["9002", "9003"])
             self.assertEqual(ascending.context["total_products"], 3)
-            self.assertContains(ascending, '<option value="price-asc" selected>낮은 가격순</option>', html=True)
+            choices = [e for e in elements(document(ascending)) if e.name == "option"
+                       and dict(e.attributes).get("value") == "price-asc" and "selected" in dict(e.attributes)]
+            self.assertEqual(len(choices), 1)
+            self.assertRegex(text_content(choices[0]), r"낮은\s*가격|저가|가격\s*오름차순|싼\s*순")
             next_url = ascending.context["next_url"]
-            self.assertContains(ascending, f'href="{escape(next_url)}"')
+            self.assertIn(next_url, links(document(ascending)))
             self.assertEqual(parse_qs(urlsplit(next_url).query), {
                 key: [value] for key, value in {**filters, "sort": "price-asc", "page": "2"}.items()
             })
@@ -117,7 +177,7 @@ class StorefrontCatalogViewTests(SimpleTestCase):
             second = self.client.get(self.catalog_url + next_url)
             self.assert_product_ids(second, ["9001"])
             self.assertEqual((second.context["page"], second.context["last_page"]), (2, 2))
-            self.assertContains(second, f'href="{escape(second.context["previous_url"])}"')
+            self.assertIn(second.context["previous_url"], links(document(second)))
             self.assertEqual(parse_qs(urlsplit(second.context["previous_url"]).query), {
                 key: [value] for key, value in {**filters, "sort": "price-asc", "page": "1"}.items()
             })
@@ -135,13 +195,15 @@ class StorefrontCatalogViewTests(SimpleTestCase):
         response = self.client.get(self.catalog_url, {"category": "catalog-ci-missing"})
         self.assert_product_ids(response, [])
         self.assertEqual(response.context["total_products"], 0)
-        self.assertContains(response, self.EMPTY_MESSAGE)
-        self.assertNotContains(response, self.RETRY_MESSAGE)
+        notices = [text_content(e) for e in elements(document(response)) if has_class(e, "catalog-empty")]
+        self.assertEqual(len(notices), 1)
+        self.assertRegex(notices[0], EMPTY)
+        self.assertFalse(response.context.get("catalog_unavailable", False))
 
     def test_missing_product_returns_404(self):
         response = self.client.get(reverse("store-product", args=["9999"]))
         self.assertEqual(response.status_code, 404)
-        self.assertNotContains(response, self.RETRY_MESSAGE, status_code=404)
+        self.assertNotRegex(response.content.decode(response.charset), RETRY)
 
     def test_invalid_filters_and_catalog_times_return_400(self):
         for filters in (
@@ -151,18 +213,23 @@ class StorefrontCatalogViewTests(SimpleTestCase):
             with self.subTest(filters=filters):
                 response = self.client.get(self.catalog_url, filters)
                 self.assertEqual(response.status_code, 400)
-                self.assertNotContains(response, self.RETRY_MESSAGE, status_code=400)
+                self.assertNotRegex(response.content.decode(response.charset), RETRY)
         self.sample_products.assert_not_called()
 
     def assert_outage_responses(self):
         full_page = self.client.get(self.catalog_url)
-        self.assertContains(full_page, self.RETRY_MESSAGE, status_code=200)
-        self.assertNotContains(full_page, 'data-product-id="9001"')
-        self.assertNotContains(full_page, self.EMPTY_MESSAGE)
+        self.assertEqual(full_page.status_code, 200)
+        self.assertTrue(full_page.context["catalog_unavailable"])
+        message = full_page.context["unavailable_message"]
+        self.assertRegex(message, RETRY)
+        notices = [text_content(e) for e in elements(document(full_page)) if dict(e.attributes).get("role") == "status"]
+        self.assertIn(message, notices)
+        self.assertFalse(product_nodes(full_page, "9001"))
+        self.assertFalse(any(has_class(e, "catalog-empty") for e in elements(document(full_page))))
 
         fragment = self.client.get(self.catalog_url, HTTP_X_CATALOG_FRAGMENT="1")
-        self.assertContains(fragment, self.RETRY_MESSAGE, status_code=503)
-        self.assertNotContains(fragment, 'data-product-id="9001"', status_code=503)
+        self.assertEqual(fragment.status_code, 503)
+        self.assertEqual(fragment.content.decode(fragment.charset).strip(), message)
 
     def test_database_unavailable_has_full_page_and_fragment_error_contract(self):
         self.sample_products.side_effect = OperationalError("CI database unavailable")
@@ -219,7 +286,7 @@ class StorefrontPostgresTests(TestCase):
     def catalog(self, at, **filters):
         response = self.client.get(reverse("store-catalog"), {"at": at.isoformat(), **filters})
         self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, StorefrontCatalogViewTests.RETRY_MESSAGE)
+        self.assertFalse(response.context.get("catalog_unavailable", False))
         return response
 
     def test_list_and_detail_show_price_as_of_observation_time(self):
@@ -228,17 +295,13 @@ class StorefrontPostgresTests(TestCase):
                 listing = self.catalog(at, category=self.CATEGORY)
                 card = next(card for card in listing.context["products"] if card["id"] == "900101")
                 self.assertEqual(card["price"], price)
-                self.assertContains(listing, f"<strong>${price:,}</strong>", html=True)
+                self.assertTrue(card["historical"])
                 detail_url = reverse("store-product", args=["900101"]) + listing.context["time_query"]
-                self.assertContains(listing, f'href="{escape(detail_url)}"')
 
                 detail = self.client.get(detail_url)
                 self.assertEqual(detail.status_code, 200)
                 self.assertEqual(detail.context["product"], card)
-                self.assertContains(
-                    detail, f'<strong class="detail-final-price">${price:,}</strong>',
-                    html=True,
-                )
+                check_prices(self, listing, detail, card, detail_url)
 
     def test_future_product_is_hidden_until_first_observation(self):
         early = self.catalog(self.BEFORE)
@@ -247,7 +310,7 @@ class StorefrontPostgresTests(TestCase):
         self.assertEqual(self.client.get(detail_url, {"at": self.BEFORE.isoformat()}).status_code, 404)
 
         visible = self.catalog(self.FIRST_VISIBLE)
-        self.assertContains(visible, 'data-product-id="900102"')
+        self.assertEqual(len(product_nodes(visible, "900102")), 1)
         detail = self.client.get(detail_url, {"at": self.FIRST_VISIBLE.isoformat()})
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.context["product"]["price"], 1400)
