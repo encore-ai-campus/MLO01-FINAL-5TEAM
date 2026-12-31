@@ -22,6 +22,7 @@
   mode.hidden=true;
   panel.insertBefore(mode,form);
   const caption=node(mode,'span','','사진 조건');
+  caption.setAttribute('role','status');
   const leave=node(mode,'button','','사진 검색 종료 ×');
   leave.type='button';
   function exitPhoto(){
@@ -108,7 +109,6 @@
     }
     busy=true;if(!photo)input.value='';camera.disabled=form.querySelector('[aria-label=보내기]').disabled=true;
     const question=node(log,'div','ch-question',photo?'사진으로 검색':q.trim());
-    if(photo)tips.replaceChildren();
     const answer=node(log,'div','ch-answer','상품을 찾고 있어요…');
     log.scrollTop=log.scrollHeight;
     try{
@@ -123,10 +123,17 @@
       if(response.mode==='photo'){
         photoId=response.photo_id;
         mode.hidden=false;
-        caption.textContent=(response.category||'상품')+' · 사진 검색 중';
-        input.placeholder='예: 검은색 10만원 이하';
+        const active=response.labels;
+        caption.textContent=[response.category||'상품',...active].join(' · ');
+        input.placeholder=active.length?'예: 파란 포인트로 좁혀줘':'예: 검정 바탕에 파란 포인트';
         response.message=response.ids.length?'비슷한 상품 '+response.ids.length+'개를 찾았어요.':'조건에 맞는 상품이 없어요. 색상이나 가격을 바꿔 보세요.';
-        choices(response.labels.length?['조건 초기화','가격 무관']:['검은색','10만원 이하']);
+        const hasColor=active.some(label=>label.startsWith('주색 '));
+        const hasAccent=active.some(label=>label.startsWith('보조색 '));
+        const hasPrice=response.labels.some(label=>label.includes('원 '));
+        const actions=[hasColor?'주색 해제':'검은색',hasPrice?'가격 해제':'10만원 이하'];
+        if(hasAccent)actions.unshift('보조색 해제');
+        if(hasColor && hasPrice && !hasAccent)actions.push('조건 초기화');
+        choices(actions);
         node(tips,'button','ch-hint','다른 사진 검색').onclick=()=>camera.click();
       }
       answer.textContent='';
@@ -159,7 +166,7 @@
       if(response.mode!=='photo'&&response.ids.length)choices(['그중에 싼 순','가격은 상관없어','비싼 순']);
     }catch(error){
       if(error.status===410){exitPhoto();answer.textContent='사진 검색이 만료됐어요. 사진을 다시 선택해 주세요.';return;}
-      if(error.status===422){answer.textContent='색상 한 가지와 원화 가격을 확인해 주세요. 예: 검은색 10만 원 이하';return;}
+      if(error.status===422){answer.textContent='주색·보조색과 가격을 확인해 주세요. 예: 검정 바탕에 파란 포인트';return;}
       answer.textContent=({400:'사진을 읽을 수 없어요. 다른 사진을 선택해 주세요.',403:'화면을 새로고침하고 다시 시도해 주세요.',413:'5MB 이하 사진을 선택해 주세요.',415:'JPG, PNG, WebP 사진만 가능해요.',429:'다른 사진을 분석 중이에요. 잠시 후 다시 시도해 주세요.'})[error.status] || (error.status===409?'행동을 반영하고 있어요. 잠시 후 다시 질문해 주세요.':'연결이 지연됐어요. 잠시 후 다시 질문해 주세요.');}
     finally{
       busy=false;camera.disabled=form.querySelector('[aria-label=보내기]').disabled=false;
