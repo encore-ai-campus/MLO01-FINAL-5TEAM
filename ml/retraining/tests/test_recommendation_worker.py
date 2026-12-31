@@ -210,9 +210,11 @@ class RecommendationWorkerTests(unittest.TestCase):
     def test_input_policy_mismatch_stops_before_ranker_fit(self):
         selected = self.worker.training_input(self.context)
         relation = self.worker.build_relations(self.context, selected)
-        training, validation, split = self.source.fit_queries(self.context, selected)
-        training[0]["team_input"]["config"] = {**self.source.cfg, "purchase_exclusion_days": 1}
-        with patch.object(self.source, "fit_queries", return_value=(training, validation, split)), \
+        from ml.retraining.recommendation_stages import fit_stream
+        split, rows = fit_stream(self.source, self.context, selected)
+        rows = list(rows)
+        rows[0][2]["team_input"]["config"] = {**self.source.cfg, "purchase_exclusion_days": 1}
+        with patch.object(self.source, "stream_fit_queries", return_value=(split, rows), create=True), \
                 self.assertRaisesRegex(ValueError, "policy"):
             self.worker.train(self.context, selected, relation)
         self.assertFalse((self.worker.directory(self.context) / "candidate").exists())
