@@ -179,13 +179,13 @@ close_day → export_retraining → refresh_materials → trigger_training 순�
 **자동 재학습 시험의 재생 종료 시각**
 
 [긴 재생 준비](../../../infra/docs/kubernetes/release.md)에서 `--long-job`과 함께 아래 옵션을 사용한다.
-재생 종료 시각은 12월 1일 00시 UTC부터 중간 정지를 제외한 실제 5시간에 해당한다.
+재생 종료 시각은 12월 1일 00시 UTC부터 중간 정지를 제외한 실제 7시간에 해당한다.
 입력 Parquet이 해당 시각까지 이어지는지 별도로 확인한다. 입력이 먼저 소진되면 재생도 먼저 끝난다.
 
 | 시험 옵션 | 재생 종료 시각(UTC, 미포함) | 일 배치 대상 마지막 날(포함) |
 | --- | --- | --- |
-| `--retraining-speed 10` | `2019-12-03T02:00:00Z` | `--end-date 2019-12-02` |
-| `--retraining-speed 15` | `2019-12-04T03:00:00Z` | `--end-date 2019-12-03` |
+| `--retraining-speed 10` | `2019-12-03T22:00:00Z` | `--end-date 2019-12-02` |
+| `--retraining-speed 15` | `2019-12-05T09:00:00Z` | `--end-date 2019-12-04` |
 
 검토와 시작에서 같은 옵션을 사용한다. `--retraining-speed`를 생략하면 기존 재생 설정을 유지한다.
 

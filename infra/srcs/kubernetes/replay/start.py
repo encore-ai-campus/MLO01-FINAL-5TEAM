@@ -15,10 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'data-pipeline/data
 
 
 def retraining_end(speed):
-    """Keep the demo clock running for five real hours after the Dec 1 UTC boundary."""
+    """Keep the demo clock running for seven real hours after the Dec 1 UTC boundary."""
     if speed not in ('10', '15'):
         raise ValueError('Expected retraining speed 10 or 15')
-    return datetime(2019, 12, 1, tzinfo=timezone.utc) + timedelta(hours=5 * int(speed))
+    return datetime(2019, 12, 1, tzinfo=timezone.utc) + timedelta(hours=7 * int(speed))
 
 
 def _set_producer_end(producer, end):

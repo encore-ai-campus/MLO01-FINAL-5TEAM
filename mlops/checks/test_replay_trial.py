@@ -136,8 +136,8 @@ class TrialTest(unittest.TestCase):
         self.assertIn("redis.replay-283-1218", dag)
         self.assertIn("team5-replay-283-1218", dag)
         self.assertNotIn("nov-full-20261212", dag)
-        self.assertIn("2019-12-03T02:00:00", dag)
-        self.assertIn("2019-12-04T03:00:00", prepare(speed=15)["data"][trial.REPLAY])
+        self.assertIn("2019-12-03T22:00:00", dag)
+        self.assertIn("2019-12-05T09:00:00", prepare(speed=15)["data"][trial.REPLAY])
 
     def test_worker_receipt_and_scoped_input(self):
         pod = json.loads(prepare()["data"][trial.WORKER])

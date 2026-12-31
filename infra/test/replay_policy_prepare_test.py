@@ -124,11 +124,11 @@ spec:
         self.assertEqual(load('.run-settings.json')['TEAM5_SPLIT_TRAINING'], '1')
         self.assertTrue(load('.airflow-settings.json')['ML_REPLAY_MATERIALS_PATH'].endswith('/_ml/sample/HH/materials.json'))
 
-    def test_retraining_direct_producer_ends_five_hours_after_boundary(self):
+    def test_retraining_direct_producer_ends_seven_hours_after_boundary(self):
         self.make_job(['python3', '-u', '-m', 'reco.replay_parquet'],
                       ['events.parquet', '--remote-control', '--replay-run-id', '$(RUN_ID)'])
         original = self.job.read_bytes()
-        for speed, end in [('10', '2019-12-03T02:00:00Z'), ('15', '2019-12-04T03:00:00Z')]:
+        for speed, end in [('10', '2019-12-03T22:00:00Z'), ('15', '2019-12-05T09:00:00Z')]:
             job = start.long_job(self.job, 'sample')
             start.configure_retraining(job, speed)
             producer = job['spec']['template']['spec']['containers'][0]
@@ -139,7 +139,7 @@ spec:
 
     def test_rehearsal_script_receives_pinned_end_and_speed(self):
         self.make_job(['bash', '/opt/data06/scripts/start_replay.sh'], ['rehearsal'])
-        for speed, end in [('10', '2019-12-03T02:00:00Z'), ('15', '2019-12-04T03:00:00Z')]:
+        for speed, end in [('10', '2019-12-03T22:00:00Z'), ('15', '2019-12-05T09:00:00Z')]:
             job = start.long_job(self.job, 'sample')
             start.configure_retraining(job, speed)
             env = job['spec']['template']['spec']['containers'][0]['env']
@@ -181,14 +181,14 @@ spec:
         self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
         options = ['--retraining-speed', '15', '--start-date', '2019-11-01']
         with self.assertRaises(ValueError):
-            self.render(*options, '--end-date', '2019-12-03')
+            self.render(*options, '--end-date', '2019-12-04')
         options.extend(['--long-job', str(self.job)])
         with self.assertRaises(ValueError):
             self.render(*options, '--end-date', '2019-11-30')
         with self.assertRaises(ValueError):
             self.render('--long-job', str(self.job), '--retraining-speed', '15',
-                        '--start-date', '2019-12-01', '--end-date', '2019-12-03')
-        keys = self.render(*options, '--end-date', '2019-12-03')
+                        '--start-date', '2019-12-01', '--end-date', '2019-12-04')
+        keys = self.render(*options, '--end-date', '2019-12-04')
         self.assertIn(ROOT + 'sample/pop-20191204T000000Z-r1/popular.json', keys)
 
     def test_retraining_review_and_mock_submission_use_same_end(self):
@@ -206,7 +206,7 @@ spec:
         self.assertEqual(pod['initContainers'], [{'name': 'verify-full-input'}])
         env = {i['name']: i['value'] for i in pod['containers'][0]['env']}
         self.assertEqual(env, {'RUN_ID': 'sample', 'DATA06_REPLAY_SPEED': '10',
-                               'DATA06_REPLAY_END_UTC': '2019-12-03T02:00:00Z'})
+                               'DATA06_REPLAY_END_UTC': '2019-12-03T22:00:00Z'})
 
     def test_retraining_rejects_early_stop_and_unrecognized_commands(self):
         for flag in ('--end=2019-12-01T00:00:00Z', '--speed=10', '--max-events', '--no-day-pause'):
@@ -425,7 +425,7 @@ class ReplayLink(unittest.TestCase):
         args = start.parse_args(['nov-new', '--new-run', '--policy', 'unused', '--long-job', 'job',
                                  '--start-date', '2019-11-27', '--sync-owner', 'reviewed'])
         start.select_new_run(args)
-        self.assertEqual((args.retraining_speed, args.end_date), ('15', '2019-12-03'))
+        self.assertEqual((args.retraining_speed, args.end_date), ('15', '2019-12-04'))
         start.sync_new(start.KUBE, 'nov-new', args.retraining_speed, 'reviewed')
         self.assertEqual(self.objects[start.SHARED]['data']['DATA06_REPLAY_SPEED'], '15')
         self.assertEqual(self.training['REPLAY_RUN_ID'], 'nov-new')
