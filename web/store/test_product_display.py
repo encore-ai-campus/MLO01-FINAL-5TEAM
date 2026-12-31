@@ -153,6 +153,27 @@ class ProductDisplayDatabaseTests(TestCase):
                 (self.first, "시연 스마트폰"), (self.second, "시연 타이어"),
             ])
 
+    def test_first_page_groups_only_visible_rows_in_one_pass(self):
+        from django.test.utils import CaptureQueriesContext
+
+        with connection.cursor() as cursor:
+            cursor.executemany("INSERT INTO catalog.product_history VALUES (%s,%s,1,%s,%s,%s,'pm211',%s)", [
+                (self.first, "old", "hidden", 8, self.at - timedelta(seconds=1), 3),
+                (self.second, "deleted", "hidden", 0, self.at, 4),
+                (3, "electronics.smartphone", "", 5, self.at, 5),
+                (4, "electronics.smartphone", None, 6, self.at, 6),
+                (5, "future", "future", 5, self.at + timedelta(seconds=1), 7),
+            ])
+        with CaptureQueriesContext(connection) as captured:
+            result = catalog_history.catalog_page(self.at, {})
+        self.assertEqual(result["total_products"], 3)
+        self.assertEqual(result["brand_options"], ["fixture"])
+        self.assertEqual([key for key, _ in result["category_options"]], ["electronics.smartphone"])
+        self.assertEqual([p["id"] for p in result["products"]], [self.first, "4", "3"])
+        self.assertEqual(sum("GROUPING SETS" in row["sql"] for row in captured), 1)
+        empty = catalog_history.catalog_page(self.at - timedelta(days=1), {})
+        self.assertEqual((empty["total_products"], empty["brand_options"], empty["category_options"]), (0, [], []))
+
     def test_catalog_search_uses_display_names_and_translated_categories(self):
         for term, expected in (("시연 FIXTURE 전자기기", self.first), ("타이어", self.second)):
             result = catalog_history.catalog_page(self.at, {"q": term})
