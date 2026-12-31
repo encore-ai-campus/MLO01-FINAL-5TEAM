@@ -160,7 +160,7 @@ result = publish_day(record, rows, plan=plan, sources=sources, callbacks=callbac
 
 - receipt는 단순 알림이 아닌 run_daily 반환 객체다. status가 resumed이고 quality, interest, fallback이 각각 pass, success, success여야 한다. 날짜 day는 boundary_time_utc의 직전 UTC 날짜다. 같은 토픽과 파티션 종료 위치로 공용 경계 ID를 다시 계산한다.
 - 완료 증빙 completion_sha256은 행동 집계 요약 해시와 용도가 다르다. 호출자가 같은 재생의 공개된 요약 원문과 별도 확인한 SHA-256을 제공한다. 요약에는 version과 UTC 자정 cutoff_utc가 필요하다. 요약만 보고 공개 여부나 재생 ID를 추측하지 않는다.
-- 이 연결은 일 마감 결과를 받는 ML 측 진입점이다. 실제 자동 호출과 요약 전달은 팀 실행기에서 연결한다. 재시도 시 같은 공개 판을 사용한다.
+- 이 연결은 일 마감 결과를 받는 ML 측 진입점이다. 실제 자동 호출과 요약 전달은 팀 실행기에서 연결한다. [상품 근거 사전 검사와 재실행 판단](REASON_WORKER.md)에 따라 입력·완료 기록과 공개 판이 일치할 때만 이전 결과를 재사용한다.
 
 ## 배치 중 홈 화면 방문 대조
 
