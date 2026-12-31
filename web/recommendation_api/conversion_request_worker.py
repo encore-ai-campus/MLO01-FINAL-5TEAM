@@ -301,6 +301,44 @@ class WatermarkReader:
         with self.lock:
             return dict(self.results)
 
+    @staticmethod
+    def _temporary(error):
+        if isinstance(error, (TimeoutError, ConnectionError)):
+            return True
+        if not isinstance(error, KafkaException) or not error.args:
+            return False
+        detail = error.args[0]
+        return isinstance(detail, KafkaError) and (detail.retriable() or detail.code() in (
+            KafkaError._TIMED_OUT, KafkaError._TRANSPORT, KafkaError._ALL_BROKERS_DOWN,
+            KafkaError.REQUEST_TIMED_OUT,
+        ))
+
+    def _sample(self, number, timeout):
+        try:
+            values = self.consumer.get_watermark_offsets(
+                TopicPartition(self.topic, number), timeout=timeout)
+            if values is not None and 0 <= values[0] <= values[1]:
+                return values, False
+            return None, True
+        except Exception as error:
+            LOGGER.warning('watermark lookup failed partition=%s error=%s',
+                           number, type(error).__name__)
+            return None, self._temporary(error)
+
+    def lookup(self, number, started_at):
+        # Retry only within the current partition's original time budget.
+        values, retry = self._sample(number, self.timeout)
+        deadline = started_at + self.timeout
+        if retry and deadline - monotonic() > 0.06 and not self.stop.wait(0.05):
+            remaining = deadline - monotonic()
+            if remaining >= 0.01:
+                values, _ = self._sample(number, remaining)
+                LOGGER.info('watermark retry partition=%s recovered=%s', number, values is not None)
+        if values is None:
+            LOGGER.warning('watermark unavailable partition=%s elapsed_ms=%.1f',
+                           number, (monotonic() - started_at) * 1000)
+        return values
+
     def run(self):
         cursor = 0
         try:
@@ -314,15 +352,7 @@ class WatermarkReader:
                 number, state = targets[cursor % len(targets)]
                 cursor += 1
                 started_at = monotonic()
-                try:
-                    values = self.consumer.get_watermark_offsets(
-                        TopicPartition(self.topic, number), timeout=self.timeout)
-                except Exception as error:
-                    # A failed lookup must not kill the reader and leave a
-                    # healthy-looking snapshot indefinitely.
-                    LOGGER.warning('watermark unavailable partition=%s error=%s',
-                                   number, type(error).__name__)
-                    values = None
+                values = self.lookup(number, started_at)
                 with self.lock:
                     if self.targets.get(number) is state:
                         self.results[number] = (state, values, started_at)
