@@ -170,3 +170,82 @@ async def read_exploration_counts(state, bundle, snapshot, deadline):
         return None
     finally:
         state.home_counts_loading = False
+
+
+def _epoch(value):
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError('Expected nonnegative UTC seconds')
+    return value
+
+
+def _display(row, available):
+    from math import isfinite
+    from ml.rec_model.candidates.new_products import DisplayProduct
+
+    if 'as_of' not in row:
+        return None
+    detail = DisplayProduct(row['category'], row['brand'], row['price'], _epoch(row['as_of']), row['buyers_7d'])
+    if (detail.as_of > available or not isinstance(detail.category, str)
+            or not isinstance(detail.brand, str) or type(detail.buyers_7d) is not int
+            or detail.buyers_7d < 0 or type(detail.price) not in (int, float)
+            or not isfinite(detail.price) or detail.price <= 0):
+        raise ValueError('Invalid display evidence')
+    return detail
+
+
+def _listings(rows, available):
+    from ml.rec_model.candidates.new_products import Listing
+
+    if not isinstance(rows, list) or len(rows) > 2000:
+        raise ValueError('Expected a bounded product list')
+    products = {}
+    for row in rows:
+        pid = row['product_id']
+        if type(pid) is not int or not 0 < pid < 2**63 or pid in products:
+            raise ValueError('Invalid or duplicate listing')
+        times = [_epoch(row[name]) for name in ('listed_at', 'published_at', 'observed_at')]
+        if not times[0] <= times[1] <= times[2] <= available or type(row['active']) is not bool:
+            raise ValueError('Invalid listing time or sale status')
+        products[pid] = Listing(*times, row['active'], _display(row, available))
+    return products
+
+
+def load_product_windows(path):
+    """Read trusted, immutable snapshots once at startup, never from the request."""
+    if not path:
+        return ()
+    try:
+        with open(path, 'rb') as source:
+            raw = source.read(16 * MAX_BYTES + 1)
+        if len(raw) > 16 * MAX_BYTES:
+            raise ValueError('Oversized listing file')
+        documents = json.loads(raw, object_pairs_hook=_unique_fields)
+        return _build_windows(documents)
+    except (OSError, TypeError, KeyError, ValueError, OverflowError, RecursionError):
+        logger.warning('home_new_products_skipped reason=invalid_source')
+        return ()
+
+
+def _build_windows(documents):
+    if not isinstance(documents, list) or len(documents) > 366:
+        raise ValueError('Expected a bounded snapshot list')
+    windows = []
+    ends = {}
+    for doc in documents:
+        run = doc['run']
+        start, end = _epoch(doc['available_at']), _epoch(doc['valid_until'])
+        if not isinstance(run, str) or not run.strip() or not ends.get(run, 0) <= start < end:
+            raise ValueError('Invalid run or overlapping publication windows')
+        windows.append((run, start, end, _listings(doc['products'], start)))
+        ends[run] = end
+    return tuple(windows)
+
+
+def select_product_pool(windows, run, at):
+    from ml.rec_model.candidates.new_products import NewProductPool
+
+    for owner, start, end, products in windows:
+        if owner == run and start <= at < end:
+            return NewProductPool(products, since=at - 7 * 86400, price_ratio=1.5,
+                                  max_extra=10, prior_strength=10)
+    return None

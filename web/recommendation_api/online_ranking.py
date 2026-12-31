@@ -274,6 +274,27 @@ class _RelationRows:
         return {product: self.rows[product] for product in products}
 
 
+def _supplements(snapshot, at):
+    windows = snapshot.get('home_product_windows')
+    if not windows or snapshot['page'] != 'home' or snapshot.get('exploration_counts') is None:
+        return None
+    from home_exploration import select_product_pool
+    return select_product_pool(windows, snapshot['replay_run_id'], min(at, _seconds(snapshot['replay_at'])))
+
+
+def _response_item(item, catalog):
+    product = _product_id(item["item_id"])
+    metadata = catalog.get(product)
+    if metadata is None:
+        if (item.get('rank') != 10 or item.get('is_exploration') is not True
+                or item.get('personalization_sources') != ['product_metadata']):
+            raise ValueError('Missing ranking metadata')
+        metadata = item
+    return {**item, "item_id": str(product),
+            "related_product_ids": [str(pid) for pid in item.get('related_product_ids', ())],
+            "brand": metadata["brand"], "category": metadata["category"], "price": metadata["price"]}
+
+
 def rank_recommendations(bundle, snapshot, rows):
     from lightgbm.basic import LightGBMError
     from ml.rec_model.candidates.team_prior_interest import PriorSessionItem, TeamPriorInterest
@@ -310,18 +331,12 @@ def rank_recommendations(bundle, snapshot, rows):
             rec_model_version=bundle.version.rec_model_version,
             ranker_version=bundle.version.ranker_version, booster=predictor,
             personalized_only=bool(snapshot.get('screen_related_only')),
+            home_new_products=_supplements(snapshot, read_at),
             home_exploration_counts=snapshot.get('exploration_counts') if snapshot['page'] == 'home' else None,
             current_events=events, prior_interest=aggregate, feature_read_at=read_at,
             user_purchases=snapshot["user_purchases"], browser_purchases=snapshot["browser_purchases"],
         )
-        items = []
-        for item in output["items"]:
-            product = _product_id(item["item_id"])
-            metadata = state.metadata[product]
-            items.append({**item, "item_id": str(product),
-                          "related_product_ids": [str(pid) for pid in item.get('related_product_ids', ())],
-                          "brand": metadata["brand"],
-                          "category": metadata["category"], "price": metadata["price"]})
+        items = [_response_item(item, state.metadata) for item in output["items"]]
         today_interest = snapshot.get("today_interest")
         interest_day_revisions = (
             today_interest.get("revisions")
