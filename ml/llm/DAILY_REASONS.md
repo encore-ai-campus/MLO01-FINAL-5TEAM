@@ -147,6 +147,8 @@ result = prepare_price_drops(day, products, generate=generate, check_reason_text
 
 검수 함수는 선택된 판을 비교할 뿐 실제 추천 응답을 만들지 않는다. 기존 [화면](../../web/static/screen_recommendations.js)의 고정 문구를 바꾸지 않는다. 자동 실행, 실제 게시, 사용자별 빈칸 채우기와 고정 문구 표시, 재생 되감기 전후 화면 및 배치 중 p95는 팀 실행 기록이 필요하다.
 
+모델 응답이 시간 초과되면 [마감별 복구 절차](DAY_RECOVERY.md)에 따라 해당 실행과 마감의 게시 상태부터 확인한다. 재개 시 기존 응답과 실제 새 요청을 구분하고 생성·승인·탈락 수는 확정된 판마다 한 번만 센다.
+
 ## 팀 일 마감 결과에서 입력 만들기
 
 [from_day_close](replay_input.py)는 [run_daily](../../mlops/replay_daily.py)의 완료 응답과 [행동 집계](../../data-pipeline/data08/behavior.py)의 summary.json 원본을 받아 PublishedDay를 만든다. PYTHONPATH에 data-pipeline을 포함한다.
