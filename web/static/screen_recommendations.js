@@ -199,7 +199,7 @@
     return basis === "personalized" || basis === "product_relations";
   }
 
-  function personalSource(basis, item) {
+  function personalSource(basis, item, drawnTenth) {
     const related = Array.isArray(item?.related_product_ids) &&
       item.related_product_ids.some(seed => productId.test(String(seed)));
     // Previously saved relation-only responses also carry genuine personal evidence.
@@ -209,10 +209,12 @@
     const sources = item.personalization_sources;
     if (sources.includes("session_interest")) return "session_interest";
     if (sources.includes("prior_visit_interest")) return "prior_visit_interest";
+    if (drawnTenth && related && sources.length === 1 && sources[0] === "product_metadata") return "product_metadata";
     return related && sources.includes("cf") ? "cf" : null;
   }
 
   const personalReasons = {
+    product_metadata: "최근 관심 상품과 비슷한 신상품",
     session_interest: "이번 세션에서 관심을 보인 상품",
     prior_visit_interest: "이전 세션에서 관심을 보인 상품",
     cf: "최근 관심 상품과 함께 관심받은 상품",
@@ -720,6 +722,8 @@
     }
     const rows = new Map((result.items || []).map(item => [String(item.product_id ?? item.item_id), item]));
     const relatedShelf = !detailPage && !homePopular && !popular && result.is_fallback === false;
+    const draw = homePage && relatedShelf && result.recommendation_basis === "personalized"
+      ? result.items?.[9] : null;
     // Keep explanations scoped to this response, out of saved lists and feedback.
     const reasons = new Map();
     const cards = [];
@@ -727,7 +731,9 @@
       if (!productId.test(id)) continue;
       const item = rows.get(id);
       if (relatedShelf) {
-        const source = personalSource(result.recommendation_basis, item);
+        const drawnTenth = cards.length === 9 && item === draw && draw?.is_exploration === true &&
+          draw.impression_id && draw.exploration_token;
+        const source = personalSource(result.recommendation_basis, item, drawnTenth);
         if (!source) continue;
         if (homePage && item.reason === personalReasons[source]) reasons.set(id, item.reason);
       }
@@ -755,8 +761,6 @@
     } : null;
     if (homePopular && meta) meta.is_fallback = true;
     // 이전 목록을 다시 표시할 때는 새 추첨이 없으므로 서명을 보관하지 않는다.
-    const draw = homePage && relatedShelf && result.recommendation_basis === "personalized"
-      ? result.items?.[9] : null;
     display(visit, cards, popular || result.is_fallback ? "popular" : "updated", result.request_id, meta, target, reasons, draw);
     if (!homePopular) displayRecent(result.recent_viewed_products, !popular && !result.is_fallback);
     if (result.status === "unavailable") shelf.querySelector("[data-shelf-status]").textContent = "추천을 불러올 수 없습니다.";

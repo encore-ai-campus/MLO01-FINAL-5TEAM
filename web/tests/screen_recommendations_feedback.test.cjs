@@ -963,6 +963,39 @@ test("홈 추천은 상품 ID별 근거와 일치하는 ML 문구만 표시하�
   app.close();
 });
 
+test("홈 신상품은 서명된 10위에서만 표시하고 같은 추첨으로 노출과 클릭을 남긴다", async () => {
+  for (const signed of [false, true]) {
+    const feedback = [];
+    const items = Array.from({ length: 9 }, (_, i) => ({
+      product_id: String(1001 + i), personalization_sources: ["session_interest"], price: 10,
+    }));
+    const reason = "최근 관심 상품과 비슷한 신상품";
+    const impression = randomUUID();
+    items.push({ product_id: "999", personalization_sources: ["product_metadata"], reason,
+      related_product_ids: ["201"], is_exploration: true, price: 12.5, brand: "brand-2",
+      impression_id: impression, exploration_token: signed ? "signed" : "" });
+    const app = setupRecentScreen(async (url, options) => {
+      if (url === "/api/screen/reflection/") return jsonReply({ status: "applied", session_scope: "home-scope" });
+      if (url === "/api/recommendations/") return recommendationReply("draw", items, { recommendation_basis: "personalized" });
+      const body = JSON.parse(options.body);
+      feedback.push(body);
+      return jsonReply({ log_id: body.log_id });
+    });
+    await app.open(homeCheckpoint);
+    assert.equal(app.shelfItems.children.length, signed ? 10 : 9);
+    if (signed) {
+      const last = app.shelfItems.children[9];
+      assert.equal(last.querySelector(".shelf-card-reason").textContent, reason);
+      app.expose(last);
+      last.children[0].dispatchEvent("click");
+      await until(() => feedback.length === 2 && app.feedbackState().pending === 0);
+      assert.ok(feedback.every(row => row.position === 10 && row.product_id === "999" &&
+        row.is_exploration && row.impression_id === impression && row.exploration_token === "signed"));
+    }
+    app.close();
+  }
+});
+
 test("홈에서 추첨한 10번째 카드의 첫 노출과 클릭만 같은 서명과 노출 ID로 재시도한다", async () => {
   const feedback = [];
   const impressionId = randomUUID();

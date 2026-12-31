@@ -19,7 +19,7 @@ from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
 from starlette.requests import ClientDisconnect
 
 from detail_recommendations import recommend_detail
-from home_exploration import read_exploration_counts
+from home_exploration import load_product_windows, read_exploration_counts
 from serving_metrics import measure_stage
 from conversion_model import conversion_resources
 from conversion_predictions import router as conversion_router
@@ -288,6 +288,21 @@ def _fallback(request, reason):
     return result
 
 
+async def _home_exploration(request, bundle, payload, snapshot, deadline):
+    state = request.app.state
+    snapshot.pop('home_product_windows', None)
+    snapshot.pop('exploration_counts', None)
+    if (os.getenv('REC_HOME_EXPLORATION_ENABLED') == '1' and snapshot['screen_related_only']
+            and request.headers.get('X-Home-Exploration') == '1'
+            and payload.get('page') == 'home' and payload.get('limit', 10) == 10
+            and not payload.get('excluded_ids')):
+        snapshot['exploration_counts'] = await read_exploration_counts(
+            state, bundle, snapshot, deadline,
+        )
+        if snapshot['exploration_counts'] is not None:
+            snapshot['home_product_windows'] = getattr(state, 'home_product_windows', ())
+
+
 async def _personalized(request, bundle, payload, deadline, permit, *, read, interests, rank):
     state = request.app.state
     with measure_stage(request, 'session'):
@@ -305,14 +320,7 @@ async def _personalized(request, bundle, payload, deadline, permit, *, read, int
     if enrich is not None:
         with measure_stage(request, 'candidate_inputs'):
             await enrich(request, bundle, snapshot, rows)
-    snapshot.pop('exploration_counts', None)
-    if (os.getenv('REC_HOME_EXPLORATION_ENABLED') == '1' and snapshot['screen_related_only']
-            and request.headers.get('X-Home-Exploration') == '1'
-            and payload.get('page') == 'home' and payload.get('limit', 10) == 10
-            and not payload.get('excluded_ids')):
-        snapshot['exploration_counts'] = await read_exploration_counts(
-            state, bundle, snapshot, deadline,
-        )
+    await _home_exploration(request, bundle, payload, snapshot, deadline)
     with measure_stage(request, 'ranking'):
         ranked = await state.rank_executor.run(request, deadline, rank, bundle, snapshot, rows, admission=permit)
     if isinstance(snapshot, dict) and snapshot.get('redis_run_id'):
@@ -565,6 +573,7 @@ def create_app(lifespan=serving_lifespan):
         )
         try:
             async with conversion_resources(app), lifespan(app):
+                state.home_product_windows = load_product_windows(os.getenv('REC_HOME_NEW_PRODUCTS_FILE'))
                 state.fallback_refresh = FallbackRefresh(
                     state.fallback, getattr(state, 'read_fallback_object', None),
                     live_publisher=os.getenv('REC_FALLBACK_LIVE_RUN_ID'),
