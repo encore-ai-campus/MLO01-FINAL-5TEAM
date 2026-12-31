@@ -5,6 +5,8 @@
   <script>try { if(localStorage.getItem('shopTheme')==='dark') document.documentElement.classList.add('night'); } catch {}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{% endblock %} · LOUPANG</title>
+  {% url 'photo-search' as photo_search_url %}
+  {% if photo_search_url %}<meta name="photo-search" content="{{ photo_search_url }}">{% endif %}
   <meta name="theme-color" content="#f5f5f6">
   <meta property="og:site_name" content="LOUPANG">
   <meta property="og:image" content="{% static 'logos/loupang-logo-original.png' %}">

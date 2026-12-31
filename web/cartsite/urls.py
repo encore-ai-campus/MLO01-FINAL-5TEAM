@@ -1,3 +1,4 @@
+import os
 from django.conf import settings
 from django.urls import path
 from django.views.generic import RedirectView
@@ -45,4 +46,10 @@ urlpatterns = [
 
 if settings.CHAT_ENABLED:
     from store.chat import ask
+    if os.getenv("SHOP_PHOTO_SEARCH") == "1":
+        from store.photo_search import photo_search, thumbnail
+
+        urlpatterns.append(path("api/chat/photo/", photo_search, name="photo-search"))
+        urlpatterns.append(path("api/chat/photo/<int:product_id>/", thumbnail, name="photo-thumb"))
+
     urlpatterns.append(path("api/chat/", ask, name="store-chat"))
