@@ -214,6 +214,35 @@ def reconstruct_many(queries, layout):
     return output
 
 
+def _shared_replay(replays, query):
+    evidence = query.get('team_input', {})
+    rows = evidence.get('rows')
+    if not isinstance(rows, EventPrefix):
+        return None
+    key = id(rows.history), canonical(evidence['config'])
+    if key not in replays:
+        replays[key] = RequestReplay(rows.history, evidence['config'])
+    return replays[key]
+
+
+def reconstruct_fit_rows(rows, layout):
+    """Verify one fitted request at a time and keep only what the ranker and its digest read.
+
+    The candidate sources and context values are compared here, then dropped with the provider row.
+    """
+    from ml.retraining.recommendation_stages import reconstructed_query
+    replays, partitions = {}, {"training": [], "validation": []}
+    for split, index, query in rows:
+        checked = reconstructed_query(query, layout, replay=_shared_replay(replays, query))
+        for name in ("sources", "extra_features", "team_input"):
+            checked.pop(name, None)
+        partitions[split].append((index, checked))
+        del query, checked
+    # Rows arrive in replay order; fitting keeps the exact export order.
+    return tuple([query for _, query in sorted(partitions[split], key=lambda pair: pair[0])]
+                 for split in ("training", "validation"))
+
+
 def reconstruct_pairs(pairs, layout):
     """Verify one evaluation pair at a time, preserving export and arm order."""
     from ml.retraining.recommendation_stages import reconstructed_query
@@ -223,13 +252,5 @@ def reconstruct_pairs(pairs, layout):
             raise ValueError("Expected a baseline/candidate evaluation pair")
         checked = []
         for query in pair:
-            evidence = query.get('team_input', {})
-            rows = evidence.get('rows')
-            replay = None
-            if isinstance(rows, EventPrefix):
-                key = id(rows.history), canonical(evidence['config'])
-                if key not in replays:
-                    replays[key] = RequestReplay(rows.history, evidence['config'])
-                replay = replays[key]
-            checked.append(reconstructed_query(query, layout, replay=replay))
+            checked.append(reconstructed_query(query, layout, replay=_shared_replay(replays, query)))
         yield tuple(checked)

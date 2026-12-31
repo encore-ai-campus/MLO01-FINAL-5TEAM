@@ -171,6 +171,16 @@ def rankable_event_time(q):
     return event
 
 
+def fit_stream(provider, context, selected):
+    """Read fitted requests one at a time when the provider can; candidate matrices need not be buffered."""
+    stream = getattr(provider, "stream_fit_queries", None)
+    if stream is not None:
+        return stream(context, selected)
+    training, validation, split_utc = provider.fit_queries(context, selected)
+    return split_utc, ((split, index, q) for split, part in (("training", training), ("validation", validation))
+                       for index, q in enumerate(part))
+
+
 def checked_fit_timing(training, validation, split, cutoff, names, policy, users, *, input_hash=None):
     """Apply identical window and rankable-action checks in prepare and train."""
     if not training or not validation or not split < cutoff:
@@ -271,22 +281,20 @@ class RecommendationStages:
         if self.saved_candidate_directory is not None:
             raise ValueError("A saved evaluation stage cannot train a model")
         import numpy as np
-        from ml.retraining.request_replay import reconstruct_many
+        from ml.retraining.request_replay import reconstruct_fit_rows
         commit = training_commit(context)
         validate_training_input(context, selected)
         if context["model"] != "rec_model" or not isinstance(retriever, str) or not retriever:
             raise ValueError("The recommendation stage needs a frozen candidate relation version")
         users = sample_ids(self.provider, context, selected["sample_user_list_sha256"])
         names, policy, fit, *_ = runtime(self.layout)
-        training, validation, split_utc = self.provider.fit_queries(context, selected)
+        split_utc, fit_rows = fit_stream(self.provider, context, selected)
         split = utc(split_utc).timestamp()
         cutoff = utc(context["cutoff_utc"]).timestamp()
         development_window(utc("2019-01-01T00:00:00Z"), utc(context["cutoff_utc"]))
-        if not training or not validation or not split < cutoff:
+        if not split < cutoff:
             raise ValueError("Need distinct training and early-stopping windows")
-        training_count = len(training)
-        reconstructed = reconstruct_many([*training, *validation], self.layout)
-        training, validation = reconstructed[:training_count], reconstructed[training_count:]
+        training, validation = reconstruct_fit_rows(fit_rows, self.layout)
         input_hash = sha256()
         timing = checked_fit_timing(training, validation, split, cutoff, names, policy, users, input_hash=input_hash)
         validate_training_time(selected, timing)
@@ -299,13 +307,13 @@ class RecommendationStages:
                                                   "delta_versions", "cutoff_utc")}
         binding.update(retriever_version=retriever, features=names, price_policy=policy,
                        input_route="team", reconstruction="prepare_team_training_request",
-                       team_input_digest_versions=sorted({q["team_input_digest_version"] for q in reconstructed}),
+                       team_input_digest_versions=sorted({q["team_input_digest_version"]
+                                                          for q in (*training, *validation)}),
                        sample_user_list_sha256=selected["sample_user_list_sha256"], validation_start_utc=split_utc,
                        training_input_sha256=input_hash.hexdigest(), selection_sha256=digest_json(selected),
                        seed=self.seed, threads=self.threads, layout=self.layout,
                        code_version=commit, input_timing=timing, train_cutoff_time_utc=training_end)
         if feature_trial.isolated_run(context["run_id"]):
-            del reconstructed
             binding["feature_trial"] = feature_trial.definition()
             training, binding["trial_training"] = feature_trial.training_arm(training, names)
             validation, binding["trial_validation"] = feature_trial.training_arm(validation, names)
