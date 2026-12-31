@@ -107,7 +107,11 @@ class ServiceValidation:
 
     def recommendation_request(self, context):
         """Require the real request from this run's verified probe, never a synthetic session."""
-        from ml.retraining.recommendation_health import validate_request
+        return self.recommendation_probe(context)[0]
+
+    def recommendation_probe(self, context):
+        """Read the payload and its expected action from the same verified file."""
+        from ml.retraining.recommendation_health import validate_request, web_revision
         record = checked_json(self.settings["probe_inputs"])
         if (context["model"] != "rec_model" or record.get("model") != context["model"]
                 or record.get("run_id") != context["run_id"]
@@ -115,7 +119,7 @@ class ServiceValidation:
             raise ValueError("Recommendation probe belongs to another run or feature version")
         payload = record.get("post_switch_request")
         validate_request(payload, context.get("replay_run_id"))
-        return payload
+        return payload, web_revision(record, payload)
 
     def model(self, publisher, pointer):
         if self._loader is not None:
@@ -288,7 +292,8 @@ class CheckedRecommendationInputs:
     def published_recommendation_passed(self, context, candidate):
         from ml.retraining.recommendation_health import check_published
         self.source.bound(context)
-        return check_published(context, candidate, self.validation.recommendation_request(context))
+        payload, revision = self.validation.recommendation_probe(context)
+        return check_published(context, candidate, payload, expected_revision=revision)
 
 
 def create_recommendation_inputs(*, manifest=None, output_root=None):

@@ -57,6 +57,28 @@ def validate_request(payload, replay):
             raise ValueError("Invalid last action position")
 
 
+def web_revision(record, payload):
+    """Bind measured web probes to the accepted action, not a later processing checkpoint."""
+    if payload.get("source", "web") != "web" or payload["replay_status"] != "no_replay":
+        return None
+    if not {"source_feature_revision", "source_request_sha256", "source_response_sha256"}.intersection(record):
+        return None
+    revision = record.get("source_feature_revision")
+    parts = revision.rsplit(":", 2) if isinstance(revision, str) else []
+    if len(parts) != 3 or not parts[0].strip():
+        raise ValueError("Missing web feature revision")
+    writer, partition, offset = parts
+    position = payload["last_action_position"]
+    if (partition != str(position["partition"]) or not offset.isascii() or not offset.isdecimal()
+            or len(offset) > 19 or int(offset) > position["offset"]):
+        raise ValueError("Web feature revision does not match the request checkpoint")
+    return writer, revision
+
+
+def _same_web_action(response, expected):
+    return expected is None or (response.get("screen_writer_run_id"), response.get("feature_revision")) == expected
+
+
 def observe(payload):
     """Do not follow redirects or reconnect between metadata reads and the recommendation."""
     base = urlsplit(os.environ["MODEL_VERSION_API"].rstrip("/"))
@@ -93,7 +115,7 @@ def observe(payload):
         connection.close()
 
 
-def check_published(context, candidate, payload):
+def check_published(context, candidate, payload, *, expected_revision=None):
     from ml.conversion_model.models.logistic.bundle_registry import object_bytes
     from mlops.model_versions import configured_publisher
     publisher = configured_publisher("rec_model")
@@ -117,6 +139,7 @@ def check_published(context, candidate, payload):
     response = observation["response"]
     passed = (passed and response["recommendation_basis"] == basis
               and len(response["recommendations"]) <= payload.get("limit", 10)
+              and _same_web_action(response, expected_revision)
               and publisher.current() == pointer)
     print("ML_SERVICE_CHECK " + json.dumps({
         "stage": "post_switch_recommendation", "status": "pass" if passed else "failed",
