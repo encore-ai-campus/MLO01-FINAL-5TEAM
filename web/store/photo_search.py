@@ -82,9 +82,12 @@ def search(query, category, filters):
     if category and filters:
         conditions.append("p.category=%s")
         args.append(category)
-    if "color" in filters:
-        conditions.append("p.color=%s")
-        args.append(filters["color"])
+    for key, column in (("color", "p.color"), ("accent", "p.accent")):
+        if key in filters:
+            color = filters[key]
+            values = ["초록", "짙은 녹색"] if color == "초록" else [color]
+            conditions.append(column + "=ANY(%s)")
+            args.append(values)
     for key, op in (("low", ">="), ("high", "<=")):
         if key in filters:
             conditions.append("ROUND(h.price::numeric * %s) " + op + " %s")
@@ -93,7 +96,7 @@ def search(query, category, filters):
         cursor.execute(
             """
             SELECT p.product_id, p.label, h.price, p.embedding <=> %s::vector AS distance,
-                   p.category, p.color, ROUND(h.price::numeric * %s)
+                   p.category, p.color, p.accent, ROUND(h.price::numeric * %s)
             FROM vision.products_768 p
             JOIN LATERAL (
                 SELECT price FROM catalog.product_history
@@ -113,9 +116,10 @@ def search(query, category, filters):
                 similarity=round(1 - dist, 6),
                 category=cat,
                 color=color,
+                accent=accent,
                 won=int(won),
             )
-            for pid, label, price, dist, cat, color, won in cursor.fetchall()
+            for pid, label, price, dist, cat, color, accent, won in cursor.fetchall()
         ]
 
 
@@ -156,7 +160,8 @@ def _results(scope, query, category, filters):
             photo_id=pack(scope, query, category, filters),
             labels=labels(filters),
             category=category,
-            reasons={p["id"]: "추정색 · " + p["color"] for p in products},
+            reasons={p["id"]: "주색 " + p["color"] + (" · 보조 " + p["accent"] if p["accent"] else "")
+                     for p in products},
         )
     )
 

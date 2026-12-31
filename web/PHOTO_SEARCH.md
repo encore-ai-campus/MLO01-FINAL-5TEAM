@@ -25,7 +25,10 @@ f89d41bac7f4d4b87e010a467d93f98689d708916ed22f5a07f96fdfa26f475f  siglip-base-pa
 1. 웹 DB 관리자가 vector 확장과 전용 vision 스키마를 준비한다. 기존 스키마가 있다면 소유자와 용도를 확인한다.
    적재 계정에는 vision의 USAGE·CREATE 및 전용 표 SELECT·INSERT·UPDATE, catalog.product_history 읽기 권한이 필요하다.
    PostgreSQL 연결은 기존 Django 환경변수를 사용한다. DB 비밀번호는 Secret에서만 주입한다.
-2. 일회성 작업으로 web 폴더에서 `python manage.py load_shop_photos`를 실행한다.
+2. 새 웹 버전을 시작하기 전에 web 폴더에서 `python manage.py load_shop_photos`를 실행한다.
+   기존 색인도 다시 적재해야 한다. 기존 표에는 보조색 열 `accent text`가 추가되므로 최초 변경은
+   표 소유자 권한으로 실행하거나 관리자가 먼저 `ALTER TABLE vision.products_768 ADD COLUMN IF NOT EXISTS accent text`를 적용한다.
+   열 추가와 재적재 중에는 표 잠금이 발생할 수 있으므로 사진 검색이 한가한 시점에 진행한다.
    모델·벡터·사진 검사 및 표본 3개 재인코딩을 거친 뒤 vision.products_768에 단일 트랜잭션으로 반영한다.
    원본 표는 변경하지 않는다. 2,000개 ID와 상품 이력 대조에 실패하면 롤백한다.
 3. 웹 계정에는 vision USAGE와 vision.products_768 SELECT만 추가한다.
@@ -43,4 +46,8 @@ f89d41bac7f4d4b87e010a467d93f98689d708916ed22f5a07f96fdfa26f475f  siglip-base-pa
   HTTPS와 동일한 Django 서명 키가 필요하며 요청·응답 본문은 로그에 담지 않는다. 마지막 성공 후 10분에 만료된다.
 - 사진 검색에는 코사인 거리 상위 5개를 표시한다. 후속 조건은 첫 상품과 같은 상품군 전체에 적용한다.
   예시는 검은색 → 10만 원 이하 → 갈색으로 → 가격 무관 → 조건 초기화다.
-  대표색은 이미지 추정값이며 다색 상품과 어두운 색은 틀릴 수 있다. 복잡한 제외 문장은 지원하지 않는다.
+  검정 → 10만 원 이하 → 파란 포인트 → 보조색 해제 순으로 입력하면 주색과 예산은 유지된다.
+  주색과 보조색을 모두 지정하려면 '검정 바탕에 파란 포인트'처럼 역할을 명시한다.
+  녹색 검색은 짙은 녹색을 포함하며 짙은 녹색만 따로 지정할 수도 있다.
+  사진 적재 시 배경을 제외하고 넓은 색 영역에서 보조색을 최대 하나 추정한다. 작은 장식과 조명,
+  비슷한 색상은 실제와 다를 수 있다. 복잡한 제외 문장은 지원하지 않는다.

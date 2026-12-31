@@ -19,18 +19,19 @@ def insert_batch(cursor, batch):
                 "[" + ",".join(map(str, vector)) + "]",
                 item["category"],
                 item["color"],
+                item["accent"],
             ]
         )
-    values = ",".join(["(%s,%s,%s,%s,%s::vector,%s,%s)"] * len(batch))
+    values = ",".join(["(%s,%s,%s,%s,%s::vector,%s,%s,%s)"] * len(batch))
     cursor.execute(
         """
         INSERT INTO vision.products_768
-        (product_id,label,model,revision,embedding,category,color) VALUES """
+        (product_id,label,model,revision,embedding,category,color,accent) VALUES """
         + values
         + """
         ON CONFLICT (product_id) DO UPDATE SET
         label=excluded.label, model=excluded.model, revision=excluded.revision,
-        embedding=excluded.embedding, category=excluded.category, color=excluded.color
+        embedding=excluded.embedding, category=excluded.category, color=excluded.color, accent=excluded.accent
     """,
         params,
     )
@@ -39,14 +40,14 @@ def insert_batch(cursor, batch):
 def verify(cursor, rows):
     cursor.execute(
         """
-        SELECT product_id FROM vision.products_768 p
+        SELECT product_id, color, accent FROM vision.products_768 p
         WHERE model=%s AND revision=%s AND vector_dims(embedding)=768
         AND EXISTS (SELECT 1 FROM catalog.product_history h
                     WHERE h.product_id=p.product_id AND h.observed_at<=CURRENT_TIMESTAMP)
     """,
         [MODEL, REVISION],
     )
-    if {pid for (pid,) in cursor.fetchall()} != {row["product_id"] for row, _ in rows}:
+    if set(cursor.fetchall()) != {(r["product_id"], r["color"], r["accent"]) for r, _ in rows}:
         raise CommandError("Unexpected index or missing catalog products")
 
 
@@ -64,8 +65,11 @@ class Command(BaseCommand):
                     CREATE TABLE IF NOT EXISTS vision.products_768 (
                         product_id bigint PRIMARY KEY, label text NOT NULL,
                         model text NOT NULL, revision text NOT NULL, embedding vector(768) NOT NULL,
-                        category text NOT NULL, color text NOT NULL)
+                        category text NOT NULL, color text NOT NULL, accent text)
                 """)
+                cursor.execute("SELECT * FROM vision.products_768 LIMIT 0")
+                if "accent" not in {col[0] for col in cursor.description}:
+                    cursor.execute("ALTER TABLE vision.products_768 ADD COLUMN IF NOT EXISTS accent text")
                 for offset in range(0, COUNT, 100):
                     insert_batch(cursor, rows[offset : offset + 100])
             verify(cursor, rows)
