@@ -179,11 +179,20 @@ class _AssignedSource:
         self.source = source
         self.lost = False
 
-    def consume(self, **options):
-        records = self.source.consume(**options)
+    def _check_assignment(self):
         if self.lost:
             print("REDIS_REJOIN_REQUIRED assignment_lost", flush=True)
             raise SystemExit(75)
+
+    def consume(self, *, num_messages, timeout):
+        # Drain buffered records without waiting for a full batch. A rebalance
+        # callback may run inside either call, even when no records are returned.
+        self._check_assignment()
+        records = self.source.consume(num_messages=num_messages, timeout=0)
+        self._check_assignment()
+        if not records and timeout > 0:
+            records = self.source.consume(num_messages=num_messages, timeout=min(timeout, 0.01))
+            self._check_assignment()
         return records
 
 

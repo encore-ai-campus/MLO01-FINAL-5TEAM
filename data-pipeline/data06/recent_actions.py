@@ -136,7 +136,9 @@ class ConversionRequests:
 
         module, function = args.prediction_input_calculator.rsplit(':', 1)
         self.calculate = getattr(import_module(module), function)
-        self.producer = Producer({'bootstrap.servers': args.kafka, 'acks': 'all',
+        # Each prediction must be acknowledged before its Redis write. There
+        # is no next request on this path to fill a producer batch while waiting.
+        self.producer = Producer({'bootstrap.servers': args.kafka, 'acks': 'all', 'linger.ms': 0,
                                   'enable.idempotence': True, 'allow.auto.create.topics': False})
         self.send = send_record
         self.topic = args.prediction_topic
