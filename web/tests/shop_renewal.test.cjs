@@ -12,7 +12,7 @@ function load() {
     documentElement: {classList: {contains: () => false, toggle() {}}},
     querySelector: () => null,
   };
-  const context = vm.createContext({window, document, URL, Image: class {}});
+  const context = vm.createContext({window, document, location: {origin: "https://example.invalid"}, URL, Image: class {}});
   for (const file of ["shop-photos.js", "renewal.js"]) {
     vm.runInContext(readFileSync(join(root, file), "utf8"), context);
   }
@@ -36,7 +36,7 @@ test("사진이 없거나 로드에 실패하면 기존 그림을 유지한다",
   shopDisplay.picture(el, id);
   shopDisplay.picture(el, id);
   assert.equal(images.length, 1);
-  assert.equal(String(images[0].src), "https://example.invalid/static/products/" + id + ".webp");
+  assert.equal(String(images[0].src), "https://example.invalid/product-photos/" + id + ".webp");
   images[0].remove = () => images.pop();
   images[0].onerror();
   assert.equal(images.length, 0);

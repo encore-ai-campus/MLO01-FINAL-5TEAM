@@ -60,3 +60,6 @@ body.store-page, body.picks-home {
   body.picks-home .header-inner .store-nav { gap:8px }
   #theme-toggle { height:30px; width:30px }
 }
+.night .store-page :is(.detail-final-price,.buy-now-link,.cart-line-price,.product-price strong,.category-links > a) {
+  color:#a3ebc5;
+}

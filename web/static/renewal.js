@@ -1,6 +1,6 @@
 (() => {
   const root = document.documentElement;
-  const assets = new URL("products/", document.currentScript.src);
+  const assets = new URL("/product-photos/", location.origin);
   const rate = Number(document.currentScript.dataset.rate);
   const photos = new Set(window.shopPhotoIds || []);
   const won = value => Math.round((Number(value) + Number.EPSILON) * rate).toLocaleString("ko-KR") + "원";

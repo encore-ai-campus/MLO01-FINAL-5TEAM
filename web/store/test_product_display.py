@@ -214,6 +214,21 @@ class ProductDisplayDatabaseTests(TestCase):
                  self.at + timedelta(seconds=1), "department-fixture", 90),
             ])
 
+    def test_won_filter_uses_displayed_price_and_preserves_old_usd_links(self):
+        self.department_rows()
+        query = {"brand": "portable", "price_currency": "KRW",
+                 "min_price": "28000", "max_price": "28000"}
+        result = catalog_history.catalog_page(self.at, query)
+        self.assertEqual(result["total_products"], 1)
+        self.assertEqual(result["min_price"], "28000")
+        for change in ({"min_price": "28001", "max_price": ""},
+                       {"min_price": "", "max_price": "27999"}):
+            self.assertEqual(catalog_history.catalog_page(self.at, {**query, **change})["total_products"], 0)
+        old = catalog_history.catalog_page(self.at, {"min_price": "20", "brand": "portable"})
+        self.assertEqual(old["min_price"], "28000")
+        with self.assertRaises(ValueError):
+            catalog_history.catalog_page(self.at, {**query, "min_price": "0.5"})
+
     def test_department_filters_exact_root_and_descendants_after_snapshot_before_pagination(self):
         self.department_rows()
         with patch.object(catalog_history, "PAGE_SIZE", 2):

@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from datetime import UTC
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 from math import isfinite
 import os
@@ -383,12 +383,36 @@ def matches_search(card, terms):
     return all(term in text for term in terms)
 
 
+def _filter_prices(query, historical):
+    # Old bookmarks used the source currency. New forms always carry KRW.
+    from .payments import FIXED_KRW_PER_USD
+    currency = query.get("price_currency", "")
+    if currency not in ("", "KRW"):
+        raise ValueError("가격 단위를 확인해 주세요.")
+    fields = {}
+    for key in ("min_price", "max_price"):
+        value = price_limit(query.get(key))
+        if value is None:
+            fields[key] = ""
+        elif currency == "KRW":
+            if value != value.to_integral_value() or value > 10**15:
+                raise ValueError("원화 가격은 정수로 입력해 주세요.")
+            fields[key] = str(int(value))
+        elif historical:
+            fields[key] = str(int((value * FIXED_KRW_PER_USD).to_integral_value(rounding=ROUND_HALF_UP)))
+        else:
+            fields[key] = str(value)
+    return fields
+
+
 def catalog_page(at, query):
     category, brand, low, high, sort, requested_page, department = catalog_filters(query)
     search_query = " ".join(query.get("q", "").replace("\x00", " ").split())[:100]
     terms = search_query.lower().split()
     known_categories, _ = category_maps()
     columns = history_order_columns()
+    price_fields = _filter_prices(query, bool(columns))
+    won_filter = query.get("price_currency") == "KRW"
     if columns:
         snapshot = listed_history_snapshot(columns)
         snapshot_params = [at]
@@ -413,6 +437,11 @@ def catalog_page(at, query):
         for expr, value in (("brand = %s", brand),
                             ("price >= %s", low), ("price <= %s", high)):
             if value is not None and value != "":
+                if won_filter and expr.startswith("price "):
+                    from .payments import FIXED_KRW_PER_USD
+                    # Match the exact whole-won value displayed, including half-up boundaries.
+                    expr = expr.replace("price ", "ROUND(price::numeric * %s) ")
+                    params.append(FIXED_KRW_PER_USD)
                 conditions.append(expr)
                 params.append(value)
         for term in terms:
@@ -446,9 +475,15 @@ def catalog_page(at, query):
         categories = sorted({p["category"] for p in samples})
         selected = [p for p in samples if not category or p["category"] == category]
         brands = sorted({p["brand"] for p in selected if p["brand"]})
+        def filter_price(p):
+            if won_filter and p["historical"] and p["price"] is not None:
+                from .payments import FIXED_KRW_PER_USD
+                return (Decimal(str(p["price"])) * FIXED_KRW_PER_USD).to_integral_value(rounding=ROUND_HALF_UP)
+            return p["price"]
+
         selected = [p for p in selected if (not brand or p["brand"] == brand)
-                    and (low is None or p["price"] is not None and p["price"] >= low)
-                    and (high is None or p["price"] is not None and p["price"] <= high)]
+                    and (low is None or p["price"] is not None and filter_price(p) >= low)
+                    and (high is None or p["price"] is not None and filter_price(p) <= high)]
         if terms:
             apply_display_names(selected)
             selected = [p for p in selected if matches_search(p, terms)]
@@ -473,6 +508,5 @@ def catalog_page(at, query):
         "selected_department": department, "category_title": category_title(category, department),
         "active_department": active_department(category, department),
         "brand_options": brands, "total_products": total, "page": page, "last_page": last_page,
-        "category": category, "brand": brand, "min_price": query.get("min_price", ""),
-        "max_price": query.get("max_price", ""), "sort": sort,
+        "category": category, "brand": brand, **price_fields, "sort": sort,
     }
