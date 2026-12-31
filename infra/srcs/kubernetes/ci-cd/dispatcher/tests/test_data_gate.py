@@ -40,6 +40,11 @@ class CommitGateTests(unittest.TestCase):
     def test_mixed_failure_then_head_retry(self):
         batch = self.report([B, C], [B])
         self.assertFalse(self.gate.validate(batch, [B, C], self.out, 1))
+        batch['commits'][0]['tests'] = 346
+        (self.out / (B + '.log')).write_text(
+            'Ran 346 tests in 5.1s\n\nFAILED (failures=4)\nIncomplete data pipeline tests: offline\n',
+            encoding='utf8')
+        self.assertFalse(self.gate.validate(batch, [B, C], self.out, 1))
         receipt = self.gate.receipt(self.state, A, False)
         self.assertFalse(self.state.exists())
         self.gate.save(self.state, receipt)
@@ -67,7 +72,12 @@ class CommitGateTests(unittest.TestCase):
     def test_no_checkpoint_on_command_error_or_missing_log(self):
         batch = self.report([B, C], [C])
         log = self.out / (C + '.log')
-        for output in ('fatal: invalid command', 'Ran 2 tests in 0s\n\nFAILED (skipped=1)'):
+        summary = 'Ran 2 tests in 0s\n\nFAILED (failures=1)'
+        footer = '\nIncomplete data pipeline tests: offline'
+        for output in ('fatal: invalid command', 'Ran 2 tests in 0s\n\nFAILED (skipped=1)' + footer,
+                       summary + footer + '\nfatal: interrupted', summary + footer + footer,
+                       summary + '\nIncomplete data pipeline tests: spark',
+                       'unittest.loader._FailedTest\n' + summary + footer):
             log.write_text(output, encoding='utf8')
             with self.assertRaises(ValueError):
                 self.gate.validate(batch, [B, C], self.out, 1)
@@ -115,7 +125,7 @@ class CommitGateTests(unittest.TestCase):
                 patch.object(self.gate, 'STATE', self.state), patch.object(self.gate, 'REPORTS', Path('logs')):
             self.git('init', '-q')
             base = self.fixture('OK')
-            broken = self.fixture('FAILED (failures=1)')
+            broken = self.fixture('FAILED (failures=1)\nIncomplete data pipeline tests: offline')
             fixed = self.fixture('OK')
             os.environ.update(CI_BASE=base, CI_REVISION=fixed)
             self.assertEqual(self.gate.check(), 1)
