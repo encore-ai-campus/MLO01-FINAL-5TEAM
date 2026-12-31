@@ -405,6 +405,43 @@ def _filter_prices(query, historical):
     return fields
 
 
+def _filter_sql(conditions, params, brand, low, high, terms, won_filter):
+    from .payments import FIXED_KRW_PER_USD
+
+    for expr, value in (("brand = %s", brand),
+                        ("price >= %s", low), ("price <= %s", high)):
+        if value is not None and value != "":
+            if won_filter and expr.startswith("price "):
+                # Match the exact whole-won value displayed, including half-up boundaries.
+                expr = expr.replace("price ", "ROUND(price::numeric * %s) ")
+                params.append(FIXED_KRW_PER_USD)
+            conditions.append(expr)
+            params.append(value)
+    for term in terms:
+        conditions.append("strpos(search_text, %s) > 0")
+        params.append(term)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    return where, params
+
+
+def _filter_samples(samples, brand, low, high, won_filter):
+    from .payments import FIXED_KRW_PER_USD
+
+    result = []
+    for item in samples:
+        if brand and item["brand"] != brand:
+            continue
+        price = item["price"]
+        if price is not None and won_filter and item["historical"]:
+            price = (Decimal(str(price)) * FIXED_KRW_PER_USD).to_integral_value(rounding=ROUND_HALF_UP)
+        if low is not None and (price is None or price < low):
+            continue
+        if high is not None and (price is None or price > high):
+            continue
+        result.append(item)
+    return result
+
+
 def catalog_page(at, query):
     category, brand, low, high, sort, requested_page, department = catalog_filters(query)
     search_query = " ".join(query.get("q", "").replace("\x00", " ").split())[:100]
@@ -433,21 +470,8 @@ def catalog_page(at, query):
             category_conditions.append("category = %s")
             category_params.append(category)
         brand_scope = " AND " + " AND ".join(category_conditions) if category_conditions else ""
-        conditions, params = list(category_conditions), list(category_params)
-        for expr, value in (("brand = %s", brand),
-                            ("price >= %s", low), ("price <= %s", high)):
-            if value is not None and value != "":
-                if won_filter and expr.startswith("price "):
-                    from .payments import FIXED_KRW_PER_USD
-                    # Match the exact whole-won value displayed, including half-up boundaries.
-                    expr = expr.replace("price ", "ROUND(price::numeric * %s) ")
-                    params.append(FIXED_KRW_PER_USD)
-                conditions.append(expr)
-                params.append(value)
-        for term in terms:
-            conditions.append("strpos(search_text, %s) > 0")
-            params.append(term)
-        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        where, params = _filter_sql(list(category_conditions), list(category_params),
+                                    brand, low, high, terms, won_filter)
         # 카테고리·브랜드 선택지와 필터를 통과한 총수를 동일한 스냅샷에서 집계한다.
         with connection.cursor() as cursor:
             cursor.execute(f"""
@@ -475,15 +499,7 @@ def catalog_page(at, query):
         categories = sorted({p["category"] for p in samples})
         selected = [p for p in samples if not category or p["category"] == category]
         brands = sorted({p["brand"] for p in selected if p["brand"]})
-        def filter_price(p):
-            if won_filter and p["historical"] and p["price"] is not None:
-                from .payments import FIXED_KRW_PER_USD
-                return (Decimal(str(p["price"])) * FIXED_KRW_PER_USD).to_integral_value(rounding=ROUND_HALF_UP)
-            return p["price"]
-
-        selected = [p for p in selected if (not brand or p["brand"] == brand)
-                    and (low is None or p["price"] is not None and filter_price(p) >= low)
-                    and (high is None or p["price"] is not None and filter_price(p) <= high)]
+        selected = _filter_samples(selected, brand, low, high, won_filter)
         if terms:
             apply_display_names(selected)
             selected = [p for p in selected if matches_search(p, terms)]
