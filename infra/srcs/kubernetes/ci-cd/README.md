@@ -24,6 +24,7 @@ GitOps 모드에서는 Jenkins CD가 승인된 변경을 GitOps main에 기록�
 
 ## 프론트·백엔드 소스 테스트
 
+프론트는 결제 문구, 장바구니 결제 문구, 쇼핑몰 개편, 조회 이벤트 발행기 복구를 DB 연결 전 검사한다.
 [프론트](frontend/run-tests.sh)와 [백엔드](backend/run-tests.sh)는 서비스별로 실행할 모듈·클래스·메서드를 지정한다. 변경 감지 규칙에 포함된 파일도 실행 목록을 확인해야 한다. 각 그룹은 실행 건수가 0이거나 건너뛴 테스트가 있으면 실패한다.
 
 | 구분 | 일반 Jenkins CI | 별도 격리 환경이 필요한 검사 |
@@ -208,7 +209,8 @@ Cloudflare와 Spark Operator는 이미지 자동 배포에서 제외한다. 기�
 | CD 잡 설정 | 용도 |
 | --- | --- |
 | `CD_STREAM_ENABLED=true` | 검증된 이미지가 있는 앱을 `guarded`로 계획한다. 실제 적용에는 `CD_APPLY_ENABLED=true`도 필요하다. |
-| `CD_STREAM_RUN_ID` | 현재 이어갈 실행 ID를 CD 쪽에서 독립적으로 지정한다. 피드백은 매니페스트에 고정된 `feedback-bronze-1216`만 허용한다. |
+| `CD_STREAM_RUN_ID` | Spark·Delta 실행 ID. 전용 재생 ID가 없으면 Redis·재생기·일 마감도 이 값을 사용한다. 피드백은 `feedback-bronze-1216`으로 고정한다. |
+| `CD_REPLAY_RUN_ID` | 선택 사항. Redis 컨슈머와 재생·일 마감 실행 검사의 승인 ID다. 빈 값이나 잘못된 값은 차단한다. 변경하면 대기 후보의 승인 설정을 다시 검토한다. |
 | `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. `operator`는 중지된 두 SparkApplication의 이미지 준비 전용이다. |
 
 1. 먼저 [실행 중인 컨테이너의 검사 코드](argocd/stream_probe.py)가 읽을 수 있는 상태인지 확인한다. CD 계정은 Deployment·Job·ConfigMap 조회와 해당 파드의 `exec` 권한이 필요하다. `exec`는 명령을 실행할 수 있는 권한이므로 신뢰하는 CD 잡으로 접근을 제한한다.
@@ -841,7 +843,7 @@ CD는 읽기 전용 CI 성공 기록의 커밋·이미지·digest·빌드 번호
 scope가 없는 이전 data06 후보는 현재 CI에서 재생성해야 한다. 부분 성공 시 검증된 서비스의 CD 기록만 갱신한다.
 
 판정기 최초 인계 전에는 복제본 0을 유지한다. 인계 검사와 Jenkins CI·CD에는 실제 판정기 RUN_ID를
-`CD_LIVE_DECISION_RUN_ID`로 지정한다. 재생용 `CD_STREAM_RUN_ID`를 대신 사용하지 않는다.
+`CD_LIVE_DECISION_RUN_ID`로 지정한다. 재생·스트리밍용 `CD_REPLAY_RUN_ID`나 `CD_STREAM_RUN_ID`를 대신 사용하지 않는다.
 판정기 ID가 없으면 최초 인계와 활성 상태 검사를 차단한다. 재생 ID만 바뀌면 판정기 승인 해시는 유지한다.
 대기 중인 CD 후보는 기존 설정 변경 보호에 따라 다시 검토한다.
 
@@ -1283,8 +1285,13 @@ no_replay이고 처리 품질이 정상인지 확인한다. 실행 중인 Job, �
 
 **최초 전환 및 실행 증빙을 요구하는 검사**. 아래 조건은 유휴 이미지 변경으로 대체할 수 없다.
 
-- CD_STREAM_RUN_ID에 승인한 재생 ID를 지정한다. redis-consumer-run과 nov-full-20261212-run의
-  실행 ID·행동 토픽·정제 토픽·속도가 일치해야 한다. 두 토픽은 서로 달라야 하며 기본 보존 시간
+- `CD_REPLAY_RUN_ID`를 생략하면 `CD_STREAM_RUN_ID`를 사용한다. 별도의 ID를 지정할 때는 GitOps 모드에서
+  spark-decision과 delta-loader의 최신 세대가 관측되고 두 Deployment 모두 복제본과 종료 중인 파드 수가 0이어야 한다.
+  Redis 파드 템플릿의 `team5.io/replay-run`과 Airflow의 `REPLAY_RUN_ID`가 승인 ID와 일치해야 한다.
+  이때 Redis 실행 설정 6개는 redis-consumer-run의 필수 키를 참조한다. 표식이 없는 기존 공용 실행에서는
+  redis-consumer-run과 nov-full-20261212-run의 실행 ID·행동 토픽·정제 토픽·속도를 대조한다.
+  이미지 전용 유휴 템플릿 변경은 기존 검사를 유지한다. 실행 ID 지정만으로 Job을 시작하지 않는다.
+  두 토픽은 서로 달라야 하며 기본 보존 시간
   10,800초에서 재생 속도는 0 초과 18 미만이다. airflow-training의 REPLAY_RUN_ID와
   delta-state PVC의 Bound 상태도 확인한다.
 - CD_JOB_EVIDENCE는 CD 관리자가 확인한 공개 항목만 담은 JSON 객체다. 공통 replay_run_id에

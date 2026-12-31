@@ -68,6 +68,14 @@ class PlanTools(unittest.TestCase):
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
 
+    def test_storefront_simple_suites_run_once_before_database(self):
+        script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
+        simple, database = script.split('export POSTGRES_PORT=5432')
+        for suite in ('cart_payment_label', 'payment_labels', 'shop_renewal', 'view_rotation'):
+            target = 'store.test_' + suite
+            self.assertEqual(simple.split().count(target), 1, target)
+            self.assertNotIn(target, database.split())
+
     def test_coupon_tests_run_once_after_postgres_is_ready(self):
         script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
         before, database = script.split('export POSTGRES_PORT=5432')

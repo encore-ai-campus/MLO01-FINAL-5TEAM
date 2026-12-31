@@ -39,6 +39,8 @@ def digest(value):
 
 def settings():
     values = {name: os.getenv(name) for name in SETTINGS}
+    if 'CD_REPLAY_RUN_ID' in os.environ:
+        values['CD_REPLAY_RUN_ID'] = os.environ['CD_REPLAY_RUN_ID']
     if os.getenv('CD_GITOPS_ENABLED') == 'true':
         values['CD_GITOPS_ENABLED'] = 'true'
         values['cutover_targets'] = sorted(allowed_targets())

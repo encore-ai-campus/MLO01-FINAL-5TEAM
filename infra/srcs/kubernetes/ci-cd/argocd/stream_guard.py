@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -13,6 +14,36 @@ from stream_probe import fingerprint
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def require_stopped(driver):
+    meta, spec, status = driver['metadata'], driver['spec'], driver['status']
+    require(not meta.get('deletionTimestamp') and not spec.get('paused')
+            and type(spec.get('replicas')) is int and spec['replicas'] == 0
+            and type(meta.get('generation')) is int and status.get('observedGeneration') == meta['generation'], 'driver stop not confirmed')
+    for key in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas', 'terminatingReplicas'):
+        count = status.get(key, 0)
+        require(type(count) is int and count == 0, 'driver still running')
+
+
+def expected_run(app, get):
+    """Split replay only under GitOps, with both original drivers confirmed stopped."""
+    shared = os.getenv('CD_STREAM_RUN_ID', '')
+    if app == 'feedback-bronze-1216':
+        return app
+    if app in ('spark', 'spark-nov-full', 'delta'):
+        return shared
+    require(app in ('redis-consumer', 'replay', 'day-close'), 'unknown replay target')
+    if 'CD_REPLAY_RUN_ID' not in os.environ:
+        return shared
+    run = os.environ['CD_REPLAY_RUN_ID']
+    require(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', run)
+            and run not in ('base', 'current'), 'invalid replay run ID')
+    if run != shared:
+        require(os.getenv('CD_GITOPS_ENABLED') == 'true' and get is not None, 'unverified replay split')
+        for name in ('spark-decision', 'delta-loader'):
+            require_stopped(get('deployment', name))
+    return run
 
 
 def active(jobs, scope=None):
@@ -177,7 +208,7 @@ def main(workdir, app, deployment, phase):
     docs = yaml.safe_load_all((root / 'rendered').read_bytes())
     desired, = [d for d in docs if d and d['kind'] == 'Deployment' and d['metadata']['name'] == deployment]
     maps = {m['metadata']['name']: m for m in load('maps')['items']}
-    run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
+    run = expected_run(app, None)
     probe = load('probe')
     baseline = app + '.baseline'
     image = load('stream-plan')['applications'][app]['images'][app]

@@ -12,6 +12,7 @@ py=.venv-storefront/bin/python
 # No database or Redis. Select classes explicitly in mixed integration modules.
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontCatalogViewTests \
+    store.test_cart_payment_label store.test_payment_labels store.test_shop_renewal store.test_view_rotation \
     store.test_cart_history store.test_cart_and_deploy \
     store.test_product_display.CategoryDisplayTests \
     store.test_purchase_policy.PurchasePolicyTests store.test_purchase_policy.StoreScopeContextTests \

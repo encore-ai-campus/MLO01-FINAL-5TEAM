@@ -6,7 +6,7 @@
 | 시그니처 | `<module>` · `def require(test, message)` · `def check_history(record, ci, cd)` · `def check_receipts(candidate, ledger, ci)` · `def check_review(record, ci, dev, main)` · `def replan(candidate, prior, block)` · `def prepare(args, record)` · `def configure(config)` · `def idle()` · `def main()` |
 | 파라미터 | `--ci` 성공 빌드 번호, `--cd` 복구 검사 실패 번호, `--dev`와 `--main`은 관리자가 원격에서 확인한 전체 SHA, `--enqueue`는 미리보기 지문 · pair |
 | 호출 | pending.validate · pending.covers · release.preview · release.build_plan · runtime_code.legacy_digest · pending.make_record · pending.union · pending.atomic_write · rollout.approved_pair |
-| 기능 | Jenkins 저장소 노드에서 CI·CD 보관본과 CI 성공 기록을 대조한다. 복구 검사로 중단된 review만 처리한다. Delta 보류 외에 계획이 달라지면 중단한다. Delta 제외 재승인에서도 서비스별 승인 조합을 정확히 대조한다. |
+| 기능 | Jenkins 저장소 노드에서 CI·CD 보관본과 CI 성공 기록을 대조한다. 복구 검사로 중단된 review만 처리한다. Delta 보류 외에 계획이 달라지면 중단한다. Delta 제외 재승인에서도 서비스별 승인 조합을 정확히 대조한다. 재승인 시 Jenkins의 전용 재생 ID 및 실시간 판정기 ID를 다시 읽는다. |
 
 ## 사용 조건
 

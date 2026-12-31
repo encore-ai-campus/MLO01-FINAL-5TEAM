@@ -13,6 +13,7 @@ import yaml
 
 from airflow_policy import MATERIAL_KEYS
 import runtime_code
+import stream_guard
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = {"daily-task.yaml": "Pod", "pod_template_file.yaml": "Pod", "job.yaml": "Job"}
@@ -446,10 +447,11 @@ def job_inputs(cd, rendered, needed, day_image, *, templates_only=False):
     images = job_images(rendered, day_image)
     if templates_only:
         return template_dependencies(cd, images, needed)
-    run_id = os.environ.get("CD_STREAM_RUN_ID", "")
+    run_id = stream_guard.expected_run("replay", cd.get)
     evidence = json.loads(os.environ.get("CD_JOB_EVIDENCE", "{}"), object_pairs_hook=unique)
     deployment = cd.get("deployment", "redis-consumer")
     linked = linked_consumer(deployment, run_id)
+    require(linked or run_id == os.getenv("CD_STREAM_RUN_ID", ""), "missing replay marker")
     sources = RUN_MAPS[:1] if linked else RUN_MAPS
     maps = {name: runtime_fields(cd, name, RUN_FIELDS) for name in sources}
     fields = ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS")

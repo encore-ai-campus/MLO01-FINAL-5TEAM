@@ -205,6 +205,73 @@ class RedisTransition(unittest.TestCase):
             self.check(**self.inputs)
 
 
+class ServiceRunTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {
+            'CD_STREAM_RUN_ID': 'previous', 'CD_REPLAY_RUN_ID': 'eval-1',
+            'CD_GITOPS_ENABLED': 'true', 'CD_LIVE_DECISION_RUN_ID': 'live',
+        }, clear=True))
+        self.drivers = {key: dict(metadata=dict(generation=3), spec=dict(replicas=0),
+                                  status=dict(observedGeneration=3))
+                        for key in ('spark-decision', 'delta-loader')}
+
+    def get(self, kind, name):
+        self.assertEqual(kind, 'deployment')
+        return self.drivers[name]
+
+    def test_replay_separate_from_drivers_and_feedback(self):
+        for name in ('redis-consumer', 'day-close', 'replay'):
+            self.assertEqual(guard.expected_run(name, self.get), 'eval-1')
+        for name in ('spark', 'spark-nov-full', 'delta'):
+            self.assertEqual(guard.expected_run(name, self.get), 'previous')
+        self.assertEqual(guard.expected_run('feedback-bronze-1216', self.get), 'feedback-bronze-1216')
+        with self.assertRaises(ValueError):
+            guard.expected_run('live-decision', self.get)
+
+    def test_unset_keeps_shared_run_but_invalid_never_falls_back(self):
+        del os.environ['CD_REPLAY_RUN_ID']
+        self.assertEqual(guard.expected_run('redis-consumer', None), 'previous')
+        for value in ('', '  ', 'bad/id', 'current!', 'base', 'a' * 64):
+            with patch.dict(os.environ, CD_REPLAY_RUN_ID=value), self.assertRaises(ValueError):
+                guard.expected_run('redis-consumer', self.get)
+
+    def test_split_requires_confirmed_parked_drivers(self):
+        for obj in self.drivers.values():
+            for field, change in [('spec', {'replicas': 1}), ('spec', {'paused': True}),
+                                  ('status', {'observedGeneration': 2}), ('status', {'replicas': 1}),
+                                  ('status', {'terminatingReplicas': 1}), ('metadata', {'deletionTimestamp': 'now'})]:
+                with patch.dict(obj[field], change), self.assertRaises(ValueError):
+                    guard.expected_run('redis-consumer', self.get)
+        with self.assertRaises(ValueError):
+            guard.expected_run('replay', None)
+
+    def test_redis_split_checks_marker_and_airflow_identity(self):
+        client = Mock(get=self.get)
+        fields = ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_REPLAY_SPEED',
+                  'DATA06_DECISION_ID_RETENTION_SECONDS', 'DATA06_STARTING_OFFSETS_JSON')
+        env = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name='redis-consumer-run', key=k))) for k in fields]
+        spec = dict(containers=[dict(name='redis-consumer', env=env)])
+        template = dict(metadata={}, spec=spec)
+        live = dict(spec=dict(template=template))
+        with self.assertRaisesRegex(ValueError, 'missing replay marker'):
+            policy_checks.stream_run(client, 'redis-consumer', live)
+        template['metadata']['annotations'] = {'team5.io/replay-run': 'eval-1'}
+        client.kube.return_value = '"REPLAY_RUN_ID":"previous",'
+        with self.assertRaisesRegex(ValueError, 'Airflow replay run differs'):
+            policy_checks.stream_run(client, 'redis-consumer', live)
+        client.kube.return_value = '"REPLAY_RUN_ID":"eval-1",'
+        self.assertEqual(policy_checks.stream_run(client, 'redis-consumer', live), 'eval-1')
+        env[-1]['valueFrom']['configMapKeyRef']['name'] = 'nov-full-20261212-run'
+        with self.assertRaisesRegex(ValueError, 'mixed replay references'):
+            policy_checks.stream_run(client, 'redis-consumer', live)
+
+    def test_replay_id_is_part_of_pending_approval(self):
+        import pending_cd
+        initial = pending_cd.settings()
+        os.environ['CD_REPLAY_RUN_ID'] = 'next'
+        self.assertNotEqual(initial, pending_cd.settings())
+
+
 class RedisFleet(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true',

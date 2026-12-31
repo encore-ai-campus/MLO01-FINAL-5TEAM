@@ -295,11 +295,24 @@ def stream_state(cd, name, deployment, container, *, expected_image=None):
     return state
 
 
+def stream_run(cd, name, live):
+    """Verify the dedicated Redis binding at admission and again around the sync."""
+    run = stream_guard.expected_run(name, cd.get)
+    if name == 'redis-consumer' and run != os.getenv('CD_STREAM_RUN_ID', ''):
+        import external_refs
+        if not external_refs.linked_consumer(live, run):
+            raise ValueError('missing replay marker')
+        schedule = runtime_fields(cd, 'airflow-training', REPLAY_FIELDS)
+        if schedule.get('REPLAY_RUN_ID') != run:
+            raise ValueError('Airflow replay run differs')
+    return run
+
+
 def streaming(cd, name):
     deployment, containers = release.WORKLOADS[name][0]
     live = cd.get('deployment', deployment)
     state = stream_state(cd, name, deployment, containers[0])
-    expected = name if name == 'feedback-bronze-1216' else os.getenv('CD_STREAM_RUN_ID')
+    expected = stream_run(cd, name, live)
     if state['run'] != expected or not expected:
         return dict(matching_run=False)
     if name == 'feedback-bronze-1216':
