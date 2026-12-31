@@ -6,11 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import SpooledTemporaryFile
 from time import monotonic_ns
+from uuid import uuid4
 
 from .daily_bridge import DailyCallbacks, _verify_receipt, publish_day
 from .day_guard import digest, publish_once
 from .day_inputs import check_day
+from .day_recovery import Recovery, checkpoint, resume_once, reviewed_prefix, save_receipt
 from .generation import _parse
 from .home_chat import ChatPlan
 from .replay_input import from_day_close
@@ -45,7 +48,7 @@ def load_plan(raw, expected_sha256):
     return plan
 
 
-def complete(request, env):
+def complete(request, env, *, request_id=None):
     """Single attempt on the RunPod load balancer. Never forward credentials on redirects."""
     endpoint = env.get("RUNPOD_ENDPOINT_ID", "")
     secret = env.get("RUNPOD_API_KEY", "")
@@ -57,7 +60,8 @@ def complete(request, env):
     conn = HTTPSConnection(endpoint + ".api.runpod.ai", timeout=115)
     try:
         conn.request("POST", "/v1/chat/completions", body=raw,
-                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + secret})
+                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + secret,
+                              "X-Request-Id": request_id or uuid4().hex})
         response = conn.getresponse()
         if response.status != 200:
             raise RuntimeError(f"Home generation HTTP status {response.status}")
@@ -73,19 +77,44 @@ def _hash(raw):
     return sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _transport(events):
-    def send(request):
+class _Transport:
+    def __init__(self, status, root=None, stream=None):
+        self.status, self.root, self.stream = status, root, stream
+        self.calls = status["calls"]
+        self.previous, self.replies = [], []
+        self.position = 0
+
+    def __call__(self, request):
         raw = json.dumps(request, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        event = {"request_sha256": _hash(raw)}
+        checksum = _hash(raw)
+        i = self.position
+        self.position += 1
+        if i < len(self.previous) and checksum != self.previous[i]["request_sha256"]:
+            raise RuntimeError("Request order or payload changed")
+        if i < len(self.replies):
+            reply = self.replies[i]
+            self.status["reused_calls"].append(dict(request_sha256=checksum, response_sha256=_hash(reply),
+                                                    request_id=self.previous[i]["request_id"]))
+            return reply
+        return self._send(request, checksum)
+
+    def _send(self, request, checksum):
+        event = {"request_sha256": checksum, "request_id": uuid4().hex}
         start = monotonic_ns()
         try:
-            reply = complete(request, os.environ)
-            event["response_sha256"] = _hash(reply)
-            return reply
+            reply = complete(request, os.environ, request_id=event["request_id"])
+        except TimeoutError:
+            if self.stream is not None:
+                checkpoint(self.root, self.stream)
+                self.status["model_timeout"] = True
+            raise
         finally:
             event["elapsed_ns"] = monotonic_ns() - start
-            events.append(event)
-    return send
+            self.calls.append(event)
+        event["response_sha256"] = _hash(reply)
+        if self.stream is not None:
+            self.stream.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+        return reply
 
 
 def _text_field(value):
@@ -144,23 +173,23 @@ def execute(source, rows, plan, sources, publish):
         rows, sources = checked.rows, checked.sources
         if publish.edition(checked.day) is not None:
             raise RuntimeError("Day already published")
-    return _execute(source, rows, plan, sources, (publish, []))
+    return _execute(source, rows, plan, sources, (publish, _Transport({"calls": []})))
 
 
 def _execute(source, rows, plan, sources, output):
     """Bind the supplied day, product facts, and approved publisher. Never fall back to a stale day."""
     record = from_day_close(source.receipt, source.summary, source.summary_sha256,
                             expected_run=source.expected_run)
-    publish, events = output
-    callbacks = DailyCallbacks(_transport(events), publish)
+    publish, transport = output
+    callbacks = DailyCallbacks(transport, publish)
     receipt = publish_day(record, rows, plan=plan, sources=sources, callbacks=callbacks)
-    if receipt["published"] and receipt["generated"] != len(events):
+    if receipt["published"] and receipt["generated"] != transport.position:
         raise ValueError("Publication and model request counts differ")
-    return dict(receipt=receipt, calls=events, summary_sha256=source.summary_sha256)
+    return dict(receipt=receipt, calls=transport.calls, summary_sha256=source.summary_sha256)
 
 
 def _guarded(source, checked, plan, publish, attempt):
-    root, status = attempt
+    root, status, review = attempt
     report = checked.report
     status["preflight"] = report
     key = digest([report["replay_run_id"], report["cutoff_utc"]])
@@ -168,32 +197,59 @@ def _guarded(source, checked, plan, publish, attempt):
     if not callable(getattr(publish, "edition", None)):
         raise ValueError("A verifiable publisher is required")
 
-    def send():
-        result = _execute(source, checked.rows, plan, checked.sources, (publish, status["calls"]))
+    def issue(transport):
+        result = _execute(source, checked.rows, plan, checked.sources, (publish, transport))
         return result["receipt"]
+
+    def send():
+        with SpooledTemporaryFile(max_size=2**20, dir=root) as stream:
+            return issue(_Transport(status, root, stream))
 
     def read():
         return publish.edition(checked.day)
 
-    receipt = publish_once(root.parent, key, fingerprint, read, send)
+    if review is None:
+        receipt = publish_once(root.parent, key, fingerprint, read, send)
+    else:
+        claim = root.parent / (".home-" + key)
+        transport = _Transport(status)
+        transport.previous, transport.replies = reviewed_prefix(review, claim, fingerprint, len(checked.rows))
+        status["recovery"].update(attempt=root.name, approval_sha256=review.approved_sha256,
+                                  request_id=transport.previous[-1]["request_id"],
+                                  outcome="not_processed" if review.response is None else "response_recovered")
+        status["reused_calls"] = []
+        receipt = resume_once(claim, fingerprint, read, lambda: issue(transport), status["recovery"])
     _verify_receipt(checked.day, receipt, len(checked.rows))
     return dict(receipt=receipt, calls=status["calls"], summary_sha256=source.summary_sha256)
 
 
 def run_day(source, rows, sources, publish, directory):
     """Use a new attempt directory under the same durable parent, including on retries."""
-    root = Path(directory)
-    root.mkdir(exist_ok=False)
+    return _run(source, rows, sources, publish, (Path(directory), None))
+
+
+def resume_day(source, rows, sources, publish, review: Recovery):
+    """Explicit, reviewed recovery only. The ordinary scheduler must keep using run_day."""
+    return _run(source, rows, sources, publish, (Path(review.directory), review))
+
+
+def _run(source, rows, sources, publish, attempt):
+    root, review = attempt
+    root.mkdir(mode=0o700, exist_ok=False)
     pin = os.environ["ML_HOME_VERSION_SHA256"]
     plan = load_plan(Path(os.environ["ML_HOME_VERSION_FILE"]).read_bytes(), pin)
     status = dict(generation=plan.version, version_sha256=pin, status="unconfirmed", calls=[])
     try:
+        if review is not None:
+            status["recovery"] = {"failed": Path(review.failed).name}
         checked = check_day(source, rows, plan, sources)
-        result = _guarded(source, checked, plan, publish, (root, status))
+        result = _guarded(source, checked, plan, publish, (root, status, review))
         status.update(result, status="confirmed")
+        if review is not None:
+            result["reused_calls"] = status["reused_calls"]
         return result
     except Exception as exc:
         status["failure"] = type(exc).__name__
         raise
     finally:
-        (root / "receipt.json").write_bytes(json.dumps(status, allow_nan=False).encode())
+        save_receipt(root, status)

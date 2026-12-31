@@ -39,6 +39,12 @@ def publish_once(root, key, fingerprint, read, send):
     except FileExistsError:
         return _reuse(ready, fingerprint, read)
     (claim / "pending.json").write_bytes(json.dumps({"input": fingerprint}).encode())
+    return finish_claim(claim, fingerprint, read, send)
+
+
+def finish_claim(claim, fingerprint, read, send):
+    """Only the owner of the initial or single recovery reservation may finish."""
+    ready = claim / "confirmed.json"
     receipt = send()
     edition = read()
     if receipt.get("published") is not True or not isinstance(edition, str) or not re.fullmatch("[a-f0-9]{64}", edition):
