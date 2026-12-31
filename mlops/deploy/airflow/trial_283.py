@@ -11,7 +11,7 @@ OUTPUT = SHARED + "/retraining/283-1218"
 WORKER = "training-worker-283.yaml"
 TRAINING = "common_model_retraining_283_1218.py"
 REPLAY = "replay_automation_283_1218.py"
-END = {10: "2019-12-03T02:00:00+00:00", 15: "2019-12-04T03:00:00+00:00"}
+END = {10: "2019-12-03T22:00:00+00:00", 15: "2019-12-05T09:00:00+00:00"}
 OLD_WINDOW = "schedule.first + timedelta(hours=6, minutes=30)"
 OLD_RUN = "nov-full-20261212"
 
