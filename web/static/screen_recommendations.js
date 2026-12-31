@@ -543,6 +543,7 @@
     if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) {
       return "가격 정보 없음";
     }
+    if (window.shopDisplay && (!unit || unit === "USD" || unit === "$")) return window.shopDisplay.won(price);
     const value = Number.isInteger(price) ? price.toLocaleString("ko-KR") : price.toFixed(2);
     return !unit || unit === "USD" || unit === "$" ? "$" + value : value + unit;
   }

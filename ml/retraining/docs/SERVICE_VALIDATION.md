@@ -31,6 +31,10 @@
 
 웹의 홈·목록은 세션과 마지막 행동 위치가 필요하다. 재생 요청은 실행 ID와 재생 시각, 사용자 ID를 확인한다. 백엔드 재생 생성기가 일반 추천 API `/internal/recommendations`에 보내는 `source=replay`, `page=detail` 요청은 조회한 상품 ID와 마지막 행동 위치도 확인한다. 이때 순위 근거는 `ranked`여야 한다. 웹 전용 상세 관계표 응답이나 대체 추천으로 교체를 통과시킬 수 없다.
 
+재생 없이 수집한 웹 검증 자료에 원본 요청 또는 응답의 SHA-256이 있으면 `source_feature_revision`도 필요하다. 교체 전에 이 값의 파티션과 요청의 마지막 행동 파티션이 같고 피처 위치가 요청의 처리 위치 이하인지 확인한다. 중복 행동을 버리면 처리 위치만 앞설 수 있다.
+
+교체 후에는 `source_feature_revision`에 기록된 행동 위치와 기록자가 응답의 `feature_revision`, `screen_writer_run_id`와 모두 일치해야 한다. 개인화가 성공해도 해당 값이 누락되거나 달라지면 검증에 실패한다. 이 값은 요청에 추가하거나 검증 로그에 남기지 않는다. 원본 해시와 피처 위치가 모두 없는 기존 명세와 재생 요청은 기존 방식으로 검사한다.
+
 교체 후 실제 추천 요청 직전과 직후에 같은 연결에서 읽은 버전과 묶음 체크섬, 요청 ID와 정상 응답, 순위 방식, 요청한 개수 상한을 대조한다. `items`의 상품 ID와 1부터 시작하는 순위는 `recommendations` 순서와 일치해야 한다.
 
 - 웹 홈·목록의 `personalized` 응답은 `items`가 필수다. 팀 웹의 `web/static/screen_recommendations.js`에서 개인화 표시 조건을 만족하는 상품이 하나 이상 있어야 한다. `personalization_sources`에 `session_interest` 또는 `prior_visit_interest`가 있거나, `cf`가 있고 `related_product_ids`에 유효한 상품 ID가 있어야 한다. 상품 ID는 0으로 시작하지 않는 1~19자리 십진수 문자열이다. 목록 전체에 표시 근거가 없으면 교체 검사를 통과하지 못한다.

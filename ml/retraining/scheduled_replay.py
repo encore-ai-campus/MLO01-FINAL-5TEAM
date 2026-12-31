@@ -175,8 +175,6 @@ def _baseline(sources, live):
 
 def generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for):
     """Return None for no new request. The caller supplies verified raw materials for this exact cutoff."""
-    from ml.retraining.service_validation import ServiceValidation
-
     if not due_cutoff(client, schedule, cutoff_utc):
         return None
     live = {model: read_live(s3, model) for model in MODELS}
@@ -185,7 +183,32 @@ def generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for):
         return None
     previous = None if utc(cutoff_utc) == schedule.first else _stamp(utc(cutoff_utc) - _STEP)
     plan = bind_plan(materials, cutoff_utc, previous, live)
+    claims = _first_claims(plan, schedule.run, cutoff_utc)
     folder, request, sources = _validated_pair(schedule.run, cutoff_utc, plan, s3, os.environ["MODEL_BUCKET"])
+    _verify_services(request, sources, live)
+    if not _still_current(client, schedule, cutoff_utc, s3, live):
+        return None
+    published = _publish(folder, request, sources)
+    if claims is not None:
+        from ml.retraining.replay_review import first_cutoff_ready
+        if not first_cutoff_ready(request, s3, schedule, claims):
+            raise ValueError("Missing first-cutoff selection receipts")
+        if not _still_current(client, schedule, cutoff_utc, s3, live):
+            return None
+    return published
+
+
+def _still_current(client, schedule, cutoff_utc, s3, live):
+    if not due_cutoff(client, schedule, cutoff_utc):
+        return False
+    if live != {model: read_live(s3, model) for model in MODELS}:
+        raise ValueError("Active model changed while preparing the cutoff")
+    return True
+
+
+def _verify_services(request, sources, live):
+    from ml.retraining.service_validation import ServiceValidation
+
     _baseline(sources, live)
     for model in MODELS:
         service = ServiceValidation(sources[model]["service_validation"])
@@ -194,8 +217,17 @@ def generate_demo_incoming(client, schedule, cutoff_utc, s3, plan_for):
             raise ValueError("Stale service verification bundle")
         if model == "rec_model":
             service.recommendation_request(context)
-    if not due_cutoff(client, schedule, cutoff_utc):
+
+
+def _first_claims(plan, replay, cutoff):
+    if "first_cutoff_claims" not in plan:
+        if plan["previous_cutoff_utc"] is None and "replay_sources" in plan["conversion_model"]:
+            raise ValueError("Missing first-cutoff preapproval policy for split replay")
         return None
-    if live != {model: read_live(s3, model) for model in MODELS}:
-        raise ValueError("Active model changed while preparing the cutoff")
-    return _publish(folder, request, sources)
+    from ml.retraining.replay_review import validate_claim_pins
+
+    if plan["previous_cutoff_utc"] is not None:
+        raise ValueError("Legacy claim pins are only valid for the first cutoff")
+    pins = plan.pop("first_cutoff_claims")
+    validate_claim_pins(pins, plan["run_id"], replay, cutoff)
+    return pins
