@@ -59,7 +59,9 @@ def verify_log(row, folder):
     if row['passed']:
         require(row['exit_code'] == 0 and text.endswith('\nOK'), 'Inconsistent data success')
     else:
-        require(row['exit_code'] == 1 and re.search(r'\nFAILED \((?:errors|failures)=[1-9]\d*.*\)$', text)
+        # Historical offline runners append this SystemExit message after unittest's summary.
+        summary = text.removesuffix('\nIncomplete data pipeline tests: offline')
+        require(row['exit_code'] == 1 and re.search(r'\nFAILED \((?:errors|failures)=[1-9]\d*.*\)$', summary)
                 and 'unittest.loader._FailedTest' not in text, 'Data runner did not complete')
 
 
