@@ -78,6 +78,26 @@ generate = make_chat_generator(day, plan=plan, complete=complete)
 
 이 함수는 검증된 이유 입력 한 건으로 모델을 호출해 응답 형식과 모델명, 종료 상태, 배치 내 응답 ID 중복을 검사한다. 반환값은 빈칸을 채우기 전 문장이다. 저장 단계에서는 반드시 `prepare_home_reasons`가 공용 근거와 빈칸을 검사한 후 반환하는 `approved`만 사용한다. 배치마다 새 함수를 만들고, 생성이 끝난 뒤 재생 시계에서 공개 시각을 기록한다.
 
+## 일 마감 게시기 연결
+
+재생 일 마감이 공개된 뒤 [publish_day](daily_bridge.py)를 한 번 호출한다. 배치 실행자가 확정한 재생 ID와 UTC 마감 시각, 원본 요약 문자열로 PublishedDay를 만든다. 날짜를 현재 시각으로 추정하지 않는다.
+
+```python
+from ml.llm.daily_bridge import DailyCallbacks, PublishedDay, publish_day
+
+record = PublishedDay(replay_run_id, cutoff_utc, summary_json)
+callbacks = DailyCallbacks(complete, publish)
+receipt = publish_day(record, rows, plan=plan, sources=sources, callbacks=callbacks)
+```
+
+- rows는 이유 종류와 상품 자료 쌍의 목록이다. sources는 [DailySources](home_reasons.py)로 같은 마감의 집계와 근거를 제공한다.
+- plan은 기본 모델 배포판을 고정한 [ChatPlan](home_chat.py)이다. 상황 해석용 어댑터를 지정하지 않는다. complete(request)는 성공한 대화 응답 본문을 문자열로 반환한다. 전송 실패 시 예외를 전달한다.
+- 호출자 측 publish(day, rows, *, sources, generate)는 검증된 문장만 저장하는 기존 게시기를 호출한다. generate와 생성 종료 후 읽을 재생 시계를 게시기에 전달한다. 게시기가 반환한 메타데이터와 published 값을 그대로 돌려준다.
+- 배치 로그에 재생 ID, cutoff_utc, source_version, generation_version, available_at, generated, passed, rejected, rejection_counts, pass_rate, published를 남긴다. 같은 판 재시도의 published=false는 기존 결과 재사용이다. 다른 내용으로 같은 판을 덮어쓰지 않는다.
+- 예외 발생 시 배치를 성공으로 기록하지 않는다. 반환값 검사만으로 이미 저장된 판이 취소되지는 않는다. 저장 상태와 기존 판의 해시를 확인한 뒤 재시도한다.
+
+실제 연동 검수는 일 경계를 통과한 배치 기록, 공개 전후와 되감기 시점의 동일 상품 화면, 판이 없을 때의 기본 문구로 확인한다. 배치 중 홈 방문별로 개인 추천 칸 표시 시간을 기록한다. 시간 초과, 미표시, 이전 목록만 표시된 경우를 2.5초 초과로 포함해 p95를 구한다.
+
 ## 일반 콜백으로 시험하는 경우
 
 아래 예시는 호출자가 이미 준비한 입력과 함수를 연결한다. 두 콜백의 인자는 ML 내부에서 사용하며, 공용 검사기와 저장소의 외부 규격은 각 담당자의 구현에 맞춰 연결한다.
@@ -127,6 +147,34 @@ result = prepare_price_drops(day, products, generate=generate, check_reason_text
 
 검수 함수는 선택된 판을 비교할 뿐 실제 추천 응답을 만들지 않는다. 기존 [화면](../../web/static/screen_recommendations.js)의 고정 문구를 바꾸지 않는다. 자동 실행, 실제 게시, 사용자별 빈칸 채우기와 고정 문구 표시, 재생 되감기 전후 화면 및 배치 중 p95는 팀 실행 기록이 필요하다.
 
+## 팀 일 마감 결과에서 입력 만들기
+
+[from_day_close](replay_input.py)는 [run_daily](../../mlops/replay_daily.py)의 완료 응답과 [행동 집계](../../data-pipeline/data08/behavior.py)의 summary.json 원본을 받아 PublishedDay를 만든다. PYTHONPATH에 data-pipeline을 포함한다.
+
+```python
+from ml.llm.replay_input import from_day_close
+
+record = from_day_close(receipt, summary_bytes, approved_summary_sha256, expected_run=replay_run_id)
+result = publish_day(record, rows, plan=plan, sources=sources, callbacks=callbacks)
+```
+
+- receipt는 단순 알림이 아닌 run_daily 반환 객체다. status가 resumed이고 quality, interest, fallback이 각각 pass, success, success여야 한다. 날짜 day는 boundary_time_utc의 직전 UTC 날짜다. 같은 토픽과 파티션 종료 위치로 공용 경계 ID를 다시 계산한다.
+- 완료 증빙 completion_sha256은 행동 집계 요약 해시와 용도가 다르다. 호출자가 같은 재생의 공개된 요약 원문과 별도 확인한 SHA-256을 제공한다. 요약에는 version과 UTC 자정 cutoff_utc가 필요하다. 요약만 보고 공개 여부나 재생 ID를 추측하지 않는다.
+- 이 연결은 일 마감 결과를 받는 ML 측 진입점이다. 실제 자동 호출과 요약 전달은 팀 실행기에서 연결한다. 재시도 시 같은 공개 판을 사용한다.
+
+## 배치 중 홈 화면 방문 대조
+
+[방문 대조 명령](home_visits.py)은 같은 일 배치의 방문 원장과 화면 관측을 별도로 받아 검수한다. 팀 화면 원문을 보존하고 아래 입력에 대응시킨다.
+
+```text
+python -B -X utf8 -m ml.llm.home_visits batch.json visits.json observations.json
+```
+
+- 세 파일 모두 같은 batch_id와 replay_run_id 문자열을 사용한다. 배치 파일에는 실제 실행 시작과 종료를 UTC 시각 start, end로 적는다.
+- 방문 원장의 rows는 visit_id와 started_at을 담은 객체 목록이다. 배치 시작 시각은 포함하고 종료 시각은 제외한다. 재생 시각 대신 실제 방문 시작 시각을 쓴다.
+- 화면 관측의 rows에는 visit_id, outcome, elapsed_ms를 담는다. 새 개인 추천 목록이 보이면 shown과 경과 밀리초를 기록한다. 시간 초과 timeout, 미표시 hidden, 이전 목록만 표시 previous_only에는 각각 경과 시간 null을 사용한다. 한 방문은 한 번만 센다.
+- 누락·중복·다른 배치·빈 표본은 입력 오류다. 누락을 임의로 시간 초과로 채우지 않는다. 유효한 입력이면 결과의 within_target으로 통과를 판정한다. 명령 종료 코드 0은 집계 성공을 뜻한다. 정확한 지연값이 없는 실패로 p95가 정해지지 않으면 p95_ms는 null이다.
+
 ## 시험
 
 저장소 루트에서 [일반 단위 시험](tests/test_daily_reasons.py)을 실행한다. [공용 형식 검수](tests/daily_contract_checks.py)는 [공용 형식 도구](README.md)과 같은 Draft 2020-12 지원 `jsonschema`가 설치된 환경에서 실행한다. [홈 추천 이유 연동 시험](tests/home_reason_checks.py)은 공용 검사기가 필요하다. 상품과 모델 응답은 가상이며, 네트워크와 실제 모델은 사용하지 않는다.
@@ -137,5 +185,10 @@ python -B -m unittest -v ml.llm.tests.daily_contract_checks
 python -B -m unittest -v ml.llm.tests.home_reason_checks
 python -B -m unittest -v ml.llm.tests.home_batch_checks
 python -B -m unittest -v ml.llm.tests.home_chat_checks
+python -B -m unittest -v ml.llm.tests.test_daily_bridge
+python -B -m unittest -v ml.llm.tests.daily_bridge_checks
+python -B -m unittest -v ml.llm.tests.test_home_visits
+python -B -m unittest -v ml.llm.tests.test_replay_input
+python -B -m unittest -v ml.llm.tests.test_reason_instructions
 python -B -m unittest -v ml.llm.tests.test_home_publication
 ```
