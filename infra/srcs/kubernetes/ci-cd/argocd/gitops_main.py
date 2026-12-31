@@ -226,11 +226,15 @@ def stream(cd, app, revision, image, before=None):
     if app == 'redis-consumer':
         redis_handover.running(cd, policy_checks.probe, expected)
     probe = policy_checks.stream_state(cd, app, name, containers[0], expected_image=expected)
-    run = app if app == 'feedback-bronze-1216' else os.environ['CD_STREAM_RUN_ID']
+    live = cd.get('deployment', name)
+    run = policy_checks.stream_run(cd, app, live, probe)
+    if app == 'redis-consumer':
+        require(external_refs.replay_marker(desired) == external_refs.replay_marker(live),
+                'image promotion cannot change the replay marker')
     jobs = job_guard.blocking(cd.get('jobs'), get=cd.get)
     if jobs and before is None:
         raise policy_checks.Deferred('protected Job before stream promotion')
-    stream_guard.check(app, desired, cd.get('deployment', name), {m['metadata']['name']: m for m in maps},
+    stream_guard.check(app, desired, live, {m['metadata']['name']: m for m in maps},
                        jobs, probe, run, image, 'before' if before is None else 'after', before)
     return probe
 

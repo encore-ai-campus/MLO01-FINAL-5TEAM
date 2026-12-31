@@ -171,6 +171,26 @@ class JobReferences(unittest.TestCase):
     def check(self, image):
         refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image))
 
+    def test_dedicated_replay_uses_approved_job_evidence(self):
+        self.client.get.side_effect = lambda kind, name: (
+            self.client.get.return_value if name == "redis-consumer" else
+            dict(spec=dict(replicas=0), metadata=dict(generation=1), status=dict(observedGeneration=1)))
+        template = self.client.get.return_value["spec"]["template"]
+        template["metadata"] = {"annotations": {"team5.io/replay-run": "offline-1"}}
+        fields = (*refs.RUN_FIELDS, "DATA06_DECISION_ID_RETENTION_SECONDS", "DATA06_STARTING_OFFSETS_JSON")
+        env = template["spec"]["containers"][0]["env"]
+        env[1:] = [dict(name=k, valueFrom=dict(configMapKeyRef=dict(name="redis-consumer-run", key=k)))
+                   for k in fields]
+        self.maps["airflow-training"].update(REPLAY_INTERVAL_HOURS="6", REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z")
+        self.maps["nov-full-20261212-run"]["RUN_ID"] = "old"
+        with patch.dict(os.environ, CD_GITOPS_ENABLED="true", CD_REPLAY_RUN_ID="offline-1", CD_STREAM_RUN_ID="old"):
+            self.check(self.image)
+            with patch.dict(os.environ, CD_JOB_EVIDENCE="{}"), self.assertRaises(RuntimeError):
+                self.check(self.image)
+            del template["metadata"]["annotations"]
+            with self.assertRaises(RuntimeError):
+                self.check(self.image)
+
     def test_idle_template_only_keeps_static_checks(self):
         def update(image=self.image):
             refs.guard(self.client, ".", self.apps, "a"*40, "b"*40, jobs=refs.JobTarget(image, templates_only=True))

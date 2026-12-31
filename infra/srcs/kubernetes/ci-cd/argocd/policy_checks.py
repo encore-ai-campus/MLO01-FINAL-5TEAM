@@ -295,11 +295,46 @@ def stream_state(cd, name, deployment, container, *, expected_image=None):
     return state
 
 
+def verify_unlinked_image(cd, live, run, state):
+    """An unmarked image replacement must preserve an independently verified running fleet."""
+    import external_refs
+    if (not state or state.get('group_verified') is not True or state.get('run') != run
+            or not stream_guard.stable('redis-consumer', live)):
+        raise ValueError('missing replay marker or verified Redis fleet')
+    external_refs.require_consumer_refs(live)
+    data = cd.get('configmap', 'redis-consumer-run')['data']
+    if 'TEAM5_REPLAY_LINK' in data or data.get('RUN_ID') != run:
+        raise ValueError('linked or changed Redis settings')
+    positions = state.get('positions')
+    if (not positions or any(type(n) is not int or n < 0 for n in positions.values())
+            or state.get('identity') != [run + '-redis-group', data['REFINED_TOPIC']]
+            or data['ACTION_TOPIC'] == data['REFINED_TOPIC']):
+        raise ValueError('unexpected Redis progress or topics')
+    for key in external_refs.CONSUMER_FIELDS:
+        if not data.get(key) or state['env'].get(key) != stream_guard.fingerprint(data[key]):
+            raise ValueError('Redis configuration differs from running pods')
+
+
+def stream_run(cd, name, live, state=None):
+    """Image-only evidence cannot authorize a replay Job or replace a conflicting marker."""
+    run = stream_guard.expected_run(name, cd.get)
+    if name != 'redis-consumer' or os.getenv('CD_GITOPS_ENABLED') != 'true':
+        return run
+    import external_refs
+    if external_refs.linked_consumer(live, run):
+        schedule = runtime_fields(cd, 'airflow-training', REPLAY_FIELDS)
+        if schedule.get('REPLAY_RUN_ID') != run:
+            raise ValueError('Airflow replay run differs')
+    elif run != os.getenv('CD_STREAM_RUN_ID', ''):
+        verify_unlinked_image(cd, live, run, state)
+    return run
+
+
 def streaming(cd, name):
     deployment, containers = release.WORKLOADS[name][0]
     live = cd.get('deployment', deployment)
     state = stream_state(cd, name, deployment, containers[0])
-    expected = name if name == 'feedback-bronze-1216' else os.getenv('CD_STREAM_RUN_ID')
+    expected = stream_run(cd, name, live, state)
     if state['run'] != expected or not expected:
         return dict(matching_run=False)
     if name == 'feedback-bronze-1216':

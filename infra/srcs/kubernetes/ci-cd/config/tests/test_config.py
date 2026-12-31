@@ -220,6 +220,78 @@ class ContractTests(unittest.TestCase):
                 self.assertIn('config/check.sh backend pipeline', script)
 
 
+class StreamLayoutTests(unittest.TestCase):
+    def setUp(self):
+        import gitops_check
+        self.gate = gitops_check
+        self.shared, self.previous = gitops_check.external_refs.RUN_MAPS
+        self.drivers = ('spark-decision', 'delta-loader')
+        self.docs = {name: {'spec': {'replicas': 0}} for name in self.drivers}
+        self.env = [{'name': key, 'valueFrom': {'configMapKeyRef': {'name': self.shared, 'key': key}}}
+                    for key in run_config()['data']]
+        self.container = dict(name='redis-consumer', env=self.env, envFrom=[dict(configMapRef=dict(name=self.shared))],
+                              args=['--redis-direct', '--redis-direct-offsets', 'kafka', '--run-id', '$(RUN_ID)',
+                                    '--topic', '$(ACTION_TOPIC)', '--refined-topic', '$(REFINED_TOPIC)'])
+        self.docs['redis-consumer'] = dict(kind='Deployment', metadata=dict(name='redis-consumer'),
+            spec=dict(replicas=3, strategy=dict(type='Recreate'), template=dict(spec=dict(containers=[self.container]))))
+
+    def verify_binding(self, name, external):
+        policy = dict(web=[], directPipeline=[], streams=[name])
+        sources = self.gate.BindingSources(policy, {}, {}, external)
+        rule = dict(container=self.container['name'], config={self.shared: list(run_config()['data'])})
+        self.gate.bindings(name, rule, dict(containers=[self.container]), sources, set())
+        env = {e['name']: e for e in self.env}
+        check.check_map_keys(name, rule, env, check.PodInputs({}, {}, gitops=True))
+
+    def test_split_run_requires_both_drivers_stopped(self):
+        self.gate.stream_layout(self.docs)
+        self.verify_binding('redis-consumer', {self.shared, self.previous})
+        for name in self.drivers:
+            for replicas in (1, None, False):
+                docs = copy.deepcopy(self.docs)
+                docs[name]['spec']['replicas'] = replicas
+                with self.subTest(name=name, replicas=replicas), self.assertRaises(ValueError):
+                    self.gate.stream_layout(docs)
+
+    def test_original_common_source_remains_valid(self):
+        for entry in self.env:
+            entry['valueFrom']['configMapKeyRef']['name'] = self.previous
+        self.docs['delta-loader']['spec']['replicas'] = 1
+        self.gate.stream_layout(self.docs)
+        for name in ('redis-consumer', *self.drivers):
+            self.verify_binding(name, {self.shared, self.previous})
+
+    def test_drivers_cannot_adopt_the_consumer_map(self):
+        for name in self.drivers:
+            with self.subTest(name=name), self.assertRaises(check.ConfigError):
+                self.verify_binding(name, {self.shared, self.previous})
+
+    def test_unregistered_or_unrelated_source_is_rejected(self):
+        with self.assertRaises(check.ConfigError):
+            self.verify_binding('redis-consumer', {self.previous})
+        for entry in self.env:
+            entry['valueFrom']['configMapKeyRef']['name'] = 'other'
+        with self.assertRaises(check.ConfigError):
+            self.verify_binding('redis-consumer', {'other'})
+
+    def test_all_six_keys_must_share_one_source(self):
+        for entry in self.env:
+            ref = entry['valueFrom']['configMapKeyRef']
+            with self.subTest(key=entry['name']), patch.dict(ref, name=self.previous), self.assertRaises(check.ConfigError):
+                self.verify_binding('redis-consumer', {self.shared, self.previous})
+
+    def test_group_override_and_offset_reset_are_blocked(self):
+        for change in ('group', 'offset'):
+            docs = copy.deepcopy(self.docs)
+            consumer = docs['redis-consumer']['spec']['template']['spec']['containers'][0]
+            if change == 'group':
+                consumer['env'].append(dict(name='DATA06_REDIS_GROUP_ID', value='other'))
+            else:
+                consumer['args'][2] = 'earliest'
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.gate.stream_layout(docs)
+
+
 class ReleaseTests(unittest.TestCase):
     tag_prefix = 'seonghyeonjo2/final-project:ml-train-sha-'
     image = tag_prefix + 'b' * 40 + '@sha256:' + 'c' * 64

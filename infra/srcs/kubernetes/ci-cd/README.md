@@ -24,11 +24,13 @@ GitOps 모드에서는 Jenkins CD가 승인된 변경을 GitOps main에 기록�
 
 ## 프론트·백엔드 소스 테스트
 
+프론트는 결제 문구, 쇼핑몰 개편, 조회 발행기 복구·수신 확인·전송, 행동 실패 로그, 사진 검색·대화 조건, 영수증 추천과 카테고리 동시 조회를 DB 연결 전에 검사한다.
+카테고리 이력은 임시 PostgreSQL에서 검사한다. 사진 픽셀 분석 3건은 NumPy·Pillow 환경에서 별도 검증한다.
 [프론트](frontend/run-tests.sh)와 [백엔드](backend/run-tests.sh)는 서비스별로 실행할 모듈·클래스·메서드를 지정한다. 변경 감지 규칙에 포함된 파일도 실행 목록을 확인해야 한다. 각 그룹은 실행 건수가 0이거나 건너뛴 테스트가 있으면 실패한다.
 
 | 구분 | 일반 Jenkins CI | 별도 격리 환경이 필요한 검사 |
 |---|---|---|
-| Django | DB 없는 화면·구매 정책·장바구니 재시도, 임시 PostgreSQL의 계정·카탈로그·가격·잠금·구매 중복 방지, 임시 Redis를 쓰는 구매 재시도·장바구니 복원·재생 시계 | PostgreSQL 두 대를 쓰는 장애 전환 |
+| Django | DB 없는 화면·구매 정책·장바구니 재시도, 임시 PostgreSQL의 계정·카탈로그·가격·잠금·구매 중복 방지, 임시 Redis를 쓰는 구매 재시도·장바구니 복원·재생 시계 | PostgreSQL 두 대를 쓰는 장애 전환, NumPy·Pillow가 필요한 사진 픽셀 분석 |
 | FastAPI | 루프백 인증·추천·세션·과부하·지표, 모의 Redis 장애, 임시 PostgreSQL의 예측·피드백·쿠폰, 임시 Redis와 PostgreSQL을 쓰는 상품 상세 추천, 부하 결과 집계 | Kafka 구매 호환성, 관계 데이터가 준비된 PostgreSQL의 HTTP 전환, 실제 혼합 부하 |
 
 [프론트 검사 파드](frontend/web-agent.yaml)와 [백엔드 검사 파드](backend/api-agent.yaml)는 각각 Redis를 `127.0.0.1:16379`에 띄운다. 각 파드 UID를 검사 클라이언트와 Redis의 연결 확인에 사용하며 별도 Jenkins 자격 증명이 필요하지 않다. 저장 파일과 AOF는 사용하지 않고 파드별 메모리 볼륨을 사용한다. 프론트는 구매 재시도·장바구니 복원·재생 시계에 DB 1·2·3을 각각 사용한다. 백엔드는 상품 상세 검사에 같은 파드의 PostgreSQL과 Redis DB 0을 사용한다. UID가 빠지거나 서비스가 준비되지 않으면 검사를 통과할 수 없다.
@@ -208,7 +210,8 @@ Cloudflare와 Spark Operator는 이미지 자동 배포에서 제외한다. 기�
 | CD 잡 설정 | 용도 |
 | --- | --- |
 | `CD_STREAM_ENABLED=true` | 검증된 이미지가 있는 앱을 `guarded`로 계획한다. 실제 적용에는 `CD_APPLY_ENABLED=true`도 필요하다. |
-| `CD_STREAM_RUN_ID` | 현재 이어갈 실행 ID를 CD 쪽에서 독립적으로 지정한다. 피드백은 매니페스트에 고정된 `feedback-bronze-1216`만 허용한다. |
+| `CD_STREAM_RUN_ID` | Spark·Delta 실행 ID. 전용 재생 ID가 없으면 Redis·재생기·일 마감도 이 값을 사용한다. 피드백은 `feedback-bronze-1216`으로 고정한다. |
+| `CD_REPLAY_RUN_ID` | 선택 사항. Redis 컨슈머와 재생·일 마감 실행 검사의 승인 ID다. 전용 ID는 영문 소문자와 숫자, 내부 하이픈을 허용하며 1~50자다. 재생 실행기가 예약한 `base`, `current`, `nov-full-20261212`, `redis-consumer`는 사용할 수 없다. 변경하면 대기 후보의 승인 설정을 다시 검토한다. |
 | `CD_SPARK_PROFILE` | 기본은 `spark`다. 11월 전체 재생용 `spark-nov-full`을 선택하면 일반 판정은 건너뛴다. `operator`는 중지된 두 SparkApplication의 이미지 준비 전용이다. |
 
 1. 먼저 [실행 중인 컨테이너의 검사 코드](argocd/stream_probe.py)가 읽을 수 있는 상태인지 확인한다. CD 계정은 Deployment·Job·ConfigMap 조회와 해당 파드의 `exec` 권한이 필요하다. `exec`는 명령을 실행할 수 있는 권한이므로 신뢰하는 CD 잡으로 접근을 제한한다.
@@ -841,7 +844,7 @@ CD는 읽기 전용 CI 성공 기록의 커밋·이미지·digest·빌드 번호
 scope가 없는 이전 data06 후보는 현재 CI에서 재생성해야 한다. 부분 성공 시 검증된 서비스의 CD 기록만 갱신한다.
 
 판정기 최초 인계 전에는 복제본 0을 유지한다. 인계 검사와 Jenkins CI·CD에는 실제 판정기 RUN_ID를
-`CD_LIVE_DECISION_RUN_ID`로 지정한다. 재생용 `CD_STREAM_RUN_ID`를 대신 사용하지 않는다.
+`CD_LIVE_DECISION_RUN_ID`로 지정한다. 재생·스트리밍용 `CD_REPLAY_RUN_ID`나 `CD_STREAM_RUN_ID`를 대신 사용하지 않는다.
 판정기 ID가 없으면 최초 인계와 활성 상태 검사를 차단한다. 재생 ID만 바뀌면 판정기 승인 해시는 유지한다.
 대기 중인 CD 후보는 기존 설정 변경 보호에 따라 다시 검토한다.
 
@@ -1281,10 +1284,21 @@ no_replay이고 처리 품질이 정상인지 확인한다. 실행 중인 Job, �
 다시 검사한다. 일 배치는 신규 Job 생성 전 실행 설정과 게시 방식별 Secret 키를 검사한다.
 템플릿 갱신 성공만으로 재생이나 일 배치 실행을 승인하지 않는다.
 
+**Redis 컨슈머 이미지 교체**. 별도 재생 ID를 쓸 때 실행 표식이 있으면 표식과 Airflow의 실행 ID를 확인한다.
+표식이 없고 `redis-consumer-run`에도 `TEAM5_REPLAY_LINK`가 없는 경우에만 기존 실행 증빙으로 이미지 변경을 검토한다.
+Spark·Delta 정지, 정상 파드 3개, 승인 ID, 설정 키 6개의 참조와 실행값, Kafka 그룹·토픽·파티션 소유권과 처리 위치를 확인한다.
+동기화로 표식을 추가하거나 제거할 수 없다. 기존 Job 잠금 및 처리 위치 역행 방지는 그대로 적용한다.
+이 검사는 재생 시작이나 일 마감 실행을 승인하지 않는다.
+
 **최초 전환 및 실행 증빙을 요구하는 검사**. 아래 조건은 유휴 이미지 변경으로 대체할 수 없다.
 
-- CD_STREAM_RUN_ID에 승인한 재생 ID를 지정한다. redis-consumer-run과 nov-full-20261212-run의
-  실행 ID·행동 토픽·정제 토픽·속도가 일치해야 한다. 두 토픽은 서로 달라야 하며 기본 보존 시간
+- `CD_REPLAY_RUN_ID`를 생략하면 `CD_STREAM_RUN_ID`를 사용한다. 별도의 ID를 지정할 때는 GitOps 모드에서
+  spark-decision과 delta-loader의 최신 세대가 관측되고 두 Deployment 모두 복제본과 종료 중인 파드 수가 0이어야 한다.
+  Redis 파드 템플릿의 `team5.io/replay-run`과 Airflow의 `REPLAY_RUN_ID`가 승인 ID와 일치해야 한다.
+  이때 Redis 실행 설정 6개는 redis-consumer-run의 필수 키를 참조한다. 표식이 없는 기존 공용 실행에서는
+  redis-consumer-run과 nov-full-20261212-run의 실행 ID·행동 토픽·정제 토픽·속도를 대조한다.
+  이미지 전용 유휴 템플릿 변경은 기존 검사를 유지한다. 실행 ID 지정만으로 Job을 시작하지 않는다.
+  두 토픽은 서로 달라야 하며 기본 보존 시간
   10,800초에서 재생 속도는 0 초과 18 미만이다. airflow-training의 REPLAY_RUN_ID와
   delta-state PVC의 Bound 상태도 확인한다.
 - CD_JOB_EVIDENCE는 CD 관리자가 확인한 공개 항목만 담은 JSON 객체다. 공통 replay_run_id에

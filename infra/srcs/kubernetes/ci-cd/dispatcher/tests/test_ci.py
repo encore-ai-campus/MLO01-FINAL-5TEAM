@@ -68,6 +68,33 @@ class PlanTools(unittest.TestCase):
         self.assertIn('--pull never --network none --entrypoint sh', smoke)
         self.assertIn('data_checks.py spark', smoke)
 
+    def test_storefront_simple_suites_run_once_before_database(self):
+        script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
+        simple, database = script.split('export POSTGRES_PORT=5432')
+        for suite in ('cart_payment_label', 'payment_labels', 'shop_renewal', 'view_rotation',
+                      'behavior_failure_log', 'view_ack', 'view_delivery', 'receipt_recommendations',
+                      'product_photos', 'category_cache.CategoryLoadTests', 'photo_search',
+                      'photo_followup', 'photo_dialog_contract'):
+            target = 'store.test_' + suite
+            self.assertEqual(simple.split().count(target), 1, target)
+            self.assertNotIn(target, database.split())
+
+    def test_storefront_separates_optional_vision_and_database_tests(self):
+        script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
+        simple, database = script.split('export POSTGRES_PORT=5432')
+        category = 'store.test_category_cache.CategoryMenuTests'
+        self.assertEqual(database.split().count(category), 1)
+        self.assertNotIn(category, simple)
+        self.assertNotIn('store.test_pg_failover', script)
+        for module, case, names in (
+            ('accent', 'AccentSearchTests', ['explicit_roles', 'continuation', 'reject_ambiguous_or_repeated']),
+            ('shade', 'ShadeTests', ['refine_by_shade', 'switch_to_black']),
+        ):
+            prefix = 'store.test_photo_' + module
+            actual = [name for name in simple.split() if name.startswith(prefix)]
+            self.assertCountEqual(actual, [f'{prefix}.{case}.test_{suffix}' for suffix in names])
+            self.assertNotIn(prefix, database)
+
     def test_coupon_tests_run_once_after_postgres_is_ready(self):
         script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
         before, database = script.split('export POSTGRES_PORT=5432')

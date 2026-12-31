@@ -107,7 +107,8 @@ def prepare(args, record):
 def configure(config):
     nodes = list(ET.fromstring(config).iter())
     names = set(pending.SETTINGS) | set(FLAGS) | {'CD_GITOPS_IMAGE_APPS', 'CD_REDIS_LEGACY_SHA256',
-                                                 'CD_JOB_EVIDENCE', 'CD_BACKEND_ONLY_REVISION'}
+                                                 'CD_JOB_EVIDENCE', 'CD_BACKEND_ONLY_REVISION',
+                                                 'CD_REPLAY_RUN_ID', 'CD_LIVE_DECISION_RUN_ID'}
     for key in names:
         os.environ.pop(key, None)
     for i, node in enumerate(nodes):

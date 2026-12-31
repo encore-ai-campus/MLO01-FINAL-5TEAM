@@ -86,6 +86,18 @@ def live_environment(entries):
             and keys.index('RUN_ID') < keys.index('LIVE_STATE_TOPIC'), 'Invalid live Kafka bindings')
 
 
+def stream_layout(deployments):
+    """Only the Kafka-offset consumer may diverge from the parked drivers."""
+    _, consumer = redis_transition.validate_consumer(deployments['redis-consumer'])
+    run, = [e for e in consumer['env'] if e['name'] == 'RUN_ID']
+    if run['valueFrom']['configMapKeyRef']['name'] == external_refs.RUN_MAPS[0]:
+        for name in ('spark-decision', 'delta-loader'):
+            spec = deployments[name]['spec']
+            replicas = spec.get('replicas')
+            require(type(replicas) is int and replicas == 0 and not spec.get('paused'),
+                    'Separate Redis replay requires a stopped ' + name)
+
+
 def inventory(root):
     apps = ci.validate_cutover(root)
     rules = check.read(root / 'migration/ownership/sources.yaml')
@@ -95,7 +107,7 @@ def inventory(root):
             'Conflicting ConfigMap ownership')
     require({p.relative_to(root).as_posix() for p in (root/'apps').iterdir() if p.is_dir()} == set(apps.values()),
             'Unregistered GitOps directory')
-    seen, rendered, maps, pods, actual = set(), {}, {}, {}, {}
+    seen, rendered, maps, deployments, actual = set(), {}, {}, {}, {}
     for app, directory in apps.items():
         path = root / directory
         local_inputs(path)
@@ -114,7 +126,7 @@ def inventory(root):
             seen.add((kind, name))
             if kind == 'Deployment':
                 require(name != 'live-decision' or app == name, 'Unexpected live owner')
-                pods[name] = obj['spec']['template']['spec']
+                deployments[name] = obj
             if kind == 'ConfigMap':
                 key = name if name in owners else re.sub(r'-[a-z0-9]{10}$', '', name)
                 require(owners.get(key) == app and key not in maps, 'Unexpected ConfigMap in ' + app)
@@ -123,6 +135,8 @@ def inventory(root):
     require(owners.keys() == maps.keys(), 'Unresolved ConfigMaps')
     # Same reference and Secret key contract as CD, without querying external objects.
     external_refs.requirements(rendered, rules)
+    stream_layout(deployments)
+    pods = {name: doc['spec']['template']['spec'] for name, doc in deployments.items()}
     require(pods['redis-consumer']['containers'][0]['image'] == pods['redis-recovery-watcher']['containers'][0]['image'],
             'Redis consumer and recovery watcher images differ')
     return pods, maps, actual, external
@@ -135,7 +149,7 @@ class BindingSources(NamedTuple):
     external: set
 
 
-def bindings(name, rule, pod, sources, streams):
+def bindings(name, rule, pod, sources, brokers):
     policy, maps, actual, external = sources
     container, = [c for c in pod['containers'] if c['name'] == rule['container']]
     env = {e['name']: e for e in container.get('env', [])}
@@ -160,11 +174,12 @@ def bindings(name, rule, pod, sources, streams):
             if key.endswith('_STORAGE_FORMAT'):
                 require(value == 'compressed', 'Invalid storage format')
             if key == 'KAFKA_BOOTSTRAP_SERVERS':
-                streams.setdefault('brokers', set()).add(value)
+                brokers.add(value)
     if name in policy['streams']:
         run = env['RUN_ID']['valueFrom']['configMapKeyRef']['name']
-        require(run in external and run != check.RUN_MAP, 'Missing dedicated replay settings')
-        streams.setdefault('run', set()).add(run)
+        consumer_run, driver_run = external_refs.RUN_MAPS
+        require(run in external and (run == driver_run or (name == 'redis-consumer' and run == consumer_run)),
+                'Unexpected replay settings for ' + name)
         config[run] = config.pop(check.RUN_MAP)
 
 
@@ -177,7 +192,7 @@ def validate(root):
     maps['airflow-training'] = {}
     contract = check.read(HERE / 'contracts.yaml')
     policy = contract['gitops']
-    streams = {}
+    brokers = set()
     sources = BindingSources(policy, maps, actual, external)
     release = maps['airflow-worker-release']
     api, = [c for c in pods['backend']['containers'] if c['name'] == 'fastapi']
@@ -206,13 +221,13 @@ def validate(root):
     for group in contract['groups'].values():
         for name, rule in group.items():
             pod = deepcopy(pods.pop(name))
-            bindings(name, rule, pod, sources, streams)
+            bindings(name, rule, pod, sources, brokers)
             check.check_pod(name, rule, pod, maps, contract['secrets'], gitops=True)
             if name != 'airflow-task-template':
                 validate_images(name, pod, gitops=True)
             if name in policy['web']:
                 check.check_app(name, maps[name + '-runtime'], pod, root=root/'apps')
-    require(all(len(streams[key]) == 1 for key in ('brokers', 'run')), 'Inconsistent stream inputs')
+    require(len(brokers) == 1, 'Inconsistent stream inputs')
     validate_images('cloudflared', pods.pop('cloudflared'))
     validate_images('redis-consumer', pods.pop('redis-recovery-watcher'))
     # inventory checked the complete staged Deployment, including replicas and strategy.
