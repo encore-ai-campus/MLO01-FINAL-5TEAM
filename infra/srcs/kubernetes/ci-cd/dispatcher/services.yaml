@@ -369,6 +369,8 @@ checks:
     - verification/coupon-bandit/
   replay-policy:
     - infra/test/replay_policy_prepare_test.py
+    - infra/test/airflow_replay_test.py
+    - infra/test/replay_grants_test.py
     - infra/srcs/kubernetes/replay/start.py
     - infra/srcs/support/rustfs/fallback_read_policy.py
   replay-decision-283:

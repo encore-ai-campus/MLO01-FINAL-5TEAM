@@ -211,6 +211,8 @@ def main():
 def run_replay_and_decision_checks(checks):
     if 'replay-policy' in checks:
         python('-m', 'unittest', 'infra.test.replay_policy_prepare_test')
+        python('-m', 'unittest', 'infra.test.airflow_replay_test')
+        python('-m', 'unittest', 'infra.test.replay_grants_test')
     if 'replay-decision-283' in checks:
         python('-m', 'unittest', 'infra.test.replay_decision_283_test')
     if 'live-spark-decision' in checks:

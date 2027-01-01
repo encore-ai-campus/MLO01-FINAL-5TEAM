@@ -164,5 +164,7 @@ docker @streamCompose --profile verify down --volumes
   열어 본 후에만 생산자를 시작한다. 전체 데이터의 정합성까지 보장하는 검사는 아니다.
   권한안 생성과 별도 --long-job은 이 옵션을 요구하지 않으며 긴 재생은 자체 입력 검증 절차를 유지한다.
 
-  [권한 검토 및 적용](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)은 관리자가 별도로 진행한다. 실제 시작은 권한 적용과 재생 승인을 받은 뒤에만 `--output` 대신 `--start`를 쓰고 `--policy`에 적용 후 다시 조회한 정책 사본을 지정한다. 실행기는 사본만 검사하며 RustFS에 접속하지 않는다. 일반 재생은 `replay-template`과 `redis-consumer-run`을 사용한다. 기존 Job은 교체하지 않는다. Job을 직접 생성하면 이 준비 절차를 거치지 않는다.
+  [추천 API 서빙 권한 검토 및 적용](../support/rustfs/README.md#추천-api의-실행별-대체-인기-목록)은 관리자가 별도로 진행한다. 실제 시작은 서빙 권한 적용과 재생 승인을 받은 뒤에만 `--output` 대신 `--start`를 쓰고 `--policy`에 적용 후 다시 조회한 서빙 정책 사본을 지정한다.
+
+  재학습 재생은 Airflow 작업 계정으로 RustFS 접근을 확인한다. `--new-run --start`에서만 [신규 실행에 부족한 권한](../infra-routing/support/rustfs/replay_grants.py.md)을 추가하고 재검사한다. 신규 실행 준비 전에 관리용 Secret과 담당자의 조회 권한을 확인한다. 일반 재생은 `replay-template`과 `redis-consumer-run`을 사용한다. 기존 Job은 교체하지 않는다. Job을 직접 생성하면 이 준비 절차를 거치지 않는다.
 - [일 마감 실행기](../../../mlops/deploy/day-close-286/boundary_runner.py)의 default 자동 모드에서 --release-template을 사용한다. Airflow의 SSH 요청 생성 환경에서는 DAY_CLOSE_RELEASE_TEMPLATE=true로 선택한다. day-close-template에서 세 단계에 공통인 이미지만 받아 기존 명령과 마운트를 유지한다. 같은 날짜 재시도는 직전 Job의 이미지를 사용하며 이력이 없으면 멈춘다.
