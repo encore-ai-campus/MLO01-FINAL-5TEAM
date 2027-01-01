@@ -62,20 +62,28 @@ def verify(actual, config, endpoint):
             raise ValueError("Unexpected endpoint setting: " + name)
 
 
-def observe(data, image):
+def _summary(data):
     summary = data["summary"]
     total = summary["total"]
     counts = [summary.get(k) for k in _COUNTS]
     if any(type(v) is not int or v < 0 for v in [total, *counts]):
         raise ValueError("Invalid worker counters")
-    if data.get("pagination", {}).get("nextCursor") or data.get("nextCursor"):
+    page = data.get("pagination", {})
+    if page.get("hasNextPage", False) is not False or page.get("nextCursor") or data.get("nextCursor"):
         raise ValueError("Partial worker list")
+    if page.get("total", total) != total or page.get("returned", total) != total:
+        raise ValueError("Inconsistent page size")
     if type(data["workers"]) is not list or total != len(data["workers"]) or sum(counts) != total or total > 1:
         raise ValueError("Inconsistent worker summary")
     version = data["endpointVersion"]
     if type(version) is not int:
         raise ValueError("Missing endpoint version")
-    result = dict(at_utc=_stamp(), total=total, version=version, counts=dict(zip(_COUNTS, counts)))
+    return total, version, dict(zip(_COUNTS, counts))
+
+
+def observe(data, image):
+    total, version, counts = _summary(data)
+    result = dict(at_utc=_stamp(), total=total, version=version, counts=counts)
     if total:
         worker = data["workers"][0]
         if worker["version"] != version or worker["isStale"] is not False or worker["image"] != image:
@@ -83,17 +91,33 @@ def observe(data, image):
         if worker["gpuTypeId"] != _GPU or type(worker["gpuCount"]) is not int or worker["gpuCount"] != 1:
             raise ValueError("Different worker GPU")
         result["gpu"] = _GPU
+        if "status" in worker and counts.get(worker["status"].lower()) != 1:
+            raise ValueError("Worker state conflicts with counters")
+        if "id" in worker:
+            result["worker_id"] = worker["id"]
     return result
 
 
+class IdleEvidenceRequired(TimeoutError):
+    """The list contains only an idle worker. No shutdown claim without external proof."""
+
+
 def wait_idle(read, image, history, pause):
+    live = history[-1] if history else {}
     pause(60)
     for attempt in range(13):
         if attempt:
             pause(10)
-        history.append(observe(read(), image))
-        if not history[-1]["total"]:
+        row = observe(read(), image)
+        history.append(row)
+        if row["version"] != live.get("version", row["version"]):
+            raise ValueError("Worker version changed during cooldown")
+        if not row["total"]:
             return
+        if live.get("worker_id") and row.get("worker_id") != live["worker_id"]:
+            raise ValueError("Worker changed during cooldown")
+    if live.get("worker_id") and all(r["counts"]["idle"] == 1 for r in history[-2:]):
+        raise IdleEvidenceRequired("Waiting for container and spend evidence")
     raise TimeoutError("Scale to zero not observed")
 
 
@@ -151,12 +175,23 @@ def _probe(host, key, body, record):
     _ready(host, key)
     record["readiness_ns"] = monotonic_ns() - start
     record["attempts"] = 1
+    record["sent_at_utc"] = _stamp()
     sent = monotonic_ns()
     try:
         raw = exchange(host, "/v1/chat/completions", key, body)
+        record["response_at_utc"] = _stamp()
         record.update(_reply(raw, _parse(body.decode())["model"]))
+        record.update(http_status=200, stop=True)
     finally:
         record["request_ns"] = monotonic_ns() - sent
+
+
+def _cooldown(workers, image, record):
+    try:
+        wait_idle(workers, image, record["observations"], sleep)
+    except IdleEvidenceRequired:
+        return
+    record["idle_observed"] = True
 
 
 def _measure(endpoint, config, body, record):
@@ -174,6 +209,7 @@ def _measure(endpoint, config, body, record):
 
     verify(read(), config, endpoint)
     image = config["image"]
+    record["image"] = image
     history = record["observations"]
     history.append(observe(workers(), image))
     if history[0]["total"]:
@@ -182,12 +218,14 @@ def _measure(endpoint, config, body, record):
         _probe(endpoint + ".api.runpod.ai", key, body, record)
         history.append(observe(workers(), image))
     finally:
-        wait_idle(workers, image, history, sleep)
-        record["idle_observed"] = True
+        _cooldown(workers, image, record)
     online = history[1]["counts"]["running"] + history[1]["counts"]["idle"]
     if online != 1 or not history[1].get("gpu") or len({row["version"] for row in history}) != 1:
         raise ValueError("No matching live worker evidence")
     verify(read(), config, endpoint)
+    if not record["idle_observed"]:
+        record["status"] = "idle_pending_evidence"
+        raise IdleEvidenceRequired("Reconcile with worker logs and spend before confirming")
 
 
 def audit(folder, version_sha256, target):
