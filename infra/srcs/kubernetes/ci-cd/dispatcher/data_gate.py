@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -136,7 +137,10 @@ def check():
     from checks import install_data_dependencies
 
     base, head = base_for(STATE), os.environ['CI_REVISION']
-    expected = revisions(base, head)
+    commits = revisions(base, head)
+    # Use the same selection rule as the isolated runner. Recheck its report before saving.
+    plan = runpy.run_path(str(Path(__file__).resolve().parents[5] / GATE))['test_plan']
+    expected, excluded = plan(commits, head)
     require_runners(expected)
     require(not os.path.lexists(REPORTS), 'Refusing to reuse an earlier data report')
     if base == head and os.getenv('FULL_REBUILD') != 'true' and record_reuse(head):
@@ -147,6 +151,7 @@ def check():
                              '--out', REPORTS], env=env)
     batch = json.loads((REPORTS / 'result.json').read_bytes())
     require(batch['base'] == base and batch['head'] == head, 'Wrong data report range')
+    require(batch.get('excluded_legacy_infra', []) == excluded, 'Wrong data history exclusions')
     passed = validate(batch, expected, REPORTS, result.returncode)
     (REPORTS / 'checked.json').write_text(json.dumps(receipt(STATE, base, passed)), encoding='utf8')
     return int(not passed)
