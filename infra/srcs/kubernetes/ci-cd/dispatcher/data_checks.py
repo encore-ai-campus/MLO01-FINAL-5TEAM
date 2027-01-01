@@ -34,6 +34,7 @@ OFFLINE = (
     'test_name_vectors',
     'test_live_checkpoint',
     'test_live_recovery',
+    'test_make_home_pool',
     'test_prediction_labels',
     'test_prediction_outcomes',
     'test_product_attributes',
