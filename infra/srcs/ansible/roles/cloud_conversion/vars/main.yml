@@ -1,0 +1,5 @@
+---
+conversion_input:
+  brokers: "{{ groups.kafka | sort | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', ':9092') | list }}"
+  worker: "{{ lookup('ansible.builtin.file', conversion_dir + '/conversion-request-worker.yaml') | from_yaml }}"
+  template: "{{ lookup('ansible.builtin.file', role_path + '/../../../kubernetes/conversion-request-worker/deployment.yaml') | from_yaml }}"

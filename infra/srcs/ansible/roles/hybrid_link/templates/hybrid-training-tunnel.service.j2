@@ -1,0 +1,17 @@
+[Unit]
+Description=VM initiated SSH reverse tunnel for hybrid training
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hybrid-tunnel
+# ProxyJump starts a local SSH helper via $SHELL. The account keeps its nologin shell.
+Environment=SHELL=/bin/sh
+ExecStart=/usr/bin/ssh -NT -F /etc/ssh/hybrid-training.conf hybrid-ec2
+KillMode=control-group
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

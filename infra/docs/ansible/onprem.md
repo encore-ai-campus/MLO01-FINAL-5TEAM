@@ -1,5 +1,7 @@
 # On-Premises VM 12대 배포
 
+AWS 전용 인벤토리와 독립 Envoy 배포는 [#432 AWS 배포 절차](cloud.md)를 따른다.
+
 [VM 12대](../vm/README.md)를 준비한 뒤 관리 WSL의 `infra/srcs/ansible/`에서 실행합니다. 실제 주소, 게스트 호스트명, SSH 계정, 기대 사양은 [인벤토리](../../srcs/ansible/inventories/onprem/hosts.yml)에 있습니다. `onprem`에는 컨트롤 플레인 1대, 워커 4대, PostgreSQL 3대, Kafka 3대, Redis 1대가 등록되어 있습니다. `hybrid`와 `cloud`는 인벤토리 디렉터리만 준비되어 있습니다.
 
 ## 접속 설정과 사전 점검
@@ -71,6 +73,8 @@ ansible-playbook -i inventories/onprem/hosts.yml playbooks/verify-kafka.yml -K
 ```
 
 Redis VM은 Ubuntu 24.04를 기준으로 구성합니다. Redis 명령의 Vault 파일에는 문자열 변수 `redis_password`를 지정합니다. Spark와 FastAPI에도 같은 인증 정보를 전달합니다. Redis 피처의 압축 여부는 데이터를 쓰는 파이프라인에서 설정합니다.
+
+공통 Redis 역할은 [공식 APT 서명 키](https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/apt/)를 `https://packages.redis.io/keys/deb`에서 받아 고정 SHA-256으로 확인합니다. 기존 키 경로와 패키지 버전, 인증·AOF 설정은 유지합니다.
 
 Kafka의 `kafka_node_id`와 `kafka_cluster_id`는 데이터 디렉터리의 식별 정보입니다. 기존 클러스터를 재실행할 때 같은 값을 사용하고, 독립 AWS 클러스터를 만들 때는 별도의 클러스터 ID와 사설 주소를 지정합니다. 포트 9092·9093의 평문 통신 범위는 신뢰된 내부망으로 제한합니다. 토픽 자동 생성은 꺼져 있으므로 앱을 연결하기 전에 업무용 토픽을 생성합니다.
 

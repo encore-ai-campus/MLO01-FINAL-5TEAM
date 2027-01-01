@@ -1,0 +1,78 @@
+---
+- name: Refuse an unverified VM installation or an unknown HTTP destination
+  vars:
+    trusted: "{{ backup_rustfs_host | default(lookup('ansible.builtin.env', 'TEAM5_BACKUP_RUSTFS_HOST')) }}"
+  ansible.builtin.assert:
+    that:
+      - vm_backup_state is defined and inventory_hostname in groups.onprem
+      - not ansible_check_mode
+      - >-
+        vm_backup_state.configured or backup_s3_endpoint.startswith('https://')
+        or trusted == backup_s3_endpoint | urlsplit('hostname')
+      - vm_backup_state.configured or (vm_backup_state.mode == 'off' and vm_backup_state.timer != 'active')
+    fail_msg: Review the existing VM or explicitly supply the trusted RustFS host for a new HTTP configuration.
+
+- name: Install only a missing VM package, never replace a different version
+  ansible.builtin.apt:
+    name: pgbackrest=2.60.1-1.pgdg24.04+1
+    state: present
+    allow_downgrade: false
+    fail_on_autoremove: true
+    install_recommends: false
+    policy_rc_d: 101
+  environment:
+    NEEDRESTART_MODE: l
+  when: not vm_backup_state.installed
+
+- name: Check the VM binary before probing with credentials
+  ansible.builtin.command:
+    argv: [/usr/bin/pgbackrest, version]
+  register: vm_pg_version
+  changed_when: false
+  failed_when: vm_pg_version.rc != 0 or vm_pg_version.stdout | trim != 'pgBackRest 2.60.1'
+
+- name: Prepare a missing configuration without redirecting an existing repository
+  when: not vm_backup_state.configured
+  block:
+    - name: Ensure the configuration directory exists
+      ansible.builtin.file:
+        path: /etc/pgbackrest
+        state: directory
+        owner: root
+        mode: '0755'
+
+    - name: Allocate a private VM candidate
+      ansible.builtin.tempfile:
+        path: /etc/pgbackrest
+        state: file
+        prefix: team5-candidate-
+      register: vm_pg_candidate
+
+    - name: Render only the candidate
+      ansible.builtin.template:
+        src: pgbackrest.conf.j2
+        dest: "{{ vm_pg_candidate.path }}"
+        owner: root
+        group: postgres
+        mode: '0640'
+      no_log: true
+      diff: false
+
+    - name: Read VM repository history before installing the candidate
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/vm_probe.py') }}"]
+        stdin: >-
+          {{ {'candidate': vm_pg_candidate.path, 'system_id': vm_backup_state.system_id,
+              'encrypted': vm_backup_request.encrypted} | to_json }}
+        expand_argument_vars: false
+      changed_when: false
+
+    - name: Link the checked file atomically only if team5.conf is still absent
+      ansible.builtin.command:
+        argv: [ln, -T, --, "{{ vm_pg_candidate.path }}", /etc/pgbackrest/team5.conf]
+  always:
+    - name: Remove only the temporary VM candidate
+      ansible.builtin.file:
+        path: "{{ vm_pg_candidate.path }}"
+        state: absent
+      when: vm_pg_candidate.path is defined

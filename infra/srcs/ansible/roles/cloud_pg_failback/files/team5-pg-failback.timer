@@ -1,0 +1,10 @@
+[Unit]
+Description=Check preferred PostgreSQL primary on native AWS
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

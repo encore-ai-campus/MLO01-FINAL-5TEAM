@@ -1,0 +1,20 @@
+---
+- name: Wait for a healthy training host and its CPU, memory and root disk samples
+  vars:
+    selector: 'job="aws-vm",host="training",service="training",environment="hybrid"'
+    aws_training_query: >-
+      (up{ {{ selector }} } == 1)
+      and on(instance) node_cpu_seconds_total{ {{ selector }},mode="idle"}
+      and on(instance) node_memory_MemTotal_bytes{ {{ selector }} }
+      and on(instance) node_memory_MemAvailable_bytes{ {{ selector }} }
+      and on(instance) node_filesystem_size_bytes{ {{ selector }},mountpoint="/"}
+      and on(instance) node_filesystem_avail_bytes{ {{ selector }},mountpoint="/"}
+  ansible.builtin.command:
+    argv: "{{ aws_prom_kubectl.split() + ['get', '--raw', aws_prom_api ~ '/query?query=' ~ (aws_training_query | urlencode)] }}"
+  register: aws_prom_samples
+  changed_when: false
+  retries: 18
+  delay: 5
+  until:
+    - aws_prom_samples.rc == 0
+    - (aws_prom_samples.stdout | from_json).data.result | length == 1

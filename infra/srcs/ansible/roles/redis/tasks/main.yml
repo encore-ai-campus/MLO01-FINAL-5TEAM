@@ -65,9 +65,9 @@
 
 - name: Install the Redis repository signing key
   ansible.builtin.get_url:
-    url: https://packages.redis.io/gpg
+    url: https://packages.redis.io/keys/deb
     dest: /usr/share/keyrings/team5-redis.asc
-    checksum: sha256:817b5a78358d00ed6b71884d70ad5d2eab9934badca1a34299fdc6a2e4a8ad20
+    checksum: sha256:55a8b326eaac745c3fdf3e3be75d3dde0190464efa02a66e192abefbd545accf
     mode: '0644'
 
 - name: Configure the signed Redis repository for Ubuntu Noble

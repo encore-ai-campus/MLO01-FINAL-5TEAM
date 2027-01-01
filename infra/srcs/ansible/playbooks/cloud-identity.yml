@@ -1,0 +1,24 @@
+---
+# Separate step after cloud-oidc.yml publish and #430 setup --identity.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Bind only the selected native cloud service identities
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: contract
+    - ansible.builtin.import_role:
+        name: cloud_identity
+        tasks_from: contract
+    - ansible.builtin.import_role:
+        name: cloud_oidc
+        tasks_from: probe
+      tags: [preflight, verify, verify-csi]
+    - ansible.builtin.import_role:
+        name: cloud_identity
+        tasks_from: reconcile
+      tags: [preflight, verify, verify-csi]

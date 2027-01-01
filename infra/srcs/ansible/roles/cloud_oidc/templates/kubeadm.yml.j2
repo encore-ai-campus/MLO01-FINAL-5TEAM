@@ -1,0 +1,26 @@
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+bootstrapTokens:
+  - ttl: 10m0s
+localAPIEndpoint:
+  advertiseAddress: {{ ansible_host | to_json }}
+nodeRegistration:
+  name: {{ k8s_node_name | to_json }}
+  criSocket: unix:///run/containerd/containerd.sock
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: {{ k8s_version | to_json }}
+controlPlaneEndpoint: {{ k8s_api_endpoint | to_json }}
+networking:
+  podSubnet: {{ k8s_pod_cidr | to_json }}
+  serviceSubnet: {{ k8s_service_cidr | to_json }}
+apiServer:
+  extraArgs:
+    - name: service-account-issuer
+      value: {{ cloud_oidc.issuer | to_json }}
+    - name: service-account-jwks-uri
+      value: {{ cloud_oidc.jwks_uri | to_json }}
+    - name: api-audiences
+      value: https://kubernetes.default.svc.cluster.local

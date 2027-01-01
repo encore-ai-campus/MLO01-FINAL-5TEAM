@@ -1,0 +1,6 @@
+---
+- name: Install cloud storage and dashboards without forcing field ownership
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['apply', '--server-side', '--field-manager=team5-cloud-monitoring', '-f', '-'] }}"
+    stdin: "{{ cloud_stack | to_json }}"
+  when: cloud_diff.rc == 1

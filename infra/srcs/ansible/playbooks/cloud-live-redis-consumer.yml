@@ -1,0 +1,26 @@
+---
+# Verify the existing topic set and judge input. Never create topics in this playbook.
+- ansible.builtin.import_playbook: cloud-kafka-topics.yml
+  vars:
+    cloud_live_required: true
+    cloud_topics_verify_only: true
+
+- name: Reconcile the live Redis sink on the validated native cloud only
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars_files:
+    - ../roles/kafka/defaults/main.yml
+  tasks:
+    - name: Match the #430 sink with the validated judge
+      ansible.builtin.import_role:
+        name: cloud_live_redis_consumer
+        tasks_from: contract
+      tags: always
+
+    - name: Start once or verify the running consumer
+      ansible.builtin.import_role:
+        name: cloud_live_redis_consumer
+      when: not ansible_check_mode
+      tags: [verify]

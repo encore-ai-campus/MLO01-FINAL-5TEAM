@@ -1,0 +1,11 @@
+---
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Deploy the native cloud purchase conversion worker after Backend
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  roles:
+    - role: cloud_conversion
+      conversion_dir: "{{ cloud_identity_dir }}"

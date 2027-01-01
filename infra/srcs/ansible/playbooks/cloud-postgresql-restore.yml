@@ -1,0 +1,28 @@
+---
+# Exercise only. No import from normal rollout and no production promotion.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Run an explicitly requested recovery drill on a single native cloud replica
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars:
+    postgresql_backup_enabled: true
+  pre_tasks:
+    - name: Require a named non-Redis member and an optional zoned point in time
+      ansible.builtin.assert:
+        that:
+          - cloud_restore_host is defined and cloud_restore_host in groups.postgresql
+          - cloud_restore_host not in groups.redis_servers
+          - groups.postgresql | map('extract', hostvars, 'cloud_restore_host') | unique | length == 1
+          - cloud_restore_time is not defined or
+            (cloud_restore_time is string and cloud_restore_time is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'))
+        fail_msg: Pass cloud_restore_host explicitly and use ISO 8601 with UTC offset for cloud_restore_time.
+      tags: always
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: cloud-health
+  roles:
+    - role: cloud_postgresql_restore
+      when: inventory_hostname == cloud_restore_host

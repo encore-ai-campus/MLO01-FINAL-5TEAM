@@ -6,6 +6,8 @@ On-Premises는 물리 PC 5대의 VM 12대로 구성합니다. Kubernetes 5대에
 
 하이브리드는 기존 Cloudflare Tunnel과 내부 서비스를 유지하며 재학습에 AWS EC2를 사용합니다. [#430 Terraform](docs/terraform/README.md)의 전체 AWS 환경은 서울 단일 AZ에서 CloudFront → Internal NLB → 워커 NodePort로 연결합니다. 서비스 11대와 별도 배스천 1대가 [기존 배치도](../docs/images/infra_all_aws.png)의 12대입니다. 기존 그림의 공개 ALB는 이 구성에서 사용하지 않습니다.
 
+하이브리드 학습 시 [학습 EC2 준비, VM의 SSH 터널과 Airflow 실행 위치 설정](docs/ansible/hybrid.md)을 따릅니다. 기본 실행 위치는 VM입니다.
+
 ## 배포와 운영
 
 [서비스 배포 검증과 실패 복구](docs/kubernetes/release.md)

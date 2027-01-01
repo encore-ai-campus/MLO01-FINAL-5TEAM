@@ -1,0 +1,41 @@
+---
+- ansible.builtin.import_playbook: hybrid-inventory.yml
+
+- name: Check the approved GitOps ML worker pair on the controller
+  hosts: hybrid
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Read the explicit worker release file
+      ansible.builtin.set_fact:
+        hybrid_release: "{{ lookup('ansible.builtin.file', hybrid_worker_release) | from_yaml }}"
+      tags: always
+
+    - name: Pin the training image to the matching Git commit and digest
+      ansible.builtin.assert:
+        that:
+          - hybrid_release.kind == 'ConfigMap'
+          - hybrid_release.metadata.name == 'airflow-worker-release'
+          - hybrid_release.data.gitCommit is match('^[0-9a-f]{40}$')
+          - >-
+            hybrid_release.data.image is match('^seonghyeonjo2/final-project:ml-train-sha-'
+            ~ hybrid_release.data.gitCommit ~ '@sha256:[0-9a-f]{64}$')
+        fail_msg: Use the approved GitOps apps/airflow/worker-release.yaml for retraining.
+      tags: always
+
+- ansible.builtin.import_playbook: preflight.yml
+
+- name: Prepare the dedicated training instance without dispatching a job
+  hosts: hybrid
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Gather distribution facts only for an installation
+      ansible.builtin.setup:
+        gather_subset: ['!all', distribution]
+        filter: [ansible_distribution, ansible_distribution_version]
+  vars:
+    hybrid_train_image: "{{ hybrid_release.data.image }}"
+  roles:
+    - hybrid_training

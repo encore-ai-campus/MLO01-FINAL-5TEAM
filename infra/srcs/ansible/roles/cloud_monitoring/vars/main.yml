@@ -1,0 +1,2 @@
+---
+cloud_kube: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, -n, kube-system]

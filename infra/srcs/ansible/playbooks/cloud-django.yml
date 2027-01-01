@@ -1,0 +1,10 @@
+---
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Migrate the native cloud shop database before starting Django and cart workers
+  hosts: controlplane
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - cloud_django

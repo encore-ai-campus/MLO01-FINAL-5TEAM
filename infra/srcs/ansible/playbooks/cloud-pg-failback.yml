@@ -1,0 +1,10 @@
+---
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Manage preferred primary only on native cloud PostgreSQL hosts
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  roles:
+    - cloud_pg_failback

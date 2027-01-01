@@ -1,0 +1,46 @@
+---
+- name: Require the existing Grafana admin password without logging it
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['get', 'secret/grafana-admin', '-o', 'jsonpath={.data.admin-password}'] }}"
+  register: grafana_admin
+  changed_when: false
+  failed_when: grafana_admin.rc != 0 or grafana_admin.stdout | length == 0
+  no_log: true
+
+- name: Require the EBS driver on every eligible worker
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['get', 'csinode', item, '-o', 'json'] }}"
+  loop: "{{ groups.workers }}"
+  register: cloud_driver
+  changed_when: false
+  failed_when: cloud_driver.rc != 0 or 'ebs.csi.aws.com' not in ((cloud_driver.stdout | from_json).spec.drivers | map(attribute='name') | list)
+
+- name: Read only the resources named by the cloud manifest
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['get', '--ignore-not-found', '-f', '-', '-o', 'json'] }}"
+    stdin: "{{ cloud_stack | to_json }}"
+  register: cloud_current
+  changed_when: false
+  no_log: true
+
+- name: Refuse to take over existing monitoring resources
+  vars:
+    # kubectl --ignore-not-found may succeed without output on a new cluster.
+    current: "{{ (cloud_current.stdout | from_json) if cloud_current.stdout | trim else {'kind': 'List', 'items': []} }}"
+    existing: "{{ current['items'] if current.kind == 'List' else [current] }}"
+  ansible.builtin.assert:
+    that:
+      - item.labels['app.kubernetes.io/managed-by'] | default('') == 'team5-cloud-monitoring'
+    fail_msg: "Existing {{ item.name }} belongs to a different installation."
+  loop: "{{ existing | map(attribute='metadata') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Preview the server-side changes before installing exporters
+  ansible.builtin.command:
+    argv: "{{ cloud_kube + ['diff', '--server-side', '--field-manager=team5-cloud-monitoring', '-f', '-'] }}"
+    stdin: "{{ cloud_stack | to_json }}"
+  register: cloud_diff
+  failed_when: cloud_diff.rc not in [0, 1]
+  changed_when: false
+  when: "'verify' not in ansible_run_tags"

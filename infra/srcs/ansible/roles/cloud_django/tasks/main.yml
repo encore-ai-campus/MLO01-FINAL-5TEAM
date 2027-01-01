@@ -1,0 +1,35 @@
+---
+- ansible.builtin.import_tasks: contract.yml
+  tags: always
+
+- name: Run once against the managed cloud writer before service deployment
+  vars:
+    kube: [kubectl, --kubeconfig=/etc/kubernetes/admin.conf, -n, default]
+  block:
+    - name: Require existing frontend and registry credentials without reading their values
+      ansible.builtin.command:
+        argv: "{{ kube + ['get', 'secret', 'frontend-env', 'team5-dockerhub', '-o', 'name'] }}"
+      changed_when: false
+
+    - name: Create a fresh migration Job even after a previous successful deployment
+      ansible.builtin.command:
+        argv: "{{ kube + ['create', '-f', '-', '-o', 'name'] }}"
+        stdin: "{{ cloud_django_job | to_json }}"
+        expand_argument_vars: false
+      register: migration_job
+      changed_when: true
+
+    - name: Wait for completion or stop on the first terminal failure
+      ansible.builtin.command:
+        argv: "{{ kube + ['get', migration_job.stdout, '-o', 'jsonpath={.status.conditions[?(@.status==\"True\")].type}'] }}"
+      register: migration_status
+      changed_when: false
+      until: migration_status.rc == 0 and ('Complete' in migration_status.stdout.split() or 'Failed' in migration_status.stdout.split())
+      retries: 130
+      delay: 5
+
+    - name: Require successful migrations and payment writer verification
+      ansible.builtin.assert:
+        that: "'Complete' in migration_status.stdout.split() and 'Failed' not in migration_status.stdout.split()"
+        fail_msg: "Migration failed. Inspect kubectl -n default logs {{ migration_job.stdout }} before retrying."
+        success_msg: "Verified {{ migration_job.stdout }} with {{ cloud_django_image }}"

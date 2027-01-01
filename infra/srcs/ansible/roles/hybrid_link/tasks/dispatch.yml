@@ -1,0 +1,160 @@
+---
+- name: Capture the initiating VM host key via the management session
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: hybrid_dispatch_vm_key
+  when: inventory_hostname == 'hybrid_vm_peer'
+
+- name: Keep the Airflow key distinct from the VM tunnel key
+  ansible.builtin.assert:
+    that:
+      - hostvars['training'].hybrid_task_key.split()[1] != hostvars['hybrid_vm_peer'].hybrid_vm_key.stdout.split()[1]
+    fail_msg: Generate a separate Ed25519 identity for dispatch.
+
+- name: Stage the fixed command and its read-only release on the training EC2
+  when: inventory_hostname == 'training'
+  block:
+    - name: Require the approved image to have been prepared by hybrid.yml
+      ansible.builtin.command:
+        argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ hybrid_dispatch_release.data.image }}"]
+      changed_when: false
+
+    - name: Reserve a root-owned directory for the fixed command
+      ansible.builtin.file:
+        path: /usr/local/lib/hybrid-training
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install the EC2 runner and transfer helpers
+      vars:
+        hybrid_crlf: "\r\n"
+        hybrid_lf: "\n"
+      ansible.builtin.copy:
+        # A Windows checkout may have CRLF in the executable's shebang.
+        content: >-
+          {{ lookup('ansible.builtin.file', role_path + '/files/airflow/' + item,
+                    rstrip=false) | replace(hybrid_crlf, hybrid_lf) }}
+        dest: "/usr/local/lib/hybrid-training/{{ item }}"
+        owner: root
+        group: root
+        mode: "{{ '0755' if item == 'execute.py' else '0644' }}"
+      loop: [execute.py, transfer.py]
+
+    - name: Pin the executable image and commit without accepting request overrides
+      ansible.builtin.copy:
+        dest: /etc/hybrid-training.json
+        owner: root
+        group: root
+        mode: '0644'
+        content: "{{ {'image': hybrid_dispatch_release.data.image, 'gitCommit': hybrid_dispatch_release.data.gitCommit} | to_json }}\n"
+
+- name: Check for an existing dispatch account before assigning Docker access
+  ansible.builtin.command:
+    argv: [getent, passwd, hybrid-dispatch]
+  changed_when: false
+  failed_when: >-
+    dispatch_passwd.rc not in [0, 2] or
+    (dispatch_passwd.rc == 0 and dispatch_passwd.stdout.split(':')[5] != '/var/lib/hybrid-dispatch')
+  register: dispatch_passwd
+
+- name: Reserve a dedicated SSH account with no administrative login
+  ansible.builtin.user:
+    name: hybrid-dispatch
+    system: true
+    home: /var/lib/hybrid-dispatch
+    create_home: true
+    shell: "{{ '/bin/sh' if inventory_hostname == 'training' else '/usr/sbin/nologin' }}"
+    groups: "{{ 'docker' if inventory_hostname == 'training' else '' }}"
+    append: false
+    password_lock: true
+
+- name: Apply the restricted VM jump or EC2 forced command before authorizing the key
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    marker: "# {mark} Ansible hybrid-training-dispatch"
+    block: "{{ lookup('ansible.builtin.template', 'dispatch-sshd.conf.j2') }}"
+    validate: /usr/sbin/sshd -t -f %s
+  register: hybrid_dispatch_sshd
+
+- name: Inspect effective dispatch SSH permissions
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, 'user=hybrid-dispatch,host=localhost,addr=127.0.0.1']
+  changed_when: false
+  register: hybrid_dispatch_policy
+
+- name: Require only the intended VM jump or training command
+  ansible.builtin.assert:
+    that:
+      - "'authorizedkeysfile /etc/ssh/hybrid-dispatch.pub' in policy"
+      - "'authenticationmethods publickey' in policy"
+      - "'permittty no' in policy"
+      - "'permitlisten none' in policy"
+      - >-
+        ('maxsessions 0' in policy and 'allowtcpforwarding local' in policy
+         and 'permitopen 127.0.0.1:15422' in policy and 'disableforwarding no' in policy)
+        if inventory_hostname == 'hybrid_vm_peer' else
+        ('forcecommand /usr/local/lib/hybrid-training/execute.py' in policy
+         and 'disableforwarding yes' in policy and 'allowtcpforwarding no' in policy)
+  vars:
+    policy: "{{ hybrid_dispatch_policy.stdout_lines }}"
+
+- name: Reload the validated dispatch policy
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
+  when: hybrid_dispatch_sshd.changed
+
+- name: Authorize the dedicated public key with a second restriction at key level
+  ansible.builtin.copy:
+    dest: /etc/ssh/hybrid-dispatch.pub
+    owner: root
+    group: root
+    mode: '0644'
+    content: "{{ restrictions }} ssh-ed25519 {{ hostvars['training'].hybrid_task_key.split()[1] }}\n"
+  vars:
+    restrictions: >-
+      {{ 'restrict,port-forwarding,permitopen="127.0.0.1:15422"' if inventory_hostname == 'hybrid_vm_peer'
+         else 'restrict,command="/usr/local/lib/hybrid-training/execute.py"' }}
+
+- name: Export only public SSH settings to a private controller directory
+  when: inventory_hostname == 'hybrid_vm_peer'
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Refuse to repurpose a public or shared directory as the task SSH directory
+      ansible.builtin.stat:
+        path: "{{ hybrid_dispatch_client_dir }}"
+        follow: false
+      register: dispatch_dir
+
+    - name: Only write to a new or private task SSH directory
+      ansible.builtin.assert:
+        that:
+          - >-
+            not dispatch_dir.stat.exists or
+            (dispatch_dir.stat.isdir and not dispatch_dir.stat.islnk and
+             dispatch_dir.stat.mode == '0700')
+        fail_msg: Use a dedicated directory with mode 0700, not a symlink or shared directory.
+
+    - name: Require a private directory for Airflow SSH metadata
+      ansible.builtin.file:
+        path: "{{ hybrid_dispatch_client_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Pin the VM and EC2 public host keys for the task client
+      ansible.builtin.copy:
+        dest: "{{ hybrid_dispatch_client_dir }}/known_hosts"
+        mode: '0600'
+        content: |
+          hybrid-vm {{ hybrid_dispatch_vm_key.content | b64decode | trim }}
+          hybrid-execute {{ hostvars['training'].hybrid_server_key.content | b64decode | trim }}
+
+    - name: Write the task client config without copying any private key
+      ansible.builtin.template:
+        src: dispatch-client.conf.j2
+        dest: "{{ hybrid_dispatch_client_dir }}/config"
+        mode: '0600'
+        validate: /usr/bin/ssh -G -F %s hybrid-execute

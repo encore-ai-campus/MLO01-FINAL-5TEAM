@@ -1,0 +1,62 @@
+---
+- name: Require checked live topics and conversion requests
+  vars:
+    result: "{{ hostvars[groups.kafka[0]].business_topics.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode and not ansible_skip_tags
+      - result.live_id == live_contract.stdout and not result.missing
+      - result.live_streams_empty is boolean
+      - "['rec_behavior_live', 'rec_behavior_live_clean', 'rec_conversion_request'] | difference(result.topics) | length == 0"
+
+- name: Check for a pre-existing group before first creation
+  ansible.builtin.command:
+    argv: ["{{ kafka_home }}/bin/kafka-consumer-groups.sh", --bootstrap-server, "{{ live_brokers }}", --list]
+  delegate_to: "{{ groups.kafka[0] }}"
+  changed_when: false
+  register: sink_groups
+
+- name: Create only on a fresh stream and check the current running pod
+  vars:
+    result: "{{ hostvars[groups.kafka[0]].business_topics.stdout | from_json }}"
+    fresh: "{{ result.live_streams_empty and (live_contract.stdout + '-redis-group') not in sink_groups.stdout_lines }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/consumer.py') }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else 'empty' if fresh else 'populated' }}"
+      - "{{ live_brokers }}"
+      - "{{ live_contract.stdout }}"
+    stdin: "{{ sink_manifest | to_json }}"
+    expand_argument_vars: false
+  register: sink_result
+  changed_when: sink_result.rc == 0 and (sink_result.stdout | from_json).created
+
+- name: Verify all six partitions belong to the ready pod and check lag after events
+  vars:
+    sink: "{{ sink_result.stdout | from_json }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/consumer.py') }}"
+      - group
+      - "{{ live_brokers }}"
+      - "{{ sink.group }}"
+      - "{{ sink.ip }}"
+      - "{{ kafka_home }}/bin/kafka-consumer-groups.sh"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else 'startup' }}"
+    expand_argument_vars: false
+  register: sink_health
+  delegate_to: "{{ groups.kafka[0] }}"
+  changed_when: false
+  retries: 5
+  delay: 4
+  until: sink_health.rc == 0
+
+- name: Show startup and optional post-event evidence
+  ansible.builtin.debug:
+    msg: "{{ (sink_result.stdout | from_json) | combine(sink_health.stdout | from_json) }}"

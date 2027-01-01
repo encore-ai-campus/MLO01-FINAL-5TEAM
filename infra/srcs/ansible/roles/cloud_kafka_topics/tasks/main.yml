@@ -1,0 +1,50 @@
+---
+- name: Require the full cloud inventory and a distinct KRaft cluster
+  vars:
+    onprem: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children.kafka }}"
+  ansible.builtin.assert:
+    that:
+      - not ansible_limit | default('')
+      - not groups.get('onprem') and not groups.get('hybrid') and not groups.get('training')
+      - inventory_hostname in groups.cloud and expected_hostname == inventory_hostname
+      - ansible_user == 'ubuntu' and ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+      - ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z')
+      - ansible_host.split('.') | map('int') | max <= 255
+      - ansible_host not in (onprem.hosts.values() | map(attribute='ansible_host') | list)
+      - kafka_cluster_id is match('^[A-Za-z0-9_-]{22}\Z') and kafka_cluster_id != onprem.vars.kafka_cluster_id
+      - groups.kafka | map('extract', hostvars, 'kafka_cluster_id') | unique | length == 1
+      - groups.kafka | map('extract', hostvars, 'kafka_node_id') | sort == [1, 2, 3]
+      - cloud_kafka_replay_run_id is not defined or
+        (cloud_kafka_replay_run_id is string and cloud_kafka_replay_run_id is match('^[a-z0-9]+(-[a-z0-9]+)*\Z')
+         and cloud_kafka_replay_run_id | length <= 233)
+    fail_msg: Supply only the complete Terraform cloud inventory and an optional replay run ID.
+  tags: always
+
+- name: Check the cluster and reconcile only missing business topics
+  run_once: true
+  vars:
+    brokers: "{{ dict((groups.kafka | map('extract', hostvars, 'kafka_node_id') | map('string')) | zip(groups.kafka | map('extract', hostvars, 'ansible_host'))) }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/topics.py') }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags or cloud_topics_verify_only | default(false) else 'preflight' if ansible_check_mode or 'preflight' in ansible_run_tags else 'apply' }}"
+      - "{{ kafka_home }}/bin"
+      - "{{ kafka_cluster_id }}"
+      - "{{ brokers | to_json }}"
+      - "{{ cloud_kafka_replay_run_id | default('') }}"
+      - "{{ cloud_live_run | default('') }}"
+    expand_argument_vars: false
+  register: business_topics
+  check_mode: false
+  changed_when: business_topics.rc == 0 and (business_topics.stdout | from_json).created | length > 0
+  tags: [preflight, verify]
+
+- name: Show the selected topics and any missing or newly created names
+  ansible.builtin.debug:
+    msg: "{{ business_topics.stdout | from_json }}"
+  run_once: true
+  tags: [preflight, verify]

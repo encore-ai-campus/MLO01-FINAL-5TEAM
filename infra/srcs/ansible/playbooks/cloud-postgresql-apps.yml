@@ -1,0 +1,11 @@
+---
+# Run after cloud.yml. The VM bootstrap and the hybrid link never import this play.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Prepare application databases on the private cloud Patroni cluster
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  roles:
+    - cloud_postgresql_apps

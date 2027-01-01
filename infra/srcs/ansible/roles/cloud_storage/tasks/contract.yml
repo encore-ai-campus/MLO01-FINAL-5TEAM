@@ -1,0 +1,39 @@
+---
+- name: Require the standalone cloud play, full Terraform inventory and default namespace
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract', 'preflight', 'verify']
+      - groups.controlplane == ['control-plane'] and inventory_hostname in groups.cloud
+      - groups.workers | sort == ['k8s-01', 'k8s-02', 'k8s-03', 'k8s-04']
+      - groups.haproxy | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+      - cloud_namespace | default('default') == 'default'
+      - cloud_storage_plan is not defined
+    fail_msg: Use the complete Terraform cloud inventory and a single supported operation.
+
+- name: Exclude VM addresses and require cloud Kubernetes node identities
+  vars:
+    node: "{{ hostvars[item] }}"
+    vm: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../inventories/onprem/hosts.yml') | from_yaml).all.children.onprem.children }}"
+    vm_ips: "{{ vm.values() | selectattr('hosts','defined') | map(attribute='hosts') | map('dict2items') | flatten | map(attribute='value.ansible_host', default='') | list }}"
+  ansible.builtin.assert:
+    that:
+      - node.expected_hostname == item and node.k8s_node_name == item
+      - node.ansible_user == 'ubuntu' and node.ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+      - node.ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+      - node.ansible_host not in vm_ips
+  loop: "{{ groups.controlplane + groups.workers }}"
+
+- name: Derive export clients and prebound PV and PVC pairs locally
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, "{{ role_path }}/files/storage.py", plan]
+    stdin: "{{ dict(groups.workers | zip(groups.workers | map('extract', hostvars, 'ansible_host'))) | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  register: cloud_storage_render
+  changed_when: false
+
+- name: Keep the validated plan on the control plane
+  ansible.builtin.set_fact:
+    cloud_storage_plan: "{{ cloud_storage_render.stdout | from_json }}"

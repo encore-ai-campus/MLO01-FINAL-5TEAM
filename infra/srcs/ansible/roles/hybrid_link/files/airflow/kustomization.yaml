@@ -1,0 +1,50 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# render.py stages the approved GitOps app in base/ without editing its release inputs.
+resources:
+  - base
+configMapGenerator:
+  - name: airflow-managed-dags
+    behavior: merge
+    options:
+      disableNameSuffixHash: true
+    files:
+      - dags/common_model_retraining.py
+      - dags/replay_automation.py
+  - name: airflow-hybrid
+    options:
+      disableNameSuffixHash: true
+    files:
+      - hybrid_dispatch.py=dispatch.py
+      - hybrid_inputs.py=inputs.py
+      - hybrid_transfer.py=transfer.py
+  - name: airflow-hybrid-policy
+    files:
+      - airflow_local_settings.py
+
+# API-triggered and scheduled runs both create task instances. The config hash triggers rollout.
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: airflow
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: hybrid-policy
+                configMap:
+                  name: airflow-hybrid-policy
+            containers:
+              - name: api
+                volumeMounts:
+                  - &policy
+                    name: hybrid-policy
+                    mountPath: /home/ubuntu/airflow/config/airflow_local_settings.py
+                    subPath: airflow_local_settings.py
+                    readOnly: true
+              - name: scheduler
+                volumeMounts:
+                  - *policy

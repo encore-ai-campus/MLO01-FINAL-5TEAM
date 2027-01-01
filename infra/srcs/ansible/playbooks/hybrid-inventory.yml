@@ -1,0 +1,20 @@
+---
+- name: Validate the isolated hybrid inventory before connecting
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require one Terraform training host and its SSH jump
+      ansible.builtin.assert:
+        that:
+          - groups.all == ['training']
+          - groups.get('hybrid', []) == groups.all
+          - groups.get('training', []) == groups.all
+          - not groups.get('cloud') and not groups.get('onprem')
+          - inventory_hostname == expected_hostname
+          - ansible_user == 'ubuntu'
+          - ansible_host is match('^[0-9.]+$')
+          - ansible_ssh_common_args is match('^-o ProxyJump=ubuntu@[0-9.]+$')
+          - expected_vcpus | int > 0 and expected_memory_gib | float > 0
+        fail_msg: Supply only the current hybrid hosts.generated.json created with the bastion.
+      tags: always

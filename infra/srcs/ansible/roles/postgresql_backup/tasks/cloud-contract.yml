@@ -1,0 +1,28 @@
+---
+- name: Require the validated native cloud and EC2 instance role only
+  ansible.builtin.assert:
+    that:
+      - cloud_pg_validated | default(false) and inventory_hostname in groups.get('cloud', [])
+      - inventory_hostname in groups.postgresql and groups.postgresql | length == 3
+      - not ansible_check_mode
+      - postgresql_backup_enabled | default(false) | bool
+      - backup_s3_endpoint is undefined and backup_s3_bucket is undefined and backup_s3_region is undefined
+      - backup_s3_access_key is undefined and backup_s3_secret_key is undefined and backup_s3_ca_file is undefined
+      - backup_s3_allow_http is undefined and backup_repo_cipher_pass is undefined
+      - backup_rustfs_host is undefined and backup_package_version is undefined
+      - backup_retention_full | default(2) | int == 2
+    fail_msg: Use only the Terraform native cloud inventory and EC2 IAM role. Remove VM backup variables.
+
+- name: Require the same dedicated Terraform backup repository on every potential primary
+  ansible.builtin.assert:
+    that:
+      - cloud_pgbackrest_bucket is defined and cloud_pgbackrest_bucket is string
+      - cloud_pgbackrest_bucket is match('^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z')
+      - cloud_pgbackrest_bucket != 'team5-shop-cloud'
+      - cloud_pgbackrest_region is defined and cloud_pgbackrest_region == 'ap-northeast-2'
+      - >-
+        groups.postgresql | map('extract', hostvars) | map(attribute='cloud_pgbackrest_bucket', default='')
+        | unique(case_sensitive=true) | list == [cloud_pgbackrest_bucket]
+    fail_msg: >-
+      Use a fresh #430 inventory with one dedicated cloud_pgbackrest_bucket and
+      cloud_pgbackrest_region=ap-northeast-2 for all three PostgreSQL hosts.

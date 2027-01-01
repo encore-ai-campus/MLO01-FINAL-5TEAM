@@ -1,0 +1,30 @@
+---
+- name: Require topic verification for this exact live run
+  vars:
+    broker_result: "{{ hostvars[groups.kafka[0]].business_topics.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - not ansible_skip_tags and not ansible_check_mode
+      - live_contract.stdout == broker_result.live_id
+      - broker_result.live_empty is boolean and not broker_result.missing
+      - "'live-judge-' + live_contract.stdout in broker_result.topics"
+
+- name: Start once on an empty cluster or verify the existing worker without changing it
+  vars:
+    broker_result: "{{ hostvars[groups.kafka[0]].business_topics.stdout | from_json }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/live.py') }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else ('empty' if broker_result.live_empty else 'populated') }}"
+      - "{{ live_brokers }}"
+    stdin: "{{ live_manifest | to_json }}"
+    expand_argument_vars: false
+  register: live_result
+  changed_when: live_result.rc == 0 and (live_result.stdout | from_json).created
+
+- name: Show the checked run and log evidence
+  ansible.builtin.debug:
+    msg: "{{ live_result.stdout | from_json }}"

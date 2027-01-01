@@ -1,0 +1,28 @@
+---
+- name: Require the dedicated EBS CSI role and an explicit supported operation
+  ansible.builtin.assert:
+    that:
+      - (cloud_identity_output.stdout | from_json).csi is not none
+      - ansible_run_tags[0] in ['all', 'contract', 'preflight', 'verify']
+      - cloud_ebs_chart is not defined or cloud_ebs_chart is abs
+      - "'contract' not in ansible_run_tags or cloud_ebs_chart is defined"
+    fail_msg: Select ebs-csi-controller in #430. Offline contract checks also require the local chart archive.
+
+- name: Render the pinned driver and strategically merge the validated IAM patch before installation
+  vars:
+    defaults: "{{ lookup('ansible.builtin.file', role_path + '/../kubernetes/defaults/main.yml') | from_yaml }}"
+    params:
+      csi: "{{ (cloud_identity_output.stdout | from_json).csi }}"
+      chart: "{{ cloud_ebs_chart | default('') }}"
+      directory: "{{ cloud_identity_dir }}"
+      offline: "{{ 'contract' in ansible_run_tags }}"
+      workers: "{{ groups.workers }}"
+      version: "{{ k8s_version | default(defaults.k8s_version) }}"
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, "{{ role_path }}/files/ebs_render.py"]
+    stdin: "{{ params | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  register: cloud_ebs_render
+  changed_when: false

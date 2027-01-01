@@ -1,0 +1,29 @@
+---
+- name: Check each kubelet can read its own Ready node at the expected address
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig=/etc/kubernetes/kubelet.conf, --request-timeout=20s, get, node, "{{ item }}", -o, json]
+  delegate_to: "{{ item }}"
+  loop: "{{ groups.controlplane + groups.workers }}"
+  register: cloud_oidc_node
+  vars:
+    node: "{{ cloud_oidc_node.stdout | from_json }}"
+  failed_when: >-
+    cloud_oidc_node.rc != 0 or node.metadata.name != item or
+    hostvars[item].ansible_host not in (node.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address') | list) or
+    (node.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | list) != ['True']
+  changed_when: false
+
+- name: Match live discovery and signer and check API and STS token audiences on the control plane
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/issuer.py') }}"
+      - probe
+      - "{{ ansible_host }}:6443"
+    stdin: "{{ cloud_oidc | to_json }}"
+    expand_argument_vars: false
+  register: cloud_oidc_probe
+  changed_when: false
+  no_log: true

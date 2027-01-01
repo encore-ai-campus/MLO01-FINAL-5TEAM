@@ -1,0 +1,51 @@
+---
+- name: Confirm EC2 identity and IMDSv2 on each worker without reading IAM credentials
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/ec2_metadata.py') }}"
+    stdin: >-
+      {{ {'name': item, 'address': hostvars[item].ansible_host,
+          'account': cloud_oidc.account_id, 'region': cloud_oidc.region} | to_json }}
+    expand_argument_vars: false
+  loop: "{{ groups.workers }}"
+  delegate_to: "{{ item }}"
+  become: false
+  register: cloud_ebs_metadata
+  changed_when: false
+  no_log: true
+
+- name: Check ownership and reconcile the driver before verifying rollout and worker registrations
+  vars:
+    workers: "{{ cloud_ebs_metadata.results | map(attribute='stdout') | map('from_json') | list }}"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/ebs_cluster.py') }}"
+      - "{{ 'apply' if ansible_run_tags[0] == 'all' else ansible_run_tags[0] }}"
+    stdin: "{{ {'hosts': workers, 'stack': cloud_ebs_render.stdout | from_json} | to_json }}"
+    expand_argument_vars: false
+  register: cloud_ebs_result
+  changed_when: cloud_ebs_result.stdout == 'changed'
+
+- name: Report whether the driver requires installation or reconciliation
+  when: "'preflight' in ansible_run_tags"
+  ansible.builtin.debug:
+    msg: "Driver preflight status {{ cloud_ebs_result.stdout }}"
+
+- name: Verify controller ServiceAccount and regional STS exchange
+  when: "'preflight' not in ansible_run_tags"
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/../cloud_identity/files/cluster.py') }}"
+      - verify-csi
+    stdin: "{{ cloud_identity_output.stdout }}"
+    expand_argument_vars: false
+  changed_when: false

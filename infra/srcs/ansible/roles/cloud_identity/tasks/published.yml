@@ -1,0 +1,15 @@
+---
+- name: Require CloudFront to serve the current Kubernetes signing key before using IAM
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -B
+      - -E
+      - -s
+      - "{{ role_path }}/../cloud_oidc/files/publication.py"
+      - verify
+    stdin: "{{ {'ctx': cloud_oidc, 'docs': cloud_oidc_probe.stdout | from_json} | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  changed_when: false

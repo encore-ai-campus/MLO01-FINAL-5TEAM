@@ -1,0 +1,136 @@
+---
+- name: Require an isolated AWS inventory and an inventory-derived listener
+  ansible.builtin.assert:
+    that:
+      - aws_node_exporter_endpoint is undefined and aws_node_exporter_config is undefined
+      - not groups.get('onprem')
+      - >-
+        (inventory_hostname in groups.get('hybrid', []) and not groups.get('cloud')) or
+        (inventory_hostname in groups.get('cloud', []) and not groups.get('hybrid'))
+      - >-
+        not groups.get('cloud') or
+        (ansible_host is string and
+         ansible_host is match('^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])') and
+         ansible_host is match('^((0|[1-9][0-9]{0,2})[.]){3}(0|[1-9][0-9]{0,2})\Z') and
+         ansible_host.split('.') | map('int') | max <= 255)
+    fail_msg: Use a dedicated hybrid or private cloud inventory without exporter address overrides.
+
+- name: Check ownership of the AWS node exporter configuration
+  ansible.builtin.stat:
+    path: /etc/systemd/system/prometheus-node-exporter.service.d/90-aws-node-exporter.conf
+    checksum_algorithm: sha256
+  register: aws_node_exporter_dropin
+
+- name: Manage the AWS node exporter on the selected host interface
+  when: (aws_node_exporter_enabled | default(false) | bool) or aws_node_exporter_dropin.stat.exists
+  vars:
+    aws_node_exporter_endpoint: "{{ ansible_host if inventory_hostname in groups.get('cloud', []) else '127.0.0.1' }}:9100"
+    aws_node_exporter_config: |
+      # Managed by Ansible role aws_node_exporter
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/prometheus-node-exporter --web.listen-address={{ aws_node_exporter_endpoint }} --collector.disable-defaults --collector.cpu --collector.meminfo --collector.filesystem
+  block:
+    - name: Read the current exporter unit without changing it
+      ansible.builtin.systemd_service:
+        name: prometheus-node-exporter.service
+      register: aws_node_exporter_unit
+
+    - name: Refuse to take over a pre-existing or modified exporter
+      ansible.builtin.assert:
+        that:
+          - >-
+            not aws_node_exporter_dropin.stat.exists or
+            aws_node_exporter_dropin.stat.checksum | default('') == aws_node_exporter_config | hash('sha256')
+          - >-
+            aws_node_exporter_unit.status.LoadState == 'not-found' or
+            (aws_node_exporter_dropin.stat.exists and
+             aws_node_exporter_unit.status.FragmentPath | default('') in
+             ['/lib/systemd/system/prometheus-node-exporter.service', '/usr/lib/systemd/system/prometheus-node-exporter.service'])
+        fail_msg: The existing node exporter is not managed by this role or its configuration has changed.
+
+    - name: Stop only the managed exporter and retain its listener restriction
+      ansible.builtin.systemd_service:
+        name: prometheus-node-exporter.service
+        enabled: false
+        state: stopped
+      when:
+        - not (aws_node_exporter_enabled | default(false) | bool)
+        - aws_node_exporter_unit.status.LoadState != 'not-found'
+
+    - name: Enable host metrics
+      when: aws_node_exporter_enabled | default(false) | bool
+      block:
+        - name: Refuse an unmanaged installation even if its unit is not loaded
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /usr/bin/prometheus-node-exporter
+            - /etc/default/prometheus-node-exporter
+            - /etc/systemd/system/prometheus-node-exporter.service.d
+          register: aws_node_exporter_unmanaged
+          failed_when: aws_node_exporter_unmanaged.stat.exists
+          when: not aws_node_exporter_dropin.stat.exists
+
+        - name: Reject any other listener on TCP port 9100
+          ansible.builtin.command:
+            argv: [ss, -H, -ltnp, 'sport = :9100']
+          changed_when: false
+          check_mode: false
+          register: aws_node_exporter_socket
+          failed_when: >-
+            aws_node_exporter_socket.rc != 0 or
+            (aws_node_exporter_socket.stdout != '' and
+             (aws_node_exporter_socket.stdout_lines | length != 1 or
+              aws_node_exporter_endpoint not in aws_node_exporter_socket.stdout.split() or
+              'pid=' ~ aws_node_exporter_unit.status.MainPID ~ ',' not in aws_node_exporter_socket.stdout))
+
+        # Install the restriction before apt so even an interrupted run is safe on reboot.
+        - name: Prepare the exporter unit override directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/prometheus-node-exporter.service.d
+            state: directory
+            mode: "0755"
+
+        - name: Restrict the exporter to the selected interface and dashboard collectors
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/prometheus-node-exporter.service.d/90-aws-node-exporter.conf
+            content: "{{ aws_node_exporter_config }}"
+            mode: "0644"
+          register: aws_node_exporter_override
+
+        - name: Install the Ubuntu exporter without starting its default listener
+          ansible.builtin.apt:
+            name: prometheus-node-exporter
+            state: present
+            install_recommends: false
+            # The apt module writes policy-rc.d even during a dry run.
+            policy_rc_d: "{{ omit if ansible_check_mode else 101 }}"
+            cache_valid_time: 3600
+          register: aws_node_exporter_package
+
+        - name: Start the managed exporter with the listener override
+          ansible.builtin.systemd_service:
+            name: prometheus-node-exporter.service
+            daemon_reload: "{{ aws_node_exporter_override.changed or aws_node_exporter_package.changed }}"
+            enabled: true
+            state: started
+          when: not ansible_check_mode
+
+        - name: Verify CPU, memory and root filesystem metrics
+          ansible.builtin.uri:
+            url: "http://{{ aws_node_exporter_endpoint }}/metrics"
+            use_proxy: false
+            use_netrc: false
+            follow_redirects: none
+            return_content: true
+          register: aws_node_exporter_metrics
+          until:
+            - aws_node_exporter_metrics.status == 200
+            - "'node_cpu_seconds_total{' in aws_node_exporter_metrics.content"
+            - "'node_memory_MemTotal_bytes ' in aws_node_exporter_metrics.content"
+            - >-
+              aws_node_exporter_metrics.content is search('node_filesystem_size_bytes[{][^}]*mountpoint="/"')
+          retries: 5
+          delay: 2
+          when: not ansible_check_mode

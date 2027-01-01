@@ -1,0 +1,21 @@
+---
+- name: Check object storage and MLflow through the tunnel without credentials
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ item }}"
+    status_code: 200
+    use_proxy: false
+    use_netrc: false
+    follow_redirects: none
+    timeout: 5
+  loop:
+    - '9000/health/ready'
+    - '5000/health'
+  register: hybrid_health
+  until: hybrid_health.status | default(0) == 200
+  retries: 5
+  delay: 4
+
+- name: Verify a PostgreSQL response via the HAProxy write path
+  ansible.builtin.command:
+    argv: [pg_isready, -h, 127.0.0.1, -p, '5500', -t, '5']
+  changed_when: false

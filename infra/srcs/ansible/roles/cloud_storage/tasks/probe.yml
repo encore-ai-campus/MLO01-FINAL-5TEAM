@@ -1,0 +1,64 @@
+---
+- name: Check the active exports, root filesystem and application permissions
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/nfs_host.py') }}", verify]
+    stdin: "{{ cloud_storage_plan | to_json }}"
+    expand_argument_vars: false
+  delegate_to: k8s-01
+  changed_when: false
+
+- name: Check NFSv4 reachability from each worker before attempting any mount
+  ansible.builtin.wait_for:
+    host: "{{ cloud_storage_plan.server }}"
+    port: 2049
+    timeout: 15
+    connect_timeout: 3
+  delegate_to: "{{ item }}"
+  loop: "{{ groups.workers | sort }}"
+
+- name: Test shared reads and writes with temporary files before releasing the storage
+  block:
+    - name: Allocate a private temporary marker on each export
+      ansible.builtin.tempfile:
+        path: "/srv/nfs/{{ item.name }}"
+        prefix: .team5-storage-
+        state: file
+      delegate_to: k8s-01
+      loop: "{{ cloud_storage_plan.shares }}"
+      register: cloud_storage_markers
+      changed_when: false
+
+    - name: Give only the application identity access to its marker
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: "{{ item.item.uid | string }}"
+        group: "{{ item.item.gid | string }}"
+        mode: '0600'
+      delegate_to: k8s-01
+      loop: "{{ cloud_storage_markers.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      changed_when: false
+
+    - name: Mount both shares and verify the previous worker's write as each application UID
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/nfs_probe.py') }}"]
+        stdin: >-
+          {{ {'server': cloud_storage_plan.server, 'shares': cloud_storage_plan.shares,
+              'markers': cloud_storage_markers.results | map(attribute='path') | list,
+              'index': worker_index} | to_json }}
+        expand_argument_vars: false
+      delegate_to: "{{ item }}"
+      loop: "{{ groups.workers | sort }}"
+      loop_control:
+        index_var: worker_index
+      changed_when: false
+  always:
+    - name: Unlink only the markers allocated by this check
+      ansible.builtin.command:
+        argv: [unlink, --, "{{ item.path }}"]
+      delegate_to: k8s-01
+      loop: "{{ (cloud_storage_markers.results | default([])) | selectattr('path', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      changed_when: false

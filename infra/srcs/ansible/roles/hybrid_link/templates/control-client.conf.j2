@@ -1,0 +1,18 @@
+Host hybrid-control
+    HostName {{ hostvars['hybrid_vm_peer'].ansible_host }}
+    HostKeyAlias hybrid-control
+    User hybrid-control
+    IdentityFile id_ed25519
+    IdentitiesOnly yes
+    IdentityAgent none
+    BatchMode yes
+    RequestTTY no
+    ClearAllForwardings yes
+    HostKeyAlgorithms ssh-ed25519
+    StrictHostKeyChecking yes
+    UserKnownHostsFile known_hosts
+    GlobalKnownHostsFile /dev/null
+    UpdateHostKeys no
+    ConnectTimeout 8
+    ServerAliveInterval 10
+    ServerAliveCountMax 2

@@ -1,0 +1,14 @@
+---
+- ansible.builtin.import_playbook: cloud-kafka-topics.yml
+  vars:
+    cloud_live_required: true
+
+- name: Start the Kafka-only judge after the registry secret and topics are ready
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  roles:
+    - role: cloud_live_decision
+      tags: [verify]
+      when: not ansible_check_mode

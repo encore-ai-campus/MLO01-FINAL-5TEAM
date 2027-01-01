@@ -1,0 +1,4 @@
+---
+aws_prom_kubectl: kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system
+aws_prom_api: /api/v1/namespaces/kube-system/services/http:prometheus:9090/proxy/api/v1
+aws_prom_exec: "{{ aws_prom_kubectl }} exec deploy/prometheus -c prometheus --"

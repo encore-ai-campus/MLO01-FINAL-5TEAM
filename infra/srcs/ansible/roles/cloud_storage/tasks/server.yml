@@ -1,0 +1,56 @@
+---
+- name: Install the NFS mount helper on every worker and the kernel server on k8s-01
+  ansible.builtin.apt:
+    name: "{{ ['nfs-common', 'nfs-kernel-server'] if item == 'k8s-01' else ['nfs-common'] }}"
+    state: present
+    cache_valid_time: 3600
+  delegate_to: "{{ item }}"
+  loop: "{{ groups.workers | sort }}"
+
+- name: Prepare the two shares on the existing k8s-01 root filesystem
+  delegate_to: k8s-01
+  block:
+    - name: Create missing directories only, without changing existing application data
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.uid | string }}"
+        group: "{{ item.gid | string }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ cloud_storage_paths.stdout | from_json }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Ensure the export include directory exists
+      ansible.builtin.file:
+        path: /etc/exports.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Export only the application paths to the four private worker addresses
+      ansible.builtin.copy:
+        content: "{{ cloud_storage_plan.exports }}"
+        dest: /etc/exports.d/team5-cloud-storage.exports
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Start NFS and enable it after reboot
+      ansible.builtin.systemd_service:
+        name: nfs-server
+        state: started
+        enabled: true
+
+    - name: Detect missing exports even after an interrupted first installation
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/nfs_host.py') }}", needs-reload]
+        stdin: "{{ cloud_storage_plan | to_json }}"
+        expand_argument_vars: false
+      register: cloud_storage_reload
+      changed_when: false
+
+    - name: Reload exports only when managed entries are missing
+      ansible.builtin.command: exportfs -ra
+      when: cloud_storage_reload.stdout | bool

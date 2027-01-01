@@ -1,0 +1,21 @@
+# Managed by Ansible hybrid_link
+[Unit]
+Description=Prometheus discovery for the VM-initiated training tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/hybrid-training-metrics.py {{ ansible_host }} {{ hybrid_prometheus_sources | join(' ') }}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1 {{ hybrid_prometheus_sources | join(' ') }}
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+{% if cloud_pg_validated | default(false) %}
+# Recheck the role only after a pending cloud switchover has finished.
+exec 9>/run/postgresql/team5-role.lock
+flock -w 180 9
+{% endif %}
 primary=$({{ postgresql_bin_dir | quote }}/psql -XAtw -h /var/run/postgresql -p {{ postgresql_port | int }} -d postgres -c 'SELECT NOT pg_is_in_recovery()')
 case "$primary" in
     f) exit 0 ;;

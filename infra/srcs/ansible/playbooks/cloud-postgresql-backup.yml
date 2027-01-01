@@ -1,0 +1,19 @@
+---
+# Run after cloud.yml. The existing Patroni rollout applies archive_mode in sequence.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Check the native cloud backup contract before any SSH connection
+  hosts: postgresql
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    postgresql_backup_enabled: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: cloud-contract
+      tags: always
+
+- ansible.builtin.import_playbook: postgresql/onprem.yml
+  vars:
+    postgresql_backup_enabled: true

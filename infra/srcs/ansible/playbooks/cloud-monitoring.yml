@@ -1,0 +1,51 @@
+---
+# Separate entry point. Neither the on-premises bootstrap nor hybrid-link imports it.
+- ansible.builtin.import_playbook: cloud-inventory.yml
+
+- name: Check the native cloud deployment before changing any EC2 host
+  hosts: controlplane
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_monitoring
+        tasks_from: render
+      tags: always
+
+    - ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: verify
+      become: true
+      tags: [preflight, verify]
+
+    - ansible.builtin.import_role:
+        name: cloud_monitoring
+        tasks_from: preflight
+      become: true
+      tags: [preflight, verify]
+
+- name: Collect host metrics once per private EC2 including the shared Redis host
+  hosts: cloud
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: aws_node_exporter
+      vars:
+        aws_node_exporter_enabled: true
+
+- name: Install and verify the native cloud monitoring stack
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_monitoring
+        tasks_from: deploy
+
+    - ansible.builtin.import_role:
+        name: cloud_monitoring
+        tasks_from: verify
+      tags: verify

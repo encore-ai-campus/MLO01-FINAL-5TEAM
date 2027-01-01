@@ -1,0 +1,14 @@
+# BEGIN Ansible aws-vm
+- job_name: aws-vm
+{% if aws_monitoring_sd_url is defined %}
+  http_sd_configs:
+    - url: {{ aws_monitoring_sd_url | to_json }}
+      refresh_interval: 15s
+{% else %}
+  static_configs: {{ aws_monitoring_targets | to_json }}
+{% endif %}
+  metric_relabel_configs:
+    - source_labels: [__name__]
+      regex: 'node_cpu_seconds_total|node_memory_Mem(Total|Available)_bytes|node_filesystem_(size|avail|free)_bytes'
+      action: keep
+# END Ansible aws-vm

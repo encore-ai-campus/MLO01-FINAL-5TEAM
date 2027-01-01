@@ -1,0 +1,26 @@
+---
+- name: Read package state, local SQL, timer and matching backup metadata
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ lookup('ansible.builtin.file', role_path + '/files/vm_probe.py') }}"]
+    stdin: "{{ vm_backup_request | to_json }}"
+    expand_argument_vars: false
+  register: vm_backup_read
+  check_mode: false
+  changed_when: false
+
+- name: Retain the non-secret VM backup summary
+  ansible.builtin.set_fact:
+    vm_backup_state: "{{ vm_backup_read.stdout | from_json }}"
+
+- name: Require a common system identifier, one primary and one repository
+  vars:
+    states: "{{ groups.postgresql | map('extract', hostvars, 'vm_backup_state') | list }}"
+  ansible.builtin.assert:
+    that:
+      - states | map(attribute='system_id') | unique | length == 1
+      - states | selectattr('primary') | list | length == 1
+      - states | selectattr('configured') | map(attribute='repository') | unique | length <= 1
+
+- name: Report current state including an uninitialized repository or missing baseline
+  ansible.builtin.debug:
+    var: vm_backup_state

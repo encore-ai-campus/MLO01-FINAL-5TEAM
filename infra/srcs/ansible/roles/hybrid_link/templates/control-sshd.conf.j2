@@ -1,0 +1,13 @@
+Match User hybrid-control
+    AuthenticationMethods publickey
+    AuthorizedKeysFile /etc/ssh/hybrid-control.pub
+    PermitTTY no
+    PermitTunnel no
+    PermitUserRC no
+    DisableForwarding yes
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    X11Forwarding no
+    MaxSessions 1
+    ForceCommand /usr/bin/python3 -I /usr/local/lib/team5-hybrid-control.py

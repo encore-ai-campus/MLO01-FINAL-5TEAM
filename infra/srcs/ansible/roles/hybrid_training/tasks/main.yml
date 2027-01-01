@@ -1,0 +1,99 @@
+---
+- name: Require a dedicated Ubuntu training host and paired optional Docker credentials
+  ansible.builtin.assert:
+    that:
+      - "'training' in group_names and 'hybrid' in group_names"
+      - ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] == '24.04'
+      - >-
+        (hybrid_docker_user is not defined and hybrid_docker_token is not defined) or
+        (hybrid_docker_user | default('') | trim | length > 0 and
+         hybrid_docker_token | default('') | trim | length > 0)
+    fail_msg: Check the Ubuntu 24.04 hybrid training inventory and supply both Docker credentials or neither.
+
+- name: Install Ubuntu Docker Engine on the training host
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+    cache_valid_time: 3600
+    fail_on_autoremove: true
+
+- name: Check if the engine package supplied the Docker CLI
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+  register: hybrid_docker_cli
+
+- name: Install the separate Ubuntu Docker CLI if needed
+  ansible.builtin.apt:
+    name: docker-cli
+    state: present
+    fail_on_autoremove: true
+  when: not hybrid_docker_cli.stat.exists
+
+- name: Start Docker and enable it across training host restarts
+  ansible.builtin.systemd_service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Check for the exact pinned worker image in the local cache
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, "{{ '{{.Id}}' }}", "{{ hybrid_train_image }}"]
+  register: hybrid_image_cache
+  changed_when: false
+  failed_when: hybrid_image_cache.rc != 0 and 'No such image' not in hybrid_image_cache.stderr
+
+- name: Pull a missing worker image using existing host credentials
+  ansible.builtin.command:
+    argv: [docker, pull, "{{ hybrid_train_image }}"]
+  when: hybrid_image_cache.rc != 0 and hybrid_docker_user is not defined
+
+- name: Pull a missing worker image using short-lived Docker Hub configuration
+  when: hybrid_image_cache.rc != 0 and hybrid_docker_user is defined
+  block:
+    - name: Allocate a private Docker configuration directory in runtime storage
+      ansible.builtin.tempfile:
+        state: directory
+        path: /run
+        prefix: hybrid-docker-
+      register: hybrid_docker_tmp
+
+    - name: Supply Docker Hub credentials only for this pull
+      ansible.builtin.copy:
+        dest: "{{ hybrid_docker_tmp.path }}/config.json"
+        mode: '0600'
+        content: >-
+          {"auths":{"https://index.docker.io/v1/":{"auth":"{{ (hybrid_docker_user ~ ':' ~ hybrid_docker_token) | b64encode }}"}}}
+      no_log: true
+      diff: false
+
+    - name: Pull the pinned image with the private configuration
+      ansible.builtin.command:
+        argv: [docker, --config, "{{ hybrid_docker_tmp.path }}", pull, "{{ hybrid_train_image }}"]
+      no_log: true
+  always:
+    - name: Remove the temporary Docker configuration even if the pull failed
+      ansible.builtin.file:
+        path: "{{ hybrid_docker_tmp.path }}"
+        state: absent
+      when: hybrid_docker_tmp.path is defined
+
+- name: Check both model workers offline without starting Airflow or training
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --pull
+      - never
+      - --network
+      - none
+      - --entrypoint
+      - python3
+      - "{{ hybrid_train_image }}"
+      - -B
+      - -c
+      - >-
+        import pyarrow, sklearn, boto3, mlflow, lightgbm;
+        from ml.retraining import conversion_worker, recommendation_worker;
+        from mlops import replay_training, replay_clock
+  changed_when: false

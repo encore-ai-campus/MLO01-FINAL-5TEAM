@@ -1,0 +1,70 @@
+---
+- name: Check existing Patroni settings before any VM change
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/config"
+    use_proxy: false
+  register: vm_dcs
+  changed_when: false
+
+- name: Refuse a competing archive destination or unrelated restart
+  vars:
+    settings: "{{ vm_dcs.json.postgresql.parameters }}"
+    current: "{{ patroni_cluster_status.json.members | selectattr('name', 'equalto', inventory_hostname) | first }}"
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - settings.archive_mode | default('off') in ['off', 'on']
+      - settings.archive_library | default('') == ''
+      - settings.archive_command | default('') in ['', vm_backup_request.archive_command]
+      - not (current.pending_restart | default(false)) or vm_backup_state.mode == 'off'
+      - (current.role == 'leader') == vm_backup_state.primary
+
+- ansible.builtin.import_tasks: main.yml
+- ansible.builtin.import_tasks: vm-inspect.yml
+
+- name: Recheck the primary before initializing or changing the cluster
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/primary"
+    use_proxy: false
+    status_code: "{{ 200 if vm_backup_state.primary else 503 }}"
+  changed_when: false
+
+- name: Initialize only a verified empty repository on the current primary
+  ansible.builtin.command:
+    argv: [runuser, -u, postgres, --, /usr/bin/pgbackrest, --config=/etc/pgbackrest/team5.conf, --stanza=team5, stanza-create]
+  when: vm_backup_state.primary and vm_backup_state.repository == 'empty'
+
+- ansible.builtin.import_tasks: vm-inspect.yml
+
+- name: Require readable stanza metadata before enabling WAL archiving
+  ansible.builtin.assert:
+    that: vm_backup_state.repository in ['initialized', 'full']
+
+- name: Request only archive_mode and archive_command on the local primary
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/config"
+    method: PATCH
+    body_format: json
+    body: "{{ patroni_backup_config }}"
+    use_proxy: false
+  when:
+    - vm_backup_state.primary
+    - vm_dcs.json | combine(patroni_backup_config, recursive=true) != vm_dcs.json
+  changed_when: true
+
+- name: Wait until every member has seen the archive mode change
+  ansible.builtin.uri:
+    url: "{{ patroni_local_api }}/patroni"
+    use_proxy: false
+  register: vm_pg_pending
+  until: vm_backup_state.mode == 'on' or vm_pg_pending.json.pending_restart | default(false)
+  retries: 18
+  delay: 5
+  changed_when: false
+
+- name: Do not restart PostgreSQL for unrelated configuration changes
+  ansible.builtin.assert:
+    that:
+      - vm_pg_pending.json.database_system_identifier | string == vm_backup_state.system_id
+      - (vm_pg_pending.json.pending_restart | default(false)) == (vm_backup_state.mode == 'off')
+      - vm_pg_pending.json.pending_restart_reason | default({}) | list | difference(['archive_mode']) | length == 0

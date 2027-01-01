@@ -1,0 +1,54 @@
+---
+- name: Require the cloud bootstrap checks before kubeadm
+  ansible.builtin.assert:
+    that:
+      - cloud_oidc is defined and cloud_oidc_output is defined
+      - inventory_hostname in groups.cloud and inventory_hostname in groups.controlplane
+    fail_msg: Start native cloud installations with cloud.yml and cloud_oidc_file.
+
+- name: Refuse an existing cluster with different service account flags
+  when: k8s_existing_member
+  vars:
+    args: "{{ (k8s_running_config.stdout | from_yaml).apiServer.extraArgs | default([]) }}"
+  ansible.builtin.assert:
+    that:
+      - args | selectattr('name', 'equalto', item.name) | map(attribute='value') | list == [item.value]
+    fail_msg: Existing cloud kubeadm settings differ. Review the cluster before migration. No reset is performed.
+  loop:
+    - {name: service-account-issuer, value: "{{ cloud_oidc.issuer }}"}
+    - {name: service-account-jwks-uri, value: "{{ cloud_oidc.jwks_uri }}"}
+    - {name: api-audiences, value: "https://kubernetes.default.svc.cluster.local"}
+
+- name: Initialize a clean cloud control plane with kubeadm generated signing keys
+  when: not k8s_existing_member
+  block:
+    - name: Allocate a private ephemeral configuration
+      ansible.builtin.tempfile:
+        state: file
+        path: /run
+        prefix: team5-kubeadm-
+      register: cloud_oidc_init
+    - name: Render native cloud kubeadm settings
+      ansible.builtin.template:
+        src: kubeadm.yml.j2
+        dest: "{{ cloud_oidc_init.path }}"
+        mode: '0600'
+        validate: kubeadm config validate --config %s
+    - name: Initialize Kubernetes with the dedicated OIDC issuer
+      ansible.builtin.command:
+        argv:
+          - flock
+          - --nonblock
+          - /run/lock/team5-kubeadm.lock
+          - kubeadm
+          - init
+          - "--config={{ cloud_oidc_init.path }}"
+          - --skip-token-print
+        creates: /etc/kubernetes/admin.conf
+      no_log: true
+  always:
+    - name: Remove only this run's temporary kubeadm configuration
+      when: cloud_oidc_init.path is defined
+      ansible.builtin.file:
+        path: "{{ cloud_oidc_init.path }}"
+        state: absent

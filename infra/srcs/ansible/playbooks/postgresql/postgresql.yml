@@ -4,6 +4,14 @@
   gather_facts: false
   any_errors_fatal: true
   tasks:
+    - name: Keep VM backup activation out of ordinary provisioning
+      ansible.builtin.assert:
+        that: >-
+          not (postgresql_backup_enabled | default(false) | bool)
+          or (cloud_pg_validated | default(false) and inventory_hostname in groups.get('cloud', []))
+        fail_msg: Remove postgresql_backup_enabled from VM group variables. Run postgresql/backup.yml separately.
+      tags: always
+
     - name: 불완전한 초기화 대신 전용 검증 안내
       ansible.builtin.assert:
         that: not ansible_check_mode
@@ -64,18 +72,18 @@
     - ansible.builtin.import_role:
         name: patroni
         tasks_from: configure
-    - name: Bootstrap the first inventory member only on a fresh cluster
+    - name: Bootstrap the preferred cloud member or first VM member only on a fresh cluster
       ansible.builtin.include_role:
         name: patroni
         tasks_from: service
       when:
-        - inventory_hostname == groups.postgresql[0]
+        - inventory_hostname == (groups.redis_servers[0] if cloud_pg_validated | default(false) else groups.postgresql[0])
         - not (groups.postgresql | map('extract', hostvars, 'patroni_had_database') | select | list)
     - name: Start replicas or reconcile the existing cluster
       ansible.builtin.include_role:
         name: patroni
         tasks_from: service
-      when: inventory_hostname != groups.postgresql[0] or (groups.postgresql | map('extract', hostvars, 'patroni_had_database') | select | list | length > 0)
+      when: inventory_hostname != (groups.redis_servers[0] if cloud_pg_validated | default(false) else groups.postgresql[0]) or (groups.postgresql | map('extract', hostvars, 'patroni_had_database') | select | list | length > 0)
     - ansible.builtin.import_role:
         name: patroni
         tasks_from: record

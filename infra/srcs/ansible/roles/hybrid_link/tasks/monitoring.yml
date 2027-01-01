@@ -1,0 +1,77 @@
+---
+- name: Check that an existing relay belongs to this playbook
+  ansible.builtin.command:
+    argv: [head, -n, '1', /etc/systemd/system/hybrid-training-metrics.service]
+  register: hybrid_metrics_owner
+  changed_when: false
+  check_mode: false
+  failed_when: hybrid_metrics_owner.stdout != '# Managed by Ansible hybrid_link'
+  when: hybrid_metrics_unit.stat.exists
+
+- name: Configure monitoring on the selected worker without starting the SSH tunnel
+  when: hybrid_monitoring | bool
+  block:
+    - name: Refuse a conflicting worker port before installing the relay
+      ansible.builtin.wait_for:
+        host: "{{ item.host }}"
+        port: "{{ item.port }}"
+        state: stopped
+        timeout: 2
+      loop:
+        - {host: '127.0.0.1', port: 19100}
+        - {host: "{{ ansible_host }}", port: 19101}
+      when: not hybrid_metrics_unit.stat.exists or item.port == 19100
+
+    - name: Install the restricted discovery and scrape endpoints
+      ansible.builtin.copy:
+        src: metrics.py
+        dest: /usr/local/lib/hybrid-training-metrics.py
+        owner: root
+        group: root
+        mode: '0644'
+      register: hybrid_metrics_script
+
+    - name: Bind the relay to the private address from the worker inventory
+      ansible.builtin.template:
+        src: hybrid-training-metrics.service.j2
+        dest: /etc/systemd/system/hybrid-training-metrics.service
+        mode: '0644'
+      register: hybrid_metrics_config
+
+    - name: Keep discovery available while the training host is powered off
+      ansible.builtin.systemd_service:
+        name: hybrid-training-metrics
+        daemon_reload: "{{ hybrid_metrics_config.changed }}"
+        enabled: true
+        state: "{{ 'restarted' if hybrid_metrics_script.changed or hybrid_metrics_config.changed else 'started' }}"
+
+    - name: Confirm the private discovery listener
+      ansible.builtin.command:
+        argv: [ss, -H, -ltn, 'sport = :19101']
+      register: hybrid_metrics_listener
+      changed_when: false
+      until: (ansible_host ~ ':19101 ') in hybrid_metrics_listener.stdout
+      retries: 5
+      delay: 2
+      when: not ansible_check_mode
+
+- name: Remove only a previously managed relay on explicit opt-out
+  when: not (hybrid_monitoring | bool) and hybrid_metrics_unit.stat.exists
+  block:
+    - name: Disable discovery
+      ansible.builtin.systemd_service:
+        name: hybrid-training-metrics
+        state: stopped
+        enabled: false
+
+    - name: Remove the relay and its unit
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/hybrid-training-metrics.service
+        - /usr/local/lib/hybrid-training-metrics.py
+
+    - name: Forget the removed unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true

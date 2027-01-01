@@ -1,0 +1,40 @@
+---
+- name: Validate the cloud-only conversion worker inputs
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in groups.cloud and inventory_hostname in groups.controlplane
+      - not ansible_check_mode and not ansible_limit | default('') and not ansible_skip_tags
+      - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract', 'verify']
+      - cloud_namespace | default('default') == 'default'
+      - conversion_dir is abs and (conversion_dir + '/conversion-request-worker.yaml') is file
+    fail_msg: Provide the #430 backend-read render with conversion-request-worker.yaml.
+  tags: always
+
+- name: Check the Cloud worker against the local template and inventory before deployment
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, -B, "{{ role_path }}/files/worker.py", contract]
+    stdin: "{{ conversion_input | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  tags: always
+
+- name: Require loaded conversion models on all backend pods before starting the worker
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/worker.py') }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags else conversion_phase | default('all') }}"
+    stdin: "{{ conversion_input | to_json }}"
+    expand_argument_vars: false
+  register: conversion_result
+  changed_when: conversion_result.stdout == 'changed'
+  tags: verify
+
+- name: Report the pending application deployment on a fresh cluster
+  ansible.builtin.debug:
+    msg: Backend is absent. Run cloud-frontend.yml with this render after Backend and model publication.
+  when: conversion_result.stdout == 'deferred'

@@ -1,0 +1,32 @@
+Host hybrid-jump hybrid-ec2
+    User hybrid-tunnel
+    IdentityFile /var/lib/hybrid-tunnel/id_ed25519
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    UserKnownHostsFile /etc/ssh/hybrid-training.known_hosts
+    GlobalKnownHostsFile /dev/null
+    UpdateHostKeys no
+    ForwardAgent no
+    ConnectTimeout 10
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+    ExitOnForwardFailure yes
+
+Host hybrid-jump
+    HostName {{ hostvars['hybrid_jump'].ansible_host }}
+    HostKeyAlias hybrid-jump
+
+Host hybrid-ec2
+    HostName {{ hostvars['training'].ansible_host }}
+    HostKeyAlias hybrid-ec2
+    ProxyJump hybrid-jump
+{% if hybrid_dispatch | default(false) | bool %}
+    LocalForward 127.0.0.1:15422 127.0.0.1:22
+{% endif %}
+{% if hybrid_monitoring | default(false) | bool %}
+    LocalForward 127.0.0.1:19100 127.0.0.1:9100
+{% endif %}
+    RemoteForward 127.0.0.1:9000 {{ hybrid_rustfs_ip }}:9000
+    RemoteForward 127.0.0.1:5000 {{ hybrid_mlflow_ip }}:5000
+    RemoteForward 127.0.0.1:5500 {{ hybrid_haproxy_ip }}:5000

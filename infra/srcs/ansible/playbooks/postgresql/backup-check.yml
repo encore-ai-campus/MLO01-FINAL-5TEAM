@@ -1,0 +1,35 @@
+---
+# No package installation, configuration write, WAL switch, restart, backup or timer change.
+- name: Restrict VM backups to the complete on-premises inventory before SSH
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check inventory boundary
+      ansible.builtin.assert:
+        that:
+          - not ansible_limit | default('') and not ansible_skip_tags
+          - ansible_run_tags | length == 1 and ansible_run_tags[0] in ['all', 'contract']
+          - groups.get('onprem', []) | sort == groups.all | sort
+          - not groups.get('cloud') and not groups.get('hybrid') and not groups.get('training')
+          - groups.get('postgresql', []) | sort == ['postgresql-01', 'postgresql-02', 'postgresql-03']
+      run_once: true
+      tags: always
+
+- name: Inspect the existing VM backup installation and repository
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  strategy: linear
+  vars_files:
+    - ../../roles/postgresql/defaults/main.yml
+    - ../../roles/patroni/defaults/main.yml
+  tasks:
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: vm-contract
+      tags: always
+    - ansible.builtin.import_role:
+        name: postgresql_backup
+        tasks_from: vm-inspect

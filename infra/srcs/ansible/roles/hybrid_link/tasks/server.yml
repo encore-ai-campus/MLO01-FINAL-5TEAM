@@ -1,0 +1,71 @@
+---
+- name: Read the server public key through the authenticated management connection
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: hybrid_server_key
+
+- name: Install the PostgreSQL probe only on the training EC2
+  ansible.builtin.apt:
+    name: postgresql-client
+    state: present
+    cache_valid_time: 3600
+  when: inventory_hostname == 'training'
+
+- name: Create an unprivileged account without a login shell
+  ansible.builtin.user:
+    name: hybrid-tunnel
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Restrict the dedicated account without changing admin SSH access
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    marker: "# {mark} Ansible hybrid-training-tunnel"
+    block: "{{ lookup('ansible.builtin.template', 'forwarding.conf.j2') }}"
+    validate: /usr/sbin/sshd -t -f %s
+  register: hybrid_sshd
+
+- name: Check effective forwarding restrictions before authorizing the VM
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, 'user=hybrid-tunnel,host=localhost,addr=127.0.0.1']
+  register: hybrid_policy
+  changed_when: false
+
+- name: Require the isolated tunnel policy
+  vars:
+    allowed_ports: >-
+      {{ (['127.0.0.1:22'] if hybrid_dispatch | default(false) | bool else []) +
+         (['127.0.0.1:9100'] if hybrid_monitoring | default(false) | bool else []) }}
+  ansible.builtin.assert:
+    that:
+      - "'maxsessions 0' in hybrid_policy.stdout_lines"
+      - "'gatewayports no' in hybrid_policy.stdout_lines"
+      - "'disableforwarding no' in hybrid_policy.stdout_lines"
+      - "'authorizedkeysfile /etc/ssh/hybrid-training.pub' in hybrid_policy.stdout_lines"
+      - >-
+        ('allowtcpforwarding local' in hybrid_policy.stdout_lines)
+        if inventory_hostname == 'hybrid_jump' else
+        (('allowtcpforwarding yes' in hybrid_policy.stdout_lines or 'allowtcpforwarding all' in hybrid_policy.stdout_lines)
+         and ('permitopen ' ~ allowed_ports | join(' ')) in hybrid_policy.stdout_lines)
+        if allowed_ports else
+        ('allowtcpforwarding remote' in hybrid_policy.stdout_lines and 'permitopen none' in hybrid_policy.stdout_lines)
+      - >-
+        ('permitopen ' ~ hostvars['training'].ansible_host ~ ':22' in hybrid_policy.stdout_lines)
+        if inventory_hostname == 'hybrid_jump' else
+        ('permitlisten 127.0.0.1:9000 127.0.0.1:5000 127.0.0.1:5500' in hybrid_policy.stdout_lines)
+
+- name: Reload validated SSH policy without restarting the admin connection
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded
+  when: hybrid_sshd.changed
+
+- name: Authorize only the VM public key for forwarding
+  ansible.builtin.copy:
+    dest: /etc/ssh/hybrid-training.pub
+    content: |
+      restrict,port-forwarding {{ hostvars['hybrid_vm_peer'].hybrid_vm_key.stdout }}
+    owner: root
+    group: root
+    mode: '0644'

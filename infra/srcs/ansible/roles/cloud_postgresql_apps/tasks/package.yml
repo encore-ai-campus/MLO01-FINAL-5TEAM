@@ -1,0 +1,91 @@
+---
+- name: Check the installed extension package on every member
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', "{{ app_vector_package }}"]
+    expand_argument_vars: false
+  register: app_vector
+  changed_when: false
+  failed_when: >-
+    app_vector.rc not in [0, 1] or
+    (app_vector.rc == 0 and app_vector.stdout != 'installed ' ~ app_vector_version) or
+    ('verify' in ansible_run_tags and app_vector.rc != 0)
+  tags: [preflight, verify]
+
+- name: Look for the exact package in the configured repositories
+  ansible.builtin.command:
+    argv: [apt-cache, madison, "{{ app_vector_package }}"]
+  register: app_candidates
+  changed_when: false
+  when: app_vector.rc == 1
+  tags: preflight
+
+- name: Select the archive only when the pinned version is absent
+  ansible.builtin.set_fact:
+    app_archive: >-
+      {{ app_candidates.stdout_lines | select('search', '[|]\s*' ~
+         (app_vector_version | regex_escape) ~ '\s*[|]') | list | length == 0 }}
+  when: app_vector.rc == 1
+  tags: preflight
+
+- name: Check the architecture before using the Ubuntu Noble amd64 archive
+  ansible.builtin.command:
+    argv: [dpkg, --print-architecture]
+  register: app_arch
+  changed_when: false
+  failed_when: app_arch.rc != 0 or app_arch.stdout != 'amd64'
+  when: app_vector.rc == 1 and app_archive
+  tags: preflight
+
+- name: Cache the verified PGDG archive package without changing system repositories
+  ansible.builtin.get_url:
+    url: "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/{{ app_vector_deb }}"
+    dest: "{{ app_vector_path }}"
+    checksum: "sha256:{{ app_vector_sha256 }}"
+    mode: "0644"
+    timeout: 45
+  when: app_vector.rc == 1 and app_archive
+  tags: preflight
+
+- name: Refuse dependency changes, server upgrades and removals before installing
+  ansible.builtin.command:
+    argv: [apt-get, --simulate, --no-install-recommends, --no-remove, install, "{{ app_vector_path if app_archive else app_vector_pin }}"]
+  environment:
+    LC_ALL: C
+  register: app_plan
+  changed_when: false
+  failed_when: >-
+    app_plan.rc != 0 or
+    app_plan.stdout_lines | select('match', '^(Inst|Remv|Purg) ') | list | length != 1 or
+    'Inst ' ~ app_vector_package ~ ' (' ~ app_vector_version ~ ' ' not in app_plan.stdout
+  when: app_vector.rc == 1
+  tags: preflight
+
+- name: Install only the pinned vector package without restarting PostgreSQL
+  ansible.builtin.apt:
+    name: "{{ omit if app_archive else app_vector_pin }}"
+    deb: "{{ app_vector_path if app_archive else omit }}"
+    state: present
+    install_recommends: false
+    fail_on_autoremove: true
+    policy_rc_d: 101
+    auto_install_module_deps: false
+  environment:
+    NEEDRESTART_MODE: l
+  when: app_vector.rc == 1
+
+- name: Confirm the exact installed version on every member
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', "{{ app_vector_package }}"]
+    expand_argument_vars: false
+  register: app_installed
+  changed_when: false
+  failed_when: app_installed.rc != 0 or app_installed.stdout != 'installed ' ~ app_vector_version
+  when: app_vector.rc == 1
+
+- name: Require vector support on all nodes before enabling the database extension
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, postgres, --, /usr/lib/postgresql/18/bin/psql, -XAt, -d, postgres, -c, "SELECT default_version FROM pg_available_extensions WHERE name='vector'"]
+  register: app_available
+  changed_when: false
+  failed_when: "app_available.rc != 0 or app_available.stdout != '0.8.7'"
+  tags: verify
