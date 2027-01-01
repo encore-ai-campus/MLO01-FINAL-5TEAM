@@ -3,9 +3,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from .adapter_cycle import _encode
-from .adapter_gate import evaluate_adapter
-from .generation import Interpretation
+from .adapter_cycle import _encode, _inputs, _review
+from .adapter_gate import _utc, evaluate_adapter
+from .current_version import CurrentAudit
+from .generation import Interpretation, _parse
 from .lora_registry import read_worker, register
 from .lora_worker import _write
 from .situation_runner import run_local
@@ -50,3 +51,34 @@ def inspect_worker(client, receipt, checkpoint, target):
     record = read_worker(client, receipt["model_name"], receipt["registration"], receipt["bundle"], checkpoint)
     _write(target, _encode(record).encode())
     return record
+
+
+def _verify_plan(task, spec, result):
+    plan = result["plan"]
+    _review(spec, _utc(result["run"]["started_at_utc"]))
+    pins = ("selection", "base_review_sha256", "approval", "previous_bundle_sha256", "probe_questions_sha256")
+    if any(plan[key] != spec[key] for key in pins):
+        raise ValueError("Comparison differs from approved specification")
+    contract = Interpretation(catalog_path=task.catalog)
+    _, context, answers, payload = _inputs(contract, task.catalog.read_bytes(), spec)
+    if context != plan["context"] or answers != plan["questions"]:
+        raise ValueError("Changed comparison inputs")
+    if (task.root / "attempt" / "train.json").read_bytes() != payload:
+        raise ValueError("Training input differs from approved specification")
+    result["training_sha256"] = sha256(payload).hexdigest()
+
+
+def audit_current(task, client, alias, receipt):
+    """Recheck a completed task and observe its registry alias without running the worker."""
+    folder = task.root / "attempt"
+    raw = (folder / "spec.json").read_bytes()
+    if sha256(raw).hexdigest() != task.spec_sha256:
+        raise ValueError("Changed task specification")
+    if (folder / "registration.json").read_bytes() != _encode(receipt).encode():
+        raise ValueError("Changed registration receipt")
+    result = {key: _parse((folder / (key + ".json")).read_bytes().decode())
+              for key in ("plan", "run", "report")}
+    result["spec_sha256"] = task.spec_sha256
+    _verify_plan(task, _parse(raw.decode()), result)
+    confirm(task, result)
+    return CurrentAudit(client, alias, receipt, result)
