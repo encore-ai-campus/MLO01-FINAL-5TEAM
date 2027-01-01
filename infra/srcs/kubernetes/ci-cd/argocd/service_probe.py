@@ -1,10 +1,12 @@
 """Run inside one selected container. Only emit redacted operational facts."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, IncompleteRead
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 import uuid
@@ -16,6 +18,7 @@ def require(condition, code):
 
 
 # One delay budget per pod probe, shared across read-only HTTP calls.
+READ_TIMEOUT = 30
 RETRY_DELAYS = (5, 10, 20)
 
 
@@ -23,10 +26,31 @@ class TemporaryHTTPError(ValueError):
     """The local service may still be warming up."""
 
 
+def _expired(signum, frame):
+    raise TimeoutError('probe read deadline exceeded')
+
+
+@contextmanager
+def read_deadline():
+    # This script runs as a standalone Linux process. Bound the whole response
+    # even when individual socket reads keep returning small chunks.
+    if not hasattr(signal, 'setitimer'):
+        yield
+        return
+    previous = signal.signal(signal.SIGALRM, _expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, READ_TIMEOUT)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def read_with_retry(delays, *args):
     while True:
         try:
-            return request(*args)
+            with read_deadline():
+                return request(*args, timeout=READ_TIMEOUT)
         except (TimeoutError, ConnectionError, IncompleteRead, TemporaryHTTPError):
             delay = next(delays, None)
             if delay is None:
@@ -34,12 +58,12 @@ def read_with_retry(delays, *args):
             time.sleep(delay)
 
 
-def request(port, path, payload=None, private=False):
+def request(port, path, payload=None, private=False, *, timeout=8):
     headers = {'Host': 'localhost:' + str(port), 'Content-Type': 'application/json'}
     if private:
         headers['Authorization'] = 'Bearer ' + Path('/run/secrets/recommendation_token').read_text().strip()
         headers['X-Request-ID'] = str(uuid.uuid4())
-    conn = HTTPConnection('127.0.0.1', port, timeout=8)
+    conn = HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
         conn.request('GET' if payload is None else 'POST', path,
                      None if payload is None else json.dumps(payload), headers)
@@ -57,6 +81,84 @@ def request(port, path, payload=None, private=False):
         conn.close()
 
 
+def legacy_payment_schema(connection):
+    # Pre-0010 pods do not contain TestPaymentOrder or its management command.
+    # The current Django project uses a single default PostgreSQL connection.
+    with connection.cursor() as cursor:
+        cursor.execute("""SELECT NOT pg_is_in_recovery(),
+            to_regclass('web.test_payment_order') IS NOT NULL,
+            EXISTS (SELECT 1 FROM django_migrations WHERE app='store' AND name='0010_test_payment_order')""")
+        require(cursor.fetchone() == (True, True, True), 'payment-writer-migration')
+        cursor.execute("""SELECT has_table_privilege('web.test_payment_order','SELECT'),
+            has_table_privilege('web.test_payment_order','INSERT'),
+            has_table_privilege('web.test_payment_order','UPDATE')""")
+        require(cursor.fetchone() == (True, True, True), 'payment-grants')
+        cursor.execute("""SELECT checkout_id, cart_id, created_at, status, amount, rate, details, key_hash
+                          FROM web.test_payment_order LIMIT 0""")
+
+
+def payment_schema():
+    import django
+    from django.core.management import call_command, get_commands
+    from django.db import connection
+    from io import StringIO
+
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cartsite.settings')
+    django.setup()
+    if 'check_payment_schema' in get_commands():
+        call_command('check_payment_schema', stdout=StringIO())
+        return 'verified'
+    require(not Path('/app/store/migrations/0010_test_payment_order.py').exists(), 'missing-payment-check')
+    legacy_payment_schema(connection)
+    return 'legacy-verified'
+
+
+def frontend():
+    delays = iter(RETRY_DELAYS)
+    page = read_with_retry(delays, 8080, '/store/')
+    links = re.findall(r'href="(/store/products/[\w-]+/)(?:\?[^"]*)?"', page)
+    require(links and 'product-card-link' in page, 'empty-catalog')
+    require(read_with_retry(delays, 8080, '/static/storefront.css').strip(), 'missing-css')
+    require('<html' in read_with_retry(delays, 8080, links[0]).lower(), 'missing-product')
+    return {'catalog': True, 'detail': True, 'css': True, 'payment_schema': payment_schema()}
+
+
+def recommendation_products(result):
+    products = result.get('recommendations')
+    require(isinstance(products, list) and 1 <= len(products) <= 3, 'missing-products')
+    ids = []
+    for product in products:
+        require(re.fullmatch('[1-9][0-9]{0,18}', str(product)) and int(product) < 2**63, 'invalid-product')
+        ids.append(int(product))
+    require(len(ids) == len(set(ids)), 'duplicate-products')
+    return ids
+
+
+def check_recommendations(api, version):
+    # A fresh browser has no action history. Only no_session permits a popularity response.
+    context = dict(source='web', raw_session_id='web-' + str(uuid.uuid4()), limit=3,
+                   replay_status='no_replay', replay_at=datetime.now(timezone.utc).isoformat())
+    home = api('recommendations', dict(context, page='home', pending=False,
+               last_action_position=dict(run_id=None, partition=0, offset=1)))
+    require(home.get('status') == 'fallback' and home.get('is_fallback') is True
+            and home.get('fallback_reason') == 'no_session'
+            and re.fullmatch(r'pop-[0-9]{8}T[0-9]{6}Z-r[1-9][0-9]*', str(home.get('rec_model_version'))),
+            'invalid-new-session-fallback')
+
+    # Detail can serve model neighbors without a session event. Never accept a fallback as proof.
+    for product in recommendation_products(home):
+        detail = api('recommendations/detail', dict(context, page='detail', current_product_id=product))
+        if (detail.get('status') == 'fallback' and detail.get('is_fallback') is True
+                and detail.get('fallback_reason') == 'detail_no_neighbors'):
+            continue
+        require(detail.get('status') == 'ok' and detail.get('is_fallback') is False
+                and detail.get('fallback_reason') is None and detail.get('ranking_mode') == 'item_neighbors'
+                and detail.get('rec_model_version') == version, 'invalid-detail-model')
+        require(product not in recommendation_products(detail), 'detail-returned-current-product')
+        return
+    raise ValueError('no-detail-neighbors')
+
+
 def backend():
     delays = iter(RETRY_DELAYS)
 
@@ -68,6 +170,7 @@ def backend():
         version = data[model + '_version']
         require(version and re.fullmatch('[a-f0-9]{64}', data['bundle_sha256']), 'invalid-model')
         facts[model] = [version, data['bundle_sha256']]
+    check_recommendations(api, facts['rec_model'][0])
     # The prediction endpoint persists requests. A dedicated test fixture is opt-in.
     fixture = Path('/run/cd-check/conversion.json')
     facts['prediction'] = 'ci-only'
@@ -131,7 +234,7 @@ def mlflow():
 
 if __name__ == '__main__':
     try:
-        check = {'backend': backend, 'cart-worker': cart,
+        check = {'frontend': frontend, 'backend': backend, 'cart-worker': cart,
                  'conversion-request-worker': conversion, 'airflow': airflow, 'mlflow': mlflow}[sys.argv[1]]
         print(json.dumps(check()))
     except Exception as exc:

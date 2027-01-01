@@ -213,14 +213,69 @@ class BackendProbe(unittest.TestCase):
         self.models = [{'rec_model_version': 'rec-v1', 'bundle_sha256': 'a' * 64},
                        {'conversion_model_version': 'cv-v1', 'bundle_sha256': 'b' * 64}]
 
-    def test_model_reads_never_send_recommendation_requests(self):
-        self.http.side_effect = [json.dumps(item) for item in self.models]
+        self.home = dict(status='fallback', is_fallback=True, fallback_reason='no_session',
+                         rec_model_version='pop-20191201T000000Z-r1', recommendations=['12', '23'])
+        self.detail = dict(status='ok', is_fallback=False, ranking_mode='item_neighbors',
+                           rec_model_version='rec-v1', recommendations=['34'])
+
+    def responses(self, *pages):
+        self.http.reset_mock()
+        self.http.side_effect = [json.dumps(item) for item in [*self.models, *pages]]
+
+    def test_new_session_then_real_model_on_detail(self):
+        self.responses(self.home, self.detail)
         result = probe.backend()
         self.assertEqual(result, dict(rec_model=['rec-v1', 'a' * 64],
                                       conversion_model=['cv-v1', 'b' * 64], prediction='ci-only'))
-        self.assertEqual([c.args[1] for c in self.http.call_args_list], [
-            '/internal/model-version/rec_model', '/internal/model-version/conversion_model'])
-        self.assertTrue(all(c.args[2] is None and c.args[3] is True for c in self.http.call_args_list))
+        self.assertEqual([call.args[1] for call in self.http.call_args_list], [
+            '/internal/model-version/rec_model', '/internal/model-version/conversion_model',
+            '/internal/recommendations', '/internal/recommendations/detail'])
+        self.assertTrue(all(call.args[3] is True for call in self.http.call_args_list))
+        home, detail = [call.args[2] for call in self.http.call_args_list[-2:]]
+        self.assertEqual((home['page'], detail['page'], detail['current_product_id']), ('home', 'detail', 12))
+        self.assertEqual(home['raw_session_id'], detail['raw_session_id'])
+        self.assertEqual(home['replay_status'], 'no_replay')
+        self.assertNotIn('user_id', home)
+
+    def test_home_outages_and_inconsistent_fallback_do_not_reach_detail(self):
+        for update in [dict(fallback_reason='bundle_unavailable'), dict(fallback_reason='redis_timeout'),
+                       dict(fallback_reason='ranking_unavailable'), dict(is_fallback=False),
+                       dict(status='ok'), dict(fallback_reason=None), dict(rec_model_version='rec-v1')]:
+            with self.subTest(update=update):
+                self.responses(dict(self.home, **update), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.assertEqual(self.http.call_count, 3)
+
+    def test_bad_products_never_pass(self):
+        for products in ([], '123', [True], ['0'], [2**63], ['bad'], ['12', '12']):
+            with self.subTest(products=products):
+                self.responses(dict(self.home, recommendations=products), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.responses(self.home, dict(self.detail, recommendations=products))
+                with self.assertRaises(ValueError):
+                    probe.backend()
+
+    def test_detail_requires_neighbors_and_matching_model(self):
+        for update in [dict(status='unavailable'), dict(is_fallback=True), dict(rec_model_version='old'),
+                       dict(ranking_mode='fallback'), dict(recommendations=['12']),
+                       dict(status='fallback', is_fallback=True, fallback_reason='redis_timeout')]:
+            with self.subTest(update=update):
+                self.responses(self.home, dict(self.detail, **update), self.detail)
+                with self.assertRaises(ValueError):
+                    probe.backend()
+                self.assertEqual(self.http.call_count, 4)
+
+    def test_only_no_neighbors_allows_next_home_product(self):
+        missing = dict(self.home, fallback_reason='detail_no_neighbors')
+        self.responses(self.home, missing, self.detail)
+        probe.backend()
+        self.assertEqual([c.args[2]['current_product_id'] for c in self.http.call_args_list[3:]], [12, 23])
+        self.responses(self.home, missing, missing)
+        with self.assertRaises(ValueError):
+            probe.backend()
+        self.assertEqual(self.http.call_count, 5)
 
     def test_missing_or_invalid_model_evidence_still_blocks(self):
         cases = ((0, {'rec_model_version': ''}), (1, {'conversion_model_version': ''}),

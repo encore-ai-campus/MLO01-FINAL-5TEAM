@@ -27,7 +27,7 @@ import worker_drain
 HERE = Path(__file__).resolve().parent
 REPORT = Path('.ci-results/deployment.jsonl')
 SAFE = {'frontend', 'backend', 'cart-worker', 'conversion-request-worker', *release.TEMPLATES}
-CHECK = {'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
+CHECK = {'frontend': 'django', 'backend': 'fastapi', 'airflow': 'scheduler', 'mlflow': 'mlflow',
          'cart-worker': 'cart-worker', 'conversion-request-worker': 'worker'}
 CONTAINER_POLICY = json.loads((HERE / 'container-policy.json').read_bytes())
 DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
@@ -242,6 +242,11 @@ def inspect_app(app, refs, *, desired=None, previous=None):
             need(all(f['worker'] == data['image'] and f['commit'] == data['gitCommit'] for f in facts)
                  and refs.get('airflow-worker-release', data['image']) == data['image'], 'worker mismatch')
             result['training'] = data['image']
+        if app == 'frontend':
+            allowed = {'verified'} if refs.get(app) else {'verified', 'legacy-verified'}
+            need(facts and all(f.get('payment_schema') in allowed for f in facts), 'payment schema not verified')
+            need(all(all(f.get(key) is True for key in ('catalog', 'detail', 'css')) for f in facts),
+                 'storefront not verified')
         if facts:
             audit(app, 'probed', observations=facts)
     return result

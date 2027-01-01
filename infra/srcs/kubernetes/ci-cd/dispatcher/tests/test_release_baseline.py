@@ -52,8 +52,10 @@ class ReleaseBaseline(unittest.TestCase):
         self.assertEqual(baseline[0][app], {app: self.images, 'configmaps': {app: MAPS}})
         return baseline
 
-    def test_web_uses_deployment_evidence_only_including_recovery(self):
+    def test_web_checks_start_only_after_release_and_again_after_recovery(self):
         baseline = self.prepare('frontend')
+        self.exec.side_effect = None
+        self.exec.return_value = json.dumps(dict(payment_schema='verified', catalog=True, detail=True, css=True))
         for images in ({'frontend': IMAGE}, {}):
             self.apps['frontend']['images'] = images
             state = dict(main.verified_states(cd, Path('.'), self.apps, 'b'*40, baseline))
@@ -61,7 +63,37 @@ class ReleaseBaseline(unittest.TestCase):
             self.assertEqual(self.maps.call_args.args[-1], MAPS)
         prior = baseline[0]['frontend']
         self.assertEqual(cd.verify('frontend', {}, prior), prior)
-        self.exec.assert_not_called()
+        self.assertEqual(self.exec.call_count, 6)
+
+    def test_web_timeout_triggers_one_restore_and_checks_old_pods(self):
+        import service_probe
+        baseline = self.prepare('frontend')
+        context = main.Promotion(Path('.'), Path('.'), 'fake', self.apps, {'gitops_revision': 'a'*40}, 'b'*40)
+        calls = []
+
+        def run_probe(*args, **kwargs):
+            if not calls:
+                calls.append('new')
+                service_probe.frontend()
+            calls.append('old')
+            return json.dumps(dict(payment_schema='verified', catalog=True, detail=True, css=True))
+
+        def restore(*args):
+            cd.verify('frontend', {}, baseline.prior['frontend'])
+
+        self.exec.side_effect = run_probe
+        with patch.object(service_probe, 'request', side_effect=TimeoutError()) as http, \
+                patch.object(main, 'restore', side_effect=restore) as rollback, self.assertRaises(main.Recovered):
+            main.verify_promotion(cd, context, baseline, (None, None), False)
+        self.assertEqual(http.call_count, 4)
+        rollback.assert_called_once()
+        self.assertEqual(calls, ['new', 'old', 'old'])
+
+    def test_payment_evidence_required_on_every_web_pod(self):
+        self.prepare('frontend')
+        self.exec.side_effect = [json.dumps(dict(payment_schema='verified')), '{}']
+        with self.assertRaisesRegex(RuntimeError, 'payment schema'):
+            cd.verify('frontend', {'frontend': IMAGE})
 
     def test_api_readiness_wait_then_both_pods_agree(self):
         baseline = self.prepare('backend')
