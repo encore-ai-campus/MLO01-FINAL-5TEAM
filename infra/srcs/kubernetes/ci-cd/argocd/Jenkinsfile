@@ -334,7 +334,20 @@ pipeline {
                     }
                     post {
                         always {
-                            archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                            script {
+                                if (fileExists('.ci-results/plan.json')) {
+                                    container('python') {
+                                        withEnv(["CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
+                                            int code = sh(returnStatus: true,
+                                                script: 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/deployment_report.py')
+                                            if (code != 0) {
+                                                echo '서비스별 결과 요약 실패. deployment.jsonl을 확인하세요.'
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json,.ci-results/service-results.json', allowEmptyArchive: true, fingerprint: true
                         }
                     }
                 }

@@ -95,6 +95,24 @@ def held_details(events, held, decision):
                    and row.get("app") in held and row.get("decision") == decision})
 
 
+def service_times(report, plan, build):
+    if report.get("build") != build or report.get("commit") != plan.get("commit"):
+        return ""
+    labels = {"deployed": ("검증", "verified"), "unchanged": ("변경 없음", "verified"),
+              "restored": ("복구", "restored"), "suspended": ("정지 유지", "suspended"),
+              "held": ("보류", "held"), "review": ("확인 필요", "review")}
+    lines = []
+    allowed = set(plan.get("applications", {})) | set(plan.get("suspended_operator") or {})
+    for name, row in sorted(report.get("services", {}).items()):
+        if name not in allowed or not re.fullmatch("[a-z0-9-]{1,63}", name):
+            continue
+        label, key = labels.get(row.get("status"), ("", ""))
+        stamp = row.get("times_kst", {}).get(key)
+        if key and isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00", stamp):
+            lines.append(f"{name} · {label} {stamp[5:19].replace('T', ' ')}")
+    return "\n".join(lines)
+
+
 def payload(env, plan, approval, events, incomplete):
     verified, suspended, started, restored, manual, held, reasons = outcomes(plan, events)
     kinds = {row["event"] for row in events}
@@ -150,7 +168,15 @@ def main():
     plan = metadata(OUT / "plan.json")
     approval = metadata(OUT / "discord-approval.json")
     events, incomplete = audit_rows(OUT / "deployment.jsonl")
-    send(os.environ["CD_DISCORD_WEBHOOK"], payload(os.environ, plan, approval, events, incomplete))
+    message = payload(os.environ, plan, approval, events, incomplete)
+    if not incomplete:
+        try:
+            times = service_times(metadata(OUT / "service-results.json"), plan, os.environ["BUILD_NUMBER"])
+        except (AttributeError, TypeError):
+            times = ""
+        if times:
+            message["embeds"][0]["fields"].append({"name": "서비스별 확인 시각 (KST)", "value": times[:1024]})
+    send(os.environ["CD_DISCORD_WEBHOOK"], message)
 
 
 if __name__ == "__main__":
