@@ -168,7 +168,7 @@ def app_references(rendered, effective_jobs):
                 yield from ((app, ref) for ref in references(pod))
 
 
-def requirements(rendered, rules, *, effective_jobs=False):
+def requirements(rendered, rules, *, effective_jobs=False, scoped=False):
     check_templates(rendered)
     payment = payment_mode(rendered)
     secrets = yaml.safe_load((HERE.parent/"config/contracts.yaml").read_bytes())["secrets"]
@@ -185,7 +185,7 @@ def requirements(rendered, rules, *, effective_jobs=False):
                 logical = name if name in owners else re.sub("-[a-z0-9]{10}$", "", name)
                 require(owners.get(logical) == app and name not in managed, "invalid ConfigMap owner")
                 managed[name] = set(doc.get("data", {})) | set(doc.get("binaryData", {}))
-    needed = runtime_code.bindings(rendered, rules)
+    needed = runtime_code.bindings(rendered, rules, scoped=scoped or effective_jobs)
     for app, ref in app_references(rendered, effective_jobs):
         kind, name, keys, optional = ref
         require(type(optional) is bool and re.fullmatch("[a-z0-9][a-z0-9.-]*", name)

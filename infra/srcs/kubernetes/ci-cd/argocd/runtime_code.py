@@ -46,6 +46,11 @@ MOUNTS = {
 }
 APPS = {m.app for m in MOUNTS.values()}
 
+# Registration only. Verify the exact external mount, without granting image CD
+# or treating the live override as the Delta source in this checkout.
+LIVE_REDIS = "live-redis-consumer"
+LIVE_HISTORY = "live-history-append-cde0bc478547"
+
 
 def require(ok, reason):
     if not ok:
@@ -91,13 +96,17 @@ def legacy_digest():
 
 def check_mount(dep, pod):
     spec = MOUNTS[dep]
+    validate_mount(dep, pod, spec, spec.files)
+
+
+def validate_mount(dep, pod, spec, keys):
     volumes = [v for v in pod.get("volumes", []) if v.get("configMap", {}).get("name") == spec.config]
     require(len(volumes) == 1, dep + ": missing or ambiguous runtime ConfigMap")
     volume = volumes[0]
     ref = volume["configMap"]
     require(set(volume) == {"name", "configMap"} and not ref.get("optional", False)
             and set(ref) <= {"name", "optional", "defaultMode"}, dep + ": redirected runtime volume")
-    paths = [spec.directory] if dep == WATCHER else [spec.directory + "/" + key for key in spec.files]
+    paths = [spec.directory] if dep == WATCHER else [spec.directory + "/" + key for key in keys]
     expected = [dict(name=volume["name"], mountPath=p, readOnly=True) for p in paths]
     if dep != WATCHER:
         for item in expected:
@@ -119,14 +128,43 @@ def check_mount(dep, pod):
             dep + ": unexpected runtime code consumer")
 
 
-def bindings(rendered, rules):
+def check_inventory(rendered, names, scoped, live_registered):
+    if not scoped:
+        configs = {m.config for m in MOUNTS.values()}
+        if live_registered:
+            configs.add(LIVE_HISTORY)
+        require(set(names) == configs and len(names) == len(configs),
+                "runtime ConfigMap inventory differs")
+        return
+    for app, docs in rendered.items():
+        expected = {m.config for m in targets({app}).values()}
+        if app == LIVE_REDIS and live_registered:
+            expected.add(LIVE_HISTORY)
+        require(expected <= set(names) and len(set(names)) == len(names), "runtime ConfigMap inventory differs")
+        for doc in docs:
+            pod = doc.get("spec", {}).get("template", {}).get("spec", {})
+            for volume in pod.get("volumes", []):
+                name = volume.get("configMap", {}).get("name")
+                require(name not in names or name in expected, "unreviewed runtime ConfigMap")
+
+
+def bindings(rendered, rules, *, scoped=False):
     """Validate pinned ConfigMap identities and references without requiring any live evidence."""
     names = rules["externalConfigMaps"].get("runtimeMounts", [])
-    if not names and not APPS.intersection(rendered):
+    if not names and not APPS.intersection(rendered) and LIVE_REDIS not in rendered:
         return {}
-    require(set(names) == {m.config for m in MOUNTS.values()} and len(names) == len(MOUNTS),
-            "runtime ConfigMap inventory differs")
+    live = LIVE_REDIS in rules.get("applications", {})
+    check_inventory(rendered, names, scoped, live)
     needed = {}
+    if LIVE_REDIS in rendered:
+        require(live and LIVE_HISTORY in names, "unregistered live history")
+        doc, = rendered[LIVE_REDIS]
+        require(doc["kind"] == "Deployment" and doc["metadata"]["name"] == LIVE_REDIS,
+                "unexpected live history owner")
+        spec = Mount(LIVE_REDIS, REDIS, "/opt/data06", LIVE_HISTORY, {})
+        keys = {"refined.py"}
+        validate_mount(LIVE_REDIS, doc["spec"]["template"]["spec"], spec, keys)
+        needed["configmap", LIVE_HISTORY, False] = keys
     for dep, spec in targets(rendered).items():
         doc, = [d for d in rendered[spec.app] if d["kind"] == "Deployment" and d["metadata"]["name"] == dep]
         pod = doc["spec"]["template"]["spec"]
