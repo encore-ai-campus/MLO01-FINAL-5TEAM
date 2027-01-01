@@ -139,9 +139,9 @@ def approval_fields(plan):
         passed.append("공통 검사")
     for key, label in (
         ("frontend", "프론트 · 상품 조회, 화면, 장바구니, PostgreSQL"),
-        ("backend", "백엔드 · 추천, 구매 전환, 화면 상태, 쿠폰"),
+        ("backend", "백엔드 · 추천, 구매 전환, 인증, 쿠폰"),
         ("conversion-worker", "구매 전환 요청 워커"),
-        ("ml", "ML · 추천 순위, 순위 선택, 구매 전환 학습"),
+        ("ml", "ML · 추천 탐색, 구매 전환, 워커 등록 경계"),
         ("airflow-task", "Airflow 일 배치"),
         ("spark", "피드백 적재"),
     ):

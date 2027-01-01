@@ -541,6 +541,7 @@ class GitOpsRecovery(unittest.TestCase):
         mock(main.worker_drain, 'verify')
         mock(cd, 'admission')
         mock(cd, 'rendered_images')
+        mock(cd, 'capture_recovery', side_effect=lambda app, **kw: verify(app, {}, **kw))
         mock(cd, 'verify', side_effect=verify)
         self.audit = mock(cd, 'audit')
         self.swap = mock(cd, 'swap')
@@ -561,6 +562,34 @@ class GitOpsRecovery(unittest.TestCase):
             git(self.repo, 'add', 'manifest', 'apps')
             git(self.repo, '-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-m', version)
             commits.append(git(self.repo, 'rev-parse', 'HEAD'))
+
+    def approved_attempt(self):
+        plan = dict(self.plan, gitops_revision=self.base)
+        with patch.dict(os.environ, CD_GITOPS_IMAGE_APPS=','.join(self.apps)):
+            return cd.apply(None, self.folder, SHA, plan, gitops=lambda: main.promote(
+                cd, main.Promotion(self.folder, self.repo, 'fake', self.apps, plan, self.target), approved=plan))
+
+    def test_uncertain_partial_recovery_keeps_lock_and_never_reverts_twice(self):
+        self.mode = 'mismatch'
+        with self.assertRaisesRegex(RuntimeError, 'requires review'):
+            self.approved_attempt()
+        self.assertEqual(len(self.pushes), 2)
+        self.assertEqual(self.swap.call_count, 1)
+        events = [c.args for c in self.audit.call_args_list]
+        self.assertEqual({app for app, event in events if event == 'manual-recovery' and app != 'batch'},
+                         set(self.apps))
+        self.assertFalse({'release-complete', 'service-recovery', 'verified'} & {e for _, e in events})
+
+    def test_recovered_partial_rechecks_kept_services_before_recording(self):
+        with patch.object(main, 'verify_release', side_effect=RuntimeError('peer failed after revert')):
+            with self.assertRaisesRegex(RuntimeError, 'requires review'):
+                self.approved_attempt()
+        self.assertEqual(len(self.pushes), 2)
+        self.assertEqual(self.swap.call_count, 1)
+        events = [c.args[1] for c in self.audit.call_args_list]
+        self.assertIn('restored', events)
+        self.assertNotIn('service-recovery', events)
+        self.assertNotIn('release-complete', events)
 
     def test_isolated_release_rechecks_peers_on_recovery_revision(self):
         plan = dict(self.plan, gitops_revision=self.base)

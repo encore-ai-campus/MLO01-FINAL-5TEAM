@@ -88,7 +88,8 @@ def validate(record):
     if (record['schema'] != 1 or not success.COMMIT.fullmatch(candidate['commit'])
             or type(candidate['schema']) is not int or candidate['schema'] != 1
             or not {'schema', 'commit', 'images', 'manifests'} <= candidate.keys()
-            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks', 'gitops_revision', 'dags'}
+            or set(candidate) - {'schema', 'commit', 'images', 'manifests', 'base', 'checks', 'gitops_revision', 'dags',
+                                'gitops_missing_sources'}
             or ('gitops_revision' in candidate and (not isinstance(candidate['gitops_revision'], str)
                 or not success.COMMIT.fullmatch(candidate['gitops_revision'])))):
         raise ValueError('Invalid automatic CD candidate')
@@ -121,8 +122,10 @@ def scope(images, manifests):
 
 
 def intents(candidate):
-    images = {role: set(entry['targets']) for role, entry in candidate['images'].items()}
-    return scope(images, set(candidate['manifests']))
+    held = deployment_policy.missing_sources(candidate)
+    images = {role: {target for target in entry['targets'] if deployment_policy.APP.get(target, target) not in held}
+              for role, entry in candidate['images'].items()}
+    return scope(images, set(candidate['manifests']) - held)
 
 
 def eligible(candidate):
@@ -311,6 +314,20 @@ def outside_backend_revision(candidate):
     return pin is not None and (not eligible(candidate) or revision() != pin)
 
 
+def retry_stopped(path, record, now):
+    retry = record.get('expiry_retry')
+    if retry is None:
+        return False
+    if (not expired(record, now) and record['settings'] == settings()
+            and (not retry.get('claimed') or record.get('approval'))):
+        return False
+    # An interrupted send cannot be distinguished from a delivered card.
+    record.update(state='review', last_reason='approval-retry-stopped')
+    record.pop('approval', None)
+    atomic_write(path, record)
+    return True
+
+
 def take(root, out, now):
     path = root / PENDING
     if not path.exists():
@@ -322,11 +339,15 @@ def take(root, out, now):
             return request_rebuild(path, out, record, dev(), now)
         print('Pending CD needs review before another attempt.')
         return 3
+    if retry_stopped(path, record, now):
+        print('Expired approval retry needs review.')
+        return 3
     if not any(required(record)) or outside_backend_revision(candidate):
         print('Pending CD retained outside current release scope.')
         return 3
     head = dev()
-    if (('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
+    if (('expiry_retry' in record and record.get('checkout', candidate['commit']) != head)
+            or ('gitops_revision' in candidate) != (os.getenv('CD_GITOPS_ENABLED') == 'true')
             or not receipt_scope.compatible(record, head, CI_ROOT) or not candidate_ready(candidate, record)
             or record.get('rebuild_only') is True):
         return request_rebuild(path, out, record, head, now)
@@ -360,6 +381,15 @@ def carry_waiting(record, previous, now):
             record['approval'] = previous['approval']
 
 
+def duplicate_decision(previous, incoming):
+    validate(previous)
+    same = previous['candidate_hash'] == incoming['candidate_hash']
+    if previous['source_build'] == incoming['source_build'] and not same:
+        raise ValueError('CI build supplied conflicting candidates')
+    # A repeated CI handoff must not revive a rejected card or reset its budget.
+    return same and ('expiry_retry' in previous or previous.get('last_reason') == 'approval-reject')
+
+
 def register(root, out, now, source_build):
     path = root / PENDING
     record = make_record((out / 'candidate.json').read_bytes().decode(), source_build, now)
@@ -369,10 +399,8 @@ def register(root, out, now, source_build):
         return 3
     if path.exists():
         previous = read(path)
-        validate(previous)
-        if (previous['source_build'] == source_build and
-                previous['candidate_hash'] != record['candidate_hash']):
-            raise ValueError('CI build supplied conflicting candidates')
+        if duplicate_decision(previous, record):
+            return 3
         combined = union(previous, candidate)
         previous['required'] = combined
         if previous.get('state') == 'applying':
@@ -423,6 +451,12 @@ def prepare(root, out, now):
     plan_hash = digest(plan)
     if record['plan_hash'] not in (None, plan_hash):
         raise ValueError('Saved deployment plan changed')
+    if 'gitops_revision' in candidate and not any(
+            item['action'] in ('sync', 'guarded') for item in plan['applications'].values()):
+        record.update(state='review', last_reason='no-registered-target')
+        record.pop('approval', None)
+        atomic_write(path, record)
+        return 3
     record['plan_hash'] = plan_hash
     atomic_write(path, record)
     atomic_write(out / TICKET, record)
@@ -457,6 +491,15 @@ def waiting_ticket(root, out, now, plan):
     if record.get('state', 'waiting') != 'waiting' or record['plan_hash'] != digest(plan):
         raise ValueError('Pending CD attempt or rollout plan changed')
     return record
+
+
+def hold_screening(plan, reason):
+    # A timer must never re-approve a denied command or a blocked batch.
+    success.require_mount()
+    record = waiting_ticket(success.ROOT, success.OUT, int(time.time()), plan)
+    record.update(state='review', last_reason=reason)
+    record.pop('approval', None)
+    atomic_write(success.ROOT / PENDING, record)
 
 
 def recovery_blocked(root, out, now, plan):
@@ -600,9 +643,35 @@ def rejected(root, out, now):
     decision = read(path)
     if (decision['decision'] in ('reject', 'expired') and decision['build'] == os.environ['BUILD_NUMBER']
             and all(decision[key] == value for key, value in binding.items())):
+        if record.get('state', 'waiting') != 'waiting':
+            raise ValueError('Approval no longer belongs to a waiting ticket')
         record.pop('approval', None)
-        record['state'] = 'review'
+        record.update(state='review', last_reason='approval-' + decision['decision'])
+        if (decision['decision'] == 'expired' and 'expiry_retry' not in record
+                and not expired(record, now) and os.getenv('CD_DISCORD_APPROVAL_ENABLED') == 'true'):
+            record.update(state='waiting', expiry_retry={'binding': binding})
         atomic_write(root / PENDING, record)
+
+
+def approval_step(root, out, now):
+    if restore_approval(out, now):
+        return 0
+    ticket = read(out / TICKET)
+    if 'expiry_retry' not in ticket:
+        return 3
+    # Recheck the original candidate and plan bytes. Consume the one extra card
+    # before contacting Discord, even if the agent crashes during delivery.
+    record = active(root, out, now)
+    retry = record.get('expiry_retry')
+    _, binding = discord_approval.load_request(out)
+    if (record.get('state') != 'waiting' or not retry or retry.get('claimed')
+            or retry != ticket['expiry_retry'] or retry['binding'] != binding
+            or record.get('approval') or os.getenv('CD_DISCORD_APPROVAL_ENABLED') != 'true'):
+        raise ValueError('Approval retry exhausted or candidate changed')
+    retry['claimed'] = os.environ['BUILD_NUMBER']
+    atomic_write(root / PENDING, record)
+    print('Revalidated expired request. Requesting one new Discord decision.')
+    return 3
 
 
 def restore_approval(out, now):
@@ -688,7 +757,7 @@ def main():
     if args.action == 'verify':
         active(root, out, now)
     elif args.action == 'approval':
-        return 0 if restore_approval(out, now) else 3
+        return approval_step(root, out, now)
     else:
         return dict(take=take, prepare=prepare, save=save, finish=finish, rejected=rejected)[args.action](root, out, now)
     return 0
