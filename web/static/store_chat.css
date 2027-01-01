@@ -4,7 +4,6 @@
 #shopping-chat a{color:inherit;text-decoration:none}
 #shopping-chat input{color:var(--ink)}
 #shopping-chat .ch-top button{color:white}
-@media(prefers-color-scheme:dark){#shopping-chat{--paper:#14251e;--soft:#243e33;--line:#405e52;--ink:#eff6f2;--dim:#b4c9bf;--tint:#254e3d;--green:#88e4bc}}
 #shopping-chat[hidden]{display:none}
 #shopping-chat{position:fixed;z-index:50;right:24px;bottom:24px;display:flex;flex-direction:column;width:min(405px,calc(100vw - 24px));height:min(635px,calc(100dvh - 115px));background:var(--paper);border:1px solid var(--line);border-radius:24px;box-shadow:0 15px 75px #071a1933;overflow:hidden;color:var(--ink);font-size:14px}
 #shopping-chat button{border:none;padding:0;background:transparent;justify-content:center;font-size:inherit}
@@ -54,3 +53,25 @@
 #shopping-chat .ch-photo-mode button{color:var(--green);font-weight:700;padding:5px}
 #shopping-chat .ch-reason{display:block;font-size:11px;color:var(--dim)}
 #shopping-chat .ch-answer p{color:var(--green);font-weight:600;font-size:13px}
+#chat-launch{padding:0 21px 0 7px;display:flex;align-items:center;gap:6px;height:52px;border:1px solid #ffffff61}
+.ch-cat{display:block;object-fit:contain;flex:none;width:76px;height:76px}
+#chat-launch .ch-cat{width:62px;height:66px;margin-top:-18px}
+#shopping-chat{word-break:keep-all;line-height:1.45}
+#shopping-chat .ch-close{font:24px/1 Arial}
+#shopping-chat .ch-hello{text-align:center;padding:0 0 8px}
+.ch-hello>.ch-cat,.ch-wait>.ch-cat{width:100%;height:clamp(90px,18vh,154px);margin:0 auto 10px}
+#shopping-chat .ch-choose{display:inline-flex;align-items:center;gap:10px;padding:6px 16px 6px 9px}
+.ch-choose .ch-cat{width:42px;height:44px}
+#shopping-chat .ch-answer.ch-wait{padding:22px 8px;background:transparent;text-align:center}
+.ch-dots{color:var(--green);font-size:20px;letter-spacing:6px}
+.ch-result{display:flex;gap:12px;align-items:center;padding-bottom:6px}
+.ch-result .ch-cat[data-pose=empty]{width:94px;height:100px}
+#shopping-chat .ch-tips{padding:10px 12px 6px;gap:5px}
+#shopping-chat .ch-hint{font-size:11px;padding:7px 9px}
+#shopping-chat .ch-input .ch-camera{background:var(--tint);color:var(--green)}
+#shopping-chat .ch-input{flex:none}
+#shopping-chat .ch-input input{box-shadow:none}
+#shopping-chat .ch-log{min-height:0}
+#shopping-chat .ch-product>div{flex:1}
+@media(max-height:710px){.ch-hello>.ch-cat,.ch-wait>.ch-cat{height:85px}}
+.night #shopping-chat .ch-cat{filter:drop-shadow(0 1px 2px rgba(0,0,0,.24))}
