@@ -11,6 +11,12 @@ import tempfile
 import time
 
 DISPATCH = Path("infra/srcs/kubernetes/ci-cd/dispatcher/data_checks.py")
+# #572 merged this side branch after the data gate was introduced on dev.
+LEGACY_INFRA = frozenset({
+    "c02c058320882177bfdac314e7184c328b1c146a",
+    "29dee5b583c385e2673c31b0e8fb581cd866ab90",
+    "3240e9f619789a3b4d63ed226c25b5d9e8a5e0a9",
+})
 
 
 def git(*args):
@@ -25,6 +31,23 @@ def revisions(base, head):
     if not re.fullmatch("[0-9a-f]{40}", base) or git("merge-base", base, head) != base:
         raise ValueError("Expected a reachable ancestor")
     return git("rev-list", "--reverse", "--topo-order", base + ".." + head).splitlines()
+
+
+def _predates_runner(sha):
+    parents = git("show", "-s", "--format=%P", sha).split()
+    if len(parents) != 1:
+        return False
+    parent = parents[0]
+    if any(git("ls-tree", rev, "--", DISPATCH.as_posix()) for rev in (sha, parent)):
+        return False
+    paths = git("diff-tree", "-r", "--no-commit-id", "--no-renames", "--name-only", "-z", parent, sha)
+    return bool(paths) and all(path.startswith("infra/") for path in paths.rstrip("\0").split("\0"))
+
+
+def test_plan(commits, head):
+    """Keep every runnable revision, including the merge and the checked-out head."""
+    excluded = [sha for sha in commits if sha != head and sha in LEGACY_INFRA and _predates_runner(sha)]
+    return [sha for sha in commits if sha not in excluded], excluded
 
 
 def check(sha, out):
@@ -58,12 +81,16 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     records = []
-    for sha in revisions(args.base, args.head):
+    planned, excluded = test_plan(revisions(args.base, args.head), args.head)
+    for sha in excluded:
+        print(f"Excluded #572 infra-only history before data_checks.py: {sha}", flush=True)
+    for sha in planned:
         row = check(sha, args.out)
         records.append(row)
         print(json.dumps(row), flush=True)
     passed = bool(records) and all(r["passed"] for r in records)
-    report = dict(head=args.head, base=args.base, commits=records, passed=passed)
+    report = dict(head=args.head, base=args.base, commits=records, passed=passed,
+                  excluded_legacy_infra=excluded)
     (args.out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     return 0 if passed else 1
 

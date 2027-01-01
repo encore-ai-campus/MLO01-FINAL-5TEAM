@@ -137,6 +137,22 @@ class SelectionTests(unittest.TestCase):
             invoke.assert_any_call("-m", "unittest", "discover", "-s", folder, "-p", "test_simulation.py")
             self.assertEqual(sum("numpy==2.3.5" in c.args for c in invoke.call_args_list), 1)
 
+    def test_replay_grant_changes_run_policy_tests_without_images(self):
+        import checks
+
+        modules = ("airflow_replay", "replay_grants")
+        for name in modules:
+            for path in (f"infra/test/{name}_test.py", f"infra/srcs/support/rustfs/{name}.py"):
+                with self.subTest(path=path):
+                    result = self.select(path)
+                    self.assertIn("replay-policy", result["ci"]["checks"])
+                    self.assertFalse(result["ci"]["builds"])
+                    self.assertFalse(any(result["cd_candidates"].values()))
+        with patch.object(checks, "python") as invoke, patch.object(checks, "service_suites"):
+            checks.run_suites({"replay-policy"}, core=True)
+        for module in ("replay_policy_prepare", *modules):
+            invoke.assert_any_call("-m", "unittest", f"infra.test.{module}_test")
+
     def test_replay_policy_checks(self):
         import checks
 
