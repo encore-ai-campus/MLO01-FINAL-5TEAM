@@ -28,7 +28,7 @@
 | [재생기](../../../data-pipeline/reco/replay_parquet.py) | 기존 실행 입력 | Kafka로 직접 전송. 재생만으로 S3 IAM 권한을 부여하지 않는다. 입력을 S3로 옮길 경우 별도 검토한다. |
 | [Delta Loader](../../srcs/kubernetes/spark-operator/streaming/delta.yaml) | Kafka 및 해당 실행의 기존 테이블, Delta 로그와 체크포인트 | `bronze/shop_events/{run}/{table}/`, `silver/shop_events/{run}/{table}/`, `gold/session_features/{run}/gold_session_feature/`, `checkpoints/data08-crossvm/layered-delta-v1/split/{run}/delta-checkpoint/` |
 | [Spark Decision](../../srcs/kubernetes/spark-operator/streaming/decision.yaml) | Kafka, 자기 체크포인트 | Spark 상태 저장 시 `checkpoints/data08-crossvm/split/{run}/decision-spark-checkpoint/`. SQLite 경로와 구분한다. |
-| [Live Spark Decision](../../srcs/kubernetes/live-spark-decision/decision.yaml) | 실시간 입력 및 자기 체크포인트 | Spark 상태 저장 시 `checkpoints/data08-crossvm/live-inline-v2/split/{run}/decision-spark-checkpoint/`. 다른 실행 전체에 권한을 열지 않는다. |
+| [Live Decision](identity.md#live-decision) | 실시간 Kafka 입력과 상태 토픽 | Python 판정기는 S3 체크포인트와 IAM 역할을 사용하지 않는다. |
 | [피드백 수집](../../srcs/kubernetes/feedback/deployment.yaml) | Kafka, 자기 Delta와 체크포인트 | [테이블 계산](../../../data-pipeline/data06/feedback_storage.py)과 [작업 코드](../../../data-pipeline/data06/feedback.py) 기준 `silver/shop_events/feedback-bronze-1216/bronze_feedback/`, `checkpoints/data08-crossvm/feedback-6ac79500/feedback/feedback-bronze-1216/checkpoint/`. 이전 형식 레코드가 들어오면 같은 실행의 logs/ 테이블도 읽고 쓴다. 테이블 이름과 저장 계층이 다르다. |
 | [Redis DB0 복구](../../srcs/kubernetes/redis-consumer/recover-lost-db0.py) | 승인된 Delta 버전과 [복구 manifest가 가리키는 입력](../../../data-pipeline/data06/recover_redis.py) | Redis 복구가 목적이다. probe와 rebuild Job을 구분한다. 실제 재개 단계가 쓰는 경우에만 해당 `split/{run}/redis-recovery-{generation}/`을 허용한다. |
 
@@ -81,7 +81,7 @@
 | 현재 구성 | 2단계 후보 | 검증 사항 |
 |---|---|---|
 | [Delta](../../srcs/kubernetes/spark-operator/streaming/delta.yaml)와 [Decision](../../srcs/kubernetes/spark-operator/streaming/decision.yaml)이 team5-spark-driver 공유 | delta-loader, spark-decision | 각 Driver와 Executor에 같은 작업 범위의 별도 토큰을 전달한다. Executor에 파드 생성 권한을 상속시키지 않는다. |
-| Live decision-driver, 피드백 별도 SA 미지정 | live-decision, feedback-loader | 두 체크포인트 사이의 교차 접근을 거부한다. |
+| 피드백 전용 계정 | feedback-loader | 피드백 저장 범위만 허용한다. |
 | [airflow-scheduler와 Task 템플릿](../../srcs/kubernetes/airflow/executor.yaml) | scheduler는 기본 S3 없음, daily-check, training-register, model-promote | [DAG](../../srcs/kubernetes/airflow/dags/common_model_retraining.py)의 instance-profile 분기와 Task override를 점검한다. 파드 생성 권한으로 다른 SA를 지정할 수 없도록 Namespace 또는 Admission 정책 검토. |
 | [마감 Job](../../srcs/kubernetes/day-close/job.yaml), [Redis 복구](../../srcs/kubernetes/redis-consumer/recovery-db0-cronjob.yaml) | day-close, redis-rebuild | 템플릿에서 최종 생성된 Job까지 확인한다. redis-db0-probe 자체에는 S3 권한을 기본 부여하지 않는다. |
 | backend, mlflow의 전용 SA 미지정 | backend-read, mlflow-artifact | 업무별 읽기와 쓰기 분리. backend-env 등 기존 Secret이 정적 AWS 인증을 주입하지 않는지 키 이름만 점검한다. |

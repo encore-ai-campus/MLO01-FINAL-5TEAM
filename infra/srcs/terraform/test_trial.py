@@ -18,6 +18,8 @@ class Workflow(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.cfg = {
+            "CLOUD_FRONTEND_IMAGE": "seonghyeonjo2/final-project:web-sha-abcdef0@sha256:"
+            + "a" * 64,
             "AWS_PROFILE": "fixture",
             "TF_VAR_account_id": "123456789012",
             "TF_VAR_data_bucket": "test-storage",
@@ -86,6 +88,12 @@ class Workflow(unittest.TestCase):
         if stack in ("oidc", "identity"):
             outputs = self.iam_fixture[stack]
         self.state[stack] = (str(self.n), outputs)
+
+    def test_missing_frontend_blocks_before_apply(self):
+        self.cfg.pop("CLOUD_FRONTEND_IMAGE")
+        with self.assertRaisesRegex(ValueError, "CLOUD_FRONTEND_IMAGE"):
+            self.t.up(False, False)
+        self.assertEqual(self.changes, [])
 
     def test_cycle(self):
         self.t.up(False, False)

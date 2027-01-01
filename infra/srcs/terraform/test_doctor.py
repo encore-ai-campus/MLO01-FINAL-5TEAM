@@ -32,12 +32,17 @@ class Tests(unittest.TestCase):
             patch.object(
                 Path,
                 "read_text",
-                return_value="AWS_PROFILE=$(false)\nTF_VAR_az=REPLACE_VALUE\nTF_VAR_key_name=test\nAWS_SECRET_ACCESS_KEY=unused",
+                return_value="AWS_PROFILE=$(false)\nCLOUD_FRONTEND_IMAGE=fixture\nCLOUD_LIVE_RUN_ID=live-1\nTF_VAR_az=REPLACE_VALUE\nTF_VAR_key_name=test\nAWS_SECRET_ACCESS_KEY=unused",
             ),
         ):
             self.assertEqual(
                 settings(Path(".env"), {"TF_VAR_key_name": "explicit"}),
-                {"AWS_PROFILE": "$(false)", "TF_VAR_key_name": "explicit"},
+                {
+                    "AWS_PROFILE": "$(false)",
+                    "TF_VAR_key_name": "explicit",
+                    "CLOUD_FRONTEND_IMAGE": "fixture",
+                    "CLOUD_LIVE_RUN_ID": "live-1",
+                },
             )
 
     def test_stop(self):

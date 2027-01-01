@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from scripts.doctor import REGION, QueryError, aws, settings
+from scripts.doctor import REGION, QueryError, aws, frontend_image, settings
 from scripts.identity_bridge import validate_binding
 from scripts.local_state import (
     ROOT,
@@ -354,6 +354,8 @@ class Trial:
             )
 
     def up(self, preview, skip_jump, identity=False):
+        if self.mode == "cloud" and not preview:
+            frontend_image(self.cfg)
         self.check_power(skip_jump)
         missing = self._missing_stacks(skip_jump)
         if preview:
@@ -428,8 +430,11 @@ class Trial:
         self.load()
         if args.action == "setup":
             if self.mode == "cloud":
+                rerender = args.identity and not args.preview and "cloud" in self.owned
+                if rerender:
+                    frontend_image(self.cfg)
                 self.foundation(args.preview, args.identity)
-                if args.identity and not args.preview and "cloud" in self.owned:
+                if rerender:
                     run_stack("render", "cloud")
             else:
                 print("Hybrid uses local state. No separate setup required.")

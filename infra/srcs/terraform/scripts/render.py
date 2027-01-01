@@ -11,9 +11,9 @@ from pathlib import Path
 
 import yaml
 from scripts.airflow_identity import cloud_dag, cloud_replay_dag
+from scripts.doctor import frontend_image
 from scripts.identity_bridge import CSI, SPARK, load_binding
 from scripts.web_identity import (
-    bind_live,
     bind_pod,
     bind_spark,
     csi_patch,
@@ -38,7 +38,6 @@ SOURCES = {
     "mlflow": "mlflow-artifact",
     "day-close": "day-close",
     "feedback/deployment.yaml": "feedback-loader",
-    "live-spark-decision/decision.yaml": "live-decision",
     "redis-consumer/recovery-db0-cronjob.yaml": "redis-rebuild",
 }
 OPERATOR = {
@@ -113,8 +112,6 @@ def _cloud_template(key, text, context):
         bind_pod(doc["spec"]["template"]["spec"], accounts["day-close"])
     elif key == "daily-task.yaml":
         bind_pod(doc["spec"], accounts["day-close"])
-    elif key == "decision-executor.yaml":
-        bind_pod(doc["spec"], accounts["live-decision"], executor=True)
     return yaml.safe_dump(doc, sort_keys=False)
 
 
@@ -130,7 +127,7 @@ def storage_config(doc, context):
             REC_S3_ENDPOINT_URL=ENDPOINT,
             AWS_DEFAULT_REGION=REGION,
             AWS_EC2_METADATA_DISABLED="true",
-            REC_FALLBACK_LIVE_RUN_ID=context["scope"]["run"],
+            REC_FALLBACK_LIVE_RUN_ID=context["live_run"],
         )
     if name == "airflow-training":
         data.update(
@@ -150,7 +147,6 @@ def storage_config(doc, context):
         "pod_template_file.yaml",
         "job.yaml",
         "daily-task.yaml",
-        "decision-executor.yaml",
     ):
         if key in data:
             data[key] = _cloud_template(key, data[key], context)
@@ -171,11 +167,7 @@ def _bind_workload(doc, role, context):
     name = doc["metadata"]["name"]
     if doc["kind"] == "Deployment":
         spec = doc["spec"]["template"]["spec"]
-        if role == "live-decision":
-            _set_run(spec["containers"][0], scope)
-            bind_live(spec, account)
-        else:
-            bind_pod(spec, account)
+        bind_pod(spec, account)
         if role == "feedback-loader":
             driver = spec["containers"][0]
             command = driver["command"]
@@ -206,6 +198,25 @@ def _operator(context):
     return jobs
 
 
+def conversion_worker(kafka):
+    [deployment] = resources("conversion-request-worker/deployment.yaml")
+    [worker] = deployment["spec"]["template"]["spec"]["containers"]
+    # GitOps apps/conversion-request-worker, with Cloud broker addresses.
+    worker["image"] = (
+        "seonghyeonjo2/final-project:conversion-worker-sha-7c986e8"
+        "@sha256:61cee3a9b4699d2ad39de5c7a9f967766842fd9b1d033a6a33de1f566b0db900"
+    )
+    settings = {
+        "KAFKA_BOOTSTRAP_SERVERS": kafka,
+        "CONVERSION_API_URL": "http://backend/internal/conversion-predictions",
+        "CONVERSION_WORKER_TOPIC": "rec_conversion_request",
+        "CONVERSION_WORKER_FAILED_TOPIC": "rec_conversion_request_failed",
+        "CONVERSION_WORKER_GROUP_ID": "rec_conversion_request",
+    }
+    worker["env"] = [{"name": key, "value": value} for key, value in settings.items()]
+    return deployment
+
+
 def _workloads(context):
     accounts = context["accounts"]
     if accounts.keys() & (SPARK | {"feedback-loader", "day-close", "redis-rebuild"}):
@@ -224,6 +235,8 @@ def _workloads(context):
                     for doc in resources(src)
                 ],
             )
+    if "backend-read" in accounts:
+        yield "conversion-request-worker", [conversion_worker(context["kafka"])]
     if AIRFLOW <= accounts.keys():
         yield "airflow", [storage_config(doc, context) for doc in resources("airflow")]
         if (image := os.getenv("CLOUD_DAILY_IMAGE")) and "day-close" in accounts:
@@ -236,8 +249,47 @@ def _workloads(context):
         )
 
 
-def render(outputs, binding=None):
-    domain = outputs["domain"]["value"]
+def cloud_brokers(outputs):
+    nodes = outputs["instances"]["value"]
+    brokers = [
+        str(ipaddress.IPv4Address(n["private_ip"])) + ":9092"
+        for _, n in sorted(nodes.items())
+        if n["role"] == "kafka"
+    ]
+    if len(brokers) != 3 or len(set(brokers)) != 3:
+        raise ValueError("Expected three Kafka brokers")
+    return ",".join(brokers)
+
+
+def live_decision(run, kafka):
+    # The direct Redis stage also validates this ID in refined.py.
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,232}", run):
+        raise ValueError("Invalid Cloud Live Decision run ID")
+    [deployment] = resources("overlays/cloud/live-decision.yaml")
+    [worker] = deployment["spec"]["template"]["spec"]["containers"]
+    env = {item["name"]: item for item in worker["env"]}
+    env["RUN_ID"]["value"] = run
+    env["KAFKA_BOOTSTRAP_SERVERS"]["value"] = kafka
+    return deployment
+
+
+def live_redis_consumer(decision):
+    [deployment] = resources("overlays/cloud/live-redis-consumer.yaml")
+    [consumer] = deployment["spec"]["template"]["spec"]["containers"]
+    [producer] = decision["spec"]["template"]["spec"]["containers"]
+    shared = {item["name"]: item["value"] for item in producer["env"]}
+    for key in (
+        "RUN_ID",
+        "ACTION_TOPIC",
+        "REFINED_TOPIC",
+        "DATA06_DECISION_ID_RETENTION_SECONDS",
+        "KAFKA_BOOTSTRAP_SERVERS",
+    ):
+        consumer["env"].append({"name": key, "value": shared[key]})
+    return deployment
+
+
+def cloud_frontend(domain):
     if not re.fullmatch(r"[a-z0-9-]+\.cloudfront\.net", domain):
         raise ValueError("Expected the deployed CloudFront hostname")
     viewer = {
@@ -246,7 +298,24 @@ def render(outputs, binding=None):
         "metadata": {"name": "cloud-viewer"},
         "data": {"hosts": f"{domain},localhost,127.0.0.1"},
     }
-    yield "frontend", [viewer, *resources("overlays/cloud/frontend")]
+    image = frontend_image(os.environ)
+    frontend = resources("overlays/cloud/frontend")
+    [deployment] = [
+        doc
+        for doc in frontend
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "frontend"
+    ]
+    pod = deployment["spec"]["template"]["spec"]
+    for group, name in (("containers", "django"), ("initContainers", "copy-static")):
+        matches = [item for item in pod.get(group, []) if item["name"] == name]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one frontend {group} entry named {name}")
+        matches[0]["image"] = image
+    return [viewer, *frontend]
+
+
+def render(outputs, binding=None):
+    yield "frontend", cloud_frontend(outputs["domain"]["value"])
     # Reuse only the PVC. The base scrape jobs contain on-premise addresses.
     [claim] = [
         doc
@@ -257,6 +326,15 @@ def render(outputs, binding=None):
     [storage_class] = resources("overlays/cloud/prometheus-storage.yaml")
     claim["spec"]["storageClassName"] = storage_class["metadata"]["name"]
     yield "prometheus-storage", [storage_class, claim]
+    # Kafka-only. An explicit live run can also be rendered before IAM setup.
+    live_run = os.getenv("CLOUD_LIVE_RUN_ID") or (
+        binding[1]["run"] if binding else None
+    )
+    kafka = cloud_brokers(outputs) if live_run or binding else None
+    if live_run:
+        decision = live_decision(live_run, kafka)
+        yield "live-decision", [decision]
+        yield "live-redis-consumer", [live_redis_consumer(decision)]
     storage = outputs["storage"]["value"]
     if not storage["bucket"]:
         print("No S3 bucket attached. Skipping S3 workloads.", file=sys.stderr)
@@ -271,14 +349,6 @@ def render(outputs, binding=None):
         r"[a-z0-9-]{3,63}", storage["bucket"]
     ):
         raise ValueError("Invalid cloud storage")
-    nodes = outputs["instances"]["value"]
-    brokers = [
-        str(ipaddress.IPv4Address(n["private_ip"])) + ":9092"
-        for _, n in sorted(nodes.items())
-        if n["role"] == "kafka"
-    ]
-    if len(brokers) != 3:
-        raise ValueError("Expected three Kafka brokers")
     accounts, scope = binding
     if sas := list(service_accounts(accounts)):
         yield "service-accounts", sas
@@ -286,7 +356,8 @@ def render(outputs, binding=None):
         yield "ebs-csi-controller.patch", [csi_patch(accounts[CSI])]
     yield from _workloads(
         {
-            "kafka": ",".join(brokers),
+            "kafka": kafka,
+            "live_run": live_run,
             "bucket": storage["bucket"],
             "accounts": accounts,
             "scope": scope,

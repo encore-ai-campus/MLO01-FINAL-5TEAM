@@ -67,13 +67,26 @@ ACTIONS["cloud"] += (
 )
 
 
+def frontend_image(cfg):
+    image = cfg.get("CLOUD_FRONTEND_IMAGE", "")
+    if not re.fullmatch(
+        r"seonghyeonjo2/final-project:web-sha-[0-9a-f]{7,40}@sha256:[0-9a-f]{64}",
+        image,
+    ):
+        raise ValueError(
+            "Set CLOUD_FRONTEND_IMAGE to the approved GitOps frontend "
+            "seonghyeonjo2/final-project:web-sha-<commit>@sha256:<digest>"
+        )
+    return image
+
+
 def settings(path, env):
     # Never source .env. Parse only relevant literal assignments.
     values = {}
     if path.is_file():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             m = re.fullmatch(
-                r"(?:export\s+)?(AWS_PROFILE|CLOUD_DAILY_IMAGE|CLOUD_KAFKA_CLUSTER_ID|TF_VAR_\w+)=(.*)",
+                r"(?:export\s+)?(AWS_PROFILE|CLOUD_FRONTEND_IMAGE|CLOUD_DAILY_IMAGE|CLOUD_LIVE_RUN_ID|CLOUD_KAFKA_CLUSTER_ID|TF_VAR_\w+)=(.*)",
                 line.strip(),
             )
             if not m:
@@ -85,7 +98,9 @@ def settings(path, env):
     for key, value in env.items():
         if key in (
             "AWS_PROFILE",
+            "CLOUD_FRONTEND_IMAGE",
             "CLOUD_DAILY_IMAGE",
+            "CLOUD_LIVE_RUN_ID",
             "CLOUD_KAFKA_CLUSTER_ID",
         ) or key.startswith("TF_VAR_"):
             values[key] = value

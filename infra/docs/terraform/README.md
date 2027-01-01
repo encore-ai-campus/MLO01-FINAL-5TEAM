@@ -162,6 +162,8 @@ done
 | TF_VAR_data_bucket | Cloud 통합 실행에 필요한 전용 S3 이름. Hybrid에서는 생략한다. oidc 출력에서 identity에 전달한다. |
 | TF_VAR_identity_services, TF_VAR_identity_scope | identity 전용 서비스 목록과 승인된 실행·모델 범위. [입력 예시](../../srcs/terraform/.env.example)를 참고한다. |
 | TF_VAR_onprem | 선택 사항. 기존 Transit Gateway의 VPC 연결과 복귀 경로가 있을 때만 대상 CIDR, 게이트웨이 ID, TCP 포트를 전달한다. |
+| CLOUD_FRONTEND_IMAGE | Cloud up 및 render 필수. GitOps에서 승인한 Django 이미지 전체 주소 `seonghyeonjo2/final-project:web-sha-<커밋 7~40자리>@sha256:<소문자 16진수 64자리>`를 #432와 동일하게 사용한다. |
+| CLOUD_LIVE_RUN_ID | 실시간 이벤트 발행자와 같은 실행 ID. 생략하면 IAM 연동 후 identity_scope.run을 사용한다. [Kafka 토픽 및 배포 조건](identity.md#live-decision) |
 | CLOUD_DAILY_IMAGE | 일 마감 Airflow 태스크용 승인된 CI 이미지와 SHA256 다이제스트. 미입력 시 일 마감 태스크 릴리스 제외. |
 
 ~~~bash
@@ -195,6 +197,8 @@ bash infra.sh render
 `cloud`가 기본이다. 매 명령은 대상 환경을 초기화한다. 생성 전 diff와 계정을 확인한다. 네트워크가 없으면 먼저 준비한다. 관리형 storage를 생략한 독립 실행에서는 PostgreSQL 전용 프로필도 생략된다. Terraform은 VM과 진입 경로를 준비한다. 아직 앱이 배포되지 않은 단계에서는 NLB가 정상 대상으로 표시되지 않는다.
 
 ### Prometheus gp3 5 GiB
+
+Cloud는 `django`와 `copy-static`에 같은 이미지를 지정한다. 입력이 없거나 형식이 틀리면 생성을 중단한다. GitOps 승인 여부와 실제 레지스트리 digest는 자동 조회하지 않는다. 독립 `render` 실행 전에는 위 절차대로 변수를 export한다. #432에는 성공한 이번 실행의 출력 디렉터리만 전달한다.
 
 `render`의 `prometheus-storage.yaml`에는 비기본 StorageClass와 kube-system/prometheus-data PVC만 포함한다. EC2 기반 클러스터에 EBS CSI 드라이버와 볼륨 생성·연결 IAM 권한을 별도로 준비한다. 기존 PVC가 있다면 클래스 변경을 강제하지 말고 백업과 이관을 먼저 검토한다. 온프레미스 주소가 든 기본 수집 설정은 배포하지 않는다. 클라우드 대상에 맞춘 Prometheus가 이 PVC를 사용해야 gp3가 생성된다. 배치 후 PVC Bound와 암호화 여부를 확인한다.
 

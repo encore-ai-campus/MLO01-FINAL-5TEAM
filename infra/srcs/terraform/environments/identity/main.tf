@@ -3,7 +3,7 @@ locals {
   provider_arn = "arn:aws:iam::${var.account_id}:oidc-provider/${local.issuer}"
   audience     = "sts.amazonaws.com"
   csi          = "ebs-csi-controller"
-  spark        = toset(["delta-loader", "spark-decision", "live-decision"])
+  spark        = toset(["delta-loader", "spark-decision"])
   supported    = setunion(toset(keys(local.grants)), toset([local.csi]))
   selected     = setintersection(var.identity_services, local.supported)
   accounts = { for k in local.selected : k => {

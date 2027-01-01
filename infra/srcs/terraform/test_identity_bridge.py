@@ -43,7 +43,7 @@ def binding_outputs(
             "namespace": "kube-system" if csi else "default",
             "service_account": "ebs-csi-controller-sa" if csi else f"team5-{service}",
             "executor_service_account": f"team5-{service}-executor"
-            if service in ("delta-loader", "spark-decision", "live-decision")
+            if service in ("delta-loader", "spark-decision")
             else None,
             "audience": "sts.amazonaws.com",
             "role_arn": f"arn:aws:iam::{account}:role/mlo430-cloud-{service}",
@@ -72,7 +72,7 @@ def binding_outputs(
 
 class BindingTests(unittest.TestCase):
     def test_services_and_scope(self):
-        self.assertEqual(SPARK, {"delta-loader", "spark-decision", "live-decision"})
+        self.assertEqual(SPARK, {"delta-loader", "spark-decision"})
         services = sorted(SPARK) + [
             "ebs-csi-controller",
             "mlflow-artifact",

@@ -30,7 +30,6 @@ locals {
       temp = concat(local.layers, ["${local.checkpoints}/layered-delta-v1/split/${local.run}/delta-checkpoint"])
     }
     spark-decision = { temp = ["${local.checkpoints}/split/${local.run}/decision-spark-checkpoint"] }
-    live-decision  = { temp = ["${local.checkpoints}/live-inline-v2/split/${local.run}/decision-spark-checkpoint"] }
     feedback-loader = { temp = [
       "${local.feedback}/bronze_feedback", "${local.feedback}/logs",
       "${local.checkpoints}/${local.scope.feedback_checkpoint}/feedback/${local.scope.feedback_run}/checkpoint"

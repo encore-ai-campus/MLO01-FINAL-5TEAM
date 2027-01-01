@@ -13,7 +13,7 @@ import yaml
 from scripts.render import main
 from scripts.web_identity import EXECUTOR_SA, MOUNT, VOLUME
 from test_airflow_identity import run_overrides
-from test_cloud import fixture, identity, resource
+from test_cloud import FRONTEND, fixture, identity, resource
 
 
 class RenderedIdentityTests(unittest.TestCase):
@@ -23,6 +23,8 @@ class RenderedIdentityTests(unittest.TestCase):
         cls.accounts = binding[0]
         settings = {
             "TF_VAR_account_id": "123456789012",
+            "CLOUD_FRONTEND_IMAGE": FRONTEND,
+            "CLOUD_LIVE_RUN_ID": "",
             "CLOUD_DAILY_IMAGE": "example.invalid/task@sha256:" + "a" * 64,
         }
         with (
@@ -40,6 +42,16 @@ class RenderedIdentityTests(unittest.TestCase):
                 for f in out.rglob("*.yaml")
             }
 
+    def test_frontend_image(self):
+        doc = resource(self.docs["frontend.yaml"], "Deployment", "frontend")
+        pod = doc["spec"]["template"]["spec"]
+        images = {
+            c["name"]: c["image"] for c in pod["initContainers"] + pod["containers"]
+        }
+        self.assertEqual(images["django"], FRONTEND)
+        self.assertEqual(images["copy-static"], FRONTEND)
+        self.assertTrue(images["nginx"].startswith("nginx:"))
+
     def check_container(self, container, role):
         env = {v["name"]: v.get("value") for v in container["env"]}
         self.assertEqual(env["AWS_ROLE_ARN"], self.accounts[role]["role_arn"])
@@ -55,9 +67,10 @@ class RenderedIdentityTests(unittest.TestCase):
         (source,) = volume["projected"]["sources"]
         self.assertEqual(source["serviceAccountToken"]["audience"], "sts.amazonaws.com")
 
-    def check_pod(self, spec, role, *, executor=False):
-        key = "executor_service_account" if executor else "service_account"
-        self.assertEqual(spec["serviceAccountName"], self.accounts[role][key])
+    def check_pod(self, spec, role):
+        self.assertEqual(
+            spec["serviceAccountName"], self.accounts[role]["service_account"]
+        )
         self.check_volume(spec)
         for container in spec.get("initContainers", []) + spec["containers"]:
             self.check_container(container, role)
@@ -78,11 +91,11 @@ class RenderedIdentityTests(unittest.TestCase):
 
     def test_accounts_and_separate_csi_patch(self):
         sas = self.docs["service-accounts.yaml"]
-        self.assertEqual(len({s["metadata"]["name"] for s in sas}), 14)
+        self.assertEqual(len({s["metadata"]["name"] for s in sas}), 12)
         self.assertTrue(all(s["metadata"]["namespace"] == "default" for s in sas))
         self.assertEqual(
             {s["metadata"]["name"] for s in sas if s["automountServiceAccountToken"]},
-            {"team5-delta-loader", "team5-live-decision", "team5-spark-decision"},
+            {"team5-delta-loader", "team5-spark-decision"},
         )
         (csi,) = self.docs["patches/ebs-csi-controller.patch.yaml"]
         self.assertEqual(
@@ -92,22 +105,48 @@ class RenderedIdentityTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in pod["containers"]], ["ebs-plugin"])
         self.check_pod(pod, "ebs-csi-controller")
 
-    def test_deployments_and_live_executor(self):
+    def test_deployments(self):
         for file, role in (
             ("backend", "backend-read"),
             ("mlflow", "mlflow-artifact"),
             ("feedback", "feedback-loader"),
-            ("live-spark-decision", "live-decision"),
         ):
             dep = resource(self.docs[file + ".yaml"], "Deployment", "")
             self.check_pod(dep["spec"]["template"]["spec"], role)
-        docs = self.docs["live-spark-decision.yaml"]
-        template = resource(docs, "ConfigMap", "live-decision")["data"][
-            "decision-executor.yaml"
-        ]
-        self.check_pod(yaml.safe_load(template)["spec"], "live-decision", executor=True)
-        self.assertIn(
-            EXECUTOR_SA + "=team5-live-decision-executor", yaml.safe_dump(docs)
+
+    def test_live_decision_uses_only_kafka(self):
+        self.assertNotIn("live-spark-decision.yaml", self.docs)
+        self.assertNotIn("live-decision", self.accounts)
+        [deployment] = self.docs["live-decision.yaml"]
+        self.assertEqual(deployment["metadata"]["name"], "live-decision")
+        spec = deployment["spec"]
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["strategy"], {"type": "Recreate"})
+        pod = spec["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertNotIn("serviceAccountName", pod)
+        self.assertNotIn("volumes", pod)
+        [worker] = pod["containers"]
+        self.assertEqual(
+            worker["command"], ["python3", "-u", "/opt/data06/live_decision.py"]
+        )
+        self.assertNotIn("args", worker)
+        self.assertRegex(
+            worker["image"],
+            r"^seonghyeonjo2/final-project:data06-sha-[a-f0-9]{7,40}@sha256:[0-9a-f]{64}$",
+        )
+        env = {e["name"]: e["value"] for e in worker["env"]}
+        self.assertLess(list(env).index("RUN_ID"), list(env).index("LIVE_STATE_TOPIC"))
+        self.assertEqual(
+            env,
+            {
+                "RUN_ID": "run-1",
+                "ACTION_TOPIC": "rec_behavior_live",
+                "REFINED_TOPIC": "rec_behavior_live_clean",
+                "LIVE_STATE_TOPIC": "live-judge-$(RUN_ID)",
+                "DATA06_DECISION_ID_RETENTION_SECONDS": "10800",
+                "KAFKA_BOOTSTRAP_SERVERS": "192.0.2.9:9092,192.0.2.10:9092,192.0.2.11:9092",
+            },
         )
 
     def test_operator_driver_and_executor_share_only_their_service_role(self):

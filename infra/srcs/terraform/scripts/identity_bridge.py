@@ -6,7 +6,7 @@ import re
 from scripts.local_state import active, ensure_account, state_file
 
 REGION = "ap-northeast-2"
-SPARK = frozenset({"delta-loader", "spark-decision", "live-decision"})
+SPARK = frozenset({"delta-loader", "spark-decision"})
 CSI = "ebs-csi-controller"
 SERVICES = SPARK | {
     CSI,
