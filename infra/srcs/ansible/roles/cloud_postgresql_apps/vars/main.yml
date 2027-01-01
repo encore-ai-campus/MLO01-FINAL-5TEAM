@@ -2,6 +2,11 @@
 app_logins: [airflow_svc, mlflow, rec_api, rec_web, rec_writer, rec_catalog_writer, rec_pipeline_reader]
 app_vector_package: postgresql-18-pgvector
 app_vector_version: 0.8.7-1.pgdg24.04+1
+# SHA256 from the signed noble-pgdg-archive main/binary-amd64 index.
+app_vector_sha256: a4a428204f05aa18092ecbfc9eb04b2a7fb2d3cead796106b4d662bfe2ee49f1
+app_vector_deb: "{{ app_vector_package }}_{{ app_vector_version }}_amd64.deb"
+app_vector_path: "/var/cache/apt/archives/{{ app_vector_deb }}"
+app_vector_pin: "{{ app_vector_package }}={{ app_vector_version }}"
 app_sql_root: "{{ playbook_dir }}/../../../.."
 app_ddl:
   - "{{ lookup('ansible.builtin.file', app_sql_root + '/ml/rec_model/sql/postgres.sql') }}"
