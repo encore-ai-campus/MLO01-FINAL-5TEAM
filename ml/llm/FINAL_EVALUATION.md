@@ -4,6 +4,8 @@
 
 ## 소수 문항 사전 검수
 
+LoRA 적용 모델은 비교용으로만 사용한다. 서비스 호출에 어댑터를 넣지 않는다.
+
 저장소 루트에서 다음 두 시험을 각각 실행한다. 첫 명령은 상품 근거 예시만 허용하는 대역으로 단위 동작을 검사한다. 두 번째 명령은 같은 사례에 실제 `evidence.v1` 규격 검사를 적용한다. 통합 시험과 채점 명령에는 `jsonschema`가 필요하다. 단위 시험만으로 규격 검증을 마쳤다고 판단하지 않는다.
 
 ```text
@@ -90,9 +92,25 @@ row_sha256 = hashlib.sha256(raw).hexdigest()
 
 - 상황은 필수 분류를 모두 포함하고 허용 범위를 벗어나지 않아야 한다. 지원 범위 밖인 상황 문항은 빈 분류와 되물음 화면을 함께 확인한다. 그 밖의 문항은 해석 일치와 상품 표시를 함께 요구한다. 상품이 없는 결과는 empty, 명시적 무응답은 no_response다. 별칭과 비교 순서 판단이 남으면 성공률을 미확정으로 둔다. 승인된 정책이 있으면 score에 `--policy 파일`을 추가한다. 정책의 selection_sha256에는 최종 문항 해시를 사용한다.
 - 성공률과 시간 목표는 별도 지표다. 분모는 전체 80건, 종류별 20건이다. 잘못된 해석이 대체 검색으로 이어져도 모델에 정답을 부여하지 않는다. 질문별 route와 screen으로 구분한다. fixed는 안내나 이유가 고정 문구로 대체됐다는 응답 플래그다. 무응답이 한 건이라도 있으면 전체 5초 충족을 인정하지 않는다. `over_5000_ms`는 실제로 5초를 초과한 건만 센다.
-- faults 입력은 같은 최상위 구조에 records의 키를 timeout, invalid, unknown, reason_error로 둔다. 각 건에 elapsed_ms, interpretation_ms, interpretation(원문 또는 null), dictionary(대체 검색 관측 여부), screen, fixed, before와 after(순서가 있는 상품 ID 배열)를 둔다. 원인별 장애 주입 기록은 별도로 보관한다. 전체 5초 이내에 해석 시간 초과와 형식 오류 시 대체 검색, 미연결 단어 되물음, 설명 실패 시 동일 상품과 고정 문구를 검사한다. 정확히 3,000ms인 경우에는 응답이 없을 때만 시간 초과로 본다.
+- 서비스 장애 검수와 세 방식 비교를 분리한다. 서비스는 질문을 사전과 이름 벡터로 해석하고 LLM은 이유 문장에만 사용한다. 비교용 모델 해석을 서비스 장애 검수에서 호출하지 않는다.
 - home 입력은 mode와 records만 쓴다. records의 off와 on 각각에 [방문 대조기](home_visits.py)의 batch, ledger, screens와 공통 workload_sha256을 넣는다. 같은 재생·부하 계획·방문 수에 서로 다른 배치 ID를 사용한다. 시간 초과·미표시·이전 목록만 보인 방문은 2.5초 초과로 센다. 정확한 p95를 산출할 수 없을 때 null을 0으로 해석하지 않는다.
 
-장애 시험의 `before`에는 시간 초과·형식 오류의 경우 같은 조건에서 대체 검색으로 확인한 기준 목록을, 설명만 실패한 경우에는 설명 생성 전의 목록을 담는다. `after`와 상품 ID 및 순서가 같아야 한다. 설명 실패는 해석 대체 없이 고정 문구가 표시돼야 하며, 미연결 단어에는 상품이나 고정 문구 대신 되물음이 보여야 한다.
+### 서버 중단과 화면 집계
+
+실측은 `python -B -X utf8 -m ml.llm.final_audit faults CSV --outage stop.log < faults.json > checked.json`으로 검사한다. 최상위 필드는 mode, final_sha256, records다. records에는 아래 세 건만 넣는다. 각 요청 시작부터 화면 표시까지 5,000ms 이내여야 한다.
+
+공통 필드는 elapsed_ms, interpretation_ms, interpretation, dictionary, model_interpretation_called, screen, fixed, before, after다. 시간은 음수가 아닌 정수 밀리초다. 사전·이름 벡터 경로를 관측한 경우 dictionary=true로 기록한다. LLM 해석 호출 여부는 model_interpretation_called에, LLM 해석 원문은 interpretation에 기록한다. 두 필드는 각각 false와 null이어야 한다. 무응답만으로 미호출을 추정하지 않는다. before와 after는 각각 기준 상품과 표시 상품의 ID 배열이다.
+
+| 키 | 추가 필드 및 판정 |
+|---|---|
+| server_off | server_running=false와 중단 기록 원본의 소문자 SHA-256인 outage_sha256이 필요하다. 사전·이름 벡터 기준 목록과 상품 ID·순서가 같아야 한다. |
+| unknown | 연결할 수 없는 단어는 상품과 고정 문구 없이 되묻는다. |
+| reason_error | 설명 생성 실패가 확인되면 explanation_failed=true로 기록한다. 설명 생성 전 상품 ID·순서를 유지하고 고정 문구를 표시한다. |
+
+검사기는 중단 파일과 해시를 대조한다. 해당 요청 시점에 서버가 꺼져 있었는지, 해석과 설명 호출이 분리됐는지는 별도 운영 기록으로 확인한다.
+
+`cases`는 장애별 판정, `details`는 화면 종류·시간·호출 여부·고정 문구 표시 기록이다. `summary.fixed`는 상품이 표시되고 고정 문구를 쓴 요청 수를 전체 장애 요청 수로 나눈 값과 분자·분모를 제공한다. 5초 초과도 분모에 넣는다. `summary.screens`는 화면별 건수다.
+
+기존 LLM 해석 3초 초과와 형식 오류는 회귀 시험으로만 보존한다. 종전 4건(timeout, invalid, unknown, reason_error)은 별도 모의 파일로 검사한다. 결과는 scope=regression이며 complete와 all_passed는 모두 false다. 서비스 3건과 섞을 수 없다.
 
 파일의 mode는 수집자가 지정한다. 실측 여부, 모델 버전, 동시 요청 연결 및 부하 계획의 진위는 실행 기록에서 별도로 확인한다. 채점 명령의 정상 종료는 파일 처리가 끝났다는 뜻이며 서비스 품질 통과 여부는 결과 지표로 판단한다.
