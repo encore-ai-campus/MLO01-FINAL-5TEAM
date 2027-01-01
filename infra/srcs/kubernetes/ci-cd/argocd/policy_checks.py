@@ -1,6 +1,8 @@
 """Collect CD policy observations using the existing read-only rollout clients."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import cache
+from types import SimpleNamespace
 import hashlib
 import json
 import os
@@ -142,12 +144,7 @@ def rolling(spec):
             and update.get('maxSurge') == 1 and not spec.get('paused'))
 
 
-def web(cd, app, revision):
-    live = cd.get('deployment', app)
-    desired, maps = deployment_and_maps(cd, app, revision)
-    conflicts = config_env_conflicts(desired['template']['spec'], live['spec']['template']['spec'], maps)
-    if conflicts:
-        cd.audit(app, 'config-env-conflict', revision=revision, conflicts=conflicts)
+def resource_inventory(cd):
     nodes = json.loads(cd.remote('kubectl', 'get', 'nodes', '-o', 'json'))['items']
     # Only resource requests leave the control plane. No Pod specs or environment values.
     columns = ('NODE:.spec.nodeName,CPU:.spec.containers[*].resources.requests.cpu,'
@@ -155,6 +152,16 @@ def web(cd, app, revision):
                'IRAM:.spec.initContainers[*].resources.requests.memory,OC:.spec.overhead.cpu,OM:.spec.overhead.memory')
     allocations = cd.remote('kubectl', 'get', 'pods', '-A', '--field-selector=status.phase!=Succeeded,status.phase!=Failed',
                             '--no-headers', '-o', 'custom-columns=' + columns)
+    return nodes, allocations
+
+
+def web(cd, app, revision, inventory=None):
+    live = cd.get('deployment', app)
+    desired, maps = deployment_and_maps(cd, app, revision)
+    conflicts = config_env_conflicts(desired['template']['spec'], live['spec']['template']['spec'], maps)
+    if conflicts:
+        cd.audit(app, 'config-env-conflict', revision=revision, conflicts=conflicts)
+    nodes, allocations = inventory() if inventory else resource_inventory(cd)
     return dict(config_env_clear=not conflicts,
                 rolling_safe=rolling(desired) and desired.get('minReadySeconds', 0) >= 10
                 and desired['template']['spec'].get('terminationGracePeriodSeconds', 0) >= 60,
@@ -365,10 +372,23 @@ def lock_activity(cd, scope):
                 training_idle={'IDLE': True, 'BUSY': False}.get(status))
 
 
+def activity_reader(cd):
+    # One pass only. Share identical Job-related GETs, never the per-scope decision.
+    jobs = SimpleNamespace(get=cache(lambda *args: cd.get(*args)))
+
+    def collect(scope):
+        if scope not in release_lock.ACTIVITY:
+            return {}
+        return lock_activity(jobs if scope in ('pipeline', 'redis') else cd, scope)
+
+    return collect
+
+
 def check_lock_activity(cd, scopes):
     waiting = False
+    collect = activity_reader(cd)
     for scope in scopes:
-        decision = policy.decide(policy.lock_rule((scope,)), lock_activity(cd, scope))
+        decision = policy.decide(policy.lock_rule((scope,)), collect(scope))
         if decision['decision'] != 'ALLOW':
             cd.audit('lock/' + scope, 'policy', phase='after-lock', **decision)
             if decision['decision'] == 'BLOCK':
@@ -469,25 +489,30 @@ def observe(cd, plan, selected):
             return {}
 
     results = {}
+    collect = activity_reader(cd)
     for scope in release_lock.scopes_for(selected):
         name = 'lock/' + scope
-        results[name] = read(name, lock_activity, cd, scope)
+        results[name] = read(name, collect, scope)
     # Render the GitOps tree without replacing the approved dev commit in the plan.
     revision = (plan['proposal'] if plan.get('kind') == 'config-release'
                 else plan.get('gitops_revision', plan.get('commit')))
+    needs = {name: rule.required + rule.wait_for for name, rule in selected.items()}
+    fields = {key for keys in needs.values() for key in keys}
     common = {}
-    if any('replay_idle' in rule.wait_for for rule in selected.values()):
+    if fields & {'replay_idle', 'quality_ok'}:
         common.update(read('replay', probe, cd, 'clock', 'frontend', 'django'))
-    if any('dags_idle' in rule.wait_for for rule in selected.values()):
+    if 'dags_idle' in fields:
         common.update(read('airflow', probe, cd, 'airflow', 'airflow', 'scheduler'))
-    airflow_apps = {'airflow', 'airflow-task-release'} & selected.keys()
+    airflow_apps = {name for name, keys in needs.items() if 'runtime_ok' in keys}
+    inventory = cache(lambda: resource_inventory(cd))
+    shared = (inventory,) if list(selected.values()).count(policy.WEB) > 1 else ()
     runtime = read('airflow', airflow_runtime, cd) if airflow_apps else {}
     for name, rule in selected.items():
-        facts = results[name] = common.copy()
+        facts = results[name] = {key: common[key] for key in needs[name] if key in common}
         if name in airflow_apps:
             facts.update(runtime)
         if rule is policy.WEB:
-            facts.update(read(name, web, cd, name, revision))
+            facts.update(read(name, web, cd, name, revision, *shared))
         elif rule in (policy.LIVE, policy.STREAM):
             facts.update(read(name, stream_observation, cd, name))
         elif name in ('cart-worker', 'conversion-request-worker'):

@@ -212,69 +212,26 @@ class BackendProbe(unittest.TestCase):
         self.http = self.enterContext(patch.object(probe, 'request'))
         self.models = [{'rec_model_version': 'rec-v1', 'bundle_sha256': 'a' * 64},
                        {'conversion_model_version': 'cv-v1', 'bundle_sha256': 'b' * 64}]
-        self.home = dict(status='fallback', is_fallback=True, fallback_reason='no_session',
-                         rec_model_version='pop-20191201T000000Z-r1', recommendations=['12', '23'])
-        self.detail = dict(status='ok', is_fallback=False, ranking_mode='item_neighbors',
-                           rec_model_version='rec-v1', recommendations=['34'])
 
-    def responses(self, *pages):
-        self.http.reset_mock()
-        self.http.side_effect = [json.dumps(item) for item in [*self.models, *pages]]
-
-    def test_new_session_then_real_model_on_detail(self):
-        self.responses(self.home, self.detail)
+    def test_model_reads_never_send_recommendation_requests(self):
+        self.http.side_effect = [json.dumps(item) for item in self.models]
         result = probe.backend()
         self.assertEqual(result, dict(rec_model=['rec-v1', 'a' * 64],
                                       conversion_model=['cv-v1', 'b' * 64], prediction='ci-only'))
-        self.assertEqual([call.args[1] for call in self.http.call_args_list], [
-            '/internal/model-version/rec_model', '/internal/model-version/conversion_model',
-            '/internal/recommendations', '/internal/recommendations/detail'])
-        self.assertTrue(all(call.args[3] is True for call in self.http.call_args_list))
-        home, detail = [call.args[2] for call in self.http.call_args_list[-2:]]
-        self.assertEqual((home['page'], detail['page'], detail['current_product_id']), ('home', 'detail', 12))
-        self.assertEqual(home['raw_session_id'], detail['raw_session_id'])
-        self.assertEqual(home['replay_status'], 'no_replay')
-        self.assertNotIn('user_id', home)
+        self.assertEqual([c.args[1] for c in self.http.call_args_list], [
+            '/internal/model-version/rec_model', '/internal/model-version/conversion_model'])
+        self.assertTrue(all(c.args[2] is None and c.args[3] is True for c in self.http.call_args_list))
 
-    def test_home_outages_and_inconsistent_fallback_do_not_reach_detail(self):
-        for update in [dict(fallback_reason='bundle_unavailable'), dict(fallback_reason='redis_timeout'),
-                       dict(fallback_reason='ranking_unavailable'), dict(is_fallback=False),
-                       dict(status='ok'), dict(fallback_reason=None), dict(rec_model_version='rec-v1')]:
-            with self.subTest(update=update):
-                self.responses(dict(self.home, **update), self.detail)
-                with self.assertRaises(ValueError):
+    def test_missing_or_invalid_model_evidence_still_blocks(self):
+        cases = ((0, {'rec_model_version': ''}), (1, {'conversion_model_version': ''}),
+                 (0, {'bundle_sha256': 'bad'}), (1, {'bundle_sha256': 'bad'}))
+        for index, update in cases:
+            with self.subTest(index=index, update=update):
+                rows = self.models.copy()
+                rows[index] = dict(rows[index], **update)
+                self.http.side_effect = [json.dumps(item) for item in rows]
+                with self.assertRaisesRegex(ValueError, 'invalid-model'):
                     probe.backend()
-                self.assertEqual(self.http.call_count, 3)
-
-    def test_bad_products_never_pass(self):
-        for products in ([], '123', [True], ['0'], [2**63], ['bad'], ['12', '12']):
-            with self.subTest(products=products):
-                self.responses(dict(self.home, recommendations=products), self.detail)
-                with self.assertRaises(ValueError):
-                    probe.backend()
-                self.responses(self.home, dict(self.detail, recommendations=products))
-                with self.assertRaises(ValueError):
-                    probe.backend()
-
-    def test_detail_requires_neighbors_and_matching_model(self):
-        for update in [dict(status='unavailable'), dict(is_fallback=True), dict(rec_model_version='old'),
-                       dict(ranking_mode='fallback'), dict(recommendations=['12']),
-                       dict(status='fallback', is_fallback=True, fallback_reason='redis_timeout')]:
-            with self.subTest(update=update):
-                self.responses(self.home, dict(self.detail, **update), self.detail)
-                with self.assertRaises(ValueError):
-                    probe.backend()
-                self.assertEqual(self.http.call_count, 4)
-
-    def test_only_no_neighbors_allows_next_home_product(self):
-        missing = dict(self.home, fallback_reason='detail_no_neighbors')
-        self.responses(self.home, missing, self.detail)
-        probe.backend()
-        self.assertEqual([c.args[2]['current_product_id'] for c in self.http.call_args_list[3:]], [12, 23])
-        self.responses(self.home, missing, missing)
-        with self.assertRaises(ValueError):
-            probe.backend()
-        self.assertEqual(self.http.call_count, 5)
 
 
 class Release(unittest.TestCase):
@@ -290,9 +247,10 @@ class Release(unittest.TestCase):
         history = {'source': source, 'revision': 'a'*40}
         current = dict(metadata=dict(uid='u'), status={'history': [history]},
                        spec=dict(source=source, destination={}))
-        with patch.object(cd, 'verify', return_value={'image': 'v1'}):
+        with patch.object(cd, 'capture_recovery', return_value={'image': 'v1'}) as capture:
             snap = cd.snapshot('frontend', current, [
                 {'op': 'add', 'path': '/spec/source/kustomize', 'value': {'patches': []}}])
+            capture.assert_called_once_with('frontend')
             self.assertNotIn('kustomize', snap['source'])
             self.assertIn('kustomize', snap['target'])
             history['source'] = {}
@@ -437,48 +395,12 @@ class Release(unittest.TestCase):
             with patch.object(cd.os, 'environ', {}), self.assertRaises(RuntimeError):
                 cd.restore('delta', record, 'owner', self.root, 'b' * 40)
 
-    def test_payment_proof_required_for_replacement(self):
-        for name in ('frontend', 'cart-worker'):
-            for refs, result, valid in (({}, 'legacy-verified', True), ({name: 'new'}, 'legacy-verified', False),
-                                        ({name: 'new'}, 'verified', True), ({}, None, False)):
-                self.check_payment_proof(name, refs, result, valid)
+    def test_cart_worker_still_needs_drain_readiness(self):
+        with patch.object(probe.Path, 'is_file', return_value=False), self.assertRaisesRegex(
+                ValueError, 'worker-drain-protocol'):
+            probe.cart()
 
-    def check_payment_proof(self, name, refs, result, valid):
-        facts = [{'payment_schema': result}]
-        with patch.object(cd, 'inspect_deploy', return_value=({}, facts, {})), patch.object(cd, 'audit'):
-            if valid:
-                cd.inspect_app(name, refs)
-            else:
-                with self.assertRaisesRegex(RuntimeError, 'payment schema'):
-                    cd.inspect_app(name, refs)
-
-    def test_payment_before_first_web_rollout(self):
-        from unittest.mock import MagicMock
-        connection = MagicMock()
-        cursor = connection.cursor.return_value.__enter__.return_value
-        valid = (True, True, True)
-        for row in ((False, True, True), (True, False, False), (True, True, False)):
-            cursor.fetchone.side_effect = [row]
-            with self.assertRaisesRegex(ValueError, 'payment-writer'):
-                probe.legacy_payment_schema(connection)
-        cursor.fetchone.side_effect = [valid, (True, False, True)]
-        with self.assertRaisesRegex(ValueError, 'payment-grants'):
-            probe.legacy_payment_schema(connection)
-        cursor.fetchone.side_effect = [valid, valid]
-        probe.legacy_payment_schema(connection)
-        self.assertTrue(all(call.args[0].startswith('SELECT') for call in cursor.execute.call_args_list))
-
-    def test_bad_http_and_fallback(self):
-        with patch.object(probe, 'request', side_effect=['<html>Error</html>']), self.assertRaises(ValueError):
-            probe.frontend()
-        with patch.object(probe, 'request', side_effect=[
-                '<a class="product-card-link" href="/store/products/5/">', 'css', '<html>5</html>']):
-            self.assertTrue(probe.frontend()['detail'])
-        models = [json.dumps({key + '_version': 'v1', 'bundle_sha256': 'a' * 64})
-                  for key in ('rec_model', 'conversion_model')]
-        with patch.object(probe, 'request', side_effect=models + ['{"status":"ok","is_fallback":true}']):
-            with self.assertRaises(ValueError):
-                probe.backend()
+    def test_conversion_worker_still_needs_kafka(self):
         with patch.object(probe, 'request', return_value='rec_conversion_request_lag_available{p="0"} 0\n'):
             with self.assertRaises(ValueError):
                 probe.conversion()

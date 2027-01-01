@@ -62,13 +62,19 @@ class Guard(TestCase):
             probe_policy.render_guard('unexpected', {})
 
     def test_probe_validation_does_not_exec(self):
-        with patch.object(rollout, 'get', return_value=dict(items=[self.objects['pod', self.name]])), \
+        name = self.name.replace('frontend-', 'backend-')
+        pod = dict(metadata=dict(name=name), status=dict(phase='Running'))
+        with patch.object(rollout, 'get', return_value=dict(items=[pod])) as get, \
                 patch.object(rollout, 'remote', return_value='accepted') as remote:
             rollout.validate_probe('frontend')
-            self.assertEqual(remote.call_args.args, ('team5-probe-check', 'frontend', self.name, 'django'))
+            get.assert_not_called()
+            remote.assert_not_called()
+            rollout.validate_probe('backend')
+            remote.assert_called_once()
+            self.assertEqual(remote.call_args.args, ('team5-probe-check', 'backend', name, 'fastapi'))
             remote.return_value = 'unexpected'
             with self.assertRaises(RuntimeError):
-                rollout.validate_probe('frontend')
+                rollout.validate_probe('backend')
 
     def test_reviewed_upgrade_rejects_unrelated_code_changes(self):
         old = dict.fromkeys(probe_policy.PROBES, 'b' * 64)

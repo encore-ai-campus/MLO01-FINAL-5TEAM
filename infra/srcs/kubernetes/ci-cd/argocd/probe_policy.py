@@ -114,23 +114,29 @@ def render_guard(original, hashes):
 def prepare(source, destination):
     files = {name: Path(__file__).with_name(name).read_text(encoding='utf8') for name in PROBES}
     hashes = {name: hashlib.sha256(body.encode()).hexdigest() for name, body in files.items()}
-    guard = render_guard(source.read_text(encoding='utf8'), hashes)
+    valid_hashes(hashes)
     bundle = {hashes[name] + '-' + name: body for name, body in files.items()}
-    bundle['dispatch.py'] = guard
+    if source is not None:
+        guard = render_guard(source.read_text(encoding='utf8'), hashes)
+        bundle['dispatch.py'] = guard
+        hashes['dispatch.py'] = hashlib.sha256(guard.encode()).hexdigest()
     for name, body in bundle.items():
         compile(body, name, 'exec')
     destination.mkdir(mode=0o700)
     for name, body in bundle.items():
         with (destination / name).open('xb') as handle:
             handle.write(body.encode())
-    hashes['dispatch.py'] = hashlib.sha256(guard.encode()).hexdigest()
     (destination / 'manifest.json').write_text(json.dumps(hashes, indent=2), encoding='utf8')
     return hashes
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', type=Path)
+    parser.add_argument('--review-only', action='store_true',
+                        help='Stage LF-normalized probes and hashes only. No dispatcher or installation.')
+    parser.add_argument('source', type=Path, nargs='?')
     parser.add_argument('destination', type=Path)
     args = parser.parse_args()
+    if args.review_only != (args.source is None):
+        parser.error('Specify either --review-only or the previously reviewed SSH dispatcher')
     print(json.dumps(prepare(args.source, args.destination), sort_keys=True))
