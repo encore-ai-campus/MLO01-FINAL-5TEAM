@@ -367,7 +367,11 @@ ansible-playbook "${SECRETS[@]}" --tags verify
 
 ### Python Live Decision
 
-최신 #430의 `live-decision.yaml`을 사용한다. 최종 `RUN_ID`는 Terraform의 `CLOUD_LIVE_RUN_ID` 지정값 또는 `identity_scope.run`이다. 발행자와 Redis 소비자의 실행 ID가 이 값과 일치하고 소비자가 `isolation.level=read_committed`를 사용하는지 배포 전에 확인한다. 응용 서비스의 입력은 기동 완료 전까지 중지한다.
+최신 #430의 `live-decision.yaml`을 사용한다. 최종 `RUN_ID`는 Terraform의 `CLOUD_LIVE_RUN_ID` 지정값이며, 미지정 시 `identity_scope.run`을 사용한다.
+
+**Backend 배포 전 수동 설정** — Terraform이 배포 파일을 생성할 때마다 `$RENDER/backend.yaml`의 `backend-runtime-*` ConfigMap에서 `REC_FALLBACK_LIVE_RUN_ID`를 `CLOUD_LIVE_RUN_ID`와 같은 값으로 직접 설정한다. 미지정 시에는 `live-decision.yaml`의 최종 `RUN_ID`를 사용한다. Airflow 재생용 `REPLAY_RUN_ID`는 변경하지 않는다.
+
+배포 전에 이벤트 발행자, Backend, 판정기, 실시간 Redis 소비자의 실행 ID가 모두 일치하고 소비자가 `isolation.level=read_committed`를 사용하는지 확인한다. 응용 서비스의 입력은 기동 완료 전까지 중지한다.
 
 ~~~bash
 live=(ansible-playbook -i "$INV" playbooks/cloud-live-decision.yml -e "cloud_identity_dir=$RENDER")
