@@ -191,13 +191,18 @@ def _groups(questions, captures, measured):
     return groups
 
 
-def score(contract, questions, captures, policy=None, *, measured=False):
+def _checked_groups(questions, captures, measured):
     groups = _groups(questions, captures, measured)
     validator = _evidence_validator()
     for capture in captures.values():
         for row in capture["rows"].values():
             if row["evidence"] is not None and not validator.is_valid(row["evidence"]):
                 raise ValueError("Invalid evidence.v1")
+    return groups
+
+
+def score(contract, questions, captures, policy=None, *, measured=False):
+    groups = _checked_groups(questions, captures, measured)
     reports = evaluate(contract, questions, groups, policy)
     for mode, report in reports.items():
         for key, detail in report["questions"].items():

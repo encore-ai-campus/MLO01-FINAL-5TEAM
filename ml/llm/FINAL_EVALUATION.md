@@ -2,7 +2,40 @@
 
 이 명령은 저장된 응답을 읽는다. 외부 서비스 호출이나 학습은 하지 않는다. 모델 선정용 40문항은 기존 [비교 명령](SCORING.md)으로 채점한다. 최종 평가용 80문항과 정답은 프롬프트 조정이나 학습에 사용하지 않는다.
 
-## 실행
+## 소수 문항 사전 검수
+
+저장소 루트에서 다음 두 시험을 각각 실행한다. 첫 명령은 상품 근거 예시만 허용하는 대역으로 단위 동작을 검사한다. 두 번째 명령은 같은 사례에 실제 `evidence.v1` 규격 검사를 적용한다. 통합 시험과 채점 명령에는 `jsonschema`가 필요하다. 단위 시험만으로 규격 검증을 마쳤다고 판단하지 않는다.
+
+```text
+python -B -X utf8 -m unittest -v ml.llm.tests.test_chat_pilot
+python -B -X utf8 -m unittest -v ml.llm.tests.test_chat_pilot.integration_suite
+```
+
+요청별 원본 기록이 준비되면 세 방식의 수집과 채점을 먼저 확인한다. 저장소 루트에서 승인된 분류표 경로를 `CSV`에 넣고 실행한다. 아래 ID는 네 유형에서 하나씩 지정한 모의 시험 예시다. 실제 시험에는 합의한 ID를 사용한다.
+
+```text
+python -B -X utf8 -m ml.llm.chat_pilot plan --mode mock --ids S11 F11 U11 C11 --catalog CSV > plan.json
+python -B -X utf8 -m ml.llm.chat_pilot check plan.json turns.jsonl --catalog CSV > pilot-result.json
+```
+
+1. `plan`은 공식 80문항의 원본과 분류표를 검증한다. 중복 없이 일부 ID를 명시한다. 계획에는 질문과 필요한 앞 질문, 입력 지문과 수집 방식이 들어간다. 정답은 들어가지 않는다. 실제 수집은 처음부터 `--mode measured`로 별도 계획을 만든다.
+2. 수집자는 `rule`, `base`, `lora`마다 같은 ID를 한 번씩 처리한다. 앞 질문이 있으면 같은 세션에서 먼저 적용하고 본 질문만 기록한다. 실제 응답을 받은 시점 또는 실패를 확인한 시점에 아래 표의 원본 일곱 필드와 `trace`를 보존한다. 모의 사전 검수에도 같은 증빙이 필요하다.
+3. 아래 함수를 수집 지점에서 호출한다. 수집자는 이 예시의 `stream`에 새 UTF-8 JSONL 파일을 사용한다. `version`은 실제 적용 버전이고 `row`는 해당 호출에서 확보한 기록이다. 응답을 받지 못했을 때는 실패 기록을 남긴다. 누락된 행을 타임아웃으로 채우지 않는다.
+
+```python
+import json
+from ml.llm.chat_pilot import capture
+
+entry = capture(plan, method, question_id, version, row)
+stream.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
+```
+
+4. `check`는 행 순서와 무관하게 계획 지문·방식·문항 ID를 연결한다. 요청 ID, 버전, 앞 질문 적용, 시간, 원본 행 지문, 상품·순위·근거가 일치해야 한다. 행 누락·중복과 다른 계획의 기록은 거부한다. 별칭과 비교 순서의 승인 규칙은 정식 평가와 같은 `--policy` 파일을 지정한다.
+5. 출력의 `scope`는 `pilot`, `final_evaluation`은 `false`다. `all_responses`는 화면 응답 유무만 나타내므로 방식별 `metrics`와 문항별 `status`, `route`, `interpretation_failure`, `screen`을 함께 본다. 되물음 화면이 있어도 해석 실패일 수 있다. 실측 여부와 관측 시각은 원본 로그에서 별도로 대조한다.
+
+사전 검수용 JSONL은 최종 집계와 분리한다. 본 재생이 종료된 뒤에만 공식 80문항의 세 방식 응답을 새로 모아 아래 정식 절차로 채점한다. 이 명령은 모델이나 화면에 요청을 보내지 않는다.
+
+## 정식 평가 실행
 
 저장소 루트에서 jsonschema가 설치된 환경을 사용한다. CSV는 승인된 270개 분류표다. 화면 시험 원본과 모의 시험을 서로 다른 파일에 보관한다.
 
