@@ -55,7 +55,7 @@ def run_overrides(source, *, executor="KubernetesExecutor"):
         for node in tree.body
         if isinstance(node, ast.If)
         or isinstance(node, ast.FunctionDef)
-        and node.name in {"_cloud_task_pod", "worker"}
+        and node.name in {"_cloud_task_pod", "worker", "export_run", "task_mounts"}
     ]
     training = defaultdict(lambda: SimpleNamespace(executor_config={"keep": True}))
     performance = defaultdict(lambda: SimpleNamespace(executor_config={}))

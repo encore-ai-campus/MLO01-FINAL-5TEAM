@@ -318,6 +318,8 @@ class SelectionTests(unittest.TestCase):
             "frontend/kustomization.yaml",
             "frontend/proxy.yaml",
             "frontend/service-nodeport.yaml",
+            "live-decision.yaml",
+            "live-redis-consumer.yaml",
             "prometheus-storage.yaml",
         ):
             with self.subTest(name=name):

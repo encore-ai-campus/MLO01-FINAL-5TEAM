@@ -428,4 +428,6 @@ checks:
     - infra/srcs/kubernetes/overlays/cloud/frontend/kustomization.yaml
     - infra/srcs/kubernetes/overlays/cloud/frontend/proxy.yaml
     - infra/srcs/kubernetes/overlays/cloud/frontend/service-nodeport.yaml
+    - infra/srcs/kubernetes/overlays/cloud/live-decision.yaml
+    - infra/srcs/kubernetes/overlays/cloud/live-redis-consumer.yaml
     - infra/srcs/kubernetes/overlays/cloud/prometheus-storage.yaml

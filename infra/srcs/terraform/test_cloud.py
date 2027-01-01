@@ -1,14 +1,18 @@
 """Offline integration checks. No kubeconfig, credentials or backend required."""
 
+import os
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 from scripts.identity_bridge import SERVICES, validate_binding
 from scripts.inventory import inventory
 from scripts.render import REGION, daily_release, render, resources
 from test_identity_bridge import binding_outputs
+
+FRONTEND = "seonghyeonjo2/final-project:web-sha-abcdef0@sha256:" + "a" * 64
 
 
 def identity(services=SERVICES):
@@ -55,8 +59,29 @@ def resource(docs, kind, name):
 class CloudTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        images = patch.dict(
+            os.environ, CLOUD_FRONTEND_IMAGE=FRONTEND, CLOUD_LIVE_RUN_ID=""
+        )
+        images.start()
+        cls.addClassCleanup(images.stop)
         cls.binding = identity()
         cls.docs = dict(render(fixture(), cls.binding))
+
+    def test_frontend_requires_gitops_reference(self):
+        for image in (
+            "",
+            FRONTEND[:-1],
+            FRONTEND.split("@")[0],
+            FRONTEND[:-1] + "g",
+            FRONTEND.replace("web-sha-abcdef0", "web-v2026122301"),
+            FRONTEND.replace("web-", "api-"),
+        ):
+            with (
+                self.subTest(image=image),
+                patch.dict(os.environ, CLOUD_FRONTEND_IMAGE=image),
+                self.assertRaisesRegex(ValueError, "CLOUD_FRONTEND_IMAGE"),
+            ):
+                next(render(fixture()))
 
     def test_storage_without_iam_skips_s3_workloads(self):
         self.assertEqual(
@@ -66,9 +91,76 @@ class CloudTests(unittest.TestCase):
     def test_select_only_mlflow(self):
         docs = dict(render(fixture(), identity(["mlflow-artifact"])))
         self.assertEqual(
-            set(docs), {"frontend", "prometheus-storage", "service-accounts", "mlflow"}
+            set(docs),
+            {
+                "frontend",
+                "prometheus-storage",
+                "service-accounts",
+                "mlflow",
+                "live-decision",
+                "live-redis-consumer",
+            },
         )
         self.assertEqual(len(docs["service-accounts"]), 1)
+
+    def test_separate_live_run_without_s3_or_iam(self):
+        outputs = fixture()
+        outputs["storage"]["value"]["bucket"] = ""
+        with patch.dict(os.environ, CLOUD_LIVE_RUN_ID="live-2"):
+            docs = dict(render(outputs))
+            [dep] = docs["live-decision"]
+            [consumer] = docs["live-redis-consumer"]
+            self.assertEqual(consumer["metadata"]["name"], "live-redis-consumer")
+            [worker] = consumer["spec"]["template"]["spec"]["containers"]
+            values = {item["name"]: item for item in worker["env"]}
+            for item in dep["spec"]["template"]["spec"]["containers"][0]["env"]:
+                if item["name"] != "LIVE_STATE_TOPIC":
+                    self.assertEqual(values[item["name"]], item)
+            self.assertEqual(values["REFINED_TOPIC"]["value"], "rec_behavior_live_clean")
+            self.assertEqual(
+                values["DATA06_REDIS_URL"]["valueFrom"]["secretKeyRef"],
+                {"name": "frontend-env", "key": "REDIS_URL"},
+            )
+            self.assertNotIn("envFrom", worker)
+            args = worker["args"]
+            for flag in ("--live-action-clock", "--redis-direct", "--benchmark-progress"):
+                self.assertIn(flag, args)
+            for flag, value in {
+                "--redis-direct-offsets": "kafka",
+                "--refined-topic": "$(REFINED_TOPIC)",
+                "--run-id": "$(RUN_ID)",
+                "--kafka": "$(KAFKA_BOOTSTRAP_SERVERS)",
+                "--prediction-topic": "rec_conversion_request",
+                "--prediction-input-calculator": "libs.features.redis_purchase_inputs:calculate",
+                "--prediction-input-version": "sequence-input-v1",
+            }.items():
+                self.assertEqual(args[args.index(flag) + 1], value)
+            env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
+            self.assertIn({"name": "RUN_ID", "value": "live-2"}, env)
+            nodes = outputs["instances"]["value"]
+            nodes["kafka-01"]["private_ip"] = nodes["kafka-02"]["private_ip"]
+            with self.assertRaisesRegex(ValueError, "three Kafka"):
+                dict(render(outputs))
+
+    def test_reject_run_unsupported_by_direct_redis(self):
+        with patch.dict(os.environ, CLOUD_LIVE_RUN_ID="live_web"):
+            with self.assertRaisesRegex(ValueError, "Live Decision"):
+                dict(render(fixture()))
+
+    def test_live_backend_uses_live_id_without_changing_replay(self):
+        with patch.dict(os.environ, CLOUD_LIVE_RUN_ID="live-web-2"):
+            docs = dict(render(fixture(), self.binding))
+        runtime = resource(docs["backend"], "ConfigMap", "backend-runtime-")
+        self.assertEqual(runtime["data"]["REC_FALLBACK_LIVE_RUN_ID"], "live-web-2")
+        training = resource(docs["airflow"], "ConfigMap", "airflow-training")
+        self.assertEqual(training["data"]["REPLAY_RUN_ID"], self.binding[1]["run"])
+
+    def test_invalid_live_topic_is_rejected(self):
+        with (
+            patch.dict(os.environ, CLOUD_LIVE_RUN_ID="bad/run"),
+            self.assertRaisesRegex(ValueError, "Live Decision"),
+        ):
+            dict(render(fixture()))
 
     def test_cloud_nodeport_targets_standalone_envoy(self):
         svc = resource(self.docs["frontend"], "Service", "frontend-nodeport")["spec"]
@@ -111,6 +203,20 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(pvc["metadata"]["namespace"], "kube-system")
         self.assertEqual(pvc["spec"]["storageClassName"], sc["metadata"]["name"])
         self.assertEqual(pvc["spec"]["resources"]["requests"]["storage"], "5Gi")
+
+    def test_conversion_worker_uses_cloud_backend_and_brokers(self):
+        [deployment] = self.docs["conversion-request-worker"]
+        self.assertEqual(deployment["spec"]["replicas"], 1)
+        pod = deployment["spec"]["template"]["spec"]
+        [worker] = pod["containers"]
+        env = {item["name"]: item["value"] for item in worker["env"]}
+        self.assertEqual(env["KAFKA_BOOTSTRAP_SERVERS"], "192.0.2.9:9092,192.0.2.10:9092,192.0.2.11:9092")
+        self.assertEqual(env["CONVERSION_API_URL"], "http://backend/internal/conversion-predictions")
+        self.assertEqual(env["CONVERSION_WORKER_TOPIC"], "rec_conversion_request")
+        self.assertEqual(env["CONVERSION_WORKER_FAILED_TOPIC"], "rec_conversion_request_failed")
+        self.assertEqual(env["CONVERSION_WORKER_GROUP_ID"], "rec_conversion_request")
+        self.assertRegex(worker["image"], r":conversion-worker-sha-[0-9a-f]+@sha256:[0-9a-f]{64}$")
+        self.assertEqual(pod["volumes"][0]["secret"]["secretName"], "recommendation-token")
 
     def test_storage_uses_s3_without_local_keys(self):
         text = yaml.safe_dump(self.docs)

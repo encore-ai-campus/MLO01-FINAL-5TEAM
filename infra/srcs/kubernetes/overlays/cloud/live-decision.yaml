@@ -1,0 +1,53 @@
+# GitOps apps/live-decision/deployment.yaml (686ab0e). Render before use.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-decision
+  namespace: default
+  labels:
+    app: live-decision
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: live-decision
+  template:
+    metadata:
+      labels:
+        app: live-decision
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: live-decision
+          image: seonghyeonjo2/final-project:data06-sha-1ad9384@sha256:1b172cf8dd35bb0d504a78013bb29d1ac73e97c90f1275257f45f9ad654c2939
+          imagePullPolicy: IfNotPresent
+          command: [python3, -u, /opt/data06/live_decision.py]
+          env:
+            - name: RUN_ID
+              value: __LIVE_RUN_ID__
+            - name: ACTION_TOPIC
+              value: rec_behavior_live
+            - name: REFINED_TOPIC
+              value: rec_behavior_live_clean
+            - name: DATA06_DECISION_ID_RETENTION_SECONDS
+              value: "10800"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: __CLOUD_BROKERS__
+            - name: LIVE_STATE_TOPIC
+              value: live-judge-$(RUN_ID)
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

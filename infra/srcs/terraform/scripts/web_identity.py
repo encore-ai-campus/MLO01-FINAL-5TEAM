@@ -31,9 +31,8 @@ def bind_container(container, account):
     mounts.append({"name": VOLUME, "mountPath": MOUNT, "readOnly": True})
 
 
-def bind_pod(spec, account, *, api=False, executor=False):
-    key = "executor_service_account" if executor else "service_account"
-    spec["serviceAccountName"] = account[key]
+def bind_pod(spec, account, *, api=False):
+    spec["serviceAccountName"] = account["service_account"]
     spec["automountServiceAccountToken"] = api
     spec.setdefault("volumes", []).append(token_volume(account))
     for container in spec.get("initContainers", []) + spec["containers"]:
@@ -46,17 +45,6 @@ def bind_spark(spec, account):
     spec.setdefault("volumes", []).append(token_volume(account))
     for component in ("driver", "executor"):
         bind_container(spec[component], account)
-
-
-def bind_live(spec, account):
-    bind_pod(spec, account, api=True)
-    driver = next(c for c in spec["containers"] if c["name"] == "driver")
-    args = driver["args"]
-    start = args.index("--conf")
-    args[start:start] = [
-        "--conf",
-        EXECUTOR_SA + "=" + account["executor_service_account"],
-    ]
 
 
 def service_accounts(accounts):

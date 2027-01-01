@@ -10,12 +10,12 @@ variables {
     fallback_versions   = ["pop-20191102T000000Z-r1"]
     serving             = { rec_model = [{ trial = "trial-a", version = "v1" }], conversion_model = [{ trial = "trial-b", version = "v2" }] }
   }
-  identity_services = ["delta-loader", "spark-decision", "live-decision", "feedback-loader", "redis-rebuild", "day-close", "quality-read", "training-register", "model-promote", "mlflow-artifact", "backend-read", "ebs-csi-controller"]
+  identity_services = ["delta-loader", "spark-decision", "feedback-loader", "redis-rebuild", "day-close", "quality-read", "training-register", "model-promote", "mlflow-artifact", "backend-read", "ebs-csi-controller"]
 }
 run "least_privilege" {
   command = plan
   assert {
-    condition     = length(aws_iam_role.service) == 12 && length(aws_iam_policy.data) == 11 && length(aws_iam_role_policy_attachment.service) == 12 && !contains(keys(aws_iam_policy.data), "ebs-csi-controller")
+    condition     = length(aws_iam_role.service) == 11 && length(aws_iam_policy.data) == 10 && length(aws_iam_role_policy_attachment.service) == 11 && !contains(keys(aws_iam_policy.data), "ebs-csi-controller")
     error_message = "Check role and policy attachment counts."
   }
   assert {
@@ -26,7 +26,7 @@ run "least_privilege" {
       Condition = { StringEquals = {
         "d123.cloudfront.net/oidc:aud" = "sts.amazonaws.com"
         "d123.cloudfront.net/oidc:sub" = jsondecode(
-          contains(["delta-loader", "spark-decision", "live-decision"], k) ?
+          contains(["delta-loader", "spark-decision"], k) ?
           jsonencode(["system:serviceaccount:default:team5-${k}", "system:serviceaccount:default:team5-${k}-executor"]) :
           jsonencode(k == "ebs-csi-controller" ? "system:serviceaccount:kube-system:ebs-csi-controller-sa" : "system:serviceaccount:default:team5-${k}")
         )
@@ -38,7 +38,7 @@ run "least_privilege" {
     condition = alltrue([for k in var.identity_services :
       output.service_accounts[k].service_account == (k == "ebs-csi-controller" ? "ebs-csi-controller-sa" : "team5-${k}") &&
       output.service_accounts[k].namespace == (k == "ebs-csi-controller" ? "kube-system" : "default") &&
-      output.service_accounts[k].executor_service_account == (contains(["delta-loader", "spark-decision", "live-decision"], k) ? "team5-${k}-executor" : null)
+      output.service_accounts[k].executor_service_account == (contains(["delta-loader", "spark-decision"], k) ? "team5-${k}-executor" : null)
     ])
     error_message = "The workload manifest must receive the exact ServiceAccount names trusted by each role."
   }
@@ -102,7 +102,7 @@ run "control_data_and_prefixes" {
     error_message = "Control data must be denied, ListBucket must have scoped prefixes."
   }
   assert {
-    condition = (alltrue([for k, p in aws_iam_policy.data : !strcontains(p.policy, "s3:DeleteObject") || contains(["delta-loader", "spark-decision", "live-decision", "feedback-loader", "day-close"], k)]) &&
+    condition = (alltrue([for k, p in aws_iam_policy.data : !strcontains(p.policy, "s3:DeleteObject") || contains(["delta-loader", "spark-decision", "feedback-loader", "day-close"], k)]) &&
       strcontains(aws_iam_policy.data["model-promote"].policy, "operations/trial-1/") &&
       !strcontains(aws_iam_policy.data["mlflow-artifact"].policy, "trials/") &&
       strcontains(aws_iam_policy.data["backend-read"].policy, "pop-20191102T000000Z-r1/popular.json.sha256") &&
@@ -117,6 +117,11 @@ run "reject_unapproved_backend" {
     identity_scope    = { run = "run-1", trial = "trial-1" }
   }
   expect_failures = [aws_iam_policy.data["backend-read"]]
+}
+run "reject_live_kafka_identity" {
+  command = plan
+  variables { identity_services = ["live-decision"] }
+  expect_failures = [var.identity_services]
 }
 run "reject_wrong_account" {
   command = plan

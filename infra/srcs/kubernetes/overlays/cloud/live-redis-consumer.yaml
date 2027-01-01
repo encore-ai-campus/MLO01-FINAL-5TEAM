@@ -1,0 +1,116 @@
+# GitOps apps/redis-consumer. Render with Live Decision environment before use.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-redis-consumer
+  namespace: default
+  labels:
+    app: live-redis-consumer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: live-redis-consumer
+  template:
+    metadata:
+      labels:
+        app: live-redis-consumer
+    spec:
+      imagePullSecrets:
+      - name: team5-dockerhub
+      containers:
+      - name: redis-consumer
+        image: seonghyeonjo2/final-project:data06-sha-5091f88@sha256:151058bd53dd41f568e4a30914cc7ea0317f4d61056f349e7c28aa2776a201e2
+        command:
+        - python3
+        - -u
+        - /opt/data06/stream.py
+        args:
+        - --stage
+        - redis
+        - --continuous
+        - --redis-direct
+        - --redis-direct-offsets
+        - kafka
+        - --kafka
+        - $(KAFKA_BOOTSTRAP_SERVERS)
+        - --run-id
+        - $(RUN_ID)
+        - --topic
+        - $(ACTION_TOPIC)
+        - --refined-topic
+        - $(REFINED_TOPIC)
+        - --prediction-topic
+        - rec_conversion_request
+        - --prediction-input-calculator
+        - libs.features.redis_purchase_inputs:calculate
+        - --prediction-input-version
+        - sequence-input-v1
+        - --benchmark-progress
+        - --live-action-clock
+        - --batch-size
+        - '100'
+        ports:
+        - name: apply-metrics
+          containerPort: 9110
+          protocol: TCP
+        env:
+        - name: DATA06_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: frontend-env
+              key: REDIS_URL
+        - name: DATA06_INTEREST_STORAGE_FORMAT
+          value: compressed
+        - name: DATA06_USER_STATE_STORAGE_FORMAT
+          value: compressed
+        - name: DATA06_REPLAY_SPEED
+          value: '1'
+        volumeMounts:
+        - name: state
+          mountPath: /state
+        - name: metrics-library
+          mountPath: /opt/data06/prometheus_client
+          subPath: prometheus_client
+          readOnly: true
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: 9110
+          periodSeconds: 5
+          timeoutSeconds: 2
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 768Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: state
+        emptyDir: {}
+      - name: metrics-library
+        emptyDir: {}
+      initContainers:
+      - name: provide-prometheus-client
+        image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        securityContext:
+          allowPrivilegeEscalation: false
+        command:
+        - python
+        - -B
+        - -c
+        - import shutil, prometheus_client, pathlib; shutil.copytree(pathlib.Path(prometheus_client.__file__).parent,
+          '/shared/prometheus_client', dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
+        volumeMounts:
+        - name: metrics-library
+          mountPath: /shared
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
