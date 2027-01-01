@@ -59,6 +59,17 @@ class Profiles(unittest.TestCase):
         with patch.object(checks, 'python', side_effect=checks.subprocess.CalledProcessError(1, 'test')):
             self.assertEqual(checks.core_services({'redis-consumer', 'frontend'}), ['redis-consumer'])
 
+    def test_web_api_use_full_suites_and_only_ml_uses_core(self):
+        job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
+        stage = job.split("stage('서비스별 소스 테스트')", 1)[1].split("stage('", 1)[0]
+        self.assertIn("target == 'ml' && !manualTests", stage)
+        self.assertIn('sh "sh $ci/$target/run-tests.sh"', stage)
+        self.assertEqual(stage.count('--core'), 1)
+        self.assertIn('sh $ci/ml/run-tests.sh --core', stage)
+        for service in ('frontend', 'backend'):
+            script = (HERE.parent / service / 'run-tests.sh').read_text(encoding='utf8')
+            self.assertNotIn('--core', script)
+
     def test_full_manual_guard(self):
         job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
         self.assertIn("booleanParam(name: 'FULL_TEST_ONLY', defaultValue: false", job)

@@ -3,12 +3,6 @@ set -eu
 suite=infra/srcs/kubernetes/ci-cd/backend/run-api-tests.sh
 # Local fixtures and loopback HTTP only. Kafka compatibility needs its own broker.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-if [ "${1-}" = --core ]; then
-    COMPAT_TEST_LOCAL=1 sh "$suite" test_auth test_request_bundle test_ranking_selection \
-        test_compatibility.RecommendationCompatibility test_overload_protection test_chat_conditions
-    export CONVERSION_TEST_DSN=postgresql://conversion_ci:conversion-ci-only@127.0.0.1:5432/conversion_ci
-    exec sh "$suite" --postgres test_conversion_bundle test_conversion_pg_coupon
-fi
 PYTHONPATH=web/recommendation_api:web/preview323 python -B -m unittest test_daily323
 COMPAT_TEST_LOCAL=1 sh "$suite" test_common_online_features test_ranking_selection test_fallback_popularity \
     test_auth test_bundle_storage test_request_bundle test_paired_selection \
