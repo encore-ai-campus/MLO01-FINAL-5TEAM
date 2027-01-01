@@ -119,11 +119,15 @@ def _metrics(rows):
 
 
 def _link(questions, modes):
-    _keys(modes, set(MODES))
-    calls, contexts = set(), {}
     inputs = _inputs(questions)
     if len(inputs) != 80 or Counter(r["kind"] for r in questions) != dict.fromkeys(ALL_KINDS, 20):
         raise ValueError("Incomplete evaluation")
+    return _aligned_contexts(inputs, modes)
+
+
+def _aligned_contexts(inputs, modes):
+    _keys(modes, set(MODES))
+    calls, contexts = set(), {}
     for group in modes.values():
         _keys(group, {"version", "rows"})
         if not _text(group["version"]) or group["version"] != group["version"].strip():
