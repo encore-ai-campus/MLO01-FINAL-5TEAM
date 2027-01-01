@@ -70,10 +70,13 @@ def parse_provider(body, kind):
         raise ValueError("Incomplete generation")
     raw = choices[0]["message"]["content"]
     result = json.loads(raw, object_pairs_hook=unique_fields)
-    # Inspect decoded strings, including escaped contact details and lone surrogates.
+    # Reject invalid Unicode even in opaque IDs, but never scan IDs as prose.
     decoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
     decoded.encode("utf8")
-    if hide(decoded) != normalize("NFKC", decoded) or not CHECKS[kind].is_valid(result):
+    if not CHECKS[kind].is_valid(result):
+        raise ValueError("Invalid provider output")
+    texts = [result["intro"], *(reason["text"] for reason in result["reasons"])] if kind == "explanation" else [decoded]
+    if any(hide(text) != normalize("NFKC", text) for text in texts):
         raise ValueError("Invalid provider output")
     return result
 

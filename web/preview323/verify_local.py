@@ -10,7 +10,7 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 import server
-from shopping import Conversation, reply, AUDIT, AT, snapshot, BY_ID, MODEL, CHECKS
+from shopping import Conversation, reply, AUDIT, AT, snapshot, BY_ID, MODEL, CHECKS, parse_provider
 from search323 import local, ordered, reference
 from resources323 import ITEMS, DAY
 
@@ -97,6 +97,25 @@ def checks():
     print("PASS",DAY,len(ITEMS),MODEL.num_feature())
 
 
+def contact_checks():
+    reason = dict(product_id="100026076", evidence_id="price-100026076", text="가격은 {값}달러예요.")
+    sample = dict(schema_version="explanation.v1", intro="가방 상품이에요.", reasons=[reason])
+
+    def parse(value):
+        envelope = {"choices": [{"message": {"content": json.dumps(value)}}]}
+        return parse_provider(json.dumps(envelope).encode(), "explanation")
+
+    assert parse(sample) == sample
+    for contact in ("010-1234-5678", "test@example.com"):
+        for bad in (dict(sample, intro=contact), dict(sample, reasons=[dict(reason, text=contact)])):
+            try:
+                parse(bad)
+            except ValueError:
+                continue
+            raise AssertionError("Contact in display text accepted")
+    print("PASS nine-digit ID and four intro/reason contact rejection cases")
+
+
 seen=[]
 def provider_tests():
     srv=start(Fake)
@@ -135,6 +154,7 @@ def provider_tests():
 
 
 if __name__=="__main__":
+    contact_checks()
     checks()
     if DAY=="09":
         provider_tests()
