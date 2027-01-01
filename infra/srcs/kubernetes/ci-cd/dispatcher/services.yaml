@@ -372,6 +372,8 @@ checks:
     - infra/test/airflow_replay_test.py
     - infra/test/replay_grants_test.py
     - infra/srcs/kubernetes/replay/start.py
+    - infra/srcs/support/rustfs/airflow_replay.py
+    - infra/srcs/support/rustfs/replay_grants.py
     - infra/srcs/support/rustfs/fallback_read_policy.py
   replay-decision-283:
     - infra/srcs/kubernetes/overlays/replay-283-1218/
