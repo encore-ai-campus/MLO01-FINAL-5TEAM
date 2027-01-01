@@ -30,9 +30,9 @@ def controls(root):
         if (name in apps or app.get('kind') != 'Application'
                 or app.get('apiVersion') != 'argoproj.io/v1alpha1'):
             raise ValueError('Unexpected or duplicate application')
-        release.gitops_source(app, name)
+        release.gitops_source(app, name, registration=True)
         apps.add(name)
-    if apps != ci.APPLICATIONS:
+    if apps != ci.REGISTERED_APPLICATIONS:
         raise ValueError('Incomplete GitOps registration')
     policy, binding = yaml.safe_load_all((root / ci.CONTROL_FILES[-1]).read_bytes())
     spec = policy['spec']

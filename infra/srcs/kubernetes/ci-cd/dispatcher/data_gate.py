@@ -82,14 +82,43 @@ def receipt(path, base, passed):
                 base=base, passed=passed)
 
 
+def reuse_receipt(path, head):
+    # A configured initial base is not proof of a successful test.
+    if not path.exists() or base_for(path) != head:
+        return None
+    previous = json.loads(path.read_bytes())
+    if previous['head'] != head or previous['passed'] is not True:
+        return None
+    source = previous.get('tested_build', previous['build'])
+    require(type(source) is int and 0 < source <= previous['build']
+            and isinstance(previous.get('base'), str) and COMMIT.fullmatch(previous['base']), 'Invalid data test source')
+    return dict(receipt(path, head, True), reused_from=previous['build'], tested_build=source)
+
+
+def record_reuse(head):
+    record = reuse_receipt(STATE, head)
+    if record is None:
+        return False
+    require(record['build'] > record['reused_from'], 'Stale data receipt')
+    REPORTS.mkdir(parents=True, exist_ok=False)
+    # Never fabricate a fresh per-commit run or copy an earlier test count.
+    summary = dict(record, commits=[], mode='reuse')
+    (REPORTS / 'result.json').write_text(json.dumps(summary), encoding='utf8')
+    (REPORTS / 'checked.json').write_text(json.dumps(record), encoding='utf8')
+    print('Data tests already passed at', head, 'in CI build', record['tested_build'], flush=True)
+    return True
+
+
 def save(path, record):
     # The plan mount stays read-only. Serialize writers and reject delayed or replayed receipts.
     with (path.parent / '.data-tested.lock').open('a') as lock:
         if os.name == 'posix':
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
+        expected = (reuse_receipt(path, os.environ['CI_REVISION']) if 'reused_from' in record
+                    else receipt(path, record['base'], record['passed']))
         require(COMMIT.fullmatch(record['head']) and type(record['passed']) is bool
-                and record == receipt(path, record['base'], record['passed']), 'Wrong data receipt')
+                and record == expected, 'Wrong data receipt')
         previous = json.loads(path.read_bytes())['build'] if path.exists() else 0
         require(record['build'] > previous, 'Stale data receipt')
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -110,6 +139,8 @@ def check():
     expected = revisions(base, head)
     require_runners(expected)
     require(not os.path.lexists(REPORTS), 'Refusing to reuse an earlier data report')
+    if base == head and os.getenv('FULL_REBUILD') != 'true' and record_reuse(head):
+        return 0
     install_data_dependencies()
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'SYSTEMROOT', 'LD_LIBRARY_PATH') if k in os.environ}
     result = subprocess.run([sys.executable, '-B', GATE, '--base', base, '--head', head,

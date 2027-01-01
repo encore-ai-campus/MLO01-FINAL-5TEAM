@@ -87,7 +87,21 @@ REDIS = (
 )
 
 
-def prepare_redis():
+TTL_CLASS = 'test_session_safety_ttl.ActualSafetyTTLTests'
+LONG_TTL = TTL_CLASS + '.test_prediction_disabled_survives_real_six_minute_pause'
+
+
+def select_tests(name):
+    tests = unittest.defaultTestLoader.loadTestsFromName(name)
+    if name != TTL_CLASS:
+        return tests
+    short = [case for case in tests if case.id() != LONG_TTL]
+    if len(short) + 1 != tests.countTestCases():
+        raise SystemExit('Redis long TTL test inventory changed')
+    return unittest.TestSuite(short)
+
+
+def prepare_redis(*, long_ttl=False):
     # These suites delete keys. Match the fresh container before exposing any test URLs.
     expected = os.environ.get('CI_DISPOSABLE_REDIS_ID')
     if not expected:
@@ -101,7 +115,9 @@ def prepare_redis():
     for group in ('DATA01', 'DATA04', 'DATA09'):
         # No DB suffix: the fixtures select DB 0, 1, 14 and 15 themselves.
         os.environ[group + '_TEST_REDIS_URL'] = 'redis://127.0.0.1:6379'
-    os.environ['DATA01_TEST_SIX_MINUTES'] = '1'
+    os.environ.pop('DATA01_TEST_SIX_MINUTES', None)
+    if long_ttl:
+        os.environ['DATA01_TEST_SIX_MINUTES'] = '1'
 
 
 def _run_redis_worker_tests():
@@ -111,6 +127,18 @@ def _run_redis_worker_tests():
         raise SystemExit('Missing Redis worker tests')
     for case in workers:
         subprocess.run([sys.executable, '-B', __file__, 'redis-worker', case.id()], check=True)
+
+
+def run_selected(names):
+    suite = unittest.TestSuite()
+    for name in names:
+        tests = select_tests(name)
+        if not tests.countTestCases():
+            raise SystemExit(f'No tests in {name}')
+        suite.addTests(tests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.testsRun or result.skipped or not result.wasSuccessful():
+        raise SystemExit(f'Incomplete data pipeline tests: {sys.argv[1]}')
 
 
 def main():
@@ -123,22 +151,17 @@ def main():
         if not sys.argv[2].startswith(REDIS_WORKER + '.'):
             raise SystemExit('Expected a Redis worker case')
         names = (sys.argv[2],)
+    elif sys.argv[1:] == ['redis-ttl']:
+        prepare_redis(long_ttl=True)
+        names = (LONG_TTL,)
     elif len(sys.argv) == 2 and sys.argv[1] in groups:
         names = groups[sys.argv[1]]
         if sys.argv[1] == 'redis':
             prepare_redis()
             _run_redis_worker_tests()
     else:
-        raise SystemExit('Expected offline, spark or redis')
-    suite = unittest.TestSuite()
-    for name in names:
-        tests = unittest.defaultTestLoader.loadTestsFromName(name)
-        if not tests.countTestCases():
-            raise SystemExit(f'No tests in {name}')
-        suite.addTests(tests)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if not result.testsRun or result.skipped or not result.wasSuccessful():
-        raise SystemExit(f'Incomplete data pipeline tests: {sys.argv[1]}')
+        raise SystemExit('Expected offline, spark, redis or redis-ttl')
+    run_selected(names)
 
 
 if __name__ == '__main__':

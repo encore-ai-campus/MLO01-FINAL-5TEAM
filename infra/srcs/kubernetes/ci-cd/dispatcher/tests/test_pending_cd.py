@@ -429,6 +429,7 @@ class PendingCD(unittest.TestCase):
         mock(main.worker_drain, 'verify')
         mock(cd, 'validate_probe')  # Separate protocol tests exercise the SSH allowlist.
         mock(cd, 'remote', side_effect=AssertionError('offline only'))
+        mock(cd, 'capture_recovery', return_value={})
         mock(cd, 'verify', return_value={})
         mock(cd, 'rendered_images')
         mock(cd, 'admission')
@@ -437,6 +438,53 @@ class PendingCD(unittest.TestCase):
         self.guard = mock(main.external_refs, 'guard')
         self.gate = mock(main, 'gate')
         cd.audit('batch', 'candidate', revision=SHA, owner=self.folder.name)
+
+    def test_transient_screening_uses_existing_timer_before_any_write(self):
+        self.staging()
+        timeout = cd.subprocess.TimeoutExpired('ssh', 10)
+        transport = cd.RemoteFailure(cd.subprocess.CompletedProcess([], 255))
+        for cause in (timeout, transport):
+            with self.subTest(cause=cause), patch.object(main, 'check_app', side_effect=cause), \
+                    self.assertRaisesRegex(main.policy_checks.Deferred, 'ssh-transport'):
+                main.screen_targets(cd, self.plan, {'frontend': self.plan['applications']['frontend']})
+        with patch.object(cd, 'validate_probe', side_effect=transport), \
+                self.assertRaisesRegex(main.policy_checks.Deferred, 'ssh-transport'):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.swap.assert_not_called()
+        self.assertEqual(self.git.call_count, 2)
+        cd.audit('batch', 'deferred', reason='ssh-transport')
+        pending.save(self.root, self.out, self.now)
+        record = pending.read(self.path_record)
+        self.assertEqual((record['state'], record['last_reason']), ('waiting', 'ssh-transport'))
+        self.load_new()
+
+    def test_denied_screening_requires_review_not_repeated_approval(self):
+        self.staging()
+        denied = cd.RemoteFailure(cd.subprocess.CompletedProcess([], 1, stderr='GitOps SSH request denied or failed'))
+        with patch.object(cd, 'validate_probe', side_effect=denied), self.assertRaises(cd.RemoteFailure):
+            main.prepare(cd, self.folder, self.plan, 'fake')
+        self.swap.assert_not_called()
+        record = pending.read(self.path_record)
+        self.assertEqual((record['state'], record['last_reason']), ('review', 'ssh-denied-or-probe-failed'))
+        self.assertNotIn('approval', record)
+        self.assertEqual(pending.take(self.root, self.workspace('timer'), self.now+300), 3)
+
+    def test_all_blocked_targets_stop_automatic_requests(self):
+        self.staging()
+        apps = {name: self.plan['applications'][name] for name in ('frontend', 'cart-worker')}
+        with patch.object(main, 'select_ready', side_effect=main.PreflightBlocked('blocked')), \
+                self.assertRaises(main.PreflightBlocked):
+            main.screen_targets(cd, self.plan, apps)
+        self.assertEqual(pending.read(self.path_record)['state'], 'review')
+        self.assertEqual(pending.take(self.root, self.workspace('timer'), self.now+300), 3)
+
+    def test_blocked_screening_cannot_reset_an_inflight_ticket(self):
+        self.staging()
+        pending.begin(self.root, self.out, self.now, self.plan)
+        before = self.path_record.read_bytes()
+        with self.assertRaises(ValueError):
+            pending.hold_screening(self.plan, 'preflight')
+        self.assertEqual(self.path_record.read_bytes(), before)
 
     def test_missing_recovery_prevents_apply_and_repeated_approval(self):
         self.staging('ml', compatible=False)
@@ -751,6 +799,62 @@ class PendingCD(unittest.TestCase):
         self.assertFalse(pending.restore_approval(retry, self.now + pending.APPROVAL_TTL))
         self.assertFalse((retry / 'discord-approval.json').exists())
 
+    def expire_card(self, folder):
+        _, binding = pending.discord_approval.load_request(folder)
+        record = dict(binding, decision='expired', build=pending.os.environ['BUILD_NUMBER'])
+        pending.atomic_write(folder / 'discord-approval.json', record)
+        pending.rejected(self.root, folder, self.now)
+
+    def schedule_retry(self):
+        pending.os.environ['CD_DISCORD_APPROVAL_ENABLED'] = 'true'
+        self.register()
+        self.expire_card(self.out)
+        pending.os.environ['BUILD_NUMBER'] = '9'
+        out = self.load_new()
+        self.assertEqual(pending.prepare(self.root, out, self.now+300), 0)
+        return out
+
+    def test_expiry_requests_one_fresh_decision_and_second_expiry_stops(self):
+        out = self.schedule_retry()
+        self.assertEqual(pending.approval_step(self.root, out, self.now+300), 3)
+        self.assertFalse((out / 'discord-approval.json').exists())
+        with self.assertRaises(ValueError):
+            pending.approval_step(self.root, out, self.now+301)
+        self.expire_card(out)
+        self.assertEqual(pending.take(self.root, self.workspace('stop'), self.now+600), 3)
+        self.assertEqual(pending.register(self.root, self.out, self.now+601, 20), 3)
+
+    def test_retry_approval_survives_a_protected_wait_without_another_request(self):
+        out = self.schedule_retry()
+        self.assertEqual(pending.approval_step(self.root, out, self.now+300), 3)
+        _, binding = pending.discord_approval.load_request(out)
+        decision = dict(binding, decision='approve', build='9', user_id=12345678901234567,
+                        guild_id=42, channel_id=43, time=datetime.now(timezone.utc).isoformat())
+        pending.atomic_write(out / 'discord-approval.json', decision)
+        self.audit(out, 'deferred')
+        pending.save(self.root, out, self.now+300)
+        pending.os.environ['BUILD_NUMBER'] = '10'
+        later = self.load_new('protected', 600)
+        self.assertEqual(pending.prepare(self.root, later, self.now+600), 0)
+        self.assertEqual(pending.approval_step(self.root, later, self.now+600), 0)
+        pending.discord_approval.verify(later)
+        self.assertEqual(pending.read(later / 'discord-approval.json')['approved_build'], '9')
+
+    def test_interrupted_retry_never_sends_a_third_card(self):
+        out = self.schedule_retry()
+        pending.approval_step(self.root, out, self.now+300)
+        self.assertEqual(pending.take(self.root, self.workspace('after-crash'), self.now+600), 3)
+        self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
+
+    def test_expiry_rechecks_exact_plan_and_settings(self):
+        out = self.schedule_retry()
+        path = out / 'plan.json'
+        path.write_bytes(path.read_bytes() + b' ')
+        with self.assertRaises(ValueError):
+            pending.approval_step(self.root, out, self.now+300)
+        pending.os.environ['CD_DISCORD_CHANNEL_ID'] = '44'
+        self.assertEqual(pending.take(self.root, self.workspace('settings'), self.now+600), 3)
+
     def test_manual_redeploy_not_queued_and_rejected_approval_does_not_save(self):
         self.write(self.out, dict(self.candidate, redeploy={'target': 'frontend'}))
         with self.assertRaisesRegex(ValueError, 'Invalid automatic'):
@@ -769,6 +873,7 @@ class PendingCD(unittest.TestCase):
         self.assertNotIn('approval', pending.read(stored))
         self.assertEqual(pending.read(self.root / pending.PENDING)['state'], 'review')
         self.assertEqual(pending.take(self.root, self.workspace('rejected'), self.now + 300), 3)
+        self.assertEqual(pending.register(self.root, self.out, self.now+301, 20), 3)
 
     def test_dag_ledger_catchup(self):
         from test_release import ci

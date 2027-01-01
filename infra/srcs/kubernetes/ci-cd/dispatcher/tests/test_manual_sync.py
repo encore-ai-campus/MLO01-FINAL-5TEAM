@@ -86,7 +86,9 @@ class ReceiptTests(TestCase):
             self.assertEqual(saved['checkout'], new)
             self.assertEqual(saved['candidate'], self.candidate)
             release.validate_checkout(self.candidate, new, 'plan')
-            pending.atomic_write(out / 'plan.json', {'commit': SHA})
+            pending.atomic_write(out / 'plan.json', {
+                'commit': SHA, 'applications': {'frontend': {'action': 'sync'},
+                                               'cart-worker': {'action': 'guarded'}}})
             self.assertEqual(pending.prepare(self.root, out, 6), 0)
             self.assertEqual(pending.verify(out, 7)['checkout'], new)
             with patch.object(pending, 'dev', return_value='e' * 40), self.assertRaises(ValueError):

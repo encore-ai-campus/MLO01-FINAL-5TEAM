@@ -1,5 +1,5 @@
 #!/bin/sh
-# stdout is reserved for the receipt. Validate every local image before the first login.
+# stdout is reserved for the receipt. Validate the tested image before its publication login.
 set +x
 set -eu
 ref=$1

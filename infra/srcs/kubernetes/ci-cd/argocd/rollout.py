@@ -139,6 +139,31 @@ def deployment_images(name, app, spec, expected, desired):
     return images, policy
 
 
+class RolloutPending(RuntimeError):
+    pass
+
+
+def ready(condition, reason):
+    if not condition:
+        raise RolloutPending(reason)
+
+
+class ProbeExecutionError(RuntimeError):
+    # A lost SSH reply cannot prove that the in-pod check did not execute.
+    def __init__(self, failure):
+        self.category = getattr(failure, 'category', 'ssh-transport')
+        super().__init__(self.category)
+
+
+def execute_probe(app, pod):
+    try:
+        raw = kube('exec', '-i', pod['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
+                   app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
+    except (RemoteFailure, subprocess.TimeoutExpired, TimeoutError, ConnectionError) as exc:
+        raise ProbeExecutionError(exc) from exc
+    return json.loads(raw.strip().splitlines()[-1])
+
+
 class Inspection(NamedTuple):
     desired: dict | None = None
     probe: bool = True
@@ -151,7 +176,7 @@ def inspect_deploy(name, app, expected, **options):
     spec = obj['spec']
     n = spec['replicas']
     status = obj['status']
-    need(n >= (2 if app in ('frontend', 'backend') else 1) and
+    ready(n >= (2 if app in ('frontend', 'backend') else 1) and
          status['observedGeneration'] == obj['metadata']['generation'] and
          all(status[k] == n for k in ['updatedReplicas', 'availableReplicas', 'readyReplicas']),
          'rollout not ready')
@@ -160,13 +185,12 @@ def inspect_deploy(name, app, expected, **options):
     selected = get('pods', '-l', selector)['items']
     maps = configmap_guard.check(sys.modules[__name__], app, obj, selected, inspection.previous)
     pods = [p for p in release.non_evicted_pods(selected) if not p['metadata'].get('deletionTimestamp')]
-    need(len(pods) == n, 'pod count')
-    need(all(release.pod_ready(p) for p in pods), 'pod not ready')
-    facts = []
+    ready(len(pods) == n, 'pod count')
+    ready(all(release.pod_ready(p) for p in pods), 'pod not ready')
     for p in pods:
         need({c['name']: c['image'] for c in containers(p['spec'])} == images, 'mixed pod images')
         stats = p['status']
-        need(all(c['ready'] and c.get('imageID') for c in stats['containerStatuses'])
+        ready(all(c['ready'] and c.get('imageID') for c in stats['containerStatuses'])
              and len(stats['containerStatuses']) == len(p['spec']['containers']), 'container not ready')
         observed = stats['containerStatuses'] + stats.get('initContainerStatuses', [])
         need({c['name'] for c in observed} == set(images), 'missing runtime images')
@@ -180,11 +204,15 @@ def inspect_deploy(name, app, expected, **options):
                     need(state.get('exitCode') == 0, 'init container did not complete: ' + container)
                 else:
                     need(method == 'ready' and entry['ready'], 'container did not pass readiness: ' + container)
-        if inspection.probe and app in CHECK:
-            raw = kube('exec', '-i', p['metadata']['name'], '-c', CHECK[app], '--', 'python', '-B', '-',
-                       app, body=(HERE / 'service_probe.py').read_text(encoding='utf8'))
-            facts.append(json.loads(raw.strip().splitlines()[-1]))
+    # Complete all readiness checks before the first potentially stateful probe.
+    facts = [execute_probe(app, p) for p in pods] if inspection.probe and app in CHECK else []
     return images, facts, maps
+
+
+def web_recovery_state(app, desired):
+    # A broken route on the old version must not block its replacement.
+    images, _, maps = inspect_deploy(app, app, None, desired=desired, probe=False)
+    return {app: images, 'configmaps': {app: maps}}
 
 
 def inspect_app(app, refs, *, desired=None, previous=None):
@@ -204,16 +232,21 @@ def inspect_app(app, refs, *, desired=None, previous=None):
         result.setdefault('configmaps', {})[name] = maps
         result[name] = images
         if app == 'backend':
-            need(all(f == facts[0] for f in facts), 'model mismatch between pods')
+            need(facts and all(f == facts[0] for f in facts), 'model mismatch between pods')
+            for model in ('rec_model', 'conversion_model'):
+                version, digest = facts[0][model]
+                need(version and re.fullmatch('[a-f0-9]{64}', digest), 'invalid model evidence')
             result['models'] = facts[0]
         if app == 'airflow':
             data = get('configmap', 'airflow-worker-release')['data']
             need(all(f['worker'] == data['image'] and f['commit'] == data['gitCommit'] for f in facts)
                  and refs.get('airflow-worker-release', data['image']) == data['image'], 'worker mismatch')
             result['training'] = data['image']
-        if app in ('frontend', 'cart-worker'):
+        if app == 'frontend':
             allowed = {'verified'} if refs.get(app) else {'verified', 'legacy-verified'}
             need(facts and all(f.get('payment_schema') in allowed for f in facts), 'payment schema not verified')
+            need(all(all(f.get(key) is True for key in ('catalog', 'detail', 'css')) for f in facts),
+                 'storefront not verified')
         if facts:
             audit(app, 'probed', observations=facts)
     return result
@@ -247,21 +280,41 @@ def check_probe_targets(app):
         need(result.strip() == 'accepted', 'probe protocol mismatch')
 
 
+def capture_recovery(app, *, desired=None):
+    if app in ('frontend', 'backend'):
+        return retry_inspection(app, lambda: web_recovery_state(app, desired))
+    return verify(app, {}, desired=desired)
+
+
 def verify(app, refs, prior=None, *, desired=None, baseline=None):
+    def inspect():
+        state = inspect_app(app, refs, desired=desired, previous=prior if prior is not None else baseline)
+        if prior is not None:
+            # The recovery probe ran above. Compare only evidence available before deployment.
+            if app == 'backend' and 'models' not in prior:
+                state.pop('models')
+            need(state == prior, 'recovery differs from original')
+        return state
+
+    return retry_inspection(app, inspect)
+
+
+def retry_inspection(app, inspect):
     for attempt in range(6):
         try:
-            state = inspect_app(app, refs, desired=desired, previous=prior if prior is not None else baseline)
-            if prior is not None:
-                need(state == prior, 'recovery differs from original')
-            return state
-        except RemoteFailure as exc:
-            retry = exc.category == 'ssh-transport' and attempt < 2
-            audit(app, 'probe-retry' if retry else 'probe-failed', reason=exc.category, attempt=attempt + 1)
+            return inspect()
+        except ProbeExecutionError as exc:
+            audit(app, 'probe-failed', reason=exc.category, attempt=attempt + 1)
+            raise
+        except (RemoteFailure, subprocess.TimeoutExpired, TimeoutError, ConnectionError) as exc:
+            reason = getattr(exc, 'category', 'ssh-transport')
+            retry = reason == 'ssh-transport' and attempt < 2
+            audit(app, 'probe-retry' if retry else 'probe-failed', reason=reason, attempt=attempt + 1)
             if not retry:
                 raise
             time.sleep(2 ** attempt)
-        except Exception:
-            if attempt == 5:
+        except Exception as exc:
+            if attempt == 5 or (app in ('frontend', 'backend') and not isinstance(exc, RolloutPending)):
                 raise
             time.sleep(5)
 
@@ -335,7 +388,7 @@ def previous_revision(current):
 def snapshot(app, current, ops):
     revision = previous_revision(current)
     source = current['spec']['source']
-    baseline = verify(app, {})
+    baseline = capture_recovery(app)
     audit(app, 'baseline', revision=revision, state=baseline,
           sourceSHA256=hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest())
     return dict(source=source, revision=revision, state=baseline, target=expected_source(source, ops),
@@ -447,7 +500,7 @@ def hook(folder, action, app, work):
         desired = rendered_images(app, plan['commit']) if app in CONTAINER_POLICY else None
         baseline = json.loads(record.read_bytes())['state']
         state = verify(app, item['images'], desired=desired, baseline=baseline)
-        if app == 'backend':
+        if app == 'backend' and 'models' in baseline:
             old = baseline['models']
             for key in ('rec_model', 'conversion_model'):
                 need(state['models'][key] == old[key], 'unplanned model change')

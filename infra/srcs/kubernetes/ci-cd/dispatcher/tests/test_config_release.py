@@ -44,6 +44,7 @@ class ConfigRelease(unittest.TestCase):
             (main, "check_app", dict(return_value="uid")),
             (cd, "remote", dict(side_effect=AssertionError("offline only"))),
             (cd, "swap", {}), (cd, "admission", {}), (cd, "rendered_images", {}),
+            (cd, "capture_recovery", dict(return_value={"frontend": "same-image"})),
             (cd, "verify", dict(side_effect=self.verify)),
             (cd, "audit", dict(side_effect=lambda app, event, **kw: self.events.append(event)))]:
             self.enterContext(patch.object(target, name, **options))

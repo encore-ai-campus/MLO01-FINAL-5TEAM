@@ -65,6 +65,24 @@ IMAGE_APPS = frozenset({
 })
 
 
+def unit(app):
+    if app in ('airflow', 'airflow-task-release'):
+        return 'airflow'
+    if app in ('spark-nov-full', 'delta'):
+        return 'spark-nov-full'
+    return app
+
+
+def missing_sources(candidate):
+    # This optional field only subtracts targets from a verified shared image receipt.
+    names = candidate.get('gitops_missing_sources', [])
+    if (not isinstance(names, list) or any(not isinstance(n, str) for n in names)
+            or names != sorted(set(names)) or not set(names) <= IMAGE_APPS | {'cloudflared'}
+            or (names and 'gitops_revision' not in candidate)):
+        raise ValueError('Invalid GitOps missing source list')
+    return set(names)
+
+
 def configured_apps(raw):
     if raw is None:
         return CUTOVER_APPS & IMAGE_APPS

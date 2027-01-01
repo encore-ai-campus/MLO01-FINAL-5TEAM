@@ -1,5 +1,5 @@
 # Cutover only. Retire Jenkins direct sync and remove old source overrides first.
-# All apps auto-sync. Check workload safety before writing to GitOps main.
+# All except live-redis-consumer auto-sync. Check workload safety before writing to GitOps main.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -228,6 +228,24 @@ spec:
     automated:
       prune: false
       selfHeal: false
+    syncOptions:
+      - FailOnSharedResource=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: live-redis-consumer
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git
+    targetRevision: main
+    path: apps/live-redis-consumer
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
     syncOptions:
       - FailOnSharedResource=true
 ---

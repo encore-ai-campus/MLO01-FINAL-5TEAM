@@ -98,24 +98,103 @@ def stream_layout(deployments):
                     'Separate Redis replay requires a stopped ' + name)
 
 
-def inventory(root):
-    apps = ci.validate_cutover(root)
+def selected_sources(plan, available):
+    """Render only the source contracts used by this CI plan, never an arbitrary path."""
+    from detect_changes import load_rules
+    jobs = load_rules()['pipelines']
+    requested = set(plan['ci']['validate_manifests'])
+    images = plan['cd_candidates']['images']
+    for job in set(plan['ci']['checks']) | plan['ci']['builds'].keys():
+        if job in jobs:
+            spec = jobs[job]
+            requested.update(images.get(spec['image'], spec['targets']))
+    if plan.get('dags') or 'airflow-worker-release' in requested:
+        requested.add('airflow')
+    if requested & {'backend', 'airflow'}:
+        requested.update(('backend', 'airflow'))
+    if 'spark' in requested:
+        requested.add('spark-nov-full')
+    if 'redis-consumer' in requested:
+        requested.update(('delta', 'spark-nov-full'))
+    # Keep the complete paired contracts for inputs the build actually consumes.
+    required = {'frontend', 'airflow-task-release'} & requested
+    if {'backend', 'ml'} & plan['ci']['builds'].keys():
+        required.update(('backend', 'airflow'))
+    require(required <= available.keys(), 'Missing GitOps build input')
+    return {k: v for k, v in available.items() if k in requested and k in ci.APPLICATIONS}
+
+
+def live_redis_registration(docs):
+    # Registration does not add this independent consumer to image promotion.
+    doc, = docs
+    spec = doc['spec']
+    name = 'live-redis-consumer'
+    labels = {'app': name}
+    require(doc['kind'] == 'Deployment' and doc['metadata']['name'] == name
+            and doc['apiVersion'] == 'apps/v1' and spec['strategy'] == {'type': 'Recreate'}
+            and type(spec['replicas']) is int and spec['replicas'] == 1
+            and spec['selector'] == {'matchLabels': labels}
+            and spec['template']['metadata']['labels']['app'] == name, 'Unexpected live Redis owner')
+    pod = spec['template']['spec']
+    worker, = pod['containers']
+    init, = pod['initContainers']
+    require(init['name'] == 'provide-prometheus-client' and worker['name'] == 'redis-consumer'
+            and worker['command'] == ['python3', '-u', '/opt/data06/stream.py'], 'Unexpected live Redis worker')
+    validate_images('redis-consumer', pod, gitops=True)
+    live_redis_inputs(worker)
+
+
+def live_redis_inputs(worker):
+    env = {item['name']: item for item in worker['env']}
+    require(len(env) == len(worker['env']) and 'DATA06_REDIS_GROUP_ID' not in env,
+            'Conflicting live Redis environment')
+    for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_REPLAY_SPEED', 'DATA06_STARTING_OFFSETS_JSON'):
+        ref = {'configMapKeyRef': {'name': 'live-web-20261214-run', 'key': key}}
+        require(env.get(key) == {'name': key, 'valueFrom': ref}, 'Unexpected live Redis source: ' + key)
+    args = worker['args']
+    flags = [arg for arg in args if arg.startswith('--')]
+    require(len(flags) == len(set(flags)) and '--redis-recovery' not in flags
+            and {'--continuous', '--redis-direct', '--live-action-clock'} <= set(flags),
+            'Unexpected live Redis mode')
+    for flag, value in (('--stage', 'redis'), ('--redis-direct-offsets', 'kafka'), ('--run-id', '$(RUN_ID)'),
+                        ('--topic', '$(ACTION_TOPIC)'), ('--refined-topic', '$(REFINED_TOPIC)')):
+        require(flag in args and args[args.index(flag) + 1:args.index(flag) + 2] == [value],
+                'Unexpected live Redis argument: ' + flag)
+
+
+def render_application(path, app):
+    local_inputs(path)
+    raw = subprocess.run(['kubectl', 'kustomize', str(path)], capture_output=True, check=True, timeout=45).stdout
+    docs = list(yaml.safe_load_all(raw))
+    require(docs, 'Empty app ' + app)
+    if app == 'live-decision':
+        live_decision(docs)
+    if app == 'live-redis-consumer':
+        live_redis_registration(docs)
+    return docs
+
+
+def record_deployment(deployments, app, name, obj):
+    if name in {'live-decision', 'live-redis-consumer'}:
+        require(app == name, 'Unexpected live owner')
+    # The registration-only consumer already passed its independent input checks.
+    if name != 'live-redis-consumer':
+        deployments[name] = obj
+
+
+def inventory(root, selected=None):
+    apps = ci.validate_cutover(root) if selected is None else selected
     rules = check.read(root / 'migration/ownership/sources.yaml')
     external = {n for names in rules['externalConfigMaps'].values() for n in names}
     owners = {n: app for app, names in rules['configMaps'].items() for n in names}
     require(len(owners) == sum(map(len, rules['configMaps'].values())) and not external & owners.keys(),
             'Conflicting ConfigMap ownership')
-    require({p.relative_to(root).as_posix() for p in (root/'apps').iterdir() if p.is_dir()} == set(apps.values()),
-            'Unregistered GitOps directory')
+    if selected is None:
+        require({p.relative_to(root).as_posix() for p in (root/'apps').iterdir() if p.is_dir()} == set(apps.values()),
+                'Unregistered GitOps directory')
     seen, rendered, maps, deployments, actual = set(), {}, {}, {}, {}
     for app, directory in apps.items():
-        path = root / directory
-        local_inputs(path)
-        raw = subprocess.run(['kubectl', 'kustomize', str(path)], capture_output=True, check=True, timeout=45).stdout
-        docs = list(yaml.safe_load_all(raw))
-        require(docs, 'Empty app ' + app)
-        if app == 'live-decision':
-            live_decision(docs)
+        docs = render_application(root / directory, app)
         rendered[app] = docs
         for obj in docs:
             meta, kind = obj['metadata'], obj['kind']
@@ -125,20 +204,21 @@ def inventory(root):
                     'Unexpected or duplicate resource in ' + app)
             seen.add((kind, name))
             if kind == 'Deployment':
-                require(name != 'live-decision' or app == name, 'Unexpected live owner')
-                deployments[name] = obj
+                record_deployment(deployments, app, name, obj)
             if kind == 'ConfigMap':
                 key = name if name in owners else re.sub(r'-[a-z0-9]{10}$', '', name)
                 require(owners.get(key) == app and key not in maps, 'Unexpected ConfigMap in ' + app)
                 actual[key] = name
                 maps[key] = obj.get('data', {})
-    require(owners.keys() == maps.keys(), 'Unresolved ConfigMaps')
+    require({k for k, app in owners.items() if app in apps} == maps.keys(), 'Unresolved ConfigMaps')
     # Same reference and Secret key contract as CD, without querying external objects.
-    external_refs.requirements(rendered, rules)
-    stream_layout(deployments)
+    external_refs.requirements(rendered, rules, scoped=selected is not None)
+    if 'redis-consumer' in apps:
+        stream_layout(deployments)
     pods = {name: doc['spec']['template']['spec'] for name, doc in deployments.items()}
-    require(pods['redis-consumer']['containers'][0]['image'] == pods['redis-recovery-watcher']['containers'][0]['image'],
-            'Redis consumer and recovery watcher images differ')
+    if 'redis-consumer' in apps:
+        require(pods['redis-consumer']['containers'][0]['image'] == pods['redis-recovery-watcher']['containers'][0]['image'],
+                'Redis consumer and recovery watcher images differ')
     return pods, maps, actual, external
 
 
@@ -183,17 +263,11 @@ def bindings(name, rule, pod, sources, brokers):
         config[run] = config.pop(check.RUN_MAP)
 
 
-def validate(root):
-    import preflight
-    preflight.controls(ci.ROOT)
-    pods, maps, actual, external = inventory(root)
-    require('airflow-training' in external, 'Missing external Airflow training contract')
-    # envFrom checks membership only. Live keys and values belong to external_refs at CD.
-    maps['airflow-training'] = {}
-    contract = check.read(HERE / 'contracts.yaml')
-    policy = contract['gitops']
-    brokers = set()
-    sources = BindingSources(policy, maps, actual, external)
+OWNER = {'event-replay': 'replay', 'spark-decision': 'spark-nov-full',
+         'delta-loader': 'delta', 'airflow-task-template': 'airflow'}
+
+
+def airflow_inputs(root, pods, maps, policy):
     release = maps['airflow-worker-release']
     api, = [c for c in pods['backend']['containers'] if c['name'] == 'fastapi']
     require(ci.model_pair({'ml': 'candidate'}, apps=root/'apps')['backend'] == api['image']
@@ -209,7 +283,12 @@ def validate(root):
     require(worker['kind'] == 'Pod' and worker['metadata']['name'] == 'airflow-task-template'
             and worker['spec']['containers'][0]['image'] == release['image'], 'Unbound ML image')
     pods['airflow-task-template'] = worker['spec']
+
+
+def job_templates(pods, maps, policy, selected_jobs):
     for name, cm in policy['jobs'].items():
+        if name not in selected_jobs:
+            continue
         job = yaml.safe_load(maps[cm]['job.yaml'])
         require(job['kind'] == 'Job' and job['metadata'].get('name', job['metadata'].get('generateName', '').rstrip('-')) == name
                 and job['spec']['backoffLimit'] == 0,
@@ -218,8 +297,24 @@ def validate(root):
         require(pod['restartPolicy'] == 'Never' and all(c['image'] == maps[cm]['image']
                 for c in pod.get('initContainers', []) + pod['containers']), 'Job release mismatch')
         pods[name] = pod
+
+
+def daily_input(root, policy, maps):
+    daily = inputs.daily((root/'apps'/policy['task']/inputs.DAILY).read_text(encoding='utf8'))
+    task = maps[policy['task']]
+    require(re.fullmatch(re.escape(ci.REPO) + r':airflow-task-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}', task['image'])
+            and yaml.safe_load(daily.replace('__TASK_IMAGE__', task['image'])) == yaml.safe_load(task['daily-task.yaml']),
+            'Daily projection mismatch')
+    return daily.encode()
+
+
+def pod_contracts(root, apps, pods, sources, contract):
+    policy, maps, _, _ = sources
+    brokers = set()
     for group in contract['groups'].values():
         for name, rule in group.items():
+            if OWNER.get(name, name) not in apps:
+                continue
             pod = deepcopy(pods.pop(name))
             bindings(name, rule, pod, sources, brokers)
             check.check_pod(name, rule, pod, maps, contract['secrets'], gitops=True)
@@ -227,18 +322,39 @@ def validate(root):
                 validate_images(name, pod, gitops=True)
             if name in policy['web']:
                 check.check_app(name, maps[name + '-runtime'], pod, root=root/'apps')
-    require(len(brokers) == 1, 'Inconsistent stream inputs')
-    validate_images('cloudflared', pods.pop('cloudflared'))
-    validate_images('redis-consumer', pods.pop('redis-recovery-watcher'))
-    # inventory checked the complete staged Deployment, including replicas and strategy.
+    require(len(brokers) <= 1, 'Inconsistent stream inputs')
+    if 'cloudflared' in apps:
+        validate_images('cloudflared', pods.pop('cloudflared'))
+    if 'redis-consumer' in apps:
+        validate_images('redis-consumer', pods.pop('redis-recovery-watcher'))
     pods.pop('live-decision', None)
     require(not pods, 'Unrecognized Deployment')
-    daily = inputs.daily((root/'apps'/policy['task']/inputs.DAILY).read_text(encoding='utf8'))
-    task = maps[policy['task']]
-    require(re.fullmatch(re.escape(ci.REPO) + r':airflow-task-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}', task['image'])
-            and yaml.safe_load(daily.replace('__TASK_IMAGE__', task['image'])) == yaml.safe_load(task['daily-task.yaml']),
-            'Daily projection mismatch')
-    return {inputs.DAILY: daily.encode(), inputs.NGINX: maps['frontend-nginx']['default.conf'].encode()}
+
+
+def validate(root, plan=None):
+    if plan is None:
+        import preflight
+        preflight.controls(ci.ROOT)
+        selected = None
+        apps = ci.APPLICATIONS
+    else:
+        selected = selected_sources(plan, ci.build_sources(root))
+        apps = set(selected)
+    pods, maps, actual, external = inventory(root, selected)
+    contract = check.read(HERE / 'contracts.yaml')
+    policy = contract['gitops']
+    if 'airflow' in apps:
+        require('airflow-training' in external, 'Missing external Airflow training contract')
+        maps['airflow-training'] = {}
+        airflow_inputs(root, pods, maps, policy)
+    job_templates(pods, maps, policy, {name for name in policy['jobs'] if OWNER.get(name, name) in apps})
+    pod_contracts(root, apps, pods, BindingSources(policy, maps, actual, external), contract)
+    files = {}
+    if policy['task'] in apps:
+        files[inputs.DAILY] = daily_input(root, policy, maps)
+    if 'frontend' in apps:
+        files[inputs.NGINX] = maps['frontend-nginx']['default.conf'].encode()
+    return files
 
 
 def main():
@@ -250,12 +366,13 @@ def main():
         plan = json.loads(args.plan.read_bytes())
         revision = plan['gitops_revision']
         require(ci.checkout_revision(args.root) == revision, 'GitOps checkout changed')
-    files = validate(args.root.resolve())
+    files = validate(args.root.resolve(), plan if args.plan else None)
     if args.plan:
         require(ci.checkout_revision(args.root) == revision, 'GitOps changed during checks')
         folder = args.plan.parent
         plan['inputs'] = inputs.freeze(folder/'inputs', files, revision)
-        (folder/'nginx.sha256').write_text(plan['inputs']['hashes'][inputs.NGINX], encoding='ascii')
+        if inputs.NGINX in files:
+            (folder/'nginx.sha256').write_text(plan['inputs']['hashes'][inputs.NGINX], encoding='ascii')
         args.plan.write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
     print('GitOps rendered contracts OK. External values require CD checks.')
 

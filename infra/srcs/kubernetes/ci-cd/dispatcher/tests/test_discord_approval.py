@@ -81,6 +81,10 @@ class ApprovalReceipt(unittest.TestCase):
             _, targets, passed = approval.approval_fields(plan)
             self.assertEqual(targets, "Airflow DAG, backend")
             self.assertIn("쿠폰", passed)
+            self.assertNotIn("화면 상태", passed)
+            summary = approval.approval_fields(dict(plan, ci_checks=["ml"]))[2]
+            self.assertIn("워커 등록 경계", summary)
+            self.assertNotIn("순위 선택", summary)
             self.assertIn("재생·재학습", passed)
             self.assertEqual(approval.approval_fields(dict(plan, ci_checks=[]))[2], "CI 검사 기록 없음")
             config = dict(plan, kind="config-release", gitops_revision="b"*40, proposal="c"*40, paths=["x"])

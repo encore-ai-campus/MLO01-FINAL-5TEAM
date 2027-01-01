@@ -1,11 +1,14 @@
 """Run inside one selected container. Only emit redacted operational facts."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
+import time
 import uuid
 
 
@@ -14,18 +17,66 @@ def require(condition, code):
         raise ValueError(code)
 
 
-def request(port, path, payload=None, private=False):
+# One delay budget per pod probe, shared across read-only HTTP calls.
+READ_TIMEOUT = 30
+RETRY_DELAYS = (5, 10, 20)
+
+
+class TemporaryHTTPError(ValueError):
+    """The local service may still be warming up."""
+
+
+def _expired(signum, frame):
+    raise TimeoutError('probe read deadline exceeded')
+
+
+@contextmanager
+def read_deadline():
+    # This script runs as a standalone Linux process. Bound the whole response
+    # even when individual socket reads keep returning small chunks.
+    if not hasattr(signal, 'setitimer'):
+        yield
+        return
+    previous = signal.signal(signal.SIGALRM, _expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, READ_TIMEOUT)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def read_with_retry(delays, *args):
+    while True:
+        try:
+            with read_deadline():
+                return request(*args, timeout=READ_TIMEOUT)
+        except (TimeoutError, ConnectionError, IncompleteRead, TemporaryHTTPError):
+            delay = next(delays, None)
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def request(port, path, payload=None, private=False, *, timeout=8):
     headers = {'Host': 'localhost:' + str(port), 'Content-Type': 'application/json'}
     if private:
         headers['Authorization'] = 'Bearer ' + Path('/run/secrets/recommendation_token').read_text().strip()
         headers['X-Request-ID'] = str(uuid.uuid4())
-    conn = HTTPConnection('127.0.0.1', port, timeout=8)
+    conn = HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
         conn.request('GET' if payload is None else 'POST', path,
                      None if payload is None else json.dumps(payload), headers)
         response = conn.getresponse()
+        if response.status in (408, 429, 500, 502, 503, 504):
+            raise TemporaryHTTPError('http-' + str(response.status))
         require(response.status == 200, 'http-' + str(response.status))
-        return response.read(4_000_000).decode()
+        # HTTPResponse.read(limit) can return a short body without raising IncompleteRead.
+        expected = response.length
+        body = response.read(4_000_000)
+        if expected is not None and len(body) < min(expected, 4_000_000):
+            raise IncompleteRead(b'')
+        return body.decode()
     finally:
         conn.close()
 
@@ -63,12 +114,13 @@ def payment_schema():
 
 
 def frontend():
-    page = request(8080, '/store/')
+    delays = iter(RETRY_DELAYS)
+    page = read_with_retry(delays, 8080, '/store/')
     links = re.findall(r'href="(/store/products/[\w-]+/)(?:\?[^"]*)?"', page)
     require(links and 'product-card-link' in page, 'empty-catalog')
-    require(request(8080, '/static/storefront.css').strip(), 'missing-css')
-    require('<html' in request(8080, links[0]).lower(), 'missing-product')
-    return {'catalog': True, 'detail': True, 'css': True}
+    require(read_with_retry(delays, 8080, '/static/storefront.css').strip(), 'missing-css')
+    require('<html' in read_with_retry(delays, 8080, links[0]).lower(), 'missing-product')
+    return {'catalog': True, 'detail': True, 'css': True, 'payment_schema': payment_schema()}
 
 
 def recommendation_products(result):
@@ -108,8 +160,10 @@ def check_recommendations(api, version):
 
 
 def backend():
+    delays = iter(RETRY_DELAYS)
+
     def api(path, data=None):
-        return json.loads(request(8000, '/internal/' + path, data, True))
+        return json.loads(read_with_retry(delays, 8000, '/internal/' + path, data, True))
     facts = {}
     for model in ('rec_model', 'conversion_model'):
         data = api('model-version/' + model)
@@ -125,7 +179,7 @@ def backend():
         require(body['source'] == 'test' and not any(body.get(k) for k in
                 ('user_id', 'raw_session_id', 'replay_run_id')), 'unsafe-fixture')
         body['event_id'] = body['input_event_id'] = 'cd-' + str(uuid.uuid4())
-        answer = api('conversion-predictions', body)
+        answer = json.loads(request(8000, '/internal/conversion-predictions', body, True))
         require(answer['status'] == 'ok' and 0 <= answer['purchase_probability'] <= 1
                 and [answer['conversion_model_version'], answer['model_bundle_sha256']] ==
                 facts['conversion_model'], 'invalid-prediction')
@@ -182,9 +236,6 @@ if __name__ == '__main__':
     try:
         check = {'frontend': frontend, 'backend': backend, 'cart-worker': cart,
                  'conversion-request-worker': conversion, 'airflow': airflow, 'mlflow': mlflow}[sys.argv[1]]
-        facts = check()
-        if sys.argv[1] in ('frontend', 'cart-worker'):
-            facts['payment_schema'] = payment_schema()
-        print(json.dumps(facts))
+        print(json.dumps(check()))
     except Exception as exc:
         sys.exit('probe failed: ' + type(exc).__name__)

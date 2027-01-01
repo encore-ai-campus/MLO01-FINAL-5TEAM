@@ -66,6 +66,12 @@ def failure_mentions(env, sha):
     return recipients, pr
 
 
+def failure_details(field, env):
+    if env.get("NOTICE_FAILED") not in (None, "", "[:]"):
+        field("실패·보류 서비스", env["NOTICE_FAILED"])
+    field("마지막 단계", env["NOTICE_STEP"])
+
+
 def payload(env, plan):
     sha = env["CI_REVISION"]
     if not re.fullmatch("[0-9a-f]{40}", sha) or (plan and plan["head"] != sha):
@@ -87,7 +93,7 @@ def payload(env, plan):
         field("변경 파일", "계획 생성 전 종료")
     # Jenkins withEnv removes variables when an empty list is joined.
     field("통과한 검사", env.get("NOTICE_PASSED", ""))
-    field("마지막 단계", env["NOTICE_STEP"])
+    failure_details(field, env)
     published = []
     for key in env.get("NOTICE_PUSHED", "").split():
         tag = plan["tags"][key].split(":")[-1]

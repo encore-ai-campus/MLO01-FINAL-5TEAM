@@ -54,6 +54,14 @@ def inventory(snapshot):
     return apps
 
 
+def known_source(name, source, expected):
+    if source == expected:
+        return True
+    if name in release.REGISTRATION_ONLY:
+        return False
+    return source == yaml.safe_load(release.application_file(name).read_bytes())['spec']['source']
+
+
 def blockers(current, target):
     if current is None:
         return []
@@ -73,10 +81,8 @@ def blockers(current, target):
     if (spec.get('ignoreDifferences') or policy.get('syncOptions', []) not in ([], ['FailOnSharedResource=true'])
             or set(policy) - {'automated', 'syncOptions'}):
         reasons.append('custom-policy')
-    if source != expected['source']:
-        legacy = yaml.safe_load(release.application_file(meta['name']).read_bytes())['spec']['source']
-        if source != legacy:
-            reasons.append('overrides-or-unknown-source')
+    if not known_source(meta['name'], source, expected['source']):
+        reasons.append('overrides-or-unknown-source')
     if (status.get('sync', {}).get('status') != 'Synced' or status.get('health', {}).get('status') != 'Healthy'
             or status.get('conditions')):
         reasons.append('not-clean')
@@ -135,6 +141,16 @@ def transition(action, current, target, patch, revision, reviewed):
     return patch + [{'op': 'replace', 'path': '/spec', 'value': manual}]
 
 
+def manual_registration(action, target, current):
+    name = target['metadata']['name']
+    release.gitops_source(target, name, registration=True)
+    if name in release.REGISTRATION_ONLY and (action != 'stage' or current is not None):
+        raise ValueError('Only initial manual registration is supported: ' + name)
+    manual = deepcopy(target)
+    manual['spec']['syncPolicy'].pop('automated', None)
+    return manual
+
+
 def operation(action, target, apps, repo, revision=None, reviewed=None):
     """Return a create-only Application or a resourceVersion-guarded JSON patch."""
     if (repo.get('repo') != release.GITOPS_URL or repo.get('type') != 'git'
@@ -142,10 +158,8 @@ def operation(action, target, apps, repo, revision=None, reviewed=None):
             or repo.get('connectionState', {}).get('status') != 'Successful'):
         raise ValueError('Verify the private GitOps repository connection in project default')
     name = target['metadata']['name']
-    release.gitops_source(target, name)
     current = apps.get(name)
-    manual = deepcopy(target)
-    del manual['spec']['syncPolicy']['automated']
+    manual = manual_registration(action, target, current)
     reasons = conflicts(name, apps, target)
     if action == 'stage' and current is None and not reasons:
         return manual

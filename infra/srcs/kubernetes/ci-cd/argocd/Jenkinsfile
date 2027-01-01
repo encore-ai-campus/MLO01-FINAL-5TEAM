@@ -189,6 +189,11 @@ pipeline {
                                         requestPendingRebuild()
                                         return
                                     }
+                                    if (result == 3) {
+                                        currentBuild.description = '배포 보류 · 등록 및 정책 확인 필요'
+                                        archiveArtifacts artifacts: '.ci-results/candidate.json,.ci-results/plan.json', fingerprint: true
+                                        return
+                                    }
                                     if (result != 0) {
                                         error('저장된 후보와 배포 계획이 일치하지 않습니다.')
                                     }
@@ -329,7 +334,20 @@ pipeline {
                     }
                     post {
                         always {
-                            archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json', allowEmptyArchive: true, fingerprint: true
+                            script {
+                                if (fileExists('.ci-results/plan.json')) {
+                                    container('python') {
+                                        withEnv(["CD_NOTICE_ROLLOUT_OK=${rolloutVerified}"]) {
+                                            int code = sh(returnStatus: true,
+                                                script: 'python3 -B infra/srcs/kubernetes/ci-cd/argocd/deployment_report.py')
+                                            if (code != 0) {
+                                                echo '서비스별 결과 요약 실패. deployment.jsonl을 확인하세요.'
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            archiveArtifacts artifacts: '.ci-results/deployment.jsonl,.ci-results/discord-approval.json,.ci-results/service-results.json', allowEmptyArchive: true, fingerprint: true
                         }
                     }
                 }

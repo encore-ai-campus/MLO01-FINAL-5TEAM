@@ -91,4 +91,7 @@ docker() {
         self.assertIn('if (leaders.size() > 1)', block)
         self.assertIn("firstImage ? 'start' : 'next'", block)
         self.assertIn('build-space.sh ${phase}', block)
-        self.assertNotIn('withCredentials', block)
+        # Both digest reuse and a fresh build must check the mount before using credentials.
+        self.assertLess(block.index('build-space.sh'), block.index('withCredentials'))
+        self.assertLess(block.index('build-space.sh'), block.index('--verify-reuse'))
+        self.assertLess(block.index('build-space.sh'), block.index('attemptService('))

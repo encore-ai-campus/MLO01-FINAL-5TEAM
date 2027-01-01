@@ -2,8 +2,8 @@
 set -eu
 
 case "$#:${1-}" in
-    0:|1:--airflow-only) ;;
-    *) echo "Usage: $0 [--airflow-only]" >&2; exit 2 ;;
+    0:|1:--airflow-only|1:--core|1:--airflow-core) ;;
+    *) echo "Usage: $0 [--airflow-only|--core|--airflow-core]" >&2; exit 2 ;;
 esac
 
 test_env=$(mktemp -d)
@@ -41,7 +41,13 @@ groups = {
         "mlops.test_model_version_auth",
     ]
 }
-if "--airflow-only" not in sys.argv:
+if "--core" in sys.argv or "--airflow-core" in sys.argv:
+    groups["Airflow"] = ["mlops.checks.test_replay_training", "mlops.checks.test_replay_daily",
+                         "mlops.checks.test_replay_automation"]
+    if "--core" in sys.argv:
+        groups["ML"] = ["ml.rec_model.tests.test_exploration", "ml.conversion_model.tests.test_small_logistic",
+                        "ml.retraining.tests.test_worker_registration_boundaries"]
+elif "--airflow-only" not in sys.argv:
     # This opt-in integration suite creates and drops a PostgreSQL database.
     postgres = Path("ml/rec_model/tests/test_postgres_relation_import.py")
     for root in ("rec_model", "rec_model/evaluation", "conversion_model", "retraining"):

@@ -102,7 +102,7 @@ def validate_candidate(candidate, profile):
 
 def data_targets(candidate, entry, registered):
     if 'gitops_revision' not in candidate:
-        return [name for name in registered if name != 'live-decision']
+        return [name for name in registered if name not in ('live-decision', 'live-redis-consumer')]
     import pending_cd
     return pending_cd.published_scope(candidate['commit'], entry, registered)
 
@@ -195,8 +195,12 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
             raise ValueError('missing feedback Deployment')
         selected[APP.get(target, target)] = {target: redeploy['image']}
     select_images(candidate, roles, selected, feedback)
+    # Verify the complete shared-image receipt before separating manual-only consumers.
+    manual = {name: selected.pop(name) for name in REGISTRATION_ONLY.intersection(selected)}
     review = select_manifests(candidate, rules, selected, feedback)
     apps = application_actions(selected, profile, streams)
+    for name, images_by_target in manual.items():
+        apps[name] = dict(action='hold-cutover', images=images_by_target, path=None, template_only=False)
     attach_dags(candidate, apps)
     result = {'commit': sha, 'applications': apps, 'manual_manifests': sorted(review)}
     if 'gitops_revision' in candidate:
@@ -205,8 +209,10 @@ def build_plan(candidate, *, feedback, profile='spark', streams=False):
             raise ValueError('Invalid GitOps baseline')
         result['gitops_revision'] = baseline
         # Validate the full CI artifact first, including all consumers of a shared image.
+        missing = {deployment_policy.unit(n) for n in deployment_policy.missing_sources(candidate) if n in apps}
+        allowed = {n for n in deployment_policy.image_apps() if deployment_policy.unit(n) not in missing}
         for name, item in apps.items():
-            if name not in deployment_policy.image_apps() and item['action'] in ('sync', 'guarded'):
+            if name not in allowed and item['action'] in ('sync', 'guarded'):
                 item['action'] = 'hold-cutover'
     if redeploy:
         if next(iter(apps.values()))['action'] not in ('sync', 'guarded'):
@@ -244,17 +250,26 @@ def application_file(name):
     return HERE / ('pending' if name in PENDING else 'apps') / (name + '.yaml')
 
 
-def gitops_source(app, name):
+REGISTRATION_ONLY = {'live-redis-consumer'}
+
+
+def gitops_source(app, name, *, registration=False):
     """Use the same ownership checks for the local registration, promotion and recovery."""
     meta, spec = app['metadata'], app['spec']
     path = 'apps/' + GITOPS_PATHS.get(name, name)
-    if (name not in ORDER or name == 'spark' or meta.get('name') != name
+    manual = registration and name in REGISTRATION_ONLY
+    if ((name not in ORDER and not manual) or name == 'spark' or meta.get('name') != name
             or meta.get('namespace') != 'argocd' or meta.get('deletionTimestamp')
             or spec.get('project') != 'default' or spec.get('sources')
             or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=path)
             or spec.get('destination') != dict(server='https://kubernetes.default.svc', namespace='default')):
         raise ValueError('GitOps requires the unmodified main source and expected destination: ' + name)
     policy = spec.get('syncPolicy')
+    if manual:
+        if (policy != {'syncOptions': ['FailOnSharedResource=true']} or 'operation' in app
+                or 'ignoreDifferences' in spec or 'sources' in spec):
+            raise ValueError('Expected manual GitOps registration only: ' + name)
+        return path
     auto = policy.get('automated') if isinstance(policy, dict) else None
     if (not isinstance(auto, dict) or auto.get('enabled', True) is not True
             or any(auto.get(key, False) is not False for key in ('prune', 'selfHeal', 'allowEmpty'))
@@ -264,20 +279,40 @@ def gitops_source(app, name):
     return path
 
 
-def gitops_preview(plan):
-    """GitOps writes Git files only. Do not plan direct Application patches for dev."""
+def registration_paths(wanted=None):
+    """A full inventory check is reserved for explicit cutover audits."""
     paths = {}
     for app in yaml.safe_load_all((HERE / 'gitops-main.yaml').read_bytes()):
         name = app['metadata']['name']
-        if name in paths or app.get('kind') != 'Application' or app.get('apiVersion') != 'argoproj.io/v1alpha1':
-            raise ValueError('Invalid or duplicate GitOps Application')
-        paths[name] = gitops_source(app, name)
-    if set(paths) != set(ORDER) - {'spark'} or plan.get('suspended_operator') or plan.get('redeploy'):
-        raise ValueError('Incomplete GitOps registration or unsupported deployment mode')
-    for name, item in plan['applications'].items():
-        if item['action'] in ('sync', 'guarded') and name not in paths:
-            raise ValueError('No GitOps Application for selected target: ' + name)
+        if wanted is not None and name not in wanted:
+            continue
+        try:
+            if name in paths or app.get('kind') != 'Application' or app.get('apiVersion') != 'argoproj.io/v1alpha1':
+                raise ValueError('Invalid or duplicate GitOps Application')
+            paths[name] = gitops_source(app, name, registration=True)
+        except (KeyError, ValueError, TypeError):
+            if wanted is None:
+                raise
+            paths[name] = None
+    if wanted is None and set(paths) != (set(ORDER) - {'spark'}) | REGISTRATION_ONLY:
+        raise ValueError('Incomplete GitOps registration')
+    return paths
+
+
+def gitops_preview(plan):
+    if plan.get('suspended_operator') or plan.get('redeploy'):
+        raise ValueError('Unsupported GitOps deployment mode')
+    apps = plan['applications']
+    active = {name for name, item in apps.items() if item['action'] in ('sync', 'guarded')}
+    if REGISTRATION_ONLY.intersection(active):
+        raise ValueError('Manual registration cannot be deployed')
+    paths = registration_paths(set(apps) if 'gitops_revision' in plan else None)
+    # Do not split the scheduler/task or Spark/Delta groups across an incomplete handover.
+    blocked = {deployment_policy.unit(name) for name in active if not paths.get(name)}
+    for name, item in apps.items():
         item['path'] = paths.get(name)
+        if name in active and deployment_policy.unit(name) in blocked:
+            item['action'] = 'hold-cutover'
     return plan
 
 

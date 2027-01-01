@@ -4,12 +4,16 @@ metadata:
   labels:
     app.kubernetes.io/name: jenkins-ml-build-ci
 spec:
-  nodeSelector:
-    kubernetes.io/hostname: k8s-01
   restartPolicy: Never
-  # On-premises worker with headroom for Spark layers and Docker unpacking.
-  nodeSelector:
-    kubernetes.io/hostname: k8s-01
+  # Leave the Jenkins volume node available to planning and CD pods.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [k8s-01, k8s-03, k8s-04]
   serviceAccountName: jenkins-agent
   automountServiceAccountToken: false
   securityContext:

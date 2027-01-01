@@ -1,0 +1,56 @@
+// team5-redis-ttl-test. Pipeline from SCM, dev, manual only.
+pipeline {
+    agent none
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 35, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+    stages {
+        stage('Manual request') {
+            steps {
+                script {
+                    def causes = currentBuild.getBuildCauses()
+                    if (causes.size() != 1 || causes[0]._class != 'hudson.model.Cause$UserIdCause') {
+                        error('Use Build Now to run this test.')
+                    }
+                }
+            }
+        }
+        stage('Redis TTL 361s') {
+            agent {
+                kubernetes {
+                    cloud 'onprem'
+                    yamlFile 'infra/srcs/kubernetes/ci-cd/ml/ml-build-agent.yaml'
+                }
+            }
+            steps {
+                script {
+                    def rev = checkout(scm)
+                    if (rev.GIT_BRANCH != 'origin/dev' ||
+                        rev.GIT_URL != 'https://github.com/encore-ai-campus/MLO01-FINAL-5TEAM.git') {
+                        error('Expected the team dev checkout.')
+                    }
+                    env.CI_REVISION = rev.GIT_COMMIT
+                }
+                container('docker') {
+                    sh '''
+                        set -eu
+                        ci=infra/srcs/kubernetes/ci-cd
+                        for attempt in $(seq 1 45); do
+                            if docker info >/dev/null 2>&1; then break; fi
+                            [ "$attempt" -lt 45 ] || exit 1
+                            sleep 2
+                        done
+                        export CI_IMAGE_REPO=team5-ttl-local
+                        sh "$ci/build/build.sh" build "$CI_REVISION" redis-consumer
+                        tag="$CI_IMAGE_REPO:data06-sha-$(printf %.7s "$CI_REVISION")"
+                        id=$(docker image inspect --format '{{.Id}}' "$tag")
+                        sh "$ci/dispatcher/redis-tests.sh" "$id" redis-ttl
+                    '''
+                }
+            }
+        }
+    }
+}

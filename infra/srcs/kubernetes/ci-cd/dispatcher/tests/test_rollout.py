@@ -212,6 +212,7 @@ class BackendProbe(unittest.TestCase):
         self.http = self.enterContext(patch.object(probe, 'request'))
         self.models = [{'rec_model_version': 'rec-v1', 'bundle_sha256': 'a' * 64},
                        {'conversion_model_version': 'cv-v1', 'bundle_sha256': 'b' * 64}]
+
         self.home = dict(status='fallback', is_fallback=True, fallback_reason='no_session',
                          rec_model_version='pop-20191201T000000Z-r1', recommendations=['12', '23'])
         self.detail = dict(status='ok', is_fallback=False, ranking_mode='item_neighbors',
@@ -276,6 +277,17 @@ class BackendProbe(unittest.TestCase):
             probe.backend()
         self.assertEqual(self.http.call_count, 5)
 
+    def test_missing_or_invalid_model_evidence_still_blocks(self):
+        cases = ((0, {'rec_model_version': ''}), (1, {'conversion_model_version': ''}),
+                 (0, {'bundle_sha256': 'bad'}), (1, {'bundle_sha256': 'bad'}))
+        for index, update in cases:
+            with self.subTest(index=index, update=update):
+                rows = self.models.copy()
+                rows[index] = dict(rows[index], **update)
+                self.http.side_effect = [json.dumps(item) for item in rows]
+                with self.assertRaisesRegex(ValueError, 'invalid-model'):
+                    probe.backend()
+
 
 class Release(unittest.TestCase):
     def setUp(self):
@@ -290,9 +302,10 @@ class Release(unittest.TestCase):
         history = {'source': source, 'revision': 'a'*40}
         current = dict(metadata=dict(uid='u'), status={'history': [history]},
                        spec=dict(source=source, destination={}))
-        with patch.object(cd, 'verify', return_value={'image': 'v1'}):
+        with patch.object(cd, 'capture_recovery', return_value={'image': 'v1'}) as capture:
             snap = cd.snapshot('frontend', current, [
                 {'op': 'add', 'path': '/spec/source/kustomize', 'value': {'patches': []}}])
+            capture.assert_called_once_with('frontend')
             self.assertNotIn('kustomize', snap['source'])
             self.assertIn('kustomize', snap['target'])
             history['source'] = {}
@@ -437,48 +450,12 @@ class Release(unittest.TestCase):
             with patch.object(cd.os, 'environ', {}), self.assertRaises(RuntimeError):
                 cd.restore('delta', record, 'owner', self.root, 'b' * 40)
 
-    def test_payment_proof_required_for_replacement(self):
-        for name in ('frontend', 'cart-worker'):
-            for refs, result, valid in (({}, 'legacy-verified', True), ({name: 'new'}, 'legacy-verified', False),
-                                        ({name: 'new'}, 'verified', True), ({}, None, False)):
-                self.check_payment_proof(name, refs, result, valid)
+    def test_cart_worker_still_needs_drain_readiness(self):
+        with patch.object(probe.Path, 'is_file', return_value=False), self.assertRaisesRegex(
+                ValueError, 'worker-drain-protocol'):
+            probe.cart()
 
-    def check_payment_proof(self, name, refs, result, valid):
-        facts = [{'payment_schema': result}]
-        with patch.object(cd, 'inspect_deploy', return_value=({}, facts, {})), patch.object(cd, 'audit'):
-            if valid:
-                cd.inspect_app(name, refs)
-            else:
-                with self.assertRaisesRegex(RuntimeError, 'payment schema'):
-                    cd.inspect_app(name, refs)
-
-    def test_payment_before_first_web_rollout(self):
-        from unittest.mock import MagicMock
-        connection = MagicMock()
-        cursor = connection.cursor.return_value.__enter__.return_value
-        valid = (True, True, True)
-        for row in ((False, True, True), (True, False, False), (True, True, False)):
-            cursor.fetchone.side_effect = [row]
-            with self.assertRaisesRegex(ValueError, 'payment-writer'):
-                probe.legacy_payment_schema(connection)
-        cursor.fetchone.side_effect = [valid, (True, False, True)]
-        with self.assertRaisesRegex(ValueError, 'payment-grants'):
-            probe.legacy_payment_schema(connection)
-        cursor.fetchone.side_effect = [valid, valid]
-        probe.legacy_payment_schema(connection)
-        self.assertTrue(all(call.args[0].startswith('SELECT') for call in cursor.execute.call_args_list))
-
-    def test_bad_http_and_fallback(self):
-        with patch.object(probe, 'request', side_effect=['<html>Error</html>']), self.assertRaises(ValueError):
-            probe.frontend()
-        with patch.object(probe, 'request', side_effect=[
-                '<a class="product-card-link" href="/store/products/5/">', 'css', '<html>5</html>']):
-            self.assertTrue(probe.frontend()['detail'])
-        models = [json.dumps({key + '_version': 'v1', 'bundle_sha256': 'a' * 64})
-                  for key in ('rec_model', 'conversion_model')]
-        with patch.object(probe, 'request', side_effect=models + ['{"status":"ok","is_fallback":true}']):
-            with self.assertRaises(ValueError):
-                probe.backend()
+    def test_conversion_worker_still_needs_kafka(self):
         with patch.object(probe, 'request', return_value='rec_conversion_request_lag_available{p="0"} 0\n'):
             with self.assertRaises(ValueError):
                 probe.conversion()

@@ -177,6 +177,6 @@ class IsolatedCommands(unittest.TestCase):
         self.assertLess(text.index('check-model-compatibility.sh'), text.index('dockerhub-push'))
         self.assertLess(text.index('Private baseline'), text.index('pull-model-base.sh'))
         self.assertIn("leaders = readFile('.ci-results/leaders').tokenize()", text)
-        self.assertIn("for (other in ['backend', 'ml'] - group)", text)
+        self.assertIn("for (other in models - selected.findAll { it in builds })", text)
         self.assertLess(text.index('check-model-compatibility.sh'), text.index('modelPairChecked = true'))
-        self.assertLess(text.index('if (modelImages && !modelPairChecked)'), text.index('ci.py collect'))
+        self.assertLess(text.index('if (modelImages && !modelPairChecked &&'), text.index('ci.py collect'))

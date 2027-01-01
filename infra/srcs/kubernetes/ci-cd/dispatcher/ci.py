@@ -129,33 +129,83 @@ GITOPS_URL = 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'
 APPLICATIONS = {'live-decision', 'frontend', 'backend', 'cart-worker', 'conversion-request-worker', 'cloudflared',
                 'airflow', 'airflow-task-release', 'mlflow', 'redis-consumer', 'spark-nov-full',
                 'delta', 'feedback-bronze-1216', 'replay', 'day-close'}
+REGISTERED_APPLICATIONS = APPLICATIONS | {'live-redis-consumer'}
 
 
-def validate_cutover(checkout):
+def valid_registration_policy(app):
+    spec = app['spec']
+    policy = spec.get('syncPolicy')
+    if app['metadata']['name'] == 'live-redis-consumer':
+        return (policy == {'syncOptions': ['FailOnSharedResource=true']}
+                and 'operation' not in app and 'ignoreDifferences' not in spec)
+    auto = policy.get('automated') if isinstance(policy, dict) else None
+    return (isinstance(auto, dict) and auto.get('enabled', True) is True
+            and auto.get('prune', False) is False and auto.get('selfHeal', False) is False
+            and policy.get('syncOptions') == ['FailOnSharedResource=true'])
+
+
+def validate_app_mapping(checkout, apps, expected):
+    # Accept older GitOps checkouts only when the corresponding app directories are absent.
+    required = expected.copy()
+    for name in ('live-redis-consumer', 'live-decision'):
+        path = checkout / expected[name]
+        if name in apps or path.exists() or path.is_symlink():
+            break
+        del required[name]
+    if apps != required:
+        raise ValueError('GitOps source mapping differs from Argo CD')
+
+
+def ownership_map(checkout):
     import yaml
     mapping = checkout / 'migration/ownership/sources.yaml'
     if not mapping.is_file() or mapping.resolve() != checkout.resolve() / 'migration/ownership/sources.yaml':
         raise ValueError('Missing or redirected GitOps ownership mapping')
     apps = yaml.safe_load(mapping.read_bytes())['applications']
+    if not isinstance(apps, dict) or not apps:
+        raise ValueError('Missing GitOps application mapping')
+    return apps
+
+
+def expected_paths():
     paths = {'spark-nov-full': 'spark', 'feedback-bronze-1216': 'feedback'}
-    expected = {name: 'apps/' + paths.get(name, name) for name in APPLICATIONS}
-    if apps != expected and (apps != {k: v for k, v in expected.items() if k != 'live-decision'}
-                             or (checkout / 'apps/live-decision').exists()):
-        raise ValueError('GitOps source mapping differs from Argo CD')
+    return {name: 'apps/' + paths.get(name, name) for name in REGISTERED_APPLICATIONS}
+
+
+def build_sources(checkout):
+    # A source may exist before the corresponding Argo CD Application is registered.
+    apps = ownership_map(checkout)
+    expected = expected_paths()
+    paths = {}
+    for name, path in expected.items():
+        if name not in apps:
+            continue
+        if apps[name] != path or list(apps.values()).count(path) != 1:
+            raise ValueError('Unexpected or ambiguous GitOps mapping: ' + name)
+        file = checkout / path / 'kustomization.yaml'
+        if file.resolve() != checkout.resolve() / path / file.name:
+            raise ValueError('Redirected GitOps mapping: ' + name)
+        if file.is_file():
+            paths[name] = path
+    return paths
+
+
+def validate_cutover(checkout):
+    # Strict inventory audit for explicit cutover checks only.
+    import yaml
+    apps = ownership_map(checkout)
+    expected = expected_paths()
+    validate_app_mapping(checkout, apps, expected)
     seen = set()
     for app in yaml.safe_load_all((ROOT / CONTROL_FILES[0]).read_bytes()):
         meta, spec = app['metadata'], app['spec']
         name = meta['name']
-        policy = spec.get('syncPolicy', {})
-        auto = policy.get('automated')
         if (name not in expected or name in seen or meta.get('namespace') != 'argocd'
                 or app.get('apiVersion') != 'argoproj.io/v1alpha1' or app.get('kind') != 'Application'
                 or spec.get('project') != 'default' or 'sources' in spec
                 or spec.get('source') != dict(repoURL=GITOPS_URL, targetRevision='main', path=expected[name])
                 or spec.get('destination') != dict(server='https://kubernetes.default.svc', namespace='default')
-                or not isinstance(auto, dict) or auto.get('enabled', True) is not True
-                or auto.get('prune', False) is not False or auto.get('selfHeal', False) is not False
-                or policy.get('syncOptions') != ['FailOnSharedResource=true']):
+                or not valid_registration_policy(app)):
             raise ValueError('Unsafe or duplicate GitOps Application: ' + name)
         seen.add(name)
         if name not in apps:
@@ -163,7 +213,7 @@ def validate_cutover(checkout):
         file = checkout / apps[name] / 'kustomization.yaml'
         if not file.is_file() or file.resolve() != checkout.resolve() / apps[name] / file.name:
             raise ValueError('Missing or redirected Kustomize entry: ' + name)
-    if seen != APPLICATIONS:
+    if seen != REGISTERED_APPLICATIONS:
         raise ValueError('Incomplete GitOps applications')
     return apps
 
@@ -209,7 +259,7 @@ def checkout_revision(checkout):
 
 def _validated_gitops_checkout(checkout):
     revision = checkout_revision(checkout)
-    return revision, validate_cutover(checkout)
+    return revision, build_sources(checkout)
 
 
 def split_monitoring(plan, changed, apps):
@@ -283,6 +333,7 @@ def gitops_plan(plan, checkout, carry=None):
     if manual and (plan['tags'] or plan.get('dags')) and not plan['review_required']:
         raise ValueError('Separate unmanaged or executable manifest changes: ' + ', '.join(manual))
     plan['gitops_revision'] = revision
+    plan['gitops_missing_sources'] = sorted(APPLICATIONS - apps.keys())
     plan['gitops_validation_only'] = sorted(validation)
     plan['gitops_validation_files'] = validation
     plan['gitops_manual_review'] = manual
@@ -357,8 +408,7 @@ def candidate(plan, receipts, publish):
         if not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{40}', revision):
             raise ValueError('Invalid GitOps baseline')
         result['gitops_revision'] = revision
-        if plan.get('dags'):
-            result['dags'] = plan['dags']
+        result.update({key: plan[key] for key in ('gitops_missing_sources', 'dags') if plan.get(key)})
     return result
 
 
@@ -399,6 +449,17 @@ def refresh_reuse(plan, ledger):
     plan['reused'] = reuse_receipts(plan, payload)
 
 
+def write_baselines(plan, apps):
+    if apps is not None and {'backend', 'ml'} <= plan['tags'].keys():
+        for job, other in (('backend', 'ml'), ('ml', 'backend')):
+            try:
+                pin = model_pair({other: plan['tags'][other]}, apps=apps)[job]
+            except (OSError, KeyError, ValueError, TypeError):
+                print(f'No validated {job} fallback. Independent model release unavailable.')
+            else:
+                (OUT / ('baseline-' + job)).write_text(pin, encoding='ascii')
+
+
 def write_plan(args):
     carry = read_carry(args.carry) if args.carry is not None else None
     unpublished = {}
@@ -417,6 +478,7 @@ def write_plan(args):
     OUT.mkdir(exist_ok=False)
     for job, ref in reused.items():
         (OUT / ('reuse-' + job)).write_text(ref.split('@')[1], encoding='ascii')
+    write_baselines(plan, apps)
     for job, ref in plan['model_pair'].items():
         (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
     (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
@@ -433,10 +495,37 @@ def write_plan(args):
     print(json.dumps({key: plan[key] for key in ('base', 'head', 'ci', 'review_required', 'unmapped')}))
 
 
+def publication_plan(plan, blocked, model_proof):
+    """Narrow only explicitly failed units. Never infer success from a missing file."""
+    if not blocked:
+        return plan
+    jobs = set(plan['tags'])
+    checks = set(plan['ci']['checks'])
+    if not blocked <= PIPELINES & (jobs | checks):
+        raise ValueError('Unknown failed service')
+    models = {'backend', 'ml'}
+    kept = jobs - blocked
+    if models <= jobs and len(models & kept) == 1:
+        survivor, = models & kept
+        if not plan.get('gitops_revision') or model_proof != survivor:
+            raise ValueError('Missing pinned model recheck')
+    targets = plan['cd_candidates']
+    if 'gitops_revision' not in plan and targets['manifests']:
+        raise ValueError('Cannot split legacy manifest publication')
+    filtered = dict(plan, ci=dict(plan['ci'], checks=sorted(checks - blocked)),
+                    tags={k: v for k, v in plan['tags'].items() if k in kept},
+                    reused={k: v for k, v in plan.get('reused', {}).items() if k in kept})
+    if blocked & {'airflow', 'ml', 'airflow-task', 'day-close'} and plan.get('dags'):
+        filtered.pop('dags')
+        filtered['cd_candidates'] = dict(targets, manifests=[])
+    return filtered
+
+
 def collect_receipts(args):
     plan = json.loads((OUT / 'plan.json').read_text(encoding='utf8'))
     if args.head != plan['head']:
         raise ValueError('Commit differs from plan')
+    plan = publication_plan(plan, set(getattr(args, 'blocked', ())), getattr(args, 'model_proof', None))
     receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
     reused = plan.get('reused', {})
     if receipts.keys() & reused.keys():
@@ -460,6 +549,8 @@ def main():
     parser.add_argument('--resume-unpublished', action='store_true')
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--blocked', nargs='*', choices=sorted(PIPELINES), default=[])
+    parser.add_argument('--model-proof', choices=['backend', 'ml'])
     args = parser.parse_args()
     if args.action in ('read-main', 'read-review'):
         return fetch_gitops(args.action)

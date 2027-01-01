@@ -278,12 +278,7 @@ def check_dags(cd, expected, *, tentative=False):
     raise RuntimeError('Airflow DAG projection mismatch')
 
 
-def unit(app):
-    if app in ('airflow', 'airflow-task-release'):
-        return 'airflow'
-    if app in ('spark-nov-full', 'delta'):
-        return 'spark-nov-full'
-    return app
+unit = deployment_policy.unit
 
 
 def readiness(cd, plan, group, observations):
@@ -317,6 +312,10 @@ def readiness_failure(exc):
     return 'BLOCK', reason
 
 
+class PreflightBlocked(RuntimeError):
+    """Every target was held and at least one needs a human decision."""
+
+
 def select_ready(cd, plan, apps):
     selected, _ = deployment_policy.targets(plan)
     observations = policy_checks.observe(cd, plan, selected)
@@ -334,7 +333,7 @@ def select_ready(cd, plan, apps):
     ready = {name: item for name, item in apps.items() if name not in held}
     if not ready:
         if 'BLOCK' in held.values():
-            raise RuntimeError('no eligible service passed preflight')
+            raise PreflightBlocked('no eligible service passed preflight')
         raise policy_checks.Deferred('all services waiting')
     if held:
         cd.audit('batch', 'service-scope', plan_hash=pending_cd.digest(plan),
@@ -348,6 +347,36 @@ def require_scope(original, plan, apps):
     require(plan['applications'] == apps and dict(plan, applications=allowed) == original
             and all(app in allowed and item == allowed[app] for app, item in apps.items()),
             'unapproved service change')
+
+
+def screen_targets(cd, plan, apps):
+    """Classify only read-only checks, before any repair, lock, drain or Git write."""
+    if os.getenv('CD_MANAGE_PENDING') != 'true':
+        for app in apps:
+            check_app(cd, app, plan['gitops_revision'])
+        return apps
+    try:
+        if len(apps) > 1:
+            return select_ready(cd, plan, apps)
+        app, = apps
+        check_app(cd, app, plan['gitops_revision'])
+        cd.validate_probe(app)
+        return apps
+    except policy_checks.Deferred:
+        raise
+    except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        screening_result(cd, plan, apps, exc)
+        raise
+
+
+def screening_result(cd, plan, apps, exc):
+    decision, reason = readiness_failure(exc)
+    if len(apps) == 1:
+        cd.audit(next(iter(apps)), 'service-held', decision=decision, reason=reason)
+    if decision == 'WAIT':
+        raise policy_checks.Deferred(reason) from exc
+    if isinstance(exc, PreflightBlocked) or reason in ('ssh-denied-or-probe-failed', 'remote-command-failed'):
+        pending_cd.hold_screening(plan, reason)
 
 
 def prepare(cd, folder, plan, token):
@@ -375,13 +404,7 @@ def prepare(cd, folder, plan, token):
         cd.audit('batch', 'gitops-baseline-changed', expected=expected, actual=base)
         raise policy_checks.Deferred('GitOps main changed since CI; revalidate candidate')
     approved = plan
-    if len(apps) > 1 and os.getenv('CD_MANAGE_PENDING') == 'true':
-        apps = select_ready(cd, approved, apps)
-    else:
-        for app in apps:
-            check_app(cd, app, base)
-            if os.getenv('CD_MANAGE_PENDING') == 'true':
-                cd.validate_probe(app)
+    apps = screen_targets(cd, approved, apps)
     plan = dict(approved, applications=apps)
     # Stage only in the disposable clone. No new main revision means no rollback.
     revision = commit(repo, apps, plan['commit'])
@@ -508,6 +531,7 @@ def restore(cd, folder, repo, token, apps, plan, base, revision, prior, identiti
                             for n in dag_bundle.NAMES})
         require(state == prior[app], 'recovery differs from original')
         verify_recovered_stream(cd, app, folder)
+        cd.audit(app, 'recovery-checked', gitops=rollback)
     head = git(repo, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main', token=token)
     require(head.split() == [rollback, 'refs/heads/main'], 'concurrent change during rollback')
     recheck_code()
@@ -536,7 +560,7 @@ def capture_baseline(cd, repo, apps, base, workers):
                     'unsafe worker grace period')
         identities[app] = check_app(cd, app, base)
         desired = cd.rendered_images(app, base) if app in cd.CONTAINER_POLICY or app == 'mlflow' else None
-        prior[app] = cd.verify(app, {}, desired=desired)
+        prior[app] = cd.capture_recovery(app, desired=desired)
         check_projection(cd, app, prior[app], repo)
         cd.audit(app, 'baseline', revision=base, state=prior[app])
     return ReleaseBaseline(prior, identities, {})
@@ -609,13 +633,14 @@ def verified_states(cd, repo, apps, revision, baseline):
         check_projection(cd, app, state, repo)
         if item.get('dags'):
             check_dags(cd, item['dags'], tentative=True)
-        if app == 'backend':
+        if app == 'backend' and 'models' in prior[app]:
             require(all(state['models'][k] == prior[app]['models'][k] for k in ('rec_model', 'conversion_model')),
                     'unplanned backend model change')
         if app in release.PENDING:
             stream(cd, app, revision, item['images'][app], baselines.get(app))
         if app == live_guard.APP:
             live_guard.verify(cd, policy_checks.probe, baselines[app])
+        cd.audit(app, 'service-checked', gitops=revision)
         yield app, state
 
 
@@ -710,7 +735,13 @@ def verify_promotion(cd, context, baseline, checks, independent):
             raise
         restore_all(cd, context, baseline, ml, failure)
     if failed:
-        return isolate(cd, context, baseline, failed, (ml, recheck_code))
+        try:
+            return isolate(cd, context, baseline, failed, (ml, recheck_code))
+        except Exception as exc:
+            # The recovery push may already have completed. Never issue a second revert.
+            for app in context.apps:
+                cd.audit(app, 'manual-recovery', reason=type(exc).__name__)
+            raise
     return revision
 
 

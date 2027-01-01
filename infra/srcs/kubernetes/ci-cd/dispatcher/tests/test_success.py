@@ -261,7 +261,7 @@ class Success(unittest.TestCase):
         self.assertIn("CI_RESUME_PUBLICATION = trusted && env.CI_PUBLISH_ENABLED == 'true'", job)
         self.assertIn('if [ "$CI_RESUME_PUBLICATION" = true ]; then set -- "$@" --resume-unpublished', job)
         self.assertIn("if (publish || (trusted && mode == 'normal' && builds))", job)
-        self.assertLess(job.index('if (verified.size()'), job.index('success.py ci-defer'))
+        self.assertLess(job.index('!verified.keySet().containsAll(expected)'), job.index('success.py ci-defer'))
         self.assertLess(job.index('if (!publish)'), job.index('success.py ci-defer'))
         self.assertLess(job.index('return', job.index('success.py ci-defer')), job.index('ci.py collect'))
 
