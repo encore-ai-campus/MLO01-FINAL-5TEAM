@@ -449,6 +449,17 @@ def refresh_reuse(plan, ledger):
     plan['reused'] = reuse_receipts(plan, payload)
 
 
+def write_baselines(plan, apps):
+    if apps is not None and {'backend', 'ml'} <= plan['tags'].keys():
+        for job, other in (('backend', 'ml'), ('ml', 'backend')):
+            try:
+                pin = model_pair({other: plan['tags'][other]}, apps=apps)[job]
+            except (OSError, KeyError, ValueError, TypeError):
+                print(f'No validated {job} fallback. Independent model release unavailable.')
+            else:
+                (OUT / ('baseline-' + job)).write_text(pin, encoding='ascii')
+
+
 def write_plan(args):
     carry = read_carry(args.carry) if args.carry is not None else None
     unpublished = {}
@@ -467,6 +478,7 @@ def write_plan(args):
     OUT.mkdir(exist_ok=False)
     for job, ref in reused.items():
         (OUT / ('reuse-' + job)).write_text(ref.split('@')[1], encoding='ascii')
+    write_baselines(plan, apps)
     for job, ref in plan['model_pair'].items():
         (OUT / ('compat-' + job)).write_text(ref, encoding='ascii')
     (OUT / 'plan.json').write_text(json.dumps(plan, indent=2) + '\n', encoding='utf8')
@@ -483,10 +495,37 @@ def write_plan(args):
     print(json.dumps({key: plan[key] for key in ('base', 'head', 'ci', 'review_required', 'unmapped')}))
 
 
+def publication_plan(plan, blocked, model_proof):
+    """Narrow only explicitly failed units. Never infer success from a missing file."""
+    if not blocked:
+        return plan
+    jobs = set(plan['tags'])
+    checks = set(plan['ci']['checks'])
+    if not blocked <= PIPELINES & (jobs | checks):
+        raise ValueError('Unknown failed service')
+    models = {'backend', 'ml'}
+    kept = jobs - blocked
+    if models <= jobs and len(models & kept) == 1:
+        survivor, = models & kept
+        if not plan.get('gitops_revision') or model_proof != survivor:
+            raise ValueError('Missing pinned model recheck')
+    targets = plan['cd_candidates']
+    if 'gitops_revision' not in plan and targets['manifests']:
+        raise ValueError('Cannot split legacy manifest publication')
+    filtered = dict(plan, ci=dict(plan['ci'], checks=sorted(checks - blocked)),
+                    tags={k: v for k, v in plan['tags'].items() if k in kept},
+                    reused={k: v for k, v in plan.get('reused', {}).items() if k in kept})
+    if blocked & {'airflow', 'ml', 'airflow-task', 'day-close'} and plan.get('dags'):
+        filtered.pop('dags')
+        filtered['cd_candidates'] = dict(targets, manifests=[])
+    return filtered
+
+
 def collect_receipts(args):
     plan = json.loads((OUT / 'plan.json').read_text(encoding='utf8'))
     if args.head != plan['head']:
         raise ValueError('Commit differs from plan')
+    plan = publication_plan(plan, set(getattr(args, 'blocked', ())), getattr(args, 'model_proof', None))
     receipts = {p.stem: p.read_text(encoding='ascii').strip() for p in OUT.glob('*.digest')}
     reused = plan.get('reused', {})
     if receipts.keys() & reused.keys():
@@ -510,6 +549,8 @@ def main():
     parser.add_argument('--resume-unpublished', action='store_true')
     parser.add_argument('--gitops-root', type=Path)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--blocked', nargs='*', choices=sorted(PIPELINES), default=[])
+    parser.add_argument('--model-proof', choices=['backend', 'ml'])
     args = parser.parse_args()
     if args.action in ('read-main', 'read-review'):
         return fetch_gitops(args.action)

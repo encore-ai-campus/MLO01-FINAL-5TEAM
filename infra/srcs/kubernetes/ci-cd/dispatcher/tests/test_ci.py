@@ -71,6 +71,8 @@ class PlanTools(unittest.TestCase):
     def test_storefront_simple_suites_run_once_before_database(self):
         script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
         simple, database = script.split('export POSTGRES_PORT=5432')
+        core, simple = simple.split('\nelse\n', 1)
+        self.assertEqual(core.split().count('store.test_view_ack'), 1)
         for suite in ('cart_payment_label', 'payment_labels', 'shop_renewal', 'view_rotation',
                       'behavior_failure_log', 'view_ack', 'view_delivery', 'receipt_recommendations',
                       'product_photos', 'category_cache.CategoryLoadTests', 'photo_search',
@@ -172,7 +174,11 @@ class PlanTools(unittest.TestCase):
                                                 'DATA01_TEST_OUTPUT'})
             for group in ('DATA01', 'DATA04', 'DATA09'):
                 self.assertEqual(os.environ[group + '_TEST_REDIS_URL'], 'redis://127.0.0.1:6379')
+            self.assertNotIn('DATA01_TEST_SIX_MINUTES', os.environ)
+            data_checks.prepare_redis(long_ttl=True)
             self.assertEqual(os.environ['DATA01_TEST_SIX_MINUTES'], '1')
+            data_checks.prepare_redis()
+            self.assertNotIn('DATA01_TEST_SIX_MINUTES', os.environ)
 
     def test_redis_worker_failure_stops_remaining_checks(self):
         cases = MagicMock()
@@ -1038,21 +1044,21 @@ class PublishTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(commands, ['image'])
 
-    def test_batch_gate_precedes_credentials(self):
+    def test_per_service_gate_precedes_credentials(self):
         job = (HERE / 'Jenkinsfile').read_text(encoding='utf8')
-        checks = job.index('for (leader in leaders)')
-        gate = job.index('if (verified.size()')
+        checks = job.index('for (leader in scheduled)')
+        gate = job.index('if (publish && ready)')
         preflight = job.index('--check-only')
         login = job.index('dockerhub-push')
         self.assertLess(checks, job.index('verified[target] = sh'))
         self.assertLess(job.index('modelPairChecked = true'), gate)
-        self.assertLess(gate, job.index('if (publish && builds)'))
+        self.assertLess(gate, job.index('if (!verified[target])'))
         self.assertLess(gate, preflight)
         self.assertLess(preflight, login)
-        self.assertEqual(job[gate:login].count('for (target in builds)'), 2)
+        self.assertIn('for (target in ready - reused)', job[gate:login])
         self.assertEqual(job.count('dockerhub-push'), 1)
         self.assertLess(login, job.index('ci.py collect'))
-        self.assertIn('!verified.keySet().containsAll(builds)', job)
+        self.assertIn('!verified.keySet().containsAll(expected)', job)
         self.assertIn("dir(\"check-", job)
         self.assertNotIn('podTemplate(', job[checks:login])
         self.assertNotIn('node(POD_LABEL)', job[checks:login])
