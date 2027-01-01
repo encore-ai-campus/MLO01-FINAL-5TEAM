@@ -326,14 +326,14 @@ class WatermarkReader:
             return None, self._temporary(error)
 
     def lookup(self, number, started_at):
-        # Retry only within the current partition's original time budget.
         values, retry = self._sample(number, self.timeout)
-        deadline = started_at + self.timeout
-        if retry and deadline - monotonic() > 0.06 and not self.stop.wait(0.05):
-            remaining = deadline - monotonic()
-            if remaining >= 0.01:
-                values, _ = self._sample(number, remaining)
-                LOGGER.info('watermark retry partition=%s recovered=%s', number, values is not None)
+        # A full broker timeout leaves no budget. Borrow at most the normal
+        # 200 ms pause (50 ms backoff + 150 ms lookup) instead of another 2 s.
+        if retry and not self.stop.wait(0.05):
+            remaining = started_at + self.timeout - monotonic()
+            retry_timeout = min(self.timeout, max(0.15, remaining))
+            values, _ = self._sample(number, retry_timeout)
+            LOGGER.info('watermark retry partition=%s recovered=%s', number, values is not None)
         if values is None:
             LOGGER.warning('watermark unavailable partition=%s elapsed_ms=%.1f',
                            number, (monotonic() - started_at) * 1000)
@@ -356,7 +356,9 @@ class WatermarkReader:
                 with self.lock:
                     if self.targets.get(number) is state:
                         self.results[number] = (state, values, started_at)
-                self.wake.wait(max(0.2, 1.0 / len(targets)))
+                pause = max(0.2, 1.0 / len(targets))
+                overrun = max(0.0, monotonic() - started_at - self.timeout)
+                self.wake.wait(max(0.0, pause - overrun))
         finally:
             self.consumer.close()
 
