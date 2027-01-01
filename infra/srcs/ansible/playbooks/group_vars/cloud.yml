@@ -1,0 +1,9 @@
+---
+# OpenSSH uses the first ControlPath and appends a temporary suffix when binding.
+# Keep -F, key selection, host verification and multiplexing from the operator.
+ansible_ssh_args: >-
+  -o ControlPath=~/.team5-cloud-%C
+  {{ lookup('ansible.builtin.env', 'ANSIBLE_SSH_ARGS', default='-C -o ControlMaster=auto -o ControlPersist=60s') }}
+
+# Ubuntu 24.04 reported 1911/2048 MiB and 3844/4096 MiB on the small trial.
+preflight_memory_tolerance_pct: "{{ 7 if expected_memory_gib | default(0) | float in [2, 4] else 5 }}"

@@ -25,7 +25,8 @@
 
 - name: Refuse to take over existing monitoring resources
   vars:
-    current: "{{ cloud_current.stdout | from_json }}"
+    # kubectl --ignore-not-found may succeed without output on a new cluster.
+    current: "{{ (cloud_current.stdout | from_json) if cloud_current.stdout | trim else {'kind': 'List', 'items': []} }}"
     existing: "{{ current['items'] if current.kind == 'List' else [current] }}"
   ansible.builtin.assert:
     that:

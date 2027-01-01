@@ -13,6 +13,18 @@ def nodes():
 
 
 class StorageTests(unittest.TestCase):
+    def test_read_full_export_flags_when_exportfs_omits_subtree_check(self):
+        import nfs_host
+        import storage
+
+        expected = storage.plan(nodes())["exports"]
+        table = expected.replace("rw,sync,subtree_check", "rw,sync,wdelay,hide,subtree_check")
+        with patch.object(nfs_host.Path, "is_file", return_value=True), \
+                patch.object(nfs_host.Path, "read_text", return_value=table):
+            nfs_host.check_active(expected, nfs_host.active_exports())
+        with self.assertRaises(ValueError):
+            nfs_host.check_active(expected, table.replace("subtree_check", "no_subtree_check"))
+
     def test_only_expected_private_workers(self):
         import storage
 

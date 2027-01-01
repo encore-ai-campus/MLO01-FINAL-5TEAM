@@ -13,6 +13,20 @@
 
 - ansible.builtin.import_playbook: onprem.yml
 
+- name: Verify the application network path from each cloud worker
+  hosts: workers
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check both advertised HAProxy ports on every database host
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item.0].haproxy_advertised_host | default(hostvars[item.0].ansible_host) }}"
+        port: "{{ hostvars[item.0]['haproxy_advertised_' ~ item.1 ~ '_port'] }}"
+        connect_timeout: 3
+        timeout: 15
+      loop: "{{ groups.haproxy | product(['rw', 'ro']) | list }}"
+      when: inventory_hostname in groups.get('cloud', [])
+
 - name: Check native cloud service account and node authentication
   hosts: controlplane
   gather_facts: false

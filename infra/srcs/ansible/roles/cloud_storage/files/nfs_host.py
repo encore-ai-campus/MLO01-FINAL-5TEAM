@@ -79,6 +79,10 @@ def check_active(expected, output):
 
 
 def active_exports():
+    # Ubuntu exportfs -s omits positive subtree_check. Read the full active export table.
+    table = Path("/var/lib/nfs/etab")
+    if table.is_file():
+        return table.read_text(encoding="utf-8")
     return subprocess.check_output(["exportfs", "-s"], text=True, timeout=15)
 
 

@@ -45,10 +45,13 @@
   any_errors_fatal: true
   tasks:
     - name: 각 프록시의 읽기·쓰기 연결 검사
-      # loopback 전용 프록시는 같은 노드에서, 외부 프록시는 다른 DB 노드에서 확인한다.
+      # Cloud는 자기 프록시의 사설 주소로 검사한다. VM은 기존 loopback/교차 검사 경로를 유지한다.
       vars:
         postgresql_proxy_is_local: "{{ hostvars[item.0].haproxy_bind_host | default('0.0.0.0') == '127.0.0.1' }}"
-        postgresql_proxy_probe_host: "{{ item.0 if postgresql_proxy_is_local else (groups['postgresql'] | difference([item.0]) | sort | first) }}"
+        postgresql_proxy_probe_host: >-
+          {{ item.0 if postgresql_proxy_is_local or (hostvars[item.0].cloud_pg_validated | default(false)
+             and item.0 in groups.get('cloud', []) and inventory_hostname in groups.get('cloud', []))
+             else (groups['postgresql'] | difference([item.0]) | sort | first) }}
       ansible.builtin.command:
         argv:
           - "{{ hostvars[postgresql_proxy_probe_host].postgresql_bin_dir }}/psql"
