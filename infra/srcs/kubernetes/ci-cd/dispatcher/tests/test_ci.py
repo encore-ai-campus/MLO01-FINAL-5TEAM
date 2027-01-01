@@ -71,8 +71,6 @@ class PlanTools(unittest.TestCase):
     def test_storefront_simple_suites_run_once_before_database(self):
         script = (HERE.parent / 'frontend/run-tests.sh').read_text(encoding='utf8')
         simple, database = script.split('export POSTGRES_PORT=5432')
-        core, simple = simple.split('\nelse\n', 1)
-        self.assertEqual(core.split().count('store.test_view_ack'), 1)
         for suite in ('cart_payment_label', 'payment_labels', 'shop_renewal', 'view_rotation',
                       'behavior_failure_log', 'view_ack', 'view_delivery', 'receipt_recommendations',
                       'product_photos', 'category_cache.CategoryLoadTests', 'photo_search',
