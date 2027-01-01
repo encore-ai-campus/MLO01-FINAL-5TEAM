@@ -34,6 +34,10 @@ def policy(run, end):
     ]}
 
 
+class AccessDenied(RuntimeError):
+    """Only an authenticated S3 AccessDenied is eligible for a new-run grant."""
+
+
 def _probe(auth, prefix, action):
     # No multipart upload is initiated. A fresh random upload ID cannot publish a model.
     write = action == 's3:PutObject'
@@ -46,30 +50,49 @@ def _probe(auth, prefix, action):
     try:
         result = subprocess.run(cmd, input=auth, capture_output=True, timeout=7, check=True)
         body, _, status = result.stdout.rpartition(b'\n')
-        code = ElementTree.fromstring(body).findtext('Code')
+        root = ElementTree.fromstring(body)
+        code = root.findtext('Code') if root.tag == 'Error' else None
     except (OSError, subprocess.SubprocessError, ElementTree.ParseError):
         raise RuntimeError(f'RustFS probe failed: {action} {prefix}') from None
+    if status == b'403' and code == 'AccessDenied':
+        raise AccessDenied(f'{action} {prefix}')
     expected = 'NoSuchUpload' if write else 'NoSuchKey'
     if status != b'404' or code != expected:
         raise RuntimeError(f'RustFS permission not confirmed: {action} {prefix} HTTP {status[:3]!r}')
 
 
-def verify(run, end, training, secret, *, registration=False):
+def credentials(secret):
+    try:
+        user, password = (base64.b64decode(secret[k], validate=True).decode('ascii')
+                          for k in ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'))
+    except (ValueError, KeyError, TypeError):
+        raise ValueError('Invalid RustFS credentials') from None
+    if not user or ':' in user or not password or not (user + password).isprintable():
+        raise ValueError('Invalid RustFS credentials')
+    return user, ('user = ' + json.dumps(user + ':' + password) + '\n').encode()
+
+
+def missing(run, end, training, secret, *, registration=False):
     expected = dict(schedule(run), MODEL_BUCKET=BUCKET, AWS_ENDPOINT_URL_S3=ENDPOINT,
                     AWS_DEFAULT_REGION='us-east-1')
     if any(training.get(k) != v for k, v in expected.items()) or (
             training.get('TRAIN_RUN_TEMPLATE', '{run}-{hour}') != '{run}-{hour}'):
         raise ValueError('Airflow replay schedule, bucket or endpoint mismatch')
-    try:
-        user, password = (base64.b64decode(secret[k], validate=True).decode('ascii')
-                          for k in ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'))
-    except (ValueError, KeyError, TypeError):
-        raise ValueError('Invalid airflow-model-access') from None
-    if not user or ':' in user or not password or not (user + password).isprintable():
-        raise ValueError('Invalid Airflow credentials')
-    auth = ('user = ' + json.dumps(user + ':' + password) + '\n').encode()
+    _, auth = credentials(secret)
     statements = policy(run, end)['Statement']
-    for statement in (statements[1:] if registration else statements):
-        for resource in statement['Resource']:
-            for action in statement['Action']:
-                _probe(auth, resource[len(ARN):-1], action)
+    rows = statements[1:] if registration else statements
+    denied = set()
+    pairs = ((r, a) for row in rows for r in row['Resource'] for a in row['Action'])
+    for resource, action in pairs:
+        try:
+            _probe(auth, resource[len(ARN):-1], action)
+        except AccessDenied:
+            denied.add((resource, action))
+    return denied
+
+
+def verify(run, end, training, secret, *, registration=False):
+    denied = missing(run, end, training, secret, registration=registration)
+    if denied:
+        resource, action = min(denied)
+        raise AccessDenied(f'{action} {resource}')

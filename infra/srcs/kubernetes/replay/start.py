@@ -1,4 +1,4 @@
-"""Prepare separate RustFS grants offline. Only --start probes retraining access and submits a Job."""
+"""Review offline. Only --new-run --start can add missing Airflow grants before Job creation."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -289,7 +289,7 @@ def launch(options):
         return
 
     review_link(options, run_id, report)
-    # A local snapshot is not proof of live access. Never write RustFS policy here.
+    # Serving permissions still require separate review. Never write the serving policy here.
     def managed_keys(policy):
         return {key for entry in policy['Statement'] if entry.get('Sid') == SID
                 for key in entry['Resource']}
@@ -584,16 +584,40 @@ def verify_link(kube, run_id, run, speed):
 
 
 def verify_airflow_access(kube, run_id, speed):
-    from infra.srcs.support.rustfs import airflow_replay
+    from infra.srcs.support.rustfs import airflow_replay, replay_grants
     training = read_object(kube, 'configmap', TRAINING)['data']
+    pending = {}
     # common_model_retraining.registration_pod overrides both AWS keys on this cluster.
-    for name in ('airflow-model-access', 'mlflow-env'):
+    for name in replay_grants.TARGETS:
         secret = read_object(kube, 'secret', name)['data']
         try:
-            airflow_replay.verify(run_id, retraining_end(speed), training, secret,
-                                  registration=name == 'mlflow-env')
+            denied = airflow_replay.missing(run_id, retraining_end(speed), training, secret,
+                                            registration=name == 'mlflow-env')
+            if denied:
+                pending[name] = (airflow_replay.credentials(secret)[0], denied)
         except (ValueError, RuntimeError) as exc:
             raise RuntimeError(f'{name}: {exc}') from None
+    if pending:
+        raise replay_grants.MissingGrants(pending)
+
+
+def ensure_airflow_access(kube, run_id, run, speed, linked):
+    from infra.srcs.support.rustfs import replay_grants
+    try:
+        verify_airflow_access(kube, run_id, speed)
+    except replay_grants.MissingGrants as missing:
+        if not linked:
+            raise
+        # Never load management credentials during review, sync, or an ordinary replay.
+        verify_link(kube, run_id, run, speed)
+        idle(kube, '', run_id)
+        management = ['kubectl', '-n', 'ci-cd', '--request-timeout=20s']
+        manager = read_object(management, 'secret', 'rustfs-replay-grant')['data']
+        replay_grants.apply_missing(run_id, retraining_end(speed), missing.pending, manager)
+    else:
+        return
+    # Re-read both worker Secrets and probe every scheduled path. No automatic second grant.
+    verify_airflow_access(kube, run_id, speed)
 
 
 def submit(run_id, job, retraining_speed=None, *, delta_root=None, linked=False):
@@ -614,7 +638,7 @@ def submit(run_id, job, retraining_speed=None, *, delta_root=None, linked=False)
         verify_link(kube, run_id, run, retraining_speed)
         idle(kube, '', run_id)
     if retraining_speed:
-        verify_airflow_access(kube, run_id, retraining_speed)
+        ensure_airflow_access(kube, run_id, run, retraining_speed, linked)
         if linked:
             # The probe covers every scheduled model. Recheck the lock and rollout after it.
             verify_link(kube, run_id, run, retraining_speed)
@@ -647,7 +671,8 @@ def parse_args(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--sync-owner', help='Prepare new ConfigMaps under an approved exclusive lock, without starting')
     mode.add_argument('--output', type=Path, help='New review JSON file (default: stdout)')
-    mode.add_argument('--start', action='store_true', help='Create Job only after separate policy review and application')
+    mode.add_argument('--start', action='store_true',
+                      help='Start after serving review. With --new-run, add missing Airflow grants and recheck.')
     return parser.parse_args(argv)
 
 
