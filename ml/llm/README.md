@@ -1,5 +1,7 @@
 # 319번 모델 비교용 질문 해석 검증
 
+최종 80문항의 대화 기록, 장애 대체와 배치 중 홈 표시 시간은 [최종 평가 절차](FINAL_EVALUATION.md)를 따른다.
+
 공용 `interpretation.v1`과 PM의 `category_groups.csv` 원본을 파일 인자로 읽는다. 로컬 검수 환경은 Python 3.12.14와 jsonschema 4.26.0이다. 이 모듈에서 네트워크 호출이나 모델 로딩을 하지 않는다.
 
 ## 연결 순서
