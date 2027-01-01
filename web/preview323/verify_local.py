@@ -24,8 +24,8 @@ class Fake(BaseHTTPRequestHandler):
         seen.append(req)
         kind=req["response_format"]["json_schema"]["name"]
         payload=json.loads(req["messages"][-1]["content"])
-        if self.path=="/slow":
-            time.sleep(3.3)
+        if self.path=="/slow" or (self.path=="/slow-explanation" and kind=="explanation"):
+            time.sleep(5.5)
         if kind=="interpretation":
             message=local("가방",False)
             if self.path=="/broken":
@@ -38,7 +38,17 @@ class Fake(BaseHTTPRequestHandler):
                           text="가격은 {값}달러예요." if self.path!="/lie" else "무조건 999달러예요.")
                      for p in payload["evidence"]["products"]]
             message=dict(schema_version="explanation.v1",intro="가방 상품이에요.",reasons=reasons)
-        data=json.dumps({"choices":[{"message":{"content":json.dumps(message)}}]}).encode()
+        content=json.dumps(message)
+        if self.path=="/duplicate":
+            content='{"intent":"filter",'+content[1:]
+        if self.path=="/bad-unicode":
+            message["changes"][0]["value"]="\\ud800".encode().decode("unicode_escape")
+            content=json.dumps(message)
+        if self.path=="/deep":
+            content="["*1200+"]"*1200
+        if self.path=="/private-intro" and kind=="explanation":
+            content=json.dumps(dict(message,intro="test@example.com"))
+        data=json.dumps({"choices":[{"message":{"content":content}}]}).encode()
         try:
             self.send_response(200)
             self.end_headers()
@@ -92,7 +102,9 @@ def provider_tests():
     srv=start(Fake)
     results=[]
     try:
-        for path in ("ok","lie","broken","explain-fail","slow"):
+        bad_turns={"broken","duplicate","deep","bad-unicode","slow"}
+        for path in ("ok","lie","broken","explain-fail","slow","slow-explanation",
+                     "duplicate","deep","bad-unicode","private-intro"):
             seen.clear()
             os.environ["CHAT_ENDPOINT"]="http://127.0.0.1:"+str(srv.server_port)+"/"+path
             start_time=time.monotonic()
@@ -103,11 +115,12 @@ def provider_tests():
             for raw in (str(log),str(seen)):
                 assert "1234-5678" not in raw and "test@example" not in raw and "user_id" not in raw
             assert "[전화]" in log["question"] and "[이메일]" in log["question"]
-            assert len(seen)==(1 if path in {"broken","slow"} else 2)
+            assert len(seen)==(1 if path in bad_turns else 2)
+            assert "test@example.com" not in str(r)
             if path=="ok":
                 assert not any(x.startswith("가격:") for x in r["reasons"].values()),str(r)[:300]
                 (AUDIT/"provider-sample.json").write_text(json.dumps(seen,ensure_ascii=False,indent=2),encoding="utf8")
-            elif path in ("lie","explain-fail"):
+            elif path in ("lie","explain-fail","slow-explanation","private-intro"):
                 assert all(x.startswith("가격:") for x in r["reasons"].values())
             else:
                 assert r["mode"]=="fallback"
