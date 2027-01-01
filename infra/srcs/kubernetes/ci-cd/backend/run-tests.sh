@@ -8,7 +8,7 @@ COMPAT_TEST_LOCAL=1 sh "$suite" test_common_online_features test_ranking_selecti
     test_auth test_bundle_storage test_request_bundle test_paired_selection \
     test_compatibility.FallbackCompatibility test_compatibility.RecommendationCompatibility \
     test_overload_protection test_detail_recommendations.DetailRecommendationTests \
-    test_home_exploration test_home_exploration_ranking \
+    test_home_exploration test_home_exploration_ranking test_home_supplements \
     test_chat_conditions test_chat_turn test_chat_state \
     test_online_features test_recommendation_input_parity test_recommendation_repairs \
     test_redis_failover test_replay_session test_replay_request_generator \
