@@ -428,7 +428,7 @@ class Cutover(unittest.TestCase):
             self.assertIn('airflow.trial-279-input', cutover.trial_inputs(dict(containers=[override])))
 
     def test_inventory_coverage(self):
-        self.assertEqual(set(self.targets), cutover.CHECKED_APPS)
+        self.assertEqual(set(self.targets), cutover.CHECKED_APPS | {'live-redis-consumer'})
         for name in cutover.WORKER_APPS | set(release.TEMPLATES):
             with self.subTest(name=name), patch('sys.argv', ['tool', 'enable', '--app', name]), \
                     patch('sys.stderr'), patch.object(cutover, 'operation') as operation, self.assertRaises(SystemExit):
@@ -623,9 +623,32 @@ class Cutover(unittest.TestCase):
         self.assertEqual(data, dict(password='offline-test', type='git', username='x-access-token',
                                     url=release.GITOPS_URL, project='default'))
 
+    def test_live_redis_manual_registration_only(self):
+        name = 'live-redis-consumer'
+        target = self.targets[name]
+        manual = cutover.operation('stage', target, {}, self.repo)
+        self.assertEqual(manual, target)
+        self.assertEqual(manual['spec']['source']['path'], 'apps/live-redis-consumer')
+        self.assertEqual(manual['spec']['syncPolicy'], {'syncOptions': ['FailOnSharedResource=true']})
+        with self.assertRaises(ValueError):
+            cutover.operation('enable', target, {name: self.snapshot(manual)}, self.repo, self.rev)
+        with self.assertRaises(ValueError):
+            release.gitops_preview({'applications': {name: {'action': 'sync'}}})
+        with self.assertRaises(ValueError):
+            cutover.operation('stage', target, {name: self.snapshot(manual)}, self.repo)
+        with self.assertRaises(ValueError):
+            release.gitops_source(target, name)
+        for change in ({'automated': {}}, {'syncOptions': []}):
+            bad = deepcopy(target)
+            bad['spec']['syncPolicy'].update(change)
+            with self.assertRaises(ValueError):
+                cutover.operation('stage', bad, {}, self.repo)
+
     def test_staged_then_enabled_one_application_at_a_time(self):
-        self.assertEqual(len(self.targets), 15)
+        self.assertEqual(len(self.targets), 16)
         for name, target in self.targets.items():
+            if name == 'live-redis-consumer':
+                continue
             with self.subTest(name=name):
                 manual = cutover.operation('stage', target, {}, self.repo)
                 self.assertNotIn('automated', manual['spec']['syncPolicy'])

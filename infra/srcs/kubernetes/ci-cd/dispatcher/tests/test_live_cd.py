@@ -98,6 +98,22 @@ class LiveCD(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live_guard.handoff_args(ends, bad)
 
+    def test_live_redis_scope_requires_its_own_gitops_path(self):
+        app = 'live-redis-consumer'
+        apps = {'feedback-bronze-1216': 'apps/feedback', app: 'apps/' + app}
+        rules = detect_changes.load_rules()
+
+        def scope(filename, mapping):
+            plan = detect_changes.plan(['data-pipeline/data06/' + filename], rules, gitops_apps=mapping)
+            return plan['cd_candidates']['images']['data06']
+
+        for source in ('redis_kafka.py', 'redis_recovery_ready.py'):
+            self.assertEqual(scope(source, apps), [REDIS, app])
+            self.assertEqual(scope(source, {**apps, app: 'apps/redis-consumer'}), [REDIS])
+        self.assertEqual(scope('live_decision.py', apps), [LIVE])
+        self.assertEqual(scope('refined.py', apps), [*ALL, app])
+        self.assertEqual(scope('redis_kafka.py', None), [REDIS, 'replay'])
+
     def test_scope(self):
         live = 'data-pipeline/data06/live_decision.py'
         redis = 'data-pipeline/data06/redis_kafka.py'

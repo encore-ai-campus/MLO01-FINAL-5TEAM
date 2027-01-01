@@ -115,6 +115,10 @@ def available_targets(pipelines, present, gitops_apps):
     targets = {}
     for job, spec in pipelines.items():
         targets[job] = list(spec["targets"])
+        # Keep the existing replay scope until the live consumer has its own GitOps source.
+        live = "live-redis-consumer"
+        if live in targets[job] and (gitops_apps or {}).get(live) != "apps/" + live:
+            targets[job].remove(live)
         for name, file in spec.get("optional_targets", {}).items():
             if gitops_apps is not None and gitops_apps.get(name) != "apps/" + PurePosixPath(file).parent.as_posix():
                 raise ValueError("Unregistered GitOps target: " + name)

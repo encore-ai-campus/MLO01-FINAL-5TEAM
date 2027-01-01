@@ -16,7 +16,7 @@ spec:
       expression: >-
         request.namespace == 'argocd' &&
         request.name in ['frontend', 'backend', 'replay', 'day-close', 'cloudflared',
-        'cart-worker', 'conversion-request-worker', 'mlflow', 'airflow', 'redis-consumer', 'live-decision',
+        'cart-worker', 'conversion-request-worker', 'mlflow', 'airflow', 'redis-consumer', 'live-decision', 'live-redis-consumer',
         'airflow-task-release', 'spark-nov-full', 'delta', 'feedback-bronze-1216'] &&
         has(oldObject.spec.source) &&
         oldObject.spec.source.repoURL == 'https://github.com/seonghyeonjo2/MLO01-FINAL-5TEAM-GitOps.git'

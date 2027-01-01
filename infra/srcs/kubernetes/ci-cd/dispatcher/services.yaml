@@ -143,10 +143,15 @@ pipelines:
       - data-pipeline/data06/retraining_boundary.py
       - data-pipeline/data06/split_retraining.py
     image: data06
-    targets: [redis-consumer, replay, live-decision]
+    targets:
+      - redis-consumer
+      - replay
+      - live-decision
+      - live-redis-consumer
     target_sources:
       live-decision: [data-pipeline/data06/live_decision.py, data-pipeline/data06/live_recovery.py]
-      redis-consumer: [data-pipeline/data06/redis_kafka.py, data-pipeline/data06/redis_recovery_ready.py]
+      redis-consumer: &redis_sources [data-pipeline/data06/redis_kafka.py, data-pipeline/data06/redis_recovery_ready.py]
+      live-redis-consumer: *redis_sources
       replay: [data-pipeline/reco/replay*.py, data-pipeline/reco/kafka_replay.py, data-pipeline/scripts/start*.sh]
     # Collectors share the consumer image but do not yet have managed deployments.
     sources:
