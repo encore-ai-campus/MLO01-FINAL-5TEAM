@@ -9,6 +9,11 @@ python -m venv .venv-storefront
 py=.venv-storefront/bin/python
 "$py" -m pip install --disable-pip-version-check -r requirements.txt
 "$py" manage.py check
+if [ "${1-}" = --core ]; then
+    "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
+        test_storefront_ci.StorefrontCatalogViewTests store.test_worker_drain.CartWorkerDrainTests \
+        store.test_purchase_policy.PurchasePolicyTests store.test_view_ack
+else
 # Optional pixel tests require numpy/Pillow. Failover needs two disposable database servers.
 # No database or Redis. Select classes explicitly in mixed integration modules.
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
@@ -30,6 +35,8 @@ py=.venv-storefront/bin/python
     store.test_backend_repairs.RepairBoundariesTests \
     store.test_screen_events.ScreenViewTests store.test_screen_feedback.ScreenFeedbackTests \
     store.test_storefront_display.StorefrontDisplayTests store.test_worker_drain.CartWorkerDrainTests
+
+fi
 
 case "${CI_REDIS_POD_UID:-}" in
     ''|*[!a-f0-9-]*) echo 'Expected a disposable Redis pod UID' >&2; exit 1 ;;
@@ -55,6 +62,10 @@ for attempt in range(30):
             raise
         time.sleep(2)
 PY
+if [ "${1-}" = --core ]; then
+    exec "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
+        test_storefront_ci.StorefrontPostgresTests store.test_toss_checkout store.test_coupon_wallet
+fi
 "$py" manage.py test --verbosity 2 --testrunner=test_storefront_ci.RequiredStorefrontRunner \
     test_storefront_ci.StorefrontPostgresTests store.test_storefront_display.CartPriceSnapshotTests \
     store.test_category_cache.CategoryMenuTests \

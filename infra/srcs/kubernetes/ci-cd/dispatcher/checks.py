@@ -1,6 +1,7 @@
 """Prepare the plan agent and run offline checks before the first image build."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -44,11 +45,14 @@ def test_environment():
     return {k: v for k, v in os.environ.items() if not k.startswith('CD_') and k != 'REDEPLOY_SERVICE'}
 
 
-def python(*args):
+def python(*args, suite=None):
     env = None
     if args[:2] == ('-m', 'unittest'):
         # Fixtures exercise both modes. A job's live CD settings must not select one for them.
         env = test_environment()
+        if suite:
+            paths = [str((CI / suite / 'tests').resolve()), env.get('PYTHONPATH')]
+            env['PYTHONPATH'] = os.pathsep.join(filter(None, paths))
     subprocess.run([sys.executable, '-B', *args], check=True, env=env)
 
 
@@ -159,16 +163,32 @@ def validate_monitoring(client, changed, separate=None):
         subprocess.run([client, 'kustomize', directory], check=True, stdout=subprocess.DEVNULL)
 
 
+def run_profile(args, checks, plan):
+    if args.core:
+        if plan.get('review_required') or plan.get('unmapped'):
+            checks = checks | {'unclassified'}
+        run_suites(checks, gitops='gitops_revision' in plan, core=True, data_checked=args.data_checked)
+    elif 'gitops_revision' in plan:
+        run_suites(checks, gitops=True)
+    else:
+        run_suites(checks)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--install-kubectl', action='store_true',
                         help='Fetch the pinned Linux client for the Jenkins plan agent')
+    parser.add_argument('--core', action='store_true')
+    parser.add_argument('--data-checked', action='store_true')
     args = parser.parse_args()
     plan = json.loads(Path('.ci-results/plan.json').read_text(encoding='utf8'))
     checks = set(plan['ci']['checks'])
     changed = set(plan['files']) - set(plan['ignored'])
     validate_files(changed | set(plan.get('validate_carried_manifests', ())))
-    if not checks and not plan['ci']['validate_manifests'] and 'gitops_revision' not in plan:
+    if (not checks and not plan['ci']['validate_manifests'] and 'gitops_revision' not in plan
+            and not plan.get('review_required') and not plan.get('unmapped')):
+        if args.core:
+            Path('.ci-results/failed-services').write_text('', encoding='ascii')
         return
     with tempfile.TemporaryDirectory(prefix='plan-tools-') as tools:
         if args.install_kubectl:
@@ -185,9 +205,7 @@ def main():
             validate_monitoring(client, changed, separate)
         if 'gitops_revision' in plan:
             python(CI / 'config/gitops_check.py', '--plan', '.ci-results/plan.json', '.ci-gitops')
-            run_suites(checks, gitops=True)
-        else:
-            run_suites(checks)
+        run_profile(args, checks, plan)
 
 
 def run_replay_and_decision_checks(checks):
@@ -206,21 +224,36 @@ def install_data_dependencies():
            'numpy==2.3.5', 'lightgbm==4.7.0', 'pandas==2.2.3', 'scipy==1.16.3', 'psutil==7.2.2')
 
 
-def run_suites(checks, *, gitops=False):
-    run_verification_checks(checks)
-    if not gitops:
-        python(CI / 'config/versions.py')
-    for suite in ('config', 'dispatcher', 'build'):
-        python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
-    run_replay_and_decision_checks(checks)
-    data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
-                            'day-close', 'data-pipeline'}
-    if data_checks:
-        install_data_dependencies()
-        env = test_environment()
-        env.update(AWS_EC2_METADATA_DISABLED='true', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
-        subprocess.run([sys.executable, '-B', CI / 'dispatcher/data_checks.py', 'offline'],
-                       check=True, env=env)
+def core_services(checks):
+    failed = set()
+
+    def check(owners, action):
+        selected = checks & owners
+        if selected:
+            try:
+                action()
+            except subprocess.CalledProcessError:
+                print('Service check failed:', sorted(selected), flush=True)
+                failed.update(selected)
+
+    check({'day-close'}, lambda: python('-m', 'unittest', 'infra.test.day_close_boundary_test'))
+    check({'airflow', 'airflow-task', 'day-close'}, lambda: subprocess.run(
+        ['sh', CI / 'ml/run-tests.sh', '--airflow-core'], check=True, env=test_environment()))
+    check({'redis-consumer'}, lambda: python('-m', 'unittest', 'infra.test.redis_lag_test'))
+    return sorted(failed)
+
+
+def service_suites(checks, core, data_checks):
+    if core:
+        # Reused offline results do not install the full data toolchain in this new agent.
+        if checks & {'monitoring', 'redis-consumer'} and importlib.util.find_spec('confluent_kafka') is None:
+            python('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet',
+                   'confluent-kafka==2.16.1')
+        failures = core_services(checks)
+        if 'monitoring' in checks and 'redis-consumer' not in checks:
+            python('-m', 'unittest', 'infra.test.redis_lag_test')
+        Path('.ci-results/failed-services').write_text(' '.join(failures), encoding='ascii')
+        return
     if 'day-close' in checks:
         python('-m', 'unittest', 'infra.test.day_close_boundary_test')
     # The ML service stage runs this same suite before image builds.
@@ -232,6 +265,74 @@ def run_suites(checks, *, gitops=False):
                'confluent-kafka==2.16.1')
     if checks & {'monitoring', 'redis-consumer'}:
         python('-m', 'unittest', 'infra.test.redis_lag_test')
+
+
+# Automatic runs use explicit cases. A missing or renamed case fails unittest loading.
+COMMON_CASES = (
+    'test_ci.PlanTools.test_all_control_files_are_bound_to_the_trusted_job_review',
+    'test_ci.PlanTools.test_control_review_precedes_approval_and_gitops_write',
+    'test_success.Success.test_wrong_digest_or_commit',
+    'test_success.Success.test_incomplete_or_rolled_back_never_promoted',
+    'test_discord_approval.ApprovalReceipt.test_only_matching_approved_plan_and_build',
+)
+CI_CASES = (
+    'test_partial_ci.PartialRelease.test_failed_model_requires_exact_recheck',
+    'test_partial_ci.PartialRelease.test_collect_excludes_failed_reuse_and_exactly_preserves_web_targets',
+    'test_data_gate.CommitGateTests.test_complete_batch_and_bad_reports',
+    'test_detect_changes.HistoryTests.test_no_baseline_and_repeated_head',
+)
+CD_CASES = (
+    'test_deployment_policy.Decisions.test_complete_coverage_and_strict_evidence',
+    'test_job_guard.SuspendedJobs.test_all_four_suspended_jobs_are_idle_only_with_resume_protection',
+    'test_release_baseline.ReleaseBaseline.test_lost_reply_never_replays_the_whole_probe',
+    'test_service_isolation.Isolation.test_scoped_recovery_and_final_receipt',
+    'test_scoped_registration.ScopedRegistration.test_unsafe_selected_app_never_syncs',
+)
+
+
+def regression_cases(checks):
+    shared = checks & {'dispatcher', 'jenkins', 'unclassified'}
+    if not shared and not checks & {'configuration', 'build', 'argocd'}:
+        return {}
+    cases = list(COMMON_CASES)
+    suites = {'dispatcher': cases}
+    if shared or 'build' in checks:
+        cases.extend(CI_CASES)
+        suites['build'] = ('test_build.BuildSelectionTests.test_uncertain_diff_is_preview_only',
+                           'test_build.BuildSelectionTests.test_arguments_cannot_enable_push_or_build_internal_targets')
+    if shared or checks & {'configuration', 'argocd'}:
+        cases.extend(CD_CASES)
+    if shared or 'configuration' in checks:
+        suites['config'] = ('test_config.ContractTests.test_missing_secret_key',
+                            'test_config.ContractTests.test_secret_cannot_be_replaced_by_literal')
+    return suites
+
+
+def regression(checks, core):
+    if not core:
+        for suite in ('config', 'dispatcher', 'build'):
+            python('-m', 'unittest', 'discover', '-s', CI / suite / 'tests')
+        return
+    for suite, cases in regression_cases(checks).items():
+        print('Representative checks:', suite, *cases, flush=True)
+        python('-m', 'unittest', *cases, suite=suite)
+
+
+def run_suites(checks, *, gitops=False, core=False, data_checked=False):
+    run_verification_checks(checks)
+    if not gitops:
+        python(CI / 'config/versions.py')
+    regression(checks, core)
+    run_replay_and_decision_checks(checks)
+    data_checks = checks & {'spark', 'spark-decision', 'live-spark-decision', 'redis-consumer',
+                            'day-close', 'data-pipeline'}
+    if data_checks and not data_checked:
+        install_data_dependencies()
+        env = test_environment()
+        env.update(AWS_EC2_METADATA_DISABLED='true', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
+        subprocess.run([sys.executable, '-B', CI / 'dispatcher/data_checks.py', 'offline'],
+                       check=True, env=env)
+    service_suites(checks, core, data_checks)
 
 
 if __name__ == '__main__':

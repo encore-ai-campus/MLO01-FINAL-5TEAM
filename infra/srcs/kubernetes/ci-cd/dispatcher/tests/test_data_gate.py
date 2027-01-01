@@ -165,6 +165,6 @@ class CommitGateTests(unittest.TestCase):
         job = (DISPATCH / 'Jenkinsfile').read_text(encoding='utf8')
         order = ['data_gate.py check', 'archiveArtifacts(artifacts: ".ci-results/data-commits/',
                  "stash name: 'data-tested'", "unstash 'data-tested'", 'data_gate.py save',
-                 'if (dataGateFailed)', 'success.py ci-preflight', 'build-image.sh', 'publish.sh']
+                 'if (dataGateFailed)', 'success.py ci-preflight', '--verify-reuse', 'build-image.sh', '--check-only', 'dockerhub-push']
         positions = [job.index(part) for part in order]
         self.assertEqual(positions, sorted(positions))
