@@ -123,6 +123,20 @@ spec:
         self.assertEqual(load('.plan.json'), dict(replay_run_id='sample', start='2019-11-26T23:50:00Z', auto_plan=True))
         self.assertEqual(load('.run-settings.json')['TEAM5_SPLIT_TRAINING'], '1')
         self.assertTrue(load('.airflow-settings.json')['ML_REPLAY_MATERIALS_PATH'].endswith('/_ml/sample/HH/materials.json'))
+        daily, models = load('.airflow-policy.json')['Statement']
+        self.assertEqual(daily['Resource'], ['arn:aws:s3:::team5-shop-test/day-close/sample/*'])
+        self.assertEqual(len(models['Resource']), 56)
+        self.assertNotIn('trials/', self.output.read_text())
+
+    def test_preserve_existing_airflow_review(self):
+        self.make_job(['bash', '/opt/data06/scripts/start_rehearsal.sh'], [])
+        target = Path(str(self.output) + '.airflow-policy.json')
+        target.write_text('keep')
+        with self.assertRaises(FileExistsError):
+            self.render('--new-run', '--long-job', str(self.job), '--start-date', '2019-11-26')
+        self.assertEqual(target.read_text(), 'keep')
+        self.assertFalse(self.output.exists())
+        self.assertFalse(Path(str(self.output) + '.run-settings.json').exists())
 
     def test_retraining_direct_producer_ends_seven_hours_after_boundary(self):
         self.make_job(['python3', '-u', '-m', 'reco.replay_parquet'],
@@ -199,7 +213,9 @@ spec:
         data = {'data': {'RUN_ID': 'sample', 'DATA06_REPLAY_SPEED': '10'}}
         with patch.object(start.subprocess, 'check_output', return_value=json.dumps(data)), \
                 patch.object(start.subprocess, 'run') as create:
-            start.launch(start.parse_args([*options, '--policy', str(self.output), '--start']))
+            with patch.object(start, 'verify_airflow_access') as verify:
+                start.launch(start.parse_args([*options, '--policy', str(self.output), '--start']))
+                verify.assert_called_once_with(start.KUBE, 'sample', '10')
         create.assert_called_once()
         job = json.loads(create.call_args.kwargs['input'])
         pod = job['spec']['template']['spec']
@@ -517,6 +533,12 @@ class ReplayLink(unittest.TestCase):
         fields = self.objects[release_lock.NAME]['data']
         fields.update(dict.fromkeys(release_lock.PIPELINE, ''))
         with patch.object(start.subprocess, 'run') as create:
-            start.submit('nov-new', job, '10', linked=True)
+            with patch.object(start, 'verify_airflow_access', side_effect=RuntimeError('denied')):
+                with self.assertRaisesRegex(RuntimeError, 'denied'):
+                    start.submit('nov-new', job, '10', linked=True)
+                create.assert_not_called()
+            with patch.object(start, 'verify_airflow_access') as verify:
+                start.submit('nov-new', job, '10', linked=True)
+                verify.assert_called_once_with(start.KUBE, 'nov-new', '10')
             create.assert_called_once()
             self.assertIn('nov-new', create.call_args.kwargs['input'].decode())

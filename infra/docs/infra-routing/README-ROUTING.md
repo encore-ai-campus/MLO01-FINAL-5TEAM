@@ -81,6 +81,7 @@
 | CD 최초 이미지 기준 확인 | [baseline.py](../../srcs/kubernetes/ci-cd/argocd/baseline.py) | [입력과 동작](kubernetes/ci-cd/argocd/baseline.py.md) |
 | 파드 응답 검사 | [service_probe.py](../../srcs/kubernetes/ci-cd/argocd/service_probe.py) | [입력과 동작](kubernetes/ci-cd/argocd/service_probe.py.md) |
 | 재생 Job 생성 | [start.py](../../srcs/kubernetes/replay/start.py) | [입력과 동작](kubernetes/replay/start.py.md) |
+| Airflow 재생 권한 | [airflow_replay.py](../../srcs/support/rustfs/airflow_replay.py) | [정책 생성과 시작 전 검사](support/rustfs/airflow_replay.py.md) |
 | 이미지 릴리스 회귀 검사 | [test_image_release.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_image_release.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_image_release.py.md) |
 | 배포 복구 회귀 검사 | [test_rollout.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_rollout.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_rollout.py.md) |
 | CI/CD 빌드·배포 계획 회귀 검사 | [test_plan_regression.py](../../srcs/kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py) | [입력과 동작](kubernetes/ci-cd/dispatcher/tests/test_plan_regression.py.md) |
