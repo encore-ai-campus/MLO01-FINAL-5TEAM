@@ -33,7 +33,7 @@ def _valid_reply(data, reset):
 def transport(payload):
     request_id = str(uuid4())
     try:
-        data = _call_api("/internal/chat", request_id, payload, timeout=7)
+        data = _call_api("/internal/chat", request_id, payload, timeout=4.75)
         if not _valid_reply(data, payload["reset"]):
             raise ValueError("Invalid chat response")
         return JsonResponse(data)

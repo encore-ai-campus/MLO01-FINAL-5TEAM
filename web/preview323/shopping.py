@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from unicodedata import normalize
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -53,7 +54,36 @@ def fact(p):
     return dict(product_id=p["id"],category_key=p["category_display"],facts=facts)
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate provider field")
+    return fields
+
+
+def parse_provider(body, kind):
+    envelope = json.loads(body, object_pairs_hook=unique_fields)
+    choices = envelope["choices"]
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ValueError("Invalid choices")
+    if choices[0].get("finish_reason") not in (None, "stop"):
+        raise ValueError("Incomplete generation")
+    raw = choices[0]["message"]["content"]
+    result = json.loads(raw, object_pairs_hook=unique_fields)
+    # Reject invalid Unicode even in opaque IDs, but never scan IDs as prose.
+    decoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
+    decoded.encode("utf8")
+    if not CHECKS[kind].is_valid(result):
+        raise ValueError("Invalid provider output")
+    texts = [result["intro"], *(reason["text"] for reason in result["reasons"])] if kind == "explanation" else [decoded]
+    if any(hide(text) != normalize("NFKC", text) for text in texts):
+        raise ValueError("Invalid provider output")
+    return result
+
+
 async def invoke(kind,content,seconds):
+    if seconds <= 0:
+        raise TimeoutError()
     endpoint=os.getenv("CHAT_ENDPOINT","")
     url=urlsplit(endpoint)
     if url.scheme!="https" and not (url.scheme=="http" and url.hostname in {"localhost","127.0.0.1"}):
@@ -68,23 +98,24 @@ async def invoke(kind,content,seconds):
         headers["Authorization"]="Bearer "+os.environ["CHAT_API_KEY"]
     async with asyncio.timeout(seconds):
         async with httpx.AsyncClient(trust_env=False,timeout=seconds) as client:
-            r=await client.post(endpoint,json=payload,headers=headers)
-            r.raise_for_status()
-            if len(r.content)>65536:
-                raise ValueError()
-            result=json.loads(r.json()["choices"][0]["message"]["content"])
-            if not CHECKS[kind].is_valid(result):
-                raise ValueError()
-            return result
+            async with client.stream("POST", endpoint, json=payload, headers=headers) as r:
+                r.raise_for_status()
+                body = bytearray()
+                async for chunk in r.aiter_bytes():
+                    if len(body) + len(chunk) > 65536:
+                        raise ValueError("Oversized provider output")
+                    body.extend(chunk)
+            return parse_provider(body, kind)
 
 
-ERRORS=(httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,TimeoutError)
+ERRORS=(httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,TimeoutError,RecursionError)
 
 
-async def interpret(chat,q,record):
+async def interpret(chat,q,record,until):
     if os.getenv("CHAT_ENDPOINT"):
         try:
-            turn=await invoke("interpretation",dict(question=q,has_previous=bool(chat.search)),3)
+            budget = min(3, until - time.monotonic() - .4)
+            turn=await invoke("interpretation",dict(question=q,has_previous=bool(chat.search)),budget)
             record["mode"]="model"
             return turn
         except ERRORS as e:
@@ -115,7 +146,7 @@ def snapshot(p):
 
 async def answer(chat,record,until,items,at):
     q=record["question"]
-    turn=await interpret(chat,q,record)
+    turn=await interpret(chat,q,record,until)
     state=plan(chat,q,turn)
     rows,relaxed,groups=selection(state,chat,turn,items)
     if groups:
@@ -141,14 +172,15 @@ async def answer(chat,record,until,items,at):
                 relaxed=relaxed,explanation_fallback=bool(failures))
 
 
-def reply(chat,raw,items=ITEMS,at=AT,info=None):
+def reply(chat,raw,items=ITEMS,at=AT,info=None,*,until=None):
     start=time.monotonic()
     log=dict(question=hide(raw.strip()),mode="local",shown=[],conditions=[],request_at=utc(at),
              behavior_version=info and info["version"],behavior_cutoff=info and info["cutoff_utc"])
     try:
         if not 0<len(log["question"])<=350:
             raise ValueError("질문을 350자 안에서 입력해 주세요.")
-        data=asyncio.run(answer(chat,log,start+4.45,items,at))
+        deadline = start + 4.1
+        data=asyncio.run(answer(chat,log,deadline if until is None else min(deadline,until),items,at))
     except (ValueError,ArithmeticError) as e:
         msg=str(e) if type(e)==ValueError and re.match("[가-힣]",str(e)) else "조건을 다시 확인해 주세요."
         data=dict(ids=[],labels=[],mode="clarify",message=msg)

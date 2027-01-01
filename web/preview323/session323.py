@@ -26,7 +26,7 @@ class SessionStore:
         items, info = await asyncio.to_thread(CATALOG.select, at, allow_stats=bool(active))
         return active and active[0], at, items, info
 
-    async def respond(self,d,client,pg,policy,version,clock=None):
+    async def respond(self,d,client,pg,policy,version,clock=None,*,until=None):
         if client.connection_pool.connection_kwargs.get("db")!=1:
             raise ValueError("Live feature DB required")
         key="rec:chat:v1:"+fingerprint(d["browser"])
@@ -50,7 +50,7 @@ class SessionStore:
                 if bound is None:
                     return 409,{"code":"action_pending"}
                 chat,owner=bound
-                result=await asyncio.to_thread(reply,chat,d["question"],items,at,info)
+                result=await asyncio.to_thread(reply,chat,d["question"],items,at,info,until=until)
                 by_id = {p["id"]:p for p in items}
                 result["products"] = [{k:by_id[key][k] for k in ("id","brand","label","price")}
                                       for key in result.get("ids", [])]

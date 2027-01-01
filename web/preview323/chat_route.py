@@ -1,6 +1,7 @@
 """Authenticated live chat. Bind the same bundle for history and scoring."""
 import asyncio
 import logging
+import time
 import os
 
 from fastapi import APIRouter, HTTPException, Request
@@ -50,19 +51,22 @@ async def chat(request: Request, turn: Turn):
     state = request.app.state
     request_id = request.state.request_id
     try:
-        client = state.online_stores[1]
-        await check_redis_recovery_ready(client, replay_run_id=None)
-        bundle = None if turn.reset else state.request_bundles.pin()
-        token = ACTIVE_RANKER.set(None if turn.reset else bundle.assets.predictor)
-        try:
-            async with asyncio.timeout(6):
+        # Leave time for state persistence and the Django/browser response.
+        until = time.monotonic() + 4.1
+        async with asyncio.timeout(4.6):
+            client = state.online_stores[1]
+            await check_redis_recovery_ready(client, replay_run_id=None)
+            bundle = None if turn.reset else state.request_bundles.pin()
+            token = ACTIVE_RANKER.set(None if turn.reset else bundle.assets.predictor)
+            try:
                 code, result = await state.chat_store.respond(
                     turn.model_dump(), client, state.relation_pool,
                     None if turn.reset else bundle.assets.policy,
                     None if turn.reset else bundle.version.retriever_version, clock=state.online_stores.get(0),
+                    until=until,
                 )
-        finally:
-            ACTIVE_RANKER.reset(token)
+            finally:
+                ACTIVE_RANKER.reset(token)
         return JSONResponse({**result, "request_id": request_id}, status_code=code)
     except Exception as exc:
         logger.error("chat unavailable request_id=%s cause=%s", request_id, type(exc).__name__)

@@ -72,15 +72,24 @@
   async function post(question,reset=false,photo=null){
     const {getCsrfToken,requestJson,queueScopeCurrent}=desk;
     if(!queueScopeCurrent()) throw Error();
-    const point=reset ? {pending:false,last_action_position:null} : await desk.chatCheckpoint?.();
-    if(!point || point.pending) throw Object.assign(Error(), {status:409});
     const refine=!reset&&!photo&&photoId;
+    const deadline=performance.now()+((photo||refine)?10000:4900);
+    let timer, point;
+    try {
+      point=reset ? {pending:false,last_action_position:null} : await Promise.race([
+        desk.chatCheckpoint?.(),
+        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error()),deadline-performance.now())})
+      ]);
+    } finally { clearTimeout(timer); }
+    if(!point || point.pending) throw Object.assign(Error(), {status:409});
+    const remaining=Math.floor(deadline-performance.now());
+    if(remaining<=0)throw Error();
     return requestJson((photo||refine) ? '/api/chat/photo/' : '/api/chat/',{
       method:'POST',headers:{'Content-Type':photo ? photo.type : 'application/json','X-CSRFToken':getCsrfToken(),
         'X-Recommendation-Context':document.body.dataset.context,
         'X-Action-Checkpoint':JSON.stringify({pending:false,last_action_position:point.last_action_position})},
       body:photo || JSON.stringify(reset?{reset:true}:refine?{photo_id:photoId,question}:{question})
-    },10000);
+    },remaining);
   }
   find('.ch-new').onclick=async()=>{
     if(busy)return;
