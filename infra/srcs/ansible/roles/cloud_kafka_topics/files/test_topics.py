@@ -28,6 +28,15 @@ class TopicTests(unittest.TestCase):
         run.return_value += "\nlive-judge-x:0:1"
         self.assertFalse(topics.empty_live(run, "x"))
 
+    def test_journal_does_not_count_as_consumer_data(self):
+        rows = [f"{name}:{i}:0" for name, count in topics.live_counts("x").items() for i in range(count)]
+        rows[-1] = "live-judge-x:0:3"
+        run = Mock(return_value="\n".join(rows))
+        self.assertEqual(topics.live_readiness(run, "x"), {"live_empty": False, "live_streams_empty": True})
+        for index in (0, 6):
+            run.return_value = "\n".join(rows[:index] + [rows[index][:-1]+"1"] + rows[index+1:])
+            self.assertFalse(topics.live_readiness(run, "x")["live_streams_empty"])
+
     def test_scope(self):
         base = topics.desired("")
         self.assertEqual(len(base), 7)

@@ -31,7 +31,7 @@
       - -I
       - -c
       - "{{ lookup('ansible.builtin.file', role_path + '/files/topics.py') }}"
-      - "{{ 'verify' if 'verify' in ansible_run_tags else 'preflight' if ansible_check_mode or 'preflight' in ansible_run_tags else 'apply' }}"
+      - "{{ 'verify' if 'verify' in ansible_run_tags or cloud_topics_verify_only | default(false) else 'preflight' if ansible_check_mode or 'preflight' in ansible_run_tags else 'apply' }}"
       - "{{ kafka_home }}/bin"
       - "{{ kafka_cluster_id }}"
       - "{{ brokers | to_json }}"

@@ -64,6 +64,13 @@ job=(ansible-playbook -i "${INV:?}" playbooks/cloud-django.yml -e "cloud_fronten
 
 관리 Linux/WSL에서 Ansible, kubectl(Kustomize 포함), 배스천과 대상 VM 모두에 사용할 SSH 키 및 확인한 호스트 지문을 준비한다. #430에서 생성한 인벤토리와 검토한 frontend.yaml의 절대 경로를 각각 INV와 FRONT에 넣는다. 생성 폴더 전체를 적용하지 않는다.
 
+### 신규 Cloud의 접속과 사양 검사
+
+- [Cloud 그룹 설정](../../srcs/ansible/playbooks/group_vars/cloud.yml)은 SSH 소켓을 관리 사용자 홈의 `~/.team5-cloud-%C`에 만든다. `ANSIBLE_SSH_ARGS`에는 필요한 `-F`와 인증 옵션을 그대로 둔다. 긴 ControlPath를 별도로 지정할 필요가 없다.
+- Ubuntu 24.04에서 2 GiB와 4 GiB EC2의 게스트 메모리는 각각 1911 MiB, 3844 MiB로 측정됐다. 해당 사양의 기본 하한은 명목 용량의 93%다. 나머지 사양은 기존 95% 하한을 쓴다. 상한과 호스트명·vCPU 검사는 유지한다.
+- [DB 역할 검증](../../srcs/ansible/playbooks/postgresql/verify-postgresql.yml)은 검증된 Cloud DB가 자기 HAProxy의 사설 주소로 SQL을 실행해 쓰기와 읽기 대상을 확인한다. [cloud.yml](../../srcs/ansible/playbooks/cloud.yml)은 워커 4대에서 HAProxy 3대의 두 포트로 TCP 연결 24건을 확인한다. DB 간 5000·5001 개방이나 워커에 관리자 비밀번호 전달은 필요 없다.
+- 기존 재시도용 `postgresql_proxy_probe_host`, `preflight_memory_tolerance_pct` 강제 지정과 임시 Redis 역할 경로를 제거하고 저장소 기본 설정으로 실행한다. Redis 8.2.11은 [Redis 공식 APT 키](https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/apt/)를 SHA-256으로 검증한 뒤 설치한다.
+
 `frontend-nodeport`의 selector가 `app: frontend`인 이전 캐시는 계약 검사에서 거부된다. #430의 현재 cloud 렌더에서 `app: frontend-envoy`를 확인한다. `frontend-headless`는 `app: frontend`를 유지한다.
 
 ~~~bash
@@ -75,6 +82,21 @@ ansible-playbook -i "$INV" playbooks/cloud-frontend.yml --tags contract -e "clou
 ~~~
 
 위 두 명령은 원격 설치를 수행하지 않는다. [인벤토리 검사](../../srcs/ansible/playbooks/cloud-inventory.yml)는 cloud 11대 전체, 서비스 그룹과 PostgreSQL 01의 단일 Redis 배치를 요구한다. [프론트 플레이북](../../srcs/ansible/playbooks/cloud-frontend.yml)은 배포 전 두 Service와 네임스페이스를 검사한다.
+
+### 구매 전환 워커
+
+#430의 `backend-read` 렌더에는 `backend.yaml`과 `conversion-request-worker.yaml`이 함께 있어야 한다. `cloud-setup.yml`은 Kafka 준비 후 기존 Backend가 있으면 워커도 배포한다. 새 클러스터에서 Backend가 없으면 워커를 보류한다. 이때 Backend 배포와 S3 구매 전환 모델 게시를 마친 뒤 **같은 렌더 디렉터리**의 `frontend.yaml`로 `cloud-frontend.yml`을 실행하면 워커가 프론트보다 먼저 배포된다. 프론트 전용 렌더에는 이 단계를 적용하지 않는다.
+
+모든 Backend 복제본의 `/internal/model-version/conversion_model`에서 HTTP 200과 동일한 버전 및 번들 SHA256을 확인한다. 토큰은 각 Pod 안에서만 읽는다. 확인에 실패하면 워커를 변경하지 않는다. 이미 실행 중인 워커는 자동 중지하지 않는다. 워커만 별도로 재시도하거나 검증할 때는 아래 명령을 사용한다.
+
+~~~bash
+worker=(ansible-playbook -i "${INV:?}" playbooks/cloud-conversion.yml -e "cloud_identity_dir=${RENDER:?}")
+"${worker[@]}" --tags contract &&
+"${worker[@]}" &&
+"${worker[@]}" --tags verify
+~~~
+
+`contract`는 로컬에서 Kafka 3대와 배포 명세를 검사한다. `verify`는 모델과 워커의 배포 상태를 읽기 전용으로 확인한다. 실제 예측 저장과 Kafka 지연은 별도의 통합 시험에서 확인한다.
 
 ### 1.1 Kubernetes 발급자 설정과 초기 설치
 
@@ -277,7 +299,7 @@ ansible-playbook "${DB[@]}" --tags verify
 ~~~
 
 - `contract`는 관리 PC에서만 인벤토리·SQL 경로·입력 키를 검사한다. `preflight`는 각 DB의 로컬 소켓으로 클러스터 식별자와 주 서버 1대·복제본 2대의 스트리밍 상태를 확인하고 패키지 설치 계획을 점검한다.
-- [패키지 준비](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml)는 VM과 동일한 `postgresql-18-pgvector=0.8.7-1.pgdg24.04+1`을 사용한다. 이 빌드가 없거나 추가 설치·업그레이드·제거가 필요하면 중단한다. 서버 설정과 재시작은 다루지 않는다.
+- [패키지 준비](../../srcs/ansible/roles/cloud_postgresql_apps/tasks/package.yml)는 VM과 동일한 `postgresql-18-pgvector=0.8.7-1.pgdg24.04+1`을 사용한다. 이미 같은 버전이면 설치를 건너뛰고 다른 버전이면 중단한다. APT 목록에 해당 빌드가 없으면 Ubuntu Noble amd64용 PGDG 보관 패키지를 내려받아 서명된 색인에서 확인한 SHA-256과 대조한다. `--tags preflight`에서도 이 파일을 APT 캐시에 저장할 수 있다. 모의 설치에서 다른 패키지 변경이 필요하면 중단한다. 설치 후 세 노드의 패키지와 확장 버전을 다시 확인한다.
 - [초기화 코드](../../srcs/ansible/roles/cloud_postgresql_apps/files/bootstrap.py)는 Patroni의 Python과 psycopg2로 주 서버를 다시 확인하고 실행한다. 비밀번호는 표준 입력으로만 전달한다. 기존 DB나 역할에 이 도구의 관리 표시가 없으면 중단한다. DB 생성은 트랜잭션 밖에서 실행되므로 중단된 경우 소유자와 관리 표시를 확인한다. 기존 DB를 자동 삭제하거나 인수하지 않는다.
 - [추천](../../../ml/rec_model/sql/postgres.sql), [상품 이력](../../../data-pipeline/data08/catalog.sql), [구매 전환](../../../web/recommendation_api/sql/conversion_predictions.sql), [상품 검색](../../../data-pipeline/data08/init_product_search.sql) SQL을 최초 한 번 적용한다. 검색 테이블 두 개는 적재 계정에 조회·삽입만 허용한다. `verify`는 DB 3대에서 계정·소유자, 주요 권한과 벡터 연산을 확인한다.
 - Django 테이블은 상단의 쇼핑몰 초기화 절차로 생성한다. Airflow·MLflow 마이그레이션, 데이터 적재와 앱 로그인은 별도로 확인한다. 이 플레이북은 pg_hba, HAProxy, Redis, 재생 시계 및 기존 시험 파드를 변경하지 않는다.
@@ -336,6 +358,12 @@ ansible-playbook "${SECRETS[@]}" --tags verify
 | 선택 사항인 `<실행 ID>-replay-progress` | 1 | compact, retention.ms=-1 |
 
 [업무 토픽](../../srcs/ansible/roles/cloud_kafka_topics/files/topics.py)은 복제 계수 3, 최소 동기 복제본 2를 사용한다. 상태 토픽 외에는 LogAppendTime을 지정한다. 재생 진행 토픽을 사용하는 경우에만 아래 배열에 `-e "cloud_kafka_replay_run_id=$RUN_ID"`를 추가한다. 재생 ID는 소문자·숫자 묶음을 하이픈으로 연결하며 최대 길이는 233자다. 실제 재생 작업의 DATA06_REPLAY_PROGRESS_TOPIC과 생성될 이름을 대조한다. 토픽만 준비할 때도 실시간 상태 토픽이 필요하면 `-e "cloud_identity_dir=$RENDER"`를 추가한다.
+
+### 실시간 Redis DB 1 최초 준비
+
+`cloud-setup.yml`은 판정기 이후 [실시간 소비자](../../srcs/ansible/playbooks/cloud-live-redis-consumer.yml)를 실행한다. 웹 발행을 열기 전에 토픽이 비어 있고 기존 소비자와 그룹이 없는지 확인한다. 최초 기동 Job은 기존 소비자 이미지와 `frontend-env`의 `REDIS_URL` 참조를 사용하며 DB 1만 선택한다. Redis가 비어 있을 때만 원자적으로 `rec:redis:recovered`를 생성한다. 중간에 배포가 실패해 유효한 표시만 남았다면 그대로 재사용한다.
+
+기존 소비자는 기동 상태와 DB 1 표시를 읽기 전용으로 검사한다. 신규 기동 시 데이터가 이미 있거나 Redis 재시작으로 표시가 무효인 경우 자동 복구하지 않는다. `kubectl -n default get jobs`에서 `cloud-db1-ready-` 작업을 확인하고 기존 스냅샷과 소비 위치를 대조한 뒤 복구 절차를 따른다. DB 0을 초기화하거나 기존 표시를 삭제하지 않는다.
 
 ### Python Live Decision
 

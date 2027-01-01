@@ -35,7 +35,7 @@ def live_counts(live_id):
     return {"rec_behavior_live": 6, "rec_behavior_live_clean": 6, "live-judge-" + live_id: 1}
 
 
-def empty_live(run, live_id):
+def live_readiness(run, live_id):
     counts = live_counts(live_id)
     pattern = "^(" + "|".join(re.escape(name) for name in counts) + ")$"
     rows = run("get-offsets", "--topic", pattern, "--time", "-1").splitlines()
@@ -46,7 +46,14 @@ def empty_live(run, live_id):
         offsets[name, int(part)] = int(offset)
     if set(offsets) != expected or len(rows) != len(expected):
         raise ValueError("Cannot verify all Live Decision partitions")
-    return all(offset == 0 for offset in offsets.values())
+    # The judge writes its journal at startup, before the first user action.
+    streams = [offset for (name, _), offset in offsets.items() if name != "live-judge-" + live_id]
+    return {"live_empty": all(offset == 0 for offset in offsets.values()),
+            "live_streams_empty": all(offset == 0 for offset in streams)}
+
+
+def empty_live(run, live_id):
+    return live_readiness(run, live_id)["live_empty"]
 
 
 def kafka_cli(directory, brokers):
@@ -137,7 +144,7 @@ def main(action, directory, cluster, mapping, runs):
     check_cluster(run, cluster, brokers)
     result = reconcile(run, desired(run_id, live_id), brokers.keys(), action)
     if live_id and action != "preflight":
-        result["live_empty"] = empty_live(run, live_id)
+        result.update(live_readiness(run, live_id))
         result["live_id"] = live_id
     print(json.dumps(result))
 

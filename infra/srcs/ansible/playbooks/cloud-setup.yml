@@ -70,6 +70,14 @@
       when: inventory_hostname in groups.controlplane
       tags: always
 
+    - name: Validate the matching cloud Redis sink before setup
+      ansible.builtin.import_role:
+        name: cloud_live_redis_consumer
+        tasks_from: contract
+        public: false
+      when: inventory_hostname in groups.controlplane
+      tags: always
+
     - name: Check the optional S3 repository before applying any changes
       ansible.builtin.import_role:
         name: postgresql_backup
@@ -84,8 +92,23 @@
 - ansible.builtin.import_playbook: cloud-postgresql-apps.yml
 - ansible.builtin.import_playbook: cloud-app-config.yml
 - ansible.builtin.import_playbook: cloud-live-decision.yml
+- ansible.builtin.import_playbook: cloud-live-redis-consumer.yml
 - ansible.builtin.import_playbook: cloud-django.yml
   when: cloud_frontend_release_file is defined
+- name: Reconcile the purchase worker when the cloud backend is already deployed
+  hosts: controlplane
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.import_role:
+        name: cloud_conversion
+        public: false
+      vars:
+        conversion_dir: "{{ cloud_identity_dir }}"
+        conversion_phase: setup
+      when: "'backend-read' in (lookup('ansible.builtin.file', cloud_identity_file) | from_json).service_accounts.value"
+
 - ansible.builtin.import_playbook: cloud-ebs-csi.yml
 - ansible.builtin.import_playbook: cloud-storage.yml
 - ansible.builtin.import_playbook: cloud-monitoring.yml

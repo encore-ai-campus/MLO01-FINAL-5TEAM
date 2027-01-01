@@ -63,6 +63,16 @@
       when: cloud_frontend_release_file is defined
       tags: always
 
+    - name: Start the purchase worker with the backend of the same Cloud release
+      ansible.builtin.import_role:
+        name: cloud_conversion
+        public: false
+      vars:
+        conversion_dir: "{{ cloud_frontend_file | dirname }}"
+      when: >-
+        (conversion_dir + '/backend.yaml') is file or
+        (conversion_dir + '/conversion-request-worker.yaml') is file
+
     - name: Render the standalone Envoy on the Ansible controller
       ansible.builtin.command:
         argv: [kubectl, kustomize, "{{ envoy_dir }}"]

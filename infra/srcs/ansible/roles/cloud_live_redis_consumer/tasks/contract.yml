@@ -1,0 +1,24 @@
+---
+- name: Require the matching Terraform cloud render
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname in groups.cloud and inventory_hostname in groups.controlplane
+      - not ansible_skip_tags and not ansible_limit | default('')
+      - cloud_identity_dir is abs and (cloud_identity_dir + '/live-redis-consumer.yaml') is file
+      - live_contract.rc == 0 and live_contract.stdout | length > 0
+      - groups.postgresql | map('extract', hostvars, 'cloud_pg_validated') | list == [true, true, true]
+
+- name: Load the cloud consumer without reading any Secret contents
+  ansible.builtin.set_fact:
+    sink_manifest: "{{ lookup('ansible.builtin.file', cloud_identity_dir + '/live-redis-consumer.yaml') | from_yaml }}"
+  no_log: true
+
+- name: Check native cloud settings against the live judge
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", -I, -B, "{{ role_path }}/files/consumer.py", contract, "{{ live_brokers }}", "{{ live_contract.stdout }}"]
+    stdin: "{{ sink_manifest | to_json }}"
+    expand_argument_vars: false
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
