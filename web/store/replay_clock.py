@@ -1,10 +1,11 @@
 """화면과 행동 접수가 한 요청에서 같은 실행과 시각을 사용하도록 한다."""
 
 import os
+from time import monotonic
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from redis.exceptions import RedisError, TimeoutError as RedisTimeoutError
+from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 from .projection import redis_client
 
@@ -93,11 +94,25 @@ def _read_current_clock(client) -> ReplayClock:
     return ReplayClock(status, run_id, at, observed_at)
 
 
-def read_clock(request, *, client=None) -> ReplayClock:
+def transient_redis(error):
+    # Authentication and capacity errors subclass ConnectionError.
+    return type(error) in (RedisConnectionError, RedisTimeoutError)
+
+
+def _read_with_retry(client, retry_until):
+    try:
+        return _read_current_clock(client)
+    except ReplayClockUnavailable as error:
+        if retry_until is None or not transient_redis(error.__cause__) or monotonic() >= retry_until:
+            raise
+        return _read_current_clock(client)
+
+
+def read_clock(request, *, client=None, retry_until=None) -> ReplayClock:
     """같은 요청의 모든 소비자에게 최초의 시계 값이나 읽기 실패를 돌려준다."""
     if not hasattr(request, "_store_replay_clock"):
         try:
-            request._store_replay_clock = _read_current_clock(client)
+            request._store_replay_clock = _read_with_retry(client, retry_until)
         except ReplayClockUnavailable as exc:
             request._store_replay_clock = None
             request._store_replay_clock_failure = exc
