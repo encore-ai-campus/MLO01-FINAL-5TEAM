@@ -25,7 +25,7 @@ from .failure_log import Failure
 from .models import CartAction
 from .projection import redis_client
 from .accounts import account_unavailable, realtime_allowed, analysis_user_id
-from .replay_clock import ReplayClockUnavailable, read_clock
+from .replay_clock import ReplayClockUnavailable, read_clock, transient_redis
 from .views import api_error, cart_db_unavailable, guest_id
 
 
@@ -192,17 +192,58 @@ def _drain(producer):
         producer.close(timeout=VIEW_DELIVERY_SECONDS + 1)
 
 
-def _view_result(producer, success):
+def _view_result(producer, success, *, stalled=False):
     with _producer_lock:
         slot = _clients.get(True)
         if not slot or slot[0] is not producer:
             return
         slot[1] = 0 if success else slot[1] + 1
-        if slot[1] < 2:
+        if slot[1] < 2 and not stalled:
             return
         del _clients[True]
     logging.getLogger(__name__).warning("stage=kafka_ack operation=rotate_view_producer")
     _retire.submit(_drain, producer)
+
+
+_probe_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live-ack-probe")
+_probe_slot = BoundedSemaphore(1)
+
+
+def _probe_receipt(value, end):
+    # Reuse the exact wire/key match and read_committed isolation of browser retries.
+    # No queued lookups, including when consumer metadata discovery hangs.
+    if not _probe_slot.acquire(blocking=False):
+        return None
+    try:
+        wire = value.decode()
+        task = _probe_worker.submit(find_live_view, json.loads(wire), wire, end)
+    except Exception:
+        _probe_slot.release()
+        raise
+    task.add_done_callback(lambda _: _probe_slot.release())
+    try:
+        return task.result(timeout=max(0, end - monotonic()))
+    except (FutureTimeout, ScreenUnavailable, KafkaError, OSError):
+        return None
+
+
+def _view_ack(producer, delivery, value):
+    end = monotonic() + VIEW_DELIVERY_SECONDS
+    try:
+        return delivery.get(timeout=0.8)
+    except KafkaTimeoutError:
+        if delivery.is_done:
+            raise
+    # A lost request and a lost reply can both leave the producer stuck.
+    # Rotate only on terminal failure, even if readback already succeeded.
+    # A late successful ACK leaves the existing producer in service.
+    delivery.add_errback(lambda error: _view_result(producer, False, stalled=True))
+    record = _probe_receipt(value, min(end, monotonic() + 0.65))
+    if record is not None:
+        _log.info("stage=kafka_ack operation=confirmed_by_readback")
+        return record
+    # Unavailable or inconclusive readback: wait only for the original send.
+    return delivery.get(timeout=max(0, end - monotonic()))
 
 
 def _send_once(producer, topic, key, value, kind):
@@ -210,7 +251,10 @@ def _send_once(producer, topic, key, value, kind):
         _stage("kafka_send")
         delivery = producer.send(topic, key=key, value=value)
         _stage("kafka_ack")
-        record = delivery.get(timeout=VIEW_DELIVERY_SECONDS if kind == "view" else DELIVERY_SECONDS)
+        if kind == "view" and topic == "rec_behavior_live" and os.getenv("LIVE_VIEW_RECEIPT_LOOKUP") == "1":
+            record = _view_ack(producer, delivery, value)
+        else:
+            record = delivery.get(timeout=VIEW_DELIVERY_SECONDS if kind == "view" else DELIVERY_SECONDS)
     except KafkaTimeoutError:
         if kind == "view":
             _view_result(producer, False)
@@ -398,24 +442,36 @@ def _recover_view(store, key, wire, message, deadline):
     receipt = dict(event_id=message["event_id"], sequence=message["sequence"],
                    replay_run_id=message["replay_run_id"], topic=existing.topic,
                    partition=existing.partition, offset=existing.offset)
-    saved = store.eval(RECOVER_VIEW, 1, key, wire, json.dumps(receipt))
+    saved = _view_redis("view", deadline, store.eval, RECOVER_VIEW, 1, key, wire, json.dumps(receipt))
     if not saved:
         raise ScreenUnavailable
     return JsonResponse(json.loads(saved))
+
+
+def _view_redis(kind, deadline, command, *args):
+    # Only reads, same-owner lease, same receipt or retention refresh.
+    # Never replay a Kafka send or a non-idempotent write.
+    try:
+        return command(*args)
+    except (RedisConnectionError, RedisTimeoutError) as exc:
+        if kind != "view" or not transient_redis(exc) or monotonic() >= deadline:
+            raise
+        _log.info("stage=%s operation=redis_retry", (_progress.get() or {}).get("stage"))
+        return command(*args)
 
 
 def _pin_action(store, kind, args, deadline):
     _stage("redis_pin")
     if kind == "purchase":
         return purchase_eval(store, PIN_MESSAGE, args, deadline)
-    return store.eval(PIN_MESSAGE, *args)
+    return _view_redis(kind, deadline, store.eval, PIN_MESSAGE, *args)
 
 
 def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_wire=None):
     # Keep the original namespace so a queued view and a new action cannot reuse an ID.
     key = f"web:view:{payload['raw_session_id']}:{payload['event_id']}"
     _stage("redis_read")
-    wire, ack = store.hmget(key, "wire", "ack")
+    wire, ack = _view_redis(kind, deadline, store.hmget, key, "wire", "ack")
     recover = (wire is not None and kind == "view" and topic == "rec_behavior_live"
                and os.getenv("LIVE_VIEW_RECEIPT_LOOKUP") == "1")
     if wire is None:
@@ -463,7 +519,7 @@ def publish_one(payload, user_id, clock, topic, store, deadline, kind, proposed_
     args = (1, key, owner, json.dumps(receipt))
     _stage("redis_ack")
     acknowledged = (purchase_eval(store, SAVE_ACK, args, deadline) if kind == "purchase"
-                    else store.eval(SAVE_ACK, *args))
+                    else _view_redis(kind, deadline + VIEW_RECEIPT_SECONDS, store.eval, SAVE_ACK, *args))
     if not acknowledged:
         raise ScreenUnavailable
     return JsonResponse(json.loads(acknowledged))
@@ -492,7 +548,8 @@ def publish_in_worker(kind, payload, user_id, guest, clock, topic, store, deadli
         if response.status_code == 200:
             from .purchase import PURCHASE_SECONDS, purchase_marker
             _stage("redis_expire")
-            store.expire(purchase_marker(payload["raw_session_id"], clock.run_id), PURCHASE_SECONDS)
+            _view_redis(kind, deadline + VIEW_RECEIPT_SECONDS, store.expire,
+                        purchase_marker(payload["raw_session_id"], clock.run_id), PURCHASE_SECONDS)
         return response
     finally:
         # Django의 요청 종료 훅은 이 전용 스레드에서 연 DB 연결을 정리하지 않는다.
@@ -525,7 +582,7 @@ def admit_behavior(request, payload, kind, guest):
         _stage("redis_connect")
         store = redis_client()
         _stage("clock")
-        clock = read_clock(request, client=store)
+        clock = read_clock(request, client=store, retry_until=deadline if kind == "view" else None)
         topic = clock.behavior_topic
         if not realtime_allowed(request):
             topic = None
