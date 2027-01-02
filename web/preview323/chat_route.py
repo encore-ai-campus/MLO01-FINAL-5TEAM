@@ -45,6 +45,7 @@ def prepare():
 @router.post("/internal/chat")
 async def chat(request: Request, turn: Turn):
     from resources323 import ACTIVE_RANKER
+    from reason_route import request_id as trace_id
     from online_features import check_redis_recovery_ready
     if (turn.reset and turn.question) or (not turn.reset and not turn.question.strip()):
         raise HTTPException(422, "Invalid turn")
@@ -58,6 +59,7 @@ async def chat(request: Request, turn: Turn):
             await check_redis_recovery_ready(client, replay_run_id=None)
             bundle = None if turn.reset else state.request_bundles.pin()
             token = ACTIVE_RANKER.set(None if turn.reset else bundle.assets.predictor)
+            trace_token = trace_id.set(request_id)
             try:
                 code, result = await state.chat_store.respond(
                     turn.model_dump(), client, state.relation_pool,
@@ -66,6 +68,7 @@ async def chat(request: Request, turn: Turn):
                     until=until,
                 )
             finally:
+                trace_id.reset(trace_token)
                 ACTIVE_RANKER.reset(token)
         return JSONResponse({**result, "request_id": request_id}, status_code=code)
     except Exception as exc:

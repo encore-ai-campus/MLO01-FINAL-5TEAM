@@ -35,7 +35,7 @@ docker build -f web/recommendation_api/Dockerfile.chat --build-arg API_IMAGE="$A
 | API | REC_CURRENT_KEY, REC_BUNDLE_BUCKET | 기존 추천 번들 설정 유지. 요청마다 선택된 LightGBM과 정책, 관계표 버전을 함께 사용. CHAT_RANK_PATH 불필요 |
 | API | REC_RELATION_DSN | 기존 풀 사용. catalog.product_history, rec.item_neighbor, rec.recommendation_relation_version SELECT와 스키마 USAGE 확인. 읽기 전용 트랜잭션 |
 | API | REC_FEATURE_SENTINELS, REC_FEATURE_MASTER_NAME | 기존 Sentinel 접속 및 Redis Secret 유지. 실시간 DB 1과 재생 시계 조회 전용 DB 0 사용 |
-| API | CHAT_ENDPOINT, CHAT_MODEL, CHAT_API_KEY | 현재 비활성. 모델 확정 후 HTTPS 채팅 완성 URL, 모델명, 필요 시 Secret 주입. interpretation.v1·explanation.v1 응답 계약 확인 |
+| API | CHAT_ENDPOINT, CHAT_MODEL, CHAT_API_KEY | HTTPS 채팅 완성 URL, 모델명, 필요 시 Secret 주입. 운영은 사전·이름 벡터 해석 후 explanation.v1만 호출한다. 미연결·응답 실패 시 상품 순서를 유지하고 고정 문구를 표시한다. |
 
 Redis는 rec:redis:recovered와 기존 rec:feat:* 조회, INFO server 및 rec:chat:v1:*에 한정한 GET·SET EX와 WATCH/MULTI/EXEC 등 트랜잭션 권한을 확인한다. 대화 TTL은 1,800초다. 모든 워커가 같은 DB 1을 쓴다. DB 0은 rec:clock:current의 status, replay_run_id, replay_time_utc만 HMGET으로 읽는다. 재생 체크포인트는 사용하지 않는다.
 
