@@ -2,6 +2,27 @@
 
 이 명령은 저장된 응답을 읽는다. 외부 서비스 호출이나 학습은 하지 않는다. 모델 선정용 40문항은 기존 [비교 명령](SCORING.md)으로 채점한다. 최종 평가용 80문항과 정답은 프롬프트 조정이나 학습에 사용하지 않는다.
 
+## 평가용 해석 요청
+
+오프라인 수집기에서 해석 요청을 구성한 직후, 전송 전에 [평가용 예시](evaluation_prompt.py)를 아래와 같이 연결한다. `method`는 수집기가 선택한 평가 방식이고 `kind`는 요청 종류다. 이 함수를 호출하지 않는 수집기에는 예시가 자동으로 추가되지 않는다.
+
+```python
+from ml.llm.evaluation_prompt import evaluation_messages
+
+payload["messages"] = evaluation_messages(method, kind, payload["messages"])
+```
+
+`base`와 `lora`의 `interpretation` 요청에만 적용한다. 시스템 지시문 뒤에 상황 추천·조건 추천·이어 가기·비교 순서로 질문과 해석 결과를 한 쌍씩 넣는다. 마지막 사용자 메시지의 질문과 직전 질문은 원문을 유지한다. 상황 예시는 학습용 S31의 검수된 네 번째 표현이며 나머지 세 예시는 별도로 작성했다. 방식이나 문항에 따라 예시를 바꾸지 않는다. 규칙 방식, 서비스, 이유 문장 생성에는 예시를 넣지 않는다.
+
+공식 분류 CSV를 `ML_CATEGORY_GROUPS`로 지정하고 원본 LF 사본에서 다음 검사를 실행한다. 두 번째 검사는 공용 규격 검사용 `jsonschema`가 필요하다.
+
+```sh
+python -B -m unittest ml.llm.tests.test_evaluation_prompt
+python -B -m unittest ml.llm.tests.evaluation_prompt_checks
+```
+
+공식 평가 자료는 중복 검사와 입력 보존 확인에만 읽는다. 질문과 직전 질문을 유니코드 NFKC로 정규화하고 대소문자·띄어쓰기·문장부호 차이를 제거해 예시와 대조한다. 실제 수집 전에는 기본 모델과 LoRA로 보내는 요청에서 메시지 10개(시스템 1개, 예시 8개, 현재 입력 1개)와 공통 예시 내용을 확인한다. 예시가 없거나 중복되면 수집을 보류한다. 모델 호출 여부와 로컬 요청 검수 결과를 구분해 기록한다.
+
 ## 소수 문항 사전 검수
 
 LoRA 적용 모델은 비교용으로만 사용한다. 서비스 호출에 어댑터를 넣지 않는다.
