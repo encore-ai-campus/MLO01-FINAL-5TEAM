@@ -3,8 +3,16 @@
   const desk = window.Deskroom;
   if (!desk || !document.body.dataset.context || document.body.dataset.replayRunId) return;
   const launch = document.createElement('button');
+  const poses={hello:'01-hello',search:'02-search',camera:'03-camera',done:'04-recommend',empty:'05-empty'};
+  function mascot(pose){
+    const img=new Image();
+    img.alt='';img.className='ch-cat';img.dataset.pose=pose;
+    img.src='/static/mascot/'+poses[pose]+'.png';
+    return img;
+  }
   launch.type='button'; launch.id='chat-launch'; launch.textContent='쇼핑 도우미';
   launch.setAttribute('aria-expanded','false');
+  launch.prepend(mascot('hello'));
   document.body.append(launch);
   const price = value => Number(value).toLocaleString('en-US',{style:'currency',currency:'USD'});
   const panel=document.createElement('section');
@@ -49,11 +57,13 @@
   function welcome(){
     exitPhoto();log.replaceChildren();
     const b=node(log,'div','ch-hello');
+    b.append(mascot('hello'));
     node(b,'small','','LOUPANG  /  SHOPPING GUIDE');
     node(b,'h2','','어떤 상품을 찾으세요?');
-    node(b,'p','','상품 종류, 원하는 기능, 달러 예산을 알려 주세요. 조건에 맞는 상품을 찾아드릴게요.');
+    node(b,'p','','상품 종류와 원하는 기능, 예산을 알려 주세요.');
     if(enabled){
     const choose=node(b,'button','ch-choose','사진으로 비슷한 상품 찾기');
+    choose.prepend(mascot('camera'));
     choose.type='button';choose.onclick=()=>camera.click();
     node(b,'p','ch-note','JPG · PNG · WebP / 최대 5MB · 선택하면 바로 검색해요.');
     }
@@ -64,9 +74,11 @@
     launch.focus({preventScroll:true});
   }
   window.openShoppingChat=()=>{
+    if(!log.hasChildNodes())welcome();
     panel.hidden=false; launch.style.display='none';launch.setAttribute('aria-expanded','true');
     input.focus({preventScroll:true});
   };
+  find('.ch-close').textContent='×';
   find('.ch-close').onclick=hide;
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)hide()});
   async function post(question,reset=false,photo=null){
@@ -118,7 +130,12 @@
     }
     busy=true;if(!photo)input.value='';camera.disabled=form.querySelector('[aria-label=보내기]').disabled=true;
     const question=node(log,'div','ch-question',photo?'사진으로 검색':q.trim());
-    const answer=node(log,'div','ch-answer','상품을 찾고 있어요…');
+    log.querySelector('.ch-hello')?.remove();
+    const answer=node(log,'div','ch-answer ch-wait');
+    const byImage=photo||photoId;
+    answer.append(mascot(byImage?'camera':'search'));
+    node(answer,'strong','',byImage?'사진과 비슷한 상품을 찾고 있어요':'조건에 맞는 상품을 찾고 있어요');
+    node(answer,'span','ch-dots','•••');
     log.scrollTop=log.scrollHeight;
     try{
       const response=await post(q.trim(),false,photo);
@@ -146,9 +163,13 @@
         node(tips,'button','ch-hint','다른 사진 검색').onclick=()=>camera.click();
       }
       answer.textContent='';
-      node(answer,'small','ch-mode',({photo:'사진 검색',model:'모델 해석',fallback:'로컬 검색으로 전환',local:'로컬 검색',clarify:'조건 확인'})[response.mode]);
+      answer.classList.remove('ch-wait');
+      const intro=node(answer,'div','ch-result');
+      intro.append(mascot(!response.ids.length||response.relaxed?'empty':response.mode==='photo'?'camera':'done'));
+      const text=node(intro,'div','');
+      node(text,'small','ch-mode',!response.ids.length?'조건을 다시 확인해 주세요':response.relaxed?'가격 조건을 넓혀봤어요':response.mode==='photo'?'사진 검색 결과':'추천 상품 '+response.ids.length+'개');
       if(response.relaxed)node(answer,'strong','','모든 조건에 맞는 상품은 없어요. 아래는 가격 조건만 제외한 결과예요.');
-      node(answer,'strong','',response.message);
+      node(text,'strong','',response.message);
       if(response.labels.length)node(answer,'p','',response.labels.join('  ·  '));
       const list=node(answer,'div','ch-list');
       for(const [index,id] of response.ids.entries()){
@@ -174,6 +195,7 @@
       }
       if(response.mode!=='photo'&&response.ids.length)choices(['그중에 싼 순','가격은 상관없어','비싼 순']);
     }catch(error){
+      answer.classList.remove('ch-wait');
       if(!photo&&!photoId&&[400,422].includes(error.status)){
         answer.textContent='질문을 350자 이내로 다시 입력해 주세요.';
         if(!input.value)input.value=q;
@@ -183,10 +205,10 @@
       if(error.status===422){answer.textContent='주색·보조색과 가격을 확인해 주세요. 예: 검정 바탕에 파란 포인트';return;}
       answer.textContent=({400:'사진을 읽을 수 없어요. 다른 사진을 선택해 주세요.',403:'화면을 새로고침하고 다시 시도해 주세요.',413:'5MB 이하 사진을 선택해 주세요.',415:'JPG, PNG, WebP 사진만 가능해요.',429:'다른 사진을 분석 중이에요. 잠시 후 다시 시도해 주세요.'})[error.status] || (error.status===409?'행동을 반영하고 있어요. 잠시 후 다시 질문해 주세요.':'연결이 지연됐어요. 잠시 후 다시 질문해 주세요.');}
     finally{
+      if(!answer.querySelector('.ch-cat'))answer.prepend(mascot('empty'));
       busy=false;camera.disabled=form.querySelector('[aria-label=보내기]').disabled=false;
       log.scrollTop=answer.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop-(photo?105:64);
     }
   }
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();ask(input.value)});
-  welcome();
 })();
