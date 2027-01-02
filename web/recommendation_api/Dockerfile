@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 WEB_CONCURRENCY=2 REC_DB_POOL_M
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.txt
-COPY chat_conditions.py chat_turn.py chat_state.py ./
+COPY chat_conditions.py chat_turn.py chat_state.py reason_route.py ./
 COPY main.py serving_metrics.py bundle_storage.py request_bundle.py relation_lookup.py postgres_relations.py serving_runtime.py serving_tasks.py ./
 COPY conversion_model.py conversion_predictions.py screen_state.py pg_retry.py ./
 COPY detail_recommendations.py home_exploration.py ./

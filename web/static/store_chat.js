@@ -120,8 +120,11 @@
     const question=node(log,'div','ch-question',photo?'사진으로 검색':q.trim());
     const answer=node(log,'div','ch-answer','상품을 찾고 있어요…');
     log.scrollTop=log.scrollHeight;
+    const started=performance.now();
+    let requestId, outcome='failed';
     try{
       const response=await post(q.trim(),false,photo);
+      requestId=response.request_id;
       if(photo){
         const preview=node(question,'img','ch-preview');
         preview.alt='검색한 사진';
@@ -173,7 +176,9 @@
         node(link,'span','','›');
       }
       if(response.mode!=='photo'&&response.ids.length)choices(['그중에 싼 순','가격은 상관없어','비싼 순']);
+      outcome='displayed';
     }catch(error){
+      requestId=error.requestId;
       if(!photo&&!photoId&&[400,422].includes(error.status)){
         answer.textContent='질문을 350자 이내로 다시 입력해 주세요.';
         if(!input.value)input.value=q;
@@ -183,6 +188,10 @@
       if(error.status===422){answer.textContent='주색·보조색과 가격을 확인해 주세요. 예: 검정 바탕에 파란 포인트';return;}
       answer.textContent=({400:'사진을 읽을 수 없어요. 다른 사진을 선택해 주세요.',403:'화면을 새로고침하고 다시 시도해 주세요.',413:'5MB 이하 사진을 선택해 주세요.',415:'JPG, PNG, WebP 사진만 가능해요.',429:'다른 사진을 분석 중이에요. 잠시 후 다시 시도해 주세요.'})[error.status] || (error.status===409?'행동을 반영하고 있어요. 잠시 후 다시 질문해 주세요.':'연결이 지연됐어요. 잠시 후 다시 질문해 주세요.');}
     finally{
+      if(!photo && !photoId)requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        const detail={request_id:requestId||null,outcome,elapsed_ms:performance.now()-started,at:new Date().toISOString()};
+        window.dispatchEvent(new CustomEvent('shopping-chat-timing',{detail}));
+      }));
       busy=false;camera.disabled=form.querySelector('[aria-label=보내기]').disabled=false;
       log.scrollTop=answer.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop-(photo?105:64);
     }

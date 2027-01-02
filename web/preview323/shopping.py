@@ -5,6 +5,8 @@ import os
 import re
 import threading
 import time
+from uuid import uuid4
+import reason_route as routes
 from unicodedata import normalize
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,17 +107,21 @@ async def invoke(kind,content,seconds):
                     if len(body) + len(chunk) > 65536:
                         raise ValueError("Oversized provider output")
                     body.extend(chunk)
-            return parse_provider(body, kind)
+            parsed = parse_provider(body, kind)
+            sample = routes.evaluation.get()
+            if sample is not None and kind == "interpretation":
+                sample["output"] = json.loads(body)["choices"][0]["message"]["content"]
+            return parsed
 
 
 ERRORS=(httpx.HTTPError,ValueError,KeyError,TypeError,IndexError,TimeoutError,RecursionError)
 
 
 async def interpret(chat,q,record,until):
-    if os.getenv("CHAT_ENDPOINT"):
+    if routes.route(routes.current(), bool(os.getenv("CHAT_ENDPOINT")))[0]:
         try:
             budget = min(3, until - time.monotonic() - .4)
-            turn=await invoke("interpretation",dict(question=q,has_previous=bool(chat.search)),budget)
+            turn=await invoke("interpretation",routes.evaluation.get()["content"],budget)
             record["mode"]="model"
             return turn
         except ERRORS as e:
@@ -126,17 +132,21 @@ async def interpret(chat,q,record,until):
     return turn
 
 
-async def explain(turn,rows,changes,groups,until,at):
+async def explain(context,rows,changes,until,at):
+    turn, record, groups = context
     facts=dict(schema_version="evidence.v1",request_at_utc=utc(at),
                intent=turn["intent"],products=[fact(p) for p in rows])
     CHECKS["evidence"].validate(facts)
     conditions=describe_conditions(changes,groups)
     generated=None
-    if turn["model_ok"] and rows and until>time.monotonic():
+    sample = routes.evaluation.get()
+    if sample is not None:
+        sample["evidence"] = facts
+    if record["explain_enabled"] and rows and until>time.monotonic():
         try:
             generated=await invoke("explanation",dict(evidence=facts,conditions=conditions),until-time.monotonic())
-        except ERRORS:
-            pass
+        except ERRORS as exc:
+            record["explain_error"] = type(exc).__name__
     return build_answer(facts,generated,conditions)
 
 
@@ -144,9 +154,21 @@ def snapshot(p):
     return {key:p[key] for key in ("id","price","label","amount","code","brand")}
 
 
+async def parse_turn(chat, record, until):
+    started = time.monotonic()
+    try:
+        turn = await interpret(chat, record["question"], record, until)
+        sample = routes.evaluation.get()
+        if sample is not None and record["mode"] == "local":
+            sample["output"] = json.dumps(turn, ensure_ascii=False)
+        return turn
+    finally:
+        record["interpretation_ms"] = round(1000*(time.monotonic()-started), 2)
+
+
 async def answer(chat,record,until,items,at):
     q=record["question"]
-    turn=await interpret(chat,q,record,until)
+    turn=await parse_turn(chat,record,until)
     state=plan(chat,q,turn)
     rows,relaxed,groups=selection(state,chat,turn,items)
     if groups:
@@ -156,7 +178,7 @@ async def answer(chat,record,until,items,at):
     changes=[dict(field=f,name=n,operator=o,value=v,upper=u,unit=unit,action="set")
              for f,n,o,v,u,unit in state.conditions]
     applied=[c for c in changes if not relaxed or c["field"]!="price"]
-    checked=await explain(dict(turn,model_ok=record["mode"]=="model"),rows,applied,list(state.groups),until,at)
+    checked=await explain((turn,record,list(state.groups)),rows,applied,until,at)
     record["rates"] = {p["id"]:p["view_to_purchase"] for p in rows
                        if p["viewed_sessions"]>30 and p["view_to_purchase"] is not None}
     ids=[p["id"] for p in rows]
@@ -165,7 +187,7 @@ async def answer(chat,record,until,items,at):
     chat.shown=[snapshot(p) for p in rows]
     failures=[x["failed"] for x in [checked["intro"],*checked["products"]] if x["failed"]]
     record.update(intent=turn["intent"],conditions=changes,sort=state.sort,scope=turn["scope"],
-                  shown=[(p["id"],p["price"]) for p in rows],relaxed=relaxed,reason_failures=failures)
+                  shown=[[p["id"],p["price"]] for p in rows],relaxed=relaxed,reason_failures=failures)
     return dict(ids=ids,mode=record["mode"],message=checked["intro"]["text"],
                 labels=[g[0] for g in describe_conditions(applied,groups)],
                 reasons={x["product_id"]:x["text"] for x in checked["products"]},
@@ -174,7 +196,10 @@ async def answer(chat,record,until,items,at):
 
 def reply(chat,raw,items=ITEMS,at=AT,info=None,*,until=None):
     start=time.monotonic()
+    _, enabled = routes.route(routes.current(), bool(os.getenv("CHAT_ENDPOINT")))
     log=dict(question=hide(raw.strip()),mode="local",shown=[],conditions=[],request_at=utc(at),
+             request_id=routes.request_id.get() or str(uuid4()), explain_enabled=enabled,
+             has_previous=chat.search is not None,
              behavior_version=info and info["version"],behavior_cutoff=info and info["cutoff_utc"])
     try:
         if not 0<len(log["question"])<=350:
@@ -185,7 +210,11 @@ def reply(chat,raw,items=ITEMS,at=AT,info=None,*,until=None):
         msg=str(e) if type(e)==ValueError and re.match("[가-힣]",str(e)) else "조건을 다시 확인해 주세요."
         data=dict(ids=[],labels=[],mode="clarify",message=msg)
     log.update(outcome=data["mode"],elapsed_ms=round(1000*(time.monotonic()-start),2),
-               fallback=log["mode"]!="model" or bool(log.get("reason_failures")))
+               fallback=log["mode"]=="fallback" or bool(log.get("reason_failures")))
+    sample = routes.evaluation.get()
+    if sample is not None:
+        sample["log"] = log
+    data["request_id"] = log["request_id"]
     with WRITE, (AUDIT/"turns.jsonl").open("a",encoding="utf8") as f:
         f.write(json.dumps(log,ensure_ascii=False)+"\n")
     return data

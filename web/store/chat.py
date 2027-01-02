@@ -39,9 +39,9 @@ def transport(payload):
         return JsonResponse(data)
     except UpstreamRejected as error:
         if error.status == 409:
-            return JsonResponse({"code": "chat_changed"}, status=409)
+            return JsonResponse({"code": "chat_changed", "request_id": request_id}, status=409)
         if error.status == 422:
-            return JsonResponse({"code": "invalid_question"}, status=400)
+            return JsonResponse({"code": "invalid_question", "request_id": request_id}, status=400)
         cause = str(error.status)
     except (HTTPException, OSError, ValueError, RecursionError) as error:
         cause = type(error).__name__

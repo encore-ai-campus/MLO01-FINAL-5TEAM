@@ -50,6 +50,7 @@
         if (response.status === 403 && body?.code === "login_scope_mismatch") invalidateQueues();
         const error = new Error(body && typeof body.error === "string" ? body.error : "요청을 처리할 수 없습니다.");
         error.status = response.status;
+        error.requestId = body?.request_id;
         error.fault = body?.fault;
         error.eventId = body?.event_id;
         error.logId = body?.log_id;

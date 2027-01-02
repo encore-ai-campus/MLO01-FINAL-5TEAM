@@ -10,6 +10,7 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 import server
+import reason_route
 from shopping import Conversation, reply, AUDIT, AT, snapshot, BY_ID, MODEL, CHECKS, parse_provider
 from search323 import local, ordered, reference
 from resources323 import ITEMS, DAY
@@ -127,14 +128,18 @@ def provider_tests():
             seen.clear()
             os.environ["CHAT_ENDPOINT"]="http://127.0.0.1:"+str(srv.server_port)+"/"+path
             start_time=time.monotonic()
-            r=reply(Conversation(),"가방 010-1234-5678 test@example.com")
+            token=reason_route.evaluation.set(dict(method="base",content={"question":"가방"}))
+            try:
+                r=reply(Conversation(),"가방 010-1234-5678 test@example.com")
+            finally:
+                reason_route.evaluation.reset(token)
             elapsed=time.monotonic()-start_time
             assert elapsed<5 and len(r["ids"])==10 and "999달러" not in str(r)
             log=json.loads((AUDIT/"turns.jsonl").read_text(encoding="utf8").splitlines()[-1])
             for raw in (str(log),str(seen)):
                 assert "1234-5678" not in raw and "test@example" not in raw and "user_id" not in raw
             assert "[전화]" in log["question"] and "[이메일]" in log["question"]
-            assert len(seen)==(1 if path in bad_turns else 2)
+            assert len(seen)==2
             assert "test@example.com" not in str(r)
             if path=="ok":
                 assert not any(x.startswith("가격:") for x in r["reasons"].values()),str(r)[:300]
