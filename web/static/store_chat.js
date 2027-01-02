@@ -74,6 +74,7 @@
     launch.focus({preventScroll:true});
   }
   window.openShoppingChat=()=>{
+    if(!log.hasChildNodes())welcome();
     panel.hidden=false; launch.style.display='none';launch.setAttribute('aria-expanded','true');
     input.focus({preventScroll:true});
   };
@@ -210,5 +211,4 @@
     }
   }
   form.addEventListener('submit',e=>{e.preventDefault();e.stopPropagation();ask(input.value)});
-  welcome();
 })();
