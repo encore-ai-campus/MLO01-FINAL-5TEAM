@@ -170,12 +170,16 @@ def _create_producer(view=False):
     servers = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
     if not servers:
         raise ScreenUnavailable
+    # Bound a stalled connection, not the overall idempotent delivery window.
+    timeout_ms = 4000 if view else 1500
+    if view and os.getenv("SCREEN_BEHAVIOR_SCOPE") == "live" and os.getenv("LIVE_VIEW_RECEIPT_LOOKUP") == "1":
+        timeout_ms = 600
     return KafkaProducer(
         bootstrap_servers=servers, client_id="django-screen",
         acks="all", enable_idempotence=True, allow_auto_create_topics=False,
         linger_ms=max(0, int(os.environ.get("KAFKA_PRODUCER_LINGER_MS", "5"))),
         batch_size=max(1024, int(os.environ.get("KAFKA_PRODUCER_BATCH_SIZE", "65536"))),
-        api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=4000 if view else 1500,
+        api_version_auto_timeout_ms=1000, max_block_ms=1000, request_timeout_ms=timeout_ms,
         delivery_timeout_ms=(VIEW_DELIVERY_SECONDS if view else DELIVERY_SECONDS) * 1000,
     )
 
